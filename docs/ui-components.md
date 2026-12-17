@@ -111,8 +111,9 @@ gaps in `ui.css` use only these tokens; `test/ui-components.test.ts` checks it. 
 | `--layer-popover` | 50 | Tooltips and menus |
 | `--layer-dialog` | 100 | Dialogs |
 
-Animation stops under `prefers-reduced-motion`. In Windows high-contrast mode (`forced-colors`), switches, selected
-options and badges keep a visible system-colour outline.
+Animation stops under `prefers-reduced-motion`: a spinner stays a still arc and a busy icon dims, while its button
+keeps `aria-busy`. In Windows high-contrast mode (`forced-colors`), switches, selected options and badges keep a
+visible system-colour outline.
 
 ## Components
 
@@ -153,8 +154,9 @@ from `settingsParts.tsx`. Agents and Usage & Billing use it.
 - **Drafts.** `refresh` resolves `true` once the page shows the new state. A refresh replaces only what the engine
   reports. A field being edited keeps its draft unless the saved value itself changed. Key editors by the saved
   revision, not by the read.
-- **Failure.** `refresh` resolves `false`. The page keeps everything it showed, drafts included, and shows a
-  danger `Notice` at the top titled "<what> not updated". The next refresh that succeeds removes the notice. A
+- **Failure.** `refresh` resolves `false` when any of its reads fails, even if others worked. The page shows what
+  it could read, keeps the rest as it was, drafts included, and shows a danger `Notice` at the top titled "<what>
+  not updated". A read in the background (an engine event) stays quiet and keeps the last good state. The next refresh that succeeds removes the notice. A
   failed first read shows the same notice, and the header refresh retries.
 - **Not now.** Pass `disabled` while another operation, such as a save, would race the read.
 

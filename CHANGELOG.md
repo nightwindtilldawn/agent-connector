@@ -473,9 +473,10 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   - **Agents:** the **Check again** button at the bottom is gone. A refresh button in the page header, just before
     Close, re-reads every agent's state, with a tooltip and a spinner while it works. Entering the page still
     refreshes it automatically. A refresh keeps whatever you were typing, such as a workspace folder or review
-    limits. If a refresh fails, the last known state stays and a notice says so. Every agent card has the same
-    layout. A card shows **Needs attention** only when something does, and explanations, paths and commands sit
-    under **Integration details**.
+    limits. If any part of a refresh fails (agent hooks, integrations or launched sessions), whatever it could read
+    is shown, the rest keeps its last known state, and a notice says so. It is never announced as updated. Every
+    agent card has the same layout. A card shows **Needs attention** only when something does, and explanations,
+    paths and commands sit under **Integration details**.
   - **Usage & Billing:** the **Refresh** button at the bottom is gone. The page uses the same header refresh as
     Agents. A change you haven't saved survives a refresh. A failed refresh keeps the page and says so in a notice.
     A failed save now shows its reason in the editor you saved from and keeps what you entered; before, the error
@@ -484,10 +485,12 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   - **Grok Build:** the workspace field shows a folder icon. Open and Close session sit beside it with the same
     spacing as every other action. Review limits fold into one line (6 turns · 30 min total), with how they work
     on request, and the four limits are in two columns.
-  - **Keyboard:** the first Escape closes a tooltip and only the next closes Settings. In segmented controls and
+  - **Keyboard:** the first Escape closes a tooltip or cancels an open confirmation, returning focus to its button,
+    and only the next closes Settings. In segmented controls and
     choice lists, the arrow keys move the selection and Tab leaves the group.
   - Every switch shows its state (On or Off), and a disabled switch keeps a visible outline in the dark theme.
-    Number fields announce their unit and allowed range.
+    Number fields announce their unit and allowed range. With reduced motion, nothing spins: a busy icon dims
+    instead.
   - Spacing and timing in the shared stylesheet come only from the design tokens, and a test checks it. Two tokens
     were added: `--space-2-5` (10px) and `--duration-spin`.
 

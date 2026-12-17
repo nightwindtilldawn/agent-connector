@@ -20,7 +20,8 @@
 .ui-spin { animation: ui-spin var(--duration-spin) linear infinite; }
 .ui-icon-slot { display: inline-grid; place-items: center; }
 .ui-loading { display: inline-flex; align-items: center; gap: var(--gap-inline); font-size: var(--font-size-sm); color: var(--color-fg-secondary); }
-@media (prefers-reduced-motion: reduce) { .ui-spinner, .ui-spin { animation-duration: calc(var(--duration-spin) * 2.5); } }
+/* Reduced motion: nothing turns. A spinner stays a still arc; a busy icon dims (its button also says aria-busy). */
+@media (prefers-reduced-motion: reduce) { .ui-spinner, .ui-spin { animation: none; } .ui-spin { opacity: 0.5; } }
 
 /* ---- Buttons ---- */
 .ui-button {

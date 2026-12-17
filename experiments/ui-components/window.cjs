@@ -167,6 +167,23 @@ app
           if (extra.length) failures.push(`${theme} ${page} still has its own ${extra.join(", ")} button`);
         }
 
+        // Agents, when only the launched sessions can't be read: the first read, a retry and the recovery each tell
+        // the truth. No "updated" while anything failed; the Grok Build card comes back once the read works.
+        const announced = () => run("document.querySelector('.settings-head .ui-visually-hidden[role=status]')?.textContent ?? ''");
+        const grok = "!!document.querySelector('#settings-panel input[name=workspace]')";
+        await run(`document.querySelector('#settings-tab-general').click(); void 0`);
+        failing = "/api/v1/workbench/launchers";
+        await open("agents");
+        if (!(await notice("Status not updated"))) failures.push(`${theme} agents: a first read without the launched sessions said nothing`);
+        await refresh("agents");
+        if (!(await notice("Status not updated"))) failures.push(`${theme} agents: a failed retry said nothing`);
+        if ((await announced()) === "Agent status updated.") failures.push(`${theme} agents: a failed retry was announced as updated`);
+        failing = "";
+        await refresh("agents");
+        if (await notice("Status not updated")) failures.push(`${theme} agents: the failure notice stayed after the recovery`);
+        if (!(await run(grok))) failures.push(`${theme} agents: the recovery didn't bring the Grok Build card back`);
+        if ((await announced()) !== "Agent status updated.") failures.push(`${theme} agents: the recovery wasn't announced: ${await announced()}`);
+
         // Agents: a draft in the workspace field survives a refresh, and a failed one.
         await open("agents");
         await wait("document.querySelector('#settings-panel input[name=workspace]')", "the workspace field");
@@ -186,6 +203,14 @@ app
         await shot(`${LABEL}-${theme}-wide-agents-refresh-failed`);
         await refresh("agents");
         if (await notice("Status not updated")) failures.push(`${theme} agents: the failure notice stayed after a refresh that worked`);
+        // With the card shown and a draft in it, a refresh that can't read the launched sessions keeps both, and says so.
+        failing = "/api/v1/workbench/launchers";
+        await refresh("agents");
+        failing = "";
+        if (!(await notice("Status not updated"))) failures.push(`${theme} agents: a refresh with stale launched sessions said nothing`);
+        if ((await announced()) === "Agent status updated.") failures.push(`${theme} agents: a refresh with stale launched sessions was announced as updated`);
+        if ((await workspace()) !== "D:\\work\\draft" || !(await run(grok))) failures.push(`${theme} agents: a refresh with stale launched sessions lost the card or its draft`);
+        await refresh("agents");
 
         // Usage & Billing: an unsaved change to the global defaults survives a refresh, and a failed one.
         await open("billing");
@@ -215,9 +240,30 @@ app
           mode.value = 'monitored';
           mode.dispatchEvent(new Event('change', { bubbles: true }));
         })()`);
-        await wait("document.querySelector('.billing-page .ui-notice--warning .ui-checkbox')", "the risk acknowledgement");
-        await run("document.querySelector('.billing-page .ui-notice--warning .ui-checkbox').scrollIntoView({ block: 'center' }); void 0");
+        // (Before 131d3e0 the acknowledgement was itself a notice-styled label.)
+        const ack = "document.querySelector('.billing-page :is(.ui-notice--warning .ui-checkbox, .ui-notice--warning.ui-checkbox)')";
+        await wait(ack, "the risk acknowledgement");
+        await run(`${ack}.scrollIntoView({ block: 'center' }); void 0`);
         await shot(`${LABEL}-${theme}-wide-billing-acknowledgement`);
+
+        // Escape inside an inline confirmation cancels it and gives the focus back to its button. Settings stays open
+        // until the next Escape. Nothing is withdrawn.
+        await run(`document.querySelector('#settings-tab-knowledge').click(); void 0`);
+        const withdraw = "[...document.querySelectorAll('#settings-panel button')].find((b) => b.textContent.trim() === 'Withdraw enrollment')";
+        await wait(withdraw, "Withdraw enrollment");
+        await run(`${withdraw}.click(); void 0`);
+        await wait("document.querySelector('#settings-panel .ui-confirm') && document.activeElement?.textContent.trim() === 'Cancel'", "the confirmation");
+        key("Escape");
+        await sleep(400);
+        const asked = await run(
+          "({ confirm: !!document.querySelector('#settings-panel .ui-confirm'), open: !!document.querySelector('.modal.settings'), focus: document.activeElement?.textContent.trim() })",
+        );
+        if (asked.confirm || !asked.open || asked.focus !== "Withdraw enrollment") failures.push(`${theme} Escape in a confirmation: ${JSON.stringify(asked)}`);
+        key("Escape");
+        await sleep(400);
+        if (await run("!!document.querySelector('.modal.settings')")) failures.push(`${theme} the Escape after a cancelled confirmation did not close Settings`);
+        await run("document.querySelector('[aria-label=Settings]').click()");
+        await wait("document.querySelector('.modal.settings')", "Settings again");
 
         // Keyboard: Tab from the selected section reaches its page's refresh, which shows its tooltip.
         for (const page of Object.keys(REFRESH)) {
@@ -246,6 +292,18 @@ app
         await sleep(400);
         if (await run("!!document.querySelector('.modal.settings')")) failures.push(`${theme} the second Escape did not close Settings`);
       }
+      // Reduced motion: nothing turns, and a busy icon stays visibly busy.
+      await w.webContents.debugger.sendCommand("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] });
+      const still = await run(`(() => {
+        const icon = document.createElement('span'); icon.className = 'ui-spin';
+        const spinner = document.createElement('span'); spinner.className = 'ui-spinner';
+        document.body.append(icon, spinner);
+        const seen = [getComputedStyle(icon).animationName, getComputedStyle(spinner).animationName, getComputedStyle(icon).opacity];
+        icon.remove(); spinner.remove();
+        return seen;
+      })()`);
+      if (still[0] !== "none" || still[1] !== "none" || Number(still[2]) >= 1) failures.push(`reduced motion: ${still.join(", ")}`);
+      await w.webContents.debugger.sendCommand("Emulation.setEmulatedMedia", { features: [] });
       console.log(`Checks ran with the ${native ? "native interestfor" : "script fallback"} tooltip.`);
     }
 

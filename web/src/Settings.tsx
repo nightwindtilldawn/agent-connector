@@ -230,8 +230,9 @@ export function SettingsDialog({
     dialog.current?.querySelector<HTMLElement>("[role=tab][aria-selected=true]")?.focus();
     const keys = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
-        // A tooltip showing takes the first Escape (WCAG 1.4.13); the next one closes Settings.
-        if (tooltipOpen()) return;
+        // The innermost layer takes Escape first: a tooltip showing (WCAG 1.4.13), or an inline confirmation, which
+        // cancels itself and consumes the key. Only the next Escape closes Settings.
+        if (tooltipOpen() || e.defaultPrevented) return;
         e.preventDefault();
         close();
       } else if (e.key === "Tab" && dialog.current) {
@@ -662,26 +663,31 @@ function Agents({
   const [checking, setChecking] = useState(false);
   const [problem, setProblem] = useState("");
   const launcherRequest = useRef(0);
-  const loadLaunchers = useCallback(async () => {
+  // A failure never unmounts a card or discards its draft: the last good list stays. A read someone is waiting for
+  // (`strict`: entering the page, the refresh) reports it; an update in the background doesn't.
+  const loadLaunchers = useCallback(async (strict: boolean) => {
     const version = ++launcherRequest.current;
     try {
       const result = await api.launchers();
       if (launcherRequest.current === version) setLaunchers(result.launchers);
-    } catch {
-      // A transient failure must not unmount a card or discard its draft.
+    } catch (e) {
+      if (strict && launcherRequest.current === version) throw e;
     }
   }, []);
+  // Each read that succeeds is shown, even when another fails; any failure is reported, never "updated".
   const refresh = useCallback(async () => {
     setChecking(true);
     setProblem("");
     try {
-      const [h, i] = await Promise.all([api.hooks(), api.integrations(), loadLaunchers()]);
-      setHooks(h);
-      setIntegrations(i);
+      const [h, i, l] = await Promise.allSettled([api.hooks(), api.integrations(), loadLaunchers(true)]);
+      if (h.status === "fulfilled") setHooks(h.value);
+      if (i.status === "fulfilled") setIntegrations(i.value);
+      const failed = [h, i, l].find((r) => r.status === "rejected");
+      if (failed) {
+        setProblem(`Couldn't read every agent's state: ${(failed.reason as Error).message}`);
+        return false;
+      }
       return true;
-    } catch (e) {
-      setProblem(`Couldn't read every agent's state: ${(e as Error).message}`);
-      return false;
     } finally {
       setChecking(false);
     }
@@ -692,10 +698,11 @@ function Agents({
   }, [refresh]);
   // A launched session changes on its own (it opens, it ends): its card follows the engine.
   useEffect(() => {
-    changes.addEventListener("change", loadLaunchers);
+    const follow = () => void loadLaunchers(false);
+    changes.addEventListener("change", follow);
     return () => {
       ++launcherRequest.current;
-      changes.removeEventListener("change", loadLaunchers);
+      changes.removeEventListener("change", follow);
     };
   }, [changes, loadLaunchers]);
 
@@ -811,7 +818,7 @@ function Agents({
       />
 
       {launchers.map((launcher) => (
-        <LauncherCard key={launcher.id} launcher={launcher} onOpenSession={onOpenSession} onChanged={loadLaunchers} />
+        <LauncherCard key={launcher.id} launcher={launcher} onOpenSession={onOpenSession} onChanged={() => void loadLaunchers(false)} />
       ))}
 
       <AgentCard
