@@ -269,7 +269,7 @@ textarea.ui-input { height: auto; min-height: 5em; padding: var(--space-1-5) 9px
   display: flex; flex-direction: column; gap: 10px; min-width: 0; padding: var(--space-3) var(--space-4);
   border: var(--border-width) solid var(--color-border-subtle); border-radius: var(--radius-xl);
 }
-.ui-card + .ui-card, .ui-intro + .ui-card { margin-top: var(--space-3); }
+.ui-card + .ui-card, .ui-intro + .ui-card, .ui-notice + .ui-card { margin-top: var(--space-3); }
 .ui-card-head { display: flex; align-items: center; gap: var(--space-2); min-width: 0; min-height: var(--control-height-sm); }
 .ui-card-title { margin: 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--font-size-lg); font-weight: var(--font-weight-semibold); }
 .ui-card-head > .ui-card-status { margin-left: auto; }

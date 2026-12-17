@@ -1,7 +1,9 @@
 // Screenshots of every Settings page for visual review (docs/ui-components.md, "Review checklist").
 //
 // A private engine on synthetic data: an in-memory ledger, empty agent folders in a temporary directory, one
-// session launcher that is never started, no exchange-rate fetch and no model call. The page is the build in
+// session launcher that is never started, two synthetic integrations that connect nothing, no exchange-rate fetch
+// and no model call. The window signs in as the desktop app does (that run's bearer), so it shows what the owner
+// sees there: Usage & Billing can be edited, though nothing is ever saved. The page is the build in
 // --web (default dist/web), so the same script photographs any revision: build it, then point --web at it.
 //
 //   node experiments/ui-components/capture.mjs --label after --out <folder> [--web <dist>] [--electron <electron.exe>]
@@ -62,7 +64,8 @@ const project = join(dir, "example-project");
 mkdirSync(project);
 const projects = new Projects(db);
 if (!projects.register(project).ok) throw Error("The example project did not register.");
-const integrations = new Integrations();
+// Two providers for Usage & Billing to list. Neither has sessions, delivery or replies: nothing connects as either.
+const integrations = new Integrations().register({ id: "codex", name: "Codex" }).register({ id: "claude", name: "Claude Code" });
 const access = new AgentAccess(db);
 const tools = new AgentTools();
 const agentKey = randomBytes(32).toString("hex");
@@ -126,6 +129,8 @@ try {
     env: {
       ...process.env,
       UI_PREVIEW_URL: `${origin}/#pair=${pair}`,
+      UI_PREVIEW_ORIGIN: origin,
+      UI_PREVIEW_BEARER: appBearer(workbenchKey, { pid: process.pid, instance }),
       UI_PREVIEW_PROFILE: join(dir, "profile"),
       UI_PREVIEW_OUT: resolve(args.out),
       UI_PREVIEW_LABEL: args.label,

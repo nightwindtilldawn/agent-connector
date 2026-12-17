@@ -3,7 +3,7 @@
 // one entry in SECTIONS) and the chosen category on the right. Escape or the
 // backdrop closes it; focus starts inside, stays inside, and goes back to
 // where it came from. A page can put controls of its own in the header, before
-// Close (SettingsHeaderActions: the Agents page's refresh).
+// Close (SettingsHeaderActions; a page's refresh is PageRefresh, as on Agents and Usage & Billing).
 //
 // Every page is built from the shared components in ./ui (docs/ui-components.md).
 // Agents: one card per agent, the same layout for each, showing only what
@@ -11,22 +11,11 @@
 // "Receive approval requests" where a switch exists, what it can do here, and
 // its setup details behind a disclosure. Turning approvals on only routes an
 // agent's requests here too; nothing is approved on anyone's behalf.
-import {
-  createContext,
-  useCallback,
-  useContext,
-  useEffect,
-  useLayoutEffect,
-  useRef,
-  useState,
-  type KeyboardEvent as ReactKeyboardEvent,
-  type RefObject,
-  type ReactNode,
-} from "react";
-import { createPortal } from "react-dom";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type RefObject, type ReactNode } from "react";
 import { AgentLogo } from "./AgentLogo.tsx";
 import { BillingSettings } from "./BillingSettings.tsx";
 import { KnowledgeSettings } from "./KnowledgeSettings.tsx";
+import { PageRefresh, SettingsHeaderSlot } from "./settingsParts.tsx";
 import type { LauncherView, SessionLimits } from "../../src/api-types.ts";
 import { api, messaging, type HookStatus, type Hooks, type Integrations } from "./api.ts";
 import { prettyShortcut, shortcutFromKey, type ShortcutStatus } from "./shortcut.ts";
@@ -52,7 +41,6 @@ import {
   IconButton,
   Notice,
   NumberField,
-  RefreshIcon,
   Segmented,
   SettingRow,
   SettingsGroup,
@@ -109,15 +97,6 @@ export interface Subpage {
   back: () => void;
   /** False while the page holds unsaved changes (the page then says so); leaving it is refused. */
   canLeave?: () => boolean;
-}
-
-/** Where a page's header controls go: the dialog's header, before Close. */
-const HeaderSlot = createContext<HTMLElement | null>(null);
-
-/** Controls a settings page shows in the dialog's header, right before Close (a refresh, …). Icon buttons only. */
-export function SettingsHeaderActions({ children }: { children: ReactNode }) {
-  const slot = useContext(HeaderSlot);
-  return slot ? createPortal(children, slot) : null;
 }
 
 export type SettingsSection = "billing" | "messaging" | "general" | "conversations" | "notifications" | "agents" | "knowledge";
@@ -222,7 +201,7 @@ export function SettingsDialog({
   useNavIndicator(tabList, indicator, open, section);
   // A section's subpage (Messaging's Session pairs, …): its title and the way back, shown in the fixed header.
   const [sub, setSub] = useState<Subpage | null>(null);
-  // The header's slot for the page's own controls (SettingsHeaderActions).
+  // The header's slot for the page's own controls (SettingsHeaderActions, PageRefresh).
   const [headerSlot, setHeaderSlot] = useState<HTMLElement | null>(null);
   // biome-ignore lint/correctness/useExhaustiveDependencies: a new section starts at its own top level
   useEffect(() => setSub(null), [section]);
@@ -345,7 +324,7 @@ export function SettingsDialog({
               <IconButton label="Close settings" icon={<CloseIcon />} onClick={close} />
             </div>
           </div>
-          <HeaderSlot.Provider value={headerSlot}>
+          <SettingsHeaderSlot.Provider value={headerSlot}>
             <div className="settings-panel" id="settings-panel" role="tabpanel" aria-labelledby={`settings-tab-${section}`} ref={panel}>
               {section === "general" && <General theme={theme} setTheme={setTheme} />}
               {section === "conversations" && <Conversations />}
@@ -355,7 +334,7 @@ export function SettingsDialog({
               {section === "knowledge" && <KnowledgeSettings changes={changes} />}
               {section === "agents" && <Agents changes={changes} hooks={hooks} setHooks={setHooks} onOpenSession={onOpenSession} />}
             </div>
-          </HeaderSlot.Provider>
+          </SettingsHeaderSlot.Provider>
         </div>
       </div>
     </div>
@@ -682,7 +661,6 @@ function Agents({
   const [launchers, setLaunchers] = useState<LauncherView[]>([]);
   const [checking, setChecking] = useState(false);
   const [problem, setProblem] = useState("");
-  const [announce, setAnnounce] = useState("");
   const launcherRequest = useRef(0);
   const loadLaunchers = useCallback(async () => {
     const version = ++launcherRequest.current;
@@ -693,27 +671,24 @@ function Agents({
       // A transient failure must not unmount a card or discard its draft.
     }
   }, []);
-  const refresh = useCallback(
-    async (manual: boolean) => {
-      setChecking(true);
-      setProblem("");
-      setAnnounce("");
-      try {
-        const [h, i] = await Promise.all([api.hooks(), api.integrations(), loadLaunchers()]);
-        setHooks(h);
-        setIntegrations(i);
-        if (manual) setAnnounce("Agent status updated.");
-      } catch (e) {
-        setProblem(`Couldn't read every agent's state: ${(e as Error).message}`);
-      } finally {
-        setChecking(false);
-      }
-    },
-    [setHooks, loadLaunchers],
-  );
+  const refresh = useCallback(async () => {
+    setChecking(true);
+    setProblem("");
+    try {
+      const [h, i] = await Promise.all([api.hooks(), api.integrations(), loadLaunchers()]);
+      setHooks(h);
+      setIntegrations(i);
+      return true;
+    } catch (e) {
+      setProblem(`Couldn't read every agent's state: ${(e as Error).message}`);
+      return false;
+    } finally {
+      setChecking(false);
+    }
+  }, [setHooks, loadLaunchers]);
   // Entering the page reads every agent's state.
   useEffect(() => {
-    void refresh(false);
+    void refresh();
   }, [refresh]);
   // A launched session changes on its own (it opens, it ends): its card follows the engine.
   useEffect(() => {
@@ -739,12 +714,7 @@ function Agents({
 
   return (
     <div className="ui-page">
-      <SettingsHeaderActions>
-        <IconButton label="Refresh agent status" icon={<RefreshIcon />} busy={checking} spinIcon onClick={() => void refresh(true)} />
-      </SettingsHeaderActions>
-      <span className="ui-visually-hidden" role="status">
-        {checking ? "Checking agents…" : announce}
-      </span>
+      <PageRefresh label="Refresh agent status" busy={checking} refresh={refresh} progress="Checking agents…" done="Agent status updated." />
       <Footnote intro>
         Approval requests can show here as well as in the agent; the first answer counts. Agent Connector never approves anything itself, and each agent's own
         permission rules stay as they are.

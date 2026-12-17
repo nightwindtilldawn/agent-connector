@@ -86,6 +86,18 @@ test("Settings pages use the shared button, and fields take the shared input sty
   }
 });
 
+// A page's refresh is PageRefresh, in the header before Close (docs/ui-components.md, "Page refresh"): no page puts
+// a control in the header, or draws the refresh icon, by itself.
+test("a Settings page refreshes through PageRefresh, in the header", () => {
+  const own = SETTINGS.filter((file) => file !== "settingsParts.tsx");
+  for (const file of own) {
+    assert.doesNotMatch(source[file], /<SettingsHeaderActions\b/, `${file} puts its own control in the header: use PageRefresh`);
+    assert.doesNotMatch(source[file], /<RefreshIcon\b/, `${file} draws the refresh icon itself: use PageRefresh`);
+  }
+  for (const file of ["Settings.tsx", "BillingSettings.tsx"]) assert.match(source[file], /<PageRefresh\b/, `${file} lost its page refresh`);
+  assert.doesNotMatch(source["BillingSettings.tsx"], />\s*Refresh\s*</, "Usage & Billing has a Refresh button besides the header's");
+});
+
 // The older control classes, by the files that still use them. A file leaves the list when its owner moves it to
 // ./ui (docs/ui-components.md, "Adoption"); nothing is added.
 const LEGACY: Record<string, string[]> = {

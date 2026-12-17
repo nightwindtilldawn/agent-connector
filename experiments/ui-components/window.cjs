@@ -1,6 +1,8 @@
 // The preview window for capture.mjs: opens Settings on every page in light and dark, wide and narrow, and saves
-// what it shows. With UI_PREVIEW_CHECKS it also checks the Agents page's keyboard path and that nothing overflows.
-const { app, BrowserWindow } = require("electron");
+// what it shows, and checks that nothing is wider than its panel. With UI_PREVIEW_CHECKS it also checks the page
+// refreshes (Agents, Usage & Billing): their place in the header, a draft kept through a refresh and through a
+// failed one, keyboard focus with the tooltip, and Escape.
+const { app, BrowserWindow, session } = require("electron");
 const { writeFileSync } = require("node:fs");
 const { join } = require("node:path");
 
@@ -17,6 +19,17 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 app
   .whenReady()
   .then(async () => {
+    // Signed in as the desktop app is: its requests to this engine carry the run's bearer (app/main.mjs).
+    // `failing`: requests to this path fail, as an engine that can't answer would, to check a failed refresh.
+    let failing = "";
+    const ours = (url) => url.startsWith(process.env.UI_PREVIEW_ORIGIN + "/");
+    session.defaultSession.webRequest.onBeforeSendHeaders((details, callback) => {
+      if (ours(details.url)) details.requestHeaders.Authorization = `Bearer ${process.env.UI_PREVIEW_BEARER}`;
+      callback({ requestHeaders: details.requestHeaders });
+    });
+    session.defaultSession.webRequest.onBeforeRequest((details, callback) => {
+      callback({ cancel: !!failing && ours(details.url) && new URL(details.url).pathname === failing });
+    });
     const w = new BrowserWindow({ show: false, width: 1100, height: 860, webPreferences: { offscreen: true, backgroundThrottling: false } });
     w.webContents.setFrameRate(30);
     const run = (code) =>
@@ -114,34 +127,80 @@ app
     }
 
     if (process.env.UI_PREVIEW_CHECKS) {
-      // The Agents page's refresh: in the header, right before Close, named, with a tooltip, busy while it runs.
+      // Each page refresh (docs/ui-components.md, "Page refresh"): in the header, right before Close, named, with a
+      // tooltip, turning while it reads, and no other refresh button on the page.
+      const REFRESH = { agents: "Refresh agent status", billing: "Refresh usage and billing" };
       w.setSize(1100, 860);
       await run(`localStorage.setItem("theme", "light"); void 0`);
       if (!(await run("!!document.querySelector('.modal.settings')"))) {
         await run("document.querySelector('[aria-label=Settings]').click()");
         await wait("document.querySelector('.modal.settings')", "Settings");
       }
-      await run(`document.querySelector('#settings-tab-agents').click(); void 0`);
-      await wait("document.querySelector('.settings-head [aria-label=\"Refresh agent status\"]')", "the refresh button");
-      const order = await run(
-        "[...document.querySelector('.settings-head').querySelectorAll('button')].map((b) => b.getAttribute('aria-label'))",
-      );
-      if (order.at(-1) !== "Close settings" || order.at(-2) !== "Refresh agent status") failures.push(`header buttons: ${order.join(", ")}`);
-      if (await run("[...document.querySelectorAll('#settings-panel button')].some((b) => /check again/i.test(b.textContent))"))
-        failures.push("the old Check again button is still on the page");
-      // A draft in the workspace field survives a refresh.
+      const button = (label) => `document.querySelector('.settings-head [aria-label="${label}"]')`;
+      const open = async (page) => {
+        await run(`document.querySelector('#settings-tab-${page}').click(); void 0`);
+        await wait(button(REFRESH[page]), `the ${page} refresh button`);
+        await wait(`${button(REFRESH[page])}.getAttribute('aria-busy') !== 'true'`, `the ${page} page to load`);
+      };
+      const refresh = async (page) => {
+        await run(`${button(REFRESH[page])}.click(); void 0`);
+        await sleep(100);
+        await wait(`${button(REFRESH[page])}.getAttribute('aria-busy') !== 'true'`, `the ${page} refresh to finish`);
+        await sleep(400);
+      };
+      const notice = (title) => run(`[...document.querySelectorAll('#settings-panel .ui-notice-title')].some((t) => t.textContent === ${JSON.stringify(title)})`);
+      for (const page of Object.keys(REFRESH)) {
+        await open(page);
+        const order = await run("[...document.querySelector('.settings-head').querySelectorAll('button')].map((b) => b.getAttribute('aria-label'))");
+        if (order.at(-1) !== "Close settings" || order.at(-2) !== REFRESH[page]) failures.push(`${page} header buttons: ${order.join(", ")}`);
+        const extra = await run("[...document.querySelectorAll('#settings-panel button')].map((b) => b.textContent.trim()).filter((t) => /^(check again|refresh)$/i.test(t))");
+        if (extra.length) failures.push(`${page} still has its own ${extra.join(", ")} button`);
+      }
+
+      // Agents: a draft in the workspace field survives a refresh, and a failed one.
+      await open("agents");
       await wait("document.querySelector('#settings-panel input[name=workspace]')", "the workspace field");
       await run(`(() => {
         const field = document.querySelector('#settings-panel input[name=workspace]');
         Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(field, 'D:\\\\work\\\\draft');
         field.dispatchEvent(new Event('input', { bubbles: true }));
       })()`);
-      await run(`document.querySelector('.settings-head [aria-label="Refresh agent status"]').click(); void 0`);
-      await wait("document.querySelector('.settings-head [aria-label=\"Refresh agent status\"]').getAttribute('aria-busy') !== 'true'", "the refresh to finish");
-      await sleep(600);
-      const draft = await run("document.querySelector('#settings-panel input[name=workspace]').value");
-      if (draft !== "D:\\work\\draft") failures.push(`the workspace draft was lost on refresh: ${draft}`);
-      // Keyboard: Tab from the selected section reaches the refresh button, which shows its tooltip.
+      const workspace = () => run("document.querySelector('#settings-panel input[name=workspace]')?.value");
+      await refresh("agents");
+      if ((await workspace()) !== "D:\\work\\draft") failures.push(`agents: the workspace draft was lost on refresh: ${await workspace()}`);
+      failing = "/api/hooks";
+      await refresh("agents");
+      failing = "";
+      if (!(await notice("Status not updated"))) failures.push("agents: a failed refresh said nothing");
+      if ((await workspace()) !== "D:\\work\\draft") failures.push(`agents: the workspace draft was lost on a failed refresh: ${await workspace()}`);
+      await shot(`${LABEL}-light-wide-agents-refresh-failed`);
+      await refresh("agents");
+      if (await notice("Status not updated")) failures.push("agents: the failure notice stayed after a refresh that worked");
+
+      // Usage & Billing: an unsaved change to the global defaults survives a refresh, and a failed one.
+      await open("billing");
+      const only = "document.querySelector('.billing-page .billing-editor [role=switch]')";
+      await wait(only, "the Subscription Only switch");
+      if (await run(`${only}.disabled`)) failures.push("billing: the editor is read-only; the window isn't signed in as the app");
+      await run(`${only}.click(); void 0`);
+      await sleep(200);
+      const draft = () => run(`({ on: ${only}?.getAttribute('aria-checked'), save: [...document.querySelectorAll('#settings-panel button')].some((b) => b.textContent.trim() === 'Save defaults') })`);
+      const before = await draft();
+      if (before.on !== "false" || !before.save) failures.push(`billing: the draft didn't start: ${JSON.stringify(before)}`);
+      await refresh("billing");
+      const kept = await draft();
+      if (kept.on !== "false" || !kept.save) failures.push(`billing: the draft was lost on refresh: ${JSON.stringify(kept)}`);
+      failing = "/api/v1/billing";
+      await refresh("billing");
+      failing = "";
+      if (!(await notice("Usage and billing not updated"))) failures.push("billing: a failed refresh said nothing");
+      const after = await draft();
+      if (after.on !== "false" || !after.save) failures.push(`billing: the draft was lost on a failed refresh: ${JSON.stringify(after)}`);
+      await shot(`${LABEL}-light-wide-billing-refresh-failed`);
+      await refresh("billing");
+      if (await notice("Usage and billing not updated")) failures.push("billing: the failure notice stayed after a refresh that worked");
+
+      // Keyboard: Tab from the selected section reaches its page's refresh, which shows its tooltip.
       const key = (keyCode) => {
         w.webContents.sendInputEvent({ type: "keyDown", keyCode });
         w.webContents.sendInputEvent({ type: "keyUp", keyCode });
@@ -149,26 +208,29 @@ app
       // An off-screen window never has the system's focus: emulate it, so keyboard focus is focus-visible as in the app.
       w.webContents.debugger.attach("1.3");
       await w.webContents.debugger.sendCommand("Emulation.setFocusEmulationEnabled", { enabled: true });
-      await run(`document.querySelector('#settings-tab-agents').focus(); void 0`);
-      key("Tab");
-      await sleep(1200);
-      const focused = await run("document.activeElement?.getAttribute('aria-label')");
-      if (focused !== "Refresh agent status") failures.push(`Tab from the section list reached: ${focused}`);
       const native = await run("'interestForElement' in HTMLButtonElement.prototype");
-      const tip = await run("(() => { const t = document.querySelector('.settings-head .ui-tooltip'); return t && t.matches(':popover-open') ? t.textContent : null })()");
-      if (tip !== "Refresh agent status") {
-        const why = await run(`(() => {
-          const b = document.activeElement;
-          return JSON.stringify({ focusVisible: b?.matches(':focus-visible'), hasFocus: document.hasFocus(), target: b?.interestForElement?.id ?? null });
-        })()`);
-        failures.push(`tooltip on keyboard focus (${native ? "interestfor" : "script fallback"}): ${tip} ${why}`);
+      for (const page of Object.keys(REFRESH)) {
+        await open(page);
+        await run(`document.querySelector('#settings-tab-${page}').focus(); void 0`);
+        key("Tab");
+        await sleep(1200);
+        const focused = await run("document.activeElement?.getAttribute('aria-label')");
+        if (focused !== REFRESH[page]) failures.push(`${page}: Tab from the section list reached: ${focused}`);
+        const tip = await run("(() => { const t = document.querySelector('.settings-head .ui-tooltip:popover-open'); return t ? t.textContent : null })()");
+        if (tip !== REFRESH[page]) {
+          const why = await run(`(() => {
+            const b = document.activeElement;
+            return JSON.stringify({ focusVisible: b?.matches(':focus-visible'), hasFocus: document.hasFocus(), target: b?.interestForElement?.id ?? null });
+          })()`);
+          failures.push(`${page}: tooltip on keyboard focus (${native ? "interestfor" : "script fallback"}): ${tip} ${why}`);
+        }
+        await shot(`${LABEL}-light-wide-${page}-tooltip`);
       }
-      await shot(`${LABEL}-light-wide-agents-tooltip`);
       // Escape closes the tooltip first, and only the next Escape closes Settings.
       key("Escape");
       await sleep(400);
-      const after = await run("({ tip: !!document.querySelector('.ui-tooltip:popover-open'), open: !!document.querySelector('.modal.settings') })");
-      if (after.tip || !after.open) failures.push(`first Escape: tooltip open ${after.tip}, settings open ${after.open}`);
+      const state = await run("({ tip: !!document.querySelector('.ui-tooltip:popover-open'), open: !!document.querySelector('.modal.settings') })");
+      if (state.tip || !state.open) failures.push(`first Escape: tooltip open ${state.tip}, settings open ${state.open}`);
       key("Escape");
       await sleep(400);
       if (await run("!!document.querySelector('.modal.settings')")) failures.push("the second Escape did not close Settings");

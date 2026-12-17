@@ -1,11 +1,67 @@
-// What the Messaging, Billing and Knowledge settings pages share beyond the
-// components in ./ui: filters, how a session or an agent is shown, and session
-// keys. Kept free of any one provider: a session is shown by its agent's mark
-// and name from the registry, and an agent the registry doesn't know falls back to its id.
-import type { ReactNode } from "react";
+// What the Settings pages share beyond the components in ./ui: the header's
+// page controls (PageRefresh), filters, how a session or an agent is shown, and
+// session keys. Kept free of any one provider: a session is shown by its agent's
+// mark and name from the registry, and an agent the registry doesn't know falls back to its id.
+import { createContext, useContext, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { AGENTS, type Session } from "./api.ts";
 import { CopyButton } from "./markdown.tsx";
-import { Badge, Identity, SettingsGroup } from "./ui/index.ts";
+import { Badge, IconButton, Identity, RefreshIcon, SettingsGroup } from "./ui/index.ts";
+
+/** Where a page's header controls go: the Settings dialog's header, right before Close. Settings provides it. */
+export const SettingsHeaderSlot = createContext<HTMLElement | null>(null);
+
+/** Controls a settings page shows in the dialog's header, right before Close. Icon buttons only; a refresh is PageRefresh. */
+export function SettingsHeaderActions({ children }: { children: ReactNode }) {
+  const slot = useContext(SettingsHeaderSlot);
+  return slot ? createPortal(children, slot) : null;
+}
+
+/**
+ * A page's refresh (docs/ui-components.md, "Page refresh"): one icon button in the Settings header, right before
+ * Close, for a page whose state changes outside it. The page reads its state when it opens and passes `busy`
+ * while a read runs, the first one included, so the icon turns. `refresh` reads it again and resolves true once
+ * the page shows the new state. On a failure it resolves false, and the page keeps what it showed, drafts
+ * included, and says why in a danger notice. Screen readers hear `progress` while a read runs, and `done` after
+ * a refresh the person asked for.
+ */
+export function PageRefresh({
+  label,
+  busy,
+  disabled,
+  refresh,
+  progress,
+  done,
+}: {
+  /** What the button does, as its tooltip and accessible name: "Refresh agent status". */
+  label: string;
+  busy: boolean;
+  /** Not now, for another reason than a read (a save in progress). */
+  disabled?: boolean;
+  refresh: () => Promise<boolean>;
+  progress: string;
+  done: string;
+}) {
+  const [announce, setAnnounce] = useState("");
+  return (
+    <SettingsHeaderActions>
+      <IconButton
+        label={label}
+        icon={<RefreshIcon />}
+        busy={busy}
+        spinIcon
+        disabled={disabled && !busy}
+        onClick={async () => {
+          setAnnounce("");
+          if (await refresh()) setAnnounce(done);
+        }}
+      />
+      <span className="ui-visually-hidden" role="status">
+        {busy ? progress : announce}
+      </span>
+    </SettingsHeaderActions>
+  );
+}
 
 /** An agent's name as the user knows it; an unknown (future) agent by its id. */
 export const providerName = (agent: string) => AGENTS[agent]?.name ?? agent;

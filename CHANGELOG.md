@@ -25,7 +25,8 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   pages and providers compose these. [The guide](docs/ui-components.md) says which to use when and how to add one,
   and `test/ui-components.test.ts` keeps new code from adding parallel controls.
   `experiments/ui-components/capture.mjs` photographs every Settings page in light and dark, wide and narrow, for
-  review. It uses synthetic data and also runs the keyboard and layout checks.
+  review. It uses synthetic data, signs in as the desktop app does and never saves anything. It also runs the
+  keyboard and layout checks, and checks every page refresh, including one that fails.
 
 - Added [local Grok recovery qualification](experiments/grok-acp/README.md#recovery-and-capabilities) across engine restarts with scripted messages, task offers and review checks. A recovered conversation gets a fresh address and remains ineligible to review its earlier work. Hosted turns and recovery remain disabled.
 
@@ -471,6 +472,11 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
     limits. If a refresh fails, the last known state stays and a notice says so. Every agent card has the same
     layout. A card shows **Needs attention** only when something does, and explanations, paths and commands sit
     under **Integration details**.
+  - **Usage & Billing:** the **Refresh** button at the bottom is gone. The page uses the same header refresh as
+    Agents. A change you haven't saved survives a refresh. A failed refresh keeps the page and says so in a notice.
+    A failed save now shows its reason in the editor you saved from and keeps what you entered; before, the error
+    replaced the whole page. Every Settings page that refreshes uses this one pattern, `PageRefresh`. The guide
+    explains when to use it.
   - **Grok Build:** the workspace field shows a folder icon. Open and Close session sit beside it with the same
     spacing as every other action. Review limits fold into one line (6 turns · 30 min total), with how they work
     on request, and the four limits are in two columns.

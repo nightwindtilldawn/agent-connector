@@ -2,8 +2,8 @@ import { useCallback, useEffect, useState } from "react";
 import { accountSignals, paidLabels, threshold, type Rule, type PaidSource, type BillingView, type BillingChange } from "../../src/billing-types.ts";
 import { AgentLogo } from "./AgentLogo.tsx";
 import { api } from "./api.ts";
-import { Group, SettingRow, Switch } from "./settingsParts.tsx";
-import { Button, Disclosure, FieldMessage, Notice } from "./ui/index.ts";
+import { Group, PageRefresh, SettingRow, Switch } from "./settingsParts.tsx";
+import { Button, Disclosure, FieldMessage, Footnote, Notice } from "./ui/index.ts";
 
 const names = { subscription: "Subscription Only", strict: "Strict Budget", monitored: "Monitored Budget", provider: "Provider Managed" };
 const dollars = (n: number) => (n / 100).toFixed(2);
@@ -12,8 +12,9 @@ function parseAmount(text: string) {
   return /^\d{1,10}(?:\.\d{1,2})?$/.test(text) ? Number(whole) * 100 + Number(decimals.padEnd(2, "0")) : NaN;
 }
 type Provider = BillingView["providers"][number];
-type EditorProps = { view: BillingView; provider?: Provider; busy: boolean; save: (v: BillingChange) => void };
-function RuleEditor({ view, provider: p, busy, save }: EditorProps) {
+/** `error`: why this editor's last save failed; what was entered stays. */
+type EditorProps = { view: BillingView; provider?: Provider; busy: boolean; save: (v: BillingChange) => void; error?: string };
+function RuleEditor({ view, provider: p, busy, save, error }: EditorProps) {
   const key = p?.id ?? "default";
   const initial = p?.override ?? view.rule;
   const [inherit, setInherit] = useState(!!p && !p.override);
@@ -187,6 +188,11 @@ function RuleEditor({ view, provider: p, busy, save }: EditorProps) {
             : "I accept that cancellation can be delayed or fail. Monitored spending can exceed my budgets with no guaranteed maximum."}
         </label>
       )}
+      {error && (
+        <Notice tone="danger" title="Not saved">
+          {error}
+        </Notice>
+      )}
       {changed && (
         <div className="billing-save">
           <Button variant="primary" type="submit" disabled={disabled || (!inherit && !valid) || (ack && !risk)}>
@@ -198,22 +204,36 @@ function RuleEditor({ view, provider: p, busy, save }: EditorProps) {
     </form>
   );
 }
+/**
+ * Usage & Billing. The page reads the billing state when it opens; the refresh in the header reads it again
+ * (PageRefresh). A refresh keeps what is being typed in an editor unless the saved settings changed, and a
+ * failed refresh or save keeps the page as it was and says why.
+ */
 export function BillingSettings() {
   const [view, setView] = useState<BillingView>();
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [loadError, setLoadError] = useState("");
+  // Which editor's save failed (null: the global defaults), and why.
+  const [saveError, setSaveError] = useState<{ provider: string | null; text: string }>();
   const reload = useCallback(async (signal?: AbortSignal) => {
     setBusy(true);
+    setLoading(true);
     try {
       const data = await api.billing(signal);
-      if (!signal?.aborted) {
-        setView(data);
-        setError("");
-      }
+      if (signal?.aborted) return false;
+      setView(data);
+      setLoadError("");
+      setSaveError(undefined);
+      return true;
     } catch (e) {
-      if (!signal?.aborted) setError((e as Error).message);
+      if (!signal?.aborted) setLoadError((e as Error).message);
+      return false;
     } finally {
-      if (!signal?.aborted) setBusy(false);
+      if (!signal?.aborted) {
+        setBusy(false);
+        setLoading(false);
+      }
     }
   }, []);
   useEffect(() => {
@@ -224,41 +244,46 @@ export function BillingSettings() {
   async function change(change: BillingChange) {
     if (busy) return;
     setBusy(true);
+    setSaveError(undefined);
     try {
       setView(await api.changeBilling(change));
-      setError("");
+      setLoadError("");
     } catch (e) {
-      setError((e as Error).message);
+      setSaveError({ provider: change.provider, text: (e as Error).message });
     } finally {
       setBusy(false);
     }
   }
-  if (error)
-    return (
-      <div className="ms-page">
-        <Notice
-          tone="danger"
-          actions={
-            <Button disabled={busy} onClick={() => reload()}>
-              Reload billing settings
-            </Button>
-          }
-        >
-          {error}
-        </Notice>
-      </div>
-    );
+  const refresh = (
+    <PageRefresh
+      label="Refresh usage and billing"
+      busy={loading}
+      disabled={busy}
+      refresh={() => reload()}
+      progress="Reading usage and billing…"
+      done="Usage and billing updated."
+    />
+  );
+  const problem = loadError && (
+    <Notice tone="danger" title="Usage and billing not updated">
+      {loadError}
+    </Notice>
+  );
   if (!view)
     return (
-      <p className="ui-footnote" role="status">
-        Loading billing settings…
-      </p>
+      <div className="ms-page billing-page">
+        {refresh}
+        {problem || <Footnote>Loading billing settings…</Footnote>}
+      </div>
     );
   const props = { view, busy, save: change };
+  const errorFor = (provider: string | null) => (saveError?.provider === provider ? saveError.text : undefined);
   const amount = (rule: Rule) =>
     rule.mode === "subscription" || rule.mode === "provider" ? "" : ` · $${dollars(rule.taskCents)} per task · $${dollars(rule.monthlyCents)} monthly`;
   return (
     <div className="ms-page billing-page" aria-busy={busy}>
+      {refresh}
+      {problem}
       {!view.editable && (
         <Notice tone="neutral" live={false}>
           Read only. Use the desktop app to change billing settings.
@@ -274,7 +299,7 @@ export function BillingSettings() {
         title="Global defaults"
         help="Each provider follows these settings unless it has an override. Provider Managed is available only as an override."
       >
-        <RuleEditor key={view.revision} {...props} />
+        <RuleEditor key={view.revision} {...props} error={errorFor(null)} />
       </Group>
       <Notice tone="info" live={false}>
         Provider Managed requires explicit permission under a supported provider. Its charges are outside the budget totals. External apps control their own
@@ -319,17 +344,12 @@ export function BillingSettings() {
                 {p.pending} pending{amount(r)}
               </p>
               {p.blocked && <Notice tone="warning">Paid starts paused pending reliable usage or settlement. A breached guarantee requires review.</Notice>}
-              <RuleEditor key={view.revision} {...props} provider={p} />
+              <RuleEditor key={view.revision} {...props} provider={p} error={errorFor(p.id)} />
             </Disclosure>
           );
         })}
       </Group>
-      <div className="billing-save">
-        <Button disabled={busy} onClick={() => reload()}>
-          Refresh
-        </Button>
-        <span className="ui-field-help">Usage is a snapshot. Agent Connector never buys credits.</span>
-      </div>
+      <Footnote>Usage is a snapshot. Agent Connector never buys credits.</Footnote>
     </div>
   );
 }

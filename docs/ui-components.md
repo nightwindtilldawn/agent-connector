@@ -29,7 +29,8 @@ or when an older control class (see [Adoption](#adoption)) appears in a new file
 - **Keyboard first.** Every control is reachable with Tab and shows `--color-focus-ring` as an outline on focus.
   Radio groups move with the arrow keys. Escape closes the innermost layer first: a tooltip, then a confirmation,
   then the dialog.
-- **Drafts survive.** A refresh replaces only what the engine reports. Text being typed in a field stays.
+- **Drafts survive.** A refresh replaces only what the engine reports. Text being typed in a field stays, and a
+  failed refresh or save leaves the page as it was.
 
 ## Design tokens
 
@@ -125,9 +126,39 @@ Import them from `./ui/index.ts`.
 | `Confirm` | A destructive or wide-reaching action | Asks in place, as a two-step action. Focus moves to Cancel and returns to the opener. Use `danger` when it deletes or revokes. |
 | `CopyField` | A path or command the owner copies | Shows the value in monospace with a small Copy button, and announces "Copied". |
 
-Page actions such as refresh go in the dialog header, just before Close, as an `IconButton` inside
-`SettingsHeaderActions` (exported from `Settings.tsx`). Never put a standalone page-level button at the bottom of
-a page.
+Page actions go in the dialog header, just before Close, as an `IconButton` inside `SettingsHeaderActions`
+(exported from `settingsParts.tsx`). A page's refresh is `PageRefresh` (below). Never put a standalone page-level
+button at the bottom of a page.
+
+### Page refresh
+
+A Settings page whose state changes outside it, such as agent status or usage, has one refresh: `PageRefresh`
+from `settingsParts.tsx`. Agents and Usage & Billing use it.
+
+```tsx
+<PageRefresh label="Refresh usage and billing" busy={loading} disabled={saving} refresh={reload}
+  progress="Reading usage and billing…" done="Usage and billing updated." />
+```
+
+- **Place.** It renders in the header, right before Close, at the same place on every page. The page draws no
+  other refresh button.
+- **On entry.** The page reads its state when it opens, without a click. Pass `busy` during every read, the first
+  one included, and the icon turns.
+- **Name and tooltip.** `label` says what is refreshed ("Refresh agent status"). It is the accessible name and the
+  tooltip.
+- **Announcements.** Screen readers hear `progress` while a read runs. After a refresh someone asked for, they
+  hear `done`.
+- **Drafts.** `refresh` resolves `true` once the page shows the new state. A refresh replaces only what the engine
+  reports. A field being edited keeps its draft unless the saved value itself changed. Key editors by the saved
+  revision, not by the read.
+- **Failure.** `refresh` resolves `false`. The page keeps everything it showed, drafts included, and shows a
+  danger `Notice` at the top titled "<what> not updated". The next refresh that succeeds removes the notice. A
+  failed first read shows the same notice, and the header refresh retries.
+- **Not now.** Pass `disabled` while another operation, such as a save, would race the read.
+
+A control that reloads only one section of a page, such as Shared Memory's "Refresh access", stays a `Button` in
+that section and names what it reloads. A page without `PageRefresh` may offer the retry in its load-failure
+`Notice` instead. `test/ui-components.test.ts` keeps the refresh icon and the header slot to `PageRefresh`.
 
 ### Tooltips
 
@@ -232,9 +263,15 @@ Every change to the interface is reviewed with screenshots:
    `node experiments/ui-components/capture.mjs --label after --checks --out <folder> [--electron <electron.exe>]`.
    This uses a private engine with synthetic data and writes every Settings page in light and dark, wide
    (1100px) and narrow (600px). It also writes the whole Agents page, Shared Memory with the Project Trusted
-   editor, and the refresh tooltip. Then it checks that the refresh button sits right before Close, that a
-   typed workspace survives a refresh, that Tab reaches refresh and shows its tooltip, that Escape closes the
-   tooltip before the dialog, and that nothing is wider than its panel. Paths under your profile and temporary
+   editor, and each page refresh's tooltip and failure notice. The window signs in as the desktop app does, so
+   Usage & Billing is editable, but nothing is ever saved. On Agents and Usage & Billing the checks confirm that:
+   - the refresh sits right before Close, and the page has no other refresh button;
+   - a draft (a typed workspace, an unsaved billing change) survives both a refresh and a failed one;
+   - a failed refresh shows its notice, and the next refresh that succeeds clears it;
+   - Tab reaches the refresh and shows its tooltip;
+   - Escape closes the tooltip before the dialog.
+
+   On every page they also confirm that nothing is wider than its panel. Paths under your profile and temporary
    folder are masked.
 2. Build the base revision into another folder (`--outDir`) and capture it with `--web <folder> --label before`.
    Compare the two sets side by side.
