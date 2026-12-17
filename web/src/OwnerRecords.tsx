@@ -3,6 +3,7 @@ import type { KnowledgeRevision } from "../../src/api-types.ts";
 import { Confirm } from "./settingsParts.tsx";
 import { api, ApiReadError, isTransientReadError } from "./api.ts";
 import { watchQuery } from "./watchQuery.ts";
+import { Actions, Button, Disclosure, Notice } from "./ui/index.ts";
 
 export function OwnerRecords({ enrollment, changes, intake }: { enrollment: string; changes: EventTarget; intake?: { id: string; name: string } }) {
   const [destination, setDestination] = useState("");
@@ -109,45 +110,49 @@ export function OwnerRecords({ enrollment, changes, intake }: { enrollment: stri
     }
   }
   return (
-    <section className="owner-records">
-      <h4>Owner submissions</h4>
-      {before && (
-        <button
-          type="button"
-          onClick={() => {
-            edit(null);
-            setBefore(undefined);
-          }}
-        >
-          Latest records
-        </button>
+    <section className="ui-group owner-records">
+      <h4 className="ui-group-title">Owner submissions</h4>
+      <p className="ui-group-help">Paste a shareable project excerpt. Its text is pinned to a SHA-256 digest.</p>
+      {(before || nextRecords) && (
+        <Actions>
+          {before && (
+            <Button
+              type="button"
+              onClick={() => {
+                edit(null);
+                setBefore(undefined);
+              }}
+            >
+              Latest records
+            </Button>
+          )}
+          {nextRecords && (
+            <Button
+              type="button"
+              onClick={() => {
+                edit(null);
+                setBefore(nextRecords);
+              }}
+            >
+              Older records
+            </Button>
+          )}
+        </Actions>
       )}
-      {nextRecords && (
-        <button
-          type="button"
-          onClick={() => {
-            edit(null);
-            setBefore(nextRecords);
-          }}
-        >
-          Older records
-        </button>
-      )}
-      <p>Paste a shareable project excerpt. Its text is pinned to a SHA-256 digest.</p>
-      {selected?.sharedCollection && <p>This record is shared with Claude. Authorized tasks can read the corrected text.</p>}
+      {selected?.sharedCollection && <p className="ui-group-help">This record is shared with Claude. Authorized tasks can read the corrected text.</p>}
       {!selected && intake && (
-        <label>
-          Record audience{" "}
-          <select value={destination === intake.id ? destination : ""} disabled={busy} onChange={(e) => setDestination(e.target.value)}>
+        <label className="ui-field">
+          Record audience
+          <select className="ui-input" value={destination === intake.id ? destination : ""} disabled={busy} onChange={(e) => setDestination(e.target.value)}>
             <option value="">Owner only</option>
             <option value={intake.id}>Claude task collection · {intake.name}</option>
           </select>
         </label>
       )}
       {rows.length > 0 && (
-        <label>
-          Recent records{" "}
-          <select value={selected?.item ?? ""} disabled={busy} onChange={(e) => edit(rows.find((r) => r.item === e.target.value) ?? null)}>
+        <label className="ui-field">
+          Recent records
+          <select className="ui-input" value={selected?.item ?? ""} disabled={busy} onChange={(e) => edit(rows.find((r) => r.item === e.target.value) ?? null)}>
             <option value="">New submission</option>
             {rows.map((row) => (
               <option key={row.item} value={row.item}>
@@ -157,9 +162,10 @@ export function OwnerRecords({ enrollment, changes, intake }: { enrollment: stri
           </select>
         </label>
       )}
-      <label>
+      <label className="ui-field">
         Excerpt (up to 4,000 characters)
         <textarea
+          className="ui-input"
           value={body}
           maxLength={4000}
           disabled={busy}
@@ -171,9 +177,10 @@ export function OwnerRecords({ enrollment, changes, intake }: { enrollment: stri
         />
       </label>
       {selected && (
-        <label>
+        <label className="ui-field">
           Reason for correction (up to 500 characters)
           <input
+            className="ui-input"
             value={grounds}
             maxLength={500}
             disabled={busy}
@@ -185,10 +192,10 @@ export function OwnerRecords({ enrollment, changes, intake }: { enrollment: stri
           />
         </label>
       )}
-      <div>
-        <button type="button" disabled={busy || !!loadError || !body.trim() || (!!selected && !grounds.trim())} onClick={() => save()}>
+      <Actions>
+        <Button type="button" disabled={busy || !!loadError || !body.trim() || (!!selected && !grounds.trim())} onClick={() => save()}>
           {selected ? "Apply correction" : "Save submission"}
-        </button>
+        </Button>
         {selected && (
           <Confirm
             key={selected.id}
@@ -200,7 +207,7 @@ export function OwnerRecords({ enrollment, changes, intake }: { enrollment: stri
             onConfirm={() => save(true)}
           />
         )}
-      </div>
+      </Actions>
       {current && (
         <div className="ms-panel">
           {current.sharedWithSessions ? (
@@ -231,17 +238,20 @@ export function OwnerRecords({ enrollment, changes, intake }: { enrollment: stri
         </div>
       )}
       {(history.length > 0 || older) && (
-        <details>
-          <summary>Revision history ({history.length} shown)</summary>
-          {older && (
-            <button type="button" onClick={() => setOlder(undefined)}>
-              Latest revisions
-            </button>
-          )}
-          {nextHistory && (
-            <button type="button" onClick={() => setOlder(nextHistory)}>
-              Older revisions
-            </button>
+        <Disclosure summary={`Revision history (${history.length} shown)`}>
+          {(older || nextHistory) && (
+            <Actions>
+              {older && (
+                <Button type="button" onClick={() => setOlder(undefined)}>
+                  Latest revisions
+                </Button>
+              )}
+              {nextHistory && (
+                <Button type="button" onClick={() => setOlder(nextHistory)}>
+                  Older revisions
+                </Button>
+              )}
+            </Actions>
           )}
           <ol>
             {history.map((r) => (
@@ -254,24 +264,28 @@ export function OwnerRecords({ enrollment, changes, intake }: { enrollment: stri
               </li>
             ))}
           </ol>
-        </details>
+        </Disclosure>
       )}
       {loadError && (
-        <p role="alert">
-          {loadError}{" "}
-          <button
-            type="button"
-            onClick={() => {
-              setOlder(undefined);
-              setBefore(undefined);
-              setVersion((v) => v + 1);
-            }}
-          >
-            Refresh latest
-          </button>
-        </p>
+        <Notice
+          tone="danger"
+          actions={
+            <Button
+              type="button"
+              onClick={() => {
+                setOlder(undefined);
+                setBefore(undefined);
+                setVersion((v) => v + 1);
+              }}
+            >
+              Refresh latest
+            </Button>
+          }
+        >
+          {loadError}
+        </Notice>
       )}
-      {error && <p role="alert">{error}</p>}
+      {error && <Notice tone="danger">{error}</Notice>}
     </section>
   );
 }

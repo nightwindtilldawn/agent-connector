@@ -3,6 +3,7 @@ import type { SessionMemoryPair, SessionMemoryView } from "../../src/api-types.t
 import { api, ApiWriteError } from "./api.ts";
 import { AccessHistory, permissions, ProjectTrust } from "./ProjectTrust.tsx";
 import { Confirm, Group, providerName } from "./settingsParts.tsx";
+import { Actions, Button, Checkbox, Disclosure, Notice } from "./ui/index.ts";
 import { watchQuery } from "./watchQuery.ts";
 
 function Identity({ session, root }: { session: SessionMemoryPair; root?: string }) {
@@ -48,30 +49,30 @@ function ReviewRequest({
       <div>
         <Identity session={pending} root={root} />
       </div>
-      <label>
-        <input type="checkbox" checked={read} onChange={(e) => setRead(e.target.checked)} /> Read shared excerpts and unverified free text from other agents.
-      </label>
-      <label>
-        <input type="checkbox" checked={contribute} onChange={(e) => setContribute(e.target.checked)} /> Contribute unverified findings. Free text, including
-        pasted material, becomes visible to this project's readers.
-      </label>
+      <Checkbox consent checked={read} onChange={(e) => setRead(e.target.checked)} label="Read shared excerpts and unverified free text from other agents." />
+      <Checkbox
+        consent
+        checked={contribute}
+        onChange={(e) => setContribute(e.target.checked)}
+        label="Contribute unverified findings. Free text, including pasted material, becomes visible to this project's readers."
+      />
       <div className="ms-help">
         Access stays with this project when the shell changes folders. Each session needs approval. Keep private material out. A shared relay relies on client
         routing. It cannot identify individual workers. Forwarding or misrouting can expose records or misattribute findings. Decline forwarded codes and
         channels open to unrelated callers.
       </div>
-      <label>
-        <input type="checkbox" checked={trusted} onChange={(e) => setTrusted(e.target.checked)} /> I confirmed the code in this local session and trust its
-        client routing, provider, transcript, hooks and all workers using this channel with project data.
-      </label>
-      <div className="ms-actions">
-        <button className="ms-button" type="button" onClick={cancel}>
-          Cancel
-        </button>
-        <button className="ms-button primary" type="button" disabled={!trusted || (!read && !contribute)} onClick={() => allow(read, contribute)}>
+      <Checkbox
+        consent
+        checked={trusted}
+        onChange={(e) => setTrusted(e.target.checked)}
+        label="I confirmed the code in this local session and trust its client routing, provider, transcript, hooks and all workers using this channel with project data."
+      />
+      <Actions align="end">
+        <Button onClick={cancel}>Cancel</Button>
+        <Button variant="primary" disabled={!trusted || (!read && !contribute)} onClick={() => allow(read, contribute)}>
           Allow selected access
-        </button>
-      </div>
+        </Button>
+      </Actions>
     </fieldset>
   );
 }
@@ -184,13 +185,13 @@ export function SessionMemory({ enrollment, changes, root, available }: { enroll
               Ask the agent to call <code>project_memory_request</code> in the intended session. Compare the session ID and enter its code within five minutes.
             </p>
           )}
-          <button type="button" className="ms-button" disabled={busy} onClick={refresh}>
+          <Button disabled={busy} onClick={refresh}>
             Refresh access
-          </button>
+          </Button>
         </div>
-        {failed && <p role="alert">Shared Memory could not be loaded. Refresh access to try again.</p>}
+        {failed && <Notice tone="danger">Shared Memory could not be loaded. Refresh access to try again.</Notice>}
         {available && view?.recordsUnavailable && (
-          <p role="alert">Shared records could not be listed. You can still revoke session access. Refresh access to try again.</p>
+          <Notice tone="danger">Shared records could not be listed. You can still revoke session access. Refresh access to try again.</Notice>
         )}
         {!automatic &&
           (pending && canPair ? (
@@ -214,7 +215,7 @@ export function SessionMemory({ enrollment, changes, root, available }: { enroll
                 <label className="ms-field">
                   Session code
                   <input
-                    className="ms-input"
+                    className="ui-input"
                     type="text"
                     autoComplete="off"
                     spellCheck={false}
@@ -225,9 +226,9 @@ export function SessionMemory({ enrollment, changes, root, available }: { enroll
                     onChange={(e) => setCode(e.target.value)}
                   />
                 </label>
-                <button type="submit" className="ms-button" disabled={busy || !canPair || !/^[0-9a-f]{12}$/.test(normalized)}>
+                <Button type="submit" disabled={busy || !canPair || !/^[0-9a-f]{12}$/.test(normalized)}>
                   Check session
-                </button>
+                </Button>
               </form>
             )
           ))}
@@ -249,14 +250,13 @@ export function SessionMemory({ enrollment, changes, root, available }: { enroll
                 {permissions(g)} · {g.source === "project" ? "Inherited from project" : "Paired manually"}
               </span>
             </div>
-            <button
-              className="ms-button danger-quiet"
-              type="button"
+            <Button
+              variant="danger-quiet"
               disabled={busy}
               onClick={() => change(g.source === "project" ? { action: "exclude", agent: g.agent, sessionId: g.sessionId } : { action: "revoke", id: g.id })}
             >
               Revoke access
-            </button>
+            </Button>
           </div>
         ))}
         {view && <AccessHistory key={"history-" + policyKey} view={view} editable={canPair} busy={busy} change={change} />}
@@ -270,10 +270,15 @@ export function SessionMemory({ enrollment, changes, root, available }: { enroll
           {view && !view.recordsUnavailable && !view.rows.length && <p className="ms-empty">No shared records on this page.</p>}
           {!view?.recordsUnavailable &&
             view?.rows.map((row) => (
-              <details className="ms-item ms-item-block" key={row.shareId}>
-                <summary>
-                  <strong>{row.kind === "owner" ? "Owner excerpt" : "Agent contribution"} · Unverified</strong> · <bdi>{row.body.slice(0, 90)}</bdi>
-                </summary>
+              <Disclosure
+                className="ms-item ms-item-block"
+                key={row.shareId}
+                summary={
+                  <>
+                    <strong>{row.kind === "owner" ? "Owner excerpt" : "Agent contribution"} · Unverified</strong> · <bdi>{row.body.slice(0, 90)}</bdi>
+                  </>
+                }
+              >
                 <p className="evidence-quote" dir="auto">
                   {row.body}
                 </p>
@@ -304,20 +309,20 @@ export function SessionMemory({ enrollment, changes, root, available }: { enroll
                   }
                   onConfirm={() => change({ action: "hide", revision: row.revision, digest: row.digest, shareId: row.shareId })}
                 />
-              </details>
+              </Disclosure>
             ))}
-          <div className="ms-actions">
+          <Actions align="end">
             {before && (
-              <button type="button" className="ms-button" disabled={busy} onClick={() => page(null)}>
+              <Button disabled={busy} onClick={() => page(null)}>
                 Latest shared records
-              </button>
+              </Button>
             )}
             {!view?.recordsUnavailable && view?.next && (
-              <button type="button" className="ms-button" disabled={busy} onClick={() => page(view.next)}>
+              <Button disabled={busy} onClick={() => page(view.next)}>
                 Older shared records
-              </button>
+              </Button>
             )}
-          </div>
+          </Actions>
         </Group>
       )}
     </div>

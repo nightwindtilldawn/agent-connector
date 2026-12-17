@@ -18,6 +18,17 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Added
 
+- **One interface component system.** `web/src/ui/` holds the shared buttons, icon buttons with tooltips,
+  switches, checkboxes, segmented controls, choice lists, text, folder and number fields, settings rows and
+  groups, cards, disclosures, notices, badges, status lists, confirmations and copy fields. `web/src/ui/tokens.css`
+  holds the design tokens for type, spacing, control heights, radius, borders, focus, motion and elevation. New
+  pages and providers compose these. [The guide](docs/ui-components.md) says which to use when and how to add one,
+  and `test/ui-components.test.ts` keeps new code from adding parallel controls.
+  `experiments/ui-components/capture.mjs` photographs every Settings page in light and dark, wide and narrow, for
+  review. It uses synthetic data, signs in as the desktop app does and never saves anything. It also runs the
+  keyboard and layout checks, and checks every page refresh, including one that fails. Merged in PR #196,
+  2026-12-17.
+
 - Added [local Grok recovery qualification](experiments/grok-acp/README.md#recovery-and-capabilities) across engine restarts with scripted messages, task offers and review checks. A recovered conversation gets a fresh address and remains ineligible to review its earlier work. Hosted turns and recovery remain disabled.
 
 - **Create & Join Workstream** in a top-level session’s Details creates a workstream and saves the owner’s
@@ -451,6 +462,38 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 - `experiments/run-plan-survey/survey.ts` counts what the Plan panel would show for the owner's recent Claude Code and Codex sessions. It prints numbers only.
 
 ### Changed
+
+- **Settings looks and works the same on every page.** General, Conversations, Notifications, Agents, Usage &
+  Billing, Messaging and Knowledge, including Shared Memory and Project Trusted, now use the shared components
+  above. Settings no longer uses the old `set-*` controls. The older `ms-*` class names that markup still uses share
+  their rules with the `ui-*` ones, and unused ones were removed. Behaviour, wording, the main sidebar and the top
+  bar are unchanged. Merged in PR #196, 2026-12-17.
+  - **Knowledge:** owner records, evidence search, Claude tasks and observations now use the shared checkboxes,
+    disclosures, field labels, notices and action spacing, like Shared Memory and Project Trusted. Every Knowledge
+    form, check and live message works as before.
+  - **Agents:** the **Check again** button at the bottom is gone. A refresh button in the page header, just before
+    Close, re-reads every agent's state, with a tooltip and a spinner while it works. Entering the page still
+    refreshes it automatically. A refresh keeps whatever you were typing, such as a workspace folder or review
+    limits. If any part of a refresh fails (agent hooks, integrations or launched sessions), whatever it could read
+    is shown, the rest keeps its last known state, and a notice says so. It is never announced as updated. Every
+    agent card has the same layout. A card shows **Needs attention** only when something does, and explanations,
+    paths and commands sit under **Integration details**.
+  - **Usage & Billing:** the **Refresh** button at the bottom is gone. The page uses the same header refresh as
+    Agents. A change you haven't saved survives a refresh. A failed refresh keeps the page and says so in a notice.
+    A failed save now shows its reason in the editor you saved from and keeps what you entered; before, the error
+    replaced the whole page. Every Settings page that refreshes uses this one pattern, `PageRefresh`. The guide
+    explains when to use it.
+  - **Grok Build:** the workspace field shows a folder icon. Open and Close session sit beside it with the same
+    spacing as every other action. Review limits fold into one line (6 turns · 30 min total), with how they work
+    on request, and the four limits are in two columns.
+  - **Keyboard:** the first Escape closes a tooltip or cancels an open confirmation, returning focus to its button,
+    and only the next closes Settings. In segmented controls and choice lists, the arrow keys move the selection
+    and Tab leaves the group.
+  - Every switch shows its state (On or Off), and a disabled switch keeps a visible outline in the dark theme.
+    Number fields announce their unit and allowed range. With reduced motion, nothing spins: a busy icon dims
+    instead.
+  - Spacing and timing in the shared stylesheet come only from the design tokens, and a test checks it. Two tokens
+    were added: `--space-2-5` (10px) and `--duration-spin`.
 
 - **Workbench sidebar: sessions grouped by project.** A session with no workstream is listed under its project, in
   a **General sessions** group, and **Unassigned** holds only sessions no project is known for (or that you placed
