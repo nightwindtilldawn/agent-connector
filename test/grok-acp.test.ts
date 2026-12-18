@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
-import { linkSync, renameSync, unlinkSync, realpathSync, mkdtempSync, rmdirSync, writeFileSync } from "node:fs";
+import { linkSync, renameSync, unlinkSync, realpathSync, mkdtempSync, mkdirSync, rmSync, rmdirSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { GrokRecovery, sameGrokConversation } from "../src/grok-recovery.ts";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
@@ -658,13 +660,13 @@ test("owner prepaid launch confirmation is time-limited and claimed once across 
   assert.deepEqual(claims.filter(Boolean), [{ codexSession: confirmation.codexSession, text: confirmation.text, expiresAt: confirmation.expiresAt }]);
 });
 
-function permissionFor(f: Awaited<ReturnType<typeof setup>>, n: number, file: string) {
+function permissionFor(f: Pick<Awaited<ReturnType<typeof setup>>, "send" | "prompts">, n: number, file: string, remote = REMOTE) {
   const tool = { version: 1, name: "read_file", namespace: "grok_build", kind: "read", read_only: true };
   const toolCallId = "call_" + n;
   f.send({
     method: "session/update",
     params: {
-      sessionId: REMOTE,
+      sessionId: remote,
       _meta: f.prompts.at(-1)!.params._meta,
       update: { sessionUpdate: "tool_call", toolCallId, title: "read_file", rawInput: { target_file: file }, _meta: { "x.ai/tool": tool } },
     },
@@ -673,13 +675,13 @@ function permissionFor(f: Awaited<ReturnType<typeof setup>>, n: number, file: st
     id: n,
     method: "session/request_permission",
     params: {
-      sessionId: REMOTE,
+      sessionId: remote,
       toolCall: {
         toolCallId,
         title: "Read `" + file + "`",
         kind: "read",
         rawInput: { variant: "ReadFile", target_file: file },
-        _meta: { "x.ai/tool": { ...tool, input: { path: file } }, "x.ai/requestingSessionId": REMOTE },
+        _meta: { "x.ai/tool": { ...tool, input: { path: file } }, "x.ai/requestingSessionId": remote },
       },
       options: [
         { kind: "allow_always", optionId: "unsafe" },
@@ -688,6 +690,148 @@ function permissionFor(f: Awaited<ReturnType<typeof setup>>, n: number, file: st
     },
   });
 }
+test("scripted ACP restart rotates routes, drops read grants and persists revocation of the old route", async (t) => {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), "acp-restart-")));
+  const workspace = join(root, "workspace");
+  mkdirSync(workspace);
+  const file = join(workspace, "guide.txt");
+  writeFileSync(file, "generated");
+  const nativeId = randomUUID();
+  const reopen = () => {
+    const db = openDb(join(root, "ledger.sqlite"));
+    const access = new AgentAccess(db);
+    const store = new GrokRecovery(root, "fixture", access);
+    return { db, access, store };
+  };
+  let state = reopen();
+  let close = () => {};
+  t.after(() => {
+    close();
+    state.db.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+  const restart = () => {
+    close();
+    state.db.close();
+    state = reopen();
+  };
+  async function connect(recovering: boolean) {
+    const { db, access, store } = state;
+    const recover = recovering ? store.load(workspace, store.candidate()!.token) : undefined;
+    const input = new PassThrough(),
+      output = new PassThrough(),
+      requests = new Requests();
+    const prompts: Awaited<ReturnType<typeof setup>>["prompts"] = [];
+    const answers: unknown[] = [];
+    const send = (fields: object) => output.write(JSON.stringify({ jsonrpc: "2.0", ...fields }) + "\n");
+    input.on("data", (chunk) => {
+      const msg = JSON.parse(chunk.toString());
+      const { id, method, params } = msg;
+      if (method === "initialize") return send({ id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true } } });
+      if (method === "session/new" || method === "session/load") {
+        assert.equal(method, recovering ? "session/load" : "session/new");
+        assert.deepEqual(params, { cwd: workspace, mcpServers: [], ...(recovering ? { sessionId: nativeId } : {}) });
+        return send({
+          id,
+          result: {
+            sessionId: nativeId,
+            models: { currentModelId: "fixture" },
+            _meta: {
+              sessionId: nativeId,
+              "x.ai/sessionDetail": { sessionId: nativeId, cwd: workspace, currentModelId: "fixture" },
+              "x.ai/resumeQuality": { replay_disposition: "full" },
+            },
+          },
+        });
+      }
+      if (method === "session/prompt") {
+        assert.equal(params.sessionId, nativeId);
+        prompts.push(msg);
+      } else answers.push(msg);
+    });
+    const client = await scriptedGrokSession({
+      input,
+      output,
+      requests,
+      db,
+      access,
+      workspace,
+      recover,
+      expectedModel: "fixture",
+      checkpoint: (v) => store.save(v),
+    });
+    close = client.close;
+    const agent = client.integration;
+    const [session] = await agent.sessions!.list!();
+    const id = session.sessionId;
+    return {
+      agent,
+      id,
+      send,
+      prompts,
+      answers,
+      requests,
+      ask: async (text: string) => {
+        assert.ok("id" in (await agent.replies!.send(id, text)));
+        assert.equal(prompts.at(-1)!.params.prompt[0].text, text);
+      },
+    };
+  }
+  const first = await connect(false);
+  await first.ask("read");
+  permissionFor(first, 41, file, nativeId);
+  const card = first.requests.list()[0];
+  assert.ok(card.sessionRead);
+  assert.equal(first.requests.decide(card.id, { kind: "always" }), undefined);
+  assert.deepEqual(first.answers.at(-1), { id: 41, jsonrpc: "2.0", result: { outcome: { outcome: "selected", optionId: "one" } } });
+  first.send({ id: first.prompts[0].id, result: { stopReason: "end_turn" } });
+  await setImmediate();
+  const oldToken = state.store.candidate()!.token;
+  restart();
+  const next = await connect(true);
+  assert.notEqual(next.id, first.id);
+  assert.ok(sameGrokConversation("grok-acp:" + first.id, "grok-acp:" + next.id));
+  assert.equal((await next.agent.sessions!.eligibility(first.id)).ok, false);
+  assert.throws(() => state.store.load(workspace, oldToken));
+  await next.ask("ping");
+  next.send({
+    method: "session/update",
+    params: {
+      sessionId: nativeId,
+      _meta: next.prompts[0].params._meta,
+      update: {
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: "pong" },
+      },
+    },
+  });
+  assert.equal(next.agent.workbench!.conversation!(next.id, 10)?.at(-1)?.text, "pong");
+  permissionFor(next, 42, file, nativeId);
+  const waiting = next.requests.list()[0];
+  assert.ok(waiting.sessionRead);
+  assert.equal(next.answers.length, 0);
+  const stop = await next.agent.interrupt!.request(next.id);
+  assert.ok("id" in stop);
+  assert.deepEqual(next.answers.at(-1), { jsonrpc: "2.0", method: "session/cancel", params: { sessionId: nativeId } });
+  next.send({ id: next.prompts[0].id, result: { stopReason: "cancelled" } });
+  await setImmediate();
+  assert.equal(next.agent.interrupt!.status(next.id, stop.id)?.state, "stopped");
+  assert.equal(next.requests.list().length, 0);
+  await next.ask("read again");
+  permissionFor(next, 43, file, nativeId);
+  assert.equal(next.requests.list().length, 1);
+  state.access.revoke({ kind: "session", agent: "grok-acp", sessionId: first.id });
+  await setImmediate();
+  assert.equal(next.requests.list().length, 0);
+  assert.ok("error" in (await next.agent.replies!.send(next.id, "blocked")));
+  assert.equal(next.prompts.length, 2);
+  restart();
+  assert.throws(() => state.store.load(workspace, state.store.candidate()!.token), /revoked/);
+  state.store.forget();
+  restart();
+  assert.equal(state.store.candidate(), undefined);
+});
+
 test("an exact native read grant lasts for this session only, rechecks file identity and never installs a provider rule", async (t) => {
   const f = await setup(t);
   const root = realpathSync.native(f.session.workspace!);

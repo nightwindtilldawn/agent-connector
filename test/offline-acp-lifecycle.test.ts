@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { PassThrough } from "node:stream";
 import { test } from "node:test";
-import { checkLifecycle } from "../experiments/provider-qualification/acp-lifecycle.ts";
+import { checkLifecycle, checkPersistence } from "../experiments/provider-qualification/acp-lifecycle.ts";
 
 const workspace = process.cwd();
 const evidence = {
@@ -82,3 +82,115 @@ test("provider errors stay private and end the check before another request", as
   await assert.rejects(f.run(), { message: "Session creation refused" });
   assert.deepEqual(f.methods, ["initialize", "session/new"]);
 });
+
+function restartFixture(fault = "") {
+  const methods: string[][] = [];
+  const id = "generated";
+  let cleanups = 0;
+  const run = () =>
+    checkPersistence(
+      async (exercise) => {
+        const input = new PassThrough(),
+          output = new PassThrough();
+        const calls: string[] = [];
+        const phase = methods.push(calls);
+        input.on("data", (chunk) => {
+          const { id: request, method, params } = JSON.parse(chunk.toString());
+          calls.push(method);
+          let result: object;
+          switch (method) {
+            case "initialize":
+              result = {
+                protocolVersion: 1,
+                agentCapabilities: {
+                  loadSession: fault !== "no load",
+                  sessionCapabilities: {
+                    close: {},
+                    list: fault === "no list" ? false : {},
+                    resume: fault === "no resume" ? null : {},
+                  },
+                },
+              };
+              break;
+            case "session/new":
+              assert.deepEqual(params, { cwd: workspace, mcpServers: [] });
+              result = { sessionId: phase === 1 || fault === "reuse" ? id : "fresh", cwd: workspace };
+              break;
+            case "session/list":
+              assert.deepEqual(params, { cwd: workspace });
+              result = {
+                complete: fault !== "partial",
+                nextCursor: fault === "paged" ? "more" : undefined,
+                sessions:
+                  (fault === "creation only" ? phase !== 1 : phase < 3) || fault === "absent"
+                    ? []
+                    : [{ sessionId: fault === "foreign" ? "other" : id, cwd: fault === "directory" ? "outside" : workspace }],
+              };
+              break;
+            case "session/load":
+            case "session/resume":
+              assert.deepEqual(params, { cwd: workspace, sessionId: id, mcpServers: [] });
+              if (fault === "callback") output.write(JSON.stringify({ jsonrpc: "2.0", method: "session/request_permission", id: 1, params: {} }) + "\n");
+              result = { sessionId: fault === "changed" ? "other" : id, confirmed: fault !== "unconfirmed" };
+              break;
+            case "session/close":
+              assert.deepEqual(params, { sessionId: phase === 4 && calls.length === 6 ? "fresh" : id });
+              result = { closed: fault !== "close" };
+              break;
+            default:
+              assert.fail("Forbidden method");
+          }
+          output.write(JSON.stringify({ jsonrpc: "2.0", id: request, result }) + "\n");
+        });
+        try {
+          await exercise(input, output);
+        } finally {
+          assert.ok(output.destroyed);
+          cleanups++;
+        }
+        if (fault === "cleanup") throw Error("cleanup failed");
+      },
+      workspace,
+      { ...evidence, restored: (r, expected) => expected === id && r.confirmed === true, completeList: (r) => r.complete === true },
+    );
+  return { run, methods, cleanups: () => cleanups };
+}
+
+test("offline restart check tracks discovery separately from reopening and ends a resident session without close", async () => {
+  const f = restartFixture();
+  assert.deepEqual(await f.run(), { listedAtCreation: false, listedAfterClose: false, listedAfterReloadAndClose: true, listedAfterProcessStop: true });
+  assert.deepEqual(f.methods, [
+    ["initialize", "session/new", "session/list", "session/close"],
+    ["initialize", "session/list", "session/load", "session/close"],
+    ["initialize", "session/list", "session/resume"],
+    ["initialize", "session/list", "session/load", "session/close", "session/new", "session/close"],
+  ]);
+  assert.equal(f.cleanups(), 4);
+});
+for (const fault of [
+  "no list",
+  "no load",
+  "no resume",
+  "absent",
+  "creation only",
+  "partial",
+  "paged",
+  "foreign",
+  "directory",
+  "changed",
+  "unconfirmed",
+  "callback",
+  "close",
+  "reuse",
+  "cleanup",
+]) {
+  test("offline restart refuses " + fault, async () => {
+    const f = restartFixture(fault);
+    await assert.rejects(
+      f.run(),
+      /Missing discovery|Native discovery|Unexpected discovery|Unverified recovered|Unexpected ACP|Unconfirmed native|Unverified native|cleanup failed/,
+    );
+    assert.equal(f.cleanups(), f.methods.length);
+    if (fault === "cleanup") assert.equal(f.cleanups(), 1);
+  });
+}
