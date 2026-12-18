@@ -145,6 +145,7 @@ try {
         meta?.sessionId === id &&
         detail?.sessionId === id &&
         detail.cwd === home &&
+        (meta.currentWorkingDirectory === undefined || meta.currentWorkingDirectory === home) &&
         result.models?.currentModelId === model &&
         detail.currentModelId === model &&
         meta["x.ai/session/turnCount"] === 0
