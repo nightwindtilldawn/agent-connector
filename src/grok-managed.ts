@@ -1,5 +1,6 @@
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
-import { mkdtemp, realpath, rm, rmdir, stat } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { copyFile, mkdir, mkdtemp, realpath, rm, rmdir, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import { checkLimits, DEFAULT_LIMITS, type SessionLimits } from "./session-limits.ts";
@@ -7,26 +8,22 @@ import type { AgentAccess } from "./messaging/access.ts";
 import type { Db } from "./db.ts";
 import type { Requests } from "./requests.ts";
 import type { AgentIntegration, Integrations } from "./messaging/integration.ts";
-import { managedGrokSession } from "./messaging/integrations/grok-acp.ts";
+import { HOSTED_BLOCK, managedGrokSession } from "./messaging/integrations/grok-acp.ts";
 import { fileSha256 } from "./knowledge/qualified-builds.ts";
-import { prepareGrokJob, spawnGrokClient, stopManagedGrokChild } from "./grok-process.ts";
+import { prepareGrokJob, removeGrokProfile, spawnGrokClient, stopManagedGrokChild } from "./grok-process.ts";
 export { stopManagedGrokChild } from "./grok-process.ts";
 
 export const GROK_BUILD = {
   version: "2.0.15",
   sha256: "7e3a8ac96523761f5ff05165f5dd274b6840a21a1822f165cd8725e20842ab91",
-  model: "grok-4.7",
 };
-// The pinned client cannot prove the effective wallet, grants, automatic funding
-// or fallback route. A cap field or an owner file cannot qualify this connection.
-export const HOSTED_BLOCK =
-  "Hosted Grok turns and history recovery are disabled pending separate qualification and owner approval. Session discovery and close remain available.";
+export { HOSTED_BLOCK };
 
 /** What Settings shows for the launcher (src/session-launcher.ts). */
 export const GROK_LAUNCH = {
   id: "grok-acp",
   name: "Grok Build",
-  help: `${HOSTED_BLOCK} Grok can read outside the workspace without an approval card. Use an isolated account with restricted file access.`,
+  help: `${HOSTED_BLOCK} The selected folder labels the connection. The launcher grants no workspace access. Files shared with all Windows app packages may still be readable.`,
 };
 export const grokLaunchExecutable = () =>
   process.env.AGENT_CONNECTOR_GROK_ACP_EXE ??
@@ -53,6 +50,7 @@ export function startManagedGrok(options: {
     scratch: string | undefined;
   let stopping: Promise<void> | undefined;
   let preparing: Promise<string> | undefined;
+  let profile: string | undefined;
   let stopped = false;
   let launchError: Error | undefined;
   function stop() {
@@ -68,7 +66,11 @@ export function startManagedGrok(options: {
         if (scratch) {
           if ((await realpath(scratch)) !== scratch || dirname(scratch) !== (await realpath(tmpdir())))
             throw new Error("The managed Grok temporary directory changed.");
-          await rm(scratch, { recursive: true, force: true });
+          if (profile) {
+            await removeGrokProfile(await preparing!, profile);
+            profile = undefined;
+          }
+          await rm(scratch, { recursive: true, force: true, maxRetries: 5 });
         }
         stopped = true;
       })
@@ -87,10 +89,7 @@ export function startManagedGrok(options: {
     const exe = await realpath(options.executable).catch(() => {
       throw new Error(`Install the qualified Grok Build ${GROK_BUILD.version} executable at ${options.executable}.`);
     });
-    if (!(await stat(workspace)).isDirectory() || (await fileSha256(exe)) !== GROK_BUILD.sha256)
-      throw new Error("The workspace or pinned Grok Build executable is unavailable.");
-    const home = join(process.env.LOCALAPPDATA!, "AgentConnector", "GrokQualification");
-    if (!(await stat(join(home, ".grok")).catch(() => undefined))?.isDirectory()) throw new Error("The dedicated Grok profile is unavailable.");
+    if (!(await stat(workspace)).isDirectory()) throw new Error("The workspace is unavailable.");
     if (closing) return;
     const temp = await mkdtemp(join(await realpath(tmpdir()), "ac-grok-"));
     if (closing) {
@@ -98,32 +97,42 @@ export function startManagedGrok(options: {
       return;
     }
     scratch = temp;
+    const home = join(temp, "home");
+    const staged = join(temp, "bin", "grok.exe");
+    const socket = join(home, "leader.sock");
+    const modelTurns = limits.modelTurns;
+    // Hash the private copy we actually start. Only the empty home is writable
+    // by the container. Never grant it access to the install or selected folder.
+    preparing = (async () => {
+      await mkdir(join(temp, "bin"));
+      await copyFile(exe, staged);
+      if ((await fileSha256(staged)) !== GROK_BUILD.sha256) throw Error("The pinned Grok Build executable is unavailable.");
+      await mkdir(join(home, ".grok"), { recursive: true });
+      return prepareGrokJob(temp);
+    })();
+    const helper = await preparing;
     const env = {
       SystemRoot: process.env.SystemRoot,
       WINDIR: process.env.WINDIR,
-      PATH: process.env.PATH,
+      PATH: join(process.env.SystemRoot!, "System32"),
       HOME: home,
       USERPROFILE: home,
       GROK_HOME: join(home, ".grok"),
-      APPDATA: join(home, "Roaming"),
-      LOCALAPPDATA: join(home, "Local"),
-      XDG_CONFIG_HOME: join(home, "config"),
-      XDG_DATA_HOME: join(home, "data"),
-      TEMP: temp,
-      TMP: temp,
+      APPDATA: home,
+      LOCALAPPDATA: home,
+      XDG_CONFIG_HOME: home,
+      XDG_DATA_HOME: home,
+      TEMP: home,
+      TMP: home,
+      GROK_DISABLE_AUTOUPDATER: "1",
     };
-    const socket = join(temp, "leader.sock");
-    const modelTurns = limits.modelTurns;
-    preparing = prepareGrokJob(temp);
-    const helper = await preparing;
     if (closing) return;
+    profile = randomUUID();
     child = spawnGrokClient(
       helper,
-      exe,
+      staged,
       [
         "--no-auto-update",
-        "--model",
-        GROK_BUILD.model,
         "--max-turns",
         String(modelTurns),
         "--permission-mode",
@@ -137,6 +146,7 @@ export function startManagedGrok(options: {
         socket,
       ],
       { cwd: temp, env },
+      profile,
     );
     child.on("error", (error) => {
       launchError ??= error;
@@ -147,7 +157,6 @@ export function startManagedGrok(options: {
       workspace,
       db: options.db,
       requests: options.requests,
-      relay: { child, dataDir: options.dataDir },
       register: (integration) => {
         const enrolled = { ...integration, billing: { provider: "grok", note: HOSTED_BLOCK } };
         unregister = options.integrations.enroll(enrolled);
@@ -157,10 +166,8 @@ export function startManagedGrok(options: {
       ownerDecisionMs: limits.approvalMs,
       windowMs: limits.windowMs,
       modelTurns,
-      expectedModel: GROK_BUILD.model,
       access: options.access,
       signal: lifetime.signal,
-      beforeTurn: async () => HOSTED_BLOCK,
       changed: options.changed,
       disconnected: () => {
         if (!closing) void stop().catch((e) => console.error("[managed Grok] Disconnect cleanup failed", e.message));

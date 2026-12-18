@@ -257,7 +257,7 @@ const quotas = new Quotas(
 // before it reads a log, polls the ledger, or tells a plugin it's watching.
 const deployment = workbenchReadDeployment(config.dataDir, process.argv.slice(2));
 // Sessions the owner can open from Settings: a launcher per integration that has one, the page asks for the list.
-// This launcher uses the hosted profile. Never attach a recovery store or load history here.
+// This launcher only checks the offline ACP connection. Never attach a recovery store or load history here.
 const grokLauncher = new SessionLauncher(
   GROK_LAUNCH,
   (workspace, limits) =>

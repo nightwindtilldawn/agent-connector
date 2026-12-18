@@ -2,15 +2,25 @@
 
 Agent Connector uses native ACP over a private stdio connection for this experiment. The adapter uses the existing integration registry, project and session rules, first-contact approval, message journal and plan reports. It creates a separate session in the launched agent, assigns a fresh Connector session ID, and keeps the ACP ID private to the engine and native client. Workbench registration is opt-in. Grok CLI sender and Grok Bot viewer registrations are independent.
 
+## Workbench isolation and billing
+
+The Windows Workbench performs an offline ACP 1 handshake only. The launcher stages the pinned executable, checks the copy's digest and starts a fresh [Windows AppContainer](https://learn.microsoft.com/en-us/windows/win32/secauthz/implementing-an-appcontainer) inside the kill-on-close job. Before resuming the suspended client, it checks the token for the expected package SID, AppContainer status and zero capabilities. Setup failure stops launch. There is no ordinary-process fallback.
+
+Only the private standard handles are inherited. The per-launch SID receives read and execute access to the staged program and modify access to the temporary home. Windows also provides its own package storage and access to resources already shared with all app packages. Do not treat this as a VM or an assurance about files with broad ACLs. No workspace, installation or signed-in profile ACL changes. Close waits for process and pipe closure, then deletes the private Windows profile and scratch tree. Failed cleanup retains ownership for retry. An engine crash can leave a profile and temporary files on disk. New launches never reuse them.
+
+While testing 2.0.15 in this container, ACP initialization succeeded. Requesting a native session started a service that tried to inspect the drive root and failed with EPERM. Workbench therefore stops at initialization. Its address identifies an offline connection. The selected folder remains Connector metadata. No workspace path, signed-in profile, MCP server, API key, model request or native session creation is supplied. Admission and dispatch deny every turn independently of the billing wrapper. Neither a preference, a cap nor the historical supervised confirmation can change this.
+
+Run the Windows tests with Node 24 outside any sandbox that prevents nested AppContainers. Use `node --test test/grok-launcher.test.ts test/grok-acp.test.ts test/billing.test.ts` for the disposable child, protected marker, local listener, protocol and billing checks. Use `node experiments/grok-acp/peer-smoke.mjs --discovery <absolute-path-to-pinned-grok.exe>` for the real executable, refusal, cleanup and fresh identity. Neither check requires a login. The separate loopback experiment uses its own launcher source and requires localhost access. It does **not** provide Workbench isolation.
+
 ## Recovery and capabilities
 
-| Capability | Local qualification on Windows | Managed Hosted in Workbench |
+| Capability | Local qualification on Windows | Offline Workbench |
 |---|---|---|
-| Session lifecycle | Pinned Grok Build 2.0.15, real ACP pipes and MCP relay, scripted model on localhost | Open, discover and close only. The hosted launcher has no bookmark store and rejects recovery before starting the client. |
+| Session lifecycle | Pinned Grok Build 2.0.15, real ACP pipes and MCP relay, scripted model on localhost | Initialize, discover and close only. Recovery is refused before process startup. |
 | Messages | Both request and correlated reply reached `observed` before and after restarting the private engine | Hosted prompts and replies that start a turn are blocked in every billing mode. |
 | Tasks | Grok claimed and proposed work. As a designated workstream leader it offered a different task to the test peer, which accepted. | No hosted task run. A designation grants no inference permission. |
 | Reviews | A designated workstream reviewer could advise on another integration's proposal. Reviewing its own prior claim after recovery was refused. | No hosted review run. Only the owner can complete a task. |
-| Model behavior | The script chooses tool arguments and verdicts. This checks transport, identity and workflow enforcement. | Reasoning quality, autonomous tool selection, billing and runtime isolation remain unqualified. |
+| Model behavior | The script chooses tool arguments and verdicts. This checks transport, identity and workflow enforcement. | No model execution. Hosted operation remains unqualified. |
 
 The local model is a disposable test server. Workbench has no general local inference endpoint in this integration. Ordinary [Grok CLI](../../docs/grok-cli-integration.md) is a separate sender-only route. Grok Bot remains a viewer.
 
@@ -38,7 +48,7 @@ For deterministic checks run `node --test test/grok-coordination.test.ts test/gr
 
 ## Owner walkthrough before hosted acceptance
 
-**Hosted execution is disabled in this candidate.** Opening a managed session permits discovery and lifecycle checks. Neither a billing preference nor a supervised file can authorize a hosted prompt.
+**Hosted execution is disabled in this candidate.** Opening a managed connection permits offline discovery and lifecycle checks. Neither a billing preference nor a supervised file can authorize a hosted prompt.
 
 1. On the same account and workspace, distinguish [unified prepaid usage](https://docs.grok.com/x-subscription/prepaid-balance) from legacy on-demand charges. A monthly cap measures consumption. It does not describe the wallet or automatic funding. Do not set a minimum cap or enable top-ups for this test.
 2. The pinned client cannot verify spendable credit, grants, automatic top-up or effective fallback. An included weekly pool, first-party model and dashboard observations cannot prove Subscription Only through completion. A future adapter must verify that paid or other non-included routes are excluded.
@@ -68,9 +78,9 @@ Provider references include [usage charges and legacy plans](https://docs.grok.c
 - The dedicated Premium profile subsequently completed one live inbound turn. The CLI reported Premium with 6.46% used before dispatch, and the ACP session confirmed `grok-4.7`. The real Messenger sent an owner-authored synthetic message in a disposable workspace. Grok returned `PREMIUM_OK` and `end_turn`, the journal moved from `queued` to `observed`, and Windows process-tree shutdown was confirmed. The reply appeared on the ACP stream. The subsequent peer test is recorded below.
 - The offline fixture exercises hold, approve, decline, hierarchy checks, busy-session refusal, a prompt correlated to its completion, plan updates and default refusal of native host callbacks. It also tests that wrong IDs, oversized frames and timeouts close the adapter without recording a delivery receipt. Run `node --test test/grok-acp.test.ts` from the checkout.
 
-## Managed workbench session
+## Historical managed sessions and scripted fixtures
 
-On Windows, choose **Settings → Agents → Grok Build**, enter a disposable workspace path and select **Open Grok Build**. Reopening the same workspace returns the same session. For startup from a terminal, set both `AGENT_CONNECTOR_GROK_ACP_EXE` and `AGENT_CONNECTOR_GROK_ACP_WORKSPACE` to absolute paths before starting this checkout's workbench. It opens one session for that workspace with the dedicated signed-in profile at `%LOCALAPPDATA%/AgentConnector/GrokQualification`. Choose a disposable project for qualification. The host checks the executable digest and selected first-party model. The local adapter tests cover messages, a bounded in-memory transcript, plans, one-time approval cards and turn cancellation. The hosted profile blocks turns and recovery. Shutdown stops the owned process tree. Each engine start creates a fresh session identity.
+The following descriptions of native sessions, model selection, the signed-in profile, MCP tools and approval flows refer to earlier trials or the standalone scripted experiment. The current Workbench stops after initialization.
 
 The standard MCP relay receives a per-launch secret. The engine checks its Windows loopback connection and ancestry against the owned live child at bind and on each agent call. Messaging uses the existing grants, project placement, first-contact approvals and journal. The registration declares messaging, plan, task and guideline tools. Shared Memory still requires a separately qualified profile and owner authorization.
 
@@ -119,7 +129,7 @@ The signed-in profile still fails the spending gate. A hosted workbench turn, ac
 
 On December 10 the pinned Grok Build received a generated peer's first-contact-approved request and sent `PEER_OK` back through MCP. Grok's queue notification echoed the host-generated prompt UUID at turn start. This let the journal confirm receipt before the model invoked `send_message(reply_to)`. The fixture approved only the exact one-time MCP action for that reply. The real loopback agent API corroborated the relay identity, both journal entries reached observed, and Windows confirmed tree shutdown. The peer was scripted. The subsequent spending check was added for unattended workbench use.
 
-Run `node --test test/grok-acp.test.ts` for offline checks. Run `node experiments/grok-acp/peer-smoke.mjs --discovery <absolute-executable>` for workspace discovery and verification of the hosted refusal. The `--premium` mode cannot pass this gate. These modes use a disposable private engine and project. Native plan rendering and stop status are fixture-tested. No separate SDK dependency is required.
+Run `node --test test/grok-acp.test.ts` for offline checks. Use the current offline discovery instructions above. The `--premium` mode cannot pass this gate. These modes use a disposable private engine and project. Native plan rendering and stop status are fixture-tested. No separate SDK dependency is required.
 
 Run `node experiments/grok-acp/peer-smoke.mjs --codex-route <absolute-executable>` from an open Codex chat to check its own route. This mode uses the normal Codex integration, a read-only connection to the current engine ledger for session, access and project checks, and a private temporary journal. It verifies MCP binding, managed Grok discovery, Codex reply availability, and a first-contact send. This version requires refusal before first-contact approval.
 

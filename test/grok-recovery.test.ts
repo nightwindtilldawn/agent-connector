@@ -9,7 +9,7 @@ import { openDb } from "../src/db.ts";
 import { HOSTED_BLOCK, startManagedGrok } from "../src/grok-managed.ts";
 import { GrokRecovery, sameGrokConversation } from "../src/grok-recovery.ts";
 import { AgentAccess } from "../src/messaging/access.ts";
-import { managedGrokSession } from "../src/messaging/integrations/grok-acp.ts";
+import { scriptedGrokSession } from "../src/messaging/integrations/grok-acp.ts";
 import { SessionLauncher } from "../src/session-launcher.ts";
 
 function setup(t: TestContext) {
@@ -137,7 +137,7 @@ test("ACP load confirms native identity, workspace, replay and model before expo
         },
       });
     });
-    const load = managedGrokSession({
+    const load = scriptedGrokSession({
       input,
       output,
       workspace,
@@ -202,7 +202,7 @@ function pendingRecovery(t: TestContext, beforeTurn?: () => Promise<undefined>) 
       },
     });
   const start = () =>
-    managedGrokSession({
+    scriptedGrokSession({
       input,
       output,
       db,

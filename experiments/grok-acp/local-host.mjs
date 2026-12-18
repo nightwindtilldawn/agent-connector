@@ -2,13 +2,14 @@
 // scripted loopback peer. No signed-in profile or provider prompt.
 import assert from "node:assert/strict";
 import { prepareGrokJob, spawnGrokClient } from "../../src/grok-process.ts";
+import { fileURLToPath } from "node:url";
 import { once } from "node:events";
 import { createServer } from "node:http";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { GROK_BUILD, stopManagedGrokChild } from "../../src/grok-managed.ts";
-import { managedGrokSession } from "../../src/messaging/integrations/grok-acp.ts";
+import { scriptedGrokSession } from "../../src/messaging/integrations/grok-acp.ts";
 import { fileSha256 } from "../../src/knowledge/qualified-builds.ts";
 
 export async function localHost({ workspace, executable, dataDir, db, access, requests, integrations, recover, checkpoint }, root, parent, windowMs = 30000) {
@@ -121,7 +122,7 @@ export async function localHost({ workspace, executable, dataDir, db, access, re
   };
 
   const child = spawnGrokClient(
-    await prepareGrokJob(root),
+    await prepareGrokJob(root, fileURLToPath(new URL("./loopback-client.cs", import.meta.url))),
     executable,
     [
       "--no-auto-update",
@@ -145,7 +146,7 @@ export async function localHost({ workspace, executable, dataDir, db, access, re
   let managed, release;
   return {
     ready: (async () => {
-      managed = await managedGrokSession({
+      managed = await scriptedGrokSession({
         input: child.stdin,
         output: child.stdout,
         db,
