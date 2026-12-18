@@ -1,5 +1,5 @@
-// Qualification only. No general RPC method, provider configuration, history
-// loading, prompts, tool grants or host callbacks are exposed to the caller.
+// Qualification only. No general RPC method, supplied history IDs, prompts,
+// tool grants or host callbacks are exposed to the caller.
 import { randomUUID } from "node:crypto";
 import type { Readable, Writable } from "node:stream";
 
@@ -48,10 +48,18 @@ async function* frames(output: Readable, evidence: Evidence) {
   }
 }
 
-export async function checkLifecycle(input: Writable, output: Readable, cwd: string, evidence: Evidence, timeoutMs = 30_000) {
+type Method = "initialize" | "session/new" | "session/close" | "session/list" | "session/load" | "session/resume";
+type Call = (method: Method, params: object) => Promise<Result>;
+async function connected(
+  input: Writable,
+  output: Readable,
+  evidence: Evidence,
+  timeoutMs: number,
+  exercise: (call: Call, caps: Result, sessions: Result) => Promise<void>,
+) {
   const stream = frames(output, evidence);
   let stopped = false;
-  async function call(method: "initialize" | "session/new" | "session/close", params: object) {
+  async function call(method: Method, params: object) {
     if (stopped) throw Error("ACP check stopped");
     // Buffered frames received before this request cannot predict its ID.
     const id = randomUUID();
@@ -73,15 +81,7 @@ export async function checkLifecycle(input: Writable, output: Readable, cwd: str
     const caps = init.agentCapabilities;
     if (init.protocolVersion !== 1 || !record(caps) || !record(caps.sessionCapabilities) || !record(caps.sessionCapabilities.close))
       throw Error("ACP 1 with close required");
-    let previous: string | undefined;
-    for (let i = 0; i < 2; i++) {
-      const result = await call("session/new", { cwd, mcpServers: [] });
-      const sessionId = result.sessionId;
-      if (typeof sessionId !== "string" || !sessionId.trim() || sessionId.length > 512 || sessionId === previous || !evidence.opened(result))
-        throw Error("Unverified native session");
-      if (!evidence.closed(await call("session/close", { sessionId }))) throw Error("Unconfirmed native close");
-      previous = sessionId;
-    }
+    await exercise(call, caps, caps.sessionCapabilities);
   }
   const failure = Promise.withResolvers<never>();
   const failed = () => failure.reject(Error("ACP transport failed"));
@@ -95,4 +95,80 @@ export async function checkLifecycle(input: Writable, output: Readable, cwd: str
     input.off("error", failed);
     output.destroy();
   }
+}
+
+async function open(call: Call, cwd: string, evidence: Evidence, previous?: string) {
+  const result = await call("session/new", { cwd, mcpServers: [] });
+  const sessionId = result.sessionId;
+  if (typeof sessionId !== "string" || !sessionId.trim() || sessionId.length > 512 || sessionId === previous || !evidence.opened(result))
+    throw Error("Unverified native session");
+  return sessionId;
+}
+async function close(call: Call, sessionId: string, evidence: Evidence) {
+  if (!evidence.closed(await call("session/close", { sessionId }))) throw Error("Unconfirmed native close");
+}
+
+export async function checkLifecycle(input: Writable, output: Readable, cwd: string, evidence: Evidence, timeoutMs = 30_000) {
+  await connected(input, output, evidence, timeoutMs, async (call) => {
+    let previous: string | undefined;
+    for (let i = 0; i < 2; i++) {
+      previous = await open(call, cwd, evidence, previous);
+      await close(call, previous, evidence);
+    }
+  });
+}
+
+interface RecoveryEvidence extends Evidence {
+  restored(result: Result, id: string, method: "session/load" | "session/resume"): boolean;
+  completeList(result: Result): boolean;
+}
+type FreshProcess = (run: (input: Writable, output: Readable) => Promise<void>) => Promise<void>;
+
+// Each invocation owns one synthetic conversation. The launcher must join the
+// previous process tree and rotate the OS identity before the next invocation.
+export async function checkPersistence(launch: FreshProcess, cwd: string, evidence: RecoveryEvidence) {
+  const listed: boolean[] = [];
+  let sessionId: string | undefined;
+  for (const phase of ["create", "load", "resume", "recover"] as const) {
+    let started = false,
+      completed = false;
+    await launch(async (input, output) => {
+      if (started) throw Error("Duplicate process for phase");
+      started = true;
+      await connected(input, output, evidence, 30_000, async (call, caps, sessions) => {
+        if (
+          !record(sessions.list) ||
+          ((phase === "load" || phase === "recover") && caps.loadSession !== true) ||
+          (phase === "resume" && !record(sessions.resume))
+        )
+          throw Error("Missing discovery or recovery capability");
+        if (phase === "create") sessionId = await open(call, cwd, evidence);
+        if (!sessionId) throw Error("No session to restore");
+        const id = sessionId;
+        const page = await call("session/list", { cwd });
+        if (
+          !evidence.completeList(page) ||
+          page.nextCursor != null ||
+          !Array.isArray(page.sessions) ||
+          page.sessions.length > 1 ||
+          page.sessions.some((row) => !record(row) || row.sessionId !== id || row.cwd !== cwd)
+        )
+          throw Error("Unexpected discovery result");
+        listed.push(page.sessions.length === 1);
+        if (phase !== "create") {
+          const method = phase === "resume" ? "session/resume" : "session/load";
+          const result = await call(method, { cwd, sessionId: id, mcpServers: [] });
+          if ((result.sessionId !== undefined && result.sessionId !== id) || !evidence.restored(result, id, method))
+            throw Error("Unverified recovered session");
+        }
+        if (phase === "resume") return; // End the job with the restored, idle session still resident.
+        await close(call, id, evidence);
+        if (phase === "recover") await close(call, await open(call, cwd, evidence, id), evidence);
+      });
+      completed = true;
+    });
+    if (!completed) throw Error("Incomplete process phase");
+  }
+  if (listed.length !== 4 || !listed.slice(1).includes(true)) throw Error("Native discovery not confirmed after restart");
+  return { listedAtCreation: listed[0], listedAfterClose: listed[1], listedAfterReloadAndClose: listed[2], listedAfterProcessStop: listed[3] };
 }

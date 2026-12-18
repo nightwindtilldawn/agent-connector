@@ -4,7 +4,7 @@ Agent Connector uses native ACP over a private stdio connection for this experim
 
 ## Workbench isolation and billing
 
-The [native session study](native-session.md) reproduces the unified daemon failure and verifies an isolated standalone CLI lifecycle. The experiment does not change Workbench admission.
+The [native session study](native-session.md) reproduces the unified daemon failure and verifies an isolated standalone CLI lifecycle. The [standalone follow-up](standalone-offline.md) covers discovery, zero-turn recovery and scripted peer tests. Neither experiment changes Workbench admission.
 
 The Windows Workbench performs an offline ACP 1 handshake only. The launcher stages the pinned executable, checks the copy's digest and starts a fresh [Windows AppContainer](https://learn.microsoft.com/en-us/windows/win32/secauthz/implementing-an-appcontainer) inside the kill-on-close job. Before resuming the suspended client, it checks the token for the expected package SID, AppContainer status and zero capabilities. Setup failure stops launch. There is no ordinary-process fallback.
 
