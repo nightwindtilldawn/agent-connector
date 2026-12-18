@@ -9,13 +9,13 @@ const evidence = {
   closed: (result: Record<string, unknown>) => result.closed === true,
   notice: (method: string) => method === "progress",
 };
-function fixture(change?: (id: number, frame: string) => string) {
+function fixture(change?: (step: number, frame: string, requestId: string) => string) {
   const input = new PassThrough(),
     output = new PassThrough();
   const methods: string[] = [];
   input.on("data", (chunk: Buffer) => {
-    const { id, method, params } = JSON.parse(chunk.toString());
-    methods.push(method);
+    const { id: requestId, method, params } = JSON.parse(chunk.toString());
+    const id = methods.push(method);
     if (method === "session/new") assert.deepEqual(params, { cwd: workspace, mcpServers: [] });
     if (method === "session/close") assert.deepEqual(params, { sessionId: "new-" + (id - 1) });
     const result =
@@ -24,8 +24,8 @@ function fixture(change?: (id: number, frame: string) => string) {
         : id % 2 === 0
           ? { sessionId: "new-" + id, cwd: workspace }
           : { closed: true };
-    const original = JSON.stringify({ jsonrpc: "2.0", id, result }) + "\n";
-    const frame = change?.(id, original) ?? original;
+    const original = JSON.stringify({ jsonrpc: "2.0", id: requestId, result }) + "\n";
+    const frame = change?.(id, original, requestId) ?? original;
     output.write(frame.slice(0, 5));
     output.write(frame.slice(5));
   });
@@ -36,6 +36,19 @@ test("offline qualification opens and closes two fresh sessions using only lifec
   const f = fixture((_, frame) => '{"jsonrpc":"2.0","method":"progress","params":{}}\n' + frame);
   await f.run();
   assert.deepEqual(f.methods, ["initialize", "session/new", "session/close", "session/new", "session/close"]);
+});
+test("a burst of predicted replies at initialize cannot certify later opens or closes", async () => {
+  const f = fixture((step, first) => {
+    if (step !== 1) return "";
+    return (
+      first +
+      [2, 3, 4, 5]
+        .map((id) => JSON.stringify({ jsonrpc: "2.0", id, result: id % 2 === 0 ? { sessionId: "new-" + id, cwd: workspace } : { closed: true } }) + "\n")
+        .join("")
+    );
+  });
+  await assert.rejects(f.run(), /Unexpected ACP response/);
+  assert.deepEqual(f.methods, ["initialize", "session/new"]);
 });
 for (const [label, at, frame] of [
   ["missing close capability", 1, '{"id":1,"result":{"protocolVersion":1}}'],
@@ -49,7 +62,9 @@ for (const [label, at, frame] of [
   ["malformed response", 2, "{"],
 ] as const) {
   test("offline qualification stops on " + label, async () => {
-    const f = fixture((id, original) => (id === at ? frame.replace("{", '{"jsonrpc":"2.0",') + "\n" : original));
+    const f = fixture((step, original, requestId) =>
+      step === at ? frame.replace('"id":' + at, '"id":' + JSON.stringify(requestId)).replace("{", '{"jsonrpc":"2.0",') + "\n" : original,
+    );
     await assert.rejects(f.run());
     assert.equal(f.methods.length, at);
   });
@@ -61,8 +76,8 @@ test("offline qualification bounds a stalled startup", async () => {
 });
 
 test("provider errors stay private and end the check before another request", async () => {
-  const f = fixture((id, original) =>
-    id === 2 ? JSON.stringify({ jsonrpc: "2.0", id, error: { code: -32603, message: "private fixture" } }) + "\n" : original,
+  const f = fixture((step, original, id) =>
+    step === 2 ? JSON.stringify({ jsonrpc: "2.0", id, error: { code: -32603, message: "private fixture" } }) + "\n" : original,
   );
   await assert.rejects(f.run(), { message: "Session creation refused" });
   assert.deepEqual(f.methods, ["initialize", "session/new"]);

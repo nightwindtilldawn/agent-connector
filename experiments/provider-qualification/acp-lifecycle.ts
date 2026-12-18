@@ -1,5 +1,6 @@
 // Qualification only. No general RPC method, provider configuration, history
 // loading, prompts, tool grants or host callbacks are exposed to the caller.
+import { randomUUID } from "node:crypto";
 import type { Readable, Writable } from "node:stream";
 
 type Result = Record<string, unknown>;
@@ -50,10 +51,11 @@ async function* frames(output: Readable, evidence: Evidence) {
 export async function checkLifecycle(input: Writable, output: Readable, cwd: string, evidence: Evidence, timeoutMs = 30_000) {
   const stream = frames(output, evidence);
   let stopped = false;
-  let id = 0;
   async function call(method: "initialize" | "session/new" | "session/close", params: object) {
     if (stopped) throw Error("ACP check stopped");
-    input.write(`${JSON.stringify({ jsonrpc: "2.0", id: ++id, method, params })}\n`);
+    // Buffered frames received before this request cannot predict its ID.
+    const id = randomUUID();
+    input.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
     const { value: msg, done } = await stream.next();
     if (done || msg.id !== id || "method" in msg || Object.hasOwn(msg, "error") === Object.hasOwn(msg, "result")) throw Error("Unexpected ACP response");
     if ("error" in msg) {
