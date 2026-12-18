@@ -20,6 +20,7 @@ import { Journal } from "../journal.ts";
 import type { Principal } from "../principal.ts";
 import { type PremiumCheck, PREPAID_REASON } from "../../grok-prepaid.ts";
 
+export const HOSTED_BLOCK = "Offline connection check only. Hosted billing cannot be verified, so turns and recovery are blocked in every billing mode.";
 const AGENT = "grok-acp";
 const FRAME_LIMIT = 256 * 1024;
 const RECENT_RECEIPTS = 128;
@@ -179,8 +180,7 @@ class AcpPipe {
   }
 }
 
-/** Receives journaled messages in one host-created session. The provider's session ID never serves as a Connector identity. */
-export async function managedGrokSession(options: {
+interface GrokOptions {
   input: Writable;
   output: Readable;
   workspace: string;
@@ -200,7 +200,20 @@ export async function managedGrokSession(options: {
   beforeTurn?: () => Promise<PremiumCheck>;
   changed?: () => void;
   disconnected?: () => void;
-}): Promise<{ integration: AgentIntegration; close: () => void }> {
+}
+
+/** Workbench has no configuration switch for enabling native sessions. */
+export function managedGrokSession(options: GrokOptions) {
+  return connect(options, true);
+}
+
+/** Only for the scripted localhost experiment and protocol tests. */
+export function scriptedGrokSession(options: GrokOptions) {
+  return connect(options, false);
+}
+
+async function connect(options: GrokOptions, offline: boolean): Promise<{ integration: AgentIntegration; close: () => void }> {
+  if (offline && (options.recover || options.relay || options.checkpoint)) throw Error(HOSTED_BLOCK);
   const workspace = isAbsolute(options.workspace) && canonicalPath(options.workspace);
   if (!workspace) throw new Error("A managed Grok session needs an existing absolute workspace.");
   options.signal?.throwIfAborted();
@@ -209,11 +222,12 @@ export async function managedGrokSession(options: {
   const family = saved?.family ?? randomUUID();
   const pipe = new AcpPipe(options.input, options.output);
   let remoteId: string | undefined;
+  let initializedOnly = false;
   let loading = false;
   const info: SessionInfo = {
     agent: AGENT,
     sessionId: randomUUID() + "_" + family,
-    title: saved ? "Managed Grok (approximate history)" : "Managed Grok",
+    title: offline ? "Grok Build (offline connection check)" : saved ? "Managed Grok (approximate history)" : "Managed Grok",
     workspace,
   };
   if (options.relay && (options.input !== options.relay.child.stdin || options.output !== options.relay.child.stdout || !isAbsolute(options.relay.dataDir))) {
@@ -232,7 +246,8 @@ export async function managedGrokSession(options: {
     expire("Access to this Grok conversation is unavailable.");
     return false;
   }
-  const live = () => remoteId !== undefined && authorized();
+  const connected = () => initializedOnly || remoteId !== undefined;
+  const live = () => connected() && authorized();
   const relay = options.relay && managedRelay(options.relay.child, options.relay.dataDir, info, live);
   const receipts = new Set<string>();
   let active: { messageId: string; promptId: string; ownerWaitUntil?: number; until: number; responses: number } | undefined;
@@ -410,7 +425,7 @@ export async function managedGrokSession(options: {
     options.disconnected?.();
   };
   pipe.onPermission = (raw, answer) => {
-    if (!live()) return false;
+    if (!live() || !remoteId) return false;
     const params = object(raw);
     const call = object(params?.toolCall);
     if (
@@ -536,6 +551,7 @@ export async function managedGrokSession(options: {
     return reason;
   }
   function readiness(request?: { from: Principal; text?: unknown }) {
+    if (offline) return HOSTED_BLOCK;
     if (!options.beforeTurn) return undefined;
     if (Date.now() < statusUntil) return refusal(premiumReason, request);
     if (!latestCheck) void checkPremium();
@@ -549,6 +565,7 @@ export async function managedGrokSession(options: {
   };
 
   const delivery: Delivery = {
+    nativeBlocked: offline ? HOSTED_BLOCK : undefined,
     availability,
     // Retaining a correlated reply starts no model work. Do not race a
     // refresh against that decision, or drop it while another turn starts.
@@ -559,6 +576,7 @@ export async function managedGrokSession(options: {
       return premiumReason === undefined || (typeof premiumReason === "string" && latestCheck !== undefined);
     },
     async dispatch(id, message) {
+      if (offline) return { state: "refused", reason: HOSTED_BLOCK };
       if (!matches(id)) return { state: "refused", reason: CLOSED };
       if (active) return { state: "refused", reason: BUSY };
       active = { messageId: message.id, promptId: randomUUID(), responses: 0, until: Date.now() + (options.windowMs ?? 30 * 60_000) };
@@ -660,7 +678,7 @@ export async function managedGrokSession(options: {
     delivery,
     workbench: {
       list: (limit, id) =>
-        !remoteId || limit <= 0 || (id && id !== info.sessionId)
+        !connected() || limit <= 0 || (id && id !== info.sessionId)
           ? []
           : [
               {
@@ -672,11 +690,11 @@ export async function managedGrokSession(options: {
                 updatedAt: updated,
                 state: !live() ? "closed" : permission ? "waiting" : active ? "running" : "idle",
                 reachable: live(),
-                model: options.expectedModel ?? null,
+                model: offline ? null : (options.expectedModel ?? null),
                 tokens: { ...totals },
               },
             ],
-      conversation: (id, limit) => (remoteId && id === info.sessionId ? transcript.slice(-Math.max(1, Math.min(100, limit))).map((i) => ({ ...i })) : null),
+      conversation: (id, limit) => (connected() && id === info.sessionId ? transcript.slice(-Math.max(1, Math.min(100, limit))).map((i) => ({ ...i })) : null),
       footer: (s) => {
         if (!s.reachable || !live()) return { kind: "offline", title: closedReason };
         const reason = active ? undefined : readiness();
@@ -728,6 +746,12 @@ export async function managedGrokSession(options: {
     // Allow MCP discovery during startup. Eligibility stays closed until the handshake is verified.
     if (!authorized()) throw Error(CLOSED);
     options.register?.(integration);
+    // session/new launches a background service. Even bootstrap is outside
+    // the billing boundary. Keep only the negotiated, private ACP connection.
+    if (offline) {
+      initializedOnly = true;
+      return { integration, close: closePipe };
+    }
     const params = { cwd: workspace, mcpServers: relay ? [relay.server] : [] };
     loading = !!saved;
     const opened = object(

@@ -185,13 +185,11 @@ last numbers and says why. Readings are kept in `quotas.json`.
 
 ## Grok Build in Workbench
 
-On Windows, open **Settings → Agents → Grok Build**. Enter the full path to an existing disposable workspace and select **Open Grok Build**. Workbench holds one managed conversation at a time: opening the same workspace again returns it, **Close session** ends it and its processes, and after a session has ended, opening starts a new one. The hosted launcher cannot load native history after a restart. Recovery is qualified only in an isolated local test with a scripted model.
+On Windows, choose **Settings → Agents → Grok Build** and select an existing local folder. **Open Grok Build** runs an offline ACP connection check. The folder labels the connection in Connector. Grok receives no workspace path over ACP. Opening the same folder reuses the connection. **Close session** stops the process tree and removes the disposable profile.
 
-Hosted turns and recovery remain disabled pending separate billing and runtime qualification and owner approval. The [local qualification and capability table](experiments/grok-acp/README.md#recovery-and-capabilities) covers the pinned client, scripted two-way messages, task offers and advisory reviews.
+The launcher copies the pinned Grok Build 2.0.15 program from %LOCALAPPDATA%\AgentConnector\GrokQualification\bin\2.0.15\grok.exe and verifies the copy. Windows must support AppContainer creation and the .NET Framework compiler. The child starts with a fresh container identity, zero capabilities, an empty home and no signed-in profile. Connector grants access only to the staged binary directory and scratch home. Files already shared with all Windows app packages can still be readable. Do not put private data in those locations.
 
-In the desktop app, close the session to edit **Review limits**. Each message defaults to six model turns, ten working minutes, ten minutes per approval and thirty minutes total. Approval waits count toward the total. A tool continuation at the model threshold triggers cancellation. These settings cannot guarantee a spending limit. A remembered read approval can cover the same file for later senders in that session. It expires on close. Grok can read outside the workspace without asking Connector. Use a separate OS account with restricted filesystem access when isolation matters.
-
-This uses the pinned Grok Build 2.0.15 executable at `%LOCALAPPDATA%\AgentConnector\GrokQualification\bin\2.0.15\grok.exe` and its dedicated signed-in Premium profile. The workbench shows the reason hosted turns are disabled. A cap or an owner confirmation cannot enable them. An open Grok CLI terminal has its own session identity. See the [setup and live qualification record](experiments/grok-acp/README.md).
+Only the ACP initialization handshake runs. No native conversation, model, MCP relay or history opens. All billing modes refuse turns, replies and recovery. Review limits remain configurable for compatibility and cannot enable spending. This restriction applies to this launcher only. The [qualification record](experiments/grok-acp/README.md) distinguishes the offline check from the separate scripted experiment and historical hosted trials.
 
 ## Grok
 

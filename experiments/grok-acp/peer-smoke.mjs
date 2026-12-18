@@ -216,10 +216,18 @@ try {
     [session] = await agent.sessions.list();
   assert.equal(agent.workbench.list(1, session.sessionId)[0].state, "idle");
   const gate = await host.checkPremium();
-  console.log(loopback ? "Disposable loopback fixture" : "Premium-only turn preflight", gate ?? "allowed");
-  const discoveryDeadline = Date.now() + 12000;
-  while (discoveries < 2 && Date.now() < discoveryDeadline) await wait(100);
-  assert.ok(discoveries >= 2, "Relay did not finish tool discovery");
+  console.log(loopback ? "Disposable loopback fixture" : "Managed Grok", gate ?? "allowed");
+  if (loopback) {
+    const discoveryDeadline = Date.now() + 12000;
+    while (discoveries < 2 && Date.now() < discoveryDeadline) await wait(100);
+    assert.ok(discoveries >= 2, "Relay did not finish tool discovery");
+  } else {
+    assert.ok(gate);
+    assert.equal(discoveries, 0);
+    assert.equal(agent.identity, undefined);
+    assert.equal(agent.delivery.nativeBlocked, gate);
+    assert.deepEqual(await agent.replies.send(session.sessionId, "fixture"), { error: gate });
+  }
   if (mode === "--discovery") {
     await host.stop();
     host.release();

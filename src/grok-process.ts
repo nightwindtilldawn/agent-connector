@@ -8,11 +8,11 @@ import { setTimeout as delay } from "node:timers/promises";
 
 // Compile the checked-in helper in the private launch directory, never in the
 // project or profile. No shell handles protocol input or model arguments.
-export async function prepareGrokJob(dir: string) {
+export async function prepareGrokJob(dir: string, clientSource = fileURLToPath(new URL("./grok-container.cs", import.meta.url))) {
   const helper = join(dir, "grok-job.exe");
   const compiler = join(process.env.SystemRoot!, "Microsoft.NET", "Framework64", "v4.0.30319", "csc.exe");
   const source = fileURLToPath(new URL("./grok-job.cs", import.meta.url));
-  await promisify(execFile)(compiler, ["/nologo", "/noconfig", "/reference:System.dll", "/platform:x64", "/out:" + helper, source], {
+  await promisify(execFile)(compiler, ["/nologo", "/noconfig", "/reference:System.dll", "/platform:x64", "/out:" + helper, source, clientSource], {
     windowsHide: true,
     cwd: dir,
     timeout: 10000,
@@ -21,13 +21,17 @@ export async function prepareGrokJob(dir: string) {
 }
 
 const jobs = new WeakMap<ChildProcessWithoutNullStreams, Promise<void>>();
-export function spawnGrokClient(helper: string, program: string, args: string[], options: { cwd: string; env: NodeJS.ProcessEnv }) {
+export function spawnGrokClient(helper: string, program: string, args: string[], options: { cwd: string; env: NodeJS.ProcessEnv }, profile?: string) {
   // These are fixed switches, IDs and a socket filename. Never interpolate a path in shell code.
   if (args.some((arg) => /["\r\n]|\\$/.test(arg))) throw Error("Invalid Grok argument.");
-  const child = spawn(helper, [program, args.map((a) => '"' + a + '"').join(" ")], { ...options, windowsHide: true });
+  const child = spawn(helper, [...(profile ? [profile] : []), program, args.map((a) => '"' + a + '"').join(" ")], { ...options, windowsHide: true });
   jobs.set(child, new Promise<void>((resolve) => child.once("close", () => resolve())));
   child.stderr.resume();
   return child;
+}
+
+export async function removeGrokProfile(helper: string, profile: string) {
+  await promisify(execFile)(helper, [profile], { windowsHide: true, timeout: 10000 });
 }
 
 /** Only grok-job.exe owns the non-inheritable job handle, and membership precedes

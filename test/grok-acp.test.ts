@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { test, type TestContext } from "node:test";
 import { setImmediate } from "node:timers/promises";
-import { managedGrokSession } from "../src/messaging/integrations/grok-acp.ts";
+import { managedGrokSession, scriptedGrokSession } from "../src/messaging/integrations/grok-acp.ts";
 import { claimPrepaidConfirmation, PREPAID_REASON, type PremiumCheck } from "../src/grok-prepaid.ts";
 import { Requests } from "../src/requests.ts";
 import { once } from "node:events";
@@ -21,6 +21,46 @@ import { Projects } from "../src/messaging/projects.ts";
 import { planReports } from "../src/plan-reports.ts";
 
 const REMOTE = "vendor-session";
+
+test("Workbench sends only initialize, even without the billing wrapper and with a permissive preflight", async (t) => {
+  const db = openDb(":memory:");
+  t.after(() => db.close());
+  const input = new PassThrough(),
+    output = new PassThrough();
+  const sent: string[] = [];
+  input.on("data", (chunk) => {
+    const { method, id } = JSON.parse(chunk.toString());
+    sent.push(method);
+    if (method === "initialize") output.write(JSON.stringify({ jsonrpc: "2.0", id, result: { protocolVersion: 1 } }) + "\n");
+  });
+  let checks = 0;
+  const options = {
+    input,
+    output,
+    workspace: process.cwd(),
+    db,
+    beforeTurn: async () => {
+      checks++;
+      return undefined;
+    },
+  };
+  await assert.rejects(managedGrokSession({ ...options, checkpoint() {} }), { message: HOSTED_BLOCK });
+  assert.deepEqual(sent, []);
+  const { integration, close } = await managedGrokSession(options);
+  t.after(close);
+  const session = integration.workbench!.list!(1)[0];
+  assert.equal(integration.identity, undefined);
+  assert.equal(integration.tools, undefined);
+  assert.equal(integration.delivery!.nativeBlocked, HOSTED_BLOCK);
+  assert.deepEqual(integration.delivery!.availability(session.sessionId), { ok: false, reason: HOSTED_BLOCK });
+  assert.deepEqual(await integration.delivery!.dispatch(session.sessionId, { id: "test", text: "fixture" }, { mayWake: false }), {
+    state: "refused",
+    reason: HOSTED_BLOCK,
+  });
+  assert.deepEqual(await integration.replies!.send(session.sessionId, "fixture"), { error: HOSTED_BLOCK });
+  assert.equal(checks, 0);
+  assert.deepEqual(sent, ["initialize"]);
+});
 
 async function setup(
   t: TestContext,
@@ -59,7 +99,7 @@ async function setup(
     }
   });
   const requests = new Requests();
-  const { integration, close } = await managedGrokSession({
+  const { integration, close } = await scriptedGrokSession({
     input,
     output,
     workspace,
