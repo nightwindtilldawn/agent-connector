@@ -23,7 +23,7 @@ export { HOSTED_BLOCK };
 export const GROK_LAUNCH = {
   id: "grok-acp",
   name: "Grok Build",
-  help: `${HOSTED_BLOCK} The selected folder identifies the session. Grok runs in an empty, disposable Windows sandbox without your profile, workspace files or MCP tools.`,
+  help: `${HOSTED_BLOCK} The selected folder labels the connection. The launcher grants no workspace access. Files shared with all Windows app packages may still be readable.`,
 };
 export const grokLaunchExecutable = () =>
   process.env.AGENT_CONNECTOR_GROK_ACP_EXE ??

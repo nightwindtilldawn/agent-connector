@@ -9,6 +9,7 @@ import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { openDb } from "../src/db.ts";
+import { Billing } from "../src/billing.ts";
 import { GROK_BUILD, GROK_LAUNCH, HOSTED_BLOCK, startManagedGrok } from "../src/grok-managed.ts";
 import { fileSha256 } from "../src/knowledge/qualified-builds.ts";
 import { Integrations } from "../src/messaging/integration.ts";
@@ -213,6 +214,39 @@ test("managed launcher recovers real Windows children", { skip: process.platform
     } finally {
       if (prior === undefined) delete process.env[key];
       else process.env[key] = prior;
+      await launcher.close();
+    }
+    clean();
+  });
+  await t.test("billing changes on a live managed connection never enable hosted dispatch", async () => {
+    mode = "stay";
+    await launcher.open(root);
+    try {
+      const billing = new Billing(db);
+      const agent = integrations.get(GROK_LAUNCH.id)!;
+      const guarded = billing.guard(agent);
+      const id = agent.workbench!.list!(1)[0].sessionId;
+      const current = () => billing.view([agent]);
+      const edit = (rule: object, extra = {}) => billing.change({ kind: "user" }, { provider: "grok", revision: current().revision, rule, ...extra }, [agent]);
+      const denied = async () => {
+        assert.equal(guarded.delivery!.nativeBlocked, HOSTED_BLOCK);
+        assert.equal((await guarded.delivery!.dispatch(id, { id: "test", text: "fixture" }, { mayWake: false })).state, "refused");
+        assert.ok("error" in (await guarded.replies!.send(id, "fixture")));
+      };
+      assert.equal(current().rule.mode, "subscription");
+      await denied();
+      const budget = { monthlyCents: 100, taskCents: 50, stopPercent: 80, sources: ["credits"] };
+      assert.equal(edit({ ...budget, mode: "strict" }), undefined);
+      await denied();
+      assert.equal(edit({ ...budget, mode: "monitored" }, { acceptOvershoot: true }), undefined);
+      await denied();
+      const delegated = { mode: "provider", monthlyCents: 0, taskCents: 0, stopPercent: 80, sources: [] };
+      assert.match(edit(delegated, { acceptProviderBilling: true })!, /supported provider/);
+      // Even a previously persisted override would not qualify this connection.
+      db.prepare("UPDATE billing_policy SET settings=? WHERE provider='grok'").run(JSON.stringify(delegated));
+      await denied();
+      assert.equal(db.prepare("SELECT COUNT(*) AS n FROM billing_tasks").get()!.n, 0);
+    } finally {
       await launcher.close();
     }
     clean();
