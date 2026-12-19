@@ -2040,6 +2040,56 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
       }
     },
   },
+  {
+    version: 36,
+    description: "Provider Capability Registry: append-only observations, reference snapshots and turn references",
+    up(db) {
+      db.exec(`
+        -- What a source read (docs/provider-capability-registry.md §4). Only confirmed_at may change, and only forward.
+        CREATE TABLE registry_observation (
+          seq INTEGER PRIMARY KEY AUTOINCREMENT,
+          kind TEXT NOT NULL CHECK(length(kind)>0), subject TEXT NOT NULL CHECK(length(subject)>0), field TEXT NOT NULL CHECK(length(field)>0),
+          scope TEXT NOT NULL, account TEXT, value TEXT NOT NULL,
+          source_kind TEXT NOT NULL, source_id TEXT NOT NULL, locator TEXT,
+          fetched_at INTEGER NOT NULL, confirmed_at INTEGER NOT NULL CHECK(confirmed_at>=fetched_at),
+          valid_until INTEGER, evidence TEXT
+        ) STRICT;
+        CREATE INDEX registry_observation_key ON registry_observation(kind,subject,field,scope);
+        CREATE INDEX registry_observation_account ON registry_observation(account) WHERE account IS NOT NULL;
+        CREATE TRIGGER registry_observation_kept BEFORE DELETE ON registry_observation
+          BEGIN SELECT RAISE(ABORT,'registry observations are append-only'); END;
+        CREATE TRIGGER registry_observation_fixed BEFORE UPDATE ON registry_observation
+          WHEN NEW.seq IS NOT OLD.seq OR NEW.kind IS NOT OLD.kind OR NEW.subject IS NOT OLD.subject OR NEW.field IS NOT OLD.field
+            OR NEW.scope IS NOT OLD.scope OR NEW.account IS NOT OLD.account OR NEW.value IS NOT OLD.value
+            OR NEW.source_kind IS NOT OLD.source_kind OR NEW.source_id IS NOT OLD.source_id OR NEW.locator IS NOT OLD.locator
+            OR NEW.fetched_at IS NOT OLD.fetched_at OR NEW.valid_until IS NOT OLD.valid_until OR NEW.evidence IS NOT OLD.evidence
+            OR NEW.confirmed_at < OLD.confirmed_at
+          BEGIN SELECT RAISE(ABORT,'registry observations are append-only'); END;
+
+        -- Resolved views of the reference fields. ranges and next say which observations a view was resolved from.
+        CREATE TABLE registry_snapshot (
+          id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL,
+          parent INTEGER REFERENCES registry_snapshot(id), restored_from INTEGER REFERENCES registry_snapshot(id),
+          ranges TEXT NOT NULL, next INTEGER NOT NULL, content TEXT NOT NULL, hash TEXT NOT NULL, reason TEXT NOT NULL
+        ) STRICT;
+        CREATE TRIGGER registry_snapshot_kept BEFORE DELETE ON registry_snapshot
+          BEGIN SELECT RAISE(ABORT,'registry snapshots are kept'); END;
+        CREATE TRIGGER registry_snapshot_fixed BEFORE UPDATE ON registry_snapshot
+          BEGIN SELECT RAISE(ABORT,'registry snapshots are kept'); END;
+        CREATE TABLE registry_head (id INTEGER PRIMARY KEY CHECK(id=1), snapshot INTEGER NOT NULL REFERENCES registry_snapshot(id)) STRICT;
+
+        -- What the registry said when a turn started (§7.3).
+        CREATE TABLE registry_reference (
+          id TEXT PRIMARY KEY, at INTEGER NOT NULL, snapshot INTEGER REFERENCES registry_snapshot(id),
+          content TEXT NOT NULL, hash TEXT NOT NULL
+        ) STRICT;
+        CREATE TRIGGER registry_reference_kept BEFORE DELETE ON registry_reference
+          BEGIN SELECT RAISE(ABORT,'registry references are kept'); END;
+        CREATE TRIGGER registry_reference_fixed BEFORE UPDATE ON registry_reference
+          BEGIN SELECT RAISE(ABORT,'registry references are kept'); END;
+      `);
+    },
+  },
 ];
 
 /** The version this Agent Connector writes. */

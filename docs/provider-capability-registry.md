@@ -94,8 +94,10 @@ A scope is a set of keys from: `account`, `organization`, `connection`, `plan`, 
 - Resolution matches scope exactly. A fact observed for one account is never returned for another, and never
   for a query that names no account. There is no wildcard over accounts.
 - Listing an account-scoped field requires naming the account. No call returns facts of several accounts.
-- An account key is `agent|account id`, the same key the balance book uses. A reading that cannot tell which
-  account it saw is scoped to that agent's unnamed account and is never merged with a named one.
+- An account key is `agent|account id`, the same key the balance book uses, where the reader gives an id.
+  Where it gives only a label (an address), the key is a digest of the label: two sign-ins stay apart and the
+  registry keeps no address. A reading that cannot tell which account it saw is scoped to that agent's unnamed
+  account and is never merged with a named one.
 - An organization or connection narrows further where the reader reports it: the same person may hold different
   entitlements through a personal sign-in and an organization.
 - Compatibility and qualification facts carry `harness` and `harnessVersion`. A fact for one harness version
@@ -166,7 +168,8 @@ Source kinds: `reader`, `provider-api`, `documentation`, `qualification`, `catal
 For one subject, field and exact scope:
 
 1. Each source's newest observation stands for that source. Its older ones are history.
-2. An observation past its `validUntil` no longer counts, whichever class it is.
+2. An observation past its `validUntil` no longer counts, whichever class it is. Nor does an operational
+   observation past the field's freshness limit: when every one is that old the field is `stale`.
 3. **Authoritative sources that agree** give the value.
 4. **Authoritative sources that disagree:**
    - For a field that declares a ranking (for example provider API over documentation for limits), the higher
@@ -204,9 +207,11 @@ current snapshot, so it works with the network off and after a failed refresh.
 
 ### 7.2 Rollback
 
-Rollback writes a new snapshot with an earlier snapshot's content and makes it current. The reference
-observations recorded after the earlier snapshot stay in history but are excluded from later resolution, so
-the next refresh does not silently bring them back.
+Rollback writes a new snapshot with an earlier snapshot's content and makes it current. Each snapshot records
+which observations it was resolved from. The reference observations the restored snapshot did not use stay in
+history but are left out of later resolution, so the next refresh does not silently bring them back. A source
+that reads the same value again afterwards makes a new observation, which counts. A pin is a reference
+observation like any other: a rollback to a snapshot from before it sets it aside.
 
 Rollback cannot resurrect an operational fact, by construction:
 
@@ -284,9 +289,8 @@ SQLite tables through the existing migrations, schema name `capability-registry/
 
 | Table | Holds |
 |---|---|
-| `registry_observation` | Append-only observations; updates and deletes are refused by trigger |
-| `registry_exclusion` | Reference observations set aside by a rollback |
-| `registry_snapshot` | Reference views, with parent, origin and content hash |
+| `registry_observation` | Append-only observations; a trigger refuses deletes and every update except moving "last confirmed" forward |
+| `registry_snapshot` | Reference views, with parent, origin, the observations each was resolved from, and a content hash |
 | `registry_head` | Which snapshot is current |
 | `registry_reference` | Immutable turn references |
 

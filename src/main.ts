@@ -18,6 +18,8 @@ import { runningEngine } from "./server-file.ts";
 import { Requests } from "./requests.ts";
 import { logToFile } from "./log-file.ts";
 import { TRANSCRIPT_AGENTS } from "./agents/index.ts";
+import { Registry } from "./registry/registry.ts";
+import { observeReading, seedAgents } from "./registry/feed.ts";
 import { superviseRelay } from "./relay/supervisor.ts";
 import { AntigravityChannel } from "./antigravity-channel.ts";
 import { importAntigravityUsage } from "./agents/antigravity-usage.ts";
@@ -28,7 +30,7 @@ import { dshChannelDir } from "./dsh-plugin-install.ts";
 import { DeepSeekAsks } from "./deepseek-asks.ts";
 import { CodexQuestions } from "./agents/codex-questions.ts";
 import { TurnChanges } from "./turn-changes.ts";
-import { Quotas } from "./quotas.ts";
+import { Quotas, type QuotaReading } from "./quotas.ts";
 import { claudeQuota } from "./agents/claude-quota.ts";
 import { codexQuota } from "./agents/codex-quota.ts";
 import { grokQuota } from "./agents/grok-quota.ts";
@@ -252,6 +254,21 @@ const quotas = new Quotas(
   [claudeQuota(), codexQuota(), grokQuota(), grokBotQuota(), deepseekQuota(), antigravityQuota(join(config.dataDir, "antigravity-channel"))],
   config.dataDir,
 );
+// The Provider Capability Registry (docs/provider-capability-registry.md): information only. A failure here never
+// stops a quota reading from being shown.
+const registry = new Registry(db);
+try {
+  seedAgents(registry, TRANSCRIPT_AGENTS);
+} catch (error) {
+  console.error("[registry]", error);
+}
+quotas.on("reading", (reading: QuotaReading) => {
+  try {
+    observeReading(registry, reading);
+  } catch (error) {
+    console.error("[registry]", error);
+  }
+});
 
 // The port first: an engine that can't have it (one is already running) stops
 // before it reads a log, polls the ledger, or tells a plugin it's watching.

@@ -147,6 +147,8 @@ export class Quotas extends EventEmitter {
     } else {
       this.readings.set(agent, reading);
     }
+    // What the reader itself returned, a failed read included, for whoever keeps their own record of it.
+    if (reading) this.emit("reading", reading);
     const counted = reading ? this.balances.observe(reading) : false;
     if (JSON.stringify(before) === JSON.stringify(this.readings.get(agent))) {
       if (counted) this.emit("change");
