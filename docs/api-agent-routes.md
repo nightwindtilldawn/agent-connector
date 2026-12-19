@@ -230,7 +230,23 @@ record.
 - How subagent tool calls reach `canUseTool`.
 - Codex SDK authentication for API billing.
 
-## 12. Sources
+## 12. Relation to the Provider Capability Registry
+
+The owner approved the registry's first phases on 19 December 2026
+([pull request 203](https://github.com/nightwindtilldawn/agent-connector/pull/203)). This proposal is written to
+fit it and needs nothing from it to be decided:
+
+- The route proposed here would be a registry route. Its launcher would require three verification dimensions
+  confirmed for the exact account and harness version: account entitlement, harness compatibility and Connector
+  qualification. The qualification in section 10 is what would record the last two.
+- Plan facts quoted here (which plans include API credits, that credits do not roll over) are registry
+  reference data read from provider documentation. They say what a plan includes, never that this account has it.
+- Credit balances and spend stay with the billing engine and the balance book. The registry does not hold them.
+- The registry authorizes nothing. Every owner decision in section 9 stays where this document puts it.
+- A turn on this route would keep a registry reference, so what the registry said when the turn ran can be
+  read later.
+
+## 13. Sources
 
 Read 2026-12-19.
 
