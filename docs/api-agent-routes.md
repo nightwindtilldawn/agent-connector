@@ -7,7 +7,7 @@ The Team Mode recommendation of 19 December keeps every hosted API execution rou
 approved billing policy decision". This document is the input to that decision: what an API route is, how one would
 fit the existing engine, what the workbench would show, and what has to be proven before a paid turn.
 
-External facts were read from the providers' documentation on 2026-12-19 ([§12](#12-sources)). Documented support
+External facts were read from the providers' documentation on 2026-12-19 ([§13](#13-sources)). Documented support
 is not verified behaviour; [§11](#11-not-verified) lists what nobody has run.
 
 ## 1. Summary
