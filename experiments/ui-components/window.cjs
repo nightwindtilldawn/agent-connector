@@ -8,7 +8,7 @@ const { join } = require("node:path");
 
 const OUT = process.env.UI_PREVIEW_OUT;
 const LABEL = process.env.UI_PREVIEW_LABEL;
-const PAGES = ["general", "conversations", "notifications", "agents", "billing", "messaging", "knowledge"];
+const PAGES = ["general", "conversations", "notifications", "agents", "billing", "capabilities", "messaging", "knowledge"];
 const SIZES = { wide: [1100, 860], narrow: [600, 860] };
 
 app.setPath("userData", process.env.UI_PREVIEW_PROFILE);
@@ -140,7 +140,7 @@ app
     if (process.env.UI_PREVIEW_CHECKS) {
       // Each page refresh (docs/ui-components.md, "Page refresh"): in the header, right before Close, named, with a
       // tooltip, turning while it reads, and no other refresh button on the page.
-      const REFRESH = { agents: "Refresh agent status", billing: "Refresh usage and billing" };
+      const REFRESH = { agents: "Refresh agent status", billing: "Refresh usage and billing", capabilities: "Read account details again" };
       w.setSize(1100, 860);
       const key = (keyCode) => {
         w.webContents.sendInputEvent({ type: "keyDown", keyCode });

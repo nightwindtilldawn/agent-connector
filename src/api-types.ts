@@ -1295,3 +1295,30 @@ export interface SessionMemoryView {
   rows: Array<SessionRecord & { shareId: string }>;
   next: string | null;
 }
+
+/** One fact the Provider Capability Registry holds about an account (docs/provider-capability-registry.md §11). */
+export interface RegistryFactView {
+  field: "plan" | "signal";
+  /** "stale": too old to use until read again. "disputed": the sources that decide it disagree. */
+  status: "resolved" | "unknown" | "stale" | "disputed";
+  value?: string;
+  /** What was last read, when it is too old to count. */
+  lastValue?: string;
+  /** When it was last read, and where from, in the reader's words. */
+  at?: number;
+  source?: string;
+}
+export interface RegistryAccountView {
+  agent: string;
+  /** The sign-in, as the agent's own reader names it. */
+  label?: string;
+  /** Why the latest read failed; the facts shown are then from an earlier one. */
+  readError?: string;
+  facts: RegistryFactView[];
+}
+/** Information only: nothing in it turns anything on. */
+export interface RegistryView {
+  accounts: RegistryAccountView[];
+  harnesses: Array<{ id: string; name: string }>;
+  snapshot: { id: number; at: number } | null;
+}

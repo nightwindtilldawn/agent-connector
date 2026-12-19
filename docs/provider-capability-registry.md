@@ -276,11 +276,12 @@ refreshed, rolled back or expired since.
 
 One read-only section, built from the shared components in `web/src/ui/`:
 
-- A card per provider or agent: what the registry holds, how fresh, from which source.
-- For the signed-in account of each agent: plan and each verification dimension in words, including "not
-  checked on this account" and "needs a new read".
-- A button that asks the existing runtime readers to read again. It reaches nothing the readers do not already
-  reach.
+- A card per agent, for its signed-in account: the plan and the paid-usage signal its reader reports, each with
+  how long ago it was read and where from. A fact too old to use says "Needs a new read" and what was last read.
+- What no source can answer yet is said plainly: "Models this account can use: not checked".
+- The header's refresh asks the existing runtime readers to read again. It reaches nothing the readers do not
+  already reach.
+- The page is called Capabilities, and reads `GET /api/registry`, which changes nothing.
 - Snapshot history with comparison and rollback arrives with phase 3, when there is something to compare.
 
 ## 12. Storage and interface

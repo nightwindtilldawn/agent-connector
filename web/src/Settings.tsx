@@ -13,6 +13,7 @@
 // agent's requests here too; nothing is approved on anyone's behalf.
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type RefObject, type ReactNode } from "react";
 import { AgentLogo } from "./AgentLogo.tsx";
+import { RegistrySettings } from "./RegistrySettings.tsx";
 import { BillingSettings } from "./BillingSettings.tsx";
 import { KnowledgeSettings } from "./KnowledgeSettings.tsx";
 import { PageRefresh, SettingsHeaderSlot } from "./settingsParts.tsx";
@@ -99,13 +100,14 @@ export interface Subpage {
   canLeave?: () => boolean;
 }
 
-export type SettingsSection = "billing" | "messaging" | "general" | "conversations" | "notifications" | "agents" | "knowledge";
+export type SettingsSection = "billing" | "messaging" | "general" | "conversations" | "notifications" | "agents" | "knowledge" | "capabilities";
 const SECTIONS: Array<[SettingsSection, string]> = [
   ["general", "General"],
   ["conversations", "Conversations"],
   ["notifications", "Notifications"],
   ["agents", "Agents"],
   ["billing", "Usage & Billing"],
+  ["capabilities", "Capabilities"],
   ["messaging", "Messaging"],
   ["knowledge", "Knowledge"],
 ];
@@ -332,6 +334,7 @@ export function SettingsDialog({
               {section === "notifications" && <Notifications />}
               {section === "messaging" && <MessagingSettings onSubpage={setSub} />}
               {section === "billing" && <BillingSettings />}
+              {section === "capabilities" && <RegistrySettings />}
               {section === "knowledge" && <KnowledgeSettings changes={changes} />}
               {section === "agents" && <Agents changes={changes} hooks={hooks} setHooks={setHooks} onOpenSession={onOpenSession} />}
             </div>

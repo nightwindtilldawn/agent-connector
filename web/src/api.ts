@@ -441,6 +441,7 @@ export const api = {
   hooks: () => get<Hooks>("/api/hooks"),
   integrations: () => get<Integrations>("/api/integrations"),
   quotas: () => get<QuotaReading[]>("/api/quotas"),
+  registry: (signal?: AbortSignal) => get<import("../../src/api-types.ts").RegistryView>("/api/registry", signal),
   refreshQuotas: () => post<QuotaReading[]>("/api/quotas/refresh", {}),
   /** The currency an account's toolbar ring shows. */
   setToolbarCurrency: (agent: string, account: string, currency: string) =>

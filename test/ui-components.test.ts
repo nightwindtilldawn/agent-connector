@@ -54,6 +54,7 @@ const SETTINGS = [
   "Settings.tsx",
   "settingsParts.tsx",
   "BillingSettings.tsx",
+  "RegistrySettings.tsx",
   "MessagingSettings.tsx",
   "MessagingPermissions.tsx",
   "KnowledgeSettings.tsx",

@@ -32,6 +32,8 @@ import { AuditLog } from "./messaging/audit.ts";
 import type { SessionLauncher } from "./session-launcher.ts";
 import { SessionProjects } from "./session-projects.ts";
 import type { Quotas } from "./quotas.ts";
+import type { Registry } from "./registry/registry.ts";
+import { registryView } from "./registry/view.ts";
 import { FxRates } from "./fx.ts";
 import { antigravityDb } from "./agents/antigravity.ts";
 import { Billing } from "./billing.ts";
@@ -168,6 +170,8 @@ export interface ServerOptions {
   integrations: Integrations;
   /** Plan limits; without it the page shows none. */
   quotas?: Quotas;
+  /** The Provider Capability Registry, for its read-only Settings page. */
+  registry?: Registry;
   /** Shared Working State's records, and agents' claims on them (docs/working-state-claiming.md). */
   workingState?: WorkingState;
   workClaims?: WorkClaims;
@@ -205,6 +209,7 @@ export function startServer({
   dataDir,
   port,
   quotas,
+  registry,
   messaging: messagingOptions,
   integrations,
   workingState = new WorkingState(db),
@@ -784,6 +789,12 @@ export function startServer({
         if (path === "/api/requests") return json(res, 200, requests.cards());
         if (path === "/api/hooks") return json(res, 200, Object.fromEntries(HOOK_AGENTS.map((a) => [a, hookStatus(a)])));
         if (path === "/api/quotas") return json(res, 200, quotas?.list() ?? []);
+        // Read-only: what the registry holds about each signed-in account. It changes nothing and reaches no service.
+        if (path === "/api/registry") {
+          return registry
+            ? json(res, 200, registryView(registry, quotas?.list() ?? []))
+            : json(res, 404, { error: "The capability registry is not available." });
+        }
         // Exchange rates for approximate summaries, fetched only when the page asks (the user turned conversion on).
         if (path === "/api/fx") {
           const since = url.searchParams.get("since") ?? "";
