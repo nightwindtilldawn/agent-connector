@@ -550,6 +550,11 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Planned
 
+- **API-funded agent routes, a proposal** (nothing approved or built; it authorizes no paid turn). One
+  owner-opened Claude Agent session on API billing, a local metering gateway, Monitored Budget as the only
+  candidate mode, the workbench changes, and the offline qualification that would come before any paid turn.
+  [API-funded agent routes](docs/api-agent-routes.md).
+
 - **Shared Working State, increment 3** (design approved by the owner on 12 December 2026; nothing built). Owner-designated
   leaders and reviewers, stored as grants of specific working-state actions; task offers that reserve a task and
   approve nothing; structured progress and completion reports; peer review that advises the owner, required only
