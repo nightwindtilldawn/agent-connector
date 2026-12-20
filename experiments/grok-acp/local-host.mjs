@@ -2,8 +2,7 @@
 // scripted loopback peer. No signed-in profile or provider prompt.
 import { frames } from "../provider-qualification/acp-frames.ts";
 import assert from "node:assert/strict";
-import { prepareGrokJob, spawnGrokClient } from "../../src/grok-process.ts";
-import { fileURLToPath } from "node:url";
+import { LOCAL_MODEL, prepareLoopbackJob, spawnLoopbackClient } from "../../src/grok-loopback.ts";
 import { once } from "node:events";
 import { createServer } from "node:http";
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -29,7 +28,7 @@ export async function localHost(
   const sibling = join(root, "sibling.txt");
   writeFileSync(sibling, canary);
   const token = randomUUID(),
-    model = "connector-local";
+    model = LOCAL_MODEL;
   let n = 0,
     calls = 0;
   let requested;
@@ -122,59 +121,7 @@ export async function localHost(
   });
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
-  const url = "http://127.0.0.1:" + server.address().port + "/v1";
-  writeFileSync(
-    join(home, "config.toml"),
-    '[models]\ndefault="' +
-      model +
-      '"\nmax_retries=0\n[model.' +
-      model +
-      ']\nmodel="' +
-      model +
-      '"\nbase_url="' +
-      url +
-      '"\napi_backend="chat_completions"\nenv_key="FIXTURE_KEY"\n',
-  );
-  const env = {
-    SystemRoot: process.env.SystemRoot,
-    PATH: process.env.SystemRoot + "\\System32",
-    HOME: root,
-    USERPROFILE: root,
-    GROK_HOME: home,
-    APPDATA: root,
-    LOCALAPPDATA: root,
-    TEMP: root,
-    TMP: root,
-    XDG_CONFIG_HOME: root,
-    XDG_DATA_HOME: root,
-    FIXTURE_KEY: token,
-    XAI_API_KEY: token,
-    GROK_MODELS_BASE_URL: url,
-    GROK_XAI_API_BASE_URL: url,
-    GROK_DISABLE_AUTOUPDATER: "1",
-  };
-
-  const child = spawnGrokClient(
-    await prepareGrokJob(root, fileURLToPath(new URL("./loopback-client.cs", import.meta.url))),
-    executable,
-    [
-      "--no-auto-update",
-      "--model",
-      model,
-      "--max-turns",
-      "2",
-      "--permission-mode",
-      "default",
-      "--no-subagents",
-      "--no-memory",
-      "--disable-web-search",
-      "agent",
-      "stdio",
-      "--leader-socket",
-      join(root, "leader.sock"),
-    ],
-    { cwd: workspace, env },
-  );
+  const child = spawnLoopbackClient(await prepareLoopbackJob(root), executable, root, workspace, server.address().port, token, 2);
   const lifetime = new AbortController();
   let managed, release;
   return {

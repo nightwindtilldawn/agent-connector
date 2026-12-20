@@ -200,6 +200,8 @@ interface GrokOptions {
   beforeTurn?: () => Promise<PremiumCheck>;
   changed?: () => void;
   disconnected?: () => void;
+  /** Offline product check. Owner text stays in the in-memory Workbench transcript. */
+  localCheck?: () => boolean;
 }
 
 /** Workbench has no configuration switch for enabling native sessions. */
@@ -207,12 +209,14 @@ export function managedGrokSession(options: GrokOptions) {
   return connect(options, true);
 }
 
-/** Only for the scripted localhost experiment and protocol tests. */
+/** Only for scripted localhost peers and protocol tests. */
 export function scriptedGrokSession(options: GrokOptions) {
   return connect(options, false);
 }
 
 async function connect(options: GrokOptions, offline: boolean): Promise<{ integration: AgentIntegration; close: () => void }> {
+  if (options.localCheck && (offline || options.relay || options.requests || options.beforeTurn || options.recover || options.checkpoint))
+    throw Error("The offline text check cannot attach other capabilities.");
   if (offline && (options.recover || options.relay || options.checkpoint)) throw Error(HOSTED_BLOCK);
   const workspace = isAbsolute(options.workspace) && canonicalPath(options.workspace);
   if (!workspace) throw new Error("A managed Grok session needs an existing absolute workspace.");
@@ -239,7 +243,7 @@ async function connect(options: GrokOptions, offline: boolean): Promise<{ integr
   function authorized() {
     if (!pipe.open || options.signal?.aborted) return false;
     try {
-      if (!grokRevoked(access, family)) return true;
+      if ((!options.localCheck || options.localCheck()) && !grokRevoked(access, family)) return true;
     } catch {
       // Fail closed when the ledger cannot be checked.
     }
@@ -626,7 +630,8 @@ async function connect(options: GrokOptions, offline: boolean): Promise<{ integr
         {
           sessionId: remoteId,
           _meta: { promptId: active.promptId },
-          prompt: [{ type: "text", text: message.text }],
+          // Do not give the native command parser an owner-supplied command or attachment.
+          prompt: [{ type: "text", text: options.localCheck ? "Offline text check " + active.promptId : message.text }],
         },
         options.turnTimeoutMs ?? 120_000,
       );
