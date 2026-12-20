@@ -1,5 +1,7 @@
 # Managed Grok Build qualification
 
+See the [20 December execution profile assessment](execution-profiles.md) for the separate native, API-funded and isolated candidates, offline checks and remaining owner decisions.
+
 Agent Connector uses native ACP over a private stdio connection for this experiment. The adapter uses the existing integration registry, project and session rules, first-contact approval, message journal and plan reports. It creates a separate session in the launched agent, assigns a fresh Connector session ID, and keeps the ACP ID private to the engine and native client. Workbench registration is opt-in. Grok CLI sender and Grok Bot viewer registrations are independent.
 
 ## Workbench isolation and billing
