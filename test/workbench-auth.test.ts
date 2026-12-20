@@ -184,6 +184,7 @@ test("the server: default deny, credentials that can't climb, pairing, cross-sit
     provider: "fixture",
     executionEnvironment: "Trusted Local",
     installation: "private-path",
+    installationIdentity: "test-machine",
     configuration: "fixed",
     harness: "fixture",
     harnessVersion: "1",

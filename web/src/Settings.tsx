@@ -18,7 +18,7 @@ import { BillingSettings } from "./BillingSettings.tsx";
 import { KnowledgeSettings } from "./KnowledgeSettings.tsx";
 import { PageRefresh, SettingsHeaderSlot } from "./settingsParts.tsx";
 import type { LauncherView, SessionLimits } from "../../src/api-types.ts";
-import { coreCapabilities, optionalCapabilities, type ExecutionProfileChange, type ExecutionProfileView } from "../../src/execution-profile-types.ts";
+import { coreCapabilities, optionalCapabilities, type ProfileDecision, type ExecutionProfileView } from "../../src/execution-profile-types.ts";
 import { api, messaging, type HookStatus, type Hooks, type Integrations } from "./api.ts";
 import { prettyShortcut, shortcutFromKey, type ShortcutStatus } from "./shortcut.ts";
 import { setStripPrefs, useStripPrefs, type StripPosition, type StripShowWhen } from "./stripPrefs.ts";
@@ -967,7 +967,7 @@ function ProfileConsent({
   busy: boolean;
   canWithdraw: boolean;
   held: boolean;
-  decide: (change: ExecutionProfileChange) => Promise<void>;
+  decide: (change: ProfileDecision) => Promise<void>;
 }) {
   const { capabilities, consented, revision } = profile;
   const [accepted, setAccepted] = useState(false);
@@ -1019,7 +1019,14 @@ function ProfileConsent({
           );
         })}
       </Disclosure>
-      {!eligible && <FieldMessage tone="warning">Required capabilities need verification. Check Installation and permissions.</FieldMessage>}
+      {profile.canCheck ? (
+        <CardHelp>
+          Run a one-time check as your Windows user. It opens a disposable session, sends two generated markers, tests Stop and checks cleanup. It uses a
+          temporary zero-budget ledger and leaves trust off.
+        </CardHelp>
+      ) : (
+        !eligible && <FieldMessage tone="warning">Required capabilities need verification. Check Installation and permissions.</FieldMessage>
+      )}
       {!editable ? (
         <CardHelp>Only the desktop owner can change trust.</CardHelp>
       ) : consented ? (
@@ -1037,14 +1044,18 @@ function ProfileConsent({
           <Checkbox
             consent
             aria-describedby={risk}
-            label="I accept these risks for this offline installation."
-            disabled={busy || !eligible}
+            label={profile.canCheck ? "I accept these risks for this check only." : "I accept these risks for this offline installation."}
+            disabled={busy || held || (!eligible && !profile.canCheck)}
             checked={accepted}
             onChange={(event) => setAccepted(event.target.checked)}
           />
           <Actions>
-            <Button variant="primary" disabled={!accepted || !eligible || busy} onClick={() => revision && void decide({ revision, accept: true, options })}>
-              Allow offline use
+            <Button
+              variant="primary"
+              disabled={!accepted || (!eligible && !profile.canCheck) || held || busy}
+              onClick={() => revision && void decide(profile.canCheck ? { revision, check: true } : { revision, accept: true, options })}
+            >
+              {profile.canCheck ? (busy ? "Checking installation…" : "Run offline check") : "Allow offline use"}
             </Button>
           </Actions>
         </>
@@ -1124,12 +1135,12 @@ function LauncherCard({
       <CardHelp>{launcher.help}</CardHelp>
       {profile && (
         <ProfileConsent
-          key={profile.revision}
+          key={profile.revision + (profile.canCheck ? "-check" : "-consent")}
           profile={profile}
           busy={busy !== null}
           canWithdraw={canWithdraw}
           held={!!session}
-          decide={(decision) => run(decision.accept ? "profile" : "withdraw", () => api.changeLauncherProfile(launcher.id, decision))}
+          decide={(decision) => run("check" in decision || decision.accept ? "profile" : "withdraw", () => api.changeLauncherProfile(launcher.id, decision))}
         />
       )}
       {recovery && (

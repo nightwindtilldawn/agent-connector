@@ -79,21 +79,18 @@ const launcher = new SessionLauncher(
 );
 // The real disclosure and controls, with a synthetic path, in-memory evidence and an inert launcher.
 const { LOCAL_LAUNCH, localDescriptor } = await import("../../src/grok-profiles.ts");
-const { ExecutionProfile, profileQuery } = await import("../../src/execution-profile.ts");
-const { coreCapabilities } = await import("../../src/execution-profile-types.ts");
+const { ExecutionProfile } = await import("../../src/execution-profile.ts");
 const { AuditLog } = await import("../../src/messaging/audit.ts");
 const { Registry } = await import("../../src/registry/registry.ts");
 const registry = new Registry(db);
-const sample = localDescriptor("C:\\Example\\Grok Build\\grok.exe");
-for (const operation of coreCapabilities) {
-  registry.observe({ ...profileQuery(sample, operation), value: true, source: { kind: "qualification", id: "preview" } });
-}
+const sample = localDescriptor("C:\\Example\\Grok Build\\grok.exe", "preview");
+const inertCheck = () => ({ ready: Promise.resolve(), key: () => undefined, ended: () => false, async stop() {}, release() {} });
 const offline = new SessionLauncher(
   LOCAL_LAUNCH,
   () => { throw Error("This preview never starts a session."); },
   new LimitStore(join(dir, "session-limits.json")),
   undefined,
-  { profile: new ExecutionProfile(sample, registry, new AuditLog(db)) },
+  { profile: new ExecutionProfile(sample, registry, new AuditLog(db), inertCheck) },
 );
 const engine = new Engine(db, []);
 const port = await freePort();

@@ -398,7 +398,7 @@ export const api = {
   createNative: (token: string, id: string, name: string) =>
     post<{ key: string; project: string }>("/api/v1/workbench/native-sessions", { action: "create", token, id, name }),
   launchers: () => get<{ launchers: import("../../src/api-types.ts").LauncherView[] }>("/api/v1/workbench/launchers"),
-  changeLauncherProfile: (id: string, decision: import("../../src/execution-profile-types.ts").ExecutionProfileChange) =>
+  changeLauncherProfile: (id: string, decision: import("../../src/execution-profile-types.ts").ProfileDecision) =>
     post<{ ok: true }>("/api/v1/workbench/launchers/profile", { id, decision }),
   saveLauncherLimits: (id: string, limits: import("../../src/api-types.ts").SessionLimits) =>
     post<object>("/api/v1/workbench/launchers/limits", { id, limits }),

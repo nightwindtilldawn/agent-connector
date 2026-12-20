@@ -2,6 +2,8 @@
 
 20 December 2026 · Windows x64 · [baseline 1767eea](https://github.com/nightwindtilldawn/agent-connector/tree/1767eea18392c1d2cb666942971aced02a9d0551) · Offline evidence and proposal only
 
+The [offline product milestone](offline-product.md) supersedes the proposed implementation steps below. The findings about live operation and the three trust boundaries still apply.
+
 ## Recommendation
 
 **Start with one owner-opened, fresh unified native session under a separately approved Trusted Local profile.** It is the shortest engineering path if the owner accepts automatic reads outside the project and an admissible funding route exists. The pinned client already exchanges text, stops mid-stream and works with the existing Connector relay in disposable tests. The first useful live milestone is an owner prompt, a correlated answer, Stop, close and confirmed cleanup. Add one owner-approved peer exchange as the next milestone. Neither milestone needs history restoration.

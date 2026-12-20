@@ -19,7 +19,7 @@ const billing = new Billing(db);
 const integrations = new Integrations({ billing });
 const base = realpathSync(tmpdir());
 const workspace = mkdtempSync(join(base, "ac-label-"));
-const [isolated, launch] = await grokLaunchers({
+const { isolated, local: launch } = await grokLaunchers({
   dataDir: workspace,
   db,
   integrations,
@@ -34,6 +34,14 @@ async function until(predicate) {
   assert.ok(predicate(), "Expected runtime state was not observed");
 }
 try {
+  const initial = revision();
+  assert.equal(launch.view(true).profile.capabilities.create.qualification,"unknown");
+  assert.equal(launch.view(true).profile.canCheck,true);
+  await launch.decide({revision:initial,check:true});
+  assert.equal(launch.view(true).profile.consented,false);
+  assert.equal(launch.view(true).profile.canCheck,false);
+  assert.equal(launch.view(true).profile.capabilities.create.qualification,"confirmed");
+  await assert.rejects(launch.decide({revision:initial,check:true}),/Review/);
   const first = revision();
   await assert.rejects(launch.open(workspace, first), /Review/);
   await launch.decide({ revision: first, accept: true, options: { collaboration: false, gracefulRecovery: false, crashRecovery: false } });

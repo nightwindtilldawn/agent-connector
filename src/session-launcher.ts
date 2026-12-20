@@ -22,7 +22,7 @@ export interface OwnedSession {
   key(): string | undefined;
 }
 
-type Held = { workspace: string; session: OwnedSession; clearing?: Promise<void> };
+type Held = { workspace: string; session: OwnedSession; clearing?: Promise<void>; cancelled?: boolean };
 type Start = (workspace: string, limits: SessionLimits, recoveryToken: string | undefined, authorized: () => boolean) => OwnedSession;
 interface Recovery {
   candidate(): LauncherView["recovery"];
@@ -62,6 +62,9 @@ export class SessionLauncher {
 
   /** Stops a held session and forgets it. A stop that can't be confirmed keeps ownership, so nothing is orphaned. */
   private clear(held: Held) {
+    // A delayed startup rejection can arrive after Close has released this
+    // session and a later Open has acquired the same launcher's slot.
+    if (this.current !== held) return Promise.resolve();
     held.clearing ??= Promise.resolve()
       .then(async () => {
         await held.session.stop();
@@ -96,6 +99,27 @@ export class SessionLauncher {
   /** Withdraw permission before waiting on a pending start or process shutdown. */
   async decide(raw: unknown) {
     if (!this.profile) throw Error("No execution profile is registered.");
+    if (raw && typeof raw === "object" && "check" in raw) {
+      if (this.current) throw Error("Close the current session first.");
+      this.slot?.acquire(this);
+      let check: ReturnType<ExecutionProfile["beginCheck"]>;
+      try {
+        check = this.profile.beginCheck({ kind: "user" }, raw);
+      } catch (error) {
+        this.slot?.release(this);
+        throw error;
+      }
+      const held: Held = { workspace: "", session: check.session };
+      this.current = held;
+      try {
+        await held.session.ready;
+      } finally {
+        await this.clear(held);
+      }
+      if (held.cancelled) throw Error("Offline check cancelled.");
+      check.confirm();
+      return;
+    }
     const before = this.profile.view(true).revision;
     const error = this.profile.change({ kind: "user" }, raw);
     if (this.profile.view(true).revision !== before) await this.shutdown();
@@ -140,13 +164,17 @@ export class SessionLauncher {
 
   /** Engine shutdown leaves the bookmark for an explicit recovery. */
   async shutdown(): Promise<void> {
-    if (this.current) await this.clear(this.current);
+    if (this.current) {
+      this.current.cancelled = true;
+      await this.clear(this.current);
+    }
   }
 
   /** Explicit close also retires the bookmark, without deleting native history. */
   async close(): Promise<void> {
     const held = this.current;
     if (!held) return;
+    held.cancelled = true;
     await this.clear(held);
     if (!this.current) this.recovery?.forget();
   }

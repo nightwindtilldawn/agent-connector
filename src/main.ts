@@ -274,15 +274,14 @@ quotas.on("reading", (reading: QuotaReading) => {
 const deployment = workbenchReadDeployment(config.dataDir, process.argv.slice(2));
 // Sessions the owner can open from Settings: a launcher per integration that has one, the page asks for the list.
 // Environment-driven discovery below can only open the isolated launcher.
-const launchers =
+const grokProfiles =
   process.platform === "win32"
-    ? [
-        ...(await grokLaunchers(
-          { access, executable: grokLaunchExecutable(), dataDir: config.dataDir, db, integrations, requests, changed: () => engine.emit("change") },
-          registry,
-        )),
-      ]
-    : [];
+    ? await grokLaunchers(
+        { access, executable: grokLaunchExecutable(), dataDir: config.dataDir, db, integrations, requests, changed: () => engine.emit("change") },
+        registry,
+      )
+    : undefined;
+const launchers = grokProfiles ? [grokProfiles.isolated, grokProfiles.local] : [];
 const server = startServer({
   launchers,
   boundServer: endpoint,
@@ -309,8 +308,8 @@ process.once("exit", () => directoryLock.close());
 
 // Opened at start as well, when the environment names a workspace and an executable (qualification runs).
 const grokWorkspace = process.env.AGENT_CONNECTOR_GROK_ACP_WORKSPACE;
-if (launchers.length && grokWorkspace && process.env.AGENT_CONNECTOR_GROK_ACP_EXE) {
-  void launchers[0].open(grokWorkspace).catch((error) => console.error("[managed Grok]", error.message));
+if (grokProfiles && grokWorkspace && process.env.AGENT_CONNECTOR_GROK_ACP_EXE) {
+  void grokProfiles.isolated.open(grokWorkspace).catch((error) => console.error("[managed Grok]", error.message));
 }
 
 // Started by the Agent Connector app (app/engine.mjs), the engine has a channel

@@ -361,7 +361,7 @@ export class Billing {
     }
     const run = async <T>(session: string, op: Operation, dispatch: (id?: string) => T | Promise<T>, deny: (reason: string) => T): Promise<T> => {
       const unavailable = "Billing ledger unavailable. No turn was dispatched.";
-      if (i.billing?.providerManaged === true && (op === "delivery" || op === "reply") && this.providerReady(provider, i.billing)) {
+      if (!localOnly && i.billing?.providerManaged === true && (op === "delivery" || op === "reply") && this.providerReady(provider, i.billing)) {
         let reason: string | undefined;
         try {
           reason = this.admitQueue(provider, op, i.billing);
@@ -429,6 +429,9 @@ export class Billing {
             ...workbench,
             footer(session) {
               const original = footer?.call(workbench, session);
+              // The composer owns Stop. Keep it mounted until the active turn
+              // ends, while run() continues to check every new dispatch.
+              if (localOnly && session.state === "running" && session.reachable) return original;
               const reason = blockedNow();
               return reason && ((!original && session.reachable) || original?.kind === "composer") ? { kind: "readonly" as const, title: reason } : original;
             },

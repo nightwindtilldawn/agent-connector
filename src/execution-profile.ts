@@ -3,6 +3,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { AuditLog } from "./messaging/audit.ts";
 import type { Principal } from "./messaging/principal.ts";
+import type { OwnedSession } from "./session-launcher.ts";
 import type { DimensionState, Query, Registry } from "./registry/registry.ts";
 import {
   coreCapabilities as core,
@@ -20,6 +21,7 @@ const bindings = [
   "provider",
   "executionEnvironment",
   "installation",
+  "installationIdentity",
   "configuration",
   "harness",
   "harnessVersion",
@@ -64,8 +66,10 @@ export class ExecutionProfile {
   private readonly audit: AuditLog;
   private revision = randomUUID();
   private options?: ExecutionOptions;
+  private readonly check?: (authorized: () => boolean) => OwnedSession;
 
-  constructor(descriptor: ExecutionProfileDescriptor, registry: Registry, audit: AuditLog) {
+  constructor(descriptor: ExecutionProfileDescriptor, registry: Registry, audit: AuditLog, check?: (authorized: () => boolean) => OwnedSession) {
+    this.check = check;
     this.descriptor = Object.freeze({ ...descriptor });
     if (bindings.some((key) => typeof this.descriptor[key] !== "string" || !this.descriptor[key].trim())) throw Error("Incomplete execution profile.");
     this.registry = registry;
@@ -123,9 +127,50 @@ export class ExecutionProfile {
       configuration: desktopOwner ? configuration : null,
       build: desktopOwner ? build : null,
       consented: !!this.options,
+      canCheck:
+        desktopOwner &&
+        !!this.check &&
+        !this.options &&
+        core.some((key) => capabilities[key].qualification !== "confirmed") &&
+        core.every((key) => ["confirmed", "unknown", "stale"].includes(capabilities[key].qualification)),
       editable: desktopOwner,
       revision: desktopOwner ? this.revision : null,
       capabilities,
+    };
+  }
+
+  /** A one-shot diagnostic decision can never open an owner session. Only
+   * publish observations after the launcher confirms teardown. */
+  beginCheck(actor: Principal, raw: unknown) {
+    if (
+      actor.kind !== "user" ||
+      !this.check ||
+      !exact(raw, "revision", "check") ||
+      raw.check !== true ||
+      raw.revision !== this.revision ||
+      !this.view(true).canCheck
+    )
+      throw Error("Review the offline check again in Settings.");
+    const record = (outcome: string) => this.audit.record(actor, "execution-profile", subject(this.descriptor), outcome);
+    record("check-requested");
+    const revision = randomUUID();
+    this.revision = revision;
+    const current = () => this.revision === revision && this.view(true).canCheck;
+    const session = this.check(current);
+    return {
+      session,
+      confirm: () => {
+        if (!current()) throw Error("The check was superseded.");
+        this.revision = randomUUID();
+        record("check-passed");
+        for (const operation of core)
+          this.registry.observe({
+            ...profileQuery(this.descriptor, operation),
+            value: true,
+            source: { kind: "qualification", id: "offline-installation-v1" },
+            evidence: "Local creation, scripted exchange, interruption and confirmed shutdown",
+          });
+      },
     };
   }
 

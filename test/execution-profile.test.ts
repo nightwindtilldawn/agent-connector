@@ -13,6 +13,7 @@ const descriptor: ExecutionProfileDescriptor = {
   harnessVersion: "3",
   build: "fixture-pin",
   installation: "private-installation",
+  installationIdentity: "private-machine",
   configuration: "private-configuration",
   destination: "scripted response",
   disclosure: "This program runs under your Windows account.",

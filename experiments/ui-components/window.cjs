@@ -251,11 +251,19 @@ app
           failures.push(`${theme} agents: overlapping failed reads with the card shown: ${JSON.stringify(shown)}`);
         await refresh("agents");
 
-        // Acknowledgement alone must never enable opening a profile. Stop before any write.
+        // The inert preview check must never carry its own consent over to the session.
         const card = "document.querySelector('#settings-panel [aria-label=\"Grok Build · Trusted Local\"]')";
         if (await run(card + " !== null")) {
           const ack = card + ".querySelector('input[type=checkbox]')";
+          const check = `[...${card}.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Run offline check')`;
           const allow = `[...${card}.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Allow offline use')`;
+          if (await run(`!!${check}`)) {
+            if (!(await run(`!${ack}.checked && ${check}.disabled`))) failures.push(`${theme} offline check: missing opt-in`);
+            await run(`${ack}.click(); void 0`);
+            await wait(`!${check}.disabled`, "enable the inert check");
+            await run(`${check}.click(); void 0`);
+            await wait(`!!${allow} && !${ack}.disabled`, "separate session decision");
+          }
           const locked = `${card}.querySelector('button[type=submit]').disabled`;
           const switches = `[...${card}.querySelectorAll('[role=switch]')]`;
           if (!(await run(`!${ack}.checked && ${allow}.disabled && ${locked} && ${switches}.length === 3 && ${switches}.every((s) => s.disabled)`)))
@@ -267,7 +275,7 @@ app
           await sleep(150);
           if (!(await run(`document.activeElement === ${allow} && ${locked}`))) failures.push(`${theme} offline profile: acknowledgement or Tab`);
           await run(`${ack}.click(); void 0`);
-        }
+        } else failures.push(`${theme} offline profile: card missing`);
 
         // Usage & Billing: an unsaved change to the global defaults survives a refresh, and a failed one.
         await open("billing");
