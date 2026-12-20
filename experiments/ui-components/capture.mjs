@@ -1,7 +1,7 @@
 // Screenshots of every Settings page for visual review (docs/ui-components.md, "Review checklist").
 //
 // A private engine on synthetic data: an in-memory ledger, empty agent folders in a temporary directory, one
-// session launcher that is never started, two synthetic integrations that connect nothing, no exchange-rate fetch
+// pair of launchers that are never started, two synthetic integrations that connect nothing, no exchange-rate fetch
 // and no model call. The window signs in as the desktop app does (that run's bearer), so it shows what the owner
 // sees there: Usage & Billing can be edited, though nothing is ever saved. The page is the build in
 // --web (default dist/web), so the same script photographs any revision: build it, then point --web at it.
@@ -77,6 +77,33 @@ const launcher = new SessionLauncher(
   },
   new LimitStore(join(dir, "session-limits.json")),
 );
+// A read-only preview of the launcher before consent. No trust decision, installation or provider access.
+const offline = new SessionLauncher(
+  {
+    id: "grok-local",
+    integration: "grok-acp",
+    name: "Grok Build · Trusted Local",
+    help: "Offline rehearsal with scripted replies. The folder is a label. Only generated markers reach the native client.",
+  },
+  () => { throw Error("This preview never starts a session."); },
+);
+const offlineView = offline.view.bind(offline);
+const revision = randomUUID();
+offline.view = (owner) => ({
+  ...offlineView(owner),
+  profile: {
+    id: "fixture", provider: "grok", executionEnvironment: "trusted-local", harness: "Grok Build", harnessVersion: "2.0.15",
+    disclosure: "Grok runs as you. It can read files outside this folder without asking. Enabled helpers could write there or access Connector data and credentials. This rehearsal uses a disposable home, no Connector tools and a scripted local endpoint. Trust ends on withdrawal or engine restart.",
+    destination: "Scripted replies on this computer",
+    installation: owner ? "C:\\Example\\Grok Build\\grok.exe" : null,
+    build: owner ? "0".repeat(64) : null, configuration: owner ? "Disposable offline settings" : null,
+    consented: false, editable: owner, revision: owner ? revision : null,
+    capabilities: Object.fromEntries([
+      ...["create", "message", "cancel", "cleanup"].map((key) => [key, { qualification: "confirmed", enabled: false }]),
+      ...["collaboration", "gracefulRecovery", "crashRecovery", "billing"].map((key) => [key, { qualification: "unknown", enabled: false }]),
+    ]),
+  },
+});
 const engine = new Engine(db, []);
 const port = await freePort();
 const policy = new PolicyStore(process.env.AGENT_CONNECTOR_DATA);
@@ -121,7 +148,7 @@ const server = startServer({
   engine,
   requests: new Requests(),
   webDir: resolve(args.web),
-  launchers: [launcher],
+  launchers: [launcher, offline],
   // Two synthetic integrations, so Project Trusted has providers to show. Nothing connects as either.
   sessionMemory: new SessionMemory(db, () => engine.emit("change"), () => [
     { agent: "codex", name: "Codex", profile: "codex-preview", recipient: "Synthetic Codex thread and local client" },
