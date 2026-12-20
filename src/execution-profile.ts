@@ -1,0 +1,162 @@
+// An engine-local owner decision for an exact offline installation. Registry
+// facts can block an operation. They can never supply the owner's decision.
+import { createHash, randomUUID } from "node:crypto";
+import type { AuditLog } from "./messaging/audit.ts";
+import type { Principal } from "./messaging/principal.ts";
+import type { DimensionState, Query, Registry } from "./registry/registry.ts";
+import {
+  coreCapabilities as core,
+  optionalCapabilities as optional,
+  executionCapabilities as operations,
+  type ExecutionCapability,
+  type ExecutionOptions,
+  type ExecutionProfileChange,
+  type ExecutionProfileView,
+} from "./execution-profile-types.ts";
+export type { ExecutionCapability, ExecutionOptions, ExecutionProfileChange, ExecutionProfileView } from "./execution-profile-types.ts";
+
+const bindings = [
+  "id",
+  "provider",
+  "executionEnvironment",
+  "installation",
+  "configuration",
+  "harness",
+  "harnessVersion",
+  "build",
+  "destination",
+  "disclosure",
+] as const;
+export type ExecutionProfileDescriptor = Readonly<Record<(typeof bindings)[number], string>>;
+
+function subject(d: ExecutionProfileDescriptor, operation?: ExecutionCapability) {
+  const tuple = ["execution-profile/1", ...bindings.map((key) => d[key]), operation];
+  return createHash("sha256").update(JSON.stringify(tuple)).digest("hex");
+}
+
+/** Same key for the qualification producer and the launcher. Installation paths
+ * and disclosure text never appear in the Registry subject or the audit log. */
+export function profileQuery(d: ExecutionProfileDescriptor, operation: ExecutionCapability): Query {
+  return {
+    kind: "route-capability",
+    subject: subject(d, operation),
+    field: "qualification",
+    scope: { harness: d.harness, harnessVersion: d.harnessVersion },
+  };
+}
+
+function exact(value: unknown, ...keys: string[]): value is Record<string, unknown> {
+  return (
+    !!value && typeof value === "object" && !Array.isArray(value) && Object.keys(value).length === keys.length && keys.every((k) => Object.hasOwn(value, k))
+  );
+}
+
+function valid(value: unknown): value is ExecutionProfileChange {
+  if (exact(value, "revision", "accept")) return value.accept === false && typeof value.revision === "string";
+  if (!exact(value, "revision", "accept", "options") || value.accept !== true || typeof value.revision !== "string") return false;
+  const options = value.options;
+  return exact(options, ...optional) && optional.every((key) => typeof options[key] === "boolean");
+}
+
+export class ExecutionProfile {
+  private readonly descriptor: ExecutionProfileDescriptor;
+  private readonly registry: Registry;
+  private readonly audit: AuditLog;
+  private revision = randomUUID();
+  private options?: ExecutionOptions;
+
+  constructor(descriptor: ExecutionProfileDescriptor, registry: Registry, audit: AuditLog) {
+    this.descriptor = Object.freeze({ ...descriptor });
+    if (bindings.some((key) => typeof this.descriptor[key] !== "string" || !this.descriptor[key].trim())) throw Error("Incomplete execution profile.");
+    this.registry = registry;
+    this.audit = audit;
+  }
+
+  private qualification(operation: ExecutionCapability): DimensionState {
+    const { kind, subject, scope } = profileQuery(this.descriptor, operation);
+    try {
+      return this.registry.verify({ kind, subject, scope, dimension: "qualification" });
+    } catch {
+      return "unknown";
+    }
+  }
+
+  private selected(operation: ExecutionCapability) {
+    if (!this.options || operation === "billing") return false;
+    const choice = optional.find((key) => key === operation);
+    return choice ? this.options[choice] : core.some((key) => key === operation);
+  }
+
+  /** Admission for new effects only. Never gate Stop or teardown on consent. */
+  allows(operation: ExecutionCapability): boolean {
+    if (!this.selected(operation) || !core.every((key) => this.qualification(key) === "confirmed")) return false;
+    return core.some((key) => key === operation) || this.qualification(operation) === "confirmed";
+  }
+
+  /** A queued effect or running process stays bound to its original decision.
+   * Once denied, this launch can never regain permission. */
+  lease(): () => boolean {
+    const revision = this.revision;
+    let current = this.allows("create");
+    return () => {
+      current = current && this.revision === revision && this.allows("create");
+      return current;
+    };
+  }
+
+  view(desktopOwner: boolean): ExecutionProfileView {
+    const { id, provider, executionEnvironment, installation, configuration, harness, harnessVersion, build, destination, disclosure } = this.descriptor;
+    const capabilities = {} as ExecutionProfileView["capabilities"];
+    for (const key of operations) capabilities[key] = { qualification: this.qualification(key), enabled: false };
+    if (core.every((key) => capabilities[key].qualification === "confirmed")) {
+      for (const key of operations) capabilities[key].enabled = this.selected(key) && capabilities[key].qualification === "confirmed";
+    }
+    return {
+      id,
+      provider,
+      executionEnvironment,
+      harness,
+      harnessVersion,
+      destination,
+      disclosure,
+      installation: desktopOwner ? installation : null,
+      configuration: desktopOwner ? configuration : null,
+      build: desktopOwner ? build : null,
+      consented: !!this.options,
+      editable: desktopOwner,
+      revision: desktopOwner ? this.revision : null,
+      capabilities,
+    };
+  }
+
+  /** The server authenticates the desktop app separately from paired browsers.
+   * The revision is unique per profile instance, even across engine restarts. */
+  change(actor: Principal, raw: unknown): string | undefined {
+    const record = (outcome: string, reason: string | null = null) => this.audit.record(actor, "execution-profile", subject(this.descriptor), outcome, reason);
+    const deny = (reason: string) => {
+      record("denied", reason);
+      return reason;
+    };
+    try {
+      if (actor.kind !== "user") return deny("Desktop owner required.");
+      if (!valid(raw)) return deny("Invalid execution profile decision.");
+      if (raw.revision !== this.revision) return deny("The execution profile changed. Refresh Settings and try again.");
+      if (!raw.accept) {
+        // Withdrawal takes effect even if the audit ledger becomes unavailable.
+        this.options = undefined;
+        this.revision = randomUUID();
+        record("withdrawn");
+        return undefined;
+      }
+      const options = { ...raw.options };
+      if (!core.every((key) => this.qualification(key) === "confirmed")) return deny("Required capabilities have not qualified for this installation.");
+      if (optional.some((key) => options[key] && this.qualification(key) !== "confirmed")) return deny("A selected capability has not qualified.");
+      record("accepted", JSON.stringify(options));
+      this.options = options;
+      this.revision = randomUUID();
+      return undefined;
+    } catch {
+      return "Execution profile audit unavailable. Refresh Settings to check the current decision.";
+    }
+  }
+}
