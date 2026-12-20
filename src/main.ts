@@ -9,9 +9,8 @@ import { config } from "./config.ts";
 import { needsBillingUpgrade, openDb, tidyLedger } from "./db.ts";
 import { Engine } from "./engine.ts";
 import { sameGrokConversation } from "./grok-recovery.ts";
-import { GROK_LAUNCH, grokLaunchExecutable, startManagedGrok } from "./grok-managed.ts";
-import { LimitStore } from "./session-limits.ts";
-import { SessionLauncher } from "./session-launcher.ts";
+import { grokLaunchExecutable } from "./grok-managed.ts";
+import { grokLaunchers } from "./grok-profiles.ts";
 import { drainEngineTasks, installEngineShutdown } from "./engine-shutdown.ts";
 import { startServer } from "./server.ts";
 import { runningEngine } from "./server-file.ts";
@@ -274,24 +273,16 @@ quotas.on("reading", (reading: QuotaReading) => {
 // before it reads a log, polls the ledger, or tells a plugin it's watching.
 const deployment = workbenchReadDeployment(config.dataDir, process.argv.slice(2));
 // Sessions the owner can open from Settings: a launcher per integration that has one, the page asks for the list.
-// This launcher only checks the offline ACP connection. Never attach a recovery store or load history here.
-const grokLauncher = new SessionLauncher(
-  GROK_LAUNCH,
-  (workspace, limits) =>
-    startManagedGrok({
-      access,
-      limits,
-      workspace,
-      executable: grokLaunchExecutable(),
-      dataDir: config.dataDir,
-      db,
-      integrations,
-      requests,
-      changed: () => engine.emit("change"),
-    }),
-  new LimitStore(join(config.dataDir, "session-limits.json")),
-);
-const launchers = process.platform === "win32" ? [grokLauncher] : [];
+// Environment-driven discovery below can only open the isolated launcher.
+const launchers =
+  process.platform === "win32"
+    ? [
+        ...(await grokLaunchers(
+          { access, executable: grokLaunchExecutable(), dataDir: config.dataDir, db, integrations, requests, changed: () => engine.emit("change") },
+          registry,
+        )),
+      ]
+    : [];
 const server = startServer({
   launchers,
   boundServer: endpoint,
@@ -319,7 +310,7 @@ process.once("exit", () => directoryLock.close());
 // Opened at start as well, when the environment names a workspace and an executable (qualification runs).
 const grokWorkspace = process.env.AGENT_CONNECTOR_GROK_ACP_WORKSPACE;
 if (launchers.length && grokWorkspace && process.env.AGENT_CONNECTOR_GROK_ACP_EXE) {
-  void grokLauncher.open(grokWorkspace).catch((error) => console.error("[managed Grok]", error.message));
+  void launchers[0].open(grokWorkspace).catch((error) => console.error("[managed Grok]", error.message));
 }
 
 // Started by the Agent Connector app (app/engine.mjs), the engine has a channel

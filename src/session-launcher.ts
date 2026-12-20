@@ -4,6 +4,7 @@
 // session that ended (its process exited, its turn failed) is cleared away by the next open, so no engine restart
 // is needed to get another.
 import type { LauncherInfo, LauncherView } from "./api-types.ts";
+import type { ExecutionProfile } from "./execution-profile.ts";
 import { DEFAULT_LIMITS, LIMIT_BOUNDS, type LimitStore, type SessionLimits } from "./session-limits.ts";
 import { canonicalPath } from "./messaging/projects.ts";
 
@@ -22,19 +23,37 @@ export interface OwnedSession {
 }
 
 type Held = { workspace: string; session: OwnedSession; clearing?: Promise<void> };
-type Start = (workspace: string, limits: SessionLimits, recoveryToken?: string) => OwnedSession;
+type Start = (workspace: string, limits: SessionLimits, recoveryToken: string | undefined, authorized: () => boolean) => OwnedSession;
 interface Recovery {
   candidate(): LauncherView["recovery"];
   forget(): void;
 }
+/** Profiles targeting the same integration share one slot through confirmed cleanup. */
+export class LaunchSlot {
+  private owner?: SessionLauncher;
+
+  acquire(owner: SessionLauncher) {
+    if (this.owner) throw Error("Close the other execution profile first.");
+    this.owner = owner;
+  }
+
+  release(owner: SessionLauncher) {
+    if (this.owner === owner) this.owner = undefined;
+  }
+}
+
 export class SessionLauncher {
   private readonly store?: LimitStore;
   readonly info: LauncherInfo;
   private readonly start: Start;
   private current?: Held;
   private readonly recovery?: Recovery;
+  readonly profile?: ExecutionProfile;
+  private readonly slot?: LaunchSlot;
 
-  constructor(info: LauncherInfo, start: Start, store?: LimitStore, recovery?: Recovery) {
+  constructor(info: LauncherInfo, start: Start, store?: LimitStore, recovery?: Recovery, controls?: { profile?: ExecutionProfile; slot?: LaunchSlot }) {
+    this.profile = controls?.profile;
+    this.slot = controls?.slot;
     this.recovery = recovery;
     this.store = store;
     this.info = info;
@@ -47,6 +66,7 @@ export class SessionLauncher {
       .then(async () => {
         await held.session.stop();
         held.session.release();
+        this.slot?.release(this);
         if (this.current === held) this.current = undefined;
       })
       .finally(() => {
@@ -56,10 +76,11 @@ export class SessionLauncher {
   }
 
   /** Only a current selection can resume. Never accept a native session ID from a caller. */
-  async recover(token: string): Promise<string> {
+  async recover(token: string, revision?: string): Promise<string> {
     const saved = this.recovery?.candidate();
     if (this.current || !saved || token !== saved.token) throw Error("The saved session is no longer available. Refresh Settings.");
-    return this.launch(saved.workspace, token);
+    if (this.profile && (!saved.kind || !this.profile.allows(saved.kind))) throw Error("This recovery capability is unavailable.");
+    return this.launch(saved.workspace, token, revision);
   }
 
   discard(token: string) {
@@ -68,20 +89,42 @@ export class SessionLauncher {
     this.recovery.forget();
   }
 
-  async open(folder: string): Promise<string> {
-    return this.launch(folder);
+  async open(folder: string, revision?: string): Promise<string> {
+    return this.launch(folder, undefined, revision);
   }
 
-  private async launch(folder: string, token?: string): Promise<string> {
+  /** Withdraw permission before waiting on a pending start or process shutdown. */
+  async decide(raw: unknown) {
+    if (!this.profile) throw Error("No execution profile is registered.");
+    const before = this.profile.view(true).revision;
+    const error = this.profile.change({ kind: "user" }, raw);
+    if (this.profile.view(true).revision !== before) await this.shutdown();
+    if (error) throw Error(error);
+  }
+
+  private async launch(folder: string, token?: string, revision?: string): Promise<string> {
+    const authorized = this.profile?.lease() ?? (() => true);
+    if (!authorized() || (this.profile && this.profile.view(true).revision !== revision))
+      throw Error("Review this execution profile in the desktop app first.");
     const workspace = canonicalPath(folder);
     if (!workspace) throw new Error("Choose an existing workspace by its full path.");
     if (this.current?.clearing || this.current?.session.ended()) await this.clear(this.current);
     if (this.current && this.current.workspace !== workspace) throw new Error(`${this.info.name} is open in another workspace. Close that session first.`);
     if (!this.current && !token && this.recovery?.candidate()) throw Error("Recover or discard the saved session in the desktop app first.");
-    this.current ??= { workspace, session: this.start(workspace, this.store?.get(this.info.id) ?? { ...DEFAULT_LIMITS }, token) };
+    if (!authorized()) throw Error("The execution profile changed.");
+    if (!this.current) {
+      this.slot?.acquire(this);
+      try {
+        this.current = { workspace, session: this.start(workspace, this.store?.get(this.info.id) ?? { ...DEFAULT_LIMITS }, token, authorized) };
+      } catch (error) {
+        this.slot?.release(this);
+        throw error;
+      }
+    }
     const held = this.current;
     try {
       await held.session.ready;
+      if (!authorized()) throw Error("The execution profile changed during startup.");
     } catch (error) {
       try {
         await this.clear(held);
@@ -115,7 +158,8 @@ export class SessionLauncher {
   }
 
   view(owner = false): LauncherView {
-    const info: LauncherInfo & Pick<LauncherView, "limits"> = { ...this.info };
+    const info: LauncherInfo & Pick<LauncherView, "limits" | "profile"> = { ...this.info };
+    if (this.profile) info.profile = this.profile.view(owner);
     if (this.store) info.limits = { values: this.store.get(info.id), defaults: DEFAULT_LIMITS, bounds: LIMIT_BOUNDS, editable: owner && !this.current };
     const held = this.current;
     if (!held) {

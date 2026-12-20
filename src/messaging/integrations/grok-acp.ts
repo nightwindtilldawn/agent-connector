@@ -196,6 +196,8 @@ interface GrokOptions {
   signal?: AbortSignal;
   access?: AgentAccess;
   recover?: GrokCheckpoint;
+  /** Independently observed synthetic transcript when checking a restore. */
+  expectedReplay?: ReadonlyArray<readonly [string, string]>;
   checkpoint?: (value: GrokCheckpoint) => void;
   beforeTurn?: () => Promise<PremiumCheck>;
   changed?: () => void;
@@ -298,6 +300,7 @@ async function connect(options: GrokOptions, offline: boolean): Promise<{ integr
   }
 
   let historyMessage: string | undefined;
+  let clippedReplay = false;
   pipe.onNotice = (method, raw) => {
     if (!authorized()) return;
     const params = object(raw);
@@ -309,13 +312,19 @@ async function connect(options: GrokOptions, offline: boolean): Promise<{ integr
       const id = update?.messageId ?? object(update?._meta)?.messageId ?? object(params._meta)?.messageId;
       if (role && content?.type === "text" && typeof content.text === "string" && content.text) {
         const last = transcript.at(-1);
-        if (historyMessage && id === historyMessage && last?.role === role) last.text = (last.text + content.text).slice(0, 32000);
-        else {
+        if (historyMessage && id === historyMessage && last?.role === role) {
+          if ((last.text?.length ?? 0) + content.text.length > 32000) clippedReplay = true;
+          last.text = (last.text + content.text).slice(0, 32000);
+        } else {
+          if (content.text.length > 32000 || transcript.length >= 100) clippedReplay = true;
           transcript.push({ id: "history:" + randomUUID(), role, text: content.text.slice(0, 32000) });
           if (transcript.length > 100) transcript.shift();
         }
         historyMessage = typeof id === "string" && id ? id : undefined;
-      } else historyMessage = undefined;
+      } else {
+        if (role && content?.type !== "text") clippedReplay = true;
+        historyMessage = undefined;
+      }
       return;
     }
     if (!active || !pipe.waiting || !params || params.sessionId !== remoteId) return;
@@ -689,6 +698,7 @@ async function connect(options: GrokOptions, offline: boolean): Promise<{ integr
               {
                 key: AGENT + ":" + info.sessionId,
                 ...info,
+                ...(saved && { replay: clippedReplay ? ("incomplete" as const) : ("unverified" as const) }),
                 cwd: workspace,
                 client: "Grok Build ACP",
                 startedAt: started,
@@ -777,7 +787,18 @@ async function connect(options: GrokOptions, offline: boolean): Promise<{ integr
         canonicalPath(detail.cwd) !== workspace ||
         object(meta?.["x.ai/resumeQuality"])?.replay_disposition !== "full")
     ) {
-      throw Error("Grok did not confirm the saved conversation and workspace with a full replay.");
+      throw Error("Grok did not confirm the saved conversation and workspace with a full replay. History may be incomplete. Nothing was retried.");
+    }
+    // A provider's full label can accompany a missing streamed answer.
+    // Do not checkpoint or publish a usable route on a known mismatch.
+    if (saved && options.expectedReplay) {
+      const expected = options.expectedReplay;
+      if (
+        clippedReplay ||
+        transcript.length !== expected.length ||
+        transcript.some((item, index) => item.role !== expected[index][0] || item.text !== expected[index][1])
+      )
+        throw Error("Incomplete history. The replay differs from the observed conversation. Nothing was retried.");
     }
     if (options.expectedModel) {
       const model =

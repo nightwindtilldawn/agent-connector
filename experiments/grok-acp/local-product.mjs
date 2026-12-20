@@ -7,7 +7,8 @@ import { dirname, join } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
 import { Billing } from "../../src/billing.ts";
 import { openDb } from "../../src/db.ts";
-import { startLocalGrok } from "../../src/grok-local.ts";
+import { grokLaunchers } from "../../src/grok-profiles.ts";
+import { Registry } from "../../src/registry/registry.ts";
 import { Integrations } from "../../src/messaging/integration.ts";
 import { Requests } from "../../src/requests.ts";
 
@@ -18,24 +19,28 @@ const billing = new Billing(db);
 const integrations = new Integrations({ billing });
 const base = realpathSync(tmpdir());
 const workspace = mkdtempSync(join(base, "ac-label-"));
-let approved = true;
-const launch = startLocalGrok({
-  workspace,
+const [isolated, launch] = await grokLaunchers({
   dataDir: workspace,
   db,
   integrations,
   executable,
   requests: new Requests(),
-  authorized: () => approved,
   changed() {},
-});
+}, new Registry(db));
+const revision = () => launch.view(true).profile.revision;
 async function until(predicate) {
   const end = Date.now() + 18000;
   while (!predicate() && Date.now() < end) await wait(30);
   assert.ok(predicate(), "Expected runtime state was not observed");
 }
 try {
-  await launch.ready;
+  const first = revision();
+  await assert.rejects(launch.open(workspace, first), /Review/);
+  await launch.decide({ revision: first, accept: true, options: { collaboration: false, gracefulRecovery: false, crashRecovery: false } });
+  await assert.rejects(launch.open(workspace, first), /Review/);
+  const key = await launch.open(workspace, revision());
+  assert.equal(await launch.open(workspace, revision()), key);
+  await assert.rejects(isolated.open(workspace), /other execution profile/);
   const agent = integrations.get("grok-acp");
   const row = () => agent.workbench.list(1)[0];
   const id = row().sessionId;
@@ -43,9 +48,11 @@ try {
   assert.ok(!agent.sessions && !agent.delivery && !agent.tools && !agent.identity);
   assert.equal(row().cwd, workspace);
   const send = () => agent.replies.send(id, "Synthetic owner text");
+  assert.equal(agent.workbench.footer(row()).kind, "readonly");
   assert.ok("error" in (await send()));
   const rule = { mode: "strict", sources: [], taskCents: 0, monthlyCents: 0, stopPercent: 80 };
   assert.equal(billing.change({ kind: "user" }, { provider: "grok-local", revision: billing.view([agent]).revision, rule }, [agent]), undefined);
+  assert.equal(agent.workbench.footer(row()).kind, "composer");
   assert.ok("id" in (await send()));
   await until(() => row().state === "idle");
   const messages = () => agent.workbench.conversation(id, 10);
@@ -57,15 +64,16 @@ try {
   assert.ok("id" in stop);
   await until(() => agent.interrupt.status(id, stop.id)?.state === "stopped");
   assert.ok("id" in (await send()));
-  approved = false;
-  await until(() => launch.ended());
+  await launch.decide({ revision: revision(), accept: false });
+  assert.equal(launch.view(true).session, null);
+  assert.equal(launch.view(true).profile.consented, false);
   assert.ok("error" in (await send()));
   const totals = billing.view([agent]).providers[0];
   assert.equal(totals.charged + totals.reserved, 0);
   assert.deepEqual(readdirSync(workspace), []);
 } finally {
-  await launch.stop();
-  launch.release();
+  await launch.shutdown();
+  await isolated.shutdown();
   db.close();
   assert.ok(realpathSync(workspace) === workspace && dirname(workspace) === base);
   rmSync(workspace, { recursive: true, force: true });

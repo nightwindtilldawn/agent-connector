@@ -13,7 +13,7 @@ import { scriptedGrokSession } from "../../src/messaging/integrations/grok-acp.t
 import { fileSha256 } from "../../src/knowledge/qualified-builds.ts";
 
 export async function localHost(
-  { workspace, executable, dataDir, db, access, requests, integrations, recover, checkpoint, textFixture },
+  { workspace, executable, dataDir, db, access, requests, integrations, recover, checkpoint, textFixture, expectedReplay },
   root,
   parent,
   windowMs = 30000,
@@ -136,6 +136,7 @@ export async function localHost(
         workspace,
         expectedModel: model,
         recover,
+        expectedReplay,
         checkpoint,
         modelTurns: 2,
         windowMs,

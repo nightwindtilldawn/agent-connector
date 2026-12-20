@@ -77,33 +77,24 @@ const launcher = new SessionLauncher(
   },
   new LimitStore(join(dir, "session-limits.json")),
 );
-// A read-only preview of the launcher before consent. No trust decision, installation or provider access.
+// The real disclosure and controls, with a synthetic path, in-memory evidence and an inert launcher.
+const { LOCAL_LAUNCH, localDescriptor } = await import("../../src/grok-profiles.ts");
+const { ExecutionProfile, profileQuery } = await import("../../src/execution-profile.ts");
+const { coreCapabilities } = await import("../../src/execution-profile-types.ts");
+const { AuditLog } = await import("../../src/messaging/audit.ts");
+const { Registry } = await import("../../src/registry/registry.ts");
+const registry = new Registry(db);
+const sample = localDescriptor("C:\\Example\\Grok Build\\grok.exe");
+for (const operation of coreCapabilities) {
+  registry.observe({ ...profileQuery(sample, operation), value: true, source: { kind: "qualification", id: "preview" } });
+}
 const offline = new SessionLauncher(
-  {
-    id: "grok-local",
-    integration: "grok-acp",
-    name: "Grok Build · Trusted Local",
-    help: "Offline rehearsal with scripted replies. The folder is a label. Only generated markers reach the native client.",
-  },
+  LOCAL_LAUNCH,
   () => { throw Error("This preview never starts a session."); },
+  new LimitStore(join(dir, "session-limits.json")),
+  undefined,
+  { profile: new ExecutionProfile(sample, registry, new AuditLog(db)) },
 );
-const offlineView = offline.view.bind(offline);
-const revision = randomUUID();
-offline.view = (owner) => ({
-  ...offlineView(owner),
-  profile: {
-    id: "fixture", provider: "grok", executionEnvironment: "trusted-local", harness: "Grok Build", harnessVersion: "2.0.15",
-    disclosure: "Grok runs as you. It can read files outside this folder without asking. Enabled helpers could write there or access Connector data and credentials. This rehearsal uses a disposable home, no Connector tools and a scripted local endpoint. Trust ends on withdrawal or engine restart.",
-    destination: "Scripted replies on this computer",
-    installation: owner ? "C:\\Example\\Grok Build\\grok.exe" : null,
-    build: owner ? "0".repeat(64) : null, configuration: owner ? "Disposable offline settings" : null,
-    consented: false, editable: owner, revision: owner ? revision : null,
-    capabilities: Object.fromEntries([
-      ...["create", "message", "cancel", "cleanup"].map((key) => [key, { qualification: "confirmed", enabled: false }]),
-      ...["collaboration", "gracefulRecovery", "crashRecovery", "billing"].map((key) => [key, { qualification: "unknown", enabled: false }]),
-    ]),
-  },
-});
 const engine = new Engine(db, []);
 const port = await freePort();
 const policy = new PolicyStore(process.env.AGENT_CONNECTOR_DATA);
@@ -113,9 +104,9 @@ new KnowledgeEnrollment(db).change({ action: "enroll", id: randomUUID(), root: p
 // Capabilities: three synthetic account readings (one fresh, one two days old, one that reports no plan). The readers
 // return fixed values and reach nothing.
 const { Quotas } = await import("../../src/quotas.ts");
-const { Registry } = await import("../../src/registry/registry.ts");
+
 const { observeReading, seedAgents } = await import("../../src/registry/feed.ts");
-const registry = new Registry(db);
+
 seedAgents(registry, [
   { id: "claude", name: "Claude Code" },
   { id: "codex", name: "Codex" },

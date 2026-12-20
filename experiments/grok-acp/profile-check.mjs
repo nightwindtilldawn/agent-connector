@@ -29,6 +29,7 @@ async function start(recover) {
       db,
       integrations,
       recover,
+      expectedReplay: recover ? expected : undefined,
       textFixture: true,
       checkpoint(value) {
         if (recover) assert.deepEqual(value, recover);

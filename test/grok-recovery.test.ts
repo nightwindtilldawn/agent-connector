@@ -98,7 +98,7 @@ test("Grok recovery checks directory identity, build, revocations across launche
 
 test("ACP load confirms native identity, workspace, replay and model before exposing inert text and a fresh route", async (t) => {
   const { workspace, root, db, saved } = setup(t);
-  for (const variant of ["unsupported", "wrong-id", "wrong-workspace", "partial", "wrong-model", "valid"]) {
+  for (const variant of ["unsupported", "wrong-id", "wrong-workspace", "partial", "wrong-model", "missing-marker", "valid"]) {
     const input = new PassThrough();
     const output = new PassThrough();
     const methods: string[] = [];
@@ -143,6 +143,7 @@ test("ACP load confirms native identity, workspace, replay and model before expo
       workspace,
       db,
       recover: saved,
+      expectedReplay: variant === "missing-marker" ? [["user", "missing"]] : undefined,
       checkpoint: (v) => {
         assert.deepEqual(v, saved);
         wrote = true;
@@ -151,13 +152,15 @@ test("ACP load confirms native identity, workspace, replay and model before expo
       beforeTurn: async () => HOSTED_BLOCK,
     });
     if (variant !== "valid") {
-      await assert.rejects(load);
+      if (variant === "missing-marker") await assert.rejects(load, /Incomplete history/);
+      else await assert.rejects(load);
       assert.equal(wrote, false);
     } else {
       const { integration, close } = await load;
       t.after(close);
       assert.ok(wrote);
       assert.match(integration.workbench!.list!(1)[0].title ?? "", /approximate/);
+      assert.equal(integration.workbench!.list!(1)[0].replay, "incomplete");
       const [s] = await integration.sessions!.list!();
       assert.notEqual(s.sessionId, saved.family);
       assert.deepEqual(

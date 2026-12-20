@@ -106,15 +106,17 @@ export interface SessionLimits {
 
 /** A kind of session the engine can start and own for the owner (src/session-launcher.ts). */
 export interface LauncherInfo {
-  /** The integration whose session this starts; the page takes the agent's mark from it. */
+  /** Unique launcher id. Several profiles can target the same integration. */
   id: string;
+  integration?: string;
   name: string;
   /** What the owner should know before opening one. */
   help: string;
 }
 
 export interface LauncherView extends LauncherInfo {
-  recovery?: { workspace: string; token: string };
+  profile?: import("./execution-profile-types.ts").ExecutionProfileView;
+  recovery?: { workspace: string; token: string; kind?: "gracefulRecovery" | "crashRecovery" };
   limits?: { values: SessionLimits; defaults: SessionLimits; bounds: { [K in keyof SessionLimits]: readonly [number, number] }; editable: boolean };
   session: { workspace: string; key: string | null; state: "starting" | "open" | "closed" } | null;
 }
@@ -135,6 +137,8 @@ export interface TokenTotals {
 }
 
 export interface SessionView {
+  /** A restored display is not authority for resuming work or resending an operation. */
+  replay?: "unverified" | "incomplete";
   key: string;
   agent: string;
   sessionId: string;
