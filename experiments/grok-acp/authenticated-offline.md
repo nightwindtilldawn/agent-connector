@@ -4,6 +4,14 @@
 
 The [Grok adapter](../../src/grok-native-session.ts) and [scripted responder](../../test/native-session.test.ts) exercise both funding choices through in-memory ACP. The desktop preview has a synthetic billing entry. The normal engine does not register either authenticated launcher. No switch, key, URL or account setting enables hosted traffic here.
 
+## Windows process transport
+
+The [process adapter](../../src/grok-native-process.ts) runs the [checked-in C# peer](../../test/fixtures/native-acp.cs) through the same kill-on-close Windows job and private ACP pipes as the Trusted Local client. The only factory creates a disposable workspace, synthetic sign-in and compiled peer. It accepts no executable, profile path, account credentials or network destination. Registry evidence for this transport is separate from in-memory checks and from any future installed client.
+
+The adapter checks directory and file identities, hashes the staged copy, revalidates authority across asynchronous setup and supplies an explicit environment to the compilers and client. It sends no provider keys and requests no MCP servers. The shared Windows drive check runs a fixed local PowerShell query. A disposable home does not confine same-account file access. File identity checks detect ordinary replacement and do not defend against a malicious same-user process.
+
+The [Windows tests](../../test/grok-native-process.test.ts) exercise both decisions, correlated streaming, cancellation, a second turn, client exit with a descendant holding a file open, cleanup, changed sign-in, replacement of the executable and Close during startup. The job wrapper owns the handle. Abrupt death of Connector itself, authentic sign-in evidence, actual Grok tool behavior and hosted billing remain unqualified. No recovery or unattended messaging is enabled.
+
 ## Comparison against the current engine
 
 | Check | [Claude Code](../../src/messaging/integrations/claude.ts) | [Codex](../../src/messaging/integrations/codex.ts) | [Grok Build Trusted Local](../../src/native-session.ts) |
@@ -43,5 +51,7 @@ A distinct descriptor and evidence scope keep funding decisions separate. The si
 4. Return the preflight result and obtain explicit approval before hosted bootstrap for one synthetic marker prompt. Check streaming and correlation, cancel on timeout, confirm cleanup and report the result. Do not retry or send real owner text automatically.
 
 ## Reproduce
+
+Run `node --test test/grok-native-process.test.ts` on Windows x64 with a local fixed NTFS temporary directory and the Windows .NET Framework compiler. It uses synthetic credentials and an in-memory database.
 
 Run `node --test test/native-session.test.ts test/billing.test.ts test/native-start.test.ts test/profile-launcher.test.ts test/execution-profile.test.ts` on Windows. The tests use disposable profiles and local fixtures. The billing UI test changes an unsaved draft in a synthetic window. No provider account, hosted inference or real settings change is involved.

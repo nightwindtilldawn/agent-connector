@@ -43,8 +43,8 @@ export interface SubscriptionEvidence extends NativeEvidence {
   grantFallback: boolean;
   autoTopUp: boolean;
 }
-export interface NativeFixture {
-  transport: "scripted";
+export interface NativeAdapter {
+  transport: "scripted" | "windows-fixture";
   // Trusted local adapter observations, never supplied by an API request.
   read(key: IncludedOperation): NativeEvidence | SubscriptionEvidence | undefined;
   connect(options: { key: IncludedOperation; signal: AbortSignal; current(): boolean; disconnected(): void }): Promise<AgentIntegration>;
@@ -90,12 +90,12 @@ export interface NativeOptions {
   identity: NativeIdentity;
   integration: string;
   provider: string;
-  fixture: NativeFixture;
+  adapter: NativeAdapter;
   changed(): void;
 }
 
 export function nativeSessionLauncher(options: NativeOptions) {
-  const { db, registry, slot, integrations, fixture, provider, integration, changed } = options;
+  const { db, registry, slot, integrations, adapter, provider, integration, changed } = options;
   const identity = Object.freeze({ ...options.identity });
   const base = options.descriptor;
   const delegated = options.funding === "provider";
@@ -109,8 +109,8 @@ export function nativeSessionLauncher(options: NativeOptions) {
       })
     : undefined;
   if (
-    fixture.transport !== "scripted" ||
-    (!delegated && (!fixture.receipt || (options.funding !== undefined && options.funding !== "subscription"))) ||
+    (adapter.transport !== "scripted" && adapter.transport !== "windows-fixture") ||
+    (!delegated && (!adapter.receipt || (options.funding !== undefined && options.funding !== "subscription"))) ||
     !integrations.checksBilling ||
     fields.some((k) => typeof identity[k] !== "string" || !identity[k].trim()) ||
     identity.workspace !== canonicalPath(identity.workspace) ||
@@ -121,7 +121,7 @@ export function nativeSessionLauncher(options: NativeOptions) {
   )
     throw Error(unavailable);
   const binding = createHash("sha256")
-    .update(JSON.stringify([delegated ? "scripted-provider/1" : "scripted-subscription/1", provider, integration, ...fields.map((k) => identity[k])]))
+    .update(JSON.stringify([adapter.transport + (delegated ? "-provider/1" : "-subscription/1"), provider, integration, ...fields.map((k) => identity[k])]))
     .digest("hex");
   const descriptor = Object.freeze({
     ...base,
@@ -150,7 +150,7 @@ export function nativeSessionLauncher(options: NativeOptions) {
     function eligible() {
       if (!current || lifetime.signal.aborted) return false;
       try {
-        const evidence = fixture.read(key);
+        const evidence = adapter.read(key);
         current =
           !!evidence &&
           matchesScope(identity, evidence) &&
@@ -175,7 +175,7 @@ export function nativeSessionLauncher(options: NativeOptions) {
       } else if (billing.beginIncluded(key, proof())) throw Error(unavailable);
       admitted = true;
       if (!eligible()) throw Error(unavailable);
-      const source = await fixture.connect({ key, signal: lifetime.signal, current: eligible, disconnected: disconnect });
+      const source = await adapter.connect({ key, signal: lifetime.signal, current: eligible, disconnected: disconnect });
       if (!eligible() || source.id !== integration || !source.replies || !source.interrupt || !source.workbench?.list || !source.workbench.conversation)
         throw Error(denied);
       const { workbench, replies, interrupt } = source;
@@ -239,13 +239,13 @@ export function nativeSessionLauncher(options: NativeOptions) {
         .catch(() => {})
         .then(async () => {
           if (admitted) {
-            await fixture.stop();
+            await adapter.stop();
           }
           if (admitted && !managed) {
             // A missing, late or ambiguous receipt leaves a durable hold. Cleanup
             // must succeed independently of the provider's settlement status.
             try {
-              const receipt = fixture.receipt!(billing.finishIncluded(key));
+              const receipt = adapter.receipt!(billing.finishIncluded(key));
               if (receipt && receipt.provider === provider && receipt.operation === key.operation && receipt.scope === scope)
                 billing.reconcileIncluded(receipt);
             } catch {

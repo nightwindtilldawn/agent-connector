@@ -6,8 +6,8 @@ import { fileURLToPath } from "node:url";
 import { prepareGrokJob, spawnGrokClient } from "./grok-process.ts";
 
 export const LOCAL_MODEL = "connector-local";
-export function prepareLoopbackJob(root: string) {
-  return prepareGrokJob(root, fileURLToPath(new URL("./grok-loopback.cs", import.meta.url)));
+export function prepareLoopbackJob(root: string, env?: NodeJS.ProcessEnv) {
+  return prepareGrokJob(root, fileURLToPath(new URL("./grok-loopback.cs", import.meta.url)), env);
 }
 
 export function spawnLoopbackClient(helper: string, executable: string, root: string, workspace: string, port: number, token: string, modelTurns: number) {
@@ -46,25 +46,25 @@ export function spawnLoopbackClient(helper: string, executable: string, root: st
     GROK_DISABLE_AUTOUPDATER: "1",
   };
 
-  return spawnGrokClient(
-    helper,
-    executable,
-    [
-      "--no-auto-update",
-      "--model",
-      model,
-      "--max-turns",
-      String(modelTurns),
-      "--permission-mode",
-      "default",
-      "--no-subagents",
-      "--no-memory",
-      "--disable-web-search",
-      "agent",
-      "stdio",
-      "--leader-socket",
-      join(root, "leader.sock"),
-    ],
-    { cwd: workspace, env },
-  );
+  return spawnGrokClient(helper, executable, grokStdioArguments(model, modelTurns, root), { cwd: workspace, env });
+}
+
+/** Same CLI contract for private ACP pipes with a fresh leader per launch. */
+export function grokStdioArguments(model: string, modelTurns: number, root: string) {
+  return [
+    "--no-auto-update",
+    "--model",
+    model,
+    "--max-turns",
+    String(modelTurns),
+    "--permission-mode",
+    "default",
+    "--no-subagents",
+    "--no-memory",
+    "--disable-web-search",
+    "agent",
+    "stdio",
+    "--leader-socket",
+    join(root, "leader.sock"),
+  ];
 }
