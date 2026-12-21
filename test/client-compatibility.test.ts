@@ -1,74 +1,10 @@
-import { test, type TestContext } from "node:test";
+import { test } from "node:test";
 import assert from "node:assert/strict";
 import { setImmediate as settle } from "node:timers/promises";
-import { readFileSync, ReadStream, WriteStream, existsSync, writeFileSync, mkdtempSync, unlinkSync, rmdirSync, realpathSync } from "node:fs";
-import { directoryId } from "../src/messaging/project-consent.ts";
-import { tmpdir } from "node:os";
-import { join, dirname, basename } from "node:path";
-import { checkStaging } from "../src/windows-check.ts";
-import { openDb } from "../src/db.ts";
-import { Registry } from "../src/registry/registry.ts";
+import { readFileSync } from "node:fs";
 import { clientAdapters } from "../src/agents/client-adapters.ts";
-import { inspectClient, watchClients, type OfflineChecks, type ClientAdapter } from "../src/client-compatibility.ts";
-
-function sample(t: TestContext) {
-  const db = openDb(":memory:");
-  t.after(() => db.close());
-  const registry = new Registry(db);
-  const signal = new AbortController();
-  const machine = {
-    file: "C:\\mock\\sample.exe",
-    sha: "c".repeat(64),
-    id: "file",
-    parent: "folder",
-    version: "",
-    publisher: "Example",
-    stage: true,
-    current: true,
-    output: "sample 1.2.3",
-  };
-  const counts = { layout: 0, stage: 0, runs: 0 };
-  // A fourth provider exists only in tests. Nothing in shared code names it.
-  const adapter: ClientAdapter = {
-    provider: "Example",
-    channel: "sample-native",
-    binary: "sample.exe",
-    publisher: "Example",
-    locate: async () => machine.file,
-    version: { revision: "sample/1", environment: (home) => ({ HOME: home }), parse: (s) => /^sample (\d+\.\d+\.\d+)$/.exec(s)?.[1] },
-  };
-  const checks: OfflineChecks = {
-    parent: () => ({ id: machine.parent, current: () => machine.current }),
-    measure: async (exe, use) =>
-      use({
-        exe,
-        sha256: machine.sha,
-        identity: machine.id,
-        current: () => machine.current,
-        version: machine.version,
-        publisher: machine.publisher,
-        product: "",
-      }),
-    layout: async () => {
-      counts.layout++;
-      return true;
-    },
-    stage: async () => {
-      counts.stage++;
-      return machine.stage;
-    },
-    probe: async (image, env, args, input) => {
-      assert.equal(image.current(), true);
-      assert.deepEqual(args, ["--version"]);
-      assert.equal(input, undefined);
-      assert.deepEqual(env("fresh"), { HOME: "fresh" });
-      counts.runs++;
-      return { code: 0, output: machine.output };
-    },
-  };
-  const scan = (digest?: string) => inspectClient(db, adapter, signal.signal, digest, checks);
-  return { db, registry, signal, machine, counts, checks, adapter, scan };
-}
+import { inspectClient, watchClients } from "../src/client-compatibility.ts";
+import { sample } from "./fixtures/sample-client.ts";
 
 test("a new provider qualifies passive operations and a separately requested version without a build list", async (t) => {
   const f = sample(t);
@@ -128,72 +64,6 @@ test("engine shutdown cancels pending package discovery and measurement before w
     assert.equal(f.registry.list({ kind: "route-capability" }).length, 0);
   }
 });
-
-for (const step of ["copy", "hash"])
-  test("shutdown drains stalled " + step + " and removes staging before returning", { skip: process.platform !== "win32", timeout: 20000 }, async (t) => {
-    const f = sample(t);
-    const dir = mkdtempSync(join(realpathSync.native(tmpdir()), "ac-fixture-"));
-    const path = join(dir, "sample.exe");
-    writeFileSync(path, "synthetic only");
-    t.after(() => {
-      unlinkSync(path);
-      rmdirSync(dir);
-    });
-    // Resolve the cold Windows volume probe outside the stream mocks. A
-    // busy runner can time out the first PowerShell process. Never retry
-    // staging itself or skip any assertion when the volume is unavailable.
-    assert.ok(directoryId(dir) ?? directoryId(dir), "fixture requires a verified local NTFS volume");
-    f.machine.file = path;
-    f.checks.stage = checkStaging;
-    const earlyExit = Promise.withResolvers<never>();
-    const opened = Promise.withResolvers<string>(),
-      stalled = Promise.withResolvers<ReadStream>();
-    const emit = WriteStream.prototype.emit;
-    t.mock.method(WriteStream.prototype, "emit", function (this: WriteStream, event: string | symbol, ...args: unknown[]) {
-      if (event === "open" && basename(String(this.path)) === "client.bin") opened.resolve(dirname(String(this.path)));
-      return Reflect.apply(emit, this, [event, ...args]);
-    });
-    const read = ReadStream.prototype._read;
-    t.mock.method(ReadStream.prototype, "_read", function (this: ReadStream, n: number) {
-      if (String(this.path) === path ? step === "copy" : step === "hash" && basename(String(this.path)) === "client.bin") {
-        stalled.resolve(this);
-        return;
-      }
-      return read.call(this, n);
-    });
-    const stop = watchClients(
-      f.db,
-      [f.adapter],
-      (db, a, signal) =>
-        inspectClient(db, a, signal, undefined, f.checks).then(
-          (report) => {
-            earlyExit.reject(Error("Staging returned before the deliberate stall"));
-            return report;
-          },
-          (error) => {
-            if (!signal.aborted) earlyExit.reject(error);
-            throw error;
-          },
-        ),
-      () => f.machine.id,
-    );
-    try {
-      const [scratch, input] = await Promise.race([Promise.all([opened.promise, stalled.promise]), earlyExit.promise]);
-      assert.ok(existsSync(scratch));
-      const start = Date.now();
-      await stop();
-      assert.ok(Date.now() - start < 4500);
-      assert.ok(input.closed);
-      assert.equal(existsSync(scratch), false);
-      assert.equal(f.counts.runs, 0);
-      assert.deepEqual(
-        f.registry.list({ kind: "route-capability" }).map((q) => f.registry.history(q)[0].source.id),
-        ["isolated/image-x64/1"],
-      );
-    } finally {
-      await stop();
-    }
-  });
 
 test("startup, replacement, package move and periodic refresh use the adapter without any client invocation", async (t) => {
   const f = sample(t);
