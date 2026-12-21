@@ -28,6 +28,7 @@ for (const count of [5, 10, 20])
       peak = 0,
       done = 0,
       children = 0,
+      aborted = 0,
       waiting = false,
       blocked = 0;
     const errors = [];
@@ -76,7 +77,13 @@ for (const count of [5, 10, 20])
             await new Promise((resolve, reject) => {
               child.once("error", reject);
               child.once("close", resolve);
-              signal.addEventListener("abort", () => child.kill(), { once: true });
+              signal.addEventListener(
+                "abort",
+                () => {
+                  if (child.kill()) aborted++;
+                },
+                { once: true },
+              );
             });
           } finally {
             blocked--;
@@ -209,6 +216,7 @@ for (const count of [5, 10, 20])
       assert.equal(blocked, count);
       assert.equal(children, count);
       await phase("stop pending", stop);
+      assert.equal(aborted, count, "shutdown must interrupt every pending helper before its natural exit");
       assert.equal(blocked + busy + children, 0);
       const before = { ...metrics };
       await tick();
