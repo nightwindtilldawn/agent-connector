@@ -6,7 +6,8 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { config } from "../src/config.ts";
 import { openDb } from "../src/db.ts";
-import { checkClient } from "../src/client-check.ts";
+import { inspectClient } from "../src/client-compatibility.ts";
+import { withDiagnosticLedger } from "../src/diagnostics.ts";
 import { Registry } from "../src/registry/registry.ts";
 import { versionFixture } from "./fixtures/version-client.ts";
 
@@ -20,7 +21,9 @@ function fixture(t: TestContext) {
   });
   const file = join(dir, "ledger.db");
   const { machine, adapter, checks } = versionFixture("codex-native", "codex-cli 1.2.3");
-  const run = () => checkClient(adapter, new AbortController().signal, machine.sha, checks);
+  // Exercise the ledger boundary directly, independently of the operator
+  // command's selection syntax. The restart suite covers that entry point.
+  const run = () => withDiagnosticLedger((db) => inspectClient(db, adapter, new AbortController().signal, machine.sha, checks));
   const refused = async () => {
     await assert.rejects(run());
     assert.equal(machine.stages, 0);
