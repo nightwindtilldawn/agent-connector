@@ -1,8 +1,6 @@
 // Installation evidence for the scripted Windows route only. This module
 // supplies adapter facts to the shared profile, never a trust decision.
-import { createHash } from "node:crypto";
-import { statSync } from "node:fs";
-import { hostname, release } from "node:os";
+import { grokFileIdentity } from "./grok-process.ts";
 import { setTimeout as wait } from "node:timers/promises";
 import { Billing } from "./billing.ts";
 import { openDb } from "./db.ts";
@@ -43,21 +41,6 @@ export function localDescriptor(installation: string, installationIdentity: stri
 }
 
 type Options = Omit<Parameters<typeof startManagedGrok>[0], "workspace" | "limits" | "recover">;
-
-// Scope evidence to this host and installed file, including a replacement at
-// the same path. The staged copy still needs its own digest verification.
-function identity(path: string) {
-  if (process.platform !== "win32" || process.arch !== "x64" || !/^[a-z]:[\\/]/i.test(path)) return;
-  try {
-    const file = statSync(path, { bigint: true });
-    if (!file.isFile() || file.size !== 293966992n) return;
-    return createHash("sha256")
-      .update(JSON.stringify([hostname(), release(), String(file.dev), String(file.ino), String(file.birthtimeNs), String(file.mtimeNs)]))
-      .digest("hex");
-  } catch {
-    return;
-  }
-}
 
 /** One explicitly requested, disposable diagnostic. It cannot see the
  * owner's settings, integrations, credentials or ledger through Connector. */
@@ -127,7 +110,7 @@ export async function grokLaunchers(options: Options, registry: Registry) {
   const limits = new LimitStore(join(options.dataDir, "session-limits.json"));
   const isolated = new SessionLauncher(GROK_LAUNCH, (workspace, limits) => startManagedGrok({ ...options, workspace, limits }), limits, undefined, { slot });
   const installation = options.executable?.trim() || "No installation selected";
-  const installed = identity(installation);
+  const installed = grokFileIdentity(installation, 293966992n);
   const descriptor = localDescriptor(installation, installed ?? "missing");
   // Keep this qualification pin independent of future launcher upgrades.
   // The adapter also hashes the staged executable before every launch.
@@ -137,7 +120,7 @@ export async function grokLaunchers(options: Options, registry: Registry) {
     descriptor.build === "7e3a8ac96523761f5ff05165f5dd274b6840a21a1822f165cd8725e20842ab91" &&
     (await fileSha256(descriptor.installation).catch(() => "")) === descriptor.build;
   function pinned() {
-    if (!eligible || identity(installation) !== installed) throw Error("The installation changed. Restart and review it again.");
+    if (!eligible || grokFileIdentity(installation, 293966992n) !== installed) throw Error("The installation changed. Restart and review it again.");
     return installation;
   }
   const profile = new ExecutionProfile(
