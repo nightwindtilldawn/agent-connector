@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { open } from "node:fs/promises";
 import { basename, dirname } from "node:path/win32";
 import type { Db } from "./db.ts";
-import { DiagnosticLifecycle, installationQuery, watchDiagnostics } from "./diagnostics.ts";
+import { DiagnosticLifecycle, installationQuery, numericVersion, watchDiagnostics } from "./diagnostics.ts";
 import { directoryPin, installationFileIdentity } from "./windows-installation.ts";
 import { checkStaging, isolatedCheck, withWindowsImage, type WindowsImage } from "./windows-check.ts";
 
@@ -27,7 +27,6 @@ export interface ClientAdapter {
 
 const digest = (...parts: unknown[]) => createHash("sha256").update(JSON.stringify(parts)).digest("hex");
 const slot = (a: ClientAdapter) => ({ provider: a.provider, harness: a.channel + "/image", installation: a.channel });
-const numeric = /^(?:0|[1-9]\d{0,8})(?:\.(?:0|[1-9]\d{0,8})){2,3}$/;
 
 // Parse only the fixed header fields under the verified signature lock.
 export async function x64Image(image: WindowsImage) {
@@ -84,7 +83,7 @@ export async function inspectClient(
         if (image.exe !== path || image.publisher !== adapter.publisher || (adapter.product && image.product !== adapter.product))
           throw Error("Unverified installation.");
         const current = () => !signal.aborted && image.current() && parent.current();
-        const fileVersion = numeric.test(image.version) ? image.version : null;
+        const fileVersion = numericVersion.test(image.version) ? image.version : null;
         const profile = {
           ...location,
           id: "offline-image",
@@ -158,8 +157,7 @@ export async function inspectClient(
             const { code, output } = await checks.probe({ ...image, current: valid }, contract.environment, ["--version"], undefined, signal);
             await selected();
             const version = code === 0 && output.length <= 256 ? contract.parse(output.trim()) : undefined;
-            if (!version || !numeric.test(version) || (fileVersion && fileVersion !== version && fileVersion !== version + ".0"))
-              throw Error("Unverified version output.");
+            if (!version || (fileVersion && fileVersion !== version && fileVersion !== version + ".0")) throw Error("Unverified version output.");
             return version;
           },
         );

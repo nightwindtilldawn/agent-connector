@@ -64,9 +64,9 @@ export const clientAdapters: readonly ClientAdapter[] = [
     publisher: "OpenAI OpCo, LLC",
     locate: codexLocation,
     version: {
-      revision: "codex-version/1",
+      revision: "codex-version/2",
       environment: (home) => ({ ...emptyHome(home), CODEX_HOME: home }),
-      parse: (output) => /^codex-cli (\d+\.\d+\.\d+)$/.exec(output)?.[1],
+      parse: (output) => /^codex-cli (\d+\.\d+\.\d+(?:-alpha\.\d+(?:\.\d+)?)?)$/.exec(output)?.[1],
     },
   },
   {
@@ -76,9 +76,12 @@ export const clientAdapters: readonly ClientAdapter[] = [
     publisher: "X Corp.",
     locate: async () => process.env.AGENT_CONNECTOR_GROK_EXE || onPath("grok.exe"),
     version: {
-      revision: "grok-version/1",
+      revision: "grok-version/2",
       environment: (home) => ({ ...emptyHome(home), GROK_HOME: home }),
-      parse: (output) => /^grok (\d+\.\d+\.\d+)$/.exec(output)?.[1],
+      parse: (output) => {
+        const match = /^grok (\d+\.\d+\.\d+)(?: \(([a-f0-9]{12})\))?$/.exec(output);
+        if (match) return match[2] ? match[1] + "+" + match[2] : match[1];
+      },
     },
   },
 ];

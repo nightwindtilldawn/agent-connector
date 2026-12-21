@@ -68,16 +68,26 @@ export function diagnosticQuery(d: ExecutionProfileDescriptor, generation: strin
   );
 }
 
-// Only ordered numeric native versions participate in automatic upgrades.
-function compare(version: string, previous: string) {
-  const parse = (s: string) => {
-    if (!/^(?:0|[1-9]\d{0,8})(?:\.(?:0|[1-9]\d{0,8})){2,3}$/.test(s)) throw Error("Unrecognized version.");
-    return s.split(".").map(Number);
-  };
-  const a = parse(version),
-    b = parse(previous);
-  for (let i = 0; i < 4; i++) if ((a[i] ?? 0) !== (b[i] ?? 0)) return (a[i] ?? 0) - (b[i] ?? 0);
-  return 0;
+// Automatic checks still require ordered numeric versions. Only an explicit
+// isolated command may report a prerelease or a hexadecimal build label.
+export const numericVersion = /^(?:0|[1-9]\d{0,8})(?:\.(?:0|[1-9]\d{0,8})){2,3}$/;
+function release(value: string, isolated: boolean) {
+  const suffix = isolated ? /^(\d+\.\d+\.\d+)(?:-([a-z]{1,16})\.(\d+(?:\.\d+)?)|\+[a-f0-9]{1,40})$/.exec(value) : null;
+  const core = suffix?.[1] ?? value;
+  if (!numericVersion.test(core)) throw Error("Unrecognized version.");
+  const sequence = suffix?.[3]?.split(".") ?? [];
+  if (sequence.some((n) => !/^(?:0|[1-9]\d{0,8})$/.test(n))) throw Error("Unrecognized prerelease.");
+  return { core: core.split(".").map(Number), tag: suffix?.[2], sequence: sequence.map(Number) };
+}
+
+function compare(version: string, previous: string, isolated: boolean) {
+  const a = release(version, isolated),
+    b = release(previous, isolated);
+  for (let i = 0; i < 4; i++) if ((a.core[i] ?? 0) !== (b.core[i] ?? 0)) return (a.core[i] ?? 0) - (b.core[i] ?? 0);
+  if (!a.tag || !b.tag) return Number(!!b.tag) - Number(!!a.tag);
+  if (a.tag !== b.tag) throw Error("Incomparable prerelease channels.");
+  for (let i = 0; i < Math.min(a.sequence.length, b.sequence.length); i++) if (a.sequence[i] !== b.sequence[i]) return a.sequence[i] - b.sequence[i];
+  return a.sequence.length - b.sequence.length;
 }
 
 export class DiagnosticLifecycle {
@@ -234,7 +244,7 @@ export class DiagnosticLifecycle {
       throw Error("Invalid operation scope.");
     if (passive !== d.harness.endsWith("/image") || (!passive && checks.some((c) => passiveOperations.some((op) => op === c.operation))))
       throw Error("Invalid check scope.");
-    if (!passive || d.harnessVersion !== "unreported") compare(d.harnessVersion, d.harnessVersion);
+    if (!passive || d.harnessVersion !== "unreported") release(d.harnessVersion, !!reserved);
     const slot = installationQuery(d);
     const fingerprint = digest(d.installationIdentity, d.build, d.harnessVersion);
     const session = this.atomic(() => {
@@ -242,8 +252,10 @@ export class DiagnosticLifecycle {
       const old = this.inventory(slot);
       if (reserved && (old?.lease !== reserved || (old.until ?? 0) <= this.now())) throw Error("Expired version reservation.");
       if (old && !passive && (!reserved || old.version !== "unreported")) {
-        const order = compare(d.harnessVersion, old.version);
-        if (order < 0 || (order === 0 && d.build !== old.build) || (order !== 0 && d.build === old.build)) {
+        const order = compare(d.harnessVersion, old.version, !!reserved);
+        // A changed label cannot order a repack or contradict the same bytes.
+        const changedLabel = !!reserved && d.harnessVersion !== old.version;
+        if (order < 0 || (order === 0 && (d.build !== old.build || changedLabel)) || (order !== 0 && d.build === old.build)) {
           if (old.fingerprint) this.save(slot, { version: old.version, build: old.build, generation: randomUUID(), fingerprint: "" });
           return;
         }
