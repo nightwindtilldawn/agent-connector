@@ -12,6 +12,7 @@ import {
   checkScope,
   checkValue,
   type Dimension,
+  type DimensionState,
   FIELDS,
   type FieldDef,
   fieldDef,
@@ -67,7 +68,7 @@ export interface Resolved {
   others: number[];
 }
 
-export type DimensionState = "confirmed" | "denied" | "unknown" | "stale" | "disputed";
+export type { DimensionState } from "./fields.ts";
 
 export interface Entry extends Required<Query> {
   resolved: Resolved;
@@ -100,6 +101,8 @@ interface StoredEntry {
   basis: Resolved["basis"];
   seqs: number[];
   others: number[];
+  /** Agreeing supplements may become decisive when the authoritative sources expire. */
+  standby?: number[];
   validUntil: number | null;
 }
 interface View {
@@ -113,7 +116,25 @@ interface Head {
   view: Map<string, StoredEntry>;
 }
 
-const UNKNOWN: Resolved = { status: "unknown", basis: null, stale: false, seqs: [], others: [] };
+const unknownResult = (): Resolved => ({ status: "unknown", basis: null, stale: false, seqs: [], others: [] });
+/** Interpret an already resolved verification dimension so the status and evidence always refer to the same read. */
+export function dimensionState(r: Resolved, minimumConfirmedAt?: number): DimensionState {
+  if (r.status !== "resolved") return r.status;
+  if (r.stale || (minimumConfirmedAt !== undefined && (r.at ?? 0) < minimumConfirmedAt)) return "stale";
+  return r.value === true ? "confirmed" : "denied";
+}
+
+function checkTurnAccount(items: Query[]) {
+  const accounts = new Set<string>();
+  for (const { scope } of items) {
+    if (scope?.account === undefined) continue;
+    // The reader's "agent|" key groups unnamed accounts for history only. Each reading is its own
+    // identity here, including the legacy bucket with no connection.
+    const anonymous = /^[^|]+\|$/.test(scope.account);
+    accounts.add(JSON.stringify([scope.account, anonymous ? scope.connection : null]));
+  }
+  if (accounts.size > 1) throw new RegistryError("A turn reference cannot include more than one account.");
+}
 const keyOf = (kind: string, subject: string, field: string, scope: string) => JSON.stringify([kind, subject, field, scope]);
 const sha = (text: string) => createHash("sha256").update(text).digest("hex");
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
@@ -177,10 +198,17 @@ export class Registry {
     const validUntil = Number.isFinite(input.validUntil) ? (input.validUntil as number) : null;
     const canon = canonicalScope(scope);
     const value = JSON.stringify(input.value);
-    // The same source reading the same value again confirms its observation; it doesn't add one. An observation a
-    // rollback set aside is not confirmed this way: reading the value again is a new observation.
+    // Confirmation advances a timestamp only when both the value and its provenance are unchanged. A rollback
+    // can set a reference observation aside, in which case reading the same value again is a new observation.
     const last = this.rows({ kind, subject, field: input.field, scope }, canon).findLast((o) => o.source.kind === source.kind && o.source.id === source.id);
-    if (last && (def.class === "operational" || last.included) && JSON.stringify(last.value) === value && last.validUntil === validUntil) {
+    if (
+      last &&
+      (def.class === "operational" || last.included) &&
+      JSON.stringify(last.value) === value &&
+      last.validUntil === validUntil &&
+      last.source.locator === source.locator &&
+      last.evidence === (input.evidence ?? null)
+    ) {
       if (at > last.confirmedAt) this.db.prepare("UPDATE registry_observation SET confirmed_at = ? WHERE seq = ?").run(at, last.seq);
       return last.seq;
     }
@@ -202,16 +230,15 @@ export class Registry {
     checkScope(query.field, def, scope);
     const canon = canonicalScope(scope);
     if (def.class === "operational") return this.live(query, def, canon);
-    return this.shown(def, this.head().view.get(keyOf(query.kind, query.subject, query.field, canon)));
+    const head = this.head();
+    return this.shown(def, head, head.view.get(keyOf(query.kind, query.subject, query.field, canon)));
   }
 
   /** One verification dimension for one scope. Only "confirmed" satisfies a requirement. */
   verify(query: Omit<Query, "field"> & { dimension: Dimension }, options: { maxAgeMs?: number } = {}): DimensionState {
     if (!isDimension(query.dimension)) throw new RegistryError(`"${query.dimension}" is not a verification dimension.`);
     const r = this.resolve({ kind: query.kind, subject: query.subject, field: query.dimension, scope: query.scope });
-    if (r.status !== "resolved") return r.status;
-    if (r.stale || (options.maxAgeMs !== undefined && this.now() - (r.at ?? 0) > options.maxAgeMs)) return "stale";
-    return r.value === true ? "confirmed" : "denied";
+    return dimensionState(r, options.maxAgeMs === undefined ? undefined : this.now() - options.maxAgeMs);
   }
 
   /**
@@ -220,14 +247,15 @@ export class Registry {
    */
   list(filter: { kind?: string; account?: string } = {}): Entry[] {
     const out: Entry[] = [];
-    for (const e of this.head().view.values()) {
+    const head = this.head();
+    for (const e of head.view.values()) {
       if (filter.kind && e.kind !== filter.kind) continue;
       out.push({
         kind: e.kind,
         subject: e.subject,
         field: e.field,
         scope: JSON.parse(e.scope) as Scope,
-        resolved: this.shown(fieldDef(e.field, this.fields), e),
+        resolved: this.shown(fieldDef(e.field, this.fields), head, e),
       });
     }
     const operational = Object.keys(this.fields).filter((f) => this.fields[f].class === "operational");
@@ -312,6 +340,7 @@ export class Registry {
 
   /** What the registry said about these fields now, kept unchanged whatever is refreshed, rolled back or expires later. */
   reference(queries: Query[]): TurnReference {
+    checkTurnAccount(queries);
     const at = this.now();
     const items = queries.map((q) => ({ kind: q.kind, subject: q.subject, field: q.field, scope: q.scope ?? {}, resolved: this.resolve(q) }));
     const ref: TurnReference = { id: randomUUID(), at, snapshot: this.head().id, items };
@@ -326,17 +355,26 @@ export class Registry {
     const row = this.db.prepare("SELECT id, at, snapshot, content, hash FROM registry_reference WHERE id = ?").get(id) as any;
     if (!row) return null;
     if (sha(row.content) !== row.hash) throw new RegistryError(`Registry reference ${id} doesn't match its record.`);
-    return { id: row.id, at: row.at, snapshot: row.snapshot, items: (JSON.parse(row.content) as { items: Entry[] }).items };
+    const { items } = JSON.parse(row.content) as { items: Entry[] };
+    checkTurnAccount(items); // Older writers could persist mixed references. Keep the record sealed.
+    return { id: row.id, at: row.at, snapshot: row.snapshot, items };
   }
 
   // --- resolution ---
 
   /** A snapshot's entry as it reads now: an ended fact is no longer shown, an old one is marked. */
-  private shown(def: FieldDef, entry: StoredEntry | undefined): Resolved {
-    if (!entry) return UNKNOWN;
+  private shown(def: FieldDef, head: Head, entry: StoredEntry | undefined): Resolved {
+    if (!entry) return unknownResult();
     const now = this.now();
-    if (entry.validUntil !== null && entry.validUntil <= now) return { ...UNKNOWN, expired: true, others: entry.seqs };
-    if (entry.status === "disputed") return { status: "disputed", basis: null, stale: false, seqs: [], others: entry.others };
+    // Expiry may resolve a dispute, remove dissent or leave a second source in force. Consider only the
+    // observations promoted into this snapshot. No pending writes or rows set aside by rollback can enter.
+    if (entry.status === "disputed" || entry.others.length || (entry.validUntil !== null && entry.validUntil <= now)) {
+      const query = { kind: entry.kind, subject: entry.subject, field: entry.field };
+      const { validUntil: _end, standby: _standby, ...result } = this.live(query, def, entry.scope, head.ranges, Number.POSITIVE_INFINITY);
+      if (result.expired) result.others = [...entry.seqs, ...entry.others];
+      if (result.at !== undefined && def.maxAgeMs !== null) result.stale = now - result.at > def.maxAgeMs;
+      return result;
+    }
     const at = entry.seqs.length
       ? Number(
           (
@@ -347,11 +385,17 @@ export class Registry {
         )
       : 0;
     const stale = def.maxAgeMs !== null && now - at > def.maxAgeMs;
-    return { status: "resolved", value: entry.value, basis: entry.basis, stale, at, seqs: entry.seqs, others: entry.others };
+    return { status: "resolved", value: structuredClone(entry.value), basis: entry.basis, stale, at, seqs: [...entry.seqs], others: [] };
   }
 
   /** §6.1: each source's newest observation stands for it; authoritative sources decide, and never by age or count. */
-  private live(query: Query, def: FieldDef, canon: string, ranges?: Array<[number, number]>, next?: number): Resolved & { validUntil?: number | null } {
+  private live(
+    query: Query,
+    def: FieldDef,
+    canon: string,
+    ranges?: Array<[number, number]>,
+    next?: number,
+  ): Resolved & { validUntil?: number | null; standby?: number[] } {
     const now = this.now();
     const newest = new Map<string, Observation>();
     for (const o of this.rows(query, canon, ranges, next)) if (o.included) newest.set(o.source.kind + "\n" + o.source.id, o);
@@ -362,7 +406,7 @@ export class Registry {
       if (rows.length && !fresh.length) return { status: "stale", basis: null, stale: true, seqs: [], others: rows.map((o) => o.seq) };
       rows = fresh;
     }
-    if (!rows.length) return expired ? { ...UNKNOWN, expired: true } : UNKNOWN;
+    if (!rows.length) return expired ? { ...unknownResult(), expired: true } : unknownResult();
     const pins = rows.filter((o) => o.source.kind === "owner");
     const authoritative = rows.filter((o) => def.authoritative.includes(o.source.kind));
     const supplements = rows.filter((o) => def.supplement?.includes(o.source.kind));
@@ -375,7 +419,7 @@ export class Registry {
       // A ranked field listens to the highest-ranked kind that has spoken; otherwise every authoritative source must agree.
       const top = def.ranked ? def.authoritative.find((k) => authoritative.some((o) => o.source.kind === k)) : undefined;
       const deciding = authoritative.length ? (top ? authoritative.filter((o) => o.source.kind === top) : authoritative) : supplements;
-      if (!deciding.length) return UNKNOWN;
+      if (!deciding.length) return unknownResult();
       if (!deciding.every((o) => same(o.value, deciding[0].value)))
         return { status: "disputed", basis: null, stale: false, seqs: [], others: rows.map((o) => o.seq) };
       chosen = (authoritative.length ? authoritative : supplements).filter((o) => same(o.value, deciding[0].value));
@@ -383,6 +427,7 @@ export class Registry {
     }
     const value = chosen[0].value;
     const ends = chosen.map((o) => o.validUntil).filter((v): v is number => v !== null);
+    const standby = basis === "authoritative" && ends.length ? supplements.filter((o) => same(o.value, value)).map((o) => o.seq) : [];
     return {
       status: "resolved",
       value,
@@ -391,6 +436,7 @@ export class Registry {
       at: Math.max(...chosen.map((o) => o.confirmedAt)),
       seqs: chosen.map((o) => o.seq),
       others: rows.filter((o) => !same(o.value, value)).map((o) => o.seq),
+      ...(standby.length ? { standby } : {}),
       validUntil: ends.length ? Math.min(...ends) : null,
     };
   }
@@ -414,6 +460,7 @@ export class Registry {
         basis: r.basis,
         seqs: r.seqs,
         others: r.others,
+        ...(r.standby ? { standby: r.standby } : {}),
         validUntil: r.validUntil ?? null,
       });
     }
