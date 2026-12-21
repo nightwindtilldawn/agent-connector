@@ -971,7 +971,9 @@ function ProfileConsent({
 }) {
   const { capabilities, consented, revision } = profile;
   const [accepted, setAccepted] = useState(false);
-  const eligible = coreCapabilities.every((key) => capabilities[key].qualification === "confirmed");
+  const eligible =
+    coreCapabilities.every((key) => capabilities[key].qualification === "confirmed") &&
+    (!profile.supervised || capabilities.billing.qualification === "confirmed");
   const editable = profile.editable && !!revision;
   const options = {
     collaboration: capabilities.collaboration.enabled,
@@ -999,8 +1001,19 @@ function ProfileConsent({
             />
           ))}
           <StatusItem tone="off" label="Hosted billing" value="Blocked" />
+          {profile.supervised && (
+            <StatusItem
+              tone={capabilities.billing.qualification === "confirmed" ? "success" : "warning"}
+              label="Billing check"
+              value={evidenceLabels[capabilities.billing.qualification]}
+            />
+          )}
         </StatusList>
-        <p>Subscription Only can block even scripted replies. This profile cannot authorize paid work.</p>
+        <p>
+          {profile.supervised
+            ? "Only the desktop owner can send messages. Billing permission is separate from trust. This check cannot send a hosted request."
+            : "Subscription Only can block even scripted replies. This profile cannot authorize paid work."}
+        </p>
         {held && <p>Close the session before changing optional permissions.</p>}
         {optionalCapabilities.map((key) => {
           const id = `profile-${profile.id}-${key}`;
@@ -1012,7 +1025,7 @@ function ProfileConsent({
                 describedBy={`${id}-help`}
                 checked={enabled}
                 state
-                disabled={!editable || !consented || busy || held || !eligible || qualification !== "confirmed"}
+                disabled={profile.supervised || !editable || !consented || busy || held || !eligible || qualification !== "confirmed"}
                 onChange={(on) => revision && void decide({ revision, accept: true, options: { ...options, [key]: on } })}
               />
             </SettingRow>

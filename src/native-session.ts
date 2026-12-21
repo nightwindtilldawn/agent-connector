@@ -1,4 +1,4 @@
-// One desktop-owner exchange. There is deliberately no engine registration,
+// Supervised desktop-owner messaging. There is deliberately no engine registration,
 // provider login, HTTP transport or configuration switch in this milestone.
 import { createHash, randomUUID } from "node:crypto";
 import type { BillingProof, IncludedOperation, IncludedReceipt, Settlement } from "./billing.ts";
@@ -25,11 +25,14 @@ export interface NativeIdentity {
   configuration: string;
   destination: string;
 }
-export interface SubscriptionEvidence extends NativeIdentity {
-  operation: string;
+export interface NativeEvidence extends NativeIdentity {
   at: number;
   expires: number;
   authentication: "native" | "key" | "unknown";
+  alternateCredentials: boolean;
+}
+export interface SubscriptionEvidence extends NativeEvidence {
+  operation: string;
   billingModel: "prepaid" | "on-demand" | "unknown";
   onDemandEnabled: boolean;
   firstPartyIncluded: boolean;
@@ -39,29 +42,33 @@ export interface SubscriptionEvidence extends NativeIdentity {
   paidFallback: boolean;
   grantFallback: boolean;
   autoTopUp: boolean;
-  alternateCredentials: boolean;
 }
 export interface NativeFixture {
   transport: "scripted";
   // Trusted local adapter observations, never supplied by an API request.
-  read(key: IncludedOperation): SubscriptionEvidence | undefined;
+  read(key: IncludedOperation): NativeEvidence | SubscriptionEvidence | undefined;
   connect(options: { key: IncludedOperation; signal: AbortSignal; current(): boolean; disconnected(): void }): Promise<AgentIntegration>;
   // Own any partial setup too. Only resolve after all work has stopped.
   stop(): Promise<void>;
-  receipt(key: Settlement): IncludedReceipt | undefined;
+  receipt?(key: Settlement): IncludedReceipt | undefined;
 }
 const fields = ["account", "tenant", "signIn", "workspace", "model", "installationIdentity", "build", "configuration", "destination"] as const;
-const unavailable = "Native subscription eligibility is unconfirmed.";
 const denied = "This supervised exchange is unavailable.";
 
-function matchesScope(identity: NativeIdentity, evidence: SubscriptionEvidence, key: IncludedOperation) {
+function matchesScope(identity: NativeIdentity, evidence: NativeEvidence) {
   return (
     fields.every((k) => evidence[k] === identity[k]) &&
-    key.operation === evidence.operation &&
     fresh(evidence.at) &&
     Number.isSafeInteger(evidence.expires) &&
     evidence.expires > Date.now() &&
     evidence.authentication === "native" &&
+    evidence.alternateCredentials === false
+  );
+}
+function included(evidence: NativeEvidence | SubscriptionEvidence, key: IncludedOperation) {
+  return (
+    "billingModel" in evidence &&
+    key.operation === evidence.operation &&
     (evidence.billingModel === "prepaid" || evidence.billingModel === "on-demand") &&
     evidence.onDemandEnabled === false &&
     evidence.firstPartyIncluded === true &&
@@ -69,12 +76,12 @@ function matchesScope(identity: NativeIdentity, evidence: SubscriptionEvidence, 
     evidence.includedOnlyEnforced === true &&
     evidence.paidFallback === false &&
     evidence.grantFallback === false &&
-    evidence.autoTopUp === false &&
-    evidence.alternateCredentials === false
+    evidence.autoTopUp === false
   );
 }
 
-export interface SubscriptionOptions {
+export interface NativeOptions {
+  funding?: "subscription" | "provider";
   db: Db;
   registry: Registry;
   integrations: Integrations;
@@ -87,12 +94,23 @@ export interface SubscriptionOptions {
   changed(): void;
 }
 
-export function nativeSubscriptionLauncher(options: SubscriptionOptions) {
+export function nativeSessionLauncher(options: NativeOptions) {
   const { db, registry, slot, integrations, fixture, provider, integration, changed } = options;
   const identity = Object.freeze({ ...options.identity });
   const base = options.descriptor;
+  const delegated = options.funding === "provider";
+  const unavailable = delegated ? "Provider Managed billing or native identity is unconfirmed." : "Native subscription eligibility is unconfirmed.";
+  const managed = delegated
+    ? Object.freeze({
+        provider,
+        providerManaged: true as const,
+        ownerLaunch: true as const,
+        note: "Owner-initiated startup and replies only. The provider may charge for startup, messages and background work, including credit use, overage or automatic refills. Connector cannot limit charges. Stop cannot reverse them.",
+      })
+    : undefined;
   if (
     fixture.transport !== "scripted" ||
+    (!delegated && (!fixture.receipt || (options.funding !== undefined && options.funding !== "subscription"))) ||
     !integrations.checksBilling ||
     fields.some((k) => typeof identity[k] !== "string" || !identity[k].trim()) ||
     identity.workspace !== canonicalPath(identity.workspace) ||
@@ -103,25 +121,26 @@ export function nativeSubscriptionLauncher(options: SubscriptionOptions) {
   )
     throw Error(unavailable);
   const binding = createHash("sha256")
-    .update(JSON.stringify(["scripted-subscription/1", provider, integration, ...fields.map((k) => identity[k])]))
+    .update(JSON.stringify([delegated ? "scripted-provider/1" : "scripted-subscription/1", provider, integration, ...fields.map((k) => identity[k])]))
     .digest("hex");
   const descriptor = Object.freeze({
     ...base,
+    disclosure: managed ? base.disclosure + " Provider Managed. " + managed.note : base.disclosure,
     installationIdentity: binding,
     configuration: base.configuration + " · " + JSON.stringify([identity.account, identity.tenant, identity.model, identity.workspace]),
   });
   const billing = new Billing(db);
-  const profile = new ExecutionProfile(descriptor, registry, new AuditLog(db), undefined, "included-only");
+  const profile = new ExecutionProfile(descriptor, registry, new AuditLog(db), undefined, "supervised");
   const scope = profileQuery(descriptor, "billing").subject;
-  let consumed: string | undefined;
   function start(workspace: string, authorized: () => boolean): OwnedSession {
     const revision = profile.view(true).revision;
-    if (!revision || revision === consumed || workspace !== identity.workspace || !authorized()) throw Error(denied);
-    consumed = revision;
+    if (!revision || workspace !== identity.workspace || !authorized()) throw Error(denied);
+    const policy = managed && billing.providerRevision(provider, managed);
+    if (managed && policy === undefined) throw Error(unavailable);
     const key = Object.freeze({ provider, operation: randomUUID(), scope });
     const lifetime = new AbortController();
     let current = true;
-    let claimed = false;
+    let admitted = false;
     let sessionId: string | undefined;
     let unregister: (() => void) | undefined;
     let stopping: Promise<void> | undefined;
@@ -133,7 +152,11 @@ export function nativeSubscriptionLauncher(options: SubscriptionOptions) {
       try {
         const evidence = fixture.read(key);
         current =
-          !!evidence && matchesScope(identity, evidence, key) && authorized() && profile.allows("billing") && (!claimed || billing.includedCurrent(key));
+          !!evidence &&
+          matchesScope(identity, evidence) &&
+          authorized() &&
+          profile.allows("billing") &&
+          (managed ? billing.providerRevision(provider, managed) === policy : included(evidence, key) && (!admitted || billing.includedCurrent(key)));
       } catch {
         current = false;
       }
@@ -147,9 +170,10 @@ export function nativeSubscriptionLauncher(options: SubscriptionOptions) {
       if (!lifetime.signal.aborted) void stop().catch(() => changed());
     }
     async function open() {
-      const evidence = proof();
-      if (billing.beginIncluded(key, evidence)) throw Error(unavailable);
-      claimed = true;
+      if (managed) {
+        if (!eligible() || billing.admitQueue(provider, "start", managed)) throw Error(unavailable);
+      } else if (billing.beginIncluded(key, proof())) throw Error(unavailable);
+      admitted = true;
       if (!eligible()) throw Error(unavailable);
       const source = await fixture.connect({ key, signal: lifetime.signal, current: eligible, disconnected: disconnect });
       if (!eligible() || source.id !== integration || !source.replies || !source.interrupt || !source.workbench?.list || !source.workbench.conversation)
@@ -167,12 +191,12 @@ export function nativeSubscriptionLauncher(options: SubscriptionOptions) {
       )
         throw Error(denied);
       sessionId = rows[0].sessionId;
-      const maySend = (id: string) => id === sessionId && !sent && eligible();
+      const maySend = (id: string) => id === sessionId && !sent && eligible() && (!managed || workbench.list!(1, id)[0]?.state === "idle");
       // Explicit allowlist. No delivery, tools, relay, tasks, checkpoints or peer sessions.
       unregister = integrations.enroll({
         id: integration,
-        name: descriptor.provider + " (scripted subscription check)",
-        billing: { provider, verify: (id) => (maySend(id) ? proof() : { source: "unknown" }) },
+        name: descriptor.provider + " (scripted native check)",
+        billing: managed ?? { provider, verify: (id) => (maySend(id) ? proof() : { source: "unknown" }) },
         workbench: {
           desktopOnly: true,
           list: workbench.list,
@@ -191,7 +215,12 @@ export function nativeSubscriptionLauncher(options: SubscriptionOptions) {
             sent = true;
             try {
               const result = await replies.send(id, text);
-              if ("id" in result) return result;
+              if ("id" in result) {
+                // The ACP session owns the in-flight turn. Only a new owner
+                // message after it becomes idle can start a subsequent turn.
+                if (managed) sent = false;
+                return result;
+              }
             } catch {
               /* Adapter details stay private. */
             }
@@ -204,16 +233,19 @@ export function nativeSubscriptionLauncher(options: SubscriptionOptions) {
     }
     function stop(): Promise<void> {
       clearTimeout(deadline);
+      profile.endSupervised(revision!);
       lifetime.abort();
       stopping ??= startup
         .catch(() => {})
         .then(async () => {
-          if (claimed) {
+          if (admitted) {
             await fixture.stop();
+          }
+          if (admitted && !managed) {
             // A missing, late or ambiguous receipt leaves a durable hold. Cleanup
             // must succeed independently of the provider's settlement status.
             try {
-              const receipt = fixture.receipt(billing.finishIncluded(key));
+              const receipt = fixture.receipt!(billing.finishIncluded(key));
               if (receipt && receipt.provider === provider && receipt.operation === key.operation && receipt.scope === scope)
                 billing.reconcileIncluded(receipt);
             } catch {
@@ -247,14 +279,21 @@ export function nativeSubscriptionLauncher(options: SubscriptionOptions) {
     };
   }
   const launcher = new SessionLauncher(
-    { id: descriptor.id, integration, name: descriptor.provider, help: descriptor.disclosure },
+    {
+      id: descriptor.id,
+      integration,
+      name: descriptor.provider,
+      help: managed
+        ? "Offline owner messaging with Provider Managed billing simulated. No hosted requests."
+        : "Offline Subscription Only check with synthetic evidence. No hosted requests.",
+    },
     (workspace, _limits, recovery, authorized) => {
       if (recovery !== undefined) throw Error(denied);
       return start(workspace, authorized);
     },
     undefined,
     undefined,
-    { slot, profile },
+    { slot, profile, billing: managed },
   );
   return { launcher, descriptor };
 }

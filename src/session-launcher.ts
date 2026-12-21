@@ -5,6 +5,7 @@
 // is needed to get another.
 import type { LauncherInfo, LauncherView } from "./api-types.ts";
 import type { ExecutionProfile } from "./execution-profile.ts";
+import type { BillingCapability } from "./billing.ts";
 import { DEFAULT_LIMITS, LIMIT_BOUNDS, type LimitStore, type SessionLimits } from "./session-limits.ts";
 import { canonicalPath } from "./messaging/projects.ts";
 
@@ -49,9 +50,18 @@ export class SessionLauncher {
   private current?: Held;
   private readonly recovery?: Recovery;
   readonly profile?: ExecutionProfile;
+  /** Discovery for Settings only. This does not register a messaging endpoint. */
+  readonly billing?: BillingCapability;
   private readonly slot?: LaunchSlot;
 
-  constructor(info: LauncherInfo, start: Start, store?: LimitStore, recovery?: Recovery, controls?: { profile?: ExecutionProfile; slot?: LaunchSlot }) {
+  constructor(
+    info: LauncherInfo,
+    start: Start,
+    store?: LimitStore,
+    recovery?: Recovery,
+    controls?: { profile?: ExecutionProfile; slot?: LaunchSlot; billing?: BillingCapability & { provider: string; providerManaged: true; ownerLaunch: true } },
+  ) {
+    this.billing = controls?.billing;
     this.profile = controls?.profile;
     this.slot = controls?.slot;
     this.recovery = recovery;

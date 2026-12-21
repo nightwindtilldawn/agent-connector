@@ -3,7 +3,7 @@
 import { PassThrough } from "node:stream";
 import type { IncludedOperation } from "./billing.ts";
 import { scriptedGrokSession } from "./messaging/integrations/grok-acp.ts";
-import { nativeSubscriptionLauncher, type NativeFixture, type SubscriptionOptions } from "./native-subscription.ts";
+import { nativeSessionLauncher, type NativeFixture, type NativeOptions } from "./native-session.ts";
 import { GROK_LAUNCH } from "./grok-managed.ts";
 
 interface Script extends Omit<NativeFixture, "connect"> {
@@ -11,8 +11,8 @@ interface Script extends Omit<NativeFixture, "connect"> {
   authenticated(key: IncludedOperation, sessionId: string): boolean;
 }
 
-export function scriptedGrokSubscription(
-  options: Pick<SubscriptionOptions, "db" | "registry" | "slot" | "integrations" | "identity" | "changed">,
+export function scriptedGrokSessionLauncher(
+  options: Pick<NativeOptions, "db" | "registry" | "slot" | "integrations" | "identity" | "changed" | "funding">,
   script: Script,
 ) {
   const identity = Object.freeze({ ...options.identity });
@@ -22,7 +22,7 @@ export function scriptedGrokSubscription(
   const fixture: NativeFixture = {
     transport: "scripted",
     read: (key) => script.read(key),
-    receipt: (key) => script.receipt(key),
+    receipt: script.receipt?.bind(script),
     async stop() {
       for (const pipe of pipes) pipe.destroy();
       pipes = [];
@@ -49,14 +49,14 @@ export function scriptedGrokSubscription(
       return session.integration;
     },
   };
-  return nativeSubscriptionLauncher({
+  return nativeSessionLauncher({
     ...options,
     fixture,
     identity,
     integration: GROK_LAUNCH.id,
     provider: "grok",
     descriptor: {
-      id: "grok-subscription-check",
+      id: options.funding === "provider" ? "grok-provider-check" : "grok-subscription-check",
       provider: "Grok Build",
       executionEnvironment: "Trusted Local",
       installation: "Synthetic native profile",

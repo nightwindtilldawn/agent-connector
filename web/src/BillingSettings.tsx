@@ -128,9 +128,9 @@ function RuleEditor({ view, provider: p, busy, save, error }: EditorProps) {
               </SettingRow>
               {providerMode ? (
                 <Notice tone="warning" live={false}>
-                  Applies to supported queues for all {p?.name} sessions, including agent messages, replies and automatic native fallback for pending pull
-                  replies. The account in use at execution may spend credits, incur overage or API charges, or trigger a provider auto-refill. Connector cannot
-                  recall submitted work when you change settings.
+                  Applies across {p?.name} sessions to the operations listed for this provider. The provider may charge for startup or messages, spend credits,
+                  bill overages or API usage, or trigger automatic refills. Connector cannot cap charges or recall submitted work. Agent messages and automatic
+                  fallback still require separate support and permission.
                 </Notice>
               ) : (
                 <>
@@ -187,7 +187,7 @@ function RuleEditor({ view, provider: p, busy, save, error }: EditorProps) {
             onChange={(e) => setRisk(e.target.checked)}
             label={
               delegate
-                ? "I authorize provider-controlled charges for these queues without a Connector budget, spending limit or automatic stop."
+                ? `I accept provider-controlled charges for supported ${p?.name} operations without a Connector budget, spending limit or automatic stop.`
                 : "I accept that cancellation can be delayed or fail. Monitored spending can exceed my budgets with no guaranteed maximum."
             }
           />
@@ -337,7 +337,9 @@ export function BillingSettings() {
                   ? "Monitoring available for " + p.monitored.map((s) => paidLabels[s]).join(", ") + "."
                   : "No task-level budget monitoring or cancellation."}
               </p>
-              <p className="ui-row-help">{p.providerManaged ? "Provider Managed is available for supported queues." : "Provider Managed is unavailable."}</p>
+              <p className="ui-row-help">
+                {p.providerManaged ? "Provider Managed is available for the supported operations above." : "Provider Managed is unavailable."}
+              </p>
               {p.snapshot && (
                 <p className="ui-row-help">
                   Account snapshot from {new Date(p.snapshot.observedAt).toLocaleString()} · {accountSignals[p.snapshot.signal]}. This cannot verify how a
