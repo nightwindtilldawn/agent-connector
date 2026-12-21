@@ -1,14 +1,15 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { mkdirSync, mkdtempSync, writeFileSync, realpathSync, rmSync, renameSync, linkSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, writeFileSync, rmSync, renameSync, linkSync } from "node:fs";
 import { join } from "node:path";
 import { clientRequest } from "../src/client-check.ts";
 import { atInstallation, inspectClient } from "../src/client-compatibility.ts";
 import { clientAdapters } from "../src/agents/client-adapters.ts";
 import { codexExecutable } from "../src/agents/codex-hook-review.ts";
 import { interactiveClaude, standaloneGrok } from "../src/agents/native-locations.ts";
-import { pinInstallation } from "../src/windows-installation.ts";
+import { pinInstallation, temporaryDirectory } from "../src/windows-installation.ts";
+import { discoverInstalledGrok } from "../src/grok-installed.ts";
+import { fileSha256 } from "../src/knowledge/qualified-builds.ts";
 import { openDb } from "../src/db.ts";
 import { versionFixture } from "./fixtures/version-client.ts";
 
@@ -27,12 +28,15 @@ test("the operator must select one supported channel, stable instance and exact 
 });
 
 test("changed PATH invalidates selection for all three clients while original files remain", { skip: process.platform !== "win32" }, async (t) => {
-  const root = realpathSync.native(mkdtempSync(join(tmpdir(), "ac-channels-")));
+  // Qualify the scratch volume before replacing PATH. On a cold Windows
+  // runner the first OS volume query can time out under parallel load.
+  const scratch = await temporaryDirectory("ac-channels-").catch(() => temporaryDirectory("ac-channels-"));
+  const root = scratch.path;
   const env = process.env;
   process.env = { PATH: "" };
   t.after(() => {
     process.env = env;
-    rmSync(root, { recursive: true, force: true });
+    if (scratch.current()) rmSync(root, { recursive: true, force: true });
   });
   const [a, b] = ["a", "b"].map((name) => join(root, name));
   for (const dir of [a, b]) {
@@ -52,12 +56,19 @@ test("changed PATH invalidates selection for all three clients while original fi
   const alias = join(root, "grok.exe");
   linkSync(pins[1].exe, alias);
   assert.equal(unified.conflicts!(alias, pins[1].file), true);
+  const digest = await fileSha256(other);
+  assert.equal(await discoverInstalledGrok(alias, digest), undefined);
+  const selected = await discoverInstalledGrok(other, digest);
+  assert.equal(selected?.executable, other);
+  assert.equal(selected?.current(), true);
   process.env.PATH = b + ";" + a;
   for (const [i, pin] of pins.entries()) {
     assert.equal(pin.current(), false);
     assert.notEqual(await channels[i].locate(signal), pin.exe);
   }
   assert.equal(unified.conflicts!(other, pinInstallation(() => other).file), true);
+  assert.equal(selected?.current(), false);
+  assert.equal(await discoverInstalledGrok(other, digest), undefined);
   process.env.PATH = a + ";" + b;
   for (const pin of pins) {
     assert.ok(pin.current());

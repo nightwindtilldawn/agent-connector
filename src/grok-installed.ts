@@ -8,7 +8,7 @@ import { grokNativePrincipal } from "./agents/grok-quota.ts";
 import type { IncludedOperation } from "./billing.ts";
 import { config } from "./config.ts";
 import { within } from "./messaging/projects.ts";
-import { grokLaunchExecutable } from "./grok-managed.ts";
+import { conflictsWithStandalone } from "./agents/native-locations.ts";
 import { fingerprint, releaseInput, releaseProfile, trialConfig, trialMaxAge, type InstalledGrokSelection } from "./grok-native-policy.ts";
 import { directoryPin, processPipes } from "./grok-native-process.ts";
 import { grokPipeSession, type GrokSessionOptions, type NativeAccount } from "./grok-native-session.ts";
@@ -16,8 +16,9 @@ import { grokFileIdentity } from "./grok-process.ts";
 import { fileSha256 } from "./knowledge/qualified-builds.ts";
 import type { NativeIdentity } from "./native-session.ts";
 
-// Discovery never searches PATH or promotes a measured digest to qualification.
-export async function discoverInstalledGrok(candidate = grokLaunchExecutable(), digest?: string) {
+// Only a catalog path selects an executable. PATH can veto an ambiguous
+// selection but can never supply a candidate or a fallback.
+export async function discoverInstalledGrok(candidate: string, digest?: string) {
   if (
     process.platform !== "win32" ||
     process.arch !== "x64" ||
@@ -30,7 +31,8 @@ export async function discoverInstalledGrok(candidate = grokLaunchExecutable(), 
   try {
     const executable = grokExecutable(candidate);
     if (executable.toLowerCase() !== candidate.toLowerCase()) return;
-    const { file, current } = pinInstallation(() => grokExecutable(candidate));
+    const { file, current: pinned } = pinInstallation(() => grokExecutable(candidate));
+    const current = () => pinned() && !conflictsWithStandalone(executable, file);
     if ((await fileSha256(executable)) !== digest || !current()) return;
     return Object.freeze({ executable, file, current, build: digest });
   } catch {

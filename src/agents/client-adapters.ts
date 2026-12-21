@@ -4,9 +4,18 @@ import { execFile } from "node:child_process";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import type { ClientAdapter } from "../client-compatibility.ts";
-import { installationFileIdentity } from "../windows-installation.ts";
 import { claudeSlot, watchClaudeDiagnostics } from "./claude-diagnostics.ts";
-import { codexAppLocation, nativeCodexPath, packagedCodex, packageShell, interactiveClaude, standaloneGrok, unifiedGrok } from "./native-locations.ts";
+import {
+  codexAppLocation,
+  nativeCodexPath,
+  packagedCodex,
+  packageShell,
+  interactiveClaude,
+  standaloneGrok,
+  unifiedGrok,
+  overlaps,
+  conflictsWithStandalone,
+} from "./native-locations.ts";
 
 async function codexLocation(signal: AbortSignal) {
   signal.throwIfAborted();
@@ -38,13 +47,6 @@ function emptyHome(home: string): NodeJS.ProcessEnv {
     TMP: home,
   };
 }
-
-// A configured channel is an operator claim. Refuse even passive attribution
-// when both routes resolve to one file, including two hard links.
-const overlaps = (other: () => string | undefined) => (path: string, file: string) => {
-  const target = other();
-  return !!target && (target.toLowerCase() === path.toLowerCase() || installationFileIdentity(target) === file);
-};
 
 export const clientAdapters: readonly ClientAdapter[] = [
   {
@@ -88,7 +90,7 @@ export const clientAdapters: readonly ClientAdapter[] = [
   {
     provider: "Grok Build",
     channel: "grok-unified",
-    conflicts: overlaps(standaloneGrok),
+    conflicts: conflictsWithStandalone,
     binary: "grok.exe",
     publisher: "X Corp.",
     // Only a candidate. Never use the standalone resolver or assume its
