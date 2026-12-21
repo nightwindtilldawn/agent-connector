@@ -18,6 +18,13 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Added
 
+- **Provider Capability Registry, phase 1: the store** (ledger schema 36; information only, no network, not yet
+  shown anywhere). Append-only observations scoped by account, organization, connection, plan, route and harness
+  version; a field table that says which kinds of source decide each field; five independent verification
+  dimensions; reference snapshots with rollback that cannot restore an account's facts; immutable turn
+  references. The engine records the agents it reads and the plan and account signal each quota reader reports.
+  [Provider Capability Registry](docs/provider-capability-registry.md).
+
 - **One interface component system.** `web/src/ui/` holds the shared buttons, icon buttons with tooltips,
   switches, checkboxes, segmented controls, choice lists, text, folder and number fields, settings rows and
   groups, cards, disclosures, notices, badges, status lists, confirmations and copy fields. `web/src/ui/tokens.css`
