@@ -196,10 +196,14 @@ interface GrokOptions {
   signal?: AbortSignal;
   access?: AgentAccess;
   recover?: GrokCheckpoint;
+  /** Independently observed synthetic transcript when checking a restore. */
+  expectedReplay?: ReadonlyArray<readonly [string, string]>;
   checkpoint?: (value: GrokCheckpoint) => void;
   beforeTurn?: () => Promise<PremiumCheck>;
   changed?: () => void;
   disconnected?: () => void;
+  /** Offline product check. Owner text stays in the in-memory Workbench transcript. */
+  localCheck?: () => boolean;
 }
 
 /** Workbench has no configuration switch for enabling native sessions. */
@@ -207,12 +211,14 @@ export function managedGrokSession(options: GrokOptions) {
   return connect(options, true);
 }
 
-/** Only for the scripted localhost experiment and protocol tests. */
+/** Only for scripted localhost peers and protocol tests. */
 export function scriptedGrokSession(options: GrokOptions) {
   return connect(options, false);
 }
 
 async function connect(options: GrokOptions, offline: boolean): Promise<{ integration: AgentIntegration; close: () => void }> {
+  if (options.localCheck && (offline || options.relay || options.requests || options.beforeTurn || options.recover || options.checkpoint))
+    throw Error("The offline text check cannot attach other capabilities.");
   if (offline && (options.recover || options.relay || options.checkpoint)) throw Error(HOSTED_BLOCK);
   const workspace = isAbsolute(options.workspace) && canonicalPath(options.workspace);
   if (!workspace) throw new Error("A managed Grok session needs an existing absolute workspace.");
@@ -239,7 +245,7 @@ async function connect(options: GrokOptions, offline: boolean): Promise<{ integr
   function authorized() {
     if (!pipe.open || options.signal?.aborted) return false;
     try {
-      if (!grokRevoked(access, family)) return true;
+      if ((!options.localCheck || options.localCheck()) && !grokRevoked(access, family)) return true;
     } catch {
       // Fail closed when the ledger cannot be checked.
     }
@@ -294,6 +300,7 @@ async function connect(options: GrokOptions, offline: boolean): Promise<{ integr
   }
 
   let historyMessage: string | undefined;
+  let clippedReplay = false;
   pipe.onNotice = (method, raw) => {
     if (!authorized()) return;
     const params = object(raw);
@@ -305,13 +312,19 @@ async function connect(options: GrokOptions, offline: boolean): Promise<{ integr
       const id = update?.messageId ?? object(update?._meta)?.messageId ?? object(params._meta)?.messageId;
       if (role && content?.type === "text" && typeof content.text === "string" && content.text) {
         const last = transcript.at(-1);
-        if (historyMessage && id === historyMessage && last?.role === role) last.text = (last.text + content.text).slice(0, 32000);
-        else {
+        if (historyMessage && id === historyMessage && last?.role === role) {
+          if ((last.text?.length ?? 0) + content.text.length > 32000) clippedReplay = true;
+          last.text = (last.text + content.text).slice(0, 32000);
+        } else {
+          if (content.text.length > 32000 || transcript.length >= 100) clippedReplay = true;
           transcript.push({ id: "history:" + randomUUID(), role, text: content.text.slice(0, 32000) });
           if (transcript.length > 100) transcript.shift();
         }
         historyMessage = typeof id === "string" && id ? id : undefined;
-      } else historyMessage = undefined;
+      } else {
+        if (role && content?.type !== "text") clippedReplay = true;
+        historyMessage = undefined;
+      }
       return;
     }
     if (!active || !pipe.waiting || !params || params.sessionId !== remoteId) return;
@@ -626,7 +639,8 @@ async function connect(options: GrokOptions, offline: boolean): Promise<{ integr
         {
           sessionId: remoteId,
           _meta: { promptId: active.promptId },
-          prompt: [{ type: "text", text: message.text }],
+          // Do not give the native command parser an owner-supplied command or attachment.
+          prompt: [{ type: "text", text: options.localCheck ? "Offline text check " + active.promptId : message.text }],
         },
         options.turnTimeoutMs ?? 120_000,
       );
@@ -684,6 +698,7 @@ async function connect(options: GrokOptions, offline: boolean): Promise<{ integr
               {
                 key: AGENT + ":" + info.sessionId,
                 ...info,
+                ...(saved && { replay: clippedReplay ? ("incomplete" as const) : ("unverified" as const) }),
                 cwd: workspace,
                 client: "Grok Build ACP",
                 startedAt: started,
@@ -772,7 +787,18 @@ async function connect(options: GrokOptions, offline: boolean): Promise<{ integr
         canonicalPath(detail.cwd) !== workspace ||
         object(meta?.["x.ai/resumeQuality"])?.replay_disposition !== "full")
     ) {
-      throw Error("Grok did not confirm the saved conversation and workspace with a full replay.");
+      throw Error("Grok did not confirm the saved conversation and workspace with a full replay. History may be incomplete. Nothing was retried.");
+    }
+    // A provider's full label can accompany a missing streamed answer.
+    // Do not checkpoint or publish a usable route on a known mismatch.
+    if (saved && options.expectedReplay) {
+      const expected = options.expectedReplay;
+      if (
+        clippedReplay ||
+        transcript.length !== expected.length ||
+        transcript.some((item, index) => item.role !== expected[index][0] || item.text !== expected[index][1])
+      )
+        throw Error("Incomplete history. The replay differs from the observed conversation. Nothing was retried.");
     }
     if (options.expectedModel) {
       const model =

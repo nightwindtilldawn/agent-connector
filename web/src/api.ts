@@ -398,10 +398,14 @@ export const api = {
   createNative: (token: string, id: string, name: string) =>
     post<{ key: string; project: string }>("/api/v1/workbench/native-sessions", { action: "create", token, id, name }),
   launchers: () => get<{ launchers: import("../../src/api-types.ts").LauncherView[] }>("/api/v1/workbench/launchers"),
+  changeLauncherProfile: (id: string, decision: import("../../src/execution-profile-types.ts").ProfileDecision) =>
+    post<{ ok: true }>("/api/v1/workbench/launchers/profile", { id, decision }),
   saveLauncherLimits: (id: string, limits: import("../../src/api-types.ts").SessionLimits) =>
     post<object>("/api/v1/workbench/launchers/limits", { id, limits }),
-  openLaunched: (id: string, workspace: string) => post<{ key: string }>("/api/v1/workbench/launchers", { id, action: "open", workspace }),
-  recoverLaunched: (id: string, token: string) => post<{ key: string }>("/api/v1/workbench/launchers", { id, action: "recover", token }),
+  openLaunched: (id: string, workspace: string, revision?: string | null) =>
+    post<{ key: string }>("/api/v1/workbench/launchers", { id, action: "open", workspace, revision }),
+  recoverLaunched: (id: string, token: string, revision?: string | null) =>
+    post<{ key: string }>("/api/v1/workbench/launchers", { id, action: "recover", token, revision }),
   discardLaunched: (id: string, token: string) => post<object>("/api/v1/workbench/launchers", { id, action: "discard", token }),
   closeLaunched: (id: string) => post<object>("/api/v1/workbench/launchers", { id, action: "close" }),
   sessions: () => get<Session[]>("/api/sessions"),

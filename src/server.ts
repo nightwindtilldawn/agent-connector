@@ -241,6 +241,7 @@ export function startServer({
     const replies = integrations.get(key.slice(0, at))?.replies;
     return replies && { replies, id: key.slice(at + 1) };
   };
+  const desktopSession = (key: string) => integrations.get(key.split(":", 1)[0])?.workbench?.desktopOnly === true;
   const reachableKeys = () => {
     const out = new Set<string>();
     for (const { id, replies } of integrations.all()) {
@@ -419,7 +420,22 @@ export function startServer({
               return json(res, 409, { error: (error as Error).message, ...(error instanceof LaunchRefusal && { code: "not-started" }) });
             }
           }
-          if (method === "GET" && path === "/api/v1/workbench/launchers") return json(res, 200, { launchers: launchers.map((l) => l.view(desktopOwner)) });
+          if (method === "GET" && path === "/api/v1/workbench/launchers")
+            return json(res, 200, { launchers: launchers.filter((l) => desktopOwner || !l.profile).map((l) => l.view(desktopOwner)) });
+          if (method === "POST" && path === "/api/v1/workbench/launchers/profile") {
+            if (!desktopOwner) return json(res, 403, { error: "Only the desktop owner can change execution profiles." });
+            const { id, decision } = (await readBody(req)) ?? {};
+            const launcher = launchers.find((l) => l.info.id === id);
+            if (!launcher?.profile) return json(res, 404, { error: "Unknown execution profile." });
+            try {
+              await launcher.decide(decision);
+              return json(res, 200, { ok: true });
+            } catch (error) {
+              return json(res, 409, { error: (error as Error).message });
+            } finally {
+              notify();
+            }
+          }
           if (method === "POST" && path === "/api/v1/workbench/launchers/limits") {
             if (!desktopOwner) return json(res, 403, { error: "Change review limits in the desktop app." });
             const { id, limits } = await readBody(req);
@@ -748,11 +764,8 @@ export function startServer({
           return;
         if (path === "/api/sessions") {
           for (const i of integrations.all()) await i.workbench?.nativeStart?.reconnect?.();
-          return json(
-            res,
-            200,
-            withProjects(withStops(listSessions(db, integrations, live, requests.waitingSessions(), Number(url.searchParams.get("limit") ?? 300), reachable))),
-          );
+          const rows = listSessions(db, integrations, live, requests.waitingSessions(), Number(url.searchParams.get("limit") ?? 300), reachable);
+          return json(res, 200, withProjects(withStops(desktopOwner ? rows : rows.filter((s) => !desktopSession(s.key)))));
         }
         const session = /^\/api\/sessions\/([^/]+)$/.exec(path);
         if (session) {
@@ -763,6 +776,7 @@ export function startServer({
             return json(res, 400, { error: "invalid session key" });
           }
           const root = url.searchParams.get("nativeRoot");
+          if (!desktopOwner && desktopSession(key)) return json(res, 404, { error: "no such session" });
           const split = key.indexOf(":");
           const start = integrations.get(key.slice(0, split))?.workbench?.nativeStart;
           if (root !== null) {
@@ -814,6 +828,7 @@ export function startServer({
         const conv = /^\/api\/sessions\/(.+)\/conversation$/.exec(path);
         if (conv) {
           const key = decodeURIComponent(conv[1]);
+          if (!desktopOwner && desktopSession(key)) return json(res, 404, { error: "no such session" });
           const split = key.indexOf(":");
           await integrations.get(key.slice(0, split))?.workbench?.nativeStart?.reconnect?.(key.slice(split + 1));
           const limit = Number(url.searchParams.get("limit") ?? 300);
@@ -829,6 +844,7 @@ export function startServer({
         const replied = /^\/api\/sessions\/([^/]+)\/reply\/([\w-]+)$/.exec(path);
         if (replied) {
           const key = decodeURIComponent(replied[1]);
+          if (!desktopOwner && desktopSession(key)) return json(res, 404, { error: "no such reply" });
           const to = replyTarget(key);
           const status = to?.replies.status(to.id, replied[2]);
           return status ? json(res, 200, status) : json(res, 404, { error: "no such reply" });
@@ -836,6 +852,7 @@ export function startServer({
         const stopped = /^\/api\/v1\/sessions\/([^/]+)\/stop\/([\w-]+)$/.exec(path);
         if (stopped && messaging) {
           const key = decodeURIComponent(stopped[1]);
+          if (!desktopOwner && desktopSession(key)) return json(res, 404, { error: "no such stop request" });
           const at = key.indexOf(":");
           const status = messaging.integrations.get(key.slice(0, at))?.interrupt?.status(key.slice(at + 1), stopped[2]);
           return status ? json(res, 200, status) : json(res, 404, { error: "no such stop request" });
@@ -888,9 +905,11 @@ export function startServer({
       // --- the user's actions ---
       if (method === "POST") {
         if (path === "/api/v1/workbench/launchers") {
-          const { id, action, workspace, token } = await readBody(req);
+          const { id, action, workspace, token, revision } = (await readBody(req)) ?? {};
           const launcher = launchers.find((l) => l.info.id === id);
           if (!launcher) return json(res, 404, { error: "This engine can't open that kind of session." });
+          if (launcher.profile && !desktopOwner) return json(res, 403, { error: "Use the desktop app for this execution profile." });
+          const consentRevision = typeof revision === "string" ? revision : undefined;
           const selection = action === "recover" || action === "discard";
           if (selection && !desktopOwner) return json(res, 403, { error: "Manage saved sessions in the desktop app." });
           if (selection && typeof token !== "string") return json(res, 400, { error: "Select a saved session." });
@@ -898,10 +917,10 @@ export function startServer({
           if (action === "open" && (typeof workspace !== "string" || !isAbsolute(workspace)))
             return json(res, 400, { error: "Enter the full path to a local workspace." });
           try {
-            if (action === "recover") return json(res, 200, { key: await launcher.recover(token as string) });
+            if (action === "recover") return json(res, 200, { key: await launcher.recover(token as string, consentRevision) });
             if (action === "discard") launcher.discard(token as string);
             if (action === "close") await launcher.close();
-            return json(res, 200, action === "open" ? { key: await launcher.open(workspace as string) } : {});
+            return json(res, 200, action === "open" ? { key: await launcher.open(workspace as string, consentRevision) } : {});
           } catch (error) {
             return json(res, 409, { error: (error as Error).message });
           } finally {
@@ -944,6 +963,7 @@ export function startServer({
         const stop = /^\/api\/v1\/sessions\/([^/]+)\/stop$/.exec(path);
         if (stop && messaging) {
           const key = decodeURIComponent(stop[1]);
+          if (!desktopOwner && desktopSession(key)) return json(res, 403, { error: "Use the desktop app to stop this session." });
           const at = key.indexOf(":");
           const interrupt = at > 0 ? messaging.integrations.get(key.slice(0, at))?.interrupt : undefined;
           if (!interrupt) return json(res, 400, { error: "This agent's turns can't be stopped from Agent Connector." });
@@ -956,6 +976,7 @@ export function startServer({
         if (reply) {
           const key = decodeURIComponent(reply[1]);
           const { text } = await readBody(req);
+          if (!desktopOwner && desktopSession(key)) return json(res, 403, { error: "Use the desktop app to reply in this session." });
           if (typeof text !== "string") return json(res, 400, { error: "Reply text must be a string." });
           if (!text.trim()) return json(res, 400, { error: "Nothing to send." });
           const to = replyTarget(key);

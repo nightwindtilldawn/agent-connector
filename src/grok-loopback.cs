@@ -1,5 +1,5 @@
-// The historical scripted localhost experiment requires TCP. This source is
-// never compiled into the Workbench helper.
+// Trusted Local and the scripted fixture share this same-account client.
+// The isolated launcher continues to compile grok-container.cs instead.
 using System;
 using System.Diagnostics;
 

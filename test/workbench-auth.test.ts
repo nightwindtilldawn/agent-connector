@@ -12,6 +12,10 @@ import { WorkClaims } from "../src/working-claims.ts";
 import { WorkingState } from "../src/working-state.ts";
 import { DEFAULT_LIMITS, LimitStore } from "../src/session-limits.ts";
 import { SessionLauncher } from "../src/session-launcher.ts";
+import { ExecutionProfile, profileQuery } from "../src/execution-profile.ts";
+import { coreCapabilities } from "../src/execution-profile-types.ts";
+import { AuditLog } from "../src/messaging/audit.ts";
+import { Registry } from "../src/registry/registry.ts";
 
 const root = mkdtempSync(join(tmpdir(), "ac-workbench-auth-"));
 after(() => rmSync(root, { recursive: true, force: true }));
@@ -175,6 +179,37 @@ test("the server: default deny, credentials that can't climb, pairing, cross-sit
       },
     },
   );
+  const descriptor = {
+    id: "fixture-local",
+    provider: "fixture",
+    executionEnvironment: "Trusted Local",
+    installation: "private-path",
+    installationIdentity: "test-machine",
+    configuration: "fixed",
+    harness: "fixture",
+    harnessVersion: "1",
+    build: "synthetic",
+    destination: "loopback",
+    disclosure: "Fixture only",
+  };
+  const registry = new Registry(db);
+  for (const op of coreCapabilities) registry.observe({ ...profileQuery(descriptor, op), source: { kind: "qualification", id: "test" }, value: true });
+  const profile = new ExecutionProfile(descriptor, registry, new AuditLog(db));
+  const protectedLauncher = new SessionLauncher(
+    { id: descriptor.id, name: "Fixture", help: "" },
+    (_folder, _limits, _token, authorized) => {
+      assert.ok(authorized());
+      const release = integrations.enroll({
+        id: "fixture-local",
+        workbench: { desktopOnly: true, conversation: () => [{ id: "1", role: "user", text: "private" }] },
+        replies: { send: () => ({ id: "sent" }), status: () => undefined },
+      });
+      return { ready: Promise.resolve(), key: () => "fixture-local:1", ended: () => false, stop: async () => {}, release };
+    },
+    undefined,
+    undefined,
+    { profile },
+  );
   const server = startServer({
     db,
     engine: new Engine(db, []),
@@ -186,7 +221,7 @@ test("the server: default deny, credentials that can't climb, pairing, cross-sit
     messaging,
     workingState,
     workClaims,
-    launchers: [launcher],
+    launchers: [launcher, protectedLauncher],
   });
   await new Promise((ok) => server.once("listening", ok));
   const base = `http://127.0.0.1:${port}`;
@@ -290,6 +325,7 @@ test("the server: default deny, credentials that can't climb, pairing, cross-sit
     const nativeLookup = "/api/sessions/test%3Ablank?nativeRoot=missing";
     assert.equal((await raw(port, "GET", nativeLookup, key)).status, 404);
     const writes = [
+      "/api/v1/workbench/launchers/profile",
       nativePath,
       limitPath,
       "/api/v1/workbench/launchers",
@@ -486,6 +522,34 @@ test("the server: default deny, credentials that can't climb, pairing, cross-sit
     const page = { ...cookie, "x-workbench-bind": bind };
     assert.equal((await raw(port, "POST", limitPath, { ...page, ...origin }, saveBody)).status, 403);
     const launcherPath = "/api/v1/workbench/launchers";
+    {
+      const profilePath = launcherPath + "/profile";
+      const current = async () => (await launchable()).find((l: { id: string }) => l.id === descriptor.id).profile;
+      const decide = (decision: object, headers = key as Record<string, string>) =>
+        raw(port, "POST", profilePath, { ...headers, ...origin }, JSON.stringify({ id: descriptor.id, decision }));
+      const initial = await current();
+      assert.equal(initial.consented, false);
+      assert.equal(JSON.parse((await raw(port, "GET", launcherPath, page)).body).launchers.length, 1);
+      const decision = { revision: initial.revision, accept: true, options: { collaboration: false, gracefulRecovery: false, crashRecovery: false } };
+      assert.equal((await decide(decision, page)).status, 403);
+      const start = { id: descriptor.id, action: "open", workspace: root };
+      assert.equal((await launch(start)).status, 409);
+      assert.equal((await decide(decision)).status, 200);
+      assert.equal((await decide(decision)).status, 409);
+      const revision = (await current()).revision;
+      assert.equal((await launch({ ...start, revision: initial.revision })).status, 409);
+      assert.equal((await raw(port, "POST", launcherPath, { ...page, ...origin }, JSON.stringify({ ...start, revision }))).status, 403);
+      assert.equal((await launch({ ...start, revision })).status, 200);
+      const sessionPath = "/api/sessions/fixture-local%3A1";
+      assert.equal((await raw(port, "GET", sessionPath + "/conversation", page)).status, 404);
+      assert.match((await raw(port, "GET", sessionPath + "/conversation", key)).body, /private/);
+      assert.equal((await raw(port, "POST", sessionPath + "/reply", { ...page, ...origin }, JSON.stringify({ text: "test" }))).status, 403);
+      assert.equal((await raw(port, "POST", "/api/v1/sessions/fixture-local%3A1/stop", { ...page, ...origin })).status, 403);
+      assert.equal((await decide({ revision, accept: false })).status, 200);
+      assert.equal(integrations.get("fixture-local"), undefined);
+      assert.equal((await current()).consented, false);
+      assert.equal((await launch({ ...start, revision })).status, 409);
+    }
     bookmarked = true;
     assert.equal(JSON.parse((await raw(port, "GET", launcherPath, page)).body).launchers[0].recovery, undefined);
     assert.equal(

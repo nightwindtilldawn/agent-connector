@@ -16,6 +16,8 @@ export type BillingProof = Proof | Paid;
 export interface BillingCapability {
   provider?: string;
   note?: string;
+  /** A restriction, never proof. These routes cannot submit remote or billed requests. */
+  localOnly?: true;
   /** Explicitly supported native queue. Never infers authorization from missing evidence. */
   providerManaged?: true;
   verify?(session: string, id: string): BillingProof | Promise<BillingProof>;
@@ -346,6 +348,8 @@ export class Billing {
   guard(i: AgentIntegration): AgentIntegration {
     const provider = i.billing?.provider ?? i.id;
     if (!validIntegrationId(provider)) throw Error("Invalid billing provider.");
+    const localOnly = i.billing?.localOnly === true;
+    if (localOnly && (i.billing?.providerManaged || i.billing?.meter)) throw Error("Local-only routes cannot declare a paid transport.");
     const meter = i.billing?.meter;
     // Only one workbench owns a ledger. A restarted engine never resumes a turn.
     if (usable(meter)) {
@@ -357,7 +361,7 @@ export class Billing {
     }
     const run = async <T>(session: string, op: Operation, dispatch: (id?: string) => T | Promise<T>, deny: (reason: string) => T): Promise<T> => {
       const unavailable = "Billing ledger unavailable. No turn was dispatched.";
-      if (i.billing?.providerManaged === true && (op === "delivery" || op === "reply") && this.providerReady(provider, i.billing)) {
+      if (!localOnly && i.billing?.providerManaged === true && (op === "delivery" || op === "reply") && this.providerReady(provider, i.billing)) {
         let reason: string | undefined;
         try {
           reason = this.admitQueue(provider, op, i.billing);
@@ -373,6 +377,7 @@ export class Billing {
       } catch {
         /* fail closed */
       }
+      if (localOnly && proof?.source !== "local") proof = undefined;
       if (!proof || !paid(proof.source)) {
         let reason: string | undefined;
         try {
@@ -405,19 +410,30 @@ export class Billing {
     // Capabilities can rule a connection out before prompting the owner or reserving message quota.
     // Presence of a verifier never grants permission. Recheck at the dispatch boundary.
     const blocked = typeof i.billing?.verify !== "function";
-    const blockedNow = () => blocked && !this.providerReady(provider, i.billing);
+    const blockedNow = () => {
+      if (localOnly) {
+        try {
+          if (this.effective(provider).mode === "subscription") return "Subscription Only blocks local scripted replies. No hosted fallback is available.";
+        } catch {
+          return unknown;
+        }
+      }
+      return blocked && !this.providerReady(provider, i.billing) ? unknown : undefined;
+    };
     const footer = workbench?.footer;
     return {
       ...i,
-      ...(blocked &&
+      ...((blocked || localOnly) &&
         replies && {
           workbench: {
             ...workbench,
             footer(session) {
               const original = footer?.call(workbench, session);
-              return blockedNow() && ((!original && session.reachable) || original?.kind === "composer")
-                ? { kind: "readonly" as const, title: unknown }
-                : original;
+              // The composer owns Stop. Keep it mounted until the active turn
+              // ends, while run() continues to check every new dispatch.
+              if (localOnly && session.state === "running" && session.reachable) return original;
+              const reason = blockedNow();
+              return reason && ((!original && session.reachable) || original?.kind === "composer") ? { kind: "readonly" as const, title: reason } : original;
             },
           },
         }),
@@ -425,7 +441,7 @@ export class Billing {
         delivery: {
           ...delivery,
           get nativeBlocked() {
-            return delivery.nativeBlocked ?? (blockedNow() ? unknown : undefined);
+            return delivery.nativeBlocked ?? blockedNow();
           },
           dispatch: (session, message, opts) =>
             run<import("./messaging/integration.ts").DispatchResult>(

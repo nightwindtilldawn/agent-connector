@@ -10,6 +10,7 @@ import { SessionFooter } from "./ReplyBox.tsx";
 import { Transcript, type Disclosure } from "./Transcript.tsx";
 import { viewTool, type Category } from "./toolView.ts";
 import { useViewPrefs } from "./viewPrefs.ts";
+import { Notice } from "./ui/index.ts";
 
 /** How close to the bottom (px) still counts as reading the latest. */
 const NEAR_BOTTOM = 80;
@@ -164,6 +165,11 @@ export function ConversationPane({
 
   return (
     <div className={`pane mode-${mode} width-${width}`}>
+      {session.replay && (
+        <Notice tone="warning" title={session.replay === "incomplete" ? "Incomplete history" : "Restored history is unverified"}>
+          Messages or actions may be missing. Check the outcome before repeating any work.
+        </Notice>
+      )}
       <div className="scroll-area">
         <div className="messages" ref={scroller} onScroll={measure}>
           {empty ? (

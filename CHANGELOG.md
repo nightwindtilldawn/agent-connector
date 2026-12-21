@@ -18,6 +18,10 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Added
 
+- An optional desktop-only [Trusted Local offline rehearsal](experiments/grok-acp/offline-product.md) for unified Grok Build.
+  Each engine run requires separate owner consent. Scripted exchanges support Stop and cleanup. Hosted calls,
+  collaboration and recovery stay disabled. The AppContainer connection check remains available independently.
+
 - **Settings → Capabilities** (Provider Capability Registry, phase 2; read-only). For each agent's signed-in account:
   the plan and paid-usage signal its own reader reports, how long ago each was read and where from, and "Needs a
   new read" once a fact is too old to count. The header's refresh asks the agents' existing readers to read

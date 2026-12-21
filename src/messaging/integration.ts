@@ -175,6 +175,8 @@ export interface WorkbenchReplies {
 
 /** Workbench discovery and presentation are independent of the live sessions admitted by messaging. */
 export interface WorkbenchSessionSource {
+  /** Only the desktop app may view or operate sessions from this source. */
+  desktopOnly?: boolean;
   /** Interactive desktop owner only. Never a tool or a message destination. */
   nativeStart?: import("../native-start.ts").NativeStart;
   /** Snapshot any external visibility evidence once per query. */

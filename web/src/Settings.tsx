@@ -18,6 +18,7 @@ import { BillingSettings } from "./BillingSettings.tsx";
 import { KnowledgeSettings } from "./KnowledgeSettings.tsx";
 import { PageRefresh, SettingsHeaderSlot } from "./settingsParts.tsx";
 import type { LauncherView, SessionLimits } from "../../src/api-types.ts";
+import { coreCapabilities, optionalCapabilities, type ProfileDecision, type ExecutionProfileView } from "../../src/execution-profile-types.ts";
 import { api, messaging, type HookStatus, type Hooks, type Integrations } from "./api.ts";
 import { prettyShortcut, shortcutFromKey, type ShortcutStatus } from "./shortcut.ts";
 import { setStripPrefs, useStripPrefs, type StripPosition, type StripShowWhen } from "./stripPrefs.ts";
@@ -30,6 +31,7 @@ import {
   Card,
   CardHelp,
   CardSection,
+  Checkbox,
   ChevronLeftIcon,
   ChoiceList,
   CloseIcon,
@@ -830,7 +832,7 @@ function Agents({
       />
 
       {launchers.map((launcher) => (
-        <LauncherCard key={launcher.id} launcher={launcher} onOpenSession={onOpenSession} onChanged={() => void loadLaunchers(false)} />
+        <LauncherCard key={launcher.id} launcher={launcher} onOpenSession={onOpenSession} onChanged={loadLaunchers} />
       ))}
 
       <AgentCard
@@ -936,11 +938,146 @@ function ReviewLimits({ launcher, onChanged }: { launcher: LauncherView; onChang
   );
 }
 
+const capabilityLabels = {
+  create: "Session creation",
+  message: "Messaging",
+  cancel: "Cancellation",
+  cleanup: "Cleanup",
+  collaboration: "Agent collaboration",
+  gracefulRecovery: "Recovery after closing",
+  crashRecovery: "Recovery after a crash",
+};
+const evidenceLabels = {
+  confirmed: "Qualified",
+  denied: "Failed qualification",
+  unknown: "Not yet qualified",
+  stale: "Needs a new check",
+  disputed: "Conflicting evidence",
+};
+
+/** The parent keys this decision by revision. A different installation, disclosure or engine must get a new acknowledgement. */
+function ProfileConsent({
+  profile,
+  busy,
+  canWithdraw,
+  held,
+  decide,
+}: {
+  profile: ExecutionProfileView;
+  busy: boolean;
+  canWithdraw: boolean;
+  held: boolean;
+  decide: (change: ProfileDecision) => Promise<void>;
+}) {
+  const { capabilities, consented, revision } = profile;
+  const [accepted, setAccepted] = useState(false);
+  const eligible = coreCapabilities.every((key) => capabilities[key].qualification === "confirmed");
+  const editable = profile.editable && !!revision;
+  const options = {
+    collaboration: capabilities.collaboration.enabled,
+    gracefulRecovery: capabilities.gracefulRecovery.enabled,
+    crashRecovery: capabilities.crashRecovery.enabled,
+  };
+  const risk = `profile-${profile.id}-risk`;
+  return (
+    <CardSection>
+      <Notice tone={consented ? "neutral" : "warning"} live={false} title={`${profile.harness} ${profile.harnessVersion}`}>
+        <span id={risk}>{profile.disclosure}</span>
+      </Notice>
+      <Disclosure summary="Installation and permissions" meta={`${Object.values(options).filter(Boolean).length} of ${optionalCapabilities.length} optional`}>
+        <p>{profile.destination}</p>
+        {profile.installation && <CopyField label="Installation" value={profile.installation} />}
+        {profile.build && <CopyField label="Build" value={profile.build} />}
+        {profile.configuration && <CopyField label="Configuration" value={profile.configuration} />}
+        <StatusList>
+          {coreCapabilities.map((key) => (
+            <StatusItem
+              key={key}
+              label={capabilityLabels[key]}
+              tone={capabilities[key].qualification === "confirmed" ? "success" : "warning"}
+              value={evidenceLabels[capabilities[key].qualification]}
+            />
+          ))}
+          <StatusItem tone="off" label="Hosted billing" value="Blocked" />
+        </StatusList>
+        <p>Subscription Only can block even scripted replies. This profile cannot authorize paid work.</p>
+        {held && <p>Close the session before changing optional permissions.</p>}
+        {optionalCapabilities.map((key) => {
+          const id = `profile-${profile.id}-${key}`;
+          const { qualification, enabled } = capabilities[key];
+          return (
+            <SettingRow key={key} id={id} label={capabilityLabels[key]} help={evidenceLabels[qualification]}>
+              <Switch
+                labelledBy={id}
+                describedBy={`${id}-help`}
+                checked={enabled}
+                state
+                disabled={!editable || !consented || busy || held || !eligible || qualification !== "confirmed"}
+                onChange={(on) => revision && void decide({ revision, accept: true, options: { ...options, [key]: on } })}
+              />
+            </SettingRow>
+          );
+        })}
+      </Disclosure>
+      {profile.canCheck ? (
+        <CardHelp>
+          Run a one-time check as your Windows user. It opens a disposable session, sends two generated markers, tests Stop and checks cleanup. It uses a
+          temporary zero-budget ledger and leaves trust off.
+        </CardHelp>
+      ) : (
+        !eligible && <FieldMessage tone="warning">Required capabilities need verification. Check Installation and permissions.</FieldMessage>
+      )}
+      {!editable ? (
+        <CardHelp>Only the desktop owner can change trust.</CardHelp>
+      ) : consented ? (
+        <Actions>
+          <Confirm
+            danger
+            disabled={!canWithdraw}
+            label="Withdraw trust"
+            question="Stop this profile and withdraw its permissions?"
+            onConfirm={() => revision && decide({ revision, accept: false })}
+          />
+        </Actions>
+      ) : (
+        <>
+          <Checkbox
+            consent
+            aria-describedby={risk}
+            label={profile.canCheck ? "I accept these risks for this check only." : "I accept these risks for this offline installation."}
+            disabled={busy || held || (!eligible && !profile.canCheck)}
+            checked={accepted}
+            onChange={(event) => setAccepted(event.target.checked)}
+          />
+          <Actions>
+            <Button
+              variant="primary"
+              disabled={!accepted || (!eligible && !profile.canCheck) || held || busy}
+              onClick={() => revision && void decide(profile.canCheck ? { revision, check: true } : { revision, accept: true, options })}
+            >
+              {profile.canCheck ? (busy ? "Checking installation…" : "Run offline check") : "Allow offline use"}
+            </Button>
+          </Actions>
+        </>
+      )}
+    </CardSection>
+  );
+}
+
 /** A session this engine can start and own, from the engine's own list: no agent is named here. */
-function LauncherCard({ launcher, onOpenSession, onChanged }: { launcher: LauncherView; onOpenSession: (key: string) => void; onChanged: () => void }) {
-  const { session, recovery } = launcher;
+function LauncherCard({
+  launcher,
+  onOpenSession,
+  onChanged,
+}: {
+  launcher: LauncherView;
+  onOpenSession: (key: string) => void;
+  onChanged: (strict: boolean) => Promise<void>;
+}) {
+  const { session, recovery, profile } = launcher;
   const [workspace, setWorkspace] = useState(session?.workspace ?? "");
-  const [busy, setBusy] = useState<"open" | "close" | "recover" | "discard" | null>(null);
+  const [busy, setBusy] = useState<"open" | "close" | "recover" | "discard" | "profile" | "withdraw" | null>(null);
+  const request = useRef(0);
   const [error, setError] = useState("");
   const mounted = useRef(false);
   useEffect(() => {
@@ -949,18 +1086,28 @@ function LauncherCard({ launcher, onOpenSession, onChanged }: { launcher: Launch
       mounted.current = false;
     };
   }, []);
-  const run = async (kind: "open" | "close" | "recover" | "discard", action: () => Promise<void>) => {
-    if (busy) return;
+  // Withdrawal can interrupt a slow launch. Never navigate to the late result or let it clear the withdrawal's status.
+  const canWithdraw = !busy || busy === "open" || busy === "recover";
+  const run = async (kind: NonNullable<typeof busy>, action: () => Promise<object>) => {
+    if (busy && !(kind === "withdraw" && canWithdraw)) return;
+    const version = ++request.current;
+    const current = () => mounted.current && version === request.current;
     setBusy(kind);
     setError("");
     try {
-      await action();
+      const result = await action();
+      if (current() && (kind === "open" || kind === "recover") && "key" in result && typeof result.key === "string") onOpenSession(result.key);
     } catch (e) {
-      if (mounted.current) setError((e as Error).message);
+      if (current()) setError((e as Error).message);
     } finally {
-      if (mounted.current) {
-        setBusy(null);
-        onChanged();
+      if (current()) {
+        try {
+          await onChanged(kind === "profile" || kind === "withdraw");
+        } catch {
+          if (current()) setError("Couldn’t verify the current trust decision. Refresh agent status before continuing.");
+        } finally {
+          if (current()) setBusy(null);
+        }
       }
     }
   };
@@ -972,16 +1119,30 @@ function LauncherCard({ launcher, onOpenSession, onChanged }: { launcher: Launch
     if (currentFolder) setWorkspace(currentFolder);
   }, [currentFolder]);
   const opening = busy === "open" || starting;
+  const locked =
+    profile && (!profile.editable || !profile.revision || !profile.consented || !coreCapabilities.every((key) => profile.capabilities[key].enabled));
   const status = starting ? (
     <Badge tone="info">Starting…</Badge>
   ) : open ? (
     <Badge>Session open</Badge>
   ) : session?.state === "closed" ? (
     <Badge>Ended</Badge>
+  ) : profile ? (
+    <Badge>{profile.consented ? "Offline trust on" : "Trust off"}</Badge>
   ) : undefined;
   return (
-    <Card title={launcher.name} mark={<AgentLogo agent={launcher.id} size={18} />} status={status}>
+    <Card title={launcher.name} mark={<AgentLogo agent={launcher.integration ?? launcher.id} size={18} />} status={status}>
       <CardHelp>{launcher.help}</CardHelp>
+      {profile && (
+        <ProfileConsent
+          key={profile.revision + (profile.canCheck ? "-check" : "-consent")}
+          profile={profile}
+          busy={busy !== null}
+          canWithdraw={canWithdraw}
+          held={!!session}
+          decide={(decision) => run("check" in decision || decision.accept ? "profile" : "withdraw", () => api.changeLauncherProfile(launcher.id, decision))}
+        />
+      )}
       {recovery && (
         <Notice
           tone="info"
@@ -995,24 +1156,15 @@ function LauncherCard({ launcher, onOpenSession, onChanged }: { launcher: Launch
             <>
               <Button
                 busy={busy === "recover"}
-                disabled={busy !== null && busy !== "recover"}
-                onClick={() =>
-                  void run("recover", async () => {
-                    const { key } = await api.recoverLaunched(launcher.id, recovery.token);
-                    if (mounted.current) onOpenSession(key);
-                  })
-                }
+                disabled={(busy !== null && busy !== "recover") || (!!profile && (locked || !recovery.kind || !profile.capabilities[recovery.kind].enabled))}
+                onClick={() => void run("recover", () => api.recoverLaunched(launcher.id, recovery.token, profile?.revision))}
               >
                 {busy === "recover" ? "Recovering…" : "Recover session"}
               </Button>
               <Button
                 busy={busy === "discard"}
                 disabled={busy !== null && busy !== "discard"}
-                onClick={() =>
-                  void run("discard", async () => {
-                    await api.discardLaunched(launcher.id, recovery.token);
-                  })
-                }
+                onClick={() => void run("discard", () => api.discardLaunched(launcher.id, recovery.token))}
               >
                 {busy === "discard" ? "Discarding…" : "Discard bookmark"}
               </Button>
@@ -1037,15 +1189,12 @@ function LauncherCard({ launcher, onOpenSession, onChanged }: { launcher: Launch
               if (session.key) onOpenSession(session.key);
               return;
             }
-            if (recovery || starting || !workspace.trim()) return;
-            void run("open", async () => {
-              const { key } = await api.openLaunched(launcher.id, workspace.trim());
-              if (mounted.current) onOpenSession(key);
-            });
+            if (locked || recovery || starting || !workspace.trim()) return;
+            void run("open", () => api.openLaunched(launcher.id, workspace.trim(), profile?.revision));
           }}
         >
           <FolderField
-            label="Workspace folder"
+            label={profile ? "Folder used as a label" : "Workspace folder"}
             name="workspace"
             placeholder="Full path, such as D:\work\project"
             value={folder}
@@ -1054,14 +1203,19 @@ function LauncherCard({ launcher, onOpenSession, onChanged }: { launcher: Launch
             disabled={busy !== null || starting}
           />
           <Actions>
-            <Button type="submit" variant="primary" busy={opening} disabled={!opening && (!!recovery || busy !== null || !folder.trim())}>
-              {opening ? "Opening…" : open ? "Go to session" : `Open ${launcher.name}`}
+            <Button
+              type="submit"
+              variant={locked && !open ? "secondary" : "primary"}
+              busy={opening}
+              disabled={!opening && (!!recovery || busy !== null || !folder.trim() || (!open && locked))}
+            >
+              {opening ? "Opening…" : open ? "Go to session" : profile ? "Open offline session" : `Open ${launcher.name}`}
             </Button>
             {session && (
               <Button
                 busy={busy === "close"}
                 disabled={busy !== null && busy !== "close"}
-                onClick={() => void run("close", async () => void (await api.closeLaunched(launcher.id)))}
+                onClick={() => void run("close", () => api.closeLaunched(launcher.id))}
               >
                 {busy === "close" ? "Closing…" : "Close session"}
               </Button>
@@ -1072,7 +1226,7 @@ function LauncherCard({ launcher, onOpenSession, onChanged }: { launcher: Launch
       </CardSection>
       {launcher.limits && (
         <CardSection>
-          <ReviewLimits key={String(launcher.limits.editable)} launcher={launcher} onChanged={onChanged} />
+          <ReviewLimits key={String(launcher.limits.editable)} launcher={launcher} onChanged={() => void onChanged(false)} />
         </CardSection>
       )}
     </Card>

@@ -1,7 +1,7 @@
 // Screenshots of every Settings page for visual review (docs/ui-components.md, "Review checklist").
 //
 // A private engine on synthetic data: an in-memory ledger, empty agent folders in a temporary directory, one
-// session launcher that is never started, two synthetic integrations that connect nothing, no exchange-rate fetch
+// pair of launchers that are never started, two synthetic integrations that connect nothing, no exchange-rate fetch
 // and no model call. The window signs in as the desktop app does (that run's bearer), so it shows what the owner
 // sees there: Usage & Billing can be edited, though nothing is ever saved. The page is the build in
 // --web (default dist/web), so the same script photographs any revision: build it, then point --web at it.
@@ -77,6 +77,21 @@ const launcher = new SessionLauncher(
   },
   new LimitStore(join(dir, "session-limits.json")),
 );
+// The real disclosure and controls, with a synthetic path, in-memory evidence and an inert launcher.
+const { LOCAL_LAUNCH, localDescriptor } = await import("../../src/grok-profiles.ts");
+const { ExecutionProfile } = await import("../../src/execution-profile.ts");
+const { AuditLog } = await import("../../src/messaging/audit.ts");
+const { Registry } = await import("../../src/registry/registry.ts");
+const registry = new Registry(db);
+const sample = localDescriptor("C:\\Example\\Grok Build\\grok.exe", "preview");
+const inertCheck = () => ({ ready: Promise.resolve(), key: () => undefined, ended: () => false, async stop() {}, release() {} });
+const offline = new SessionLauncher(
+  LOCAL_LAUNCH,
+  () => { throw Error("This preview never starts a session."); },
+  new LimitStore(join(dir, "session-limits.json")),
+  undefined,
+  { profile: new ExecutionProfile(sample, registry, new AuditLog(db), inertCheck) },
+);
 const engine = new Engine(db, []);
 const port = await freePort();
 const policy = new PolicyStore(process.env.AGENT_CONNECTOR_DATA);
@@ -86,9 +101,7 @@ new KnowledgeEnrollment(db).change({ action: "enroll", id: randomUUID(), root: p
 // Capabilities: three synthetic account readings (one fresh, one two days old, one that reports no plan). The readers
 // return fixed values and reach nothing.
 const { Quotas } = await import("../../src/quotas.ts");
-const { Registry } = await import("../../src/registry/registry.ts");
 const { observeReading, readingScope, seedAgents } = await import("../../src/registry/feed.ts");
-const registry = new Registry(db);
 seedAgents(registry, [
   { id: "claude", name: "Claude Code" },
   { id: "codex", name: "Codex" },
@@ -121,7 +134,7 @@ const server = startServer({
   engine,
   requests: new Requests(),
   webDir: resolve(args.web),
-  launchers: [launcher],
+  launchers: [launcher, offline],
   // Two synthetic integrations, so Project Trusted has providers to show. Nothing connects as either.
   sessionMemory: new SessionMemory(db, () => engine.emit("change"), () => [
     { agent: "codex", name: "Codex", profile: "codex-preview", recipient: "Synthetic Codex thread and local client" },

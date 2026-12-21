@@ -90,6 +90,12 @@ app
           await sleep(page === "agents" ? 1500 : 700);
           await shot(`${LABEL}-${theme}-${size}-${page}`);
           if (page === "agents") {
+            const profileCard = "document.querySelector('#settings-panel [aria-label=\"Grok Build · Trusted Local\"]')";
+            if (await run(profileCard + " !== null")) {
+              await run(`${profileCard}.scrollIntoView({block:'center'}); void 0`);
+              await shot(`${LABEL}-${theme}-${size}-offline`);
+              await run("document.querySelector('#settings-panel').scrollTop = 0; void 0");
+            }
             // The whole page, every disclosure open, as one picture.
             await run(`(() => {
               for (const d of document.querySelectorAll('#settings-panel details')) d.open = true;
@@ -256,6 +262,32 @@ app
         if (!shown.notice || shown.announced === "Agent status updated." || shown.reads < 2 || shown.draft !== "D:\\work\\draft" || !shown.card)
           failures.push(`${theme} agents: overlapping failed reads with the card shown: ${JSON.stringify(shown)}`);
         await refresh("agents");
+
+        // The inert preview check must never carry its own consent over to the session.
+        const card = "document.querySelector('#settings-panel [aria-label=\"Grok Build · Trusted Local\"]')";
+        if (await run(card + " !== null")) {
+          const ack = card + ".querySelector('input[type=checkbox]')";
+          const check = `[...${card}.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Run offline check')`;
+          const allow = `[...${card}.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Allow offline use')`;
+          if (await run(`!!${check}`)) {
+            if (!(await run(`!${ack}.checked && ${check}.disabled`))) failures.push(`${theme} offline check: missing opt-in`);
+            await run(`${ack}.click(); void 0`);
+            await wait(`!${check}.disabled`, "enable the inert check");
+            await run(`${check}.click(); void 0`);
+            await wait(`!!${allow} && !${ack}.disabled`, "separate session decision");
+          }
+          const locked = `${card}.querySelector('button[type=submit]').disabled`;
+          const switches = `[...${card}.querySelectorAll('[role=switch]')]`;
+          if (!(await run(`!${ack}.checked && ${allow}.disabled && ${locked} && ${switches}.length === 3 && ${switches}.every((s) => s.disabled)`)))
+            failures.push(`${theme} offline profile: permissions must start disabled`);
+          await run(`${ack}.focus(); void 0`);
+          key("Space");
+          await wait(`${ack}.checked && !${allow}.disabled`, "risk acknowledgement by keyboard");
+          key("Tab");
+          await sleep(150);
+          if (!(await run(`document.activeElement === ${allow} && ${locked}`))) failures.push(`${theme} offline profile: acknowledgement or Tab`);
+          await run(`${ack}.click(); void 0`);
+        } else failures.push(`${theme} offline profile: card missing`);
 
         // Usage & Billing: an unsaved change to the global defaults survives a refresh, and a failed one.
         await open("billing");
