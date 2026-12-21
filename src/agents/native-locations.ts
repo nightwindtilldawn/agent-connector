@@ -13,15 +13,28 @@ export function onPath(binary: string, path = process.env.PATH ?? "") {
 
 export const dedicatedClaude = () => join(homedir(), ".local", "bin", "claude.exe");
 export const interactiveClaude = () => onPath("claude.exe");
-export const standaloneGrok = () => process.env.AGENT_CONNECTOR_GROK_EXE || onPath("grok.exe");
+// Match the ordinary launcher's drive-path precedence. A rooted or
+// namespaced entry can shadow a later hit. Refuse ambiguity (null) without
+// probing a network path. Missing (undefined) is a different result.
+function standaloneSource() {
+  if (process.env.AGENT_CONNECTOR_GROK_EXE) return process.env.AGENT_CONNECTOR_GROK_EXE;
+  for (const dir of (process.env.PATH ?? "").replaceAll("/", "\\").split(delimiter)) {
+    if (dir.startsWith("\\")) return null;
+    const hit = onPath("grok.exe", dir);
+    if (hit) return hit;
+  }
+}
+export const standaloneGrok = () => standaloneSource() ?? undefined;
 export const unifiedGrok = () => process.env.AGENT_CONNECTOR_GROK_ACP_EXE || undefined;
 // A configured channel is an operator claim. Reject aliases of the
 // other channel at discovery and when rechecking the installed trial.
-export const overlaps = (other: () => string | undefined) => (path: string, file: string) => {
+export const overlaps = (other: () => string | null | undefined) => (path: string, file: string) => {
   const target = other();
-  return !!target && (target.toLowerCase() === path.toLowerCase() || installationFileIdentity(target) === file);
+  if (target === undefined) return false;
+  if (!target || !/^[a-z]:[\\/]/i.test(target)) return true;
+  return target.toLowerCase() === path.toLowerCase() || installationFileIdentity(target) === file;
 };
-export const conflictsWithStandalone = overlaps(standaloneGrok);
+export const conflictsWithStandalone = overlaps(standaloneSource);
 export const codexAppLocation = "(Get-AppxPackage -Name 'OpenAI.Codex' | Sort-Object Version -Descending | Select-Object -First 1).InstallLocation";
 export const packageShell = () => join(process.env.SystemRoot!, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
 export const nativeCodexPath = (path = onPath("codex.exe")) => (path && !/\\WindowsApps\\/i.test(path) ? path : undefined);

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { mkdirSync, writeFileSync, rmSync, renameSync, linkSync } from "node:fs";
-import { join } from "node:path";
+import { join, toNamespacedPath } from "node:path";
 import { clientRequest } from "../src/client-check.ts";
 import { atInstallation, inspectClient } from "../src/client-compatibility.ts";
 import { clientAdapters } from "../src/agents/client-adapters.ts";
@@ -9,6 +9,7 @@ import { codexExecutable } from "../src/agents/codex-hook-review.ts";
 import { interactiveClaude, standaloneGrok } from "../src/agents/native-locations.ts";
 import { pinInstallation, temporaryDirectory } from "../src/windows-installation.ts";
 import { discoverInstalledGrok } from "../src/grok-installed.ts";
+import { grokExecutable } from "../src/agents/grok-presence.ts";
 import { fileSha256 } from "../src/knowledge/qualified-builds.ts";
 import { openDb } from "../src/db.ts";
 import { versionFixture } from "./fixtures/version-client.ts";
@@ -69,13 +70,48 @@ test("changed PATH invalidates selection for all three clients while original fi
   assert.equal(unified.conflicts!(other, pinInstallation(() => other).file), true);
   assert.equal(selected?.current(), false);
   assert.equal(await discoverInstalledGrok(other, digest), undefined);
+  // The ordinary Windows launcher also accepts slash-separated drive paths.
+  process.env.PATH = b.replaceAll("\\", "/") + ";" + a;
+  assert.equal(grokExecutable(), other);
+  assert.equal(unified.conflicts!(other, pinInstallation(() => other).file), true);
+  assert.equal(selected?.current(), false);
+  assert.equal(await discoverInstalledGrok(other, digest), undefined);
+  process.env.PATH = toNamespacedPath(b) + ";" + a;
+  assert.equal(grokExecutable(), other);
+  assert.equal(standaloneGrok(), undefined);
+  assert.equal(selected?.current(), false);
   process.env.PATH = a + ";" + b;
+  process.env.AGENT_CONNECTOR_GROK_EXE = toNamespacedPath(other);
+  assert.equal(grokExecutable(), other);
+  assert.equal(selected?.current(), false);
+  delete process.env.AGENT_CONNECTOR_GROK_EXE;
+  process.env.AGENT_CONNECTOR_GROK_ACP_EXE = toNamespacedPath(pins[1].exe);
+  assert.equal(channels[1].conflicts!(pins[1].exe, pins[1].file), true);
+  process.env.AGENT_CONNECTOR_GROK_ACP_EXE = other;
+  assert.equal(selected?.current(), true);
   for (const pin of pins) {
     assert.ok(pin.current());
     renameSync(pin.exe, pin.exe + ".old");
     writeFileSync(pin.exe, "synthetic");
     assert.equal(pin.current(), false);
   }
+});
+
+test("Standalone and Unified never share image passes or version authority in the same ledger", async (t) => {
+  const db = openDb(":memory:");
+  t.after(() => db.close());
+  const { adapter, machine, checks } = versionFixture("grok-standalone", "grok 1.0.0");
+  const unified = { ...entry("grok-unified"), locate: async () => "C:\\other\\grok.exe", conflicts: undefined };
+  const standalone = await inspectClient(db, adapter, signal, undefined, checks);
+  const candidate = await inspectClient(db, unified, signal, undefined, checks);
+  assert.equal(standalone.sha256, candidate.sha256);
+  assert.notEqual(standalone.identity, candidate.identity);
+  assert.equal(machine.stages, 2);
+  await assert.rejects(inspectClient(db, unified, signal, machine.sha, checks, candidate.identity), /authorization/);
+  await assert.rejects(inspectClient(db, adapter, signal, machine.sha, checks, candidate.identity), /selection/);
+  assert.equal(machine.probes, 0);
+  assert.equal((await inspectClient(db, unified, signal, undefined, checks)).isolatedVersion, null);
+  assert.equal(machine.stages, 2);
 });
 
 for (const [channel, output] of [
