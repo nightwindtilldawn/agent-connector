@@ -239,6 +239,40 @@ test("active authentication, API provider, policy, Fast mode, extra usage, age a
     assert.equal(f.read(), undefined);
   }
 });
+test("contradictory funding and login markers anywhere in reviewer controls prevent submission", async (t) => {
+  for (const change of [
+    (f: ReturnType<typeof facts>) => Object.assign(f.status, { tokenSource: "external" }),
+    (f: ReturnType<typeof facts>) => Object.assign(f.init.account, { loggedIn: false }),
+    (f: ReturnType<typeof facts>) => Object.assign(f.init, { apiKeySource: "apiKeyHelper" }),
+    (f: ReturnType<typeof facts>) => Object.assign(f.init.account, { authMethod: "apiKey" }),
+    (f: ReturnType<typeof facts>) => Object.assign(f.config.applied, { fastMode: true }),
+    (f: ReturnType<typeof facts>) => Object.assign(f.usage, { is_using_overage: true }),
+    (f: ReturnType<typeof facts>) => Object.assign(f.usage.rate_limits, { overage_enabled: true }),
+    (f: ReturnType<typeof facts>) => Object.assign(f.usage.rate_limits, { overageEnabled: "false" }),
+    (f: ReturnType<typeof facts>) => Object.assign(f.usage.rate_limits.seven_day_sonnet, { isUsingOverage: true }),
+  ]) {
+    const f = facts();
+    change(f);
+    const review = fixture(t);
+    review.reviewer.inspect = async () => f.read();
+    assert.equal((await review.run()).state, "blocked");
+    assert.equal(review.counts.messages, 0);
+    assert.equal(review.counts.closes, 1);
+  }
+});
+
+test("a delayed inspection cannot refresh old evidence by returning it with a future reset", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const f = fixture(t);
+  f.reviewer.inspect = async () => {
+    t.mock.timers.tick(60001);
+    return { ...f.signal, until: Date.now() + 1000 };
+  };
+  assert.equal((await f.run()).state, "blocked");
+  assert.equal(f.counts.messages, 0);
+  assert.equal(f.counts.closes, 1);
+});
+
 test("unknown Registry or changed payload refuses before process startup", async (t) => {
   const ordinary = fixture(t, false);
   const registry = new Registry(ordinary.db);
@@ -335,6 +369,13 @@ test("a rate limit pauses a partial response and ignores any later apparent verd
     assert.equal((await run(init, assistant, { ...good, ...change })).state, "incomplete");
   assert.equal((await run(init, assistant, { type: "rate_limit_event", rate_limit_info: { status: "rejected" } }, good)).state, "paused");
   assert.equal((await run(init, { type: "assistant", error: "rate_limit" }, good)).state, "paused");
+  for (const error of ["rate_limit", { type: "rate_limit_error" }]) {
+    assert.equal((await run(init, assistant, { ...good, is_error: true, error }, good)).state, "paused");
+    assert.notEqual((await run(init, assistant, { ...good, error }, good)).state, "complete");
+  }
+  for (const marker of [{ served_by_anthropic: false }, { apiProvider: "gateway" }, { overageEnabled: true }, { errors: ["unknown"] }]) {
+    assert.equal((await run(init, assistant, { ...good, ...marker }, good)).state, "incomplete");
+  }
   assert.equal((await run(init, { ...good, session_id: "other" })).state, "incomplete");
   assert.equal((await run({ ...init, plugins: ["unknown"] }, good)).state, "incomplete");
   assert.equal((await run(init, { type: "rate_limit_event", rate_limit_info: { status: "allowed", overageEnabled: true } }, good)).state, "incomplete");

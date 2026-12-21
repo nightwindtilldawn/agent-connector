@@ -98,7 +98,7 @@ test("Grok recovery checks directory identity, build, revocations across launche
 
 test("ACP load confirms native identity, workspace, replay and model before exposing inert text and a fresh route", async (t) => {
   const { workspace, root, db, saved } = setup(t);
-  for (const variant of ["unsupported", "wrong-id", "wrong-workspace", "partial", "wrong-model", "missing-marker", "valid"]) {
+  for (const variant of ["unsupported", "wrong-id", "wrong-workspace", "partial", "absent-quality", "wrong-model", "missing-marker", "valid"]) {
     const input = new PassThrough();
     const output = new PassThrough();
     const methods: string[] = [];
@@ -132,7 +132,7 @@ test("ACP load confirms native identity, workspace, replay and model before expo
           _meta: {
             sessionId: variant === "wrong-id" ? randomUUID() : saved.nativeId,
             "x.ai/sessionDetail": { sessionId: saved.nativeId, cwd: variant === "wrong-workspace" ? root : workspace, currentModelId: "test" },
-            "x.ai/resumeQuality": { replay_disposition: variant === "partial" ? "partial" : "full" },
+            "x.ai/resumeQuality": variant === "absent-quality" ? undefined : { replay_disposition: variant === "partial" ? "partial" : "full" },
           },
         },
       });
