@@ -2090,6 +2090,19 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
       `);
     },
   },
+  {
+    version: 37,
+    description: "Billing: unresolved subscription operations survive shutdown and audit retention",
+    up(db) {
+      db.exec(`
+        CREATE TABLE billing_included_pending (
+          provider TEXT PRIMARY KEY NOT NULL, operation TEXT UNIQUE NOT NULL,
+          scope TEXT NOT NULL, revision INTEGER NOT NULL, opened INTEGER NOT NULL,
+          closed INTEGER CHECK(closed>=opened), settlement TEXT UNIQUE
+        ) STRICT;
+      `);
+    },
+  },
 ];
 
 /** The version this Agent Connector writes. */

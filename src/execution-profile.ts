@@ -1,4 +1,4 @@
-// An engine-local owner decision for an exact offline installation. Registry
+// An engine-local owner decision for an exact installation. Registry
 // facts can block an operation. They can never supply the owner's decision.
 import { createHash, randomUUID } from "node:crypto";
 import type { AuditLog } from "./messaging/audit.ts";
@@ -66,9 +66,18 @@ export class ExecutionProfile {
   private readonly audit: AuditLog;
   private revision = randomUUID();
   private options?: ExecutionOptions;
+  private readonly includedOnly: boolean;
   private readonly check?: (authorized: () => boolean) => OwnedSession;
 
-  constructor(descriptor: ExecutionProfileDescriptor, registry: Registry, audit: AuditLog, check?: (authorized: () => boolean) => OwnedSession) {
+  constructor(
+    descriptor: ExecutionProfileDescriptor,
+    registry: Registry,
+    audit: AuditLog,
+    check?: (authorized: () => boolean) => OwnedSession,
+    mode?: "included-only",
+  ) {
+    this.includedOnly = mode === "included-only";
+    if (this.includedOnly && check) throw Error("A local check cannot qualify subscription usage.");
     this.check = check;
     this.descriptor = Object.freeze({ ...descriptor });
     if (bindings.some((key) => typeof this.descriptor[key] !== "string" || !this.descriptor[key].trim())) throw Error("Incomplete execution profile.");
@@ -79,21 +88,40 @@ export class ExecutionProfile {
   private qualification(operation: ExecutionCapability): DimensionState {
     const { kind, subject, scope } = profileQuery(this.descriptor, operation);
     try {
-      return this.registry.verify({ kind, subject, scope, dimension: "qualification" });
+      const result = this.registry.verify({ kind, subject, scope, dimension: "qualification" });
+      if (this.includedOnly && result === "confirmed") {
+        const evidence = this.registry.resolve({ kind, subject, scope, field: "qualification" });
+        if (
+          evidence.status !== "resolved" ||
+          evidence.value !== true ||
+          evidence.stale ||
+          evidence.basis !== "authoritative" ||
+          !evidence.seqs.length ||
+          !evidence.at ||
+          evidence.at > Date.now()
+        )
+          return "unknown";
+      }
+      return result;
     } catch {
       return "unknown";
     }
   }
 
   private selected(operation: ExecutionCapability) {
-    if (!this.options || operation === "billing") return false;
+    if (!this.options) return false;
+    if (operation === "billing") return this.includedOnly;
     const choice = optional.find((key) => key === operation);
     return choice ? this.options[choice] : core.some((key) => key === operation);
   }
 
+  private required() {
+    return this.includedOnly ? [...core, "billing" as const] : core;
+  }
+
   /** Admission for new effects only. Never gate Stop or teardown on consent. */
   allows(operation: ExecutionCapability): boolean {
-    if (!this.selected(operation) || !core.every((key) => this.qualification(key) === "confirmed")) return false;
+    if (!this.selected(operation) || !this.required().every((key) => this.qualification(key) === "confirmed")) return false;
     return core.some((key) => key === operation) || this.qualification(operation) === "confirmed";
   }
 
@@ -112,7 +140,7 @@ export class ExecutionProfile {
     const { id, provider, executionEnvironment, installation, configuration, harness, harnessVersion, build, destination, disclosure } = this.descriptor;
     const capabilities = {} as ExecutionProfileView["capabilities"];
     for (const key of operations) capabilities[key] = { qualification: this.qualification(key), enabled: false };
-    if (core.every((key) => capabilities[key].qualification === "confirmed")) {
+    if (this.required().every((key) => capabilities[key].qualification === "confirmed")) {
       for (const key of operations) capabilities[key].enabled = this.selected(key) && capabilities[key].qualification === "confirmed";
     }
     return {
@@ -194,7 +222,9 @@ export class ExecutionProfile {
         return undefined;
       }
       const options = { ...raw.options };
-      if (!core.every((key) => this.qualification(key) === "confirmed")) return deny("Required capabilities have not qualified for this installation.");
+      if (!this.required().every((key) => this.qualification(key) === "confirmed"))
+        return deny("Required capabilities have not qualified for this installation.");
+      if (this.includedOnly && optional.some((key) => options[key])) return deny("This supervised profile accepts owner text only.");
       if (optional.some((key) => options[key] && this.qualification(key) !== "confirmed")) return deny("A selected capability has not qualified.");
       record("accepted", JSON.stringify(options));
       this.options = options;

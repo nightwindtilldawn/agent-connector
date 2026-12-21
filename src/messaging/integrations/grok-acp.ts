@@ -204,6 +204,8 @@ interface GrokOptions {
   disconnected?: () => void;
   /** Offline product check. Owner text stays in the in-memory Workbench transcript. */
   localCheck?: () => boolean;
+  /** Revalidate the supervised identity at the ACP boundary. Never rewrite the owner's text. */
+  supervised?: (nativeId?: string) => boolean;
 }
 
 /** Workbench has no configuration switch for enabling native sessions. */
@@ -217,6 +219,19 @@ export function scriptedGrokSession(options: GrokOptions) {
 }
 
 async function connect(options: GrokOptions, offline: boolean): Promise<{ integration: AgentIntegration; close: () => void }> {
+  if (
+    options.supervised &&
+    (offline ||
+      options.localCheck ||
+      options.relay ||
+      options.requests ||
+      options.beforeTurn ||
+      options.recover ||
+      options.checkpoint ||
+      options.register ||
+      !options.expectedModel)
+  )
+    throw Error("Invalid supervised session capabilities.");
   if (options.localCheck && (offline || options.relay || options.requests || options.beforeTurn || options.recover || options.checkpoint))
     throw Error("The offline text check cannot attach other capabilities.");
   if (offline && (options.recover || options.relay || options.checkpoint)) throw Error(HOSTED_BLOCK);
@@ -241,11 +256,15 @@ async function connect(options: GrokOptions, offline: boolean): Promise<{ integr
     throw new Error("Managed messaging needs the launched child's private pipes and an absolute engine directory.");
   }
   const access = options.access ?? new AgentAccess(options.db);
-  const closePipe = () => pipe.close();
+  const closePipe = () => {
+    if (options.supervised) cancel();
+    pipe.close();
+  };
   function authorized() {
     if (!pipe.open || options.signal?.aborted) return false;
     try {
-      if ((!options.localCheck || options.localCheck()) && !grokRevoked(access, family)) return true;
+      if ((!options.localCheck || options.localCheck()) && (!options.supervised || options.supervised(remoteId) === true) && !grokRevoked(access, family))
+        return true;
     } catch {
       // Fail closed when the ledger cannot be checked.
     }
@@ -259,8 +278,12 @@ async function connect(options: GrokOptions, offline: boolean): Promise<{ integr
   let active: { messageId: string; promptId: string; ownerWaitUntil?: number; until: number; responses: number } | undefined;
   let windowTimer: ReturnType<typeof setTimeout> | undefined;
   let abortCheck: (() => void) | undefined;
+  let cancelling: string | undefined;
   const cancel = () => {
-    if (active && remoteId) pipe.cancel(remoteId);
+    if (active && remoteId && cancelling !== active.promptId) {
+      cancelling = active.promptId;
+      pipe.cancel(remoteId);
+    }
   };
   let closedReason = CLOSED;
   pipe.onTimeout = () => {
@@ -304,6 +327,17 @@ async function connect(options: GrokOptions, offline: boolean): Promise<{ integr
   pipe.onNotice = (method, raw) => {
     if (!authorized()) return;
     const params = object(raw);
+    if (options.supervised && method === "session/update") {
+      const update = object(params?.update);
+      if (
+        update?.sessionUpdate === "config_option_update" ||
+        update?.sessionUpdate === "current_mode_update" ||
+        update?.sessionUpdate === "tool_call" ||
+        update?.sessionUpdate === "tool_call_update"
+      ) {
+        return expire("The supervised configuration changed or attempted tool use.");
+      }
+    }
     // Replay is display-only. It cannot acknowledge a message, create a plan, grant a read or count usage.
     if (saved && loading && pipe.waiting && method === "session/update" && params?.sessionId === saved.nativeId) {
       const update = object(params.update);
@@ -372,6 +406,7 @@ async function connect(options: GrokOptions, offline: boolean): Promise<{ integr
     }
     if (method !== "session/update" || object(params._meta)?.promptId !== active.promptId) return;
     const update = object(params.update);
+    if (options.supervised && update?.sessionUpdate !== "agent_message_chunk") return;
     if (update?.sessionUpdate === "tool_call" && typeof update.toolCallId === "string") {
       const file = readPath(update);
       reads.delete(update.toolCallId);
@@ -736,7 +771,7 @@ async function connect(options: GrokOptions, offline: boolean): Promise<{ integr
         if (stop?.status.state !== "waiting") {
           stop = { id: randomUUID(), status: { state: "waiting" } };
           if (permission) options.requests?.settle(permission);
-          pipe.cancel(remoteId);
+          cancel();
         }
         return { id: stop.id };
       },
@@ -776,6 +811,17 @@ async function connect(options: GrokOptions, offline: boolean): Promise<{ integr
     const meta = object(opened?._meta);
     const detail = object(meta?.["x.ai/sessionDetail"]);
     const nativeId = saved ? meta?.sessionId : opened?.sessionId;
+    if (
+      options.supervised &&
+      (canonicalPath(opened?.cwd) !== workspace ||
+        (opened?._meta !== undefined && !meta) ||
+        (meta?.["x.ai/sessionDetail"] !== undefined && !detail) ||
+        (meta?.sessionId !== undefined && meta.sessionId !== nativeId) ||
+        (detail?.sessionId !== undefined && detail.sessionId !== nativeId) ||
+        (detail?.cwd !== undefined && canonicalPath(detail.cwd) !== workspace) ||
+        meta?.["x.ai/resumeQuality"] !== undefined)
+    )
+      throw Error("The session did not confirm the approved identity and workspace.");
     if (!opened || typeof nativeId !== "string" || !nativeId || nativeId.length > 512) {
       throw new Error("The ACP agent did not return a valid session ID.");
     }
@@ -806,9 +852,18 @@ async function connect(options: GrokOptions, offline: boolean): Promise<{ integr
         (Array.isArray(opened.configOptions)
           ? opened.configOptions.map(object).find((v) => v?.id === "model" || v?.category === "model")?.currentValue
           : undefined);
+      if (
+        options.supervised &&
+        ((detail?.currentModelId !== undefined && detail.currentModelId !== model) ||
+          (opened.configOptions !== undefined &&
+            (!Array.isArray(opened.configOptions) ||
+              opened.configOptions.map(object).some((v) => (v?.id === "model" || v?.category === "model") && v.currentValue !== model))))
+      )
+        throw Error("Conflicting supervised model selection.");
       if (model !== options.expectedModel || (saved && detail?.currentModelId !== model))
         throw new Error("The managed session did not confirm the requested model.");
     }
+    if (options.supervised && options.supervised(nativeId) !== true) throw Error("Native session identity unavailable.");
     if (options.beforeTurn) await checkPremium();
     if (!authorized()) throw Error(CLOSED);
     options.checkpoint?.({ workspace, nativeId, family });
