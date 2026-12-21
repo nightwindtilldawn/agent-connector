@@ -27,60 +27,95 @@ const call = db
     }
   : (m) => post("/op", m);
 
+// Integer-safe hash of (seed, request number, field): the same trace whatever was refused or how fast answers came.
+function draw(seed, n, salt, k) {
+  let x = (Math.imul(seed, 0x9e3779b1) ^ Math.imul(n, 0x85ebca6b) ^ Math.imul(salt, 0xc2b2ae35)) >>> 0;
+  x = Math.imul(x ^ (x >>> 16), 0x7feb352d);
+  x = Math.imul(x ^ (x >>> 15), 0x846ca68b);
+  return ((x ^ (x >>> 16)) >>> 0) % k;
+}
+const retryable = (r) => !r.ok && (r.reason === "busy" || r.reason === "unavailable" || r.reason === "connection");
+
 process.on("message", async (m) => {
   if (m.op !== "go") return;
-  let seed = m.seed,
-    n = 0;
-  const rnd = (k) => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) % k;
+  stats.slowMs = m.slowMs; // every writer pays the same simulated disk delay
   const w = m.workload;
-  const out = { name, admit: [], settle: [], decisions: 0, admitted: 0, forwards: 0, cycles: 0, anomalies: 0, reasons: {} };
+  let n = 0;
+  const out = {
+    name,
+    slowMs: stats.slowMs,
+    okMs: [],
+    refusedMs: [],
+    settleMs: [],
+    offered: 0,
+    accepted: 0,
+    refused: 0,
+    forwards: 0,
+    cycles: 0,
+    anomalies: 0,
+    reasons: {},
+    mix: { shared: 0, duplicateAdmits: 0, duplicateReceipts: 0, duplicateBusy: 0 },
+    drainMs: 0,
+  };
   await wait(Math.max(0, m.startAt - Date.now()));
   const cpu = process.cpuUsage();
-  while (Date.now() < m.endAt) {
-    if (w.burst) await wait(1000 - (Date.now() % 1000));
-    const requests = Array.from({ length: w.burst || 1 }, () => ({
-      task: rnd(10) === 0 ? m.shared : m.own,
-      attempt: `${name}-${++n}`,
-      fingerprint: "f",
-      ceiling: 1 + rnd(100),
-      owner: name,
-    }));
+  for (let cycle = 0; ; cycle++) {
+    // Cycles are scheduled from the start time. A late agent does not catch up, and nothing starts after the cutoff.
+    if (w.periodMs) await wait(Math.max(0, m.startAt + m.phaseMs + cycle * w.periodMs - Date.now()));
+    if (Date.now() >= m.endAt) break;
+    const requests = Array.from({ length: w.burst || 1 }, () => {
+      const i = ++n;
+      const shared = draw(m.seed, i, 1, 10) === 0;
+      if (shared) out.mix.shared++;
+      return { i, request: { task: shared ? m.shared : m.own, attempt: `${name}-${i}`, fingerprint: "f", ceiling: 1 + draw(m.seed, i, 2, 100), owner: name } };
+    });
     const held = [];
     await Promise.all(
-      requests.map(async (request) => {
+      requests.map(async ({ i, request }) => {
         const started = performance.now();
         const r = await call({ op: "admit", request });
-        out.admit.push(performance.now() - started);
-        out.decisions++;
-        if (!r.ok) return (out.reasons[r.reason] = (out.reasons[r.reason] ?? 0) + 1);
+        const took = performance.now() - started;
+        out.offered++;
+        if (!r.ok) {
+          out.refused++;
+          out.refusedMs.push(took);
+          return (out.reasons[r.reason] = (out.reasons[r.reason] ?? 0) + 1);
+        }
         // Only a first admission may be forwarded. A replay means this attempt is already held.
         if (r.replayed) return out.anomalies++;
-        out.admitted++;
+        out.accepted++;
+        out.okMs.push(took);
         out.forwards++;
-        held.push(request);
-        if (rnd(20) === 0) {
+        held.push({ i, request });
+        if (draw(m.seed, i, 3, 20) === 0) {
+          out.mix.duplicateAdmits++;
           const again = await call({ op: "admit", request }); // a duplicated send
-          if (!(again.ok && again.replayed) && again.reason !== "busy") out.anomalies++;
+          if (retryable(again)) out.mix.duplicateBusy++;
+          else if (!(again.ok && again.replayed)) out.anomalies++;
         }
       }),
     );
     await Promise.all([w.providerMs ? wait(w.providerMs) : null, w.events ? post("/event", {}) : null]);
-    for (const h of held) {
-      const receipt = { task: h.task, attempt: h.attempt, receipt: "r-" + h.attempt, cents: rnd(h.ceiling + 1) };
+    const draining = Date.now() >= m.endAt ? performance.now() : 0;
+    for (const { i, request: h } of held) {
+      const receipt = { task: h.task, attempt: h.attempt, receipt: "r-" + h.attempt, cents: draw(m.seed, i, 4, h.ceiling + 1) };
       const started = performance.now();
       let r = await call({ op: "settle", receipt });
       // A refused settlement is retried with the same receipt: the charge is real whatever the queue says.
-      for (let i = 0; !r.ok && (r.reason === "busy" || r.reason === "unavailable" || r.reason === "connection") && i < 50; i++) {
+      for (let tries = 0; retryable(r) && tries < 200; tries++) {
         await wait(20);
         r = await call({ op: "settle", receipt });
       }
-      out.settle.push(performance.now() - started);
+      if (!draining) out.settleMs.push(performance.now() - started);
       if (!r.ok) out.anomalies++;
-      else if (rnd(20) === 0) {
+      else if (draw(m.seed, i, 5, 20) === 0) {
+        out.mix.duplicateReceipts++;
         const again = await call({ op: "settle", receipt }); // a duplicated receipt
-        if (!again.replayed && again.reason !== "busy") out.anomalies++;
+        if (retryable(again)) out.mix.duplicateBusy++;
+        else if (!again.replayed) out.anomalies++;
       }
     }
+    if (draining) out.drainMs += performance.now() - draining;
     out.cycles++;
     if (w.thinkMs) await wait(w.thinkMs);
   }

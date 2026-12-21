@@ -83,8 +83,11 @@ export function exposure(db, task) {
 
 // The existing sticky pause: an unsettled task with stopping=1 blocks its whole provider (Billing.totals).
 const pause = (db, task) => db.prepare("UPDATE billing_tasks SET stopping=1 WHERE id=? AND charged IS NULL").run(task);
-const scopePaused = (db, provider) =>
-  !!db.prepare("SELECT 1 FROM billing_tasks WHERE provider=? AND charged IS NULL AND (stopping=1 OR month<>?)").get(provider, month());
+// A subset of Billing.totals' `blocked`: unsettled stopping or earlier-month tasks, a strict overspend, and a pending
+// subscription operation. The ten-second freshness rule is left out. Production must ask Billing itself.
+const BLOCKED = `SELECT 1 FROM billing_tasks WHERE provider=?1 AND ((charged IS NULL AND (stopping=1 OR month<>?2)) OR (mode='strict' AND charged>reserved))
+  UNION ALL SELECT 1 FROM billing_included_pending WHERE provider=?1`;
+const scopePaused = (db, provider) => !!db.prepare(BLOCKED).get(provider, month());
 
 /**
  * Decide and record exposure in one write transaction, before anything is forwarded.
@@ -141,8 +144,27 @@ export function settle(db, { task, attempt, receipt, cents }, now = Date.now()) 
     const open = db.prepare("UPDATE billing_tasks SET estimate=MAX(estimate,?), observed=MAX(observed,?) WHERE id=? AND charged IS NULL").run(counted, now, task);
     const over = cents > Number(r.ceiling);
     if (over) pause(db, task);
-    audit(db, over ? "overspent" : "settled", task, attempt + " cents=" + cents, now);
+    // A receipt for a task already closed changes no total here. It is recorded and must go to reconciliation.
+    audit(db, !open.changes ? "late-after-close" : over ? "overspent" : "settled", task, attempt + " cents=" + cents, now);
     return { ok: true, over, afterTaskClosed: !open.changes };
+  });
+}
+
+/**
+ * Closes a task at the ledger's own count. One write transaction checks that no request is outstanding, computes
+ * the total and writes it, so no admission can land between the check and the close. Whether this count is the
+ * definitive charge is the open settlement question.
+ */
+export function seal(db, task, now = Date.now()) {
+  return tx(db, () => {
+    const t = db.prepare("SELECT charged FROM billing_tasks WHERE id=?").get(task);
+    if (!t) return { ok: false, reason: "no task" };
+    if (t.charged !== null) return { ok: true, replayed: true, charged: Number(t.charged) };
+    const e = exposure(db, task);
+    if (e.open) return { ok: false, reason: "outstanding" };
+    db.prepare("UPDATE billing_tasks SET charged=?, observed=MAX(observed,?) WHERE id=? AND charged IS NULL").run(e.counted, now, task);
+    audit(db, "sealed", task, "cents=" + e.counted, now);
+    return { ok: true, charged: e.counted };
   });
 }
 
@@ -184,10 +206,12 @@ export function recoverAll(db, now = Date.now()) {
   });
 }
 
-/** The month's statement against the ledger's own count. The difference is reported; what it pauses is undecided. */
-export function reconcile(db, provider, statementCents, toleranceCents) {
+/** One month's statement against the ledger's count for tasks of that month. The difference is reported; what it pauses is undecided. */
+export function reconcile(db, provider, period, statementCents, toleranceCents) {
   const counted = Number(
-    db.prepare("SELECT COALESCE(SUM(r.charged),0) n FROM billing_requests r JOIN billing_tasks t ON t.id=r.task WHERE t.provider=?").get(provider).n,
+    db
+      .prepare("SELECT COALESCE(SUM(r.charged),0) n FROM billing_requests r JOIN billing_tasks t ON t.id=r.task WHERE t.provider=? AND t.month=?")
+      .get(provider, period).n,
   );
   const difference = statementCents - counted;
   return { counted, difference, within: Math.abs(difference) <= toleranceCents };
@@ -216,7 +240,7 @@ export function status(file, provider) {
         (SELECT COALESCE(SUM(charged),0) FROM billing_tasks WHERE provider=?1 AND month=?2) charged,
         (SELECT COALESCE(SUM(r.ceiling),0) FROM billing_requests r JOIN billing_tasks t ON t.id=r.task WHERE t.provider=?1 AND r.state<>'settled') held,
         (SELECT COUNT(*) FROM billing_requests r JOIN billing_tasks t ON t.id=r.task WHERE t.provider=?1 AND r.state='unresolved') unresolved,
-        (SELECT COUNT(*) FROM billing_tasks WHERE provider=?1 AND charged IS NULL AND (stopping=1 OR month<>?2)) paused`)
+        (SELECT COUNT(*) FROM (${BLOCKED})) paused`)
       .get(provider, month());
     return { reserved: Number(r.reserved), charged: Number(r.charged), held: Number(r.held), unresolved: Number(r.unresolved), paused: Number(r.paused) > 0 };
   } finally {
@@ -224,27 +248,32 @@ export function status(file, provider) {
   }
 }
 
-/** True when every limit holds. One statement, so no concurrent writer can split it. */
-export function invariants(db, provider, monthlyCents) {
+/**
+ * True when every limit holds. One statement, so no concurrent writer can split it. The monthly figure follows
+ * Billing.totals: every unsettled reservation whatever its month, plus this month's charges.
+ */
+export function invariants(db, provider, monthlyCents, period = month()) {
   const r = db
     .prepare(`SELECT
       (SELECT COUNT(*) FROM billing_tasks t WHERE t.provider=?1 AND
         (SELECT COALESCE(SUM(CASE WHEN state='settled' THEN charged ELSE ceiling END),0) FROM billing_requests WHERE task=t.id) > t.reserved) overTask,
-      (SELECT COALESCE(SUM(CASE WHEN charged IS NULL THEN MAX(reserved,estimate) ELSE charged END),0) FROM billing_tasks WHERE provider=?1) committed,
+      (SELECT COALESCE(SUM(CASE WHEN charged IS NULL THEN MAX(reserved,estimate) WHEN month=?2 THEN charged ELSE 0 END),0) FROM billing_tasks WHERE provider=?1) committed,
       (SELECT COALESCE(SUM(CASE WHEN r.state='settled' THEN r.charged ELSE r.ceiling END),0) FROM billing_requests r JOIN billing_tasks t ON t.id=r.task
         WHERE t.provider=?1 AND t.charged IS NULL) requests`)
-    .get(provider);
+    .get(provider, period);
   const out = { overTask: Number(r.overTask), committed: Number(r.committed), requests: Number(r.requests) };
   return { ...out, ok: out.overTask === 0 && out.committed <= monthlyCents && out.requests <= monthlyCents };
 }
 
-/** A meter over the ledger's own request rows, for the existing Meter interface. `final` is the open settlement question. */
-export function ledgerMeter(db, { final = () => false, cancelled = [] } = {}) {
+/**
+ * A meter over the ledger's own request rows, for the existing Meter interface. It reports estimates only.
+ * A task is closed by `seal`, never by a polled sample: a poll can be overtaken between its read and its use.
+ */
+export function ledgerMeter(db, { cancelled = [] } = {}) {
   return {
     sources: ["api"],
     async read(id) {
-      const e = exposure(db, id);
-      return { id, source: "api", currency: "USD", kind: final(id) && e.open === 0 ? "actual" : "estimate", cents: e.counted, at: Date.now() };
+      return { id, source: "api", currency: "USD", kind: "estimate", cents: exposure(db, id).counted, at: Date.now() };
     },
     async cancel(id) {
       cancelled.push(id);

@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
 import { Billing } from "../../src/billing.ts";
-import { admit, exposure, install, ledgerMeter, liveness, missing, open, reconcile, recoverAll, route, settle, status } from "./request-holds.mjs";
+import { admit, exposure, install, invariants, ledgerMeter, liveness, missing, open, reconcile, recoverAll, route, settle, stats, status } from "./request-holds.mjs";
 import { localService, threadedService } from "./bench/service.mjs";
 
 const month = new Date().toISOString().slice(0, 7);
@@ -161,11 +161,58 @@ test("late receipts and underestimated ceilings reach reconciliation as a differ
   assert.ok(admit(l.db, request("a", 40)).ok);
   assert.ok(admit(l.db, request("b", 20)).ok);
   assert.ok(settle(l.db, { task: "t", attempt: "a", receipt: "ra", cents: 52 }).over);
-  assert.deepEqual(reconcile(l.db, "fund", 52, 2), { counted: 52, difference: 0, within: true });
+  assert.deepEqual(reconcile(l.db, "fund", month, 52, 2), { counted: 52, difference: 0, within: true });
   // The statement includes b's charge before its receipt arrives.
-  assert.deepEqual(reconcile(l.db, "fund", 70, 2), { counted: 52, difference: 18, within: false });
+  assert.deepEqual(reconcile(l.db, "fund", month, 70, 2), { counted: 52, difference: 18, within: false });
   assert.ok(settle(l.db, { task: "t", attempt: "b", receipt: "rb", cents: 18 }).ok);
-  assert.equal(reconcile(l.db, "fund", 70, 2).within, true);
+  assert.equal(reconcile(l.db, "fund", month, 70, 2).within, true);
+});
+
+test("month rollover: reconciliation and limits count one period, and an unsettled earlier month still blocks", async (t) => {
+  const l = ledger(t);
+  // A task closed last period at 40, and this month's task of 100 with 70 settled inside it.
+  l.task("old", 100);
+  assert.ok(admit(l.db, request("o", 40, "old")).ok);
+  assert.ok(settle(l.db, { task: "old", attempt: "o", receipt: "ro", cents: 40 }).ok);
+  l.db.prepare("UPDATE billing_tasks SET month='2026-11', charged=40 WHERE id='old'").run();
+  l.task("t", 100);
+  assert.ok(admit(l.db, request("a", 70)).ok);
+  assert.ok(settle(l.db, { task: "t", attempt: "a", receipt: "ra", cents: 70 }).ok);
+  assert.deepEqual(reconcile(l.db, "fund", month, 70, 0), { counted: 70, difference: 0, within: true });
+  assert.deepEqual(reconcile(l.db, "fund", "2026-11", 40, 0), { counted: 40, difference: 0, within: true });
+  assert.deepEqual(invariants(l.db, "fund", 100), { overTask: 0, committed: 100, requests: 70, ok: true });
+  // Billing.totals carries an unsettled earlier month into this one, and blocks until its receipt.
+  l.task("carried", 30);
+  l.db.prepare("UPDATE billing_tasks SET month='2026-11' WHERE id='carried'").run();
+  assert.equal(invariants(l.db, "fund", 100).committed, 130);
+  assert.equal(admit(l.db, request("b", 1)).reason, "paused");
+});
+
+test("the pause follows more of Billing's own rule: a strict overspend or a pending subscription operation blocks siblings", async (t) => {
+  const l = ledger(t);
+  l.task("open", 100, "strictfund");
+  assert.ok(admit(l.db, request("a", 10, "open")).ok);
+  l.task("spent", 100, "strictfund");
+  l.db.prepare("UPDATE billing_tasks SET mode='strict', charged=110 WHERE id='spent'").run();
+  assert.equal(admit(l.db, request("b", 10, "open")).reason, "paused");
+  assert.equal(status(l.file, "strictfund").paused, true);
+  l.task("other", 100, "included");
+  assert.ok(admit(l.db, request("a", 10, "other")).ok);
+  l.db.prepare("INSERT INTO billing_included_pending(provider,operation,scope,revision,opened) VALUES('included','op','scope',0,0)").run();
+  assert.equal(admit(l.db, request("b", 10, "other")).reason, "paused");
+  assert.equal(status(l.file, "included").paused, true);
+});
+
+test("outstanding exposure and the charged estimate are different figures", async (t) => {
+  const l = ledger(t);
+  l.task("t", 100);
+  assert.ok(admit(l.db, request("a", 40)).ok);
+  assert.ok(admit(l.db, request("b", 60)).ok);
+  assert.ok(settle(l.db, { task: "t", attempt: "a", receipt: "ra", cents: 52 }).over);
+  // 52 paid and 60 still held: exposure 112 against a reservation of 100, while the task's estimate is the 52 paid.
+  assert.deepEqual(exposure(l.db, "t"), { exposure: 112, counted: 52, open: 1 });
+  assert.equal(Number(l.db.prepare("SELECT estimate FROM billing_tasks WHERE id='t'").get().estimate), 52);
+  assert.deepEqual(status(l.file, "fund"), { reserved: 100, charged: 0, held: 60, unresolved: 0, paused: true });
 });
 
 test("worker thread killed inside a transaction: waiting requests are refused, nothing uncommitted survives", async (t) => {
@@ -221,22 +268,30 @@ test("the worker queue is bounded: a flood is refused at once instead of waiting
 for (const arch of ["main", "worker"])
   test(`issue 1 (no busy timeout) ${arch === "main" ? "cannot occur" : "returns"} when the ledger writer is the ${arch} thread`, async (t) => {
     const l = ledger(t, { busyMs: 0 });
-    l.task("t", 1e9);
     const billing = new Billing(l.db);
     const cancelled = [],
       dispatched = [];
     const target = billing.guard(route("fund2", ledgerMeter(l.db, { cancelled }), dispatched));
     const rule = { mode: "monitored", monthlyCents: 100, taskCents: 100, stopPercent: 80, sources: ["api"] };
     assert.equal(billing.change({ kind: "user" }, { revision: 0, provider: null, rule, acceptOvershoot: true }, [target]), undefined);
+    l.task("t", 1e9); // after the rule edit, which withdraws every task open at that moment
     assert.deepEqual(await target.delivery.dispatch("s", "synthetic", {}), { state: "queued" });
-    // Request traffic on another task while the real monitor polls: each commit takes 30 ms, as on a slow disk.
-    const service = arch === "main" ? localService(l.db) : threadedService(l.file, { slowMs: 30 });
+    // Request traffic on another task while the real monitor polls. Each commit takes 100 ms in both forms, so the
+    // write lock is held nearly all the time and three polls fall inside the run.
+    const service = arch === "main" ? localService(l.db) : threadedService(l.file, { slowMs: 100 });
     if (service.close) l.closers.push(() => service.close());
-    const until = Date.now() + 2500;
+    if (arch === "main") {
+      stats.slowMs = 100;
+      t.after(() => (stats.slowMs = 0));
+    }
+    const until = Date.now() + 3500;
+    const outcomes = {};
     for (let i = 0; Date.now() < until; i++) {
-      await service.submit({ op: "admit", request: request("x" + i, 1) });
+      const r = await service.submit({ op: "admit", request: request("x" + i, 1) });
+      outcomes[r.ok ? "ok" : r.reason] = (outcomes[r.ok ? "ok" : r.reason] ?? 0) + 1;
       if (arch === "main") await wait(5);
     }
+    assert.ok(outcomes.ok >= 10 && Object.keys(outcomes).length === 1, "the traffic was admitted: " + JSON.stringify(outcomes));
     assert.deepEqual(cancelled, arch === "main" ? [] : dispatched);
   });
 

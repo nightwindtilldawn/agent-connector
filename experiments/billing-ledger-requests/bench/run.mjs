@@ -7,7 +7,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
-import { cancel, install, invariants, open } from "../request-holds.mjs";
+import { cancel, install, invariants, open, stats } from "../request-holds.mjs";
 
 const here = import.meta.dirname;
 const FUNDS = 4;
@@ -26,12 +26,12 @@ const get = (port, path, method = "GET", body) =>
   });
 
 export const WORKLOADS = {
-  // Each agent: reserve, 100 ms provider call, settle, 100 ms pause. Five cycles a second per agent.
-  steady: { providerMs: 100, thinkMs: 100, events: true },
+  // Each agent starts a cycle every 200 ms: reserve, 100 ms provider call, settle. Five a second per agent, offered on schedule.
+  steady: { periodMs: 200, providerMs: 100, events: true, perAgentPerSecond: 5 },
   // Every agent sends five reservations at the same instant, once a second.
-  burst: { burst: 5, providerMs: 100, events: true },
-  // No provider time and no pause: every agent asks as fast as it is answered.
-  overload: { providerMs: 0, thinkMs: 0, events: false },
+  burst: { periodMs: 1000, burst: 5, providerMs: 100, events: true, perAgentPerSecond: 5 },
+  // No schedule and no provider time: every agent asks as fast as it is answered.
+  overload: { providerMs: 0, events: false },
 };
 
 export async function run({ arch, agents, workload, seconds = 4, batch = false, slowMs = 0, limit = 128, busyMs = 2000 }) {
@@ -39,6 +39,7 @@ export async function run({ arch, agents, workload, seconds = 4, batch = false, 
   const file = join(dir, "ledger.db");
   const db = open(file, { busyMs });
   install(db);
+  stats.slowMs = slowMs; // this process writes too: the Stop probe of the direct form
   const task = db.prepare("INSERT INTO billing_tasks(id,provider,integration,source,month,mode,reserved,stop_at,opened,observed) VALUES(?,?,?,'api',?,'monitored',?,?,?,?)");
   const now = Date.now();
   // Sessions own a task each. Agents share four funding accounts, and each account has one small shared task.
@@ -68,13 +69,14 @@ export async function run({ arch, agents, workload, seconds = 4, batch = false, 
         (child, i) =>
           new Promise((resolve) => {
             child.once("message", (m) => resolve(m.result));
-            child.send({ op: "go", startAt, endAt, seed: 11 + i, workload: WORKLOADS[workload], own: `task-${i}`, shared: `shared-${i % FUNDS}` });
+            child.send({ op: "go", startAt, endAt, slowMs, phaseMs: workload === "steady" ? Math.floor((i * 200) / agents) : 0, seed: 11 + i, workload: WORKLOADS[workload], own: `task-${i}`, shared: `shared-${i % FUNDS}` });
           }),
       ),
     );
     // What a person at the workbench sees: an API call every 25 ms, and a Stop every 250 ms.
     const pings = [],
       cancels = [];
+    let cancelFailed = 0;
     await wait(300);
     for (let i = 0; Date.now() < endAt; i++) {
       let started = performance.now();
@@ -82,49 +84,65 @@ export async function run({ arch, agents, workload, seconds = 4, batch = false, 
       pings.push(performance.now() - started);
       if (i % 10 === 0) {
         started = performance.now();
-        if (arch === "direct") {
-          try {
-            cancel(db, "probe");
-          } catch {}
-        } else await get(port, "/op", "POST", JSON.stringify({ op: "cancel", task: "probe" }));
-        cancels.push(performance.now() - started);
+        let ok = false;
+        try {
+          ok = arch === "direct" ? cancel(db, "probe") : JSON.parse(await get(port, "/op", "POST", JSON.stringify({ op: "cancel", task: "probe" }))).ok;
+        } catch {}
+        // Only a Stop that was recorded counts as a Stop.
+        if (ok) cancels.push(performance.now() - started);
+        else cancelFailed++;
       }
       await wait(25);
     }
     const out = await results;
     const engineStats = JSON.parse(await get(port, "/stats"));
-    const admit = out.flatMap((r) => r.admit).sort((a, b) => a - b);
-    const settle = out.flatMap((r) => r.settle).sort((a, b) => a - b);
+    const sorted = (k) => out.flatMap((r) => r[k]).sort((a, b) => a - b);
+    const okMs = sorted("okMs"),
+      refusedMs = sorted("refusedMs"),
+      settle = sorted("settleMs");
     const sum = (k) => out.reduce((n, r) => n + r[k], 0);
-    const reasons = {};
+    const reasons = {},
+      mix = {};
     for (const r of out) for (const [k, v] of Object.entries(r.reasons)) reasons[k] = (reasons[k] ?? 0) + v;
+    for (const r of out) for (const [k, v] of Object.entries(r.mix)) mix[k] = (mix[k] ?? 0) + v;
     const cycles = out.map((r) => r.cycles).sort((a, b) => a - b);
-    const agentP95 = out.map((r) => pct(r.admit.sort((a, b) => a - b), 95)).sort((a, b) => a - b);
+    const agentP95 = out.map((r) => pct(r.okMs.sort((a, b) => a - b), 95)).sort((a, b) => a - b);
     const writers = arch === "direct" ? out.map((r) => r.sqlite) : [engineStats.writer];
+    // Every process that writes the ledger must have paid the same simulated disk delay.
+    const delays = [engineStats.main.slowMs, stats.slowMs, ...writers.map((w) => w.slowMs)];
+    if (!delays.every((d) => d === slowMs)) throw Error("Unequal disk delay: " + delays.join(","));
     pings.sort((a, b) => a - b);
     cancels.sort((a, b) => a - b);
-    // Financial correctness, read from the ledger itself.
+    // Financial correctness, read from the ledger itself. Task limits and counts only: these tasks were inserted
+    // directly, so the monthly limit (enforced by Billing.reserve, see processes.test.mjs) is not under test here.
     const holds = Number(db.prepare("SELECT COUNT(*) n FROM billing_requests").get().n);
     const left = Number(db.prepare("SELECT COUNT(*) n FROM billing_requests WHERE state<>'settled'").get().n);
     const over = Number(db.prepare("SELECT COUNT(*) n FROM billing_requests WHERE charged>ceiling").get().n);
-    const limits = Array.from({ length: FUNDS }, (_, f) => invariants(db, `fund${f}`, Number.MAX_SAFE_INTEGER).ok).every(Boolean);
+    const limits = Array.from({ length: FUNDS }, (_, f) => invariants(db, `fund${f}`, Number.MAX_SAFE_INTEGER).overTask === 0).every(Boolean);
     const correct = holds === sum("forwards") && left === 0 && over === 0 && limits && sum("anomalies") === 0;
+    const target = WORKLOADS[workload].perAgentPerSecond;
+    const lat = (a) => ({ p50: round(pct(a, 50), 2), p95: round(pct(a, 95), 2), p99: round(pct(a, 99), 2), max: round(a.at(-1) ?? 0) });
     return {
       arch: arch + (batch ? "+batch" : ""),
       agents,
       workload,
       slowMs,
-      perSecond: round(sum("decisions") / seconds, 0),
-      admittedPerSecond: round(sum("admitted") / seconds, 0),
-      admitMs: { p50: round(pct(admit, 50), 2), p95: round(pct(admit, 95), 2), p99: round(pct(admit, 99), 2), max: round(admit.at(-1) ?? 0) },
+      targetPerSecond: target ? target * agents : null,
+      offeredPerSecond: round(sum("offered") / seconds, 0),
+      acceptedPerSecond: round(sum("accepted") / seconds, 0),
+      refusedPerSecond: round(sum("refused") / seconds, 0),
+      acceptedMs: lat(okMs),
+      refusedMs: lat(refusedMs),
       settleMs: { p50: round(pct(settle, 50), 2), p99: round(pct(settle, 99), 2) },
+      drainMsMax: round(Math.max(...out.map((r) => r.drainMs))),
       loopMs: { p99: round(engineStats.loop.p99), max: round(engineStats.loop.max) },
       streamLateMs: { p99: round(engineStats.jitter.p99), max: round(engineStats.jitter.max) },
       pingMs: { p50: round(pct(pings, 50), 2), p99: round(pct(pings, 99), 2), max: round(pings.at(-1) ?? 0) },
-      cancelMs: { p50: round(pct(cancels, 50), 2), max: round(cancels.at(-1) ?? 0) },
+      stop: { p50: round(pct(cancels, 50), 2), max: round(cancels.at(-1) ?? 0), recorded: cancels.length, failed: cancelFailed },
       otherWritesMs: { p99: round(engineStats.writes.p99), max: round(engineStats.writes.max), busy: engineStats.writeBusy },
       queue: engineStats.depth,
       refused: reasons,
+      mix: { requests: sum("offered"), ...mix },
       contention: {
         waitsOver1ms: writers.reduce((n, w) => n + w.waits, 0) + (arch === "worker" ? engineStats.main.waits : 0),
         maxWaitMs: round(Math.max(...writers.map((w) => w.maxWaitMs), arch === "direct" ? 0 : engineStats.main.maxWaitMs)),
@@ -139,6 +157,7 @@ export async function run({ arch, agents, workload, seconds = 4, batch = false, 
   } finally {
     for (const c of children) c.kill();
     await wait(150);
+    stats.slowMs = 0;
     db.close();
     rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
   }
@@ -151,7 +170,7 @@ if (process.argv[1] === import.meta.filename) {
     const row = await run(config);
     rows.push(row);
     console.log(
-      `${row.arch.padEnd(13)} ${String(row.agents).padStart(3)} ${row.workload.padEnd(8)} slow=${row.slowMs} ${String(row.perSecond).padStart(6)}/s admit p50 ${row.admitMs.p50} p95 ${row.admitMs.p95} p99 ${row.admitMs.p99} loop max ${row.loopMs.max} ping p99 ${row.pingMs.p99} cancel max ${row.cancelMs.max} correct=${row.correct}` +
+      `${row.arch.padEnd(13)} ${String(row.agents).padStart(3)} ${row.workload.padEnd(8)} slow=${row.slowMs} offered ${row.offeredPerSecond}/s accepted ${row.acceptedPerSecond}/s refused ${row.refusedPerSecond}/s ok p50 ${row.acceptedMs.p50} p95 ${row.acceptedMs.p95} p99 ${row.acceptedMs.p99} loop max ${row.loopMs.max} ping p99 ${row.pingMs.p99} stop max ${row.stop.max} failed ${row.stop.failed} correct=${row.correct}` +
         (row.correct ? "" : " " + JSON.stringify(row.check)),
     );
     if (!quick) writeFileSync(join(here, "results.json"), JSON.stringify(rows, null, 1));

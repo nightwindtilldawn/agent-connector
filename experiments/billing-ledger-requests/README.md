@@ -1,6 +1,6 @@
 # Request-level reservations in the existing Billing Ledger
 
-Offline follow-up to [#228](https://github.com/nightwindtilldawn/agent-connector/pull/228), which left multi-process coordination open. Run `node --test experiments/billing-ledger-requests/processes.test.mjs`. All 21 cases passed three times in a row on Windows with Node 24.19.0, at `eb1398f`.
+Offline follow-up to [#228](https://github.com/nightwindtilldawn/agent-connector/pull/228), which left multi-process coordination open. Run `node --test experiments/billing-ledger-requests/processes.test.mjs`. All 24 cases pass on Windows with Node 24.19.0, at `eb1398f`. Revision 2, after an independent review.
 
 Everything is synthetic. Each test builds a disposable ledger in the temp folder with the real schema (`openDb`) and drives the real `Billing.guard`, `reserve` and monitor. Workers are separate Node processes with their own connections. Nothing here touches a provider, gateway, key, account or the production ledger, and `src/` is unchanged. The directory is outside the default test glob.
 
@@ -19,8 +19,9 @@ Three parts of the existing engine assume a single process and have to change be
 - **No double counting.** `billing_tasks.reserved` stays the only amount counted against the month. A request hold draws on its own task's reservation and on nothing else. The provider total in Usage & Billing does not move when holds are added or settled.
 - **Admission** is one write transaction: look up the attempt, check the pause, compare the ceiling with what the task has left, insert the hold. It commits before anything is forwarded.
 - **Idempotency** follows the messenger's rule: a known attempt returns its first decision. A different request under the same attempt, or a different amount for the same receipt, pauses the scope.
-- **Pause** reuses `stopping=1`, which already blocks the whole provider until a definitive charge.
-- **Overshoot** is written to the task's `estimate` in the same transaction, so the existing `MAX(reserved, estimate)` total sees it.
+- **Pause** reuses `stopping=1`, which already blocks the whole provider until a definitive charge. The check modelled here is a subset of `Billing.totals`: stopping or earlier-month unsettled tasks, a strict overspend and a pending subscription operation. It leaves out the ten-second freshness rule. Production must ask `Billing` itself.
+- **Overshoot** is written to the task's `estimate` in the same transaction, so the existing `MAX(reserved, estimate)` total sees it. The estimate holds what has been charged. Outstanding exposure is a different figure: charges plus the ceilings still held. With 52 charged against a hold of 40 and 60 still held, exposure is 112 against a reservation of 100 while the estimate is 52.
+- **Closing a task** is one write transaction (`seal`): no request outstanding, total computed, total written. A polled sample never closes a task, because an admission can land between the read and its use. That race was found in review and is kept as a regression test.
 
 ## Results
 
@@ -63,5 +64,6 @@ Each of these was observed, not inferred.
 - **Waiting is synchronous.** In the tight-loop stress, five to eleven of 900 operations waited over 50 ms and the slowest waited 1.6 to 2.1 s, with the engine's event loop blocked meanwhile. SQLite's busy handler is not fair. Real request rates are far lower, but the timeout should be short and a timeout should refuse.
 - **Local disk, one machine.** WAL does not work across a network share.
 - **The ten-second freshness rule** is not applied to request admission here. Long tool gaps remain the open question #228 names.
-- **Task finality** uses an assumption: a count declared final, with no outstanding request, settles the task through the existing monitor. Settlement authority, reconciliation tolerance and recovery from a pause are still owner decisions.
-- A receipt that arrives after its task closed is not exercised. The candidate closes a task only when no request is outstanding.
+- **Task finality** uses an assumption: the ledger's own count, with no outstanding request, closes the task. Settlement authority, reconciliation tolerance and recovery from a pause are still owner decisions.
+- A receipt that arrives after its task closed is stored, changes no total and is marked `late-after-close`. Nothing consumes that mark yet.
+- Reconciliation and the monthly check are bound to one period and follow `Billing.totals`' carry-over of unsettled earlier months.

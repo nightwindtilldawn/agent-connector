@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
 import { Billing } from "../../src/billing.ts";
-import { admit, cancel, exposure, install, invariants, ledgerMeter, missing, open, recover, route, settle, status } from "./request-holds.mjs";
+import { admit, cancel, exposure, install, invariants, ledgerMeter, missing, open, reconcile, recover, route, seal, settle, status } from "./request-holds.mjs";
 
 const provider = "apiroute";
 const owner = { kind: "user" };
@@ -23,9 +23,8 @@ function ledger(t, { monthlyCents = 100, taskCents = 100, busyMs = 5000 } = {}) 
   install(db);
   const billing = new Billing(db);
   const cancelled = [],
-    dispatched = [],
-    finals = new Set();
-  const meter = ledgerMeter(db, { final: (id) => finals.has(id), cancelled });
+    dispatched = [];
+  const meter = ledgerMeter(db, { cancelled });
   const target = billing.guard(route(provider, meter, dispatched));
   const rule = { mode: "monitored", monthlyCents, taskCents, stopPercent: 80, sources: ["api"] };
   assert.equal(billing.change(owner, { revision: 0, provider: null, rule, acceptOvershoot: true }, [target]), undefined);
@@ -62,7 +61,7 @@ function ledger(t, { monthlyCents = 100, taskCents = 100, busyMs = 5000 } = {}) 
   const race = (procs, message) => Promise.all(procs.map((p, i) => p.ask(typeof message === "function" ? message(i) : message)));
   const view = () => billing.view([target]).providers[0];
   const marker = (name) => join(dir, name);
-  return { db, file, billing, task, fleet, race, view, cancelled, finals, marker, monthlyCents };
+  return { db, file, billing, task, fleet, race, view, cancelled, marker, monthlyCents };
 }
 const until = async (file) => {
   for (let i = 0; i < 200 && !existsSync(file); i++) await wait(25);
@@ -159,11 +158,12 @@ test("a second process that guards the same integration stops the first one's li
 for (const busyMs of [0, 5000])
   test(`another process's write during a meter poll ${busyMs ? "is waited out" : "cancels a healthy task"} (busy timeout ${busyMs})`, async (t) => {
     const l = ledger(t, { busyMs });
-    const id = await l.task(); // the real monitor now polls once a second
     const [holder] = await l.fleet(1, 0);
-    await wait(700);
-    const held = holder.ask({ mode: "hold-lock", ms: 600, marker: l.marker("locked") });
-    await held;
+    const id = await l.task(); // the real monitor now polls once a second
+    // The lock is held for 1.6 s from the marker on, so at least one poll falls inside it whatever the startup time.
+    const held = holder.ask({ mode: "hold-lock", ms: 1600, marker: l.marker("locked") });
+    await until(l.marker("locked"));
+    assert.deepEqual(await held, { result: { ok: true } });
     await wait(300);
     assert.deepEqual(l.cancelled, busyMs ? [] : [id]);
   });
@@ -293,47 +293,106 @@ test("a process killed after commit leaves its hold until a receipt arrives", as
   assert.deepEqual(exposure(l.db, id), { exposure: 41, counted: 41, open: 0 });
 });
 
-test("a ledger-backed meter settles the task through the existing monitor once no request is outstanding", async (t) => {
+test("a task is sealed in one transaction: never with a request outstanding, and nothing is admitted after", async (t) => {
   const l = ledger(t);
   const id = await l.task();
   assert.ok(admit(l.db, { task: id, attempt: "1", fingerprint: "f", ceiling: 30 }).ok);
   assert.ok(admit(l.db, { task: id, attempt: "2", fingerprint: "f", ceiling: 30 }).ok);
   assert.ok(settle(l.db, { task: id, attempt: "1", receipt: "r1", cents: 20 }).ok);
-  l.finals.add(id); // Assumption under test: a declared-final count settles the task. Settlement authority is undecided.
-  await wait(1300);
-  assert.equal(l.view().pending, 1, "an outstanding request keeps the task unsettled");
+  assert.deepEqual(seal(l.db, id), { ok: false, reason: "outstanding" });
+  assert.equal(l.view().pending, 1);
   assert.ok(settle(l.db, { task: id, attempt: "2", receipt: "r2", cents: 9 }).ok);
-  await wait(1300);
+  // Assumption under test: the ledger's own count closes the task. Settlement authority is undecided.
+  assert.deepEqual(seal(l.db, id), { ok: true, charged: 29 });
+  assert.deepEqual(seal(l.db, id), { ok: true, replayed: true, charged: 29 });
   assert.deepEqual([l.view().charged, l.view().reserved, l.view().pending], [29, 0, 0]);
   assert.equal(admit(l.db, { task: id, attempt: "3", fingerprint: "f", ceiling: 1 }).reason, "no open task");
 });
 
-test("a polled estimate that a concurrent settlement overtakes stops a healthy task as 'unreliable usage'", async (t) => {
+test("sealing and admitting from two processes at once: one of them loses, every time", async (t) => {
+  const l = ledger(t, { monthlyCents: 1000, taskCents: 100 });
+  const [a, b] = await l.fleet(2);
+  const outcomes = { sealed: 0, admitted: 0 };
+  for (let round = 0; round < 10; round++) {
+    const id = await l.task();
+    const [admitted, sealed] = await Promise.all([
+      a.ask({ mode: "admit", request: { task: id, attempt: "x", fingerprint: "f", ceiling: 70 } }),
+      b.ask({ mode: "seal", task: id }),
+    ]);
+    assert.ok(!(admitted.result.ok && sealed.result.ok), "a sealed task never has a hold");
+    assert.ok(admitted.result.ok || sealed.result.ok);
+    outcomes[sealed.result.ok ? "sealed" : "admitted"]++;
+    // Leave the round closed, so the next task has budget.
+    if (admitted.result.ok) assert.ok(settle(l.db, { task: id, attempt: "x", receipt: "r" + round, cents: 0 }).ok);
+    assert.ok(seal(l.db, id).ok);
+  }
+  t.diagnostic(JSON.stringify(outcomes));
+});
+
+test("regression (review of #232): a polled final sample can be overtaken, which is why a poll never closes a task", async (t) => {
   const l = ledger(t);
-  // The same ledger-backed meter, with one settlement landing between its read and the monitor's check.
+  const other = open(l.file, { busyMs: 5000 }); // an independent writer
   let id,
-    raced = false;
-  const cancelled = [];
-  const meter = ledgerMeter(l.db, { cancelled });
-  const read = meter.read;
+    armed = false;
+  // The existing monitor accepts kind "actual" from the meter. Between this meter's read and its use, 70 cents are admitted.
+  const meter = ledgerMeter(l.db);
   meter.read = async (task) => {
-    const sample = await read(task);
-    if (id && !raced) {
-      raced = true;
-      assert.ok(settle(l.db, { task: id, attempt: "1", receipt: "r1", cents: 5 }).ok);
-    }
-    return sample;
+    const cents = exposure(l.db, task).counted;
+    if (!armed) return { id: task, source: "api", currency: "USD", kind: "estimate", cents, at: Date.now() };
+    assert.ok(admit(other, { task, attempt: "late", fingerprint: "f", ceiling: 70 }).ok);
+    return { id: task, source: "api", currency: "USD", kind: "actual", cents, at: Date.now() };
   };
   const dispatched = [];
   const target = l.billing.guard(route(provider, meter, dispatched));
   assert.deepEqual(await target.delivery.dispatch("session", "synthetic", {}), { state: "queued" });
-  assert.ok(admit(l.db, { task: dispatched[0], attempt: "1", fingerprint: "f", ceiling: 10 }).ok);
   id = dispatched[0];
+  armed = true;
   await wait(1300);
-  // Billing.observe requires sample.cents >= the stored estimate. 5 of 100 cents were used.
-  assert.deepEqual(cancelled, [id]);
-  assert.ok(l.db.prepare("SELECT 1 FROM audit_log WHERE action='billing-meter' AND outcome='stop-requested' AND reason LIKE '%unreliable usage'").get());
+  other.close();
+  // Closed at zero with 70 cents outstanding, and nothing paused.
+  assert.deepEqual(status(l.file, provider), { reserved: 0, charged: 0, held: 70, unresolved: 0, paused: false });
+  // The receipt is kept, changes no total, and is marked for reconciliation.
+  assert.deepEqual(settle(l.db, { task: id, attempt: "late", receipt: "r", cents: 64 }), { ok: true, over: false, afterTaskClosed: true });
+  assert.equal(l.view().charged, 0);
+  assert.ok(l.db.prepare("SELECT 1 FROM audit_log WHERE action='billing-request' AND outcome='late-after-close'").get());
+  assert.equal(reconcile(l.db, provider, new Date().toISOString().slice(0, 7), 64, 0).counted, 64);
 });
+
+for (const [what, cents, at] of [
+  ["a larger amount", 5, () => 0],
+  ["a later timestamp", 0, () => Date.now() + 50],
+])
+  test(`a polled estimate overtaken by a settlement with ${what} alone stops a healthy task as 'unreliable usage'`, async (t) => {
+    const l = ledger(t);
+    // One settlement lands between the meter's read and the monitor's check. Only one of amount and time moves.
+    let id,
+      raced = false;
+    const cancelled = [];
+    const meter = ledgerMeter(l.db, { cancelled });
+    const read = meter.read;
+    meter.read = async (task) => {
+      const sample = await read(task);
+      if (id && !raced) {
+        raced = true;
+        assert.ok(settle(l.db, { task: id, attempt: "1", receipt: "r1", cents }, at()).ok);
+      }
+      return sample;
+    };
+    const dispatched = [];
+    const target = l.billing.guard(route(provider, meter, dispatched));
+    assert.deepEqual(await target.delivery.dispatch("session", "synthetic", {}), { state: "queued" });
+    assert.ok(admit(l.db, { task: dispatched[0], attempt: "1", fingerprint: "f", ceiling: 10 }).ok);
+    const before = l.db.prepare("SELECT estimate, observed FROM billing_tasks WHERE id=?").get(dispatched[0]);
+    id = dispatched[0];
+    await wait(1300);
+    assert.equal(raced, true);
+    assert.deepEqual(exposure(l.db, id), { exposure: cents, counted: cents, open: 0 });
+    const after = l.db.prepare("SELECT estimate, observed FROM billing_tasks WHERE id=?").get(id);
+    assert.equal(Number(after.estimate) > Number(before.estimate), cents > 0);
+    assert.equal(Number(after.observed) > Number(before.observed), cents === 0);
+    assert.deepEqual(cancelled, [id]);
+    assert.ok(l.db.prepare("SELECT 1 FROM audit_log WHERE action='billing-meter' AND outcome='stop-requested' AND reason LIKE '%unreliable usage'").get());
+  });
 
 test("stress: six processes, three tasks in one funding scope, every limit holds after every operation", async (t) => {
   const l = ledger(t, { monthlyCents: 100000, taskCents: 40000 });

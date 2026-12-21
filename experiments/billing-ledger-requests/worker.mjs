@@ -1,7 +1,7 @@
 // One independent process with its own connection to the disposable ledger.
 import { writeFileSync } from "node:fs";
 import { Billing } from "../../src/billing.ts";
-import { admit, exposure, invariants, ledgerMeter, open, route, settle, sleep, tx } from "./request-holds.mjs";
+import { admit, exposure, invariants, ledgerMeter, open, route, seal, settle, sleep, tx } from "./request-holds.mjs";
 
 const [file, name] = process.argv.slice(2);
 let db, target;
@@ -37,6 +37,8 @@ async function run(m) {
       return admit(db, { ...m.request, owner: name }, m.gap ? () => sleep(m.gap) : undefined);
     case "settle":
       return settle(db, m.receipt);
+    case "seal":
+      return seal(db, m.task);
     case "task":
       // The real task-level path: Billing.guard, verify, meter and reserve.
       return await target.delivery.dispatch("session-" + name, "synthetic", {});
@@ -66,8 +68,14 @@ async function run(m) {
       return {};
     }
     case "stress": {
-      let seed = m.seed;
-      const rnd = (n) => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) % n;
+      let state = m.seed >>> 0;
+      // mulberry32: integer-safe, unlike an LCG whose product passes 2^53 and loses its low bits.
+      const rnd = (n) => {
+        state = (state + 0x6d2b79f5) >>> 0;
+        let x = Math.imul(state ^ (state >>> 15), 1 | state);
+        x = (x + Math.imul(x ^ (x >>> 7), 61 | x)) ^ x;
+        return ((x ^ (x >>> 14)) >>> 0) % n;
+      };
       const mine = [];
       const out = { admitted: 0, refused: 0, settled: 0, violations: 0, maxMs: 0, slow: 0, reasons: {} };
       for (let i = 0; i < m.ops; i++) {
