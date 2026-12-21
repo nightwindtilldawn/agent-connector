@@ -106,6 +106,10 @@ export function subscriptionReview(input: ReviewTarget, route: ReviewRoute, auth
           !result.stale &&
           !result.expired &&
           result.seqs.length > 0 &&
+          (op !== "automated-review" ||
+            registry
+              .history(query)
+              .some((row) => result.seqs.includes(row.seq) && row.source.kind === "qualification" && row.source.id === "strict-review/1")) &&
           result.others.length === 0 &&
           !!result.at &&
           result.at <= Date.now()

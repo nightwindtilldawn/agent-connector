@@ -6,7 +6,10 @@ import { profileQuery, type ExecutionProfileDescriptor } from "./execution-profi
 import { Registry, type Query } from "./registry/registry.ts";
 import { z } from "zod";
 
-const diagnosticOperations = ["account-status", "quota-read"] as const;
+// This is deliberately narrower than ProfileOperation. Discovery and
+// staging cannot publish any execution, billing, Memory or trust result.
+const passiveOperations = ["image-x64", "stage-integrity"] as const;
+const diagnosticOperations = [...passiveOperations, "isolated-version", "account-status", "quota-read"] as const;
 export type DiagnosticOperation = (typeof diagnosticOperations)[number];
 export interface DiagnosticCheck {
   operation: DiagnosticOperation;
@@ -103,11 +106,21 @@ export class DiagnosticLifecycle {
   }
   // Removal or failed signature verification also breaks continuity. Preserve
   // the high water mark so reinstalling an old image cannot bypass rollback.
-  invalidate(q: Query) {
+  invalidate(q: Query, expected?: number) {
     this.atomic(() => {
+      if (expected !== undefined && this.registry.history(q).at(-1)?.seq !== expected) return;
       const old = this.inventory(q);
       if (old?.fingerprint) this.save(q, { version: old.version, build: old.build, fingerprint: "", generation: randomUUID() });
     });
+  }
+
+  // A delayed discovery failure must never retire a newer installation or
+  // cancel another process's check lease.
+  onDiscoveryFailure(q: Query) {
+    const seq = this.registry.history(q).at(-1)?.seq;
+    return () => {
+      if (seq !== undefined) this.invalidate(q, seq);
+    };
   }
 
   private state(q: Query, check: DiagnosticCheck) {
@@ -141,6 +154,50 @@ export class DiagnosticLifecycle {
   }
 
   async refresh(candidate: DiagnosticCandidate) {
+    return this.qualify(candidate);
+  }
+
+  // The version itself is unknown until the isolated command exits. Reserve
+  // its slot before launch and retire any previous answer, including on error.
+  async version(profile: ExecutionProfileDescriptor, contract: string, current: () => boolean, read: (valid: () => boolean) => Promise<string>) {
+    if (!profile.harness.endsWith("/version") || !contract.trim() || !hash.safeParse(profile.build).success) throw Error("Invalid version check.");
+    const slot = installationQuery(profile);
+    const lease = randomUUID();
+    this.atomic(() => {
+      const old = this.inventory(slot);
+      if (!current() || (old?.until ?? 0) > this.now()) throw Error("Version check unavailable.");
+      this.save(slot, {
+        version: old?.version ?? "unreported",
+        build: old?.build ?? profile.build,
+        fingerprint: "",
+        generation: randomUUID(),
+        lease,
+        until: this.now() + leaseMs,
+      });
+    });
+    const valid = () => {
+      const state = this.inventory(slot);
+      return current() && state?.lease === lease && (state.until ?? 0) > this.now();
+    };
+    try {
+      if (!valid()) throw Error("Version check revoked.");
+      const version = await read(valid);
+      if (!valid()) throw Error("Version check superseded.");
+      const verified = await this.qualify(
+        { profile: { ...profile, harnessVersion: version }, current, checks: [{ operation: "isolated-version", contract, run: async () => current() }] },
+        lease,
+      );
+      if (!verified("isolated-version")) throw Error("Unknown isolated version.");
+      return version;
+    } finally {
+      this.atomic(() => {
+        const row = this.inventory(slot);
+        if (row?.lease === lease) this.save(slot, { ...row, lease: undefined, until: undefined });
+      });
+    }
+  }
+
+  private async qualify(candidate: DiagnosticCandidate, reserved?: string) {
     const { current } = candidate;
     const d = Object.freeze({ ...candidate.profile });
     const checks = candidate.checks.map((check) => Object.freeze({ ...check }));
@@ -151,15 +208,24 @@ export class DiagnosticLifecycle {
       Object.values(d).some((s) => typeof s !== "string" || !s.trim())
     )
       throw Error("Invalid installation.");
-    compare(d.harnessVersion, d.harnessVersion);
+    // Signed binaries without version resources can prove file properties.
+    // Only passive checks may use unordered releases. The digest and file
+    // generation are still mandatory and cannot qualify native commands.
+    const passive = checks.every((c) => passiveOperations.some((op) => op === c.operation));
+    if (!!reserved !== d.harness.endsWith("/version") || checks.some((c) => (c.operation === "isolated-version") !== !!reserved))
+      throw Error("Invalid operation scope.");
+    if (passive !== d.harness.endsWith("/image") || (!passive && checks.some((c) => passiveOperations.some((op) => op === c.operation))))
+      throw Error("Invalid check scope.");
+    if (!passive || d.harnessVersion !== "unreported") compare(d.harnessVersion, d.harnessVersion);
     const slot = installationQuery(d);
     const fingerprint = digest(d.installationIdentity, d.build, d.harnessVersion);
     const session = this.atomic(() => {
       if (!current()) throw Error("Installation changed.");
       const old = this.inventory(slot);
-      if (old) {
+      if (reserved && (old?.lease !== reserved || (old.until ?? 0) <= this.now())) throw Error("Expired version reservation.");
+      if (old && !passive && (!reserved || old.version !== "unreported")) {
         const order = compare(d.harnessVersion, old.version);
-        if (order < 0 || (order === 0 && d.build !== old.build)) {
+        if (order < 0 || (order === 0 && d.build !== old.build) || (order !== 0 && d.build === old.build)) {
           if (old.fingerprint) this.save(slot, { version: old.version, build: old.build, generation: randomUUID(), fingerprint: "" });
           return;
         }
@@ -215,15 +281,24 @@ export class DiagnosticLifecycle {
         });
       }
     }
-    return (op: DiagnosticOperation) => {
-      const entry = queries.find((e) => e.check.operation === op);
-      return !!entry && live() && this.inventory(slot)?.contracts?.[op]?.epoch === entry.epoch && this.state(entry.q, entry.check) === "verified";
-    };
+    return Object.assign(
+      (op: DiagnosticOperation) => {
+        const entry = queries.find((e) => e.check.operation === op);
+        return !!entry && live() && this.inventory(slot)?.contracts?.[op]?.epoch === entry.epoch && this.state(entry.q, entry.check) === "verified";
+      },
+      { generation: record.generation },
+    );
   }
 }
 
 // The inexpensive poll only hints at changes. Always verify the actual image before use.
-export function watchDiagnostics(db: Db, slot: Query, identity: () => string | undefined, refresh: (signal: AbortSignal) => Promise<void>) {
+export function watchDiagnostics(
+  db: Db,
+  slot: Query,
+  identity: () => string | undefined | Promise<string | undefined>,
+  refresh: (signal: AbortSignal) => Promise<void>,
+  mode: "enrolled" | "passive" = "enrolled",
+) {
   const registry = new Registry(db);
   const controller = new AbortController();
   const { signal } = controller;
@@ -234,8 +309,11 @@ export function watchDiagnostics(db: Db, slot: Query, identity: () => string | u
   function poll() {
     if (running || signal.aborted) return;
     running = (async () => {
-      if (registry.resolve(slot).status !== "resolved") return;
-      const file = identity();
+      if (mode === "enrolled" && registry.resolve(slot).status !== "resolved") return;
+      const observation = identity();
+      const file = typeof observation === "string" || observation === undefined ? observation : await observation;
+      if (mode === "passive" && !file && !signal.aborted && registry.resolve(slot).status === "unknown") return;
+      if (signal.aborted) return;
       if (last === file && Date.now() < next) return;
       last = file;
       next = Date.now() + 15 * 60000;

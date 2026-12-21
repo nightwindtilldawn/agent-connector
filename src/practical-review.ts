@@ -65,7 +65,7 @@ export async function executePracticalReview(
       return (
         Date.now() < target.expires &&
         authorized(target) === true &&
-        [...coreCapabilities, "billing" as const].every((op) => {
+        ([...coreCapabilities, "billing", "automated-review"] as const).every((op) => {
           const query = profileQuery(profile, op);
           const e = registry.resolve(query);
           return (

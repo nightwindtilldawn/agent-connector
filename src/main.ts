@@ -18,7 +18,8 @@ import { Requests } from "./requests.ts";
 import { logToFile } from "./log-file.ts";
 import { TRANSCRIPT_AGENTS } from "./agents/index.ts";
 import { Registry } from "./registry/registry.ts";
-import { watchClaudeDiagnostics } from "./agents/claude-diagnostics.ts";
+import { watchClients } from "./client-compatibility.ts";
+import { clientAdapters } from "./agents/client-adapters.ts";
 import { observeReading, seedAgents } from "./registry/feed.ts";
 import { superviseRelay } from "./relay/supervisor.ts";
 import { AntigravityChannel } from "./antigravity-channel.ts";
@@ -327,7 +328,7 @@ installEngineShutdown(server, () =>
   ),
 );
 finishStartup();
-if (process.platform === "win32") stopDiagnostics = watchClaudeDiagnostics(db);
+if (process.platform === "win32") stopDiagnostics = watchClients(db, clientAdapters);
 // No environment-driven launch before the app shutdown handlers own cleanup.
 const grokWorkspace = process.env.AGENT_CONNECTOR_GROK_ACP_WORKSPACE;
 if (grokProfiles && grokWorkspace && process.env.AGENT_CONNECTOR_GROK_ACP_EXE) {

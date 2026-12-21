@@ -36,17 +36,13 @@ export function codexExecutable(onPath: string | null = findExecutable("codex"),
   return appCodex;
 }
 
+export const codexAppLocation = "(Get-AppxPackage -Name 'OpenAI.Codex' | Sort-Object Version -Descending | Select-Object -First 1).InstallLocation";
 function codexAppFolder(): string {
-  const run = spawnSync(
-    "powershell.exe",
-    [
-      "-NoProfile",
-      "-NonInteractive",
-      "-Command",
-      "(Get-AppxPackage -Name 'OpenAI.Codex' | Sort-Object Version -Descending | Select-Object -First 1).InstallLocation",
-    ],
-    { encoding: "utf8", windowsHide: true, timeout: 15_000 },
-  );
+  const run = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", codexAppLocation], {
+    encoding: "utf8",
+    windowsHide: true,
+    timeout: 15_000,
+  });
   return run.status === 0 ? run.stdout.trim() : "";
 }
 

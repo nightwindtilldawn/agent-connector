@@ -2,7 +2,7 @@
 // finishes. Only the copy in a fresh no-capability AppContainer runs in a check.
 import { execFile, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { realpathSync } from "node:fs";
+import { constants, realpathSync } from "node:fs";
 import { copyFile, mkdir, rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -95,6 +95,22 @@ export interface CheckResult {
   code: number;
   output: string;
 }
+// The exact copy check used for every executable probe is independently
+// testable with no child launch, profile, sign-in or AppContainer grant.
+async function stage(image: WindowsImage, path: string) {
+  if (!image.current()) throw Error("Installation changed.");
+  await copyFile(image.exe, path, constants.COPYFILE_EXCL);
+  if ((await fileSha256(path)) !== image.sha256 || !image.current()) throw Error("Installation changed.");
+}
+export async function checkStaging(image: WindowsImage) {
+  const root = await temporaryDirectory("ac-stage-");
+  try {
+    await stage(image, join(root.path, "client.bin"));
+    return true;
+  } finally {
+    await cleanup(root);
+  }
+}
 export async function isolatedCheck(
   image: WindowsImage,
   environment: (home: string) => NodeJS.ProcessEnv,
@@ -112,8 +128,8 @@ export async function isolatedCheck(
     const env = environment(home);
     const helper = await compile(root.path, "check", [source("./grok-job.cs"), source("./grok-container.cs")]);
     const staged = join(bin, "client.exe");
-    await copyFile(image.exe, staged);
-    if ((await fileSha256(staged)) !== image.sha256 || !image.current() || !root.current()) throw Error("Installation changed.");
+    await stage(image, staged);
+    if (!root.current()) throw Error("Installation changed.");
     const profile = randomUUID();
     if (args.some((a) => /[\r\n\\\0]/.test(a))) throw Error("Unsupported check argument.");
     const command = args.map((a) => '"' + a.replaceAll('"', '\\"') + '"').join(" ");

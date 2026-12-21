@@ -9,7 +9,7 @@ import { isolatedCheck, withWindowsImage, type WindowsImage, type CheckResult } 
 import type { Db } from "../db.ts";
 import { installationFileIdentity } from "../windows-installation.ts";
 
-const slot = () => ({ provider: "Claude Code", harness: "claude-native", installation: join(homedir(), ".local", "bin", "claude.exe") });
+export const claudeSlot = () => ({ provider: "Claude Code", harness: "claude-native", installation: join(homedir(), ".local", "bin", "claude.exe") });
 // The native settings format disables plugins by ID. Deny these built-ins
 // explicitly and refuse any remaining active plugin, including new ones.
 const disabled = ["agents-md", "flag-gate", "flag", "plugin-authoring", "privacy", "verbs"].map((name) => "cc-plugin-" + name + "@builtin");
@@ -104,7 +104,7 @@ export function signedOutResult(operation: DiagnosticOperation, { code, output }
 
 export function claudeCandidate(image: WindowsImage, probe = isolatedCheck): DiagnosticCandidate {
   const { exe, identity, sha256, publisher, product, version, current } = image;
-  if (exe !== slot().installation || publisher !== "Anthropic, PBC" || product !== "Claude Code" || !/^\d+\.\d+\.\d+\.0$/.test(version))
+  if (exe !== claudeSlot().installation || publisher !== "Anthropic, PBC" || product !== "Claude Code" || !/^\d+\.\d+\.\d+\.0$/.test(version))
     throw Error("Unapproved Claude installation.");
   async function noPlugins() {
     const { code, output } = await probe(image, diagnosticEnvironment, [...flags, "plugin", "list", "--json"]);
@@ -134,7 +134,7 @@ export function claudeCandidate(image: WindowsImage, probe = isolatedCheck): Dia
   });
   return {
     profile: {
-      ...slot(),
+      ...claudeSlot(),
       id: "dedicated-diagnostics",
       installationIdentity: identity,
       harnessVersion: version.slice(0, -2),
@@ -155,9 +155,10 @@ export async function withClaudeDiagnostics<T>(
   signal?: AbortSignal,
 ) {
   const lifecycle = new DiagnosticLifecycle(db);
+  const retire = lifecycle.onDiscoveryFailure(installationQuery(claudeSlot()));
   let measured = false;
   try {
-    return await withWindowsImage(slot().installation, async (image) => {
+    return await withWindowsImage(claudeSlot().installation, async (image) => {
       signal?.throwIfAborted();
       const candidate = claudeCandidate({ ...image, current: () => !signal?.aborted && image.current() }, (i, env, args, input) =>
         isolatedCheck(i, env, args, input, signal),
@@ -171,7 +172,7 @@ export async function withClaudeDiagnostics<T>(
       return use({ version: candidate.profile.harnessVersion, status: verified("account-status"), quota: verified("quota-read") }, qualify);
     });
   } catch (error) {
-    if (!measured && !signal?.aborted) lifecycle.invalidate(installationQuery(slot()));
+    if (!measured && !signal?.aborted) retire();
     throw error;
   }
 }
@@ -179,7 +180,7 @@ export async function withClaudeDiagnostics<T>(
 // Only revisit a slot already measured by the local operator. The standing
 // policy covers the two isolated checks only. Never call dedicatedSignals.
 export function watchClaudeDiagnostics(db: Db) {
-  const location = slot();
+  const location = claudeSlot();
   return watchDiagnostics(
     db,
     installationQuery(location),
