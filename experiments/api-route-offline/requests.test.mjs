@@ -143,7 +143,10 @@ test("unpriced operations are refused and an underestimated charge remains fully
 // Read-only comparison with the existing meter protocol. Simulated definitive
 // amounts below are deliberately distinct from provider token estimates.
 const sample = (patch = {}) => ({ id: "turn", source: "api", currency: "USD", kind: "estimate", cents: 17, at: Date.now(), ...patch });
-test("meter rejects stale estimates, wrong attribution and missing usage", async () => {
+test("meter rejects stale estimates, wrong attribution and missing usage", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const fresh = sample({ at: Date.now() - 9999 });
+  assert.deepEqual(await readMeter({ read: async () => fresh }, "turn", "api"), fresh);
   for (const patch of [{ at: Date.now() - 10000 }, { id: "other" }, { source: "credits" }, { currency: "other" }, { cents: undefined }, { cents: -1 }]) {
     assert.equal(await readMeter({ read: async () => sample(patch) }, "turn", "api"), undefined);
   }
