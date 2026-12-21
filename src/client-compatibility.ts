@@ -14,7 +14,7 @@ export interface ClientAdapter {
   readonly binary: string;
   readonly publisher: string;
   readonly product?: string;
-  locate(): Promise<string | undefined>;
+  locate(signal: AbortSignal): Promise<string | undefined>;
   // Exact signed-out command, never an inherited environment or arguments
   // supplied by a user. The result is *only* evidence for that command.
   version?: {
@@ -73,95 +73,100 @@ export async function inspectClient(
   const retire = lifecycle.onDiscoveryFailure(query);
   let measured = false;
   try {
-    const path = await adapter.locate();
+    signal.throwIfAborted();
+    const path = await adapter.locate(signal);
     if (!path || !/^[a-z]:\\/i.test(path) || basename(path).toLowerCase() !== adapter.binary) throw Error("Native installation unavailable.");
     signal.throwIfAborted();
     const parent = checks.parent(dirname(path));
-    return await checks.measure(path, async (image) => {
-      if (image.exe !== path || image.publisher !== adapter.publisher || (adapter.product && image.product !== adapter.product))
-        throw Error("Unverified installation.");
-      const current = () => !signal.aborted && image.current() && parent.current();
-      const fileVersion = numeric.test(image.version) ? image.version : null;
-      const profile = {
-        ...location,
-        id: "offline-image",
-        harnessVersion: fileVersion ?? "unreported",
-        build: image.sha256,
-        installationIdentity: digest(path, parent.id, image.identity, image.publisher, image.product, image.version),
-        executionEnvironment: "Windows x64",
-        configuration: "signed file/1",
-        destination: "disposable local files",
-        disclosure: "no client execution",
-      };
-      const selected = async () => {
-        if (!current() || (await adapter.locate()) !== path || !current()) throw Error("Changed installation.");
-      };
-      await selected();
-      measured = true;
-      const result = await lifecycle.refresh({
-        profile,
-        current,
-        checks: [
-          {
-            operation: "image-x64",
-            contract: "signed-pe32plus/1",
-            run: async () => {
-              const ok = await checks.layout(image);
-              await selected();
-              return ok;
+    return await checks.measure(
+      path,
+      async (image) => {
+        if (image.exe !== path || image.publisher !== adapter.publisher || (adapter.product && image.product !== adapter.product))
+          throw Error("Unverified installation.");
+        const current = () => !signal.aborted && image.current() && parent.current();
+        const fileVersion = numeric.test(image.version) ? image.version : null;
+        const profile = {
+          ...location,
+          id: "offline-image",
+          harnessVersion: fileVersion ?? "unreported",
+          build: image.sha256,
+          installationIdentity: digest(path, parent.id, image.identity, image.publisher, image.product, image.version),
+          executionEnvironment: "Windows x64",
+          configuration: "signed file/1",
+          destination: "disposable local files",
+          disclosure: "no client execution",
+        };
+        const selected = async () => {
+          if (!current() || (await adapter.locate(signal)) !== path || !current()) throw Error("Changed installation.");
+        };
+        await selected();
+        measured = true;
+        const result = await lifecycle.refresh({
+          profile,
+          current,
+          checks: [
+            {
+              operation: "image-x64",
+              contract: "signed-pe32plus/1",
+              run: async () => {
+                const ok = await checks.layout(image);
+                await selected();
+                return ok;
+              },
             },
-          },
-          {
-            operation: "stage-integrity",
-            contract: "exclusive-copy-sha256/1",
-            run: async () => {
-              const ok = await checks.stage(image);
-              await selected();
-              return ok;
+            {
+              operation: "stage-integrity",
+              contract: "exclusive-copy-sha256/1",
+              run: async () => {
+                const ok = await checks.stage(image, signal);
+                await selected();
+                return ok;
+              },
             },
+          ],
+        });
+        await selected();
+        const report: CompatibilityReport = {
+          provider: adapter.provider,
+          channel: adapter.channel,
+          sha256: image.sha256,
+          fileVersion,
+          imageX64: result("image-x64"),
+          stageIntegrity: result("stage-integrity"),
+          isolatedVersion: null,
+        };
+        if (requestedDigest === undefined) return report;
+        const contract = adapter.version;
+        const allowed = () => requestedDigest === image.sha256 && result("image-x64") && result("stage-integrity");
+        if (!contract || !allowed()) throw Error("No matching isolated check authorization.");
+        // No startup or scheduled scan enters this path. Use only a freshly
+        // measured, explicitly requested image and an isolated signed-out copy.
+        report.isolatedVersion = await lifecycle.version(
+          {
+            ...profile,
+            harness: adapter.channel + "/version",
+            id: "offline-version",
+            executionEnvironment: "Windows x64 AppContainer",
+            installationIdentity: digest(profile.installationIdentity, result.generation),
+            configuration: "empty home/1",
+            destination: "isolated --version",
+            disclosure: "no login, prompt or external network",
           },
-        ],
-      });
-      await selected();
-      const report: CompatibilityReport = {
-        provider: adapter.provider,
-        channel: adapter.channel,
-        sha256: image.sha256,
-        fileVersion,
-        imageX64: result("image-x64"),
-        stageIntegrity: result("stage-integrity"),
-        isolatedVersion: null,
-      };
-      if (requestedDigest === undefined) return report;
-      const contract = adapter.version;
-      const allowed = () => requestedDigest === image.sha256 && result("image-x64") && result("stage-integrity");
-      if (!contract || !allowed()) throw Error("No matching isolated check authorization.");
-      // No startup or scheduled scan enters this path. Use only a freshly
-      // measured, explicitly requested image and an isolated signed-out copy.
-      report.isolatedVersion = await lifecycle.version(
-        {
-          ...profile,
-          harness: adapter.channel + "/version",
-          id: "offline-version",
-          executionEnvironment: "Windows x64 AppContainer",
-          installationIdentity: digest(profile.installationIdentity, result.generation),
-          configuration: "empty home/1",
-          destination: "isolated --version",
-          disclosure: "no login, prompt or external network",
-        },
-        contract.revision,
-        allowed,
-        async (valid) => {
-          const { code, output } = await checks.probe({ ...image, current: valid }, contract.environment, ["--version"], undefined, signal);
-          await selected();
-          const version = code === 0 && output.length <= 256 ? contract.parse(output.trim()) : undefined;
-          if (!version || !numeric.test(version) || (fileVersion && fileVersion !== version && fileVersion !== version + ".0"))
-            throw Error("Unverified version output.");
-          return version;
-        },
-      );
-      return report;
-    });
+          contract.revision,
+          allowed,
+          async (valid) => {
+            const { code, output } = await checks.probe({ ...image, current: valid }, contract.environment, ["--version"], undefined, signal);
+            await selected();
+            const version = code === 0 && output.length <= 256 ? contract.parse(output.trim()) : undefined;
+            if (!version || !numeric.test(version) || (fileVersion && fileVersion !== version && fileVersion !== version + ".0"))
+              throw Error("Unverified version output.");
+            return version;
+          },
+        );
+        return report;
+      },
+      signal,
+    );
   } catch (error) {
     if (!measured && !signal.aborted) retire();
     throw error;
@@ -173,8 +178,9 @@ export function watchClients(db: Db, adapters: readonly ClientAdapter[], inspect
     const passive = watchDiagnostics(
       db,
       installationQuery(slot(adapter)),
-      async () => {
-        const path = await adapter.locate().catch(() => undefined);
+      async (signal) => {
+        const path = await adapter.locate(signal).catch(() => undefined);
+        if (signal.aborted) return;
         const file = path && identity(path);
         return file && digest(path, file);
       },

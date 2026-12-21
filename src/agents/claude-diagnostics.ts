@@ -161,19 +161,23 @@ export async function withClaudeDiagnostics<T>(
   const retire = lifecycle.onDiscoveryFailure(installationQuery(claudeSlot()));
   let measured = false;
   try {
-    return await withWindowsImage(claudeSlot().installation, async (image) => {
-      signal?.throwIfAborted();
-      const candidate = claudeCandidate({ ...image, current: () => !signal?.aborted && image.current() }, (i, env, args, input) =>
-        isolatedCheck(i, env, args, input, signal),
-      );
-      measured = true;
-      const verified = await lifecycle.refresh(candidate);
-      const qualify = async () => {
-        if (!verified("account-status") || !verified("quota-read")) throw Error("Diagnostic evidence unavailable.");
-        return { exe: image.exe, build: { sha256: image.sha256 } };
-      };
-      return use({ version: candidate.profile.harnessVersion, status: verified("account-status"), quota: verified("quota-read") }, qualify);
-    });
+    return await withWindowsImage(
+      claudeSlot().installation,
+      async (image) => {
+        signal?.throwIfAborted();
+        const candidate = claudeCandidate({ ...image, current: () => !signal?.aborted && image.current() }, (i, env, args, input) =>
+          isolatedCheck(i, env, args, input, signal),
+        );
+        measured = true;
+        const verified = await lifecycle.refresh(candidate);
+        const qualify = async () => {
+          if (!verified("account-status") || !verified("quota-read")) throw Error("Diagnostic evidence unavailable.");
+          return { exe: image.exe, build: { sha256: image.sha256 } };
+        };
+        return use({ version: candidate.profile.harnessVersion, status: verified("account-status"), quota: verified("quota-read") }, qualify);
+      },
+      signal,
+    );
   } catch (error) {
     if (!measured && !signal?.aborted) retire();
     throw error;

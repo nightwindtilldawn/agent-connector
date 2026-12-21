@@ -88,6 +88,43 @@ test("a new provider qualifies passive operations and a separately requested ver
   assert.ok(rows.every((row) => row.validUntil !== null && row.evidence && !JSON.stringify(row).includes("mock")));
 });
 
+test("engine shutdown cancels pending package discovery and measurement before waiting for cleanup", async (t) => {
+  for (const step of ["lookup", "measurement"]) {
+    const f = sample(t);
+    const started = Promise.withResolvers<void>();
+    let closed = false;
+    const pending = async (signal: AbortSignal) => {
+      started.resolve();
+      await new Promise<void>((resolve) => signal.addEventListener("abort", () => resolve(), { once: true }));
+      await settle();
+      closed = true;
+      signal.throwIfAborted();
+    };
+    if (step === "lookup")
+      f.adapter.locate = async (signal) => {
+        await pending(signal);
+        return undefined;
+      };
+    else
+      f.checks.measure = async (_exe, _use, signal) => {
+        assert.ok(signal);
+        await pending(signal);
+        throw Error("stopped");
+      };
+    const stop = watchClients(
+      f.db,
+      [f.adapter],
+      (db, a, signal) => inspectClient(db, a, signal, undefined, f.checks),
+      () => f.machine.id,
+    );
+    await started.promise;
+    await stop();
+    assert.equal(closed, true);
+    assert.equal(f.counts.stage, 0);
+    assert.equal(f.registry.list({ kind: "route-capability" }).length, 0);
+  }
+});
+
 test("startup, replacement, package move and periodic refresh use the adapter without any client invocation", async (t) => {
   const f = sample(t);
   t.mock.timers.enable({ apis: ["setInterval"] });
