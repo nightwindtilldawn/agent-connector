@@ -19,6 +19,7 @@ export interface ExecutionProfileView {
   destination: string;
   disclosure: string;
   consented: boolean;
+  supervised?: true;
   canCheck: boolean;
   editable: boolean;
   revision: string | null;

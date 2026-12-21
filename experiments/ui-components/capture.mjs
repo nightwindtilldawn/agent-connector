@@ -11,7 +11,7 @@
 // It writes <label>-<theme>-<width>-<page>.png for light and dark, at a wide and a narrow window, and runs the
 // keyboard and layout checks in window.cjs. Paths under the user's profile are shown as %USERPROFILE%.
 import { spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { randomBytes, randomUUID } from "node:crypto";
@@ -48,7 +48,9 @@ const { BindLimiter, Grants } = await import("../../src/messaging/grants.ts");
 const { Messenger } = await import("../../src/messaging/messenger.ts");
 const { PolicyStore } = await import("../../src/messaging/policy.ts");
 const { SessionMemory } = await import("../../src/knowledge/session-memory.ts");
-const { SessionLauncher } = await import("../../src/session-launcher.ts");
+const { LaunchSlot, SessionLauncher } = await import("../../src/session-launcher.ts");
+const { Billing } = await import("../../src/billing.ts");
+const { scriptedGrokSessionLauncher } = await import("../../src/grok-native-session.ts");
 const { LimitStore } = await import("../../src/session-limits.ts");
 const { GROK_LAUNCH } = await import("../../src/grok-managed.ts");
 const { FxRates } = await import("../../src/fx.ts");
@@ -65,7 +67,7 @@ mkdirSync(project);
 const projects = new Projects(db);
 if (!projects.register(project).ok) throw Error("The example project did not register.");
 // Two providers for Usage & Billing to list. Neither has sessions, delivery or replies: nothing connects as either.
-const integrations = new Integrations().register({ id: "codex", name: "Codex" }).register({ id: "claude", name: "Claude Code" });
+const integrations = new Integrations({billing:new Billing(db)}).register({ id: "codex", name: "Codex" }).register({ id: "claude", name: "Claude Code" });
 const access = new AgentAccess(db);
 const tools = new AgentTools();
 const agentKey = randomBytes(32).toString("hex");
@@ -83,6 +85,12 @@ const { ExecutionProfile } = await import("../../src/execution-profile.ts");
 const { AuditLog } = await import("../../src/messaging/audit.ts");
 const { Registry } = await import("../../src/registry/registry.ts");
 const registry = new Registry(db);
+// Exercise billing discovery without enrolling a queue or saving a decision.
+const {launcher:ownerPreview} = scriptedGrokSessionLauncher({
+  db,registry,integrations,slot:new LaunchSlot(),funding:"provider",changed(){},
+  identity:{account:"example",tenant:"personal",signIn:"preview",workspace:realpathSync.native(project),
+    model:"grok-4.7",installationIdentity:"preview",build:"example",configuration:"text only",destination:"In-memory ACP responder"},
+},{transport:"scripted",read(){},authenticated(){return false;},attach(){throw Error("No preview startup.");},async stop(){}});
 const sample = localDescriptor("C:\\Example\\Grok Build\\grok.exe", "preview");
 const inertCheck = () => ({ ready: Promise.resolve(), key: () => undefined, ended: () => false, async stop() {}, release() {} });
 const offline = new SessionLauncher(
@@ -134,7 +142,7 @@ const server = startServer({
   engine,
   requests: new Requests(),
   webDir: resolve(args.web),
-  launchers: [launcher, offline],
+  launchers: [launcher, offline, ownerPreview],
   // Two synthetic integrations, so Project Trusted has providers to show. Nothing connects as either.
   sessionMemory: new SessionMemory(db, () => engine.emit("change"), () => [
     { agent: "codex", name: "Codex", profile: "codex-preview", recipient: "Synthetic Codex thread and local client" },

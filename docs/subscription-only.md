@@ -24,6 +24,7 @@ To revoke, select Subscription Only on that provider and save. Restoring inherit
 |---|---|
 | Codex and Claude Code native messages and replies, retries, held releases and native fallback | Provider Managed only, per receiving provider. Existing permissions still apply. |
 | Queued Codex question answer | Requires Codex Provider Managed. Skip remains available. |
+| [Trusted Local Grok scripted rehearsal](../experiments/grok-acp/authenticated-offline.md) | Offline fixtures exercise desktop-owner launch and messages under a separate Provider Managed override, or an independently qualified Subscription Only route. No hosted transport. |
 | DeepSeek and Antigravity native turns, Claude memory bootstrap and tasks, hosted Managed Grok | Blocked in all four modes. The old supervised Grok file and switch cannot authorize execution. |
 | Inspect sessions, collect an existing pull reply, stop, dismiss, withdraw trust | Existing access and retention rules continue. Answering a live permission hook can let an existing external turn continue. |
 

@@ -66,7 +66,7 @@ export class ExecutionProfile {
   private readonly audit: AuditLog;
   private revision = randomUUID();
   private options?: ExecutionOptions;
-  private readonly includedOnly: boolean;
+  private readonly supervised: boolean;
   private readonly check?: (authorized: () => boolean) => OwnedSession;
 
   constructor(
@@ -74,10 +74,10 @@ export class ExecutionProfile {
     registry: Registry,
     audit: AuditLog,
     check?: (authorized: () => boolean) => OwnedSession,
-    mode?: "included-only",
+    mode?: "supervised",
   ) {
-    this.includedOnly = mode === "included-only";
-    if (this.includedOnly && check) throw Error("A local check cannot qualify subscription usage.");
+    this.supervised = mode === "supervised";
+    if (this.supervised && check) throw Error("A local check cannot qualify native billing.");
     this.check = check;
     this.descriptor = Object.freeze({ ...descriptor });
     if (bindings.some((key) => typeof this.descriptor[key] !== "string" || !this.descriptor[key].trim())) throw Error("Incomplete execution profile.");
@@ -89,7 +89,7 @@ export class ExecutionProfile {
     const { kind, subject, scope } = profileQuery(this.descriptor, operation);
     try {
       const result = this.registry.verify({ kind, subject, scope, dimension: "qualification" });
-      if (this.includedOnly && result === "confirmed") {
+      if (this.supervised && result === "confirmed") {
         const evidence = this.registry.resolve({ kind, subject, scope, field: "qualification" });
         if (
           evidence.status !== "resolved" ||
@@ -110,13 +110,25 @@ export class ExecutionProfile {
 
   private selected(operation: ExecutionCapability) {
     if (!this.options) return false;
-    if (operation === "billing") return this.includedOnly;
+    if (operation === "billing") return this.supervised;
     const choice = optional.find((key) => key === operation);
     return choice ? this.options[choice] : core.some((key) => key === operation);
   }
 
   private required() {
-    return this.includedOnly ? [...core, "billing" as const] : core;
+    return this.supervised ? [...core, "billing" as const] : core;
+  }
+
+  /** End only the decision held by this supervised launch. Never withdraw a newer owner choice. */
+  endSupervised(revision: string) {
+    if (!this.supervised || this.revision !== revision || !this.options) return;
+    this.options = undefined;
+    this.revision = randomUUID();
+    try {
+      this.audit.record({ kind: "system", component: "launcher" }, "execution-profile", subject(this.descriptor), "expired");
+    } catch {
+      // A failed audit must never preserve consent or prevent shutdown.
+    }
   }
 
   /** Admission for new effects only. Never gate Stop or teardown on consent. */
@@ -155,6 +167,7 @@ export class ExecutionProfile {
       configuration: desktopOwner ? configuration : null,
       build: desktopOwner ? build : null,
       consented: !!this.options,
+      ...(this.supervised && { supervised: true as const }),
       canCheck:
         desktopOwner &&
         !!this.check &&
@@ -224,7 +237,7 @@ export class ExecutionProfile {
       const options = { ...raw.options };
       if (!this.required().every((key) => this.qualification(key) === "confirmed"))
         return deny("Required capabilities have not qualified for this installation.");
-      if (this.includedOnly && optional.some((key) => options[key])) return deny("This supervised profile accepts owner text only.");
+      if (this.supervised && optional.some((key) => options[key])) return deny("This supervised profile accepts owner text only.");
       if (optional.some((key) => options[key] && this.qualification(key) !== "confirmed")) return deny("A selected capability has not qualified.");
       record("accepted", JSON.stringify(options));
       this.options = options;

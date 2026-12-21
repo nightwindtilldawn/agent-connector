@@ -89,6 +89,27 @@ app
           await run(`document.querySelector('#settings-tab-${page}').click()`);
           await sleep(page === "agents" ? 1500 : 700);
           await shot(`${LABEL}-${theme}-${size}-${page}`);
+          if (page === "billing") {
+            const form = "document.querySelector('[aria-labelledby=grok-inherit]').closest('form')";
+            await wait("document.querySelector('[aria-labelledby=grok-inherit]')", "owner launcher billing discovery");
+            await run(`${form}.closest('details').open = true; ${form}.querySelector('[aria-labelledby=grok-inherit]').click(); void 0`);
+            await wait("document.querySelector('[aria-labelledby=grok-mode]')");
+            await run("document.querySelector('[aria-labelledby=grok-mode]').click(); void 0");
+            await wait("document.querySelector('select[aria-labelledby=grok-enforcement] option[value=provider]')");
+            await run(`(() => {
+              const s = ${form}.querySelector('select');
+              s.value = 'provider'; s.dispatchEvent(new Event('change', {bubbles:true}));
+            })()`);
+            const consent = `${form}.querySelector('input[type=checkbox]')`;
+            const save = `${form}.querySelector('button[type=submit]')`;
+            await wait(`${consent} && ${save}?.disabled && ${form}.innerText.includes('automatic refills')`, "unchecked charge acceptance");
+            await run(`${save}.scrollIntoView({block:'end'}); void 0`);
+            await shot(`${LABEL}-${theme}-${size}-provider-managed`);
+            await run(`${consent}.click(); void 0`);
+            await wait(`!${save}.disabled`, "explicit consent enables Save");
+            await run(`${consent}.click(); void 0`);
+            await wait(`${save}.disabled`, "clearing consent disables Save");
+          }
           if (page === "agents") {
             const profileCard = "document.querySelector('#settings-panel [aria-label=\"Grok Build · Trusted Local\"]')";
             if (await run(profileCard + " !== null")) {
