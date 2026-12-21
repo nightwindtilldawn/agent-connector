@@ -415,6 +415,19 @@ function claudeRegistry(): RegistryEntries {
   return entries;
 }
 
+// The ordinary presence view tolerates old rows without a start time. Before
+// any authenticated review diagnostic require one fresh, unambiguous process.
+export async function claudeReviewRecipient(session: string, lookup = lookUpStartTimesAsync) {
+  const entries = claudeRegistry();
+  const rows = entries.filter((v) => v.sessionId === session);
+  if (entries.incomplete || rows.length !== 1) return;
+  const { pid, procStart } = rows[0];
+  if (!Number.isSafeInteger(pid) || pid <= 0 || typeof procStart !== "string" || !/^\d+$/.test(procStart)) return;
+  const process = (await lookup([pid]))?.get(pid);
+  if (!process?.path || win32.basename(process.path).toLowerCase() !== "claude.exe" || !sameStart(procStart, process.start)) return;
+  return JSON.stringify([pid, process.start, process.path]);
+}
+
 const toProcess = (v: RegistryEntry): ClaudeProcess => ({
   pid: v.pid,
   sessionId: v.sessionId,

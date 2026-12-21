@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
-import { claudeReviewSignals } from "../src/agents/claude-review.ts";
+import { claudeReviewSignals, guardedDiagnostic } from "../src/agents/claude-review.ts";
 import { Billing } from "../src/billing.ts";
 import { openDb } from "../src/db.ts";
 import { profileQuery } from "../src/execution-profile.ts";
@@ -8,6 +8,48 @@ import { Registry } from "../src/registry/registry.ts";
 import { subscriptionReview, type ReviewTarget, type ReviewObservation, type ReviewRoute } from "../src/review-preflight.ts";
 import { startJsonProcess } from "../src/quotas.ts";
 import { requestClaudeUsage } from "../src/agents/claude-quota.ts";
+
+test("Claude diagnostic starts no authenticated client for missing recipients or unknown builds", async () => {
+  let launches = 0;
+  const read = async () => {
+    launches++;
+  };
+  const unavailable = async (): Promise<never> => {
+    throw Error("private");
+  };
+  const qualified = async () => ({ exe: "approved", build: { sha256: "pin" } });
+  assert.equal((await guardedDiagnostic(async () => undefined, qualified, read)).reason, "session-unverified");
+  assert.equal((await guardedDiagnostic(unavailable, qualified, read)).reason, "session-unverified");
+  assert.equal((await guardedDiagnostic(async () => "live", unavailable, read)).reason, "unqualified-executable");
+  let n = 0;
+  await guardedDiagnostic(async () => (++n === 1 ? "live" : "changed"), qualified, read);
+  n = 0;
+  await guardedDiagnostic(
+    async () => "live",
+    async () => (++n === 1 ? qualified() : { exe: "replacement", build: { sha256: "other" } }),
+    read,
+  );
+  assert.equal(launches, 0);
+});
+
+test("each later diagnostic call rechecks its executable before it can run", async () => {
+  const pin = { exe: "approved", build: { sha256: "pin" } };
+  let current = pin;
+  let launches = 0;
+  const result = await guardedDiagnostic(
+    async () => "live",
+    async () => current,
+    async (check) => {
+      await check();
+      launches++;
+      current = { exe: "approved", build: { sha256: "other" } };
+      await check();
+      launches++;
+    },
+  );
+  assert.equal(launches, 1);
+  assert.equal(result.reason, "diagnostic-or-binding-unavailable");
+});
 
 const target: ReviewTarget = {
   operation: "review-1",

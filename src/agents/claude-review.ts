@@ -5,8 +5,8 @@ import { mkdtemp, mkdir, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
-import { claudeSessionsVerified } from "../live.ts";
-import { installedClaudeExecutable, isolatedClaudeEnvironment, QUALIFIED_CLAUDE_BUILDS } from "../knowledge/claude-read-launch.ts";
+import { claudeReviewRecipient } from "../live.ts";
+import { qualifiedClaudeExecutable, isolatedClaudeEnvironment } from "../knowledge/claude-read-launch.ts";
 import { dedicatedConfigDir, personalSubscription, subscriptionReadSettings } from "../knowledge/claude-subscription.ts";
 import { startJsonProcess } from "../quotas.ts";
 import { subscriptionGaps } from "../review-preflight.ts";
@@ -60,9 +60,8 @@ async function removeScratch(parent: string, root: string) {
   await rm(root, { recursive: true, maxRetries: 3 });
 }
 
-async function dedicatedSignals() {
+async function dedicatedSignals(checkedExecutable: () => Promise<string>) {
   const config = await dedicatedConfigDir();
-  const { exe, sha256 } = await installedClaudeExecutable();
   const parent = await realpath(tmpdir());
   const root = await mkdtemp(join(parent, "ac-review-read-"));
   try {
@@ -77,14 +76,19 @@ async function dedicatedSignals() {
       "--settings",
       JSON.stringify({ ...subscriptionReadSettings(true), disableAllHooks: true }),
     ];
+    const checked = async () => {
+      if ((await dedicatedConfigDir()) !== config) throw Error();
+      return checkedExecutable();
+    };
     const status = async (): Promise<Status> =>
       JSON.parse(
-        (await promisify(execFile)(exe, [...flags, "auth", "status", "--json"], { env, cwd, windowsHide: true, timeout: 15000, maxBuffer: 65536 })).stdout,
+        (await promisify(execFile)(await checked(), [...flags, "auth", "status", "--json"], { env, cwd, windowsHide: true, timeout: 15000, maxBuffer: 65536 }))
+          .stdout,
       );
     const before = await status();
     if (!personalSubscription(before)) return { authenticated: false };
     const proc = startJsonProcess(
-      [exe],
+      [await checked()],
       [
         ...flags,
         "--no-session-persistence",
@@ -107,9 +111,8 @@ async function dedicatedSignals() {
     try {
       const response = await requestClaudeUsage(proc);
       const after = await status();
-      const current = await installedClaudeExecutable();
-      if (current.sha256 !== sha256 || current.exe !== exe || (await dedicatedConfigDir()) !== config) throw Error();
-      return { registeredReadBuild: QUALIFIED_CLAUDE_BUILDS.some((b) => b.sha256 === sha256), ...claudeReviewSignals(before, after, response) };
+      await checked();
+      return { registeredReadBuild: true, ...claudeReviewSignals(before, after, response) };
     } finally {
       proc.close();
     }
@@ -118,21 +121,37 @@ async function dedicatedSignals() {
   }
 }
 
-export async function diagnoseClaudeReview(session: string) {
-  const check = async () => {
-    const view = await claudeSessionsVerified();
-    return view.incomplete ? undefined : view.live.get(session)?.pid;
+export async function guardedDiagnostic(
+  recipient: () => Promise<string | undefined>,
+  qualify: () => Promise<{ exe: string; build: { sha256: string } }>,
+  read: (checkedExecutable: () => Promise<string>) => Promise<unknown>,
+) {
+  const original = await recipient().catch(() => undefined);
+  if (!original) return { reason: "session-unverified" };
+  const pin = await qualify().catch(() => undefined);
+  if (!pin) return { reason: "unqualified-executable" };
+  const checked = async () => {
+    const current = await qualify();
+    if (current.exe !== pin.exe || current.build.sha256 !== pin.build.sha256 || (await recipient()) !== original) throw Error();
+    return pin.exe;
   };
-  const pid = await check().catch(() => undefined);
-  const dedicated = await dedicatedSignals().catch(() => ({ unavailable: true }));
-  const running = !!pid && pid === (await check().catch(() => undefined));
+  try {
+    await checked();
+    const dedicated = await read(checked);
+    await checked();
+    return { reason: "queue-cannot-bind-execution", dedicated };
+  } catch {
+    return { reason: "diagnostic-or-binding-unavailable" };
+  }
+}
+
+export async function diagnoseClaudeReview(session: string) {
+  const result = await guardedDiagnostic(() => claudeReviewRecipient(session), qualifiedClaudeExecutable, dedicatedSignals);
   return {
-    running,
-    dedicated,
+    ...result,
     // The plugin queues after handoff. It has no at-execution auth or billing callback.
     sessionAuthentication: "unverified",
     paidFallback: "unverified",
-    reason: running ? "queue-cannot-bind-execution" : "session-unverified",
     dedicatedReason: "no-operation-bound-subscription-proof",
   };
 }
