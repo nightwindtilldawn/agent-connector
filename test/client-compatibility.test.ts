@@ -1,7 +1,8 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { setImmediate as settle } from "node:timers/promises";
-import { readFileSync, ReadStream, WriteStream, existsSync, writeFileSync, mkdtempSync, unlinkSync, rmdirSync } from "node:fs";
+import { readFileSync, ReadStream, WriteStream, existsSync, writeFileSync, mkdtempSync, unlinkSync, rmdirSync, realpathSync } from "node:fs";
+import { directoryId } from "../src/messaging/project-consent.ts";
 import { tmpdir } from "node:os";
 import { join, dirname, basename } from "node:path";
 import { checkStaging } from "../src/windows-check.ts";
@@ -131,15 +132,20 @@ test("engine shutdown cancels pending package discovery and measurement before w
 for (const step of ["copy", "hash"])
   test("shutdown drains stalled " + step + " and removes staging before returning", { skip: process.platform !== "win32", timeout: 20000 }, async (t) => {
     const f = sample(t);
-    const dir = mkdtempSync(join(tmpdir(), "ac-fixture-"));
+    const dir = mkdtempSync(join(realpathSync.native(tmpdir()), "ac-fixture-"));
     const path = join(dir, "sample.exe");
     writeFileSync(path, "synthetic only");
     t.after(() => {
       unlinkSync(path);
       rmdirSync(dir);
     });
+    // Resolve the cold Windows volume probe outside the stream mocks. A
+    // busy runner can time out the first PowerShell process. Never retry
+    // staging itself or skip any assertion when the volume is unavailable.
+    assert.ok(directoryId(dir) ?? directoryId(dir), "fixture requires a verified local NTFS volume");
     f.machine.file = path;
     f.checks.stage = checkStaging;
+    const earlyExit = Promise.withResolvers<never>();
     const opened = Promise.withResolvers<string>(),
       stalled = Promise.withResolvers<ReadStream>();
     const emit = WriteStream.prototype.emit;
@@ -158,11 +164,21 @@ for (const step of ["copy", "hash"])
     const stop = watchClients(
       f.db,
       [f.adapter],
-      (db, a, signal) => inspectClient(db, a, signal, undefined, f.checks),
+      (db, a, signal) =>
+        inspectClient(db, a, signal, undefined, f.checks).then(
+          (report) => {
+            earlyExit.reject(Error("Staging returned before the deliberate stall"));
+            return report;
+          },
+          (error) => {
+            if (!signal.aborted) earlyExit.reject(error);
+            throw error;
+          },
+        ),
       () => f.machine.id,
     );
     try {
-      const [scratch, input] = await Promise.all([opened.promise, stalled.promise]);
+      const [scratch, input] = await Promise.race([Promise.all([opened.promise, stalled.promise]), earlyExit.promise]);
       assert.ok(existsSync(scratch));
       const start = Date.now();
       await stop();
