@@ -55,6 +55,8 @@ import {
   type DotTone,
 } from "./ui/index.ts";
 
+import { pluginLine } from "./deepseek-plugin.ts";
+
 type Theme = "system" | "light" | "dark";
 const THEMES: Array<[Theme, string]> = [
   ["system", "System"],
@@ -641,13 +643,6 @@ const TRUST: Record<NonNullable<HookStatus["trust"]>, [DotTone, string]> = {
   unknown: ["neutral", "Unknown"],
 };
 
-const PLUGIN: Record<Integrations["deepseekPlugin"]["state"], [DotTone, string]> = {
-  installed: ["success", "Installed"],
-  outdated: ["warning", "Older version: reinstall"],
-  off: ["off", "Not installed"],
-  "no-harness": ["off", "DeepSeek Harness isn't on this PC"],
-};
-
 /**
  * Every agent, one card each, the same layout; only what each supports. Entering the page reads every agent's
  * state; the refresh button in the header reads it again. A refresh only replaces what the engine reports: what
@@ -734,8 +729,7 @@ function Agents({
       : integrations.claudePlugin.installed
         ? ["success", "Installed"]
         : ["off", "Not installed"];
-  const dsh = integrations ? PLUGIN[integrations.deepseekPlugin.state] : (["neutral", "Checking…"] as [DotTone, string]);
-  const dshInstalled = integrations?.deepseekPlugin.state === "installed" || integrations?.deepseekPlugin.state === "outdated";
+  const dsh = integrations ? pluginLine(integrations.deepseekPlugin.diagnostic) : (["neutral", "Checking…"] as const);
 
   return (
     <div className="ui-page">
@@ -820,20 +814,19 @@ function Agents({
         name="DeepSeek Harness"
         warn={dsh[0] === "warning"}
         states={<StatusItem tone={dsh[0]} label="Agent Connector plugin" value={dsh[1]} />}
-        approvalsNote={
-          dshInstalled
-            ? "Permission requests and questions show here while the plugin is installed."
-            : "Permission requests and questions show here once the plugin is installed (see Integration details)."
-        }
+        approvalsNote="Permission requests and questions need a running plugin. Its loaded version is unverified."
         can={["Sessions and balance", "Permission requests and questions (plugin)", "Replies (plugin)"]}
         details={
           <>
             <p>
-              One plugin brings permission requests, questions and replies. Installing adds one marked row to the Harness's patch file, which loads the plugin
-              in every Harness window. Run the command once, and again after updating Agent Connector if this says to reinstall.
+              This checks the Connector plugin on disk. Harness updates are separate. Session activity cannot confirm which plugin version Harness loaded. Check
+              the marked entry and file permissions before reinstalling a missing or different plugin.
             </p>
             {integrations && (
               <>
+                <p>
+                  Connector build {integrations.deepseekPlugin.expected ?? "unknown"} · Configured build {integrations.deepseekPlugin.configured ?? "unknown"}
+                </p>
                 <CopyField label="Install command" value={integrations.deepseekPlugin.install} />
                 <CopyField label="Patch file" value={integrations.deepseekPlugin.file} />
               </>

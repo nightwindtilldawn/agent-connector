@@ -12,7 +12,7 @@
 //
 //   npm run dsh-plugin:install | dsh-plugin:remove | dsh-plugin:status
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { config } from "./config.ts";
 
@@ -36,7 +36,10 @@ const quoted = (s: string) => JSON.stringify(s);
 
 /** The row that loads the module, pointed at the shared folder. */
 export function block(file = pluginFile(), channel = dshChannelDir()) {
-  const id = `${ROW}-${pluginVersion()}-${hash(channel, 6)}`;
+  return managedBlock(file, channel, pluginVersion());
+}
+function managedBlock(file: string, channel: string, version: string) {
+  const id = `${ROW}-${version}-${hash(channel, 6)}`;
   return [START, "- insert:", `    - id: ${id}`, `      name: ${quoted(file)}`, "      config:", `        channel: ${quoted(channel)}`, END, ""].join("\n");
 }
 
@@ -94,23 +97,75 @@ function writePatch(text: string | null) {
 /** Where the row that loads the plugin goes, for Settings to show. */
 export const dshPatchPath = () => patchFile();
 
-/**
- * The plugin's state, for Settings: this version loaded (installed), an older
- * one (outdated: reinstall), none (off), or no Harness on this PC.
- */
-export function dshPluginState(): "installed" | "outdated" | "off" | "no-harness" {
-  if (!existsSync(config.dshHome)) return "no-harness";
-  let text: string | null = null;
+/** Passive disk evidence only. Never import a plugin or follow a path from YAML.
+ * Harness check-ins contain a host and time but no loaded module identity. */
+export function dshPluginReport() {
+  let expected: string | null = null;
+  let configured: string | null = null;
+  const report = <T extends string>(state: T) => ({ state, expected, configured, loaded: "unknown" as const });
+  let source: string;
   try {
-    text = readPatch();
-  } catch {} // unreadable: taken as no row
-  if (text?.includes(block())) return "installed";
-  return text?.includes(START) ? "outdated" : "off";
+    source = script();
+    expected = hash(source, 12);
+  } catch {
+    return report("source-unreadable");
+  }
+  let text: string;
+  try {
+    if (!statSync(config.dshHome).isDirectory()) return report("patch-unreadable");
+  } catch (e) {
+    return report((e as NodeJS.ErrnoException).code === "ENOENT" ? "no-harness" : "patch-unreadable");
+  }
+  try {
+    const patch = lstatSync(patchFile());
+    if (!patch.isFile() || patch.size > 1024 * 1024) return report("patch-unreadable");
+    text = readFileSync(patchFile(), "utf8").replace(/\r\n/g, "\n");
+  } catch (e) {
+    return report((e as NodeJS.ErrnoException).code === "ENOENT" ? "off" : "patch-unreadable");
+  }
+  const lines = text.split("\n");
+  const start = lines.indexOf(START);
+  const end = lines.indexOf(END);
+  if (start < 0 && end < 0 && !text.includes(ROW) && !/agent-connector-[a-f0-9]{12}\.mjs/.test(text)) return report("off");
+  if (start < 0 || end <= start || lines.lastIndexOf(START) !== start || lines.lastIndexOf(END) !== end) return report("mismatch");
+  const rest = [...lines.slice(0, start), ...lines.slice(end + 1)].join("\n");
+  // Only the generated block is understood here. Reject ambiguous document
+  // boundaries and non-list rows. Never certify unrelated YAML by substring.
+  if (rest.includes(ROW) || /agent-connector-[a-f0-9]{12}\.mjs/.test(rest)) return report("mismatch");
+  const other = rest.split("\n").filter((line) => line.trim() && !line.trimStart().startsWith("#"));
+  if (other.length && (!/^- /.test(other[0]) || other.some((line) => !/^(?:- | +\S)/.test(line)))) return report("mismatch");
+  const row = lines.slice(start, end + 1).join("\n");
+  configured = /^ {4}- id: agent-connector-plugin-([a-f0-9]{12})-[a-f0-9]{6}$/m.exec(row)?.[1] ?? null;
+  if (!configured) return report("mismatch");
+  // Compare the whole managed block, including channel, location and ID.
+  const name = (v: string) => `agent-connector-${v}.mjs`;
+  const file = join(pluginDir(), name(configured));
+  const canonical = managedBlock(file, dshChannelDir(), configured).trimEnd();
+  if (row !== canonical) return report("mismatch");
+  try {
+    if (!lstatSync(pluginDir()).isDirectory()) return report("file-unreadable");
+    const copy = lstatSync(file);
+    if (!copy.isFile() || copy.size > 1024 * 1024) return report("file-unreadable");
+    const bytes = readFileSync(file);
+    if (createHash("sha256").update(bytes).digest("hex").slice(0, 12) !== configured) return report("file-changed");
+    if (configured !== expected) return report("different");
+    if (!bytes.equals(Buffer.from(source))) return report("file-changed");
+    return report(other.length ? "other-rows" : "installed");
+  } catch (e) {
+    return report((e as NodeJS.ErrnoException).code === "ENOENT" ? "file-missing" : "file-unreadable");
+  }
+}
+
+/** Older Settings pages index a fixed table by state. Keep its keys stable,
+ * and send finer diagnostics separately. A hash does not imply older/newer. */
+export function dshPluginView() {
+  const { state: diagnostic, ...info } = dshPluginReport();
+  const state = diagnostic === "installed" || diagnostic === "no-harness" ? diagnostic : "off";
+  return { state, diagnostic, ...info } as const;
 }
 
 export function dshPluginInstalled(): boolean {
-  const text = readPatch();
-  return !!text && text.includes(block());
+  return dshPluginReport().state === "installed";
 }
 
 export function installDshPlugin(): string[] {
@@ -148,9 +203,8 @@ if (import.meta.main) {
   try {
     if (action === "install") for (const s of installDshPlugin()) console.log(s);
     else if (action === "remove") for (const s of removeDshPlugin()) console.log(s);
-    else console.log(`DeepSeek Harness plugin: ${dshPluginInstalled() ? "installed (this version)" : "not installed, or an older version"}`);
-    if (action === "install")
-      console.log("Running Harness windows reload it on their own; if a session still can't be reached in ~10 s, restart DeepSeek Harness.");
+    else console.log("Connector plugin on disk", dshPluginReport());
+    if (action === "install") console.log("Harness may reload the plugin. If a session is still unreachable after 10 seconds, restart DeepSeek Harness.");
   } catch (error) {
     console.error((error as Error).message);
     process.exit(1);
