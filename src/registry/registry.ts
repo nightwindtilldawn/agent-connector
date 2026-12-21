@@ -241,6 +241,22 @@ export class Registry {
     return dimensionState(r, options.maxAgeMs === undefined ? undefined : this.now() - options.maxAgeMs);
   }
 
+  // Bound the Settings history independently of the number of old builds.
+  // Re-resolve each selected exact key. Never use the sequence window as authority.
+  recentLocalKeys(kind: "installation" | "route-capability"): Query[] {
+    const field = kind === "installation" ? "installation" : "qualification";
+    const rows = this.db
+      .prepare("SELECT subject, scope FROM registry_observation WHERE account IS NULL AND kind = ? AND field = ? ORDER BY seq DESC LIMIT 128")
+      .all(kind, field);
+    const keys = new Map<string, Query>();
+    for (const row of rows) {
+      const scope = JSON.parse(String(row.scope)) as Scope;
+      if (Object.keys(scope).some((key) => key !== "harness" && key !== "harnessVersion")) continue;
+      keys.set(JSON.stringify([row.subject, row.scope]), { kind, field, subject: String(row.subject), scope });
+    }
+    return [...keys.values()];
+  }
+
   /**
    * Everything held: reference fields, facts of this installation, and the named account's facts. Facts of any
    * other account are never returned, and with no account named, no account's facts are.

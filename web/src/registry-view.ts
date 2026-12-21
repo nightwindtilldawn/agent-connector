@@ -1,5 +1,5 @@
 // The Capabilities page's wording (RegistrySettings.tsx): each recorded fact as a status line, in plain words.
-import type { RegistryCheckView, RegistryFactView, RegistryView } from "../../src/api-types.ts";
+import type { InstallationRecord, ClientCheckRecord, RegistryCheckView, RegistryFactView, RegistryView } from "../../src/api-types.ts";
 import { accountSignals } from "../../src/billing-types.ts";
 
 export const FACT_LABELS: Record<RegistryFactView["field"], string> = { plan: "Plan", signal: "Paid usage" };
@@ -11,6 +11,13 @@ export const CHECK_LABELS: Record<RegistryCheckView["dimension"], string> = {
   qualification: "Installation tested",
 };
 
+export function installationState(item: InstallationRecord, now: number) {
+  return item.state === "pending" && (item.pendingUntil === undefined || item.pendingUntil <= now) ? "unknown" : item.state;
+}
+export function offlineState(check: ClientCheckRecord, now: number) {
+  return check.state === "passed" && (check.expires === null || check.expires <= now) ? "expired" : check.state;
+}
+
 /** The clock keeps ticking even if the local registry cannot answer. */
 export function nextRecheck(view: RegistryView, now: number) {
   let next = Infinity;
@@ -18,6 +25,12 @@ export function nextRecheck(view: RegistryView, now: number) {
     for (const item of [...account.facts, ...account.checks]) {
       if (item.recheckAt !== undefined && item.recheckAt > now) next = Math.min(next, item.recheckAt);
     }
+  }
+  for (const item of view.clients?.installations ?? []) {
+    if (item.state === "pending" && item.pendingUntil !== undefined && item.pendingUntil > now) next = Math.min(next, item.pendingUntil);
+  }
+  for (const check of view.clients?.checks ?? []) {
+    if (check.state === "passed" && check.expires !== null && check.expires > now) next = Math.min(next, check.expires);
   }
   return next;
 }

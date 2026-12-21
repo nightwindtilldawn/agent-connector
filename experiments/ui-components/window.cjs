@@ -8,7 +8,7 @@ const { join } = require("node:path");
 
 const OUT = process.env.UI_PREVIEW_OUT;
 const LABEL = process.env.UI_PREVIEW_LABEL;
-const PAGES = ["general", "conversations", "notifications", "agents", "billing", "capabilities", "messaging", "knowledge"];
+const PAGES = process.env.UI_PREVIEW_COMPAT ? ["capabilities"] : ["general", "conversations", "notifications", "agents", "billing", "capabilities", "messaging", "knowledge"];
 const SIZES = { wide: [1100, 860], narrow: [600, 860] };
 
 app.setPath("userData", process.env.UI_PREVIEW_PROFILE);
@@ -76,6 +76,10 @@ app
     await w.loadURL(process.env.UI_PREVIEW_URL);
     await wait("document.querySelector('[aria-label=Settings]')", "the workbench");
     const failures = [];
+    if (process.env.UI_PREVIEW_COMPAT) {
+      w.webContents.debugger.attach("1.3");
+      await w.webContents.debugger.sendCommand("Emulation.setFocusEmulationEnabled", { enabled: true });
+    }
 
     for (const theme of process.env.UI_PREVIEW_SHOTS ? ["light", "dark"] : []) {
       for (const [size, [width, height]] of Object.entries(SIZES)) {
@@ -88,6 +92,23 @@ app
         for (const page of PAGES) {
           await run(`document.querySelector('#settings-tab-${page}').click()`);
           await sleep(page === "agents" ? 1500 : 700);
+          if (process.env.UI_PREVIEW_COMPAT) {
+            const card = "document.querySelector('[aria-label=\"Local compatibility\"]')";
+            await wait(card, "compatibility card");
+            const first = card + ".querySelector('summary')";
+            await run(first + ".focus()");
+            w.webContents.sendInputEvent({ type: "keyDown", keyCode: "Space" });
+            w.webContents.sendInputEvent({ type: "keyUp", keyCode: "Space" });
+            await wait(first + ".parentElement.open", "keyboard disclosure");
+            await run(card + ".querySelector('details details').open = true; void 0");
+            if (await run(card + ".scrollWidth > " + card + ".clientWidth + 1")) failures.push(theme + " " + size + " identity overflow");
+            await shot(`${LABEL}-${theme}-${size}-identity`);
+            await run(card + ".querySelector('details').open = false; void 0");
+            await run(card + ".querySelectorAll('details').forEach(d => { if (d.innerText.includes('Offline check history') || d.textContent.includes('Staged copy integrity')) d.open = true; })");
+            await wait(card + ".innerText.includes('Failed. Blocked.')", "failure advice");
+            const clipped = await run("[..." + card + ".querySelectorAll('.ui-status-value')].some(el => el.clientWidth && el.scrollWidth > el.clientWidth + 1)");
+            if (clipped) failures.push(theme + " " + size + " clipped compatibility advice");
+          }
           await shot(`${LABEL}-${theme}-${size}-${page}`);
           if (page === "billing") {
             const form = "document.querySelector('[aria-labelledby=grok-inherit]').closest('form')";
@@ -196,7 +217,7 @@ app
         w.webContents.sendInputEvent({ type: "keyUp", keyCode });
       };
       // An off-screen window never has the system's focus: emulate it, so keyboard focus is focus-visible as in the app.
-      w.webContents.debugger.attach("1.3");
+      if (!w.webContents.debugger.isAttached()) w.webContents.debugger.attach("1.3");
       await w.webContents.debugger.sendCommand("Emulation.setFocusEmulationEnabled", { enabled: true });
       const native = await run("'interestForElement' in HTMLButtonElement.prototype");
       // Every check in each theme, so the pictures of the tooltip and the failure notice show both.

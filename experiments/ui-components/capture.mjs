@@ -24,6 +24,7 @@ const { values: args } = parseArgs({
     web: { type: "string", default: "dist/web" },
     electron: { type: "string" },
     checks: { type: "boolean", default: false },
+    "compatibility-only": { type: "boolean", default: false },
     "checks-only": { type: "boolean", default: false },
   },
 });
@@ -85,6 +86,18 @@ const { ExecutionProfile } = await import("../../src/execution-profile.ts");
 const { AuditLog } = await import("../../src/messaging/audit.ts");
 const { Registry } = await import("../../src/registry/registry.ts");
 const registry = new Registry(db);
+if (args["compatibility-only"]) {
+  const { sample } = await import("../../test/fixtures/sample-client.ts");
+  const { inspectClient } = await import("../../src/client-compatibility.ts");
+  const fixture = sample({ after() {} });
+  try {
+    fixture.machine.version = "1.2.3";
+    fixture.machine.stage = false;
+    await inspectClient(db, fixture.adapter, fixture.signal.signal, undefined, fixture.checks);
+  } finally {
+    fixture.db.close();
+  }
+}
 // Exercise billing discovery without enrolling a queue or saving a decision.
 const {launcher:ownerPreview} = scriptedGrokSessionLauncher({
   db,registry,integrations,slot:new LaunchSlot(),funding:"provider",changed(){},
@@ -197,6 +210,7 @@ try {
     windowsHide: true,
     env: {
       ...process.env,
+      UI_PREVIEW_COMPAT: args["compatibility-only"] ? "1" : "",
       UI_PREVIEW_URL: `${origin}/#pair=${pair}`,
       UI_PREVIEW_ORIGIN: origin,
       UI_PREVIEW_BEARER: appBearer(workbenchKey, { pid: process.pid, instance }),
