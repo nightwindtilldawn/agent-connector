@@ -6,7 +6,9 @@ import type { InstallationRecord, ClientCheckRecord } from "../api-types.ts";
 import type { Registry } from "./registry.ts";
 
 const hash = /^[a-f0-9]{64}$/;
-const version = /^(?:unreported|[0-9]{1,9}(?:\.[0-9]{1,9}){2,3})$/;
+// Bounded display text only. The adapter owns version validation and ordering.
+// Preserve prerelease and build identifiers from an isolated version report.
+const version = /^(?:unreported|[0-9][0-9A-Za-z.+-]{0,95})$/;
 const channel = /^[a-zA-Z0-9._-]{1,80}(?:\/(?:image|version))?$/;
 const digest = (...parts: unknown[]) => createHash("sha256").update(JSON.stringify(parts)).digest("hex");
 

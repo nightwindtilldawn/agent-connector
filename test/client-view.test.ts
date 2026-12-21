@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { clientView } from "../src/registry/client-view.ts";
@@ -38,6 +39,40 @@ test("Settings keeps installation, version and operation evidence separate throu
   assert.equal(retired?.build, undefined);
   assert.equal(f.counts.runs, 1);
 });
+test("display preserves isolated release identifiers without parsing or joining them", (t) => {
+  const { registry } = sample(t);
+  const digest = (...parts: unknown[]) => createHash("sha256").update(JSON.stringify(parts)).digest("hex");
+  const at = Date.now();
+  const names = ["1.2.3-preview.2.4", "1.2.3+aa44bb77"];
+  for (const value of [...names, "1.2.3\\private"]) {
+    const scope = { harness: "example/version", harnessVersion: value };
+    const subject = digest(value);
+    registry.observe({
+      kind: "route-capability",
+      subject,
+      field: "qualification",
+      scope,
+      value: true,
+      source: { kind: "qualification", id: "isolated/isolated-version/1", locator: "isolated/" + digest("contract") },
+      fetchedAt: at,
+      validUntil: at + 7 * 86400000,
+      evidence: digest(subject, "isolated-version", at, true),
+    });
+    registry.observe({
+      kind: "installation",
+      subject,
+      field: "installation",
+      scope: { harness: scope.harness },
+      value: JSON.stringify({ version: value, build: subject, fingerprint: digest("file", value) }),
+      source: { kind: "reader", id: "installation/1" },
+    });
+  }
+  const report = clientView(registry);
+  assert.deepEqual(report.checks.map((c) => c.version).sort(), [...names].sort());
+  assert.deepEqual(report.installations.flatMap((i) => (i.version ? [i.version] : [])).sort(), [...names].sort());
+  assert.ok(!JSON.stringify(report).includes("private"));
+});
+
 test("out-of-scope observations and conflicting producers never supply a new pass", async (t) => {
   const f = sample(t);
   await f.scan();
