@@ -550,6 +550,11 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Planned
 
+- **Provider Capability Registry** (phases 0 to 2 approved by the owner on 19 December with six revisions; nothing
+  built yet, later phases not approved). A versioned registry of provider facts with per-field source authority,
+  five independent verification dimensions, account-scoped facts, snapshots and rollback, kept apart from
+  authorization. [Provider Capability Registry](docs/provider-capability-registry.md).
+
 - **Shared Working State, increment 3** (design approved by the owner on 12 December 2026; nothing built). Owner-designated
   leaders and reviewers, stored as grants of specific working-state actions; task offers that reserve a task and
   approve nothing; structured progress and completion reports; peer review that advises the owner, required only
