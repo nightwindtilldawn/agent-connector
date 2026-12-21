@@ -1363,6 +1363,8 @@ export interface InstallationRecord {
   slot: string;
   harness: string;
   at: number;
+  displayHarness?: string;
+  pendingUntil?: number;
   state: "recorded" | "retired" | "pending" | "unknown";
   version?: string;
   build?: string;
@@ -1370,6 +1372,7 @@ export interface InstallationRecord {
 }
 
 export interface ClientCheckRecord {
+  displayHarness?: string;
   subject: string;
   harness: string;
   version: string;

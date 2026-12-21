@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { clientView } from "../src/registry/client-view.ts";
 import { registryView } from "../src/registry/view.ts";
-import { nextRecheck } from "../web/src/registry-view.ts";
+import { installationState, offlineState, nextRecheck } from "../web/src/registry-view.ts";
 import { sample } from "./fixtures/sample-client.ts";
 
 test("Settings keeps installation, version and operation evidence separate through replacement and withdrawal", async (t) => {
@@ -73,6 +73,84 @@ test("display preserves isolated release identifiers without parsing or joining 
   assert.ok(!JSON.stringify(report).includes("private"));
 });
 
+test("only supported diagnostic operations in their specific scopes enter history", (t) => {
+  const { registry } = sample(t);
+  const digest = (...parts: unknown[]) => createHash("sha256").update(JSON.stringify(parts)).digest("hex");
+  const at = Date.now();
+  for (const [op, harness] of [
+    ["hosted-execution", "example/image"],
+    ["image-x64", "example/version"],
+    ["isolated-version", "example/image"],
+    ["account-status", "example/image"],
+    ["stage-integrity", "example"],
+    ["quota-read", "example/version"],
+  ]) {
+    const subject = digest(harness, op);
+    registry.observe({
+      kind: "route-capability",
+      subject,
+      field: "qualification",
+      scope: { harness, harnessVersion: "1.2.3" },
+      value: true,
+      source: { kind: "qualification", id: "isolated/" + op + "/1", locator: "isolated/" + digest("contract") },
+      fetchedAt: at,
+      validUntil: at + 7 * 86400000,
+      evidence: digest(subject, op, at, true),
+    });
+  }
+  assert.deepEqual(clientView(registry).checks, []);
+});
+
+test("only positive checks age into expiry in the engine and in a disconnected page", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const f = sample(t);
+  f.machine.stage = false;
+  await f.scan();
+  const original = clientView(f.registry);
+  t.mock.timers.tick(8 * 86400000);
+  const state = (op: string) => original.checks.find((c) => c.operation === op)!;
+  assert.equal(offlineState(state("stage-integrity"), Date.now()), "failed");
+  assert.equal(offlineState(state("image-x64"), Date.now()), "expired");
+  assert.equal(offlineState({ ...state("stage-integrity"), state: "unknown" }, Date.now()), "unknown");
+  const aged = clientView(f.registry);
+  assert.equal(aged.checks.find((c) => c.operation === "stage-integrity")?.state, "failed");
+  assert.equal(aged.checks.find((c) => c.operation === "image-x64")?.state, "expired");
+  f.machine.stage = true;
+  assert.equal((await f.scan()).stageIntegrity, false);
+  assert.equal(f.counts.stage, 1);
+});
+
+test("pending evidence exposes only a deadline, expires locally and resolves on completion", async (t) => {
+  const f = sample(t);
+  let observed = false;
+  f.checks.layout = async () => {
+    const view = registryView(f.registry, []);
+    const item = view.clients!.installations[0];
+    assert.equal(item.state, "pending");
+    assert.ok(item.pendingUntil);
+    assert.equal(nextRecheck(view, 0), item.pendingUntil);
+    assert.equal(installationState(item, item.pendingUntil - 1), "pending");
+    assert.equal(installationState(item, item.pendingUntil), "unknown");
+    assert.equal(clientView(f.registry, item.pendingUntil).installations[0].state, "unknown");
+    assert.ok(!JSON.stringify(view.clients).includes("lease"));
+    observed = true;
+    return true;
+  };
+  await f.scan();
+  assert.equal(observed, true);
+  assert.equal(clientView(f.registry).installations[0].state, "recorded");
+});
+
+test("adapter channel renames preserve the ledger scope and label the records", async (t) => {
+  const f = sample(t);
+  await f.scan();
+  const report = clientView(f.registry, Date.now(), [{ ledgerChannel: f.adapter.channel, channel: "new-name" }]);
+  for (const row of [...report.installations, ...report.checks]) {
+    assert.equal(row.harness, f.adapter.channel + "/image");
+    assert.equal(row.displayHarness, "new-name/image");
+  }
+});
+
 test("out-of-scope observations and conflicting producers never supply a new pass", async (t) => {
   const f = sample(t);
   await f.scan();
@@ -80,6 +158,7 @@ test("out-of-scope observations and conflicting producers never supply a new pas
   const row = f.registry.history(q)[0];
   f.registry.observe({ kind: q.kind, field: q.field, subject: q.subject, scope: q.scope, source: { kind: "qualification", id: "other" }, value: false });
   const report = clientView(f.registry);
-  assert.ok(!report.checks.some((c) => c.subject === q.subject && c.state === "passed"));
+  assert.equal(report.checks.find((c) => c.subject === q.subject)?.state, "unknown");
+  assert.equal(clientView(f.registry, Date.now() + 8 * 86400000).checks.find((c) => c.subject === q.subject)?.state, "unknown");
   assert.ok(!JSON.stringify(report).includes(row.source.locator!));
 });

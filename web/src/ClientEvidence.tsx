@@ -1,4 +1,5 @@
 import type { RegistryView } from "../../src/api-types.ts";
+import { installationState, offlineState } from "./registry-view.ts";
 import { Card, CardHelp, Disclosure, Footnote, StatusItem, StatusList, CopyField } from "./ui/index.ts";
 
 const labels: Record<string, string> = {
@@ -19,7 +20,7 @@ const advice = {
 };
 const failed: Record<string, string> = {
   "image-x64": "Failed. Check that the selected file is a Windows x64 executable.",
-  "stage-integrity": "Failed. Check the source file and available space for a clean copy.",
+  "stage-integrity": "Failed. Review the source file and available space. This result stays blocked.",
   "isolated-version": "Failed. Review the isolated command output before another check.",
   "account-status": "Failed. Review the signed-out status response.",
   "quota-read": "Failed. Review the signed-out quota response.",
@@ -28,7 +29,7 @@ const outcome = {
   passed: "Passed at last check",
   failed: "Failed. Check the file and contract before retrying.",
   expired: "Expired. A new offline check is needed.",
-  unknown: "Inconsistent evidence. Review the source and repeat the check.",
+  unknown: "Inconsistent evidence. Review the conflicting records.",
 };
 
 export function ClientEvidence({ clients, now }: { clients: NonNullable<RegistryView["clients"]>; now: number }) {
@@ -37,13 +38,13 @@ export function ClientEvidence({ clients, now }: { clients: NonNullable<Registry
     <Card title="Local compatibility">
       <CardHelp>Review the last recorded files and checks. These records cannot confirm what is running now.</CardHelp>
       {installations.length === 0 ? (
-        <Footnote>No installation recorded yet. Check the client location if a scan was expected.</Footnote>
+        <Footnote>No installation in recent history. Check the client location if a scan was expected.</Footnote>
       ) : (
         <Disclosure summary="Installation identities" meta={String(installations.length)}>
           {installations.map((item) => (
-            <Disclosure key={item.slot} summary={name(item.harness) + " · " + item.slot.slice(0, 8)} meta={version(item.version)}>
+            <Disclosure key={item.slot} summary={name(item.displayHarness ?? item.harness) + " · " + item.slot.slice(0, 8)} meta={version(item.version)}>
               <StatusList>
-                <StatusItem label="Inventory" tone={item.state === "recorded" ? "neutral" : "warning"} value={advice[item.state]} />
+                <StatusItem label="Inventory" tone={item.state === "recorded" ? "neutral" : "warning"} value={advice[installationState(item, now)]} />
               </StatusList>
               <Footnote>Recorded {date(item.at)}</Footnote>
               <CopyField label="Installation slot" value={item.slot} />
@@ -54,16 +55,16 @@ export function ClientEvidence({ clients, now }: { clients: NonNullable<Registry
         </Disclosure>
       )}
       {checks.length === 0 ? (
-        <Footnote>No offline checks recorded.</Footnote>
+        <Footnote>No offline checks in recent history.</Footnote>
       ) : (
         <Disclosure summary="Offline check history" meta={String(checks.length)}>
           <Footnote>Each result belongs to one exact check profile. A matching version alone cannot link it to an installation above.</Footnote>
           {checks.map((check) => {
-            const state = check.expires !== null && check.expires <= now ? "expired" : check.state;
+            const state = offlineState(check, now);
             return (
               <Disclosure
                 key={check.subject}
-                summary={name(check.harness) + " · " + (labels[check.operation] ?? check.operation)}
+                summary={name(check.displayHarness ?? check.harness) + " · " + (labels[check.operation] ?? check.operation)}
                 meta={state === "passed" ? "Passed" : state === "failed" ? "Failed" : state === "expired" ? "Expired" : "Unknown"}
               >
                 <StatusList>
@@ -74,7 +75,14 @@ export function ClientEvidence({ clients, now }: { clients: NonNullable<Registry
                   />
                 </StatusList>
                 <Footnote>
-                  {version(check.version)} · Checked {date(check.at)} · {check.expires === null ? "Expiry unknown" : "Expiry " + date(check.expires)}
+                  {version(check.version)} · Checked {date(check.at)} ·{" "}
+                  {state === "failed"
+                    ? "Review required"
+                    : state === "unknown"
+                      ? "Verification unavailable"
+                      : check.expires === null
+                        ? "Expiry unknown"
+                        : "Expiry " + date(check.expires)}
                 </Footnote>
                 <CopyField label="Check profile" value={check.subject} />
               </Disclosure>
