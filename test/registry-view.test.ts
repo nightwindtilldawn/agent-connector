@@ -72,6 +72,36 @@ test("the Capabilities page never carries an anonymous plan into a subsequent AP
   );
 });
 
+test("entitlement state and its deadline come from one resolution even when a read crosses expiry", (t) => {
+  const db = openDb(":memory:");
+  t.after(() => db.close());
+  let clock = 99;
+  const registry = new Registry(db, { now: () => ++clock });
+  registry.observe({ ...harness, field: "entitlement", scope: readingScope(reading), value: true, source: { kind: "reader", id: "short" }, validUntil: 104 });
+  const check = registryView(registry, [reading]).accounts[0].checks[2];
+  assert.equal(check.state, "confirmed");
+  assert.equal(check.recheckAt, 104);
+  assert.equal(checkLine(check, 104).tone, "warning");
+  assert.equal(registryView(registry, [reading]).accounts[0].checks[2].state, "unknown");
+});
+
+test("agreeing reference observations age from their latest confirmation but still respect each expiry", (t) => {
+  const { registry, clock } = setup(t);
+  const q = { ...harness, field: "availability", value: true };
+  registry.observe({ ...q, source: doc, fetchedAt: start - 31 * DAY, validUntil: start + 7 });
+  registry.observe({ ...q, source: { ...doc, id: "current" } });
+  registry.promote("older and newer sources");
+  const current = () => registryView(registry, [reading]).accounts[0].checks[0];
+  const check = current();
+  assert.equal(check.state, "confirmed");
+  assert.equal(checkLine(check, start).tone, "success");
+  assert.equal(check.recheckAt, start + 7);
+  clock.now += 7;
+  assert.equal(current().recheckAt, start + 30 * DAY + 1);
+  clock.now = start + 30 * DAY + 1;
+  assert.equal(current().state, "stale");
+});
+
 test("display evidence expires on time without a new response, with source retained on stale facts", (t) => {
   const { registry, clock } = setup(t);
   observeReading(registry, reading);

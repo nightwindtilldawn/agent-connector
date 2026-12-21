@@ -5,7 +5,7 @@ import type { RegistryAccountView, RegistryCheckView, RegistryEvidenceView, Regi
 import type { QuotaReading } from "../quotas.ts";
 import { readingScope } from "./feed.ts";
 import { DIMENSIONS, FIELDS, type Scope } from "./fields.ts";
-import type { Query, Registry } from "./registry.ts";
+import { dimensionState, type Query, type Registry } from "./registry.ts";
 
 const ACCOUNT_FACTS = ["plan", "signal"] as const;
 
@@ -17,9 +17,15 @@ function evidence(registry: Registry, query: Query) {
   const info: RegistryEvidenceView = last ? { at: last.confirmedAt, source: last.source.locator ?? last.source.id } : {};
   // Stop showing a positive result even if the engine is unreachable at the next evidence transition.
   if (resolved.status === "resolved" || resolved.status === "disputed") {
-    const age = FIELDS[query.field].maxAgeMs;
-    const ends = behind.map((o) => Math.min(o.validUntil ?? Infinity, age === null ? Infinity : o.confirmedAt + age + 1));
-    const next = Math.min(...ends);
+    // Operational sources age out individually. Reference freshness uses the latest agreement.
+    // An explicit expiry can change either result before its freshness limit.
+    const { class: fieldClass, maxAgeMs } = FIELDS[query.field];
+    let next = Infinity;
+    for (const o of behind) {
+      next = Math.min(next, o.validUntil ?? Infinity);
+      if (fieldClass === "operational" && maxAgeMs !== null) next = Math.min(next, o.confirmedAt + maxAgeMs + 1);
+    }
+    if (fieldClass === "reference" && resolved.at !== undefined && maxAgeMs !== null) next = Math.min(next, resolved.at + maxAgeMs + 1);
     if (Number.isFinite(next)) info.recheckAt = next;
   }
   return { resolved, last, info };
@@ -44,10 +50,9 @@ function checks(registry: Registry, agent: string, account: Scope, plan: Registr
   return DIMENSIONS.map((dimension) => {
     const scope = scopes[dimension];
     if (!scope) return { dimension, state: "unknown" };
-    const query = { kind: "harness", subject: agent, scope };
-    const state = registry.verify({ ...query, dimension });
+    const { resolved, info } = evidence(registry, { kind: "harness", subject: agent, scope, field: dimension });
+    const state = dimensionState(resolved);
     if (state === "unknown") return { dimension, state };
-    const { info } = evidence(registry, { ...query, field: dimension });
     if (dimension === "planEligibility" && plan.recheckAt !== undefined) info.recheckAt = Math.min(info.recheckAt ?? Infinity, plan.recheckAt);
     return { dimension, state, ...info };
   });

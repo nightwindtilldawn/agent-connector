@@ -33,6 +33,31 @@ test("a turn reference refuses mixed accounts before writing and on old records 
   assert.equal(db.prepare("SELECT content FROM registry_reference WHERE id='old'").get()?.content, content);
 });
 
+test("turn references reject distinct anonymous readings and mixing a scoped reading with unscoped history", (t) => {
+  const { db, registry } = setup(t);
+  const account = "codex|";
+  const base = { kind: "account", subject: "codex", field: "plan" };
+  const a = { ...base, scope: { account, connection: "reading:first" } };
+  const same = registry.reference([a, { ...a, field: "signal" }]);
+  assert.deepEqual(registry.readReference(same.id), same);
+  for (const [id, scope] of [
+    ["switched", { account, connection: "reading:second" }],
+    ["legacy", { account }],
+  ] as const) {
+    const b = { ...base, field: "signal", scope };
+    assert.throws(() => registry.reference([a, b]), /more than one account/);
+    const items = [a, b].map((q) => ({ ...q, resolved: registry.resolve(q) }));
+    const content = JSON.stringify({ schema: SCHEMA, items });
+    db.prepare("INSERT INTO registry_reference(id, at, content, hash) VALUES (?, 1, ?, ?)").run(
+      id,
+      content,
+      createHash("sha256").update(content).digest("hex"),
+    );
+    assert.throws(() => registry.readReference(id), /more than one account/);
+  }
+  assert.equal(db.prepare("SELECT count(*) AS n FROM registry_reference").get()?.n, 3);
+});
+
 test("changing an unknown result cannot confirm unrelated qualifications or entitlements", (t) => {
   const { registry } = setup(t);
   const unknown = registry.resolve({ ...model, field: "availability" });
