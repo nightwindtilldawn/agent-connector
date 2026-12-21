@@ -3,6 +3,7 @@
 // with that account's own scope, so a page never shows one sign-in's facts under another.
 import type { RegistryAccountView, RegistryCheckView, RegistryEvidenceView, RegistryFactView, RegistryView } from "../api-types.ts";
 import type { QuotaReading } from "../quotas.ts";
+import { clientView } from "./client-view.ts";
 import { readingScope } from "./feed.ts";
 import { DIMENSIONS, FIELDS, type Scope } from "./fields.ts";
 import { dimensionState, type Query, type Registry } from "./registry.ts";
@@ -75,5 +76,5 @@ export function registryView(registry: Registry, readings: QuotaReading[]): Regi
     .filter((e) => e.field === "name" && typeof e.resolved.value === "string")
     .map((e) => ({ id: e.subject, name: e.resolved.value as string }));
   const current = registry.snapshots().find((s) => s.current);
-  return { accounts, harnesses, snapshot: current ? { id: current.id, at: current.at } : null };
+  return { clients: clientView(registry), accounts, harnesses, snapshot: current ? { id: current.id, at: current.at } : null };
 }
