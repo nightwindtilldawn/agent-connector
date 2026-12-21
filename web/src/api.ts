@@ -138,8 +138,25 @@ export type Hooks = Partial<Record<"claude" | "codex", HookStatus>>;
 export interface Integrations {
   /** Claude Code's reply plugin; null when Claude Code couldn't be asked. */
   claudePlugin: { installed: boolean | null; install: string };
-  /** DeepSeek Harness's plugin: this version loaded, an older one, none, or no Harness on this PC. */
-  deepseekPlugin: { state: "installed" | "outdated" | "off" | "no-harness"; file: string; install: string };
+  /** Passive Connector plugin evidence only. */
+  deepseekPlugin: {
+    state:
+      | "installed"
+      | "different"
+      | "mismatch"
+      | "off"
+      | "no-harness"
+      | "source-unreadable"
+      | "patch-unreadable"
+      | "file-unreadable"
+      | "file-missing"
+      | "file-changed";
+    expected: string | null;
+    configured: string | null;
+    loaded: "unknown";
+    file: string;
+    install: string;
+  };
 }
 
 export interface HookStatus {

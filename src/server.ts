@@ -14,7 +14,7 @@ import { publishServerFile, removeServerFile } from "./server-file.ts";
 import { readFile } from "node:fs/promises";
 import { extname, isAbsolute, join, normalize, resolve, sep } from "node:path";
 import { pluginInstalledAsync } from "./plugin-install.ts";
-import { dshPatchPath, dshPluginState } from "./dsh-plugin-install.ts";
+import { dshPatchPath, dshPluginReport } from "./dsh-plugin-install.ts";
 import type { Db } from "./db.ts";
 import type { Engine } from "./engine.ts";
 import { claudeProcesses, openGrokSessions, type ClaudeProcess } from "./live.ts";
@@ -852,7 +852,7 @@ export function startServer({
           const npm = (script: string) => `npm --prefix "${project}" run ${script}`;
           return json(res, 200, {
             claudePlugin: { installed: await pluginInstalledAsync(), install: npm("plugin:install") },
-            deepseekPlugin: { state: dshPluginState(), file: dshPatchPath(), install: npm("dsh-plugin:install") },
+            deepseekPlugin: { ...dshPluginReport(), file: dshPatchPath(), install: npm("dsh-plugin:install") },
           });
         }
         const conv = /^\/api\/sessions\/(.+)\/conversation$/.exec(path);
