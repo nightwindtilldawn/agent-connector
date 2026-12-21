@@ -105,7 +105,9 @@ app
             await shot(`${LABEL}-${theme}-${size}-identity`);
             await run(card + ".querySelector('details').open = false; void 0");
             await run(card + ".querySelectorAll('details').forEach(d => { if (d.innerText.includes('Offline check history') || d.textContent.includes('Staged copy integrity')) d.open = true; })");
-            await wait(card + ".innerText.includes('Failed.')", "failure advice");
+            await wait(card + ".innerText.includes('Failed. Blocked.')", "failure advice");
+            const clipped = await run("[..." + card + ".querySelectorAll('.ui-status-value')].some(el => el.clientWidth && el.scrollWidth > el.clientWidth + 1)");
+            if (clipped) failures.push(theme + " " + size + " clipped compatibility advice");
           }
           await shot(`${LABEL}-${theme}-${size}-${page}`);
           if (page === "billing") {

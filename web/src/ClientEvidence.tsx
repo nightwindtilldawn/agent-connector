@@ -15,13 +15,13 @@ const version = (v?: string) => (v === "unreported" ? "Version unknown" : v);
 const advice = {
   recorded: "Recorded on disk",
   pending: "Check in progress. Read again shortly.",
-  retired: "No longer verified. Check the installation location and signature.",
-  unknown: "Evidence unavailable. Check the installation and retry the offline check.",
+  retired: "Unverified. Check path and signature.",
+  unknown: "Unknown. Check the installation.",
 };
 const failed: Record<string, string> = {
-  "image-x64": "Failed. Check that the selected file is a Windows x64 executable.",
-  "stage-integrity": "Failed. Review the source file and available space. This result stays blocked.",
-  "isolated-version": "Failed. Review the isolated command output before another check.",
+  "image-x64": "Failed. Check for a Windows x64 executable.",
+  "stage-integrity": "Failed. Blocked. Check the file and free space.",
+  "isolated-version": "Failed. Review the isolated command output.",
   "account-status": "Failed. Review the signed-out status response.",
   "quota-read": "Failed. Review the signed-out quota response.",
 };
