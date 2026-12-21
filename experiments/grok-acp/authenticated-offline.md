@@ -61,6 +61,7 @@ Follow the [supervised procedure](supervised-native.md) on the exact integrated 
 2. Resolve the Windows access decision and specific Grok policy scope. Obtain explicit, revocable installation and destination consent. No Claude, Codex or scripted trust transfers.
 3. If the owner accepts potentially billable Provider Managed use, obtain separate authorization to change that provider's setting. Confirm the correct account and provider-controlled risk disclosure. No receipt capability, guaranteed $0 cap or API Mode is required. If any additional charge is unacceptable, stay on Subscription Only and keep hosted work blocked until its stronger guarantees are available.
 4. Return the preflight result and obtain explicit approval before hosted bootstrap for one synthetic marker prompt. Check streaming and correlation, cancel on timeout, confirm cleanup and report the result. Do not retry or send real owner text automatically.
+5. On every exit, including failure or abandonment during preparation, complete the [mandatory cleanup checklist](supervised-native.md#mandatory-cleanup-on-every-exit). Process shutdown alone leaves account and credential cleanup unverified.
 
 ## Reproduce
 
