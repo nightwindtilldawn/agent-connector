@@ -1,0 +1,256 @@
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync, readFileSync, renameSync, copyFileSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { test, type TestContext } from "node:test";
+import { config } from "../src/config.ts";
+import { Billing } from "../src/billing.ts";
+import { openDb } from "../src/db.ts";
+import { profileQuery } from "../src/execution-profile.ts";
+import { installedGrokLauncher, separateGrokFolders } from "../src/grok-installed.ts";
+import { operations, releaseId, releaseProfile, releaseQualified } from "../src/grok-native-policy.ts";
+import { fileSha256 } from "../src/knowledge/qualified-builds.ts";
+import { Integrations } from "../src/messaging/integration.ts";
+import { prepareRelease, recordRelease } from "../src/native-qualification.ts";
+import { catalogPath, nativeReleases } from "../src/native-releases.ts";
+import { Registry } from "../src/registry/registry.ts";
+import { LaunchSlot } from "../src/session-launcher.ts";
+
+const windows = { skip: process.platform !== "win32" || process.arch !== "x64" };
+async function setup(t: TestContext) {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), "ac-release-")));
+  const monitored = config.grokHome;
+  config.grokHome = join(root, "ordinary");
+  t.after(() => {
+    config.grokHome = monitored;
+  });
+  const db = openDb(":memory:"),
+    registry = new Registry(db);
+  t.after(() => {
+    db.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+  const home = join(root, "home"),
+    workspace = join(root, "workspace"),
+    installation = join(root, "grok.exe");
+  mkdirSync(join(home, ".grok"), { recursive: true });
+  mkdirSync(workspace);
+  const login = join(home, ".grok", "auth.json");
+  writeFileSync(login, "synthetic noncredential marker");
+  writeFileSync(installation, "unexecutable test file");
+  const input = {
+    home,
+    workspace,
+    installation,
+    version: "2.4.7",
+    build: await fileSha256(installation),
+    model: "grok-build-2",
+    account: "synthetic",
+    tenant: "test",
+    expires: Date.now() + 60000,
+  };
+  const preview = await prepareRelease(input);
+  const results = Object.fromEntries(operations.map((op) => [op, { passed: true, evidence: "synthetic-" + op }]));
+  const report = { ...preview, results, reviewedAt: Date.now() - 1000, reviewer: "test" };
+  const options = { db, registry, integrations: new Integrations({ billing: new Billing(db) }), slot: new LaunchSlot(), changed() {} };
+  const load = () => nativeReleases(db, registry, root, (r, current) => installedGrokLauncher(options, r, current));
+  const record = (raw: unknown = report) => recordRelease(db, root, raw);
+  const path = catalogPath(root);
+  return { input, preview, report, record, load, registry, login, path, db, options };
+}
+
+test("preparation grants nothing and a catalog cannot self-certify an installation", windows, async (t) => {
+  const f = await setup(t);
+  assert.deepEqual(f.load().view().choices, []);
+  await assert.rejects(f.record(f.preview));
+  await assert.rejects(f.record({ ...f.report, reviewedAt: Date.now() + 60000 }));
+  await assert.rejects(f.record({ ...f.report, release: { ...f.report.release, model: "grok-other" } }));
+  await assert.rejects(f.record({ ...f.report, results: { ...f.report.results, cancel: undefined } }));
+  await assert.rejects(prepareRelease({ ...f.input, model: "auto" }));
+  await assert.rejects(prepareRelease({ ...f.input, model: "grok-build --key" }));
+  await assert.rejects(prepareRelease({ ...f.input, build: "0".repeat(64) }));
+  writeFileSync(f.path, JSON.stringify({ schema: "native-releases/1", releases: [f.preview.release] }));
+  const control = f.load();
+  assert.equal(control.view().choices[0].qualified, false);
+  await assert.rejects(control.change({ revision: control.view().revision, id: f.report.id }));
+  assert.equal(control.active(), undefined);
+  writeFileSync(f.path, JSON.stringify({ schema: "native-releases/1", releases: [{ ...f.preview.release, approved: true }] }));
+  assert.ok(f.load().view().error);
+});
+
+test("desktop selection uses exact qualified launchers without granting billing, execution or trust", windows, async (t) => {
+  const f = await setup(t);
+  await f.record();
+  const control = f.load();
+  const { revision, choices, selected } = control.view();
+  assert.equal(selected, null);
+  assert.deepEqual(
+    choices.map((c) => [c.id, c.qualified]),
+    [[f.preview.id, true]],
+  );
+  const pick = { revision, id: f.preview.id };
+  await assert.rejects(control.change({ ...pick, model: "grok-other" }));
+  const selecting = control.change(pick);
+  await assert.rejects(control.change(pick));
+  await selecting;
+  assert.equal(control.status()?.billingReady, false);
+  assert.equal(control.status()?.current, true);
+  const launcher = control.active()!;
+  assert.equal(launcher.view(true).profile?.consented, false);
+  assert.equal(launcher.view(true).profile?.capabilities.create.qualification, "confirmed");
+  await assert.rejects(launcher.open(f.input.workspace), /Review/);
+  assert.equal(f.options.integrations.get("grok-acp"), undefined);
+  assert.equal(f.load().active(), undefined);
+  await assert.rejects(control.change({ revision, id: null }));
+  await control.change({ revision: control.view().revision, id: null });
+  assert.equal(control.active(), undefined);
+  assert.equal(readFileSync(f.login, "utf8"), "synthetic noncredential marker");
+});
+
+test("changed models, installations, sign-ins, directories, permissions evidence and expiry cannot inherit a selection", windows, async (t) => {
+  const f = await setup(t);
+  await f.record();
+  const release = f.preview.release;
+  for (const patch of [
+    { model: "grok-different" },
+    { build: "a".repeat(64) },
+    { file: "b".repeat(64) },
+    { directories: "f".repeat(64) },
+    { version: "3.0.0" },
+    { account: "other" },
+    { tenant: "team" },
+    { signIn: "d".repeat(64) },
+    { expires: Date.now() - 1 },
+  ]) {
+    const modified = { ...release, ...patch };
+    assert.notEqual(releaseId(modified), f.preview.id);
+    assert.equal(releaseQualified(f.registry, modified), false);
+  }
+  const control = f.load();
+  await control.change({ revision: control.view().revision, id: f.preview.id });
+  const query = profileQuery(releaseProfile(release).descriptor, "cancel");
+  f.registry.observe({ ...query, source: { kind: "qualification", id: "independent" }, value: false });
+  assert.equal(control.status()?.current, false);
+  f.registry.observe({ ...query, source: { kind: "qualification", id: "independent" }, value: true });
+  assert.equal(control.status()?.current, false);
+  await control.change({ revision: control.view().revision, id: null });
+});
+
+test("a client upgrade requires fresh review and an exact new model may be selected without a code change", windows, async (t) => {
+  const f = await setup(t);
+  await f.record();
+  const control = f.load();
+  await control.change({ revision: control.view().revision, id: f.preview.id });
+  renameSync(f.input.installation, f.input.installation + ".old");
+  copyFileSync(f.input.installation + ".old", f.input.installation);
+  assert.equal(control.status()?.current, false);
+  const old = f.load();
+  await assert.rejects(old.change({ revision: old.view().revision, id: f.preview.id }));
+  await assert.rejects(f.record(f.report));
+  writeFileSync(f.input.installation, "new synthetic build");
+  const next = await prepareRelease({ ...f.input, version: "3.1.2", model: "grok-build-next", build: await fileSha256(f.input.installation) });
+  await f.record({ ...f.report, ...next, results: f.report.results, reviewer: "second", reviewedAt: Date.now() });
+  const fresh = f.load();
+  await fresh.change({ revision: fresh.view().revision, id: next.id });
+  assert.equal(fresh.status()?.model, "grok-build-next");
+  assert.equal(fresh.active()?.view(true).profile?.consented, false);
+  writeFileSync(f.login, "different marker");
+  assert.equal(fresh.status()?.current, false);
+});
+
+test("denials, catalog removal and stale reviews fail closed", windows, async (t) => {
+  const f = await setup(t);
+  await f.record({ ...f.report, results: { ...f.report.results, message: { passed: false, evidence: "failed" } } });
+  assert.equal(f.load().view().choices[0].qualified, false);
+  await assert.rejects(f.record(f.report));
+  await f.record({ ...f.report, reviewedAt: Date.now() });
+  const control = f.load();
+  await control.change({ revision: control.view().revision, id: f.preview.id });
+  writeFileSync(f.path, "{}");
+  assert.equal(control.status()?.current, false);
+  await control.change({ revision: control.view().revision, id: null });
+  assert.equal(control.active(), undefined);
+});
+
+test("a later denial with another expiry supersedes a positive review, even if the earlier catalog is replayed", windows, async (t) => {
+  const f = await setup(t);
+  const first = { ...f.report, reviewedAt: Date.now() - 1000 };
+  await f.record(first);
+  const earlier = readFileSync(f.path);
+  assert.equal(f.load().view().choices[0].qualified, true);
+  const release = { ...first.release, expires: first.release.expires + 60000 };
+  assert.equal(releaseQualified(f.registry, release), false);
+  await f.record({
+    ...first,
+    release,
+    id: releaseId(release),
+    reviewedAt: Date.now(),
+    results: { ...first.results, cleanup: { passed: false, evidence: "failed" } },
+  });
+  assert.deepEqual(
+    f
+      .load()
+      .view()
+      .choices.map((c) => c.qualified),
+    [false],
+  );
+  writeFileSync(f.path, earlier);
+  const control = f.load();
+  assert.equal(control.view().choices[0].qualified, false);
+  await assert.rejects(control.change({ revision: control.view().revision, id: first.id }));
+  await assert.rejects(f.record(first));
+});
+
+test("the monitored CLI and scoped desktop transcripts must remain disjoint", windows, async (t) => {
+  const f = await setup(t);
+  const profile = join(f.input.home, ".grok");
+  assert.equal(separateGrokFolders(profile, f.input.workspace, profile), false);
+  assert.equal(separateGrokFolders(profile, profile, config.grokHome), false);
+  assert.equal(separateGrokFolders(profile, f.input.home, config.grokHome), false);
+  const activeRoot = join(profile, "sessions");
+  mkdirSync(activeRoot);
+  assert.equal(separateGrokFolders(profile, f.input.workspace, activeRoot), false);
+  await f.record();
+  const c = f.load();
+  await c.change({ revision: c.view().revision, id: f.preview.id });
+  config.grokHome = profile;
+  assert.equal(c.status()?.current, false);
+  await assert.rejects(prepareRelease(f.input));
+});
+
+test("failed removal immediately invalidates the lease and leaves only cleanup retry", windows, async (t) => {
+  const f = await setup(t);
+  await f.record();
+  let tries = 0,
+    heldLease: (() => boolean) | undefined;
+  const c = nativeReleases(f.db, f.registry, join(f.path, ".."), async (release, current) => {
+    heldLease = current;
+    const p = await installedGrokLauncher(f.options, release, current);
+    const shutdown = p.launcher.shutdown.bind(p.launcher);
+    p.launcher.shutdown = async () => {
+      if (!current() && tries++ === 0) throw Error("Simulated cleanup failure");
+      await shutdown();
+    };
+    return p;
+  });
+  const decide = (id: string | null) => c.change({ revision: c.view().revision, id });
+  await decide(f.preview.id);
+  const old = c.active()!;
+  await old.decide({
+    revision: old.view(true).profile!.revision,
+    accept: true,
+    options: { collaboration: false, gracefulRecovery: false, crashRecovery: false },
+  });
+  assert.equal(old.view(true).profile?.consented, true);
+  await assert.rejects(decide(null), /cleanup/i);
+  assert.equal(old.view(true).profile?.consented, false);
+  assert.equal(c.status()?.current, false);
+  assert.equal(heldLease?.(), false);
+  assert.equal(c.active(), old);
+  await assert.rejects(decide(f.preview.id));
+  await decide(null);
+  assert.equal(c.active(), undefined);
+  await decide(f.preview.id);
+  assert.notEqual(c.active(), old);
+  assert.equal(c.active()?.view(true).profile?.consented, false);
+});

@@ -1,7 +1,8 @@
-// Installation evidence for the scripted Windows route only. This module
-// supplies adapter facts to the shared profile, never a trust decision.
+// Separate the offline diagnostic, AppContainer and qualified desktop launch.
+// They share a process slot, never evidence or trust decisions.
 import { grokFileIdentity } from "./grok-process.ts";
 import { installedGrokLauncher } from "./grok-installed.ts";
+import { nativeReleases } from "./native-releases.ts";
 import { setTimeout as wait } from "node:timers/promises";
 import { Billing } from "./billing.ts";
 import { openDb } from "./db.ts";
@@ -137,9 +138,8 @@ export async function grokLaunchers(options: Options, registry: Registry) {
     undefined,
     { slot, profile },
   );
-  const native = await installedGrokLauncher(
-    { db: options.db, registry, integrations: options.integrations, slot, changed: options.changed },
-    installation,
-  ).catch(() => undefined);
-  return { isolated, local, native } as const;
+  const releases = nativeReleases(options.db, registry, options.dataDir, (release, current) =>
+    installedGrokLauncher({ db: options.db, registry, integrations: options.integrations, slot, changed: options.changed }, release, current),
+  );
+  return { isolated, local, releases } as const;
 }

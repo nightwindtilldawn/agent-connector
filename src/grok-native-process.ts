@@ -4,10 +4,9 @@ import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { constants, realpathSync } from "node:fs";
 import { copyFile, mkdtemp, rm, rmdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { grokStdioArguments, prepareLoopbackJob } from "./grok-loopback.ts";
-import { installedGrokSelection } from "./grok-native-policy.ts";
-import { GROK_BUILD } from "./grok-managed.ts";
+import type { InstalledGrokSelection } from "./grok-native-policy.ts";
 import { spawnGrokClient, stopManagedGrokChild } from "./grok-process.ts";
 import { fileSha256 } from "./knowledge/qualified-builds.ts";
 import { directoryId } from "./messaging/project-consent.ts";
@@ -58,9 +57,10 @@ interface Installation {
   home: string;
   build: string;
   current(): boolean;
+  release?: InstalledGrokSelection;
   kind: "installed" | "windows-fixture";
 }
-export function processPipes({ executable, home, build, current: valid, kind }: Installation, workspace: string, model: string) {
+export function processPipes({ executable, home, build, current: valid, kind, release }: Installation, workspace: string, model: string) {
   const installed = kind === "installed";
   let child: ChildProcessWithoutNullStreams | undefined;
   let scratch: { path: string; current(): boolean } | undefined;
@@ -68,11 +68,18 @@ export function processPipes({ executable, home, build, current: valid, kind }: 
     async open({ signal, current, disconnected }: Parameters<NativeAdapter["connect"]>[0]) {
       function check() {
         signal.throwIfAborted();
-        if (installed || build === GROK_BUILD.sha256) {
-          const selected = installedGrokSelection();
-          if (!installed || !selected || selected.home !== home || selected.workspace !== workspace || build !== GROK_BUILD.sha256)
-            throw Error("Installed Grok execution is disabled.");
-        }
+        if (
+          installed
+            ? !release ||
+              release.expires <= Date.now() ||
+              release.home !== home ||
+              release.workspace !== workspace ||
+              release.installation !== executable ||
+              release.model !== model ||
+              release.build !== build
+            : kind !== "windows-fixture" || !!release || basename(executable) !== "fixture.exe"
+        )
+          throw Error("Installed Grok execution is disabled.");
         if (!valid() || !current() || (scratch && !scratch.current())) throw Error("Native launch authority changed.");
       }
       check();

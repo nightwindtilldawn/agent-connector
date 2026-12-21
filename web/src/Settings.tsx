@@ -17,7 +17,7 @@ import { RegistrySettings } from "./RegistrySettings.tsx";
 import { BillingSettings } from "./BillingSettings.tsx";
 import { KnowledgeSettings } from "./KnowledgeSettings.tsx";
 import { PageRefresh, SettingsHeaderSlot } from "./settingsParts.tsx";
-import type { LauncherView, SessionLimits } from "../../src/api-types.ts";
+import type { LauncherView, NativeReleaseView, SessionLimits } from "../../src/api-types.ts";
 import { coreCapabilities, optionalCapabilities, type ProfileDecision, type ExecutionProfileView } from "../../src/execution-profile-types.ts";
 import { api, messaging, type HookStatus, type Hooks, type Integrations } from "./api.ts";
 import { prettyShortcut, shortcutFromKey, type ShortcutStatus } from "./shortcut.ts";
@@ -45,6 +45,7 @@ import {
   Notice,
   NumberField,
   Segmented,
+  Select,
   SettingRow,
   SettingsGroup,
   StatusItem,
@@ -665,6 +666,8 @@ function Agents({
 }) {
   const [integrations, setIntegrations] = useState<Integrations | null>(null);
   const [launchers, setLaunchers] = useState<LauncherView[]>([]);
+  const [releases, setReleases] = useState<NativeReleaseView>();
+  const [selecting, setSelecting] = useState(false);
   const [checking, setChecking] = useState(false);
   const [problem, setProblem] = useState("");
   // Each read of the launched sessions is numbered. `launcherShown` is the newest one whose answer is on the page:
@@ -682,6 +685,7 @@ function Agents({
       if (version > launcherShown.current) {
         launcherShown.current = version;
         setLaunchers(result.launchers);
+        setReleases(result.releases);
       }
     } catch (e) {
       if (strict && launcherShown.current < version) throw e;
@@ -735,7 +739,14 @@ function Agents({
 
   return (
     <div className="ui-page">
-      <PageRefresh label="Refresh agent status" busy={checking} refresh={refresh} progress="Checking agents…" done="Agent status updated." />
+      <PageRefresh
+        label="Refresh agent status"
+        busy={checking}
+        disabled={selecting}
+        refresh={refresh}
+        progress="Checking agents…"
+        done="Agent status updated."
+      />
       <Footnote intro>
         Approval requests can show here as well as in the agent; the first answer counts. Agent Connector never approves anything itself, and each agent's own
         permission rules stay as they are.
@@ -831,8 +842,9 @@ function Agents({
         }
       />
 
+      {releases && <NativeReleasePicker releases={releases} busy={selecting} setBusy={setSelecting} onChanged={loadLaunchers} />}
       {launchers.map((launcher) => (
-        <LauncherCard key={launcher.id} launcher={launcher} onOpenSession={onOpenSession} onChanged={loadLaunchers} />
+        <LauncherCard key={launcher.id} launcher={launcher} selecting={selecting} onOpenSession={onOpenSession} onChanged={loadLaunchers} />
       ))}
 
       <AgentCard
@@ -842,6 +854,130 @@ function Agents({
         can={["Sessions and usage (read-only)"]}
       />
     </div>
+  );
+}
+
+/** Retire an expired choice even if a background read fails or the engine is silent. */
+function useReleaseClock(deadlines: number[]) {
+  const [tick, refresh] = useState(0);
+  const now = Date.now();
+  const next = Math.min(...deadlines.filter((at) => Number.isSafeInteger(at) && at > now));
+  useEffect(() => {
+    if (!Number.isFinite(next)) return;
+    const timer = setTimeout(() => refresh(tick + 1), Math.min(2_147_483_647, Math.max(0, next - Date.now())));
+    return () => clearTimeout(timer);
+  }, [next, tick]);
+  return now;
+}
+
+function NativeReleasePicker({
+  releases,
+  busy,
+  setBusy,
+  onChanged,
+}: {
+  releases: NativeReleaseView;
+  busy: boolean;
+  setBusy: (busy: boolean) => void;
+  onChanged: (strict: boolean) => Promise<void>;
+}) {
+  const { provider, choices, selected, revision } = releases;
+  const [draft, setDraft] = useState<{ revision: string; id: string }>();
+  const [failure, setFailure] = useState("");
+  const now = useReleaseClock(choices.map((c) => c.expires));
+  const ready = (c: NativeReleaseView["choices"][number]) => c.qualified && Number.isSafeInteger(c.expires) && c.expires > now;
+  const chosen = choices.find((c) => c.id === (selected ?? (draft?.revision === revision ? draft.id : undefined)));
+  const available = !releases.error && choices.some(ready);
+  async function apply(id: string | null) {
+    if (busy || (id !== null && (!chosen || !ready(chosen) || chosen.expires <= Date.now() || !available))) return;
+    setBusy(true);
+    setFailure("");
+    try {
+      await api.selectRelease(revision, id);
+      setDraft(undefined);
+    } catch (e) {
+      setFailure((e as Error).message);
+    } finally {
+      try {
+        await onChanged(true);
+      } catch {
+        setFailure("Couldn’t verify the current selection. Refresh agent status before continuing.");
+      }
+      setBusy(false);
+    }
+  }
+  return (
+    <Card title={provider + " · Trusted Local setup"} status={<Badge>{selected === null ? "Off" : "Selected"}</Badge>}>
+      <CardHelp>
+        Choose the exact installation and native account for owner messages. Selection resets when the engine restarts. Trust and billing each require separate
+        approval.
+      </CardHelp>
+      <CardSection>
+        {releases.error && <Notice tone="warning">{releases.error}</Notice>}
+        {selected === null && !available && (
+          <CardHelp>
+            Awaiting independent qualification. An independent operator must verify the installation, model, sign-in and workspace together and record the
+            result in <code>native-releases.json</code>. Restart the engine to load qualified releases.
+          </CardHelp>
+        )}
+        {selected === null && choices.length > 0 && (
+          <Select label="Release and model" value={chosen?.id ?? ""} disabled={busy || !available} onChange={(e) => setDraft({ revision, id: e.target.value })}>
+            <option value="">Choose a release…</option>
+            {choices.map((c) => (
+              <option key={c.id} value={c.id} disabled={!ready(c)}>
+                {c.version} · {c.model} · {c.account} · {c.tenant} · {c.workspace}
+                {ready(c) ? "" : " (unavailable)"}
+              </option>
+            ))}
+          </Select>
+        )}
+        {chosen && (
+          <>
+            <StatusList>
+              <StatusItem
+                tone={ready(chosen) ? "success" : "warning"}
+                label={chosen.version + " · " + chosen.model}
+                value={ready(chosen) ? "Qualified until " + new Date(chosen.expires).toLocaleString() : "Needs verification"}
+              />
+              <StatusItem
+                tone="neutral"
+                label="Native account"
+                value={
+                  <bdi>
+                    {chosen.account} · {chosen.tenant}
+                  </bdi>
+                }
+              />
+            </StatusList>
+            <CopyField label="Installation" value={chosen.installation} />
+            <CopyField label="Build" value={chosen.build} />
+            <CopyField label="Workspace" value={chosen.workspace} />
+          </>
+        )}
+        {selected !== null && !chosen && (
+          <FieldMessage tone="warning">The selected release is unavailable. Remove the selection before choosing another.</FieldMessage>
+        )}
+        <Actions>
+          {selected !== null ? (
+            <Confirm
+              key={revision}
+              label="Remove selection"
+              danger
+              disabled={busy}
+              question="Stop this session and remove the selection? Your billing settings will stay unchanged."
+              onConfirm={() => apply(null)}
+            />
+          ) : (
+            available && (
+              <Button busy={busy} disabled={!chosen || !ready(chosen)} onClick={() => chosen && void apply(chosen.id)}>
+                Select release
+              </Button>
+            )
+          )}
+        </Actions>
+        {failure && <Notice tone="danger">{failure}</Notice>}
+      </CardSection>
+    </Card>
   );
 }
 
@@ -958,12 +1094,14 @@ const evidenceLabels = {
 /** The parent keys this decision by revision. A different installation, disclosure or engine must get a new acknowledgement. */
 function ProfileConsent({
   profile,
+  native,
   busy,
   canWithdraw,
   held,
   decide,
 }: {
   profile: ExecutionProfileView;
+  native?: LauncherView["native"];
   busy: boolean;
   canWithdraw: boolean;
   held: boolean;
@@ -1000,7 +1138,7 @@ function ProfileConsent({
               value={evidenceLabels[capabilities[key].qualification]}
             />
           ))}
-          <StatusItem tone="off" label="Hosted billing" value="Blocked" />
+          {!native && <StatusItem tone="off" label="Hosted billing" value="Blocked" />}
           {profile.supervised && (
             <StatusItem
               tone={capabilities.billing.qualification === "confirmed" ? "success" : "warning"}
@@ -1010,9 +1148,11 @@ function ProfileConsent({
           )}
         </StatusList>
         <p>
-          {profile.supervised
-            ? "Only the desktop owner can send messages. Billing permission is separate from trust. This check cannot send a hosted request."
-            : "Subscription Only can block even scripted replies. This profile cannot authorize paid work."}
+          {native
+            ? "Trust applies to one owner session. Agent messages, collaboration and recovery stay off. You must confirm startup separately."
+            : profile.supervised
+              ? "Only the desktop owner can send messages. Billing permission is separate from trust. This check cannot send a hosted request."
+              : "Subscription Only can block even scripted replies. This profile cannot authorize paid work."}
         </p>
         {held && <p>Close the session before changing optional permissions.</p>}
         {optionalCapabilities.map((key) => {
@@ -1057,7 +1197,13 @@ function ProfileConsent({
           <Checkbox
             consent
             aria-describedby={risk}
-            label={profile.canCheck ? "I accept these risks for this check only." : "I accept these risks for this offline installation."}
+            label={
+              native
+                ? "I accept the disclosed filesystem access for this installation and account for one hosted session."
+                : profile.canCheck
+                  ? "I accept these risks for this check only."
+                  : "I accept these risks for this offline installation."
+            }
             disabled={busy || held || (!eligible && !profile.canCheck)}
             checked={accepted}
             onChange={(event) => setAccepted(event.target.checked)}
@@ -1068,7 +1214,7 @@ function ProfileConsent({
               disabled={!accepted || (!eligible && !profile.canCheck) || held || busy}
               onClick={() => revision && void decide(profile.canCheck ? { revision, check: true } : { revision, accept: true, options })}
             >
-              {profile.canCheck ? (busy ? "Checking installation…" : "Run offline check") : "Allow offline use"}
+              {native ? "Trust this installation" : profile.canCheck ? (busy ? "Checking installation…" : "Run offline check") : "Allow offline use"}
             </Button>
           </Actions>
         </>
@@ -1080,14 +1226,18 @@ function ProfileConsent({
 /** A session this engine can start and own, from the engine's own list: no agent is named here. */
 function LauncherCard({
   launcher,
+  selecting,
   onOpenSession,
   onChanged,
 }: {
   launcher: LauncherView;
+  selecting: boolean;
   onOpenSession: (key: string) => void;
   onChanged: (strict: boolean) => Promise<void>;
 }) {
-  const { session, recovery, profile } = launcher;
+  const { session, recovery, profile, native } = launcher;
+  const now = useReleaseClock(native ? [native.expires] : []);
+  const stale = !!native && (!native.current || !Number.isSafeInteger(native.expires) || native.expires <= now);
   const [workspace, setWorkspace] = useState(session?.workspace ?? "");
   const [busy, setBusy] = useState<"open" | "close" | "recover" | "discard" | "profile" | "withdraw" | null>(null);
   const request = useRef(0);
@@ -1133,7 +1283,8 @@ function LauncherCard({
   }, [currentFolder]);
   const opening = busy === "open" || starting;
   const locked =
-    profile && (!profile.editable || !profile.revision || !profile.consented || !coreCapabilities.every((key) => profile.capabilities[key].enabled));
+    (native && (selecting || stale || !native.billingReady || !profile?.supervised || !profile.capabilities.billing.enabled)) ||
+    (profile && (!profile.editable || !profile.revision || !profile.consented || !coreCapabilities.every((key) => profile.capabilities[key].enabled)));
   const status = starting ? (
     <Badge tone="info">Starting…</Badge>
   ) : open ? (
@@ -1141,22 +1292,48 @@ function LauncherCard({
   ) : session?.state === "closed" ? (
     <Badge>Ended</Badge>
   ) : profile ? (
-    <Badge>{profile.consented ? "Offline trust on" : "Trust off"}</Badge>
+    <Badge>{profile.consented ? (native ? "Trusted for one session" : "Offline trust on") : "Trust off"}</Badge>
   ) : undefined;
   return (
     <Card title={launcher.name} mark={<AgentLogo agent={launcher.integration ?? launcher.id} size={18} />} status={status}>
       <CardHelp>{launcher.help}</CardHelp>
+      {native && (
+        <CardSection>
+          <StatusList>
+            <StatusItem tone={stale ? "warning" : "success"} label="Model" value={native.model} />
+            <StatusItem
+              tone="neutral"
+              label="Native account"
+              value={
+                <bdi>
+                  {native.account} · {native.tenant}
+                </bdi>
+              }
+            />
+            <StatusItem tone={native.billingReady ? "success" : "off"} label="Provider Managed" value={native.billingReady ? "Ready" : "Unavailable"} />
+          </StatusList>
+          <CopyField label="Workspace" value={native.workspace} />
+          {stale ? (
+            <FieldMessage tone="warning">The selected setup needs a new check. Refresh agent status or remove the selection.</FieldMessage>
+          ) : (
+            !native.billingReady && (
+              <CardHelp>Review this provider in Usage &amp; Billing. Provider Managed requires your explicit acceptance of possible charges.</CardHelp>
+            )
+          )}
+        </CardSection>
+      )}
       {profile && (
         <ProfileConsent
-          key={profile.revision + (profile.canCheck ? "-check" : "-consent")}
+          key={profile.revision + (stale ? "-expired" : profile.canCheck ? "-check" : "-consent")}
           profile={profile}
-          busy={busy !== null}
+          native={native}
+          busy={busy !== null || stale || (!!native && selecting)}
           canWithdraw={canWithdraw}
           held={!!session}
           decide={(decision) => run("check" in decision || decision.accept ? "profile" : "withdraw", () => api.changeLauncherProfile(launcher.id, decision))}
         />
       )}
-      {recovery && (
+      {recovery && !native && (
         <Notice
           tone="info"
           live={false}
@@ -1190,7 +1367,9 @@ function LauncherCard({
       )}
       {session?.state === "closed" && (
         <Notice tone="neutral" live={false}>
-          The last session ended. Close or open to retry cleanup. A new session can start only after shutdown is confirmed.
+          {native
+            ? "The last session ended. Use Close session to finish cleanup before selecting or opening another session."
+            : "The last session ended. Close or open to retry cleanup. A new session can start only after shutdown is confirmed."}
         </Notice>
       )}
       <CardSection>
@@ -1202,28 +1381,52 @@ function LauncherCard({
               if (session.key) onOpenSession(session.key);
               return;
             }
-            if (locked || recovery || starting || !workspace.trim()) return;
+            if (native || locked || recovery || starting || !workspace.trim()) return;
             void run("open", () => api.openLaunched(launcher.id, workspace.trim(), profile?.revision));
           }}
         >
-          <FolderField
-            label={profile ? "Folder used as a label" : "Workspace folder"}
-            name="workspace"
-            placeholder="Full path, such as D:\work\project"
-            value={folder}
-            onChange={(event) => setWorkspace(event.target.value)}
-            readOnly={open}
-            disabled={busy !== null || starting}
-          />
+          {!native && (
+            <FolderField
+              label={profile ? "Folder used as a label" : "Workspace folder"}
+              name="workspace"
+              placeholder="Full path, such as D:\work\project"
+              value={folder}
+              onChange={(event) => setWorkspace(event.target.value)}
+              readOnly={open}
+              disabled={busy !== null || starting}
+            />
+          )}
           <Actions>
-            <Button
-              type="submit"
-              variant={locked && !open ? "secondary" : "primary"}
-              busy={opening}
-              disabled={!opening && (!!recovery || busy !== null || !folder.trim() || (!open && locked))}
-            >
-              {opening ? "Opening…" : open ? "Go to session" : profile ? "Open offline session" : `Open ${launcher.name}`}
-            </Button>
+            {native && !open ? (
+              <Confirm
+                key={profile?.revision + (locked ? "-locked" : "-ready")}
+                label={opening ? "Opening…" : "Open hosted session"}
+                disabled={!!locked || busy !== null || !!session}
+                question={
+                  <>
+                    Start {native.model} as{" "}
+                    <bdi>
+                      {native.account} · {native.tenant}
+                    </bdi>
+                    ? Startup and background work may incur charges before you send a message. Agent Connector cannot cap provider charges.
+                  </>
+                }
+                confirmLabel="Start session"
+                onConfirm={() => {
+                  if (locked || session || busy || native.expires <= Date.now()) return;
+                  return run("open", () => api.openLaunched(launcher.id, native.workspace, profile?.revision, true));
+                }}
+              />
+            ) : (
+              <Button
+                type="submit"
+                variant={locked && !open ? "secondary" : "primary"}
+                busy={opening}
+                disabled={!opening && (!!recovery || busy !== null || (!native && !folder.trim()) || (!open && locked))}
+              >
+                {opening ? "Opening…" : open ? "Go to session" : profile ? "Open offline session" : `Open ${launcher.name}`}
+              </Button>
+            )}
             {session && (
               <Button
                 busy={busy === "close"}

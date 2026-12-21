@@ -3,9 +3,9 @@
 import { PassThrough, type Readable, type Writable } from "node:stream";
 import type { IncludedOperation } from "./billing.ts";
 import { supervisedGrokSession } from "./messaging/integrations/grok-acp.ts";
-import { installedDestination, installedGrokSelection } from "./grok-native-policy.ts";
+import { installedDestination, releaseProfile, releaseQualified, type InstalledGrokSelection } from "./grok-native-policy.ts";
 import { nativeSessionLauncher, type NativeAdapter, type NativeOptions } from "./native-session.ts";
-import { GROK_BUILD, GROK_LAUNCH } from "./grok-managed.ts";
+import { GROK_LAUNCH } from "./grok-managed.ts";
 
 export type GrokSessionOptions = Pick<NativeOptions, "db" | "registry" | "slot" | "integrations" | "identity" | "changed" | "funding">;
 export interface NativeAccount extends Pick<NativeAdapter, "read" | "receipt"> {
@@ -41,6 +41,7 @@ export function scriptedGrokSessionLauncher(options: GrokSessionOptions, script:
 }
 
 interface GrokPipes {
+  release?: InstalledGrokSelection;
   installation: string;
   harness: string;
   disclosure: string;
@@ -52,10 +53,18 @@ export function grokPipeSession(options: GrokSessionOptions, account: NativeAcco
   const identity = Object.freeze({ ...options.identity });
   const processBacked = identity.destination === "Windows ACP fixture";
   const installed = identity.destination === installedDestination;
-  if (!/^grok-\d+\.\d+$/.test(identity.model)) throw Error("Expected a first-party model.");
+  const release = pipes.release;
   if (installed) {
-    if (!installedGrokSelection() || identity.build !== GROK_BUILD.sha256 || options.funding !== "provider") throw Error("Hosted Grok is disabled.");
-  } else if (!processBacked && identity.destination !== "In-memory ACP responder") throw Error("Hosted Grok is disabled.");
+    if (
+      !release ||
+      options.funding !== "provider" ||
+      release.installation !== pipes.installation ||
+      identity.installationIdentity !== releaseProfile(release).identity.installationIdentity ||
+      !releaseQualified(options.registry, release)
+    )
+      throw Error("Hosted Grok is disabled.");
+  } else if (release || !/^grok-\d+\.\d+$/.test(identity.model) || (!processBacked && identity.destination !== "In-memory ACP responder"))
+    throw Error("Hosted Grok is disabled.");
   const adapter: NativeAdapter = {
     transport: installed ? "installed" : processBacked ? "windows-fixture" : "scripted",
     read: (key) => account.read(key),
@@ -87,21 +96,22 @@ export function grokPipeSession(options: GrokSessionOptions, account: NativeAcco
     identity,
     integration: GROK_LAUNCH.id,
     provider: "grok",
-    descriptor: {
-      id: installed ? "grok-native" : (options.funding === "provider" ? "grok-provider-check" : "grok-subscription-check") + (processBacked ? "-process" : ""),
-      provider: "Grok Build",
-      executionEnvironment: "Trusted Local",
-      installation: pipes.installation,
-      installationIdentity: identity.installationIdentity,
-      configuration: identity.configuration,
-      build: identity.build,
-      harness: pipes.harness,
-      harnessVersion: installed ? GROK_BUILD.version : "1",
-      destination: identity.destination,
-      disclosure: installed
-        ? pipes.disclosure
-        : pipes.disclosure +
-          " A real Trusted Local Grok client could read outside the selected folder as your Windows user, including Connector data and credentials. This permission covers one scripted session only and cannot enable hosted use.",
-    },
+    descriptor: release
+      ? releaseProfile(release).base
+      : {
+          id: (options.funding === "provider" ? "grok-provider-check" : "grok-subscription-check") + (processBacked ? "-process" : ""),
+          provider: "Grok Build",
+          executionEnvironment: "Trusted Local",
+          installation: pipes.installation,
+          installationIdentity: identity.installationIdentity,
+          configuration: identity.configuration,
+          build: identity.build,
+          harness: pipes.harness,
+          harnessVersion: "1",
+          destination: identity.destination,
+          disclosure:
+            pipes.disclosure +
+            " A real Trusted Local Grok client could read outside the selected folder as your Windows user, including Connector data and credentials. This permission covers one scripted session only and cannot enable hosted use.",
+        },
   });
 }

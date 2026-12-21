@@ -93,6 +93,28 @@ export interface NativeOptions {
   changed(): void;
 }
 
+const providerWarning =
+  "Owner-initiated startup and replies only. The provider may charge for startup, messages and background work, including credit use, overage or automatic refills. Connector cannot limit charges. Stop cannot reverse them.";
+
+export function nativeDescriptor(
+  base: ExecutionProfileDescriptor,
+  identity: NativeIdentity,
+  provider: string,
+  integration: string,
+  transport: NativeAdapter["transport"],
+  delegated: boolean,
+) {
+  const binding = createHash("sha256")
+    .update(JSON.stringify([transport + (delegated ? "-provider/1" : "-subscription/1"), provider, integration, ...fields.map((k) => identity[k])]))
+    .digest("hex");
+  return Object.freeze({
+    ...base,
+    disclosure: delegated ? base.disclosure + " Provider Managed. " + providerWarning : base.disclosure,
+    installationIdentity: binding,
+    configuration: base.configuration + " · " + JSON.stringify([identity.account, identity.tenant, identity.model, identity.workspace]),
+  });
+}
+
 export function nativeSessionLauncher(options: NativeOptions) {
   const { db, registry, slot, integrations, adapter, provider, integration, changed } = options;
   const identity = Object.freeze({ ...options.identity });
@@ -104,7 +126,7 @@ export function nativeSessionLauncher(options: NativeOptions) {
         provider,
         providerManaged: true as const,
         ownerLaunch: true as const,
-        note: "Owner-initiated startup and replies only. The provider may charge for startup, messages and background work, including credit use, overage or automatic refills. Connector cannot limit charges. Stop cannot reverse them.",
+        note: providerWarning,
       })
     : undefined;
   if (
@@ -119,15 +141,7 @@ export function nativeSessionLauncher(options: NativeOptions) {
     identity.configuration !== base.configuration
   )
     throw Error(unavailable);
-  const binding = createHash("sha256")
-    .update(JSON.stringify([adapter.transport + (delegated ? "-provider/1" : "-subscription/1"), provider, integration, ...fields.map((k) => identity[k])]))
-    .digest("hex");
-  const descriptor = Object.freeze({
-    ...base,
-    disclosure: managed ? base.disclosure + " Provider Managed. " + managed.note : base.disclosure,
-    installationIdentity: binding,
-    configuration: base.configuration + " · " + JSON.stringify([identity.account, identity.tenant, identity.model, identity.workspace]),
-  });
+  const descriptor = nativeDescriptor(base, identity, provider, integration, adapter.transport, delegated);
   const billing = new Billing(db);
   const profile = new ExecutionProfile(descriptor, registry, new AuditLog(db), undefined, "supervised");
   const scope = profileQuery(descriptor, "billing").subject;
@@ -146,10 +160,18 @@ export function nativeSessionLauncher(options: NativeOptions) {
     let stopped = false;
     let sent = false;
     let deadline: NodeJS.Timeout | undefined;
+    let until = Date.now() + 60_000;
     function eligible() {
       if (!current || lifetime.signal.aborted) return false;
       try {
+        if (!admitted && (!authorized() || !profile.allows("billing") || (managed && billing.providerRevision(provider, managed) !== policy)))
+          throw Error(denied);
         const evidence = adapter.read(key);
+        if (adapter.transport === "installed" && evidence && evidence.expires < until) {
+          until = evidence.expires;
+          clearTimeout(deadline);
+          deadline = setTimeout(disconnect, Math.max(0, until - Date.now()));
+        }
         current =
           !!evidence &&
           matchesScope(identity, evidence) &&
@@ -281,10 +303,10 @@ export function nativeSessionLauncher(options: NativeOptions) {
     {
       id: descriptor.id,
       integration,
-      name: descriptor.provider,
+      name: adapter.transport === "installed" ? descriptor.provider + " · " + descriptor.executionEnvironment + " · Owner session" : descriptor.provider,
       help:
         adapter.transport === "installed"
-          ? descriptor.disclosure
+          ? "Owner messages only. The supervised session closes within 60 seconds of startup."
           : managed
             ? "Offline owner messaging with Provider Managed billing simulated. No hosted requests."
             : "Offline Subscription Only check with synthetic evidence. No hosted requests.",

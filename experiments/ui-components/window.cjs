@@ -111,6 +111,27 @@ app
             await wait(`${save}.disabled`, "clearing consent disables Save");
           }
           if (page === "agents") {
+            const picker = "document.querySelector('#settings-panel [aria-label=\"Grok Build · Trusted Local setup\"]')";
+            if(await run(picker+" !== null")){
+              const select = picker+".querySelector('select')";
+              const button = label => `[...${picker}.querySelectorAll('button')].find(b=>b.textContent.includes('${label}'))`;
+              if(await run(select+" !== null")){
+                await run(`${select}.value='sample'; ${select}.dispatchEvent(new Event('change',{bubbles:true}));void 0`);
+                await wait(`!${button("Select release")}.disabled`);
+                await run(picker+".scrollIntoView({block:'center'}); void 0");
+                await shot(`${LABEL}-${theme}-${size}-release`);
+                await run(button("Select release")+".click();void 0");
+              }
+              await wait(picker+".innerText.includes('Remove selection')");
+              const trust = "document.querySelector('#profile-grok-native-risk')";
+              await wait(trust);
+              await run(trust+".closest('[aria-label]').scrollIntoView({block:'center'});void 0");
+              await shot(`${LABEL}-${theme}-${size}-consent`);
+              await run(button("Remove selection")+".click();void 0");
+              await wait(picker+".querySelector('.ui-confirm button')","remove confirmation");
+              await run(`[...${picker}.querySelectorAll('button')].find(b=>/Confirm|Remove selection/.test(b.textContent)).click();void 0`);
+              await wait(select);
+            }
             const profileCard = "document.querySelector('#settings-panel [aria-label=\"Grok Build · Trusted Local\"]')";
             if (await run(profileCard + " !== null")) {
               await run(`${profileCard}.scrollIntoView({block:'center'}); void 0`);

@@ -5,43 +5,60 @@ import { basename, dirname, join } from "node:path";
 import { grokExecutable, grokSessionId } from "./agents/grok-presence.ts";
 import { grokNativePrincipal } from "./agents/grok-quota.ts";
 import type { IncludedOperation } from "./billing.ts";
-import { GROK_BUILD, grokLaunchExecutable } from "./grok-managed.ts";
-import { installedDestination, installedGrokSelection, type InstalledGrokSelection } from "./grok-native-policy.ts";
+import { config } from "./config.ts";
+import { within } from "./messaging/projects.ts";
+import { grokLaunchExecutable } from "./grok-managed.ts";
+import { fingerprint, releaseInput, releaseProfile, type InstalledGrokSelection } from "./grok-native-policy.ts";
 import { directoryPin, processPipes } from "./grok-native-process.ts";
 import { grokPipeSession, type GrokSessionOptions, type NativeAccount } from "./grok-native-session.ts";
 import { grokFileIdentity } from "./grok-process.ts";
 import { fileSha256 } from "./knowledge/qualified-builds.ts";
 import type { NativeIdentity } from "./native-session.ts";
 
-// Pin the exact previously signed unified artifact, independent of future
-// upgrades to the AppContainer launcher. Never search PATH for a substitute.
-const size = 293966992n;
-const digest = "7e3a8ac96523761f5ff05165f5dd274b6840a21a1822f165cd8725e20842ab91";
-const model = "grok-4.7";
-export async function discoverInstalledGrok(candidate = grokLaunchExecutable()) {
+// Discovery never searches PATH or promotes a measured digest to qualification.
+export async function discoverInstalledGrok(candidate = grokLaunchExecutable(), digest?: string) {
   if (
     process.platform !== "win32" ||
     process.arch !== "x64" ||
     !/^[a-z]:\\/i.test(candidate) ||
     basename(candidate).toLowerCase() !== "grok.exe" ||
-    GROK_BUILD.version !== "2.0.15" ||
-    GROK_BUILD.sha256 !== digest
+    !digest ||
+    !/^[0-9a-f]{64}$/.test(digest)
   )
     return;
   try {
     const executable = grokExecutable(candidate);
     if (executable.toLowerCase() !== candidate.toLowerCase()) return;
-    const file = grokFileIdentity(executable, size);
+    const file = grokFileIdentity(executable);
     if (!file) return;
     const parent = directoryPin(dirname(executable));
     function current() {
-      return parent.current() && grokFileIdentity(executable, size) === file && realpathSync.native(executable) === executable;
+      return parent.current() && grokFileIdentity(executable) === file && realpathSync.native(executable) === executable;
     }
     if ((await fileSha256(executable)) !== digest || !current()) return;
     return Object.freeze({ executable, file, current, build: digest });
   } catch {
     return;
   }
+}
+
+// The ordinary CLI transcript scanner is a different route. It must never
+// ingest desktop-only messages from the dedicated login or workspace.
+export function separateGrokFolders(profile: string, workspace: string, monitored = config.grokHome) {
+  const overlaps = (a: string, b: string) => within(a.toLowerCase(), b.toLowerCase()) || within(b.toLowerCase(), a.toLowerCase());
+  if (overlaps(profile, workspace)) return false;
+  for (const path of [monitored, join(monitored, "sessions"), join(profile, "sessions")]) {
+    try {
+      const real = realpathSync.native(path);
+      if (path === join(profile, "sessions")) {
+        if (real !== path) return false;
+      } else if (overlaps(profile, real) || overlaps(workspace, real)) return false;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT" || (path !== join(profile, "sessions") && (overlaps(profile, path) || overlaps(workspace, path))))
+        return false;
+    }
+  }
+  return true;
 }
 
 // The initial profile does not support custom model destinations, plugins
@@ -63,7 +80,12 @@ export function plainGrokProfile(profile: string, workspace: string) {
 // API key, quota reader's preferred login, or the engine's own Grok home.
 // The billing tenant comes from independent qualification of this exact
 // login generation. Neither a JWT claim nor a successful ACP open grants it.
-export function installedAccount(selection: InstalledGrokSelection, identity: NativeIdentity, current: () => boolean, readLogin: () => unknown): NativeAccount {
+export function installedAccount(
+  selection: Pick<InstalledGrokSelection, "account" | "tenant" | "workspace" | "signIn" | "expires">,
+  identity: NativeIdentity,
+  current: () => boolean,
+  readLogin: () => unknown,
+): NativeAccount {
   let operation: IncludedOperation | undefined;
   let remoteId: string | undefined;
   let expiry = 0;
@@ -97,50 +119,63 @@ export function installedAccount(selection: InstalledGrokSelection, identity: Na
   };
 }
 
-type Options = Omit<GrokSessionOptions, "identity" | "funding">;
-export async function installedGrokLauncher(options: Options, executable: string) {
-  const selection = installedGrokSelection();
-  if (!selection) return;
-  const build = await discoverInstalledGrok(executable);
-  if (!build || build.file !== selection.file || installedGrokSelection() !== selection) return;
-  const { home, workspace, account, tenant, signIn } = selection;
+// Measure an independently identified build. Never read credential contents,
+// launch anything or create Registry evidence while computing the binding.
+export async function measureGrokRelease(raw: unknown) {
+  const candidate = releaseInput.parse(raw);
+  const { home, workspace, installation } = candidate;
   const profile = join(home, ".grok");
   const login = join(profile, "auth.json");
+  const build = await discoverInstalledGrok(installation, candidate.build);
+  if (!build || build.executable !== installation || candidate.expires <= Date.now()) throw Error("Unqualified Grok executable or expired release.");
   const pins = [home, profile, workspace].map(directoryPin);
-  const identity = Object.freeze({
-    workspace,
-    account,
-    tenant,
-    signIn,
-    model,
-    build: build.build,
-    installationIdentity: JSON.stringify([build.file, ...pins.map((p) => p.id)]),
-    configuration: "Windows x64 · private ACP · dedicated native login · owner text only",
-    destination: installedDestination,
-  });
-  const current = () => {
-    return (
-      installedGrokSelection() === selection &&
-      build.current() &&
-      pins.every((p) => p.current()) &&
-      plainGrokProfile(profile, workspace) &&
-      grokFileIdentity(login) === signIn &&
-      realpathSync.native(login) === login
-    );
+  if (!separateGrokFolders(profile, workspace)) throw Error("A separate Grok home and workspace are required.");
+  const signIn = grokFileIdentity(login);
+  if (!signIn) throw Error("A dedicated login is required.");
+  const selection = Object.freeze({ ...candidate, signIn, file: build.file, directories: fingerprint(pins.map((p) => p.id)) });
+  const valid = () => {
+    try {
+      return (
+        selection.expires > Date.now() &&
+        build.current() &&
+        pins.every((p) => p.current()) &&
+        separateGrokFolders(profile, workspace) &&
+        plainGrokProfile(profile, workspace) &&
+        grokFileIdentity(login) === signIn &&
+        realpathSync.native(login) === login
+      );
+    } catch {
+      return false;
+    }
   };
-  if (!current()) return;
+  if (!valid()) throw Error("The installed profile changed or contains unsupported settings.");
+  return { selection, valid };
+}
+
+type Options = Omit<GrokSessionOptions, "identity" | "funding">;
+export async function installedGrokLauncher(options: Options, selection: InstalledGrokSelection, selected: () => boolean) {
+  if (!selected()) throw Error("Select a qualified release first.");
+  const { file, signIn, directories, ...candidate } = selection;
+  const measured = await measureGrokRelease(candidate);
+  if (measured.selection.file !== file || measured.selection.signIn !== signIn || measured.selection.directories !== directories || !selected())
+    throw Error("Installation or sign-in changed. Requalify this release.");
+  const { home, workspace, installation, model, build } = selection;
+  const { identity, base } = releaseProfile(selection);
+  const current = () => selected() && measured.valid();
+  const login = join(home, ".grok", "auth.json");
   const accountSource = installedAccount(selection, identity, current, () => {
     if (!current()) return;
     const stat = lstatSync(login);
     if (!stat.isFile() || stat.nlink !== 1 || stat.size > 1024 * 1024) return;
     return JSON.parse(readFileSync(login, "utf8"));
   });
-  const pipes = processPipes({ ...build, home, current, kind: "installed" }, workspace, model);
-  return grokPipeSession({ ...options, identity, funding: "provider" }, accountSource, {
+  const pipes = processPipes({ executable: installation, build, home, current, kind: "installed", release: selection }, workspace, model);
+  const { launcher } = grokPipeSession({ ...options, identity, funding: "provider" }, accountSource, {
     ...pipes,
-    installation: build.executable,
-    harness: "Unified Grok Build",
-    disclosure:
-      "This Grok Build installation runs as your Windows user. It can read files outside the workspace without asking, including credentials and Connector data. Hooks and helpers can write files. Owner messages go to the signed-in Grok account. This grants one session only.",
-  }).launcher;
+    release: selection,
+    installation,
+    harness: base.harness,
+    disclosure: base.disclosure,
+  });
+  return { launcher, valid: measured.valid };
 }
