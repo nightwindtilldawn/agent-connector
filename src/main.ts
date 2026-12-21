@@ -11,7 +11,7 @@ import { Engine } from "./engine.ts";
 import { sameGrokConversation } from "./grok-recovery.ts";
 import { grokLaunchExecutable } from "./grok-managed.ts";
 import { grokLaunchers } from "./grok-profiles.ts";
-import { drainEngineTasks, installEngineShutdown } from "./engine-shutdown.ts";
+import { drainEngineTasks, guardEngineStartup, installEngineShutdown } from "./engine-shutdown.ts";
 import { startServer } from "./server.ts";
 import { runningEngine } from "./server-file.ts";
 import { Requests } from "./requests.ts";
@@ -67,6 +67,7 @@ import { workbenchReadDeployment } from "./knowledge/claude-read-deployment.ts";
 
 // Reserve both the endpoint and the data directory before touching the ledger:
 // even opening an older ledger can migrate its schema.
+const finishStartup = guardEngineStartup();
 const endpoint = createServer();
 endpoint.on("error", (error: NodeJS.ErrnoException) => {
   if (error.code !== "EADDRINUSE") console.error(error);
@@ -306,12 +307,6 @@ const server = startServer({
 });
 process.once("exit", () => directoryLock.close());
 
-// Opened at start as well, when the environment names a workspace and an executable (qualification runs).
-const grokWorkspace = process.env.AGENT_CONNECTOR_GROK_ACP_WORKSPACE;
-if (grokProfiles && grokWorkspace && process.env.AGENT_CONNECTOR_GROK_ACP_EXE) {
-  void grokProfiles.isolated.open(grokWorkspace).catch((error) => console.error("[managed Grok]", error.message));
-}
-
 // Started by the Agent Connector app (app/engine.mjs), the engine has a channel
 // to it, and stops when told to or when the app is gone. Every connection is
 // dropped first: server.close() alone would wait for the hooks held open, for
@@ -327,6 +322,12 @@ installEngineShutdown(server, () =>
     },
   ),
 );
+finishStartup();
+// No environment-driven launch before the app shutdown handlers own cleanup.
+const grokWorkspace = process.env.AGENT_CONNECTOR_GROK_ACP_WORKSPACE;
+if (grokProfiles && grokWorkspace && process.env.AGENT_CONNECTOR_GROK_ACP_EXE) {
+  void grokProfiles.isolated.open(grokWorkspace).catch((error) => console.error("[managed Grok]", error.message));
+}
 console.log(`Workbench: http://127.0.0.1:${config.port} (to sign a browser in: npm run open, or the app's tray: Open in browser)`);
 const relay = superviseRelay(config.dataDir, config.relayPort);
 server.once("close", relay.stop);
