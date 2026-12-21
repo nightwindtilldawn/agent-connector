@@ -199,11 +199,11 @@ export interface JsonProcess {
 export function startJsonProcess(
   command: string[],
   args: string[],
-  options: { env?: Record<string, string>; unset?: string[]; cwd?: string } = {},
+  options: { env?: Record<string, string>; unset?: string[]; cwd?: string; inheritEnv?: boolean } = {},
 ): JsonProcess {
   const [exe, ...lead] = command;
   const shell = /\.(cmd|bat)$/i.test(exe);
-  const env: NodeJS.ProcessEnv = { ...process.env, ...options.env };
+  const env: NodeJS.ProcessEnv = { ...(options.inheritEnv === false ? {} : process.env), ...options.env };
   for (const name of options.unset ?? []) delete env[name];
   const child = spawn(shell ? `"${exe}"` : exe, [...lead, ...args], {
     env,

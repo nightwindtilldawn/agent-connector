@@ -11,7 +11,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { config } from "../config.ts";
-import { clampPercent, findExecutable, startJsonProcess, type QuotaReader, type QuotaReading, type QuotaWindow } from "../quotas.ts";
+import { clampPercent, findExecutable, startJsonProcess, type JsonProcess, type QuotaReader, type QuotaReading, type QuotaWindow } from "../quotas.ts";
 
 const FRESH_MS = 60_000;
 const KEPT_MS = 30 * 86_400_000;
@@ -106,6 +106,12 @@ function quietSettings(): string {
   return path;
 }
 
+/** Control only. No user turn, cached reading or account inference. */
+export async function requestClaudeUsage(engine: JsonProcess) {
+  engine.send({ type: "control_request", request_id: "agent-connector-usage", request: { subtype: "get_usage", skip_behaviors: true } });
+  return engine.next((x) => x?.type === "control_response" && x.response?.request_id === "agent-connector-usage", Date.now() + 40_000);
+}
+
 /** Asks Claude Code's engine for the usage. `command` is overridable for tests. */
 export async function claudeFromEngine(command: string[]): Promise<QuotaReading> {
   const base = { agent: "claude", source: "Claude Code engine" } as const;
@@ -122,8 +128,7 @@ export async function claudeFromEngine(command: string[]): Promise<QuotaReading>
   );
   try {
     const before = readClaudeJson().oauthAccount?.accountUuid;
-    engine.send({ type: "control_request", request_id: "agent-connector-usage", request: { subtype: "get_usage", skip_behaviors: true } });
-    const m = await engine.next((x) => x?.type === "control_response" && x.response?.request_id === "agent-connector-usage", Date.now() + 40_000);
+    const m = await requestClaudeUsage(engine);
     if (!m) throw new Error(`Claude Code engine gave no usage answer${engine.stderr() ? `: ${engine.stderr().slice(0, 200)}` : " within 40 s"}`);
     if (m.response?.subtype === "error") throw new Error(`Claude Code engine: ${m.response.error ?? "unknown error"}`);
     const payload = m.response?.response;
