@@ -1,10 +1,10 @@
 import { execFile } from "node:child_process";
-import { realpath } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { promisify, stripVTControlCharacters } from "node:util";
-import { builtinReadPlugins, restrictedReadSettings } from "./claude-read-launch.ts";
+import { builtinReadPlugins } from "./claude-read-launch.ts";
 
-export class SmokeRefusal extends Error {}
+import { dedicatedConfigDir, personalSubscription, SmokeRefusal, subscriptionReadSettings } from "../agents/claude-controls.ts";
+export { dedicatedConfigDir, personalSubscription, SmokeRefusal, subscriptionReadSettings };
 
 const billingStages = { launch: "native launch", bootstrap: "bootstrap", owner: "the owner turn" } as const;
 
@@ -63,41 +63,12 @@ export function pinnedSubscriptionPlugins(rows: unknown) {
   return active.length === bundledIds.length && bundledIds.every((id) => active.some((p) => p.id === id));
 }
 
-export function subscriptionReadSettings(genuine: boolean, omitVerbs = false) {
-  return {
-    ...(genuine && { forceLoginMethod: "claudeai" }),
-    ...(omitVerbs && { enabledPlugins: { "cc-plugin-verbs@builtin": false } }),
-    ...restrictedReadSettings(),
-  };
-}
-
-export function personalSubscription(value: unknown) {
-  if (!value || typeof value !== "object") return false;
-  const status = value as Record<string, unknown>;
-  return (
-    status.loggedIn === true &&
-    status.authMethod === "claude.ai" &&
-    status.apiProvider === "firstParty" &&
-    (status.subscriptionType === "pro" || status.subscriptionType === "max") &&
-    (status.apiKeySource == null || status.apiKeySource === "" || status.apiKeySource === "none")
-  );
-}
-
 export function personalPolicy(diagnostics: string) {
   const lines = stripVTControlCharacters(diagnostics)
     .split(/\r?\n/)
     .map((s) => s.trim())
     .filter((s) => s.startsWith("Managed settings (remote):"));
   return lines.length === 1 && lines[0] === "Managed settings (remote): not fetched — requires an Enterprise or Team subscription";
-}
-
-export async function dedicatedConfigDir() {
-  const local = process.env.LOCALAPPDATA;
-  if (!local || !isAbsolute(local)) throw new SmokeRefusal("Dedicated native profile unavailable.");
-  const path = join(local, "AgentConnectorQualification", "ClaudeSubscription", "config");
-  const canonical = await realpath(path).catch(() => "");
-  if (canonical.toLowerCase() !== path.toLowerCase()) throw new SmokeRefusal("Dedicated native profile missing or redirected.");
-  return canonical;
 }
 
 // Probe presence only. No policy value, credential store, account identifier or tool output is logged.

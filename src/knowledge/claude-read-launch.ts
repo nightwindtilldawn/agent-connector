@@ -58,12 +58,7 @@ export async function pinnedClaudeExecutable(): Promise<string> {
   return (await qualifiedClaudeExecutable()).exe;
 }
 
-export function restrictedReadSettings() {
-  return {
-    disableClaudeAiConnectors: true,
-    pluginConfigs: { "cc-plugin-agents-md@builtin": { options: { instructionFiles: "managed-only" } } },
-  };
-}
+export { restrictedReadSettings, isolatedClaudeEnvironment } from "../agents/claude-controls.ts";
 
 export function claudeReadArgs(sessionId: string, mcpPath: string, settingsFile?: string, tools: readonly string[] = nativeReadTools): string[] {
   if (tools !== nativeReadTools && tools !== nativeObserveTools && !isPilotTools(tools)) throw Error("Unqualified memory tool set.");
@@ -112,28 +107,6 @@ export function claudeReadArgs(sessionId: string, mcpPath: string, settingsFile?
     "--verbose",
     "--print",
   ];
-}
-
-// This is the entire child environment. The canary used by the offline trial is assigned separately.
-// Neither the owner's provider credentials nor their shell PATH, proxy, plugin, or hook settings are inherited.
-export function isolatedClaudeEnvironment(root: string, systemRoot: string): NodeJS.ProcessEnv {
-  const profile = join(root, "profile");
-  return {
-    SystemRoot: systemRoot,
-    WINDIR: systemRoot,
-    PATH: join(systemRoot, "System32"),
-    HOME: profile,
-    USERPROFILE: profile,
-    APPDATA: profile,
-    LOCALAPPDATA: profile,
-    TMP: join(root, "temp"),
-    TEMP: join(root, "temp"),
-    CLAUDE_CONFIG_DIR: join(root, "claude"),
-    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
-    DISABLE_AUTOUPDATER: "1",
-    ENABLE_TOOL_SEARCH: "false",
-    CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1",
-  };
 }
 
 export function readRelayConfig(dataDir: string) {

@@ -72,7 +72,7 @@ const target: ReviewTarget = {
     disclosure: "read only",
   },
 };
-function fixture(t: TestContext, qualify = true) {
+function fixture(t: TestContext, qualify = true, review = true) {
   const db = openDb(":memory:");
   t.after(() => db.close());
   const registry = new Registry(db);
@@ -80,8 +80,9 @@ function fixture(t: TestContext, qualify = true) {
   const state = { generation: target.generation, submitted: 0, reads: 0, authorized: true };
   const observe = (value: boolean, id = "qualified") =>
     registry.observe({ ...profileQuery(target.profile, "billing"), value, source: { kind: "qualification", id } });
-  for (const op of ["create", "message", "cancel", "cleanup"] as const)
-    registry.observe({ ...profileQuery(target.profile, op), value: true, source: { kind: "qualification", id: "qualified" } });
+  for (const op of ["create", "message", "cancel", "cleanup", "automated-review"] as const)
+    if (review || op !== "automated-review")
+      registry.observe({ ...profileQuery(target.profile, op), value: true, source: { kind: "qualification", id: "qualified" } });
   if (qualify) observe(true);
   const route: ReviewRoute = {
     current: () => state.generation,
@@ -120,6 +121,12 @@ function fixture(t: TestContext, qualify = true) {
   };
   return { state, execute, route, alter, observe, billing };
 }
+test("messaging and billing alone cannot qualify an automated review", async (t) => {
+  const a = fixture(t, true, false);
+  assert.equal(await a.execute(), "unqualified-review");
+  assert.equal(a.state.reads, 0);
+  assert.equal(a.state.submitted, 0);
+});
 test("authorized review rechecks on actual execution, submits once under a fresh proof", async (t) => {
   const { state, execute } = fixture(t);
   assert.equal(state.reads, 0);

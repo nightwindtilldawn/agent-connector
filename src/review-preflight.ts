@@ -96,7 +96,7 @@ export function subscriptionReview(input: ReviewTarget, route: ReviewRoute, auth
     const start = Date.now();
     const { profile } = target;
     function qualified() {
-      return (["create", "message", "cancel", "cleanup", "billing"] as const).every((op) => {
+      return (["create", "message", "cancel", "cleanup", "billing", "automated-review"] as const).every((op) => {
         const query = profileQuery(profile, op);
         const result = registry.resolve(query);
         return (

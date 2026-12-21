@@ -67,6 +67,7 @@ export const FIELDS: Readonly<Record<string, FieldDef>> = {
     maxAgeMs: null,
   },
   qualification: { class: "operational", value: "claim", requires: ["harness", "harnessVersion"], authoritative: ["qualification"], maxAgeMs: null },
+  installation: { class: "operational", value: "string", requires: ["harness"], authoritative: ["reader"], maxAgeMs: null },
 
   // What one account holds now.
   plan: { ...ACCOUNT, value: "string" },
