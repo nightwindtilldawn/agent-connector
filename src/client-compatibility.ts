@@ -180,7 +180,7 @@ export function watchClients(db: Db, adapters: readonly ClientAdapter[], inspect
       installationQuery(slot(adapter)),
       async (signal) => {
         const path = await adapter.locate(signal).catch(() => undefined);
-        if (signal.aborted) return;
+        signal.throwIfAborted();
         const file = path && identity(path);
         return file && digest(path, file);
       },

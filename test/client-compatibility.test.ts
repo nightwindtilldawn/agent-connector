@@ -159,6 +159,41 @@ test("startup, replacement, package move and periodic refresh use the adapter wi
   assert.equal(f.counts.stage, 3);
 });
 
+test("shutdown cancels discovery and revalidation before waiting for a slow package lookup", { timeout: 5000 }, async (t) => {
+  for (const pauseAt of [1, 2, 3]) {
+    const f = sample(t);
+    const waiting = Promise.withResolvers<void>();
+    let calls = 0;
+    let cancelled = false;
+    f.adapter.locate = async (signal) => {
+      if (++calls !== pauseAt) return f.machine.file;
+      waiting.resolve();
+      return new Promise((resolve) => {
+        signal.addEventListener(
+          "abort",
+          () => {
+            cancelled = true;
+            resolve(undefined);
+          },
+          { once: true },
+        );
+      });
+    };
+    const close = watchClients(
+      f.db,
+      [f.adapter],
+      (db, adapter, signal) => inspectClient(db, adapter, signal, undefined, f.checks),
+      () => "file",
+    );
+    await waiting.promise;
+    await close();
+    assert.equal(cancelled, true);
+    assert.equal(calls, pauseAt);
+    assert.equal(f.registry.list({ kind: "installation" }).length, 0);
+    assert.equal(f.counts.runs, 0);
+  }
+});
+
 test("unchanged version, missing binary, publisher failure, reinstall, restored bytes and parent replacement all retire evidence", async (t) => {
   const f = sample(t);
   f.machine.version = "1.2.3.0";

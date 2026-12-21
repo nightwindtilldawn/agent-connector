@@ -330,8 +330,8 @@ export function watchDiagnostics(
       if (mode === "enrolled" && registry.resolve(slot).status !== "resolved") return;
       const observation = identity(signal);
       const file = typeof observation === "string" || observation === undefined ? observation : await observation;
-      if (mode === "passive" && !file && !signal.aborted && registry.resolve(slot).status === "unknown") return;
       if (signal.aborted) return;
+      if (mode === "passive" && !file && registry.resolve(slot).status === "unknown") return;
       if (last === file && Date.now() < next) return;
       last = file;
       next = Date.now() + 15 * 60000;
