@@ -24,6 +24,25 @@ export interface BillingCapability {
   meter?: Meter;
 }
 type Operation = "delivery" | "reply" | "question" | "task";
+// Adapter attestations, never user input or a quota snapshot. One operation
+// covers bootstrap, one prompt, helpers, retries, cancellation and teardown.
+export interface IncludedOperation {
+  provider: string;
+  operation: string;
+  scope: string;
+}
+export interface Settlement extends IncludedOperation {
+  settlement: string;
+}
+export interface IncludedReceipt extends Settlement {
+  at: number;
+  final: boolean;
+  allRequestsIncluded: boolean;
+  grantUsed: boolean;
+  prepaidUsed: boolean;
+  autoPurchase: boolean;
+  additionalCents: number;
+}
 const system = { kind: "system", component: "billing" } as const;
 const unknown = "Billing cannot be verified for this operation. Check Usage & Billing.";
 const invalid = "Invalid billing settings. Reload Usage & Billing.";
@@ -122,12 +141,13 @@ export class Billing {
     COUNT(*) FILTER(WHERE (charged IS NULL AND (month<>? OR stopping=1)) OR (mode='strict' AND charged>reserved)) blocked
     FROM billing_tasks WHERE provider=? AND (month=? OR charged IS NULL OR (mode='strict' AND charged>reserved))`)
       .get(period, period, provider, period)!;
+    const included = this.db.prepare("SELECT 1 FROM billing_included_pending WHERE provider=?").get(provider);
     return {
       charged: Number(row.charged),
       estimated: Number(row.estimated),
       reserved: Number(row.reserved),
-      pending: Number(row.pending),
-      blocked: !!row.blocked || (!!row.pending && (!fresh(Number(row.oldest)) || !fresh(Number(row.latest)))),
+      pending: Number(row.pending) + Number(!!included),
+      blocked: !!included || !!row.blocked || (!!row.pending && (!fresh(Number(row.oldest)) || !fresh(Number(row.latest)))),
     };
   }
   view(integrations: AgentIntegration[], readings: QuotaReading[] = [], editable = false): BillingView {
@@ -238,6 +258,72 @@ export class Billing {
   private unsettled(id: string) {
     const totals = this.totals(id, month());
     return totals.pending > 0 || totals.blocked;
+  }
+  /** Claim the operation before any potentially billable startup. Never charge
+   * an artificial cent to the paid ledger for a subscription reservation. */
+  beginIncluded(key: IncludedOperation, proof: BillingProof) {
+    return this.atomic(() => {
+      const { provider, operation, scope } = key;
+      const mode = this.effective(provider).mode;
+      if (
+        !validIntegrationId(provider) ||
+        !operation ||
+        !scope ||
+        mode !== "subscription" ||
+        this.unsettled(provider) ||
+        proof.source !== "subscription" ||
+        !exact(proof, "source", "paidFallback") ||
+        proof.paidFallback !== false
+      ) {
+        return this.decision(provider, "task", mode, "unknown", unknown);
+      }
+      this.db
+        .prepare("INSERT INTO billing_included_pending(provider,operation,scope,revision,opened) VALUES(?,?,?,?,?)")
+        .run(provider, operation, scope, this.global().revision, Date.now());
+      return this.decision(provider, "task", mode, "subscription", undefined, operation);
+    });
+  }
+  includedCurrent({ provider, operation, scope }: IncludedOperation) {
+    return (
+      this.effective(provider).mode === "subscription" &&
+      !!this.db
+        .prepare("SELECT 1 FROM billing_included_pending WHERE provider=? AND operation=? AND scope=? AND revision=? AND closed IS NULL")
+        .get(provider, operation, scope, this.global().revision)
+    );
+  }
+  /** Only after confirmed cleanup. A bootstrap receipt must be unusable even
+   * if a very fast exchange opens and closes in the same millisecond. */
+  finishIncluded(key: IncludedOperation): Settlement {
+    const settlement = randomUUID();
+    const { provider, operation, scope } = key;
+    const result = this.db
+      .prepare("UPDATE billing_included_pending SET closed=?, settlement=? WHERE provider=? AND operation=? AND scope=? AND closed IS NULL")
+      .run(Date.now(), settlement, provider, operation, scope);
+    if (!result.changes) throw Error("Cannot confirm subscription cleanup.");
+    return Object.freeze({ ...key, settlement });
+  }
+  /** Settlement remains possible after withdrawal, policy changes or a restart. */
+  reconcileIncluded(receipt: IncludedReceipt): boolean {
+    return this.atomic(() => {
+      const { provider, operation, scope, at } = receipt;
+      if (
+        !Number.isSafeInteger(at) ||
+        at > Date.now() ||
+        receipt.final !== true ||
+        receipt.allRequestsIncluded !== true ||
+        receipt.grantUsed !== false ||
+        receipt.prepaidUsed !== false ||
+        receipt.autoPurchase !== false ||
+        receipt.additionalCents !== 0
+      )
+        return false;
+      const result = this.db
+        .prepare("DELETE FROM billing_included_pending WHERE provider=? AND operation=? AND scope=? AND closed<=? AND settlement=?")
+        .run(provider, operation, scope, at, receipt.settlement);
+      if (!result.changes) return false;
+      this.audit.record(system, "billing-meter", provider, "settled", operation + " / subscription");
+      return true;
+    });
   }
   // Discovery only. A policy edit must affect existing sessions without reenrollment.
   providerReady(id: string, capability: BillingCapability | undefined): boolean {
