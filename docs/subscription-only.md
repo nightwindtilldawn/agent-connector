@@ -24,8 +24,8 @@ To revoke, select Subscription Only on that provider and save. Restoring inherit
 |---|---|
 | Codex and Claude Code native messages and replies, retries, held releases and native fallback | Provider Managed only, per receiving provider. Existing permissions still apply. |
 | Queued Codex question answer | Requires Codex Provider Managed. Skip remains available. |
-| [Trusted Local Grok scripted rehearsal](../experiments/grok-acp/authenticated-offline.md) | Offline fixtures exercise desktop-owner launch and messages under a separate Provider Managed override, or an independently qualified Subscription Only route. No hosted transport. |
-| DeepSeek and Antigravity native turns, Claude memory bootstrap and tasks, hosted Managed Grok | Blocked in all four modes. The old supervised Grok file and switch cannot authorize execution. |
+| [Trusted Local Grok Build](../experiments/grok-acp/supervised-native.md) | Off at startup. A qualified installed release requires per-provider Provider Managed acceptance and separate one-session desktop trust. Subscription Only remains limited to the offline rehearsal. |
+| DeepSeek and Antigravity native turns, Claude memory bootstrap and tasks, hosted Grok via AppContainer | Blocked in all four modes. The old supervised Grok file and switch cannot authorize execution. |
 | Inspect sessions, collect an existing pull reply, stop, dismiss, withdraw trust | Existing access and retention rules continue. Answering a live permission hook can let an existing external turn continue. |
 
 Strict Budget requires a verified task ceiling. Monitored Budget needs separate overshoot acceptance, timely attributable estimates, targeted cancellation and final settlement. It can exceed both budgets. See [qualification evidence and acceptance gaps](billing-qualification.md). R1 execution and spending restrictions remain independent.

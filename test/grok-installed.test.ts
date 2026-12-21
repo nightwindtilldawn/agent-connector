@@ -7,9 +7,9 @@ import { test } from "node:test";
 import { grokNativePrincipal } from "../src/agents/grok-quota.ts";
 import { Billing } from "../src/billing.ts";
 import { openDb } from "../src/db.ts";
-import { discoverInstalledGrok, installedAccount, installedGrokLauncher, plainGrokProfile } from "../src/grok-installed.ts";
+import { discoverInstalledGrok, installedAccount, plainGrokProfile } from "../src/grok-installed.ts";
 import { GROK_BUILD } from "../src/grok-managed.ts";
-import { installedDestination, installedGrokSelection } from "../src/grok-native-policy.ts";
+import { installedDestination } from "../src/grok-native-policy.ts";
 import { privateEnvironment, processPipes } from "../src/grok-native-process.ts";
 import { grokPipeSession } from "../src/grok-native-session.ts";
 import { grokLaunchers } from "../src/grok-profiles.ts";
@@ -41,9 +41,9 @@ test("installed discovery fails closed on relative paths, UNC paths, missing or 
   t.after(() => rmSync(temp, { recursive: true, force: true }));
   const path = join(temp, "grok.exe");
   for (const candidate of ["grok.exe", "", String.raw`\\unused\share\grok.exe`, join(temp, "other.exe"), path])
-    assert.equal(await discoverInstalledGrok(candidate), undefined);
+    assert.equal(await discoverInstalledGrok(candidate, GROK_BUILD.sha256), undefined);
   writeFileSync(path, "not a client");
-  assert.equal(await discoverInstalledGrok(path), undefined);
+  assert.equal(await discoverInstalledGrok(path, GROK_BUILD.sha256), undefined);
 });
 
 test("no environment or legacy launcher selection enables installed discovery, billing or owner startup", async (t) => {
@@ -58,13 +58,11 @@ test("no environment or legacy launcher selection enables installed discovery, b
     if (previous === undefined) delete process.env.AGENT_CONNECTOR_GROK_SUPERVISED;
     else process.env.AGENT_CONNECTOR_GROK_SUPERVISED = previous;
   });
-  assert.equal(installedGrokSelection(), undefined);
-  assert.equal(await installedGrokLauncher(options, import.meta.filename), undefined);
-  const { isolated, local, native } = await grokLaunchers(
+  const { isolated, local, releases } = await grokLaunchers(
     { ...options, requests: new Requests(), dataDir: process.cwd(), executable: import.meta.filename },
     registry,
   );
-  assert.equal(native, undefined);
+  assert.equal(releases.active(), undefined);
   assert.equal(isolated.info.id, "grok-acp");
   assert.equal(local.info.id, "grok-local");
   assert.equal(integrations.get("grok-acp"), undefined);

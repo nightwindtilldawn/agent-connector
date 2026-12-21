@@ -92,6 +92,24 @@ const {launcher:ownerPreview} = scriptedGrokSessionLauncher({
     model:"grok-4.7",installationIdentity:"preview",build:"example",configuration:"text only",destination:"In-memory ACP responder"},
 },{transport:"scripted",read(){},authenticated(){return false;},attach(){throw Error("No preview startup.");},async stop(){}});
 const sample = localDescriptor("C:\\Example\\Grok Build\\grok.exe", "preview");
+// Desktop setup preview. No installation, stored trust, billing edit or subprocess.
+const { profileQuery } = await import("../../src/execution-profile.ts");
+const { releaseProfile, operations } = await import("../../src/grok-native-policy.ts");
+const candidate = { installation:sample.installation, version:"2.1.0", model:"grok-example", build:"a".repeat(64),
+  file:"b".repeat(64), signIn:"c".repeat(64), directories:"d".repeat(64), home:"C:\\Example\\Profile",
+  workspace:"D:\\Example\\Workspace", account:"example", tenant:"personal", expires:Date.now()+3600000 };
+const {descriptor} = releaseProfile(candidate);
+for(const op of operations) registry.observe({...profileQuery(descriptor,op), value:true,source:{kind:"qualification",id:"preview"}});
+const selectedPreview=new SessionLauncher({id:descriptor.id,name:"Grok Build · Trusted Local · Owner session",integration:"grok-acp",help:"Owner messages only. The supervised session closes within 60 seconds of startup."},
+  ()=>{throw Error("No preview startup.");},undefined,undefined,
+  {profile:new ExecutionProfile(descriptor, registry,new AuditLog(db),undefined,"supervised")});
+let selected=null;
+const nativeReleases={
+  view:()=>({provider:"Grok Build",revision:"preview",selected,choices:[{...candidate,id:"sample",qualified:true}]}),
+  active:()=> selected ? selectedPreview : undefined,
+  status:()=>({...candidate,current:true,billingReady:false}),
+  async change(input){selected=input.id==="sample"?"sample":null;},
+};
 const inertCheck = () => ({ ready: Promise.resolve(), key: () => undefined, ended: () => false, async stop() {}, release() {} });
 const offline = new SessionLauncher(
   LOCAL_LAUNCH,
@@ -145,6 +163,7 @@ const server = startServer({
   requests: new Requests(),
   webDir: resolve(args.web),
   launchers: [launcher, offline, ownerPreview],
+  nativeReleases,
   // Two synthetic integrations, so Project Trusted has providers to show. Nothing connects as either.
   sessionMemory: new SessionMemory(db, () => engine.emit("change"), () => [
     { agent: "codex", name: "Codex", profile: "codex-preview", recipient: "Synthetic Codex thread and local client" },
