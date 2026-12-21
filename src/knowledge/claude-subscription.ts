@@ -85,7 +85,7 @@ foreach ($base in $roots) {
 foreach ($p in $paths) { if (Test-Path -LiteralPath $p -ErrorAction Stop) { Write-Output 'present'; exit 0 } }
 Write-Output 'absent'`;
 
-export async function requirePersonalSubscription(exe: string, env: NodeJS.ProcessEnv, workspace: string, signal?: AbortSignal) {
+export async function requireNoLocalClaudePolicy(env: NodeJS.ProcessEnv, workspace: string, signal?: AbortSignal) {
   const opts = { env, cwd: workspace, windowsHide: true, timeout: 10000, maxBuffer: 128 * 1024, signal };
   const invoke = promisify(execFile);
   let policy: string;
@@ -97,6 +97,12 @@ export async function requirePersonalSubscription(exe: string, env: NodeJS.Proce
     throw new SmokeRefusal("Local managed policy presence is unavailable.");
   }
   if (policy !== "absent") throw new SmokeRefusal("Local managed policy is present or unavailable.");
+}
+
+export async function requirePersonalSubscription(exe: string, env: NodeJS.ProcessEnv, workspace: string, signal?: AbortSignal) {
+  await requireNoLocalClaudePolicy(env, workspace, signal);
+  const opts = { env, cwd: workspace, windowsHide: true, timeout: 10000, maxBuffer: 128 * 1024, signal };
+  const invoke = promisify(execFile);
   const flags = ["--restricted", "--setting-sources", "", "--disable-slash-commands", "--settings", JSON.stringify(subscriptionReadSettings(true))];
   let status: unknown;
   try {
