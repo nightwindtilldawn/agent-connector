@@ -19,6 +19,9 @@ export function nextRecheck(view: RegistryView, now: number) {
       if (item.recheckAt !== undefined && item.recheckAt > now) next = Math.min(next, item.recheckAt);
     }
   }
+  for (const check of view.clients?.checks ?? []) {
+    if (check.expires !== null && check.expires > now) next = Math.min(next, check.expires);
+  }
   return next;
 }
 

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { RegistryAccountView, RegistryView } from "../../src/api-types.ts";
+import { ClientEvidence } from "./ClientEvidence.tsx";
 import { AgentLogo } from "./AgentLogo.tsx";
 import { api } from "./api.ts";
 import { CHECK_LABELS, checkLine, FACT_LABELS, factLine, nextRecheck } from "./registry-view.ts";
@@ -110,6 +111,7 @@ export function RegistrySettings({ changes }: { changes: EventTarget }) {
         </Notice>
       )}
       {!view && !error && <Footnote>Reading account details…</Footnote>}
+      {view?.clients && <ClientEvidence clients={view.clients} now={now} />}
       {view && !view.accounts.length && <EmptyState>No agent has reported its account yet.</EmptyState>}
       {view?.accounts.map((account) => (
         <Account key={account.agent} account={account} now={now} />

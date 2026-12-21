@@ -1359,7 +1359,28 @@ export interface RegistryAccountView {
   checks: RegistryCheckView[];
 }
 /** Information only: nothing in it turns anything on. */
+export interface InstallationRecord {
+  slot: string;
+  harness: string;
+  at: number;
+  state: "recorded" | "retired" | "pending" | "unknown";
+  version?: string;
+  build?: string;
+  fingerprint?: string;
+}
+
+export interface ClientCheckRecord {
+  subject: string;
+  harness: string;
+  version: string;
+  operation: string;
+  at: number;
+  expires: number | null;
+  state: "passed" | "failed" | "unknown" | "expired";
+}
+
 export interface RegistryView {
+  clients?: { installations: InstallationRecord[]; checks: ClientCheckRecord[] };
   accounts: RegistryAccountView[];
   harnesses: Array<{ id: string; name: string }>;
   snapshot: { id: number; at: number } | null;
