@@ -1,7 +1,6 @@
 // Dedicated operator route only. No automatic login, profile access or
 // fallback to PATH. The two signed-out checks never use a real home.
-import { homedir } from "node:os";
-import { join } from "node:path";
+import { dedicatedClaude } from "./native-locations.ts";
 import { isolatedClaudeEnvironment, subscriptionReadSettings } from "./claude-controls.ts";
 import { claudeUsageControl } from "./claude-quota.ts";
 import { watchDiagnostics, DiagnosticLifecycle, installationQuery, type DiagnosticCandidate, type DiagnosticOperation } from "../diagnostics.ts";
@@ -9,7 +8,7 @@ import { isolatedCheck, withWindowsImage, type WindowsImage, type CheckResult } 
 import type { Db } from "../db.ts";
 import { installationFileIdentity } from "../windows-installation.ts";
 
-export const claudeSlot = () => ({ provider: "Claude Code", harness: "claude-native", installation: join(homedir(), ".local", "bin", "claude.exe") });
+export const claudeSlot = () => ({ provider: "Claude Code", harness: "claude-native", installation: dedicatedClaude() });
 // The native settings format disables plugins by ID. Deny these built-ins
 // explicitly and refuse any remaining active plugin, including new ones.
 const disabled = ["agents-md", "flag-gate", "flag", "plugin-authoring", "privacy", "verbs"].map((name) => "cc-plugin-" + name + "@builtin");

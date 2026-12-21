@@ -251,6 +251,17 @@ export class DiagnosticLifecycle {
       if (!current()) throw Error("Installation changed.");
       const old = this.inventory(slot);
       if (reserved && (old?.lease !== reserved || (old.until ?? 0) <= this.now())) throw Error("Expired version reservation.");
+      // A previously observed image cannot become a newer release just by
+      // changing its output, even after intermediate upgrades or a restart.
+      if (
+        reserved &&
+        this.registry.history(slot).some((row) => {
+          if (row.source.id !== reader.id) return false;
+          const prior = inventorySchema.parse(JSON.parse(String(row.value)));
+          return prior.fingerprint && prior.build === d.build && prior.version !== d.harnessVersion;
+        })
+      )
+        return;
       if (old && !passive && (!reserved || old.version !== "unreported")) {
         const order = compare(d.harnessVersion, old.version, !!reserved);
         // A changed label cannot order a repack or contradict the same bytes.

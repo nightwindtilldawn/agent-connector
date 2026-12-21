@@ -1,5 +1,6 @@
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { unifiedGrok } from "./agents/native-locations.ts";
 import { copyFile, mkdir, mkdtemp, realpath, rm, rmdir, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
@@ -26,8 +27,7 @@ export const GROK_LAUNCH = {
   help: `${HOSTED_BLOCK} The selected folder labels the connection. The launcher grants no workspace access. Files shared with all Windows app packages may still be readable.`,
 };
 export const grokLaunchExecutable = () =>
-  process.env.AGENT_CONNECTOR_GROK_ACP_EXE ??
-  join(process.env.LOCALAPPDATA ?? "", "AgentConnector", "GrokQualification", "bin", GROK_BUILD.version, "grok.exe");
+  unifiedGrok() ?? join(process.env.LOCALAPPDATA ?? "", "AgentConnector", "GrokQualification", "bin", GROK_BUILD.version, "grok.exe");
 
 /** Single opt-in Windows workbench session. Its registry identity ends with its owned pipes. */
 export function startManagedGrok(options: {

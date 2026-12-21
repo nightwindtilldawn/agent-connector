@@ -6,39 +6,29 @@
 // PATH, else the one inside the Codex app (Microsoft Store), at most once a
 // minute.
 import { spawnSync } from "node:child_process";
-import { existsSync } from "node:fs";
-import { join } from "node:path";
 import { config } from "../config.ts";
 import { findExecutable, startJsonProcess } from "../quotas.ts";
+import { codexAppLocation, nativeCodexPath, onPath, packagedCodex, packageShell } from "./native-locations.ts";
 
 export type HookTrust = "trusted" | "untrusted" | "modified" | "unknown";
 
-/**
- * The codex program: on PATH, else the Codex app's own copy. The app's folder
- * under WindowsApps can be opened but not listed, so Windows is asked where
- * the package is installed. Asked once, and again when the copy it found is
- * gone: an update of the Codex app moves it to a new folder and removes the
- * old one, and a path kept past that fails every start.
- */
-let retryAfter = 0;
-let appCodex: string | null | undefined;
-export function codexExecutable(onPath: string | null = findExecutable("codex"), installFolder: () => string = codexAppFolder): string | null {
-  if (onPath) return onPath;
-  if (process.platform !== "win32") return null;
-  if ((appCodex === null && Date.now() < retryAfter) || (appCodex && existsSync(appCodex))) return appCodex;
-  appCodex = null;
-  retryAfter = Date.now() + 15_000;
-  const folder = installFolder();
-  if (folder) {
-    const exe = join(folder, "app", "resources", "codex.exe");
-    if (existsSync(exe)) appCodex = exe;
-  }
-  return appCodex;
+// The old package may still exist. Only availability hints can reuse it.
+export function codexExecutable(
+  onPathHit: string | null = process.platform === "win32" ? (onPath("codex.exe") ?? null) : findExecutable("codex"),
+  installFolder: () => string = codexAppFolder,
+): string | null {
+  if (process.platform !== "win32") return onPathHit;
+  return nativeCodexPath(onPathHit ?? "") ?? packagedCodex(installFolder()) ?? null;
 }
 
-export const codexAppLocation = "(Get-AppxPackage -Name 'OpenAI.Codex' | Sort-Object Version -Descending | Select-Object -First 1).InstallLocation";
+let hint: { at: number; available: boolean } | undefined;
+export function codexAvailable() {
+  if (!hint || Date.now() - hint.at >= 15000) hint = { at: Date.now(), available: !!codexExecutable() };
+  return hint.available;
+}
+
 function codexAppFolder(): string {
-  const run = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", codexAppLocation], {
+  const run = spawnSync(packageShell(), ["-NoProfile", "-NonInteractive", "-Command", codexAppLocation], {
     encoding: "utf8",
     windowsHide: true,
     timeout: 15_000,

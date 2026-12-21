@@ -20,7 +20,7 @@ import { codexImportedThreads, codexIsReviewer, codexThreadHidden, codexTurnOpen
 import { logHasClientId, clientIdOf, CodexOutbox, codexQueueBilling, codexEnqueue, codexThreadOpen, codexThreadState } from "../../agents/codex-send.ts";
 
 const toOpen = (state: "open" | "closed" | "unknown") => (state === "unknown" ? "unknown" : state === "open");
-import { codexExecutable } from "../../agents/codex-hook-review.ts";
+import { codexAvailable } from "../../agents/codex-hook-review.ts";
 import type { AgentIntegration, CallContext, Delivery, Eligibility, IdentityResolver, SessionInfo } from "../integration.ts";
 import { trustOf, type IdentityEvidence } from "../principal.ts";
 import { connectionOwnerAsync, processTableAsync, type OwnerLookup, type ProcessInfo } from "../process-tree.ts";
@@ -134,7 +134,7 @@ export function codexIdentity(db: Db, deps: CodexDeps = {}): IdentityResolver {
 
 export function codexDelivery(db: Db, deps: CodexDeps = {}): Delivery {
   const threadOpen = deps.threadOpen ?? codexThreadOpen;
-  const canSend = deps.canSend ?? (() => codexExecutable() !== null);
+  const canSend = deps.canSend ?? codexAvailable;
   const enqueue = deps.enqueue ?? codexEnqueue;
   const used = db.prepare("SELECT 1 FROM events WHERE session = ? LIMIT 1");
   return {
@@ -222,7 +222,7 @@ export function codexIntegration(db: Db, deps?: CodexDeps): AgentIntegration {
     sessions: codexSessions(db, deps),
     delivery: codexDelivery(db, deps),
     replies: {
-      canQueue: () => !process.env.AGENT_CONNECTOR_NO_CODEX_TRUST && (deps?.canSend?.() ?? codexExecutable() !== null),
+      canQueue: () => !process.env.AGENT_CONNECTOR_NO_CODEX_TRUST && (deps?.canSend?.() ?? codexAvailable()),
       send(thread, text) {
         const file = threadFile(db, thread) ?? undefined;
         if (codexIsReviewer(file)) return { error: "This is Codex's approval reviewer, not a conversation: it takes no messages." };

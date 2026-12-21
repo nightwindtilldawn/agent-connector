@@ -6,8 +6,10 @@ import { createInterface } from "node:readline";
 import { readJsonFile, writeJsonFile } from "../json-file.ts";
 import { config } from "../config.ts";
 import { canonicalPath, within } from "../messaging/projects.ts";
-import { findExecutable, startJsonProcess, type JsonProcess } from "../quotas.ts";
-import { codexExecutable } from "./codex-hook-review.ts";
+import { startJsonProcess, type JsonProcess } from "../quotas.ts";
+import { codexExecutable, codexAvailable } from "./codex-hook-review.ts";
+import { interactiveClaude } from "./native-locations.ts";
+import { pinInstallation } from "../windows-installation.ts";
 import { channelConfigured, pluginInstalledAsync } from "../plugin-install.ts";
 import { claudeSessionsVerified } from "../live.ts";
 import type { ClaudeChannel } from "../claude-channel.ts";
@@ -117,11 +119,11 @@ export function blankCodexRollout(path: string, id: string) {
 }
 export const codexStart: NativeStart = {
   note: "Creates an empty native thread. Codex can load project configuration and integrations. Sending a message later may wake Codex Desktop.",
-  unavailable: () => (codexBin() ? undefined : "The native Codex executable is unavailable."),
+  unavailable: () => (!process.env.AGENT_CONNECTOR_NO_CODEX_TRUST && codexAvailable() ? undefined : "The native Codex executable is unavailable."),
   open(root, name, recheck) {
-    const bin = codexBin();
-    if (!bin) throw new LaunchRefusal("Codex is unavailable.");
+    const { exe: bin, current } = pinInstallation(() => codexBin() || null);
     recheck();
+    if (!current()) throw new LaunchRefusal("Codex installation changed.");
     const env = { ...nativeEnvironment(), CODEX_HOME: config.codexHome };
     const unset = Object.keys(process.env).filter((k) => !Object.hasOwn(env, k));
     return createCodexThread(startJsonProcess([bin], ["app-server"], { env, unset }), config.codexHome, root, name, recheck);
@@ -215,12 +217,15 @@ export function claudeEnvironment(source: NodeJS.ProcessEnv = process.env) {
   return env;
 }
 
-const claudeBin = () => executable(findExecutable("claude"));
+const claudeBin = interactiveClaude;
 async function interactiveTerminal(root: string, id: string, name: string, recheck: () => void) {
-  const bin = claudeBin();
+  const { exe: bin, current } = pinInstallation(claudeBin);
   const env = claudeEnvironment();
   if (!bin || !(await pluginInstalledAsync({ bin, env }))) throw new LaunchRefusal("Could not verify the Claude Code plugin. Check Settings → Agents.");
-  return startInteractive(root, bin, env, id, name, recheck);
+  return startInteractive(root, bin, env, id, name, () => {
+    recheck();
+    if (!current()) throw new LaunchRefusal("Claude installation changed.");
+  });
 }
 // A private, bounded display hint for an empty terminal. Never replay a launch
 // or authorize a reply from it. Only an id, a root digest and a time survive.

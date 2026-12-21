@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { statSync, realpathSync } from "node:fs";
 import { mkdtemp, rmdir } from "node:fs/promises";
 import { hostname, release, tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, dirname } from "node:path";
 import { directoryId } from "./messaging/project-consent.ts";
 
 // Scope evidence to this host and installed file, including a replacement at
@@ -25,6 +25,24 @@ export function directoryPin(path: string) {
   const id = directoryId(path);
   if (!id || realpathSync.native(path) !== path) throw Error("Unqualified native directory.");
   return { id, current: () => directoryId(path, false) === id && realpathSync.native(path) === path };
+}
+
+// Pin the selected source before asynchronous qualification. A path that
+// still exists may have lost precedence, or may name a different file.
+export function pinInstallation(select: () => string | null | undefined) {
+  const exe = select();
+  if (!exe || realpathSync.native(exe) !== exe) throw Error("Unverified native selection.");
+  const file = installationFileIdentity(exe);
+  if (!file) throw Error("Unverified native image.");
+  const parent = directoryPin(dirname(exe));
+  const current = () => {
+    try {
+      return select() === exe && parent.current() && realpathSync.native(exe) === exe && installationFileIdentity(exe) === file;
+    } catch {
+      return false;
+    }
+  };
+  return { exe, file, current };
 }
 
 export async function temporaryDirectory(prefix: string) {

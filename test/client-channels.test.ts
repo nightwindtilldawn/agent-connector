@@ -1,0 +1,109 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { mkdirSync, mkdtempSync, writeFileSync, realpathSync, rmSync, renameSync, linkSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { clientRequest } from "../src/client-check.ts";
+import { atInstallation, inspectClient } from "../src/client-compatibility.ts";
+import { clientAdapters } from "../src/agents/client-adapters.ts";
+import { codexExecutable } from "../src/agents/codex-hook-review.ts";
+import { interactiveClaude, standaloneGrok } from "../src/agents/native-locations.ts";
+import { pinInstallation } from "../src/windows-installation.ts";
+import { openDb } from "../src/db.ts";
+import { versionFixture } from "./fixtures/version-client.ts";
+
+const signal = new AbortController().signal;
+const entry = (channel: string) => clientAdapters.find((a) => a.channel === channel)!;
+
+test("the operator must select one supported channel, stable instance and exact identity", () => {
+  const args = ["--isolated-version", "a".repeat(64), "b".repeat(64)];
+  for (const channel of ["grok-native", "grok-unified", "claude-path", "claude-native"]) assert.equal(clientRequest([channel, ...args]), undefined);
+  assert.equal(clientRequest(["codex-native", ...args.slice(0, 2)]), undefined);
+  assert.equal(clientRequest(["codex-native", "--installation", "../x", "C:\\x\\codex.exe"]), undefined);
+  const request = clientRequest(["codex-native", "--installation", "preview", "C:\\x\\codex.exe", ...args])!;
+  assert.equal(request.selected[0].instance, "preview");
+  assert.equal(request.identity, args[2]);
+  assert.equal(atInstallation(entry("claude-native"), "copy", "C:\\test\\claude.exe").watchEnrolled, undefined);
+});
+
+test("changed PATH invalidates selection for all three clients while original files remain", { skip: process.platform !== "win32" }, async (t) => {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), "ac-channels-")));
+  const env = process.env;
+  process.env = { PATH: "" };
+  t.after(() => {
+    process.env = env;
+    rmSync(root, { recursive: true, force: true });
+  });
+  const [a, b] = ["a", "b"].map((name) => join(root, name));
+  for (const dir of [a, b]) {
+    mkdirSync(dir);
+    for (const name of ["grok", "claude", "codex"]) writeFileSync(join(dir, name + ".exe"), "synthetic");
+  }
+  process.env.PATH = a + ";" + b;
+  const channels = ["codex-native", "grok-standalone", "claude-path"].map(entry);
+  const pins = [codexExecutable, standaloneGrok, interactiveClaude].map((fn) => pinInstallation(fn));
+  for (const [i, pin] of pins.entries()) assert.equal(await channels[i].locate(signal), pin.exe);
+  const unified = entry("grok-unified");
+  assert.equal(await unified.locate(signal), undefined);
+  const other = join(b, "grok.exe");
+  process.env.AGENT_CONNECTOR_GROK_ACP_EXE = other;
+  assert.equal(await unified.locate(signal), other);
+  assert.equal(unified.conflicts!(other, pinInstallation(() => other).file), false);
+  const alias = join(root, "grok.exe");
+  linkSync(pins[1].exe, alias);
+  assert.equal(unified.conflicts!(alias, pins[1].file), true);
+  process.env.PATH = b + ";" + a;
+  for (const [i, pin] of pins.entries()) {
+    assert.equal(pin.current(), false);
+    assert.notEqual(await channels[i].locate(signal), pin.exe);
+  }
+  assert.equal(unified.conflicts!(other, pinInstallation(() => other).file), true);
+  process.env.PATH = a + ";" + b;
+  for (const pin of pins) {
+    assert.ok(pin.current());
+    renameSync(pin.exe, pin.exe + ".old");
+    writeFileSync(pin.exe, "synthetic");
+    assert.equal(pin.current(), false);
+  }
+});
+
+for (const [channel, output] of [
+  ["codex-native", "codex-cli 1.0.0"],
+  ["grok-standalone", "grok 1.0.0"],
+]) {
+  test(channel + " keeps identical copies independent and revokes during staging", async (t) => {
+    const db = openDb(":memory:");
+    t.after(() => db.close());
+    const { adapter, machine, checks } = versionFixture(channel, output);
+    let folder = "first";
+    adapter.locate = async () => "C:\\" + folder + "\\" + adapter.binary;
+    const second = atInstallation(adapter, "second", "C:\\second\\" + adapter.binary);
+    const firstReport = await inspectClient(db, adapter, signal, undefined, checks);
+    const other = await inspectClient(db, second, signal, undefined, checks);
+    assert.equal(firstReport.fileVersion, null);
+    assert.notEqual(firstReport.identity, other.identity);
+    assert.equal(machine.stages, 2);
+    await assert.rejects(inspectClient(db, second, signal, machine.sha, checks, firstReport.identity));
+    assert.equal(machine.probes, 0);
+    const run = () => inspectClient(db, adapter, signal, machine.sha, checks, firstReport.identity);
+    const probe = checks.probe;
+    checks.probe = async (...args) => {
+      folder = "second";
+      await args[5]!();
+      return probe(...args);
+    };
+    await assert.rejects(run(), /Changed installation/);
+    assert.equal(machine.probes, 0);
+    await assert.rejects(run(), /selection/);
+    checks.probe = probe;
+    folder = "first";
+    const measure = checks.measure;
+    checks.measure = (exe, use) => measure(exe, (image) => use({ ...image, publisher: "Different publisher" }));
+    await assert.rejects(run(), /Unverified/);
+    assert.equal(machine.probes, 0);
+    checks.measure = measure;
+    assert.equal((await run()).isolatedVersion, "1.0.0");
+    machine.output = output.replace("1.0.0", "0.9.0");
+    assert.equal((await inspectClient(db, second, signal, machine.sha, checks, other.identity)).isolatedVersion, "0.9.0");
+  });
+}

@@ -35,7 +35,7 @@ test("Codex isolated versions keep numeric prerelease order, then stable, withou
 });
 
 test("Grok build metadata is bound to evidence but does not order a repack", async (t) => {
-  const { registry, check } = fixture(t, "grok-native");
+  const { registry, check } = fixture(t, "grok-standalone");
   const first = "grok 1.0.106 (f5c6f2a85b5a)";
   assert.equal(await check(first, "a"), "1.0.106+f5c6f2a85b5a");
   await assert.rejects(check("grok 1.0.106 (000000000000)", "a"), /review/);
@@ -49,7 +49,7 @@ test("Grok build metadata is bound to evidence but does not order a repack", asy
 
 test("malformed, extra or crossed suffixes remain unqualified", async (t) => {
   const codex = fixture(t, "codex-native"),
-    grok = fixture(t, "grok-native");
+    grok = fixture(t, "grok-standalone");
   for (const suffix of ["-alpha.01", "-alpha.1.02", "-alpha.1.2.3", "-alpha.1000000000", "-beta.1", " (f5c6f2a85b5a)", "-alpha.1\nextra"]) {
     await assert.rejects(codex.check("codex-cli 1.0.0" + suffix, "a"));
   }

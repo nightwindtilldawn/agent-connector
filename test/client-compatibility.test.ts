@@ -12,6 +12,9 @@ test("a new provider qualifies passive operations and a separately requested ver
   assert.deepEqual(r, {
     provider: "Example",
     channel: "sample-native",
+    instance: null,
+    executable: f.machine.file,
+    identity: r.identity,
     sha256: f.machine.sha,
     fileVersion: null,
     imageX64: true,

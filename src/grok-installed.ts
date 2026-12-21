@@ -1,7 +1,8 @@
 // Installed unified Grok Build. No credential is copied to the staged client.
 // Only the native CLI owns refresh, login and its dedicated profile.
 import { lstatSync, readFileSync, realpathSync } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { basename, join } from "node:path";
+import { pinInstallation } from "./windows-installation.ts";
 import { grokExecutable, grokSessionId } from "./agents/grok-presence.ts";
 import { grokNativePrincipal } from "./agents/grok-quota.ts";
 import type { IncludedOperation } from "./billing.ts";
@@ -29,12 +30,7 @@ export async function discoverInstalledGrok(candidate = grokLaunchExecutable(), 
   try {
     const executable = grokExecutable(candidate);
     if (executable.toLowerCase() !== candidate.toLowerCase()) return;
-    const file = grokFileIdentity(executable);
-    if (!file) return;
-    const parent = directoryPin(dirname(executable));
-    function current() {
-      return parent.current() && grokFileIdentity(executable) === file && realpathSync.native(executable) === executable;
-    }
+    const { file, current } = pinInstallation(() => grokExecutable(candidate));
     if ((await fileSha256(executable)) !== digest || !current()) return;
     return Object.freeze({ executable, file, current, build: digest });
   } catch {
