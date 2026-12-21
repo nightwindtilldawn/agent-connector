@@ -80,6 +80,8 @@ function included(evidence: NativeEvidence | SubscriptionEvidence, key: Included
 }
 
 export interface NativeOptions {
+  /** Only a trusted adapter can restrict a release to a single supervised attempt. */
+  trial?: Readonly<{ id: string; prompt: string }>;
   funding?: "subscription" | "provider";
   db: Db;
   registry: Registry;
@@ -91,6 +93,29 @@ export interface NativeOptions {
   provider: string;
   adapter: NativeAdapter;
   changed(): void;
+}
+
+const trialAction = "native-trial";
+export function trialUnused(db: Db, id: string) {
+  try {
+    return !db.prepare("SELECT 1 FROM audit_log WHERE action=? AND subject=? LIMIT 1").get(trialAction, id);
+  } catch {
+    return false;
+  }
+}
+
+// Reserve before credential inspection or process startup. Never refund a
+// failed, cancelled or ambiguous launch. The engine owns this ledger.
+function reserveTrial(db: Db, id: string) {
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    if (!trialUnused(db, id)) throw Error(denied);
+    new AuditLog(db).record({ kind: "user" }, trialAction, id, "consumed");
+    db.exec("COMMIT");
+  } catch (error) {
+    db.exec("ROLLBACK");
+    throw error;
+  }
 }
 
 const providerWarning =
@@ -120,6 +145,9 @@ export function nativeSessionLauncher(options: NativeOptions) {
   const identity = Object.freeze({ ...options.identity });
   const base = options.descriptor;
   const delegated = options.funding === "provider";
+  const trial = options.trial && Object.freeze({ ...options.trial });
+  if (adapter.transport === "installed" && !trial) throw Error(denied);
+  if (trial && (!delegated || !/^[0-9a-f]{64}$/.test(trial.id) || !trial.prompt)) throw Error(denied);
   const unavailable = delegated ? "Provider Managed billing or native identity is unconfirmed." : "Native subscription eligibility is unconfirmed.";
   const managed = delegated
     ? Object.freeze({
@@ -192,6 +220,10 @@ export function nativeSessionLauncher(options: NativeOptions) {
     }
     async function open() {
       if (managed) {
+        if (trial) {
+          if (!authorized() || billing.providerRevision(provider, managed) !== policy) throw Error(denied);
+          reserveTrial(db, trial.id);
+        }
         if (!eligible() || billing.admitQueue(provider, "start", managed)) throw Error(unavailable);
       } else if (billing.beginIncluded(key, proof())) throw Error(unavailable);
       admitted = true;
@@ -224,13 +256,14 @@ export function nativeSessionLauncher(options: NativeOptions) {
           conversation: workbench.conversation,
           footer: (row) =>
             row.state !== "running" && !maySend(row.sessionId)
-              ? { kind: "readonly", title: denied }
+              ? { kind: "readonly", title: trial && sent ? "The supervised prompt was used. Close this session." : denied }
               : (workbench.footer?.(row) ?? { kind: "readonly", title: denied }),
         },
         interrupt,
         replies: {
           status: replies.status,
           async send(id, text) {
+            if (trial && text !== trial.prompt) return { error: "Only the exact synthetic qualification prompt is allowed." };
             if (typeof text !== "string" || !text.trim() || text.length > 32000 || /^\s*[/@!]/.test(text) || text.includes("\0") || !maySend(id))
               return { error: denied };
             sent = true;
@@ -239,7 +272,7 @@ export function nativeSessionLauncher(options: NativeOptions) {
               if ("id" in result) {
                 // The ACP session owns the in-flight turn. Only a new owner
                 // message after it becomes idle can start a subsequent turn.
-                if (managed) sent = false;
+                if (managed && !trial) sent = false;
                 return result;
               }
             } catch {
@@ -306,7 +339,7 @@ export function nativeSessionLauncher(options: NativeOptions) {
       name: adapter.transport === "installed" ? descriptor.provider + " · " + descriptor.executionEnvironment + " · Owner session" : descriptor.provider,
       help:
         adapter.transport === "installed"
-          ? "Owner messages only. The supervised session closes within 60 seconds of startup."
+          ? "One attempt, including failed startup. Copy the exact prompt before starting. The session closes within 60 seconds."
           : managed
             ? "Offline owner messaging with Provider Managed billing simulated. No hosted requests."
             : "Offline Subscription Only check with synthetic evidence. No hosted requests.",

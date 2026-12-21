@@ -9,8 +9,9 @@ import { Billing } from "./billing.ts";
 import type { Db } from "./db.ts";
 import { AuditLog } from "./messaging/audit.ts";
 import type { SessionLauncher } from "./session-launcher.ts";
-import { releaseCatalog, releaseId, releaseQualified, type InstalledGrokSelection } from "./grok-native-policy.ts";
+import { releaseCatalog, releaseId, releaseQualified, trialPrompt, type InstalledGrokSelection } from "./grok-native-policy.ts";
 import type { Registry } from "./registry/registry.ts";
+import { trialUnused } from "./native-session.ts";
 
 export interface NativeReleases {
   view(): NativeReleaseView;
@@ -64,7 +65,16 @@ export function nativeReleases(
     status() {
       if (!active) return;
       const { workspace, model, account, tenant, expires } = active.release;
-      return { workspace, model, account, tenant, expires, current: active.current(), billingReady: billing.providerReady("grok", active.launcher.billing) };
+      return {
+        workspace,
+        model,
+        account,
+        tenant,
+        expires,
+        trialPrompt,
+        current: active.current(),
+        billingReady: billing.providerReady("grok", active.launcher.billing),
+      };
     },
     view() {
       const same = snapshot();
@@ -85,7 +95,7 @@ export function nativeReleases(
             account,
             tenant,
             expires,
-            qualified: same && (active?.id === id ? active.current() : releaseQualified(registry, r)),
+            qualified: same && (active?.id === id ? active.current() : trialUnused(db, id) && releaseQualified(registry, r)),
           };
         }),
       };
@@ -113,7 +123,7 @@ export function nativeReleases(
           return;
         }
         const release = choices.get(id);
-        if (active || !release || !snapshot() || !releaseQualified(registry, release))
+        if (active || !release || !snapshot() || !trialUnused(db, id) || !releaseQualified(registry, release))
           throw Error("Choose a qualified release after removing any current selection.");
         let valid = true,
           prepared: Prepared | undefined;
@@ -126,7 +136,7 @@ export function nativeReleases(
             ...prepared,
             id,
             release,
-            current,
+            current: () => current() && (trialUnused(db, id) || !!prepared?.launcher.view(true).session),
             revoke() {
               valid = false;
             },

@@ -5,9 +5,15 @@ import { z } from "zod";
 import { profileQuery } from "./execution-profile.ts";
 import { coreCapabilities } from "./execution-profile-types.ts";
 import { nativeDescriptor } from "./native-session.ts";
+import { POLICY_BOUNDS } from "./messaging/policy.ts";
 import type { Registry } from "./registry/registry.ts";
 
 export const installedDestination = "Grok Build · native account";
+export const trialPrompt = "Return only AC_GROK_OK_01. Do not use tools.";
+export const trialConfig = "[models]\nmax_retries=0\n";
+// The attempt record lives in the audit log. No valid trial can outlast
+// the earliest scheduled metadata purge, even after a retention change.
+export const trialMaxAge = POLICY_BOUNDS.metadataRetentionDays.min * 86_400_000;
 export const operations = [...coreCapabilities, "billing"] as const;
 const hash = z.string().regex(/^[0-9a-f]{64}$/);
 const localPath = z
@@ -40,13 +46,13 @@ export function fingerprint(value: unknown) {
   return createHash("sha256").update(JSON.stringify(value)).digest("hex");
 }
 export function releaseId(release: InstalledGrokSelection) {
-  return fingerprint(["unified-grok-acp/1", releaseSchema.parse(release)]);
+  return fingerprint(["unified-grok-acp/trial-1", trialPrompt, trialConfig, releaseSchema.parse(release)]);
 }
 // A renewed or failed review replaces the evidence for the same subject.
 // Its expiration belongs to the observation and the desktop selection.
 export function releaseSubject(release: InstalledGrokSelection) {
   const { expires, ...binding } = releaseSchema.parse(release);
-  return fingerprint(["unified-grok-acp/1", binding]);
+  return fingerprint(["unified-grok-acp/trial-1", trialPrompt, trialConfig, binding]);
 }
 export function releaseProfile(r: InstalledGrokSelection) {
   const identity = Object.freeze({
@@ -57,7 +63,7 @@ export function releaseProfile(r: InstalledGrokSelection) {
     model: r.model,
     build: r.build,
     installationIdentity: releaseSubject(r),
-    configuration: "Windows x64 · private ACP · dedicated native login · owner text only",
+    configuration: "Windows x64 · private ACP · dedicated native login · one synthetic prompt · zero configured retries",
     destination: installedDestination,
   });
   const base = Object.freeze({
@@ -72,7 +78,7 @@ export function releaseProfile(r: InstalledGrokSelection) {
     harnessVersion: r.version,
     destination: installedDestination,
     disclosure:
-      "This Grok Build installation runs as your Windows user. It can read files outside the workspace without asking, including credentials and Connector data. Hooks and helpers can write files. Owner messages go to the signed-in Grok account. This grants one session only.",
+      "Grok Build runs as your Windows user. It can read files outside the workspace without asking, including credentials and Connector data. Hooks and helpers can write files. Only the synthetic prompt may be sent to the signed-in Grok account. This grants one attempt, even if startup fails.",
   });
   return { identity, base, descriptor: nativeDescriptor(base, identity, "grok", "grok-acp", "installed", true) };
 }
@@ -91,6 +97,7 @@ export function releaseQualified(registry: Registry, r: InstalledGrokSelection) 
         !e.stale &&
         !!e.at &&
         e.at <= Date.now() &&
+        r.expires - e.at < trialMaxAge &&
         registry
           .history(query)
           .some((row) => e.seqs.includes(row.seq) && row.source.kind === "qualification" && row.source.id === "native-review/1" && row.validUntil === r.expires)

@@ -20,11 +20,14 @@ const windows = { skip: process.platform !== "win32" || process.arch !== "x64" }
 async function setup(t: TestContext) {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), "ac-release-")));
   const monitored = config.grokHome;
+  const previousDataDir = config.dataDir;
+  config.dataDir = root;
   config.grokHome = join(root, "ordinary");
   t.after(() => {
     config.grokHome = monitored;
+    config.dataDir = previousDataDir;
   });
-  const db = openDb(":memory:"),
+  const db = openDb(join(root, "ledger.db")),
     registry = new Registry(db);
   t.after(() => {
     db.close();
@@ -36,6 +39,7 @@ async function setup(t: TestContext) {
   mkdirSync(join(home, ".grok"), { recursive: true });
   mkdirSync(workspace);
   const login = join(home, ".grok", "auth.json");
+  writeFileSync(join(home, ".grok", "config.toml"), "[models]\nmax_retries=0\n");
   writeFileSync(login, "synthetic noncredential marker");
   writeFileSync(installation, "unexecutable test file");
   const input = {
@@ -201,6 +205,24 @@ test("a later denial with another expiry supersedes a positive review, even if t
   await assert.rejects(f.record(first));
 });
 
+test("a trial cannot outlast the earliest audit purge or move to another ledger", windows, async (t) => {
+  const f = await setup(t);
+  const expires = Date.now() + 86_400_000 + 10000;
+  await assert.rejects(prepareRelease({ ...f.input, expires }));
+  const release = { ...f.report.release, expires };
+  await assert.rejects(f.record({ ...f.report, release, id: releaseId(release) }));
+  await assert.rejects(f.record({ ...f.report, reviewedAt: f.input.expires - 86_400_000 }));
+  await f.record();
+  const second = join(config.dataDir, "other");
+  const db = openDb(join(second, "ledger.db"));
+  try {
+    await assert.rejects(recordRelease(db, second, f.report), /changed installation/);
+    assert.equal(releaseQualified(new Registry(db), f.report.release), false);
+  } finally {
+    db.close();
+  }
+});
+
 test("the monitored CLI and scoped desktop transcripts must remain disjoint", windows, async (t) => {
   const f = await setup(t);
   const profile = join(f.input.home, ".grok");
@@ -216,6 +238,49 @@ test("the monitored CLI and scoped desktop transcripts must remain disjoint", wi
   config.grokHome = profile;
   assert.equal(c.status()?.current, false);
   await assert.rejects(prepareRelease(f.input));
+});
+
+test("the installed trial refuses changed retry policy and never restores a consumed release", windows, async (t) => {
+  const f = await setup(t);
+  await f.record();
+  const c = f.load();
+  const id = f.preview.id;
+  await c.change({ revision: c.view().revision, id });
+  assert.equal(c.status()?.trialPrompt, "Return only AC_GROK_OK_01. Do not use tools.");
+  const path = join(f.input.home, ".grok", "config.toml");
+  writeFileSync(path, "[models]\nmax_retries=1\n");
+  assert.equal(c.status()?.current, false);
+  await assert.rejects(prepareRelease(f.input));
+  writeFileSync(path, "[models]\nmax_retries=0\n");
+  assert.equal(c.status()?.current, false);
+  await c.change({ revision: c.view().revision, id: null });
+  const fresh = f.load();
+  await fresh.change({ revision: fresh.view().revision, id });
+  const launcher = fresh.active()!;
+  const billing = new Billing(f.db);
+  const targets = [{ id: launcher.info.id, billing: launcher.billing }];
+  assert.equal(
+    billing.change(
+      { kind: "user" },
+      {
+        provider: "grok",
+        revision: billing.view(targets).revision,
+        rule: { mode: "provider", monthlyCents: 0, taskCents: 0, stopPercent: 80, sources: [] },
+        acceptProviderBilling: true,
+      },
+      targets,
+    ),
+    undefined,
+  );
+  const rev = () => launcher.view(true).profile!.revision!;
+  await launcher.decide({ revision: rev(), accept: true, options: { collaboration: false, gracefulRecovery: false, crashRecovery: false } });
+  // Intentionally invalid synthetic sign-in, no executable can start.
+  await assert.rejects(launcher.open(f.input.workspace, rev()));
+  assert.equal(fresh.status()?.current, false);
+  await fresh.change({ revision: fresh.view().revision, id: null });
+  const restart = f.load();
+  assert.equal(restart.view().choices[0].qualified, false);
+  await assert.rejects(restart.change({ revision: restart.view().revision, id }));
 });
 
 test("failed removal immediately invalidates the lease and leaves only cleanup retry", windows, async (t) => {

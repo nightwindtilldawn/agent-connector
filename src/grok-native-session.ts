@@ -3,11 +3,11 @@
 import { PassThrough, type Readable, type Writable } from "node:stream";
 import type { IncludedOperation } from "./billing.ts";
 import { supervisedGrokSession } from "./messaging/integrations/grok-acp.ts";
-import { installedDestination, releaseProfile, releaseQualified, type InstalledGrokSelection } from "./grok-native-policy.ts";
+import { installedDestination, releaseId, releaseProfile, releaseQualified, trialPrompt, type InstalledGrokSelection } from "./grok-native-policy.ts";
 import { nativeSessionLauncher, type NativeAdapter, type NativeOptions } from "./native-session.ts";
 import { GROK_LAUNCH } from "./grok-managed.ts";
 
-export type GrokSessionOptions = Pick<NativeOptions, "db" | "registry" | "slot" | "integrations" | "identity" | "changed" | "funding">;
+export type GrokSessionOptions = Pick<NativeOptions, "db" | "registry" | "slot" | "integrations" | "identity" | "changed" | "funding" | "trial">;
 export interface NativeAccount extends Pick<NativeAdapter, "read" | "receipt"> {
   authenticated(key: IncludedOperation, sessionId: string): boolean;
 }
@@ -92,6 +92,7 @@ export function grokPipeSession(options: GrokSessionOptions, account: NativeAcco
   };
   return nativeSessionLauncher({
     ...options,
+    trial: release ? { id: releaseId(release), prompt: trialPrompt } : options.trial,
     adapter,
     identity,
     integration: GROK_LAUNCH.id,
