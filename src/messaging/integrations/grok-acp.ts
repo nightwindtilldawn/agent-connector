@@ -327,8 +327,13 @@ async function connect(options: GrokOptions, offline: boolean): Promise<{ integr
   pipe.onNotice = (method, raw) => {
     if (!authorized()) return;
     const params = object(raw);
-    if (options.supervised && method === "session/update") {
+    if (options.supervised && (method === "session/update" || method === "_x.ai/session_notification" || method === "_x.ai/session/update")) {
       const update = object(params?.update);
+      if (
+        update?.sessionUpdate === "model_changed" &&
+        (typeof update.model_id !== "string" || update.model_id !== options.expectedModel || (remoteId !== undefined && params?.sessionId !== remoteId))
+      )
+        return expire("The supervised model could not be verified.");
       if (
         update?.sessionUpdate === "config_option_update" ||
         update?.sessionUpdate === "current_mode_update" ||
@@ -817,6 +822,7 @@ async function connect(options: GrokOptions, offline: boolean): Promise<{ integr
         (opened?._meta !== undefined && !meta) ||
         (meta?.["x.ai/sessionDetail"] !== undefined && !detail) ||
         (meta?.sessionId !== undefined && meta.sessionId !== nativeId) ||
+        (meta?.currentWorkingDirectory !== undefined && canonicalPath(meta.currentWorkingDirectory) !== workspace) ||
         (detail?.sessionId !== undefined && detail.sessionId !== nativeId) ||
         (detail?.cwd !== undefined && canonicalPath(detail.cwd) !== workspace) ||
         meta?.["x.ai/resumeQuality"] !== undefined)

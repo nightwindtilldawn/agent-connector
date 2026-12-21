@@ -278,7 +278,11 @@ One read-only section, built from the shared components in `web/src/ui/`:
 
 - A card per agent, for its signed-in account: the plan and the paid-usage signal its reader reports, each with
   how long ago it was read and where from. A fact too old to use says "Needs a new read" and what was last read.
-- What no source can answer yet is said plainly: "Models this account can use: not checked".
+- Each agent has five separate checks from §4.3. The page reads only that harness's own evidence, with an
+  exact plan or account where required. Checks needing an unidentified installation version stay unchecked.
+  Model and route results never imply a harness result. None of the checks grants permission.
+- Account changes and expiry refresh the local view. A failed refresh cannot keep a result current past its deadline.
+  Stale values retain the time and source of the last reading.
 - The header's refresh asks the existing runtime readers to read again. It reaches nothing the readers do not
   already reach.
 - The page is called Capabilities, and reads `GET /api/registry`, which changes nothing.

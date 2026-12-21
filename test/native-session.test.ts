@@ -218,6 +218,8 @@ function setup(t: TestContext, funding?: "provider" | "subscription") {
     key: () => key,
     closed: () => closed,
     update: (sessionUpdate: string) => respond({ method: "session/update", params: { sessionId: scenario.session, update: { sessionUpdate } } }),
+    noticeModel: (model_id: unknown, sessionId = scenario.session) =>
+      respond({ method: "_x.ai/session_notification", params: { sessionId, update: { sessionUpdate: "model_changed", model_id } } }),
     signOut: () => writeFileSync(profile, randomUUID()),
     credential,
   };
@@ -592,6 +594,8 @@ for (const [name, patch] of Object.entries({
   workspace: { workspace: "wrong" },
   session: { session: "foreign" },
   "metadata session": { meta: { sessionId: "foreign" } },
+  "metadata workspace": { meta: { currentWorkingDirectory: tmpdir() } },
+  "malformed metadata workspace": { meta: { currentWorkingDirectory: null } },
   "detail session": { meta: { "x.ai/sessionDetail": { sessionId: "foreign" } } },
   "detail workspace": { meta: { "x.ai/sessionDetail": { cwd: "other" } } },
   "unexpected replay": { meta: { "x.ai/resumeQuality": { replay_disposition: "partial" } } },
@@ -688,6 +692,37 @@ test("conflicting model selectors cannot create a session", async (t) => {
   await assert.rejects(f.start());
   assert.deepEqual(f.prompts, []);
 });
+
+for (const streaming of [false, true]) {
+  for (const [reason, value, session] of [
+    ["different", "grok-unapproved"],
+    ["missing", undefined],
+    ["malformed", {}],
+    ["unrelated session", model, "other"],
+  ] as const) {
+    test(
+      "revoke supervised session " + (streaming ? "during a turn" : "before dispatch") + " on provider model notice with " + reason + " identity",
+      async (t) => {
+        const f = setup(t, "provider");
+        f.edit();
+        f.scenario.meta = { currentWorkingDirectory: f.workspace };
+        const { send } = await f.start();
+        f.noticeModel(model);
+        if (streaming) {
+          assert.ok("id" in (await send("first")));
+          f.chunk("partial");
+        }
+        f.noticeModel(value, session);
+        f.noticeModel(model);
+        assert.ok("error" in (await send("later")));
+        await f.launcher.close();
+        assert.equal(f.scenario.stops, 1);
+        assert.deepEqual(f.prompts, streaming ? ["first"] : []);
+        assert.equal(f.methods.filter((m) => m === "session/cancel").length, streaming ? 1 : 0);
+      },
+    );
+  }
+}
 
 test("a configuration change outside an active prompt closes the supervised route", async (t) => {
   const f = setup(t);

@@ -299,6 +299,56 @@ test("a port another program holds: the engine's own message, and nothing delete
   }
 });
 
+test("standalone startup without app IPC passes through to the engine", () => {
+  const lifecycle = new URL("../src/engine-shutdown.ts", import.meta.url).href;
+  const script = `import {guardEngineStartup} from ${JSON.stringify(lifecycle)};
+    const ready=guardEngineStartup(); await new Promise(r=>setImmediate(r)); ready(); console.log("running");`;
+  const result = spawnSync(node, ["--input-type=module", "-e", script], { encoding: "utf8", windowsHide: true, timeout: 5000 });
+  assert.equal(result.status, 0);
+  assert.equal(result.stdout.trim(), "running");
+});
+
+for (const action of ["disconnect", "shutdown"]) {
+  test("desktop " + action + " during delayed launcher discovery releases the engine lock before startup", {
+    skip: process.platform !== "win32",
+    timeout: 15000,
+  }, async () => {
+    const dataDir = join(root, "delayed-" + action);
+    const main = new URL("../src/main.ts", import.meta.url).href;
+    const profiles = new URL("../src/grok-profiles.ts", import.meta.url).href;
+    // Delay the real main module at the asynchronous discovery boundary.
+    // No installed client or owner profile is needed.
+    const script = `
+      import {registerHooks} from "node:module";
+      registerHooks({load(url,context,next) {
+        if (url!==${JSON.stringify(profiles)}) return next(url,context);
+        return {format:"module",shortCircuit:true,source:
+          'export async function grokLaunchers(){process.send("discovering"); await new Promise(r=>setTimeout(r,5000)); process.exit(71);}'};
+      }});
+      await import(${JSON.stringify(main)});
+    `;
+    const child = spawn(node, ["--input-type=module", "-e", script], {
+      env: envFor(dataDir, await freePort()),
+      stdio: ["ignore", "ignore", "inherit", "ipc"],
+      windowsHide: true,
+    });
+    started.push({ child });
+    const exit = once(child, "exit");
+    const [ready] = await Promise.race([once(child, "message"), exit]);
+    assert.equal(ready, "discovering");
+    if (action === "disconnect") child.disconnect();
+    else child.send({ type: "shutdown" });
+    assert.deepEqual(await exit, [0, null]);
+    assert.equal(existsSync(join(dataDir, "server.json")), false);
+    const lock = new DatabaseSync(join(dataDir, "engine-lock.sqlite"));
+    try {
+      lock.exec("BEGIN EXCLUSIVE");
+    } finally {
+      lock.close();
+    }
+  });
+}
+
 test("the desktop supervisor reports an engine that rejects task teardown during shutdown", async () => {
   const lifecycle = new URL("../src/engine-shutdown.ts", import.meta.url).href;
   const script = `
