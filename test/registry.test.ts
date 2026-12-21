@@ -12,6 +12,8 @@ import { Quotas, type QuotaReading } from "../src/quotas.ts";
 import { accountOf, observeReading, seedAgents } from "../src/registry/feed.ts";
 import { FIELDS, RegistryError } from "../src/registry/fields.ts";
 import { Registry } from "../src/registry/registry.ts";
+import { registryView } from "../src/registry/view.ts";
+import { factLine, readAgo } from "../web/src/registry-view.ts";
 
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
@@ -545,4 +547,78 @@ test("the quota store reports each reading and behaves as before when nobody lis
   );
   assert.equal(changes, 3);
   assert.deepEqual(quotas.list(), []);
+});
+
+// --- phase 2: what the Capabilities page shows ---
+
+test("the page's view reads each account with its own scope and never shows one sign-in's facts under another", (t) => {
+  const { registry, clock } = fixture(t);
+  seedAgents(registry, [{ id: "claude", name: "Claude Code" }]);
+  observeReading(registry, reading({ accountSignal: "extraOff", source: "Claude Code engine" }));
+  observeReading(registry, reading({ agent: "codex", account: { label: "person@example.com", plan: "Plus" } }));
+
+  const view = registryView(registry, [reading(), reading({ agent: "codex" })]);
+  assert.deepEqual(view.harnesses, [{ id: "claude", name: "Claude Code" }]);
+  assert.equal(view.snapshot?.id, 1);
+  assert.deepEqual(
+    view.accounts.map((a) => [a.agent, a.label, a.facts.map((f) => [f.field, f.status, f.value])]),
+    [
+      [
+        "claude",
+        "person@example.com",
+        [
+          ["plan", "resolved", "Max"],
+          ["signal", "resolved", "extraOff"],
+        ],
+      ],
+      [
+        "codex",
+        "person@example.com",
+        [
+          ["plan", "resolved", "Plus"],
+          ["signal", "unknown", undefined],
+        ],
+      ],
+    ],
+  );
+  assert.deepEqual([view.accounts[0].facts[0].at, view.accounts[0].facts[0].source], [T0, "Claude Code engine"]);
+
+  // The agent is now signed in as someone else: nothing recorded for the first sign-in is shown.
+  const other = registryView(registry, [reading({ account: { label: "other@example.com" } })]);
+  assert.deepEqual(
+    other.accounts[0].facts.map((f) => f.status),
+    ["unknown", "unknown"],
+  );
+
+  // A failed read is shown as that, with the earlier facts; a day on, they need a new read and say what was last read.
+  clock.now = T0 + DAY + 1;
+  const old = registryView(registry, [reading({ error: "offline" })]);
+  assert.equal(old.accounts[0].readError, "offline");
+  assert.deepEqual(
+    old.accounts[0].facts.map((f) => [f.status, f.value, f.lastValue, f.at]),
+    [
+      ["stale", undefined, "Max", T0],
+      ["stale", undefined, "extraOff", T0],
+    ],
+  );
+  assert.deepEqual(registryView(registry, []).accounts, []);
+});
+
+test("the page says each fact in plain words, and why one doesn't count", () => {
+  const now = T0 + 5 * 60_000;
+  assert.deepEqual(factLine({ field: "plan", status: "resolved", value: "Max", at: T0, source: "Claude Code engine" }, now), {
+    tone: "success",
+    value: "Max. Read 5 minutes ago from Claude Code engine.",
+  });
+  assert.equal(factLine({ field: "signal", status: "resolved", value: "extraOff", at: T0 }, now).value, "Extra usage disabled. Read 5 minutes ago.");
+  assert.deepEqual(factLine({ field: "plan", status: "stale", lastValue: "Max", at: T0 }, T0 + 3 * DAY), {
+    tone: "warning",
+    value: "Needs a new read. Was Max, read 3 days ago.",
+  });
+  assert.equal(factLine({ field: "plan", status: "disputed", at: T0 }, now).tone, "warning");
+  assert.deepEqual(factLine({ field: "plan", status: "unknown" }, now), { tone: "off", value: "Not reported by this agent." });
+  assert.deepEqual(
+    [readAgo(T0, T0), readAgo(T0, T0 + 60_000), readAgo(T0, T0 + 2 * HOUR), readAgo(T0 + 1000, T0)],
+    ["just now", "1 minute ago", "2 hours ago", "just now"],
+  );
 });

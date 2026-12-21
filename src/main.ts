@@ -305,6 +305,7 @@ const server = startServer({
   dataDir: config.dataDir,
   port: config.port,
   quotas,
+  registry,
   messaging,
   sessionMemory,
   workingState,

@@ -261,6 +261,7 @@ test("the server: default deny, credentials that can't climb, pairing, cross-sit
       "/api/requests",
       "/api/hooks",
       "/api/quotas",
+      "/api/registry",
       "/api/integrations",
       "/api/sessions/claude%3As1/conversation",
       "/api/sessions/claude%3As1/changes",
@@ -465,6 +466,8 @@ test("the server: default deny, credentials that can't climb, pairing, cross-sit
     assert.equal((await post("/api/v1/messaging/directions", { action: "allow", from: "project-a", to: "project-b" })).status, 200);
     assert.equal((await post("/api/v1/messaging/pairs", { action: "approve", a: "claude:a", b: "codex:b" })).status, 200);
     assert.equal((await raw(port, "POST", "/api/quotas/refresh", key)).status, 200);
+    // The registry page is read-only, and an engine started without a registry says so.
+    assert.equal((await raw(port, "GET", "/api/registry", key)).status, 404);
 
     // Pairing: the app mints a code; the page (its own origin) trades it once, with its bind value, for a session.
     const bind = "c".repeat(64);

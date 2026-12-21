@@ -136,7 +136,7 @@ button at the bottom of a page.
 ### Page refresh
 
 A Settings page whose state changes outside it, such as agent status or usage, has one refresh: `PageRefresh`
-from `settingsParts.tsx`. Agents and Usage & Billing use it.
+from `settingsParts.tsx`. Agents, Usage & Billing and Capabilities use it.
 
 ```tsx
 <PageRefresh label="Refresh usage and billing" busy={loading} disabled={saving} refresh={reload}

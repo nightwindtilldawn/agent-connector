@@ -18,6 +18,11 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Added
 
+- **Settings → Capabilities** (Provider Capability Registry, phase 2; read-only). For each agent's signed-in account:
+  the plan and paid-usage signal its own reader reports, how long ago each was read and where from, and "Needs a
+  new read" once a fact is too old to count. The header's refresh asks the agents' existing readers to read
+  again. Nothing on the page turns anything on.
+
 - **Provider Capability Registry, phase 1: the store** (ledger schema 36; information only, no network, not yet
   shown anywhere). Append-only observations scoped by account, organization, connection, plan, route and harness
   version; a field table that says which kinds of source decide each field; five independent verification

@@ -83,8 +83,36 @@ const policy = new PolicyStore(process.env.AGENT_CONNECTOR_DATA);
 // Enrolled for Knowledge, so its page shows Shared Memory and Project Trusted (no session is ever paired).
 const { KnowledgeEnrollment } = await import("../../src/knowledge/enrollment.ts");
 new KnowledgeEnrollment(db).change({ action: "enroll", id: randomUUID(), root: project });
+// Capabilities: three synthetic account readings (one fresh, one two days old, one that reports no plan). The readers
+// return fixed values and reach nothing.
+const { Quotas } = await import("../../src/quotas.ts");
+const { Registry } = await import("../../src/registry/registry.ts");
+const { observeReading, readingScope, seedAgents } = await import("../../src/registry/feed.ts");
+const registry = new Registry(db);
+seedAgents(registry, [
+  { id: "claude", name: "Claude Code" },
+  { id: "codex", name: "Codex" },
+  { id: "grok", name: "Grok" },
+]);
+const synthetic = (agent, account, observedAt, source, accountSignal) => ({
+  agent,
+  everyMs: 60_000,
+  read: async () => ({ agent, account, accountSignal, windows: [], observedAt, source }),
+});
+const quotas = new Quotas(
+  [
+    synthetic("claude", { label: "owner@example.com", plan: "Max" }, Date.now() - 4 * 60_000, "Claude Code engine", "extraOff"),
+    synthetic("codex", { label: "owner@example.com", plan: "Plus" }, Date.now() - 2 * 86_400_000, "Codex's last session"),
+    synthetic("grok", { label: "owner@example.com" }, Date.now() - 60_000, "Grok CLI billing"),
+  ],
+  dir,
+);
+quotas.on("reading", (reading) => observeReading(registry, reading));
+await quotas.refresh();
 const server = startServer({
   db,
+  quotas,
+  registry,
   port,
   instance,
   workbenchKey,
@@ -143,6 +171,14 @@ try {
   });
   child.on("message", (message) => {
     if (message === "change") engine.emit("change");
+    if (message === "temporary-entitlement") {
+      registry.observe({
+        kind: "harness", subject: "claude", field: "entitlement", value: true,
+        scope: readingScope(quotas.list().find(r=>r.agent==="claude")),
+        source: {kind:"reader",id:"synthetic check"},validUntil:Date.now()+2500,
+      });
+      engine.emit("change");
+    }
   });
   const killed = setTimeout(() => child.kill(), 240_000);
   code = await new Promise((r) => child.on("close", r));
