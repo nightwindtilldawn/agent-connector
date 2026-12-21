@@ -1,7 +1,10 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { setImmediate as settle } from "node:timers/promises";
-import { readFileSync } from "node:fs";
+import { readFileSync, ReadStream, WriteStream, existsSync, writeFileSync, mkdtempSync, unlinkSync, rmdirSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, dirname, basename } from "node:path";
+import { checkStaging } from "../src/windows-check.ts";
 import { openDb } from "../src/db.ts";
 import { Registry } from "../src/registry/registry.ts";
 import { clientAdapters } from "../src/agents/client-adapters.ts";
@@ -124,6 +127,57 @@ test("engine shutdown cancels pending package discovery and measurement before w
     assert.equal(f.registry.list({ kind: "route-capability" }).length, 0);
   }
 });
+
+for (const step of ["copy", "hash"])
+  test("shutdown drains stalled " + step + " and removes staging before returning", { skip: process.platform !== "win32", timeout: 20000 }, async (t) => {
+    const f = sample(t);
+    const dir = mkdtempSync(join(tmpdir(), "ac-fixture-"));
+    const path = join(dir, "sample.exe");
+    writeFileSync(path, "synthetic only");
+    t.after(() => {
+      unlinkSync(path);
+      rmdirSync(dir);
+    });
+    f.machine.file = path;
+    f.checks.stage = checkStaging;
+    const opened = Promise.withResolvers<string>(),
+      stalled = Promise.withResolvers<ReadStream>();
+    const emit = WriteStream.prototype.emit;
+    t.mock.method(WriteStream.prototype, "emit", function (this: WriteStream, event: string | symbol, ...args: unknown[]) {
+      if (event === "open" && basename(String(this.path)) === "client.bin") opened.resolve(dirname(String(this.path)));
+      return Reflect.apply(emit, this, [event, ...args]);
+    });
+    const read = ReadStream.prototype._read;
+    t.mock.method(ReadStream.prototype, "_read", function (this: ReadStream, n: number) {
+      if (String(this.path) === path ? step === "copy" : step === "hash" && basename(String(this.path)) === "client.bin") {
+        stalled.resolve(this);
+        return;
+      }
+      return read.call(this, n);
+    });
+    const stop = watchClients(
+      f.db,
+      [f.adapter],
+      (db, a, signal) => inspectClient(db, a, signal, undefined, f.checks),
+      () => f.machine.id,
+    );
+    try {
+      const [scratch, input] = await Promise.all([opened.promise, stalled.promise]);
+      assert.ok(existsSync(scratch));
+      const start = Date.now();
+      await stop();
+      assert.ok(Date.now() - start < 4500);
+      assert.ok(input.closed);
+      assert.equal(existsSync(scratch), false);
+      assert.equal(f.counts.runs, 0);
+      assert.deepEqual(
+        f.registry.list({ kind: "route-capability" }).map((q) => f.registry.history(q)[0].source.id),
+        ["isolated/image-x64/1"],
+      );
+    } finally {
+      await stop();
+    }
+  });
 
 test("startup, replacement, package move and periodic refresh use the adapter without any client invocation", async (t) => {
   const f = sample(t);

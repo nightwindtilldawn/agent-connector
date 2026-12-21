@@ -2,8 +2,9 @@
 // finishes. Only the copy in a fresh no-capability AppContainer runs in a check.
 import { execFile, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { constants, realpathSync } from "node:fs";
-import { copyFile, mkdir, rm } from "node:fs/promises";
+import { createReadStream, createWriteStream, realpathSync } from "node:fs";
+import { mkdir, rm } from "node:fs/promises";
+import { pipeline } from "node:stream/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
@@ -110,9 +111,19 @@ export interface CheckResult {
 async function stage(image: WindowsImage, path: string, signal?: AbortSignal) {
   signal?.throwIfAborted();
   if (!image.current()) throw Error("Installation changed.");
-  await copyFile(image.exe, path, constants.COPYFILE_EXCL);
+  const source = createReadStream(image.exe);
+  const target = createWriteStream(path, { flags: "wx" });
+  const closed = [source, target].map((stream) => new Promise<void>((resolve) => stream.once("close", resolve)));
+  try {
+    await pipeline(source, target, { signal });
+  } finally {
+    // An aborted pipeline can reject before Windows releases the handles.
+    source.destroy();
+    target.destroy();
+    await Promise.all(closed);
+  }
   signal?.throwIfAborted();
-  if ((await fileSha256(path)) !== image.sha256 || !image.current()) throw Error("Installation changed.");
+  if ((await fileSha256(path, signal)) !== image.sha256 || !image.current()) throw Error("Installation changed.");
 }
 export async function checkStaging(image: WindowsImage, signal?: AbortSignal) {
   const root = await temporaryDirectory("ac-stage-");

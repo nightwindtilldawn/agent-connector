@@ -66,10 +66,19 @@ export function loadQualifiedBuilds(registry: URL, version?: RegExp) {
   }
 }
 
-export async function fileSha256(path: string) {
+export async function fileSha256(path: string, signal?: AbortSignal) {
+  signal?.throwIfAborted();
   const hash = createHash("sha256");
-  for await (const chunk of createReadStream(path)) hash.update(chunk);
-  return hash.digest("hex");
+  const input = createReadStream(path, { signal });
+  const closed = new Promise<void>((resolve) => input.once("close", resolve));
+  try {
+    for await (const chunk of input) hash.update(chunk);
+    signal?.throwIfAborted();
+    return hash.digest("hex");
+  } finally {
+    input.destroy();
+    await closed;
+  }
 }
 
 /**
