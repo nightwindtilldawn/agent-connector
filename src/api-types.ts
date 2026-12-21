@@ -134,7 +134,16 @@ export interface NativeReleaseView {
 }
 
 export interface LauncherView extends LauncherInfo {
-  native?: { workspace: string; model: string; account: string; tenant: string; expires: number; billingReady: boolean; current: boolean };
+  native?: {
+    workspace: string;
+    model: string;
+    account: string;
+    tenant: string;
+    expires: number;
+    billingReady: boolean;
+    current: boolean;
+    trialPrompt?: string;
+  };
   profile?: import("./execution-profile-types.ts").ExecutionProfileView;
   recovery?: { workspace: string; token: string; kind?: "gracefulRecovery" | "crashRecovery" };
   limits?: { values: SessionLimits; defaults: SessionLimits; bounds: { [K in keyof SessionLimits]: readonly [number, number] }; editable: boolean };

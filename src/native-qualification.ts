@@ -8,7 +8,7 @@ import { config } from "./config.ts";
 import type { Db } from "./db.ts";
 import { profileQuery } from "./execution-profile.ts";
 import { measureGrokRelease } from "./grok-installed.ts";
-import { operations, releaseCatalog, releaseId, releaseSubject, releaseProfile, releaseSchema } from "./grok-native-policy.ts";
+import { operations, releaseCatalog, releaseId, releaseSubject, releaseProfile, releaseSchema, trialMaxAge } from "./grok-native-policy.ts";
 import { writeJsonFile } from "./json-file.ts";
 import { catalogAt, catalogPath } from "./native-releases.ts";
 import { Registry } from "./registry/registry.ts";
@@ -35,9 +35,10 @@ export async function prepareRelease(input: unknown) {
 
 export async function recordRelease(db: Db, dataDir: string, raw: unknown) {
   const { release, id, results, reviewedAt, reviewer } = report.parse(raw);
-  if (releaseId(release) !== id || reviewedAt > Date.now() || release.expires <= Date.now()) throw Error("Stale or mismatched evidence.");
+  if (releaseId(release) !== id || reviewedAt > Date.now() || release.expires <= Date.now() || release.expires - reviewedAt >= trialMaxAge)
+    throw Error("Stale or mismatched evidence.");
   const { file, signIn, directories, ...input } = release;
-  const { selection, valid } = await measureGrokRelease(input);
+  const { selection, valid } = await measureGrokRelease(input, dataDir);
   if (!valid() || releaseId(selection) !== id) throw Error("Re-measure the changed installation.");
   const path = catalogPath(dataDir);
   const subject = releaseSubject(release);

@@ -10,11 +10,26 @@
 4. Obtain separate authorization for real account use, native login and subsequent local validation of the sign-in file by the adapter. Have the owner authenticate privately with the reviewed client in the dedicated profile (`GROK_HOME` for that login only is `<home>\.grok`). Verify the actual native user ID, billing tenant, single current sign-in and intended first-party model against the owner's provider account. No API key, fallback account or token in a report. The Connector reads the login locally only on admitted start. Metadata checks alone cannot establish the server's tenant.
 5. Check the provider's current plan, included usage, purchased and promotional balances, on-demand or prepaid rules, automatic refill and any outstanding charges with the owner. Record redacted before values and time. Provider Managed can incur charges during startup, background work or a turn. It has no guaranteed ceiling or refund on cancellation. It needs no API Mode, receipt or settlement guarantee. If additional spending must be impossible, **stop**. The installed profile cannot satisfy Subscription Only. Do not change provider settings.
 
+## One attempt on the reviewed ledger
+
+The installed route permits one explicit desktop startup for the reviewed release. Once admitted to the trial, startup consumes that attempt before local sign-in validation. Failure, cancellation, timeout, close or a crash cannot refund it. Closing, reselecting, or restarting cannot rearm it. Do not retry. A new attempt needs a new independent review with a new expiry and separate owner authorization. Both the directory and the exact test ledger file are part of the measured identity. Keep the ledger and system clock intact. This does not defend against a local administrator restoring earlier disk state or tampering with the ledger.
+
+The only allowed ACP prompt is `Return only AC_GROK_OK_01. Do not use tools.` A successful exchange has exactly one dispatch. A refusal or an early stop may leave zero. Other text, concurrent duplicates and later messages cannot start a turn. The existing Provider Managed multi-turn implementation remains separate. There is no desktop switch to relax the installed trial.
+
+For the newly prepared, disposable native profile only, the qualification operator must check that `<home>\.grok\config.toml` contains exactly the following UTF-8 bytes with LF line endings and one final newline, without BOM. Do not overwrite an existing profile or use real account settings for this check.
+
+```toml
+[models]
+max_retries=0
+```
+
+The [Grok settings reference](https://docs.grok.com/build/settings/reference) describes this as a default and also lists per-model overrides. The [CLI reference](https://docs.grok.com/build/cli/reference) describes the turn limit. Neither proves the number of provider requests. Before approving **message**, require version-specific evidence that the chosen native model and effective settings honor zero inference retries, including failure and timeout. Check for auxiliary requests and distinguish them from a retry. Prior [local observations](README.md) included separate title work. Stop if retry behavior or the allowed scope of background work remains unresolved. One Connector dispatch does not guarantee one network request or charge.
+
 ## Local qualification operator
 
 Verify publisher signature, provenance, version, independently trusted SHA-256, Windows x64 compatibility and exact first-party model. Check effective managed and ancestor settings, hooks, plugins, auto-reads, staged execution and the [launch flags](../../src/grok-loopback.ts) including the [empty tool list](../../src/grok-native-process.ts). Confirm there is no model redirection or alternate endpoint. Stop if any of this is unknown. The software checks the digest against the operator's input. It does not attest the publisher, model entitlement or server account online.
 
-Prepare a private `candidate.json` outside Git. Replace every example value, including the placeholder digest and expired Unix time in milliseconds. Use existing canonical paths.
+Prepare a private `candidate.json` outside Git. Replace every example value, including the placeholder digest and expired Unix time in milliseconds. Use existing canonical paths. The expiry must be in the future and less than 24 hours after review, so the shortest permitted audit retention cannot remove a still-valid attempt marker. Use a short window for this supervised run.
 
 ```json
 {
@@ -30,7 +45,7 @@ Prepare a private `candidate.json` outside Git. Replace every example value, inc
 }
 ```
 
-From the reviewed checkout in PowerShell with the project's Node runtime, run the first command only after the above permissions. It hashes the binary and measures file, login generation and directory identities. It reads no credential contents and makes no Registry entry.
+From the reviewed checkout in PowerShell with the project's Node runtime, run the first command only after the above permissions. It hashes the binary, checks the dedicated retry file and measures the executable, login generation, directories and ledger identity. It reads no credential contents and makes no Registry entry.
 
 ```powershell
 node src/native-qualification.ts prepare .\candidate.json | Set-Content -Encoding utf8 .\draft.json
@@ -41,7 +56,7 @@ An independent operator reviews the measured binding, source and installation-sp
 | Result | Evidence required to authorize this supervised trial |
 | --- | --- |
 | create | Exact binary and flags, isolated test data, supported native login, known workspace and ACP session creation |
-| message | Approved model and destination, private ACP correlation, streaming and owner-only routing |
+| message | Approved model and destination, private ACP correlation, streaming, exact synthetic text, zero effective inference retries and owner-only routing |
 | cancel | Independent cancellation path for an active turn, including a bounded timeout |
 | cleanup | Confirmed shutdown of the job, descendants and pipes, including failed startup |
 | billing | Native account and tenant match, Provider Managed admission and revocation verified before effects |
@@ -59,9 +74,18 @@ The operator writes five observations to the existing Registry and a candidate t
 1. Start the test engine. In **Settings → Agents → Grok Build · Trusted Local setup**, verify version, digest, location, model, account, tenant, workspace and expiry. **Select release** rechecks the files. It cannot start the client. Do not use the AppContainer or offline diagnostic card.
 2. With separate owner approval only, in **Usage & Billing** open Grok, disable inheritance, choose **Provider Managed**, acknowledge possible additional charges and save the Grok override. Verify its saved state. Claude Code and Codex permissions do not count.
 3. On **Grok Build · Trusted Local · Owner session** review the disclosure. Only with explicit consent for that account and installation, check the one-session filesystem acknowledgement and choose **Trust this installation**. Keep collaboration and both recovery modes off. Return the redacted preflight to the owner. Do not start until the owner expressly authorizes hosted startup and one potentially billable prompt.
-4. Choose **Open hosted session → Start session**. Confirm one new session on the expected destination. Send exactly once, by hand, `Return only AC_GROK_OK_01. Do not use tools.` Verify the streamed text and final marker belong to that session. Do not retry or send a follow-up. Use Stop if still running unexpectedly or on mismatch. A fast completion leaves live cancellation unverified. The turn timeout is 30 seconds and the supervised lifetime is at most 60 seconds from startup. Stale evidence may shorten it.
+4. Copy **Only prompt** before opening. Choose **Open hosted session → Start session**. Confirm one new session on the expected destination. Send exactly once, by hand, `Return only AC_GROK_OK_01. Do not use tools.` Verify the streamed text and final marker belong to that session. Do not retry or send a follow-up. Use Stop if still running unexpectedly or on mismatch. A fast completion leaves live cancellation unverified. The turn timeout is 30 seconds and the supervised lifetime is at most 60 seconds from startup. Stale evidence may shorten it.
 5. Close, withdraw any remaining trust and **Remove selection**. Verify the process tree and pipes have closed, the slot is available and no pending send or ordinary CLI transcript appeared. Retry cleanup alone on failure. Record incomplete output as incomplete. Never replay. Compare redacted provider readings and time with the baseline. Report delayed or missing usage as unknown. Restore a test billing override only with permission. Do not infer zero cost from a missing charge.
 
 For another model, upgraded binary, replaced directory, refreshed login or new account, remove the selection and repeat measurement and independent qualification. A changed expiry requires a fresh review too. A later denial for the same binding supersedes the old evidence. Compatible releases need no source change. A changed login format, incompatible ACP or unsupported model syntax needs review before support can be extended.
+
+## Proposed routine desktop workflow
+
+This is a proposal for later development. It confers no additional authority today.
+
+1. In the existing Agents card, **Check installation** would select the executable, native profile and workspace, then run the current measurement routine. Show the account and model only from approved nonsecret evidence. No login inspection, launch or inferred trust from file discovery.
+2. Show **Awaiting review** with the exact changes since the last review. Reuse the existing structured report and Registry. A separate eligible operator records the five results through the current operator channel. The owner cannot turn a failed or missing result into a pass. A local file name or typed reviewer name alone is not proof of independent review.
+3. Once review is recorded, **Refresh** would reload the eligible choices in the running engine. Route imports through the engine's existing database owner, serialize against startup and reject changes while a session is held. Never bypass the engine lock with a second writer. Keep the current stopped-engine import until that path exists. No catalog editor in the owner UI.
+4. A normal return would use **Select → Review permissions → Start** with existing, separate billing controls. List only current, independently qualified models. Changes to binary, login, model or workspace invalidate selection and session trust. Highlight the changed fields, reuse unchanged inputs and request fresh binding-specific evidence. A separately approved normal session policy would allow multi-turn use. Never promote a trial automatically.
 
 Synthetic desktop examples show [selection in light](../../docs/screenshots/native-light-narrow-release.png) and [dark](../../docs/screenshots/native-dark-wide-release.png) themes and [consent in light](../../docs/screenshots/native-light-narrow-consent.png) and [dark](../../docs/screenshots/native-dark-wide-consent.png) themes. Only [offline checks](authenticated-offline.md) have been performed.

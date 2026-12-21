@@ -125,6 +125,7 @@ app
               await wait(picker+".innerText.includes('Remove selection')");
               const trust = "document.querySelector('#profile-grok-native-risk')";
               await wait(trust);
+              await wait("document.querySelector('#settings-panel').innerText.includes('AC_GROK_OK_01')","single allowed prompt");
               await run(trust+".closest('[aria-label]').scrollIntoView({block:'center'});void 0");
               await shot(`${LABEL}-${theme}-${size}-consent`);
               await run(button("Remove selection")+".click();void 0");

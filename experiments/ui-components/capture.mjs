@@ -94,20 +94,20 @@ const {launcher:ownerPreview} = scriptedGrokSessionLauncher({
 const sample = localDescriptor("C:\\Example\\Grok Build\\grok.exe", "preview");
 // Desktop setup preview. No installation, stored trust, billing edit or subprocess.
 const { profileQuery } = await import("../../src/execution-profile.ts");
-const { releaseProfile, operations } = await import("../../src/grok-native-policy.ts");
+const { releaseProfile, operations, trialPrompt } = await import("../../src/grok-native-policy.ts");
 const candidate = { installation:sample.installation, version:"2.1.0", model:"grok-example", build:"a".repeat(64),
   file:"b".repeat(64), signIn:"c".repeat(64), directories:"d".repeat(64), home:"C:\\Example\\Profile",
   workspace:"D:\\Example\\Workspace", account:"example", tenant:"personal", expires:Date.now()+3600000 };
 const {descriptor} = releaseProfile(candidate);
 for(const op of operations) registry.observe({...profileQuery(descriptor,op), value:true,source:{kind:"qualification",id:"preview"}});
-const selectedPreview=new SessionLauncher({id:descriptor.id,name:"Grok Build · Trusted Local · Owner session",integration:"grok-acp",help:"Owner messages only. The supervised session closes within 60 seconds of startup."},
+const selectedPreview=new SessionLauncher({id:descriptor.id,name:"Grok Build · Trusted Local · Owner session",integration:"grok-acp",help:"One attempt, including failed startup. Copy the exact prompt before starting. The session closes within 60 seconds."},
   ()=>{throw Error("No preview startup.");},undefined,undefined,
   {profile:new ExecutionProfile(descriptor, registry,new AuditLog(db),undefined,"supervised")});
 let selected=null;
 const nativeReleases={
   view:()=>({provider:"Grok Build",revision:"preview",selected,choices:[{...candidate,id:"sample",qualified:true}]}),
   active:()=> selected ? selectedPreview : undefined,
-  status:()=>({...candidate,current:true,billingReady:false}),
+  status:()=>({...candidate,current:true,billingReady:false,trialPrompt}),
   async change(input){selected=input.id==="sample"?"sample":null;},
 };
 const inertCheck = () => ({ ready: Promise.resolve(), key: () => undefined, ended: () => false, async stop() {}, release() {} });

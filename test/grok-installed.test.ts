@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -163,16 +163,19 @@ test("native profile stays dedicated and process environment contains no key or 
 });
 
 test("native admission refuses config overrides in the dedicated home and workspace", (t) => {
-  const temp = mkdtempSync(join(tmpdir(), "ac-settings-"));
+  const temp = realpathSync.native(mkdtempSync(join(tmpdir(), "ac-settings-")));
   t.after(() => rmSync(temp, { recursive: true, force: true }));
   const home = join(temp, "profile"),
     project = join(temp, "project"),
     workspace = join(project, "empty");
   mkdirSync(home);
   mkdirSync(workspace, { recursive: true });
+  assert.equal(plainGrokProfile(home, workspace), false);
+  writeFileSync(join(home, "config.toml"), "[models]\nmax_retries=0\n");
   assert.equal(plainGrokProfile(home, workspace), true);
   writeFileSync(join(home, "config.toml"), "synthetic");
   assert.equal(plainGrokProfile(home, workspace), false);
+  writeFileSync(join(home, "config.toml"), "[models]\nmax_retries=0\n");
   mkdirSync(join(workspace, ".grok"));
-  assert.equal(plainGrokProfile(temp, workspace), false);
+  assert.equal(plainGrokProfile(home, workspace), false);
 });

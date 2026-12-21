@@ -10,6 +10,7 @@ import { openDb } from "../src/db.ts";
 import { profileQuery } from "../src/execution-profile.ts";
 import { coreCapabilities, optionalCapabilities } from "../src/execution-profile-types.ts";
 import { scriptedGrokSessionLauncher } from "../src/grok-native-session.ts";
+import { trialPrompt } from "../src/grok-native-policy.ts";
 import { AuditLog } from "../src/messaging/audit.ts";
 import { Integrations } from "../src/messaging/integration.ts";
 import type { SubscriptionEvidence } from "../src/native-session.ts";
@@ -28,7 +29,7 @@ function receipt(key: Settlement): IncludedReceipt {
   return { ...key, at: Date.now(), final: true, allRequestsIncluded: true, grantUsed: false, prepaidUsed: false, additionalCents: 0, autoPurchase: false };
 }
 
-function setup(t: TestContext, funding?: "provider" | "subscription") {
+function setup(t: TestContext, funding?: "provider" | "subscription", trial?: { id: string; prompt: string }) {
   const workspace = realpathSync.native(mkdtempSync(join(tmpdir(), "ac-scripted-")));
   const credential = "synthetic-" + randomUUID();
   const profile = join(workspace, "synthetic-signin");
@@ -69,7 +70,7 @@ function setup(t: TestContext, funding?: "provider" | "subscription") {
   let key: IncludedOperation;
   let closed: Settlement;
   const { launcher, descriptor } = scriptedGrokSessionLauncher(
-    { identity, integrations, registry, db, slot, funding, changed() {} },
+    { identity, integrations, registry, db, slot, funding, trial, changed() {} },
     {
       transport: "scripted",
       read(op) {
@@ -314,6 +315,51 @@ test("provider authorization must be explicit, local to the provider and additio
   assert.ok(f.billing.admitQueue("grok", "question", f.launcher.billing!));
   assert.ok(f.billing.admitQueue("grok", "start", { providerManaged: true }));
   await f.open();
+});
+
+for (const outcome of ["complete", "cancel"] as const) {
+  test("supervised trial accepts one exact synthetic ACP prompt and never retries after " + outcome, async (t) => {
+    const f = setup(t, "provider", { id: "b".repeat(64), prompt: trialPrompt });
+    assert.equal(f.edit(), undefined);
+    const { route, id, send } = await f.start();
+    for (const text of ["owner text", trialPrompt + " ", trialPrompt + "\nAgain", trialPrompt.toLowerCase()]) {
+      assert.ok("error" in (await send(text)));
+    }
+    assert.deepEqual(f.prompts, []);
+    const responses = await Promise.all([send(trialPrompt), send(trialPrompt)]);
+    assert.equal(responses.filter((r) => "id" in r).length, 1);
+    if (outcome === "cancel") assert.ok("id" in (await route.interrupt!.request(id)));
+    else {
+      f.chunk("AC_GROK_OK_01");
+      f.finish();
+    }
+    await setImmediate();
+    assert.equal(route.workbench!.footer!(route.workbench!.list!(1)[0])?.kind, "readonly");
+    assert.ok("error" in (await send(trialPrompt)));
+    assert.ok("error" in (await send("follow up")));
+    assert.deepEqual(f.prompts, [trialPrompt]);
+    await f.launcher.close();
+    await f.consent();
+    await assert.rejects(f.open());
+    assert.equal(f.methods.filter((m) => m === "session/new").length, 1);
+    assert.equal(f.methods.filter((m) => m === "session/prompt").length, 1);
+    assert.equal(f.methods.filter((m) => m === "session/cancel").length, outcome === "cancel" ? 1 : 0);
+    const records = new AuditLog(f.db).recent().filter((e) => e.action === "native-trial");
+    assert.equal(records.length, 1);
+    assert.equal(JSON.stringify(records).includes(trialPrompt), false);
+  });
+}
+
+test("a failed native trial start burns its attempt, even if the next session would qualify", async (t) => {
+  const f = setup(t, "provider", { id: "c".repeat(64), prompt: trialPrompt });
+  f.edit();
+  f.scenario.conflict = true;
+  await assert.rejects(f.start());
+  f.scenario.conflict = false;
+  await f.consent();
+  await assert.rejects(f.open());
+  assert.deepEqual(f.methods, ["initialize", "session/new"]);
+  assert.deepEqual(f.prompts, []);
 });
 
 test("Provider Managed admits successive owner messages without inclusion evidence, receipts or paid reservations", async (t) => {

@@ -1313,6 +1313,7 @@ function LauncherCard({
             <StatusItem tone={native.billingReady ? "success" : "off"} label="Provider Managed" value={native.billingReady ? "Ready" : "Unavailable"} />
           </StatusList>
           <CopyField label="Workspace" value={native.workspace} />
+          {native.trialPrompt && <CopyField label="Only prompt" value={native.trialPrompt} />}
           {stale ? (
             <FieldMessage tone="warning">The selected setup needs a new check. Refresh agent status or remove the selection.</FieldMessage>
           ) : (
@@ -1408,7 +1409,8 @@ function LauncherCard({
                     <bdi>
                       {native.account} · {native.tenant}
                     </bdi>
-                    ? Startup and background work may incur charges before you send a message. Agent Connector cannot cap provider charges.
+                    ? This uses the single attempt even if startup fails. Only the exact synthetic prompt is allowed. Startup and background work may incur
+                    charges before you send it. Agent Connector cannot cap charges.
                   </>
                 }
                 confirmLabel="Start session"

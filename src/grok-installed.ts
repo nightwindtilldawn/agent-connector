@@ -8,7 +8,7 @@ import type { IncludedOperation } from "./billing.ts";
 import { config } from "./config.ts";
 import { within } from "./messaging/projects.ts";
 import { grokLaunchExecutable } from "./grok-managed.ts";
-import { fingerprint, releaseInput, releaseProfile, type InstalledGrokSelection } from "./grok-native-policy.ts";
+import { fingerprint, releaseInput, releaseProfile, trialConfig, trialMaxAge, type InstalledGrokSelection } from "./grok-native-policy.ts";
 import { directoryPin, processPipes } from "./grok-native-process.ts";
 import { grokPipeSession, type GrokSessionOptions, type NativeAccount } from "./grok-native-session.ts";
 import { grokFileIdentity } from "./grok-process.ts";
@@ -62,9 +62,24 @@ export function separateGrokFolders(profile: string, workspace: string, monitore
 }
 
 // The initial profile does not support custom model destinations, plugins
-// or configuration layered over the reviewed launch. Do not read their contents.
+// or configuration layered over the reviewed launch. The dedicated test
+// profile must contain exactly the reviewed retry policy. Never edit it.
 export function plainGrokProfile(profile: string, workspace: string) {
-  const paths = ["config.toml", "managed_config.toml", "hooks", "plugins"].map((name) => join(profile, name));
+  const file = join(profile, "config.toml");
+  try {
+    const stat = lstatSync(file);
+    if (
+      !stat.isFile() ||
+      stat.nlink !== 1 ||
+      realpathSync.native(file) !== file ||
+      stat.size !== trialConfig.length ||
+      !readFileSync(file).equals(Buffer.from(trialConfig))
+    )
+      return false;
+  } catch {
+    return false;
+  }
+  const paths = ["requirements.toml", "managed_config.toml", "hooks", "plugins"].map((name) => join(profile, name));
   paths.push(join(workspace, ".grok"));
   return paths.every((path) => {
     try {
@@ -121,24 +136,36 @@ export function installedAccount(
 
 // Measure an independently identified build. Never read credential contents,
 // launch anything or create Registry evidence while computing the binding.
-export async function measureGrokRelease(raw: unknown) {
+export async function measureGrokRelease(raw: unknown, dataDir = config.dataDir) {
   const candidate = releaseInput.parse(raw);
+  if (candidate.expires - Date.now() >= trialMaxAge) throw Error("Trial expiry exceeds minimum audit retention.");
   const { home, workspace, installation } = candidate;
   const profile = join(home, ".grok");
   const login = join(profile, "auth.json");
   const build = await discoverInstalledGrok(installation, candidate.build);
   if (!build || build.executable !== installation || candidate.expires <= Date.now()) throw Error("Unqualified Grok executable or expired release.");
-  const pins = [home, profile, workspace].map(directoryPin);
+  const pins = [home, profile, workspace, dataDir].map(directoryPin);
+  const ledger = join(dataDir, "ledger.db");
+  // Database writes change mtime. Pin the actual NTFS file and generation
+  // so a copy or replacement cannot replay a report into an empty ledger.
+  function ledgerId() {
+    const s = lstatSync(ledger, { bigint: true });
+    if (!s.isFile() || !s.ino || s.nlink !== 1n || s.birthtimeNs <= 0n || realpathSync.native(ledger) !== ledger)
+      throw Error("An initialized local ledger is required.");
+    return fingerprint([String(s.dev), String(s.ino), String(s.birthtimeNs)]);
+  }
+  const boundLedger = ledgerId();
   if (!separateGrokFolders(profile, workspace)) throw Error("A separate Grok home and workspace are required.");
   const signIn = grokFileIdentity(login);
   if (!signIn) throw Error("A dedicated login is required.");
-  const selection = Object.freeze({ ...candidate, signIn, file: build.file, directories: fingerprint(pins.map((p) => p.id)) });
+  const selection = Object.freeze({ ...candidate, signIn, file: build.file, directories: fingerprint([boundLedger, ...pins.map((p) => p.id)]) });
   const valid = () => {
     try {
       return (
         selection.expires > Date.now() &&
         build.current() &&
         pins.every((p) => p.current()) &&
+        ledgerId() === boundLedger &&
         separateGrokFolders(profile, workspace) &&
         plainGrokProfile(profile, workspace) &&
         grokFileIdentity(login) === signIn &&
