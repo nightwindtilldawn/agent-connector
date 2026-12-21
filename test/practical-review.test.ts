@@ -15,11 +15,13 @@ import {
 import { subscriptionGaps } from "../src/review-preflight.ts";
 
 const text = "Only the approved diff";
+const loginExpiresAt = new Date(Date.now() + 600000).toISOString();
+const account = reviewDigest(JSON.stringify(["a", "b", "pro"]));
 const target: PracticalTarget = {
   operation: "example",
   revision: "abc",
-  generation: "login",
-  account: reviewDigest(JSON.stringify(["a", "b", "pro"])),
+  generation: reviewDigest(JSON.stringify([account, "dedicated", loginExpiresAt, "abc"])),
+  account,
   session: "dedicated",
   model: practicalModel,
   expires: Date.now() + 300000,
@@ -40,7 +42,17 @@ const target: PracticalTarget = {
 };
 function facts() {
   const settings = JSON.parse(reviewArgs("abc")[5]);
-  const status = { loggedIn: true, authMethod: "claude.ai", subscriptionType: "pro", email: "a", orgId: "b", apiProvider: "firstParty" };
+  const status = {
+    loggedIn: true,
+    authMethod: "claude.ai",
+    subscriptionType: "pro",
+    email: "a",
+    orgId: "b",
+    apiProvider: "firstParty",
+    configDirectory: "dedicated",
+    accountUuid: "abc",
+    loginExpiresAt,
+  };
   const config = {
     effective: settings,
     sources: [{ source: "flagSettings", settings }],
@@ -61,10 +73,32 @@ function facts() {
   const usage = {
     subscription_type: "pro",
     rate_limits_available: true,
-    rate_limits: { extra_usage: { is_enabled: false }, five_hour: window, seven_day: { ...window } },
+    rate_limits: { extra_usage: { is_enabled: false }, five_hour: window, seven_day: { ...window }, seven_day_sonnet: { ...window } },
   };
-  return { init, config, usage, status, read: () => currentClaudeSubscription(target, 5, status, init, config, usage) };
+  const proc = { pid: 5, launchedWith: (exe: string, args: string[]) => exe === "test" && args[args.indexOf("--session-id") + 1] === "dedicated" };
+  return { init, config, usage, status, proc, read: () => currentClaudeSubscription(target, proc, status, init, config, usage) };
 }
+test("require an explicit model window and independently bind launch, generation and control identity", () => {
+  const f = facts();
+  Reflect.deleteProperty(f.usage.rate_limits, "seven_day_sonnet");
+  assert.equal(f.read(), undefined);
+  const row = { kind: "weekly_scoped", scope: { model: { id: "other-sonnet" } }, percent: 1, resets_at: f.usage.rate_limits.seven_day.resets_at };
+  Object.assign(f.usage.rate_limits, { limits: [row] });
+  assert.equal(f.read(), undefined);
+  row.scope.model.id = practicalModel;
+  assert.equal(f.read()?.quota, "available");
+  f.proc.launchedWith = () => false;
+  assert.equal(f.read(), undefined);
+  const g = facts();
+  g.status.accountUuid = g.init.account.accountUuid = "replacement";
+  assert.equal(g.read(), undefined);
+  const h = facts();
+  Object.assign(h.usage, { session_id: "other" });
+  assert.equal(h.read(), undefined);
+  const k = facts();
+  k.init.account.loginExpiresAt = "changed";
+  assert.equal(k.read(), undefined);
+});
 function fixture(t: TestContext, qualified = true) {
   const db = openDb(":memory:");
   t.after(() => db.close());
@@ -266,10 +300,29 @@ test("a rate limit pauses a partial response and ignores any later apparent verd
     slash_commands: [],
     additional_directories: [],
   };
-  const good = { type: "result", subtype: "success", fast_mode_state: "off", result: "done", is_error: false };
+  const assistant = {
+    type: "assistant",
+    parent_tool_use_id: null,
+    message: { role: "assistant", model: practicalModel, content: [{ type: "text", text: "done" }] },
+  };
+  const good = {
+    type: "result",
+    subtype: "success",
+    fast_mode_state: "off",
+    result: "done",
+    is_error: false,
+    num_turns: 1,
+    stop_reason: "end_turn",
+    modelUsage: { [practicalModel]: {} },
+  };
   const run = (...rows: object[]) => readReviewResult({ next: async () => ({ session_id: "s", ...rows.shift() }) }, "s", () => true, Date.now() + 10000);
-  assert.equal((await run(init, good)).state, "complete");
-  assert.equal((await run(init, { type: "assistant" }, { type: "rate_limit_event", rate_limit_info: { status: "rejected" } }, good)).state, "paused");
+  assert.equal((await run(init, assistant, good)).state, "complete");
+  assert.equal((await run(init, good)).state, "incomplete");
+  for (const change of [{ model: "other" }, { content: [{ type: "tool_use" }] }, { stop_reason: "max_tokens" }])
+    assert.equal((await run(init, { ...assistant, message: { ...assistant.message, ...change } }, good)).state, "incomplete");
+  for (const change of [{ modelUsage: { other: {} } }, { num_turns: 2 }, { result: "other" }, { stop_reason: "max_tokens" }])
+    assert.equal((await run(init, assistant, { ...good, ...change })).state, "incomplete");
+  assert.equal((await run(init, assistant, { type: "rate_limit_event", rate_limit_info: { status: "rejected" } }, good)).state, "paused");
   assert.equal((await run(init, { type: "assistant", error: "rate_limit" }, good)).state, "paused");
   assert.equal((await run(init, { ...good, session_id: "other" })).state, "incomplete");
   assert.equal((await run({ ...init, plugins: ["unknown"] }, good)).state, "incomplete");

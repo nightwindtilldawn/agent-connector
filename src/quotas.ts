@@ -200,7 +200,7 @@ export function startJsonProcess(
   command: string[],
   args: string[],
   options: { env?: Record<string, string>; unset?: string[]; cwd?: string; inheritEnv?: boolean } = {},
-): JsonProcess & { readonly pid: number | undefined; alive(): boolean; stopped: Promise<void> } {
+): JsonProcess & { readonly pid: number | undefined; alive(): boolean; stopped: Promise<void>; launchedWith(executable: string, args: string[]): boolean } {
   const [exe, ...lead] = command;
   const shell = /\.(cmd|bat)$/i.test(exe);
   const env: NodeJS.ProcessEnv = { ...(options.inheritEnv === false ? {} : process.env), ...options.env };
@@ -253,6 +253,8 @@ export function startJsonProcess(
   child.stdin.on("error", () => {});
   return {
     pid: child.pid,
+    launchedWith: (file, expected) =>
+      !shell && child.spawnfile === file && child.spawnargs.length === expected.length + 1 && expected.every((arg, i) => child.spawnargs[i + 1] === arg),
     alive: () => !ended && child.exitCode === null && child.signalCode === null && child.stdin.writable,
     stopped,
     send(message) {

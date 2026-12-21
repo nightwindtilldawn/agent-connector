@@ -3,6 +3,17 @@
   "digest": "133e0a0bcd1da2ce0184474e050d8976e76b8697e499b46b537adb4af905c9db",
   "model": "claude-sonnet-4-6",
   "recipient": "synthetic loopback",
+  "scenario": "success",
+  "quotaFixture": {
+    "httpStatus": 429,
+    "messages": 1,
+    "retriesObserved": 0,
+    "assistantError": "rate_limit",
+    "resultSubtype": "success",
+    "rawApiKeyTranscript": "incomplete",
+    "syntheticSubscriptionShape": "paused",
+    "stopped": true
+  },
   "requests": {
     "messages": 1,
     "countTokens": 0,

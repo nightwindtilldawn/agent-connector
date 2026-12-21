@@ -86,11 +86,26 @@ export function reviewConfigurationValid(config: Frame) {
   );
 }
 
+function loginGeneration(status: Frame) {
+  const id = account(status);
+  if (
+    !id ||
+    typeof status.configDirectory !== "string" ||
+    !status.configDirectory.trim() ||
+    typeof status.accountUuid !== "string" ||
+    !status.accountUuid.trim() ||
+    typeof status.loginExpiresAt !== "string" ||
+    !(Date.parse(status.loginExpiresAt) > Date.now())
+  )
+    return;
+  return reviewDigest(JSON.stringify([id, status.configDirectory, status.loginExpiresAt, status.accountUuid]));
+}
+
 // A control response must come from the same isolated child, before any user
 // message. Require explicit evidence even when all the flags looked right.
 export function currentClaudeSubscription(
   target: PracticalTarget,
-  pid: number,
+  proc: Pick<Client, "pid" | "launchedWith">,
   status: Frame,
   init: Frame,
   config: Frame,
@@ -98,7 +113,14 @@ export function currentClaudeSubscription(
   now = Date.now(),
 ): CurrentSubscription | undefined {
   const a = init.account;
+  const pid = proc.pid;
+  const generation = loginGeneration(status);
   if (
+    !generation ||
+    generation !== target.generation ||
+    !proc.launchedWith(target.profile.installation, reviewArgs(target.session)) ||
+    [init, config, usage].some((frame) => "session_id" in frame && frame.session_id !== target.session) ||
+    !pid ||
     !Number.isSafeInteger(pid) ||
     pid <= 0 ||
     init.pid !== pid ||
@@ -125,6 +147,8 @@ export function currentClaudeSubscription(
     a.tokenSource !== "claude.ai" ||
     a.email !== status.email ||
     a.orgId !== status.orgId ||
+    ("accountUuid" in a && a.accountUuid !== status.accountUuid) ||
+    ("loginExpiresAt" in a && a.loginExpiresAt !== status.loginExpiresAt) ||
     a.subscriptionType !== status.subscriptionType ||
     usage.subscription_type !== status.subscriptionType ||
     usage.rate_limits_available !== true
@@ -141,11 +165,12 @@ export function currentClaudeSubscription(
     for (const row of limits.limits) {
       if (row?.kind !== "weekly_scoped" || typeof row.scope?.model?.id !== "string") return;
       const family = row.scope.model.id.toLowerCase();
-      if (family.includes("sonnet")) windows.push({ utilization: row.percent, resets_at: row.resets_at });
+      if (family === "sonnet" || family === practicalModel) windows.push({ utilization: row.percent, resets_at: row.resets_at });
       else if (!/^(claude-)?(opus|haiku|fable|mythos)(-|$)/.test(family)) return;
     }
   }
-  let until = now + 60000;
+  if (windows.length === 2) return; // Absence cannot establish model entitlement.
+  let until = Math.min(now + 60000, Date.parse(status.loginExpiresAt));
   let exhausted = false;
   for (const w of windows) {
     const reset = typeof w?.resets_at === "string" ? Date.parse(w.resets_at) : NaN;
@@ -156,8 +181,8 @@ export function currentClaudeSubscription(
   return {
     account: id,
     session: target.session,
-    generation: target.generation,
-    model: target.model,
+    generation,
+    model: config.applied.model,
     firstParty: true,
     active: true,
     extraUsage: false,
@@ -179,6 +204,7 @@ async function control(proc: Client, subtype: string) {
 export async function readReviewResult(proc: Pick<Client, "next">, session: string, current: () => boolean, deadline: number): Promise<ReviewOutcome> {
   const incomplete: ReviewOutcome = { state: "incomplete", reason: "unverified-result" };
   let initialized = false;
+  let answer: string | undefined;
   while (current() && Date.now() < deadline) {
     const m = await proc.next(() => true, Math.min(deadline, Date.now() + 500));
     if (!current() || Date.now() >= deadline) return incomplete;
@@ -205,12 +231,33 @@ export async function readReviewResult(proc: Pick<Client, "next">, session: stri
       initialized = true;
       continue;
     }
-    if (m.type === "assistant" && !m.error) continue;
+    if (m.type === "assistant" && !m.error) {
+      const msg = m.message;
+      if (
+        answer !== undefined ||
+        m.parent_tool_use_id !== null ||
+        msg?.model !== practicalModel ||
+        msg.role !== "assistant" ||
+        !Array.isArray(msg.content) ||
+        msg.content.length !== 1 ||
+        msg.content[0]?.type !== "text" ||
+        typeof msg.content[0].text !== "string" ||
+        !msg.content[0].text.trim() ||
+        (msg.stop_reason != null && msg.stop_reason !== "end_turn")
+      )
+        return incomplete;
+      answer = msg.content[0].text;
+      continue;
+    }
     if (m.type === "assistant" && m.error === "rate_limit") return { state: "paused", reason: "quota" };
     if (
       m.type === "result" &&
       m.subtype === "success" &&
       m.is_error === false &&
+      m.num_turns === 1 &&
+      m.stop_reason === "end_turn" &&
+      isDeepStrictEqual(Object.keys(m.modelUsage ?? {}), [practicalModel]) &&
+      m.result === answer &&
       m.fast_mode_state === "off" &&
       typeof m.result === "string" &&
       m.result.trim()
@@ -278,9 +325,7 @@ async function openReview(target: PracticalTarget, live: () => boolean) {
         account(result) !== target.account ||
         result.configDirectory !== config ||
         !personalSubscription(result) ||
-        reviewDigest(JSON.stringify([target.account, config, result.loginExpiresAt, result.accountUuid])) !== target.generation ||
-        !Number.isFinite(Date.parse(result.loginExpiresAt)) ||
-        Date.parse(result.loginExpiresAt) <= Date.now()
+        loginGeneration(result) !== target.generation
       )
         throw Error();
       return result;
@@ -300,7 +345,7 @@ async function openReview(target: PracticalTarget, live: () => boolean) {
         if (!isDeepStrictEqual(before, after) || !current()) return;
         const usage = await control(proc, "get_usage");
         if (!proc.pid || !current()) return;
-        return currentClaudeSubscription(target, proc.pid, after, init, config, usage);
+        return currentClaudeSubscription(target, proc, after, init, config, usage);
       },
       async sendOnce(content: string, valid: () => boolean): Promise<ReviewOutcome> {
         if (sent || !current() || !valid()) throw Error();

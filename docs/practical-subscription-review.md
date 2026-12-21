@@ -8,9 +8,14 @@ The [2.1.353 report](../experiments/claude-qualification/compatibility/2.1.353-r
 
 ```powershell
 node experiments/claude-qualification/practical-review-check.mjs 2.1.353 133e0a0bcd1da2ce0184474e050d8976e76b8697e499b46b537adb4af905c9db
+node experiments/claude-qualification/practical-review-check.mjs 2.1.353 133e0a0bcd1da2ce0184474e050d8976e76b8697e499b46b537adb4af905c9db quota-exhausted
 ```
 
 The existing memory compatibility suite refused this candidate. Five arms reported an initialization plugin mismatch and two other arms failed. The build reported two additional built-ins, `cc-plugin-flag` and `cc-plugin-flag-gate`. Its digest remains absent from the memory and strict diagnostic build list. The separate review fixture uses an empty home and synthetic key for a local responder. The native control channel showed the expected PID, version, settings, model and standard speed. The client accepted one fixture request with all six built-ins disabled, no tools, MCP servers or added directories. It shut down. No production qualification or owner grant was recorded.
+
+In a second fresh process a local HTTP 429 produced one request, an assistant rate-limit error and a final result labeled success. The production parser rejects both original API-key transcripts. On in-memory copies with only the synthetic API-key source changed to the expected subscription value, it accepts the exact single text response and pauses the rate-limited response before the misleading success. Neither process retried. Both exited. This verifies two local cases, with no evidence about real subscription enforcement.
+
+Initialization reported a PID but no session ID. Check the actual child launch arguments including the assigned session ID, the PID on its own control pipe and any echoed session identifiers. Recompute login generation from status and check for changes around initialization. Require explicit Sonnet quota, even if a plan normally omits that window. Absence of applicable limits or missing login metadata blocks this release. The child has yet to demonstrate an authenticated account binding, generation and plan-specific quota schema. No authenticated result can be inferred from these fixtures.
 
 ## Intended operating boundary
 
