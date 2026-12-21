@@ -15,6 +15,7 @@ export type SourceKind = (typeof SOURCE_KINDS)[number];
 /** The five independent verification dimensions. Authorization is not one of them. */
 export const DIMENSIONS = ["availability", "planEligibility", "entitlement", "compatibility", "qualification"] as const;
 export type Dimension = (typeof DIMENSIONS)[number];
+export type DimensionState = "confirmed" | "denied" | "unknown" | "stale" | "disputed";
 export const isDimension = (field: string): field is Dimension => (DIMENSIONS as readonly string[]).includes(field);
 
 const HOUR = 3_600_000;
