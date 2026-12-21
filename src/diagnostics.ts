@@ -14,7 +14,8 @@ export type DiagnosticOperation = (typeof diagnosticOperations)[number];
 export interface DiagnosticCheck {
   operation: DiagnosticOperation;
   contract: string;
-  run(): Promise<boolean>;
+  // Call again after each await and at the point of every client launch.
+  run(valid: () => boolean, lease: string): Promise<boolean>;
 }
 export interface DiagnosticCandidate {
   profile: ExecutionProfileDescriptor;
@@ -257,12 +258,12 @@ export class DiagnosticLifecycle {
         for (const { check, q } of pending) {
           const valid = () => {
             const slotNow = this.inventory(slot);
-            return live() && slotNow?.lease === lease && (slotNow.until ?? 0) > this.now();
+            return live() && slotNow?.lease === lease && (slotNow.until ?? 0) > this.now() && this.state(q, check) === "missing";
           };
           if (!valid()) throw Error("Check superseded.");
-          const passed = await check.run();
+          const passed = await check.run(valid, lease);
           this.atomic(() => {
-            if (!valid() || this.state(q, check) !== "missing") throw Error("Evidence changed.");
+            if (!valid()) throw Error("Evidence changed.");
             const at = this.now();
             this.registry.observe({
               ...q,

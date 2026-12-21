@@ -106,8 +106,8 @@ export function claudeCandidate(image: WindowsImage, probe = isolatedCheck): Dia
   const { exe, identity, sha256, publisher, product, version, current } = image;
   if (exe !== claudeSlot().installation || publisher !== "Anthropic, PBC" || product !== "Claude Code" || !/^\d+\.\d+\.\d+\.0$/.test(version))
     throw Error("Unapproved Claude installation.");
-  async function noPlugins() {
-    const { code, output } = await probe(image, diagnosticEnvironment, [...flags, "plugin", "list", "--json"]);
+  async function noPlugins(bound: WindowsImage) {
+    const { code, output } = await probe(bound, diagnosticEnvironment, [...flags, "plugin", "list", "--json"]);
     if (code !== 0) return false;
     try {
       const rows = JSON.parse(output);
@@ -121,14 +121,17 @@ export function claudeCandidate(image: WindowsImage, probe = isolatedCheck): Dia
       return false;
     }
   }
-  let plugins: Promise<boolean> | undefined;
+  let plugins: { lease: string; result: Promise<boolean> } | undefined;
   const check = (operation: DiagnosticOperation, args: readonly string[], input?: string) => ({
     operation,
-    contract: JSON.stringify(["claude-control/2", args, input]),
-    async run() {
-      plugins ??= noPlugins();
-      if (!(await plugins)) return false;
-      const result = await probe(image, diagnosticEnvironment, [...args], input);
+    contract: JSON.stringify(["claude-control/3", args, input]),
+    async run(valid: () => boolean, lease: string) {
+      const bound = { ...image, current: () => current() && valid() };
+      if (!bound.current()) throw Error("Diagnostic lease withdrawn.");
+      if (plugins?.lease !== lease) plugins = { lease, result: noPlugins(bound) };
+      if (!(await plugins.result)) return false;
+      if (!bound.current()) throw Error("Diagnostic lease withdrawn.");
+      const result = await probe(bound, diagnosticEnvironment, [...args], input);
       return signedOutResult(operation, result);
     },
   });
