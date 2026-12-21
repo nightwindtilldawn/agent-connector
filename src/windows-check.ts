@@ -119,6 +119,7 @@ export async function isolatedCheck(
     const command = args.map((a) => '"' + a.replaceAll('"', '\\"') + '"').join(" ");
     try {
       signal?.throwIfAborted();
+      if (!image.current() || !root.current()) throw Error("Check withdrawn before launch.");
       const child = spawn(helper, [profile, staged, command, image.sha256], { windowsHide: true, env, cwd: root.path, signal });
       safe = false;
       let output = "",

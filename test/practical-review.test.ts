@@ -104,7 +104,7 @@ function fixture(t: TestContext, qualified = true) {
   t.after(() => db.close());
   const registry = new Registry(db);
   const observe = (value: boolean, id = "practical-review/1") => {
-    for (const op of ["create", "message", "cancel", "cleanup", "billing"] as const)
+    for (const op of ["create", "message", "cancel", "cleanup", "billing", "automated-review"] as const)
       registry.observe({ ...profileQuery(target.profile, op), value, source: { kind: "qualification", id }, validUntil: target.expires });
   };
   if (qualified) observe(true);
@@ -240,6 +240,17 @@ test("active authentication, API provider, policy, Fast mode, extra usage, age a
   }
 });
 test("unknown Registry or changed payload refuses before process startup", async (t) => {
+  const ordinary = fixture(t, false);
+  const registry = new Registry(ordinary.db);
+  for (const op of ["create", "message", "cancel", "cleanup", "billing"] as const)
+    registry.observe({
+      ...profileQuery(target.profile, op),
+      value: true,
+      source: { kind: "qualification", id: "practical-review/1" },
+      validUntil: target.expires,
+    });
+  assert.equal((await ordinary.run()).state, "blocked");
+  assert.equal(ordinary.counts.starts, 0);
   const a = fixture(t, false);
   assert.equal((await a.run()).state, "blocked");
   assert.equal(a.counts.starts, 0);

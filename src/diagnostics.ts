@@ -11,7 +11,8 @@ export type DiagnosticOperation = (typeof diagnosticOperations)[number];
 export interface DiagnosticCheck {
   operation: DiagnosticOperation;
   contract: string;
-  run(): Promise<boolean>;
+  // Call again after each await and at the point of every client launch.
+  run(valid: () => boolean, lease: string): Promise<boolean>;
 }
 export interface DiagnosticCandidate {
   profile: ExecutionProfileDescriptor;
@@ -103,11 +104,21 @@ export class DiagnosticLifecycle {
   }
   // Removal or failed signature verification also breaks continuity. Preserve
   // the high water mark so reinstalling an old image cannot bypass rollback.
-  invalidate(q: Query) {
+  invalidate(q: Query, expected?: number) {
     this.atomic(() => {
+      if (expected !== undefined && this.registry.history(q).at(-1)?.seq !== expected) return;
       const old = this.inventory(q);
       if (old?.fingerprint) this.save(q, { version: old.version, build: old.build, fingerprint: "", generation: randomUUID() });
     });
+  }
+
+  // A delayed discovery failure must never retire a newer installation or
+  // cancel another process's check lease.
+  onDiscoveryFailure(q: Query) {
+    const seq = this.registry.history(q).at(-1)?.seq;
+    return () => {
+      if (seq !== undefined) this.invalidate(q, seq);
+    };
   }
 
   private state(q: Query, check: DiagnosticCheck) {
@@ -159,7 +170,7 @@ export class DiagnosticLifecycle {
       const old = this.inventory(slot);
       if (old) {
         const order = compare(d.harnessVersion, old.version);
-        if (order < 0 || (order === 0 && d.build !== old.build)) {
+        if (order < 0 || (order === 0 && d.build !== old.build) || (order !== 0 && d.build === old.build)) {
           if (old.fingerprint) this.save(slot, { version: old.version, build: old.build, generation: randomUUID(), fingerprint: "" });
           return;
         }
@@ -191,12 +202,12 @@ export class DiagnosticLifecycle {
         for (const { check, q } of pending) {
           const valid = () => {
             const slotNow = this.inventory(slot);
-            return live() && slotNow?.lease === lease && (slotNow.until ?? 0) > this.now();
+            return live() && slotNow?.lease === lease && (slotNow.until ?? 0) > this.now() && this.state(q, check) === "missing";
           };
           if (!valid()) throw Error("Check superseded.");
-          const passed = await check.run();
+          const passed = await check.run(valid, lease);
           this.atomic(() => {
-            if (!valid() || this.state(q, check) !== "missing") throw Error("Evidence changed.");
+            if (!valid()) throw Error("Evidence changed.");
             const at = this.now();
             this.registry.observe({
               ...q,

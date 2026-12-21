@@ -92,6 +92,30 @@ function fixture(t: TestContext) {
   };
 }
 
+test("lease expiry or withdrawal during plugin inspection prevents the next launch and a retry rechecks plugins", async (t) => {
+  for (const mode of ["expire", "withdraw"]) {
+    const f = fixture(t);
+    let probes = 0;
+    const d = claudeCandidate(image, async (bound, _, args, input) => {
+      probes++;
+      assert.ok(bound.current());
+      if (probes === 1) {
+        if (mode === "expire") f.tick(120000);
+        else f.lifecycle.invalidate(installationQuery(d.profile));
+        assert.equal(bound.current(), false);
+      }
+      if (args.at(-3) === "plugin") return response([{ id: "cc-plugin-flag@builtin", enabled: false }]);
+      return input ? response(usage()) : response(status, 1);
+    });
+    await assert.rejects(f.lifecycle.refresh(d), /withdrawn/);
+    assert.equal(probes, 1);
+    assert.equal(f.registry.list({ kind: "route-capability" }).length, 0);
+    const check = await f.lifecycle.refresh(d);
+    assert.equal(probes, 4);
+    assert.ok(check("account-status") && check("quota-read"));
+  }
+});
+
 test("a newly active plugin prevents both controls before they run", async (t) => {
   const f = fixture(t);
   let calls = 0;
