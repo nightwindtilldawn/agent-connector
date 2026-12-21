@@ -2,11 +2,25 @@
 // Passing an exact digest is a one-time request for an isolated version check.
 import { openDb } from "./db.ts";
 import { clientAdapters } from "./agents/client-adapters.ts";
-import { inspectClient } from "./client-compatibility.ts";
+import { inspectClient, type ClientAdapter, type OfflineChecks } from "./client-compatibility.ts";
+import { withDiagnosticLedger } from "./diagnostics.ts";
+
+export async function checkClient(adapter: ClientAdapter, signal: AbortSignal, digest?: string, checks?: OfflineChecks) {
+  if (digest !== undefined) {
+    if (!adapter.version || !/^[a-f0-9]{64}$/.test(digest)) throw Error("Unsupported version request.");
+    return withDiagnosticLedger((db) => inspectClient(db, adapter, signal, digest, checks));
+  }
+  const db = openDb(":memory:");
+  try {
+    return await inspectClient(db, adapter, signal, undefined, checks);
+  } finally {
+    db.close();
+  }
+}
 
 if (import.meta.main) {
   const [channel, flag, digest, ...extra] = process.argv.slice(2);
-  const selected = clientAdapters.filter((a) => !channel || a.channel === channel);
+  const selected = clientAdapters.filter((a) => channel === undefined || a.channel === channel);
   if (
     process.platform !== "win32" ||
     !selected.length ||
@@ -16,20 +30,15 @@ if (import.meta.main) {
     console.error("Usage: node src/client-check.ts [channel [--isolated-version <sha256>]]");
     process.exitCode = 2;
   } else {
-    const db = openDb(":memory:");
-    try {
-      for (const adapter of selected) {
-        try {
-          const report = await inspectClient(db, adapter, AbortSignal.timeout(90000), digest);
-          console.log(JSON.stringify(report));
-          if (!report.imageX64 || !report.stageIntegrity) process.exitCode = 2;
-        } catch {
-          console.log(JSON.stringify({ channel: adapter.channel, state: "unverified" }));
-          process.exitCode = 2;
-        }
+    for (const adapter of selected) {
+      try {
+        const report = await checkClient(adapter, AbortSignal.timeout(90000), digest);
+        console.log(JSON.stringify(report));
+        if (!report.imageX64 || !report.stageIntegrity) process.exitCode = 2;
+      } catch {
+        console.log(JSON.stringify({ channel: adapter.channel, state: "unverified" }));
+        process.exitCode = 2;
       }
-    } finally {
-      db.close();
     }
   }
 }

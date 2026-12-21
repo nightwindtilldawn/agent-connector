@@ -1,10 +1,27 @@
 // Operational evidence only. An adapter can test a signed-out contract.
 // No result here supplies consent, account facts or a dispatch capability.
 import { createHash, randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { config } from "./config.ts";
 import type { Db } from "./db.ts";
 import { profileQuery, type ExecutionProfileDescriptor } from "./execution-profile.ts";
 import { Registry, type Query } from "./registry/registry.ts";
 import { z } from "zod";
+
+// Operator checks must share the engine's installation history. Never
+// create or migrate a ledger here or fall back to a disposable version floor.
+export async function withDiagnosticLedger<T>(use: (db: Db) => Promise<T>) {
+  const path = join(config.dataDir, "ledger.db");
+  if (!existsSync(path)) throw Error("No current ledger.");
+  const db = new DatabaseSync(path);
+  try {
+    return await use(db);
+  } finally {
+    db.close();
+  }
+}
 
 // This is deliberately narrower than ProfileOperation. Discovery and
 // staging cannot publish any execution, billing, Memory or trust result.

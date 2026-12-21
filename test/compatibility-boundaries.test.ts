@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
-import { clientAdapters } from "../src/agents/client-adapters.ts";
-import { inspectClient, type ClientAdapter, type OfflineChecks } from "../src/client-compatibility.ts";
+import { inspectClient } from "../src/client-compatibility.ts";
+import { versionFixture } from "./fixtures/version-client.ts";
 import { openDb } from "../src/db.ts";
 import { DiagnosticLifecycle, installationQuery } from "../src/diagnostics.ts";
 import { Registry } from "../src/registry/registry.ts";
@@ -12,21 +12,7 @@ function fixture(t: TestContext) {
   const registry = new Registry(db);
   const signal = new AbortController().signal;
   function client(channel: string, prefix: string) {
-    const entry = clientAdapters.find((a) => a.channel === channel);
-    assert.ok(entry?.version);
-    const adapter: ClientAdapter = { ...entry, locate: async () => "C:\\fixture\\" + entry.binary };
-    const machine = { sha: "a".repeat(64), output: prefix + " 1.0.0", probes: 0 };
-    const checks: OfflineChecks = {
-      parent: () => ({ id: "dir", current: () => true }),
-      measure: async (exe, use) =>
-        use({ exe, sha256: machine.sha, identity: "file", current: () => true, version: "", publisher: adapter.publisher, product: "" }),
-      layout: async () => true,
-      stage: async () => true,
-      probe: async () => {
-        machine.probes++;
-        return { code: 0, output: machine.output };
-      },
-    };
+    const { adapter, machine, checks } = versionFixture(channel, prefix + " 1.0.0");
     const scan = (digest?: string) => inspectClient(db, adapter, signal, digest, checks);
     const version = () => scan(machine.sha);
     const inventory = () =>
