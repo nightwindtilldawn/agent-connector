@@ -7,17 +7,19 @@ import { claudeUsageControl } from "./claude-quota.ts";
 import { watchDiagnostics, DiagnosticLifecycle, installationQuery, type DiagnosticCandidate, type DiagnosticOperation } from "../diagnostics.ts";
 import { isolatedCheck, withWindowsImage, type WindowsImage, type CheckResult } from "../windows-check.ts";
 import type { Db } from "../db.ts";
-
 import { installationFileIdentity } from "../windows-installation.ts";
 
 const slot = () => ({ provider: "Claude Code", harness: "claude-native", installation: join(homedir(), ".local", "bin", "claude.exe") });
+// The native settings format disables plugins by ID. Deny these built-ins
+// explicitly and refuse any remaining active plugin, including new ones.
+const disabled = ["agents-md", "flag-gate", "flag", "plugin-authoring", "privacy", "verbs"].map((name) => "cc-plugin-" + name + "@builtin");
 const flags = [
   "--restricted",
   "--setting-sources",
   "",
   "--disable-slash-commands",
   "--settings",
-  JSON.stringify({ ...subscriptionReadSettings(true), disableAllHooks: true }),
+  JSON.stringify({ ...subscriptionReadSettings(true), disableAllHooks: true, enabledPlugins: Object.fromEntries(disabled.map((id) => [id, false])) }),
 ];
 export const statusArgs = Object.freeze([...flags, "auth", "status", "--json"]);
 export const usageArgs = Object.freeze([
@@ -104,10 +106,28 @@ export function claudeCandidate(image: WindowsImage, probe = isolatedCheck): Dia
   const { exe, identity, sha256, publisher, product, version, current } = image;
   if (exe !== slot().installation || publisher !== "Anthropic, PBC" || product !== "Claude Code" || !/^\d+\.\d+\.\d+\.0$/.test(version))
     throw Error("Unapproved Claude installation.");
+  async function noPlugins() {
+    const { code, output } = await probe(image, diagnosticEnvironment, [...flags, "plugin", "list", "--json"]);
+    if (code !== 0) return false;
+    try {
+      const rows = JSON.parse(output);
+      return (
+        Array.isArray(rows) &&
+        rows.length > 0 &&
+        new Set(rows.map((row) => row.id)).size === rows.length &&
+        rows.every((row) => typeof row.id === "string" && /^cc-plugin-[a-z0-9-]+@builtin$/.test(row.id) && row.enabled === false)
+      );
+    } catch {
+      return false;
+    }
+  }
+  let plugins: Promise<boolean> | undefined;
   const check = (operation: DiagnosticOperation, args: readonly string[], input?: string) => ({
     operation,
-    contract: JSON.stringify(["claude-control/1", args, input]),
+    contract: JSON.stringify(["claude-control/2", args, input]),
     async run() {
+      plugins ??= noPlugins();
+      if (!(await plugins)) return false;
       const result = await probe(image, diagnosticEnvironment, [...args], input);
       return signedOutResult(operation, result);
     },

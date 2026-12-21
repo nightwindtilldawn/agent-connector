@@ -64,6 +64,10 @@ function fixture(t: TestContext) {
       assert.equal(env.CLAUDE_CODE_DISABLE_AUTO_MEMORY, "1");
       assert.equal(env.CLAUDE_CONFIG_DIR, join("scratch", "claude"));
       assert.ok(!Object.keys(env).some((k) => /TOKEN|SECRET|KEY|AUTH/.test(k)));
+      if (args.at(-3) === "plugin") {
+        const settings = JSON.parse(args[args.indexOf("--settings") + 1]);
+        return response(Object.entries(settings.enabledPlugins).map(([id, enabled]) => ({ id, enabled })));
+      }
       if (input) {
         assert.deepEqual(JSON.parse(input), claudeUsageControl());
         assert.equal(args[args.indexOf("--tools") + 1], "");
@@ -87,6 +91,19 @@ function fixture(t: TestContext) {
     },
   };
 }
+
+test("a newly active plugin prevents both controls before they run", async (t) => {
+  const f = fixture(t);
+  let calls = 0;
+  const d = claudeCandidate(image, async (_, __, args) => {
+    assert.deepEqual(args.slice(-3), ["plugin", "list", "--json"]);
+    calls++;
+    return response([{ id: "cc-plugin-new@builtin", enabled: true }]);
+  });
+  const check = await f.lifecycle.refresh(d);
+  assert.equal(calls, 1);
+  assert.ok(!check("quota-read") && !check("account-status"));
+});
 
 test("2.1.353 qualifies without Memory registration, credentials, billing or any execution grant", async (t) => {
   const f = fixture(t);
