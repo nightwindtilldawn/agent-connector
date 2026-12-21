@@ -448,16 +448,22 @@ export function startServer({
             return json(res, 200, { ok: true });
           }
           if (path === "/api/v1/billing") {
+            // Discover owner launchers before any potentially billable bootstrap.
+            // Never hand these descriptors to Messenger or native queue discovery.
+            const targets = () => [
+              ...integrations.all(),
+              ...launchers.flatMap(({ info, billing }) => (billing ? [{ id: info.id, name: info.name, billing }] : [])),
+            ];
             if (method === "POST") {
               if (checked.via !== "app") {
                 billing.refuseBrowserChange();
                 return json(res, 403, { error: "Only the desktop owner can change billing settings." });
               }
-              const error = billing.change({ kind: "user" }, await readBody(req), integrations.all());
+              const error = billing.change({ kind: "user" }, await readBody(req), targets());
               if (error) return json(res, 409, { error });
               notify();
             } else if (method !== "GET") return json(res, 405, { error: "Unsupported method." });
-            return json(res, 200, billing.view(integrations.all(), quotas?.list(), checked.via === "app"));
+            return json(res, 200, billing.view(targets(), quotas?.list(), checked.via === "app"));
           }
           if (path === "/api/v1/knowledge/claude-task") {
             if (!claudeReadPilot) return method === "GET" ? json(res, 200, { available: false }) : json(res, 403, { error: "Claude memory is disabled." });

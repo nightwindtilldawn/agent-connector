@@ -20,10 +20,15 @@ export interface BillingCapability {
   localOnly?: true;
   /** Explicitly supported native queue. Never infers authorization from missing evidence. */
   providerManaged?: true;
+  /** A desktop-only launcher can begin provider work before a reply queue exists. */
+  ownerLaunch?: true;
   verify?(session: string, id: string): BillingProof | Promise<BillingProof>;
   meter?: Meter;
 }
-type Operation = "delivery" | "reply" | "question" | "task";
+type Operation = "delivery" | "reply" | "question" | "task" | "start";
+function supportsDelegation(i: AgentIntegration) {
+  return i.billing?.providerManaged === true && !i.billing.localOnly && !!(i.delivery || i.replies || i.billing.ownerLaunch);
+}
 // Adapter attestations, never user input or a quota snapshot. One operation
 // covers bootstrap, one prompt, helpers, retries, cancellation and teardown.
 export interface IncludedOperation {
@@ -183,7 +188,7 @@ export class Billing {
       ) {
         entry.snapshot = { signal: reading.accountSignal, observedAt: reading.observedAt };
       }
-      if (i.billing?.providerManaged === true && (i.delivery || i.replies)) entry.providerManaged = true;
+      if (supportsDelegation(i)) entry.providerManaged = true;
       const meter = i.billing?.meter;
       if (usable(meter) && typeof i.billing?.verify === "function" && (i.delivery || i.replies)) {
         for (const s of meter.sources) {
@@ -220,7 +225,7 @@ export class Billing {
       const optIn = (r ?? this.global().rule).mode === "monitored";
       const delegated = r?.mode === "provider";
       if (delegated) {
-        if (!id || !integrations.some((i) => (i.billing?.provider ?? i.id) === id && i.billing?.providerManaged === true && (i.delivery || i.replies)))
+        if (!id || !integrations.some((i) => (i.billing?.provider ?? i.id) === id && supportsDelegation(i)))
           return deny("Provider Managed requires a supported provider override.");
         if (!exact(v, "revision", "provider", "rule", "acceptProviderBilling") || v.acceptProviderBilling !== true)
           return deny("Provider Managed requires explicit acceptance of provider charges without Connector limits.");
@@ -325,19 +330,27 @@ export class Billing {
       return true;
     });
   }
-  // Discovery only. A policy edit must affect existing sessions without reenrollment.
-  providerReady(id: string, capability: BillingCapability | undefined): boolean {
+  // Keep the provider's own revision. Removing and re-adding the override
+  // cannot reauthorize an old launch, and unrelated providers stay independent.
+  providerRevision(id: string, capability: BillingCapability | undefined): number | undefined {
     try {
-      return capability?.providerManaged === true && this.effective(id).mode === "provider" && !this.unsettled(id);
+      if (capability?.providerManaged !== true || capability.localOnly || (capability.provider !== undefined && capability.provider !== id)) return;
+      this.global();
+      const row = this.row(id);
+      if (row?.rule.mode === "provider" && !this.unsettled(id)) return row.revision;
     } catch {
-      return false;
+      return;
     }
   }
+  providerReady(id: string, capability: BillingCapability | undefined): boolean {
+    return this.providerRevision(id, capability) !== undefined;
+  }
   // Only trusted queue adapters call this, immediately before handing off work.
-  admitQueue(id: string, op: "question" | "delivery" | "reply", capability: BillingCapability): string | undefined {
+  admitQueue(id: string, op: "question" | "delivery" | "reply" | "start", capability: BillingCapability): string | undefined {
     return this.atomic(() => {
       const { mode } = this.effective(id);
-      return mode === "provider" && capability.providerManaged === true && !this.unsettled(id)
+      const supported = capability.ownerLaunch ? op === "start" || op === "reply" : op !== "start";
+      return supported && this.providerReady(id, capability)
         ? this.decision(id, op, mode, "provider-controlled", undefined, "Unmetered by Connector. Provider charges may apply.")
         : this.decision(id, op, mode, "unknown", unknown);
     });
@@ -517,7 +530,7 @@ export class Billing {
               const original = footer?.call(workbench, session);
               // The composer owns Stop. Keep it mounted until the active turn
               // ends, while run() continues to check every new dispatch.
-              if (localOnly && session.state === "running" && session.reachable) return original;
+              if ((localOnly || i.billing?.ownerLaunch) && session.state === "running" && session.reachable) return original;
               const reason = blockedNow();
               return reason && ((!original && session.reachable) || original?.kind === "composer") ? { kind: "readonly" as const, title: reason } : original;
             },

@@ -9,12 +9,17 @@ import { Billing, type IncludedOperation, type IncludedReceipt, type Settlement 
 import { openDb } from "../src/db.ts";
 import { profileQuery } from "../src/execution-profile.ts";
 import { coreCapabilities, optionalCapabilities } from "../src/execution-profile-types.ts";
-import { scriptedGrokSubscription } from "../src/grok-subscription.ts";
+import { scriptedGrokSessionLauncher } from "../src/grok-native-session.ts";
 import { AuditLog } from "../src/messaging/audit.ts";
 import { Integrations } from "../src/messaging/integration.ts";
-import type { SubscriptionEvidence } from "../src/native-subscription.ts";
+import type { SubscriptionEvidence } from "../src/native-session.ts";
 import { Registry } from "../src/registry/registry.ts";
 import { LaunchSlot } from "../src/session-launcher.ts";
+import { freePort, WORKBENCH_INSTANCE, WORKBENCH_KEY, wb } from "./workbench-client.ts";
+import { Engine } from "../src/engine.ts";
+import { Requests } from "../src/requests.ts";
+import { startServer } from "../src/server.ts";
+import { once } from "node:events";
 
 const optional = { collaboration: false, gracefulRecovery: false, crashRecovery: false };
 const model = "grok-4.7";
@@ -23,7 +28,7 @@ function receipt(key: Settlement): IncludedReceipt {
   return { ...key, at: Date.now(), final: true, allRequestsIncluded: true, grantUsed: false, prepaidUsed: false, additionalCents: 0, autoPurchase: false };
 }
 
-function setup(t: TestContext) {
+function setup(t: TestContext, funding?: "provider" | "subscription") {
   const workspace = realpathSync.native(mkdtempSync(join(tmpdir(), "ac-scripted-")));
   const credential = "synthetic-" + randomUUID();
   const profile = join(workspace, "synthetic-signin");
@@ -63,12 +68,14 @@ function setup(t: TestContext) {
   let last: { id: number; promptId: string };
   let key: IncludedOperation;
   let closed: Settlement;
-  const { launcher, descriptor } = scriptedGrokSubscription(
-    { identity, integrations, registry, db, slot, changed() {} },
+  const { launcher, descriptor } = scriptedGrokSessionLauncher(
+    { identity, integrations, registry, db, slot, funding, changed() {} },
     {
       transport: "scripted",
       read(op) {
         if (readFileSync(profile, "utf8") !== credential) return;
+        if (funding === "provider")
+          return { ...identity, at: Date.now(), expires: Date.now() + 5000, authentication: "native", alternateCredentials: false, ...evidence };
         return {
           ...identity,
           operation: op.operation,
@@ -132,10 +139,13 @@ function setup(t: TestContext) {
         scenario.stops++;
         if (scenario.stopFails) throw Error(credential);
       },
-      receipt(op) {
-        closed = op;
-        return scenario.missingReceipt ? undefined : receipt(op);
-      },
+      receipt:
+        funding === "provider"
+          ? undefined
+          : (op) => {
+              closed = op;
+              return scenario.missingReceipt ? undefined : receipt(op);
+            },
     },
   );
   t.after(async () => {
@@ -170,7 +180,21 @@ function setup(t: TestContext) {
     });
   const finish = () => respond({ id: last.id, result: { stopReason: "end_turn" } });
   const pending = () => billing.view([{ id: "grok" }]).providers[0].pending;
+  const targets = [{ id: launcher.info.id, billing: launcher.billing }];
+  const edit = (enable = true, extra: object = {}) =>
+    billing.change(
+      { kind: "user" },
+      {
+        provider: "grok",
+        revision: billing.view(targets).revision,
+        ...(enable ? { rule: { mode: "provider", monthlyCents: 0, taskCents: 0, stopPercent: 80, sources: [] }, acceptProviderBilling: true } : { rule: null }),
+        ...extra,
+      },
+      targets,
+    );
   return {
+    edit,
+    targets,
     db,
     workspace,
     launcher,
@@ -198,6 +222,230 @@ function setup(t: TestContext) {
     credential,
   };
 }
+
+test("desktop API offers the exact provider before launch and keeps billing and execution decisions separate", async (t) => {
+  const f = setup(t, "provider");
+  const port = await freePort();
+  const server = startServer({
+    db: f.db,
+    engine: new Engine(f.db, []),
+    requests: new Requests(),
+    webDir: f.workspace,
+    dataDir: f.workspace,
+    integrations: f.integrations,
+    launchers: [f.launcher],
+    workbenchKey: WORKBENCH_KEY,
+    instance: WORKBENCH_INSTANCE,
+    port,
+  });
+  await once(server, "listening");
+  const origin = "http://127.0.0.1:" + port;
+  const call = (path: string, body?: object) =>
+    fetch(origin + path, wb({ headers: { origin, "content-type": "application/json" }, ...(body && { method: "POST", body: JSON.stringify(body) }) }));
+  try {
+    const policy = "/api/v1/billing",
+      launch = "/api/v1/workbench/launchers",
+      id = f.launcher.info.id;
+    const view = await (await call(policy)).json();
+    assert.equal(view.rule.mode, "subscription");
+    assert.equal(view.providers.length, 1);
+    assert.equal(view.providers[0].providerManaged, true);
+    assert.equal(view.providers[0].override, null);
+    assert.match(view.providers[0].notes.join(" "), /charge.*overage/i);
+    assert.deepEqual(f.integrations.all(), []);
+    const change = { provider: "grok", rule: { mode: "provider", monthlyCents: 0, taskCents: 0, sources: [], stopPercent: 80 }, revision: view.revision };
+    assert.equal((await call(policy, change)).status, 409);
+    assert.equal((await call(policy, { ...change, acceptProviderBilling: true })).status, 200);
+    const open = () => call(launch, { id, action: "open", workspace: f.workspace, revision: f.revision() });
+    assert.equal((await open()).status, 409);
+    f.qualify();
+    assert.equal((await open()).status, 409);
+    assert.equal((await call(launch + "/profile", { id, decision: { accept: true, revision: f.revision(), options: optional } })).status, 200);
+    const response = await open();
+    assert.equal(response.status, 200);
+    const { key } = await response.json();
+    const send = "/api/sessions/" + encodeURIComponent(key) + "/reply";
+    assert.equal((await call(send, { text: "owner marker" })).status, 200);
+    assert.deepEqual(f.prompts, ["owner marker"]);
+    assert.equal((await call(launch, { id, action: "close" })).status, 200);
+    assert.equal(f.methods.at(-1), "session/cancel");
+    assert.equal((await call(policy)).status, 200);
+    assert.equal(f.pending(), 0);
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test("provider authorization must be explicit, local to the provider and additional to trust", async (t) => {
+  const f = setup(t, "provider");
+  const listed = f.billing.view(f.targets);
+  assert.equal(listed.rule.mode, "subscription");
+  assert.match(f.descriptor.disclosure, /Provider Managed.*charge/);
+  assert.match(f.descriptor.disclosure, /outside the selected folder/);
+  f.qualify();
+  await f.consent();
+  await assert.rejects(f.open(), /Provider Managed/);
+  for (const delta of [
+    { provider: null },
+    { provider: "claude" },
+    { provider: "codex" },
+    { provider: "grok-acp" },
+    { acceptProviderBilling: false },
+    { acceptProviderBilling: undefined },
+    { revision: 4 },
+  ])
+    assert.ok(f.edit(true, delta));
+  const change = {
+    provider: "grok",
+    revision: 0,
+    rule: { mode: "provider", monthlyCents: 0, taskCents: 0, stopPercent: 80, sources: [] },
+    acceptProviderBilling: true,
+  };
+  assert.ok(f.billing.change({ kind: "system", component: "test" }, change, f.targets));
+  assert.ok(f.billing.change({ kind: "user" }, change, [{ id: "grok" }]));
+  assert.deepEqual(f.methods, []);
+  assert.equal(f.edit(), undefined);
+  assert.ok(f.edit(true, { revision: 0 }));
+  assert.equal(f.billing.providerReady("codex", f.launcher.billing), false);
+  assert.ok(f.billing.admitQueue("grok", "delivery", f.launcher.billing!));
+  assert.ok(f.billing.admitQueue("grok", "question", f.launcher.billing!));
+  assert.ok(f.billing.admitQueue("grok", "start", { providerManaged: true }));
+  await f.open();
+});
+
+test("Provider Managed admits successive owner messages without inclusion evidence, receipts or paid reservations", async (t) => {
+  const f = setup(t, "provider");
+  assert.equal(f.edit(), undefined);
+  Object.assign(f.evidence, {
+    paidFallback: true,
+    grantFallback: true,
+    onDemandEnabled: true,
+    autoTopUp: true,
+    allowanceAvailable: false,
+    firstPartyIncluded: false,
+  });
+  const { route, id, send } = await f.start();
+  assert.equal(route.workbench?.desktopOnly, true);
+  assert.equal(route.billing?.verify, undefined);
+  assert.equal(route.billing?.meter, undefined);
+  for (const k of ["delivery", "sessions", "tools", "identity", "projectTrust"]) assert.equal(Reflect.get(route, k), undefined);
+  assert.equal(f.launcher.view(true).recovery, undefined);
+  assert.deepEqual(f.methods, ["initialize", "session/new"]);
+  assert.ok("id" in (await send("first secret marker")));
+  assert.ok("error" in (await send("overlapping")));
+  f.chunk("hel");
+  f.chunk("lo");
+  f.finish();
+  await setImmediate();
+  assert.equal(route.workbench!.conversation!(id, 5)!.at(-1)!.text, "hello");
+  assert.ok("id" in (await send("second secret marker")));
+  assert.ok("id" in (await route.interrupt!.request(id)));
+  await setImmediate();
+  await f.launcher.close();
+  assert.deepEqual(f.prompts, ["first secret marker", "second secret marker"]);
+  assert.equal(f.scenario.stops, 1);
+  assert.equal(f.closed(), undefined);
+  assert.equal(f.pending(), 0);
+  assert.equal(f.db.prepare("SELECT count(*) n FROM billing_tasks").get()!.n, 0);
+  const events = new AuditLog(f.db).recent();
+  assert.ok(events.some((e) => e.action === "billing-start" && e.outcome === "admitted" && e.reason?.includes("provider-controlled")));
+  assert.ok(events.some((e) => e.action === "billing-reply" && e.reason?.includes("charges may apply")));
+  assert.ok(!JSON.stringify(events).includes("secret marker"));
+});
+
+test("closing or failing a supervised session retires only that trust decision, never billing or a newer decision", async (t) => {
+  const f = setup(t, "provider");
+  assert.equal(f.edit(), undefined);
+  await f.start();
+  const first = f.revision();
+  await f.launcher.close();
+  assert.equal(f.launcher.view(true).profile?.consented, false);
+  assert.equal(f.billing.providerReady("grok", f.launcher.billing), true);
+  await assert.rejects(f.open(), /Review/);
+  f.scenario.switchAtInit = true;
+  await f.consent();
+  await assert.rejects(f.open(), /unconfirmed/);
+  assert.equal(f.launcher.view(true).profile?.consented, false);
+  await f.consent();
+  const current = f.revision();
+  f.launcher.profile!.endSupervised(first);
+  assert.equal(f.revision(), current);
+  assert.equal(f.launcher.view(true).profile?.consented, true);
+});
+
+test("Provider Managed never clears a pending subscription operation or permits fallback to another route", async (t) => {
+  const f = setup(t, "provider");
+  const key = { provider: "grok", operation: randomUUID(), scope: "test" };
+  assert.equal(f.billing.beginIncluded(key, approved), undefined);
+  assert.match(f.edit()!, /outstanding/);
+  await assert.rejects(f.start());
+  assert.deepEqual(f.methods, []);
+  assert.equal(f.pending(), 1);
+  const strict = setup(t);
+  assert.equal(
+    strict.billing.change(
+      { kind: "user" },
+      { provider: "grok", revision: 0, rule: { mode: "provider", monthlyCents: 0, taskCents: 0, stopPercent: 80, sources: [] }, acceptProviderBilling: true },
+      f.targets,
+    ),
+    undefined,
+  );
+  await assert.rejects(strict.start(), /unconfirmed/);
+  assert.deepEqual(strict.methods, []);
+});
+
+test("changing another provider preserves a session, revoking and restoring this one invalidates it", async (t) => {
+  const f = setup(t, "provider");
+  assert.equal(f.edit(), undefined);
+  const { send } = await f.start();
+  const { revision, rule } = f.billing.view([]);
+  assert.equal(f.billing.change({ kind: "user" }, { provider: "other", revision, rule }, [{ id: "other" }]), undefined);
+  assert.ok("id" in (await send()));
+  f.finish();
+  await setImmediate();
+  assert.equal(f.edit(false), undefined);
+  assert.equal(f.edit(), undefined);
+  assert.ok("error" in (await send()));
+  assert.equal(f.prompts.length, 1);
+});
+
+for (const what of ["withdrawal", "account", "model", "stale sign-in", "API override", "billing qualification", "audit"]) {
+  test("Provider Managed fails closed after " + what, async (t) => {
+    const f = setup(t, "provider");
+    assert.equal(f.edit(), undefined);
+    const { send } = await f.start();
+    if (what === "withdrawal") await f.launcher.decide({ revision: f.revision(), accept: false });
+    if (what === "account") f.evidence.account = "new";
+    if (what === "model") f.evidence.model = "auto";
+    if (what === "stale sign-in") f.evidence.at = 1;
+    if (what === "API override") f.evidence.alternateCredentials = true;
+    if (what === "billing qualification")
+      f.registry.observe({ ...profileQuery(f.descriptor, "billing"), value: false, source: { kind: "qualification", id: "test" } });
+    if (what === "audit") f.db.exec("DROP TABLE audit_log");
+    assert.ok("error" in (await send()));
+    assert.deepEqual(f.prompts, []);
+  });
+}
+
+test("a billing withdrawal during a stream cancels and retains ownership until cleanup succeeds", async (t) => {
+  const f = setup(t, "provider");
+  f.edit();
+  const { send, route, id } = await f.start();
+  await send();
+  const row = route.workbench!.list!(1, id)[0];
+  assert.equal(row.state, "running");
+  f.scenario.stopFails = true;
+  assert.equal(f.edit(false), undefined);
+  f.chunk("late");
+  assert.deepEqual(f.methods, ["initialize", "session/new", "session/prompt", "session/cancel"]);
+  await assert.rejects(f.launcher.close(), /cleanup/);
+  assert.ok(f.integrations.get(route.id));
+  f.scenario.stopFails = false;
+  await f.launcher.close();
+  assert.equal(f.integrations.get(route.id), undefined);
+  assert.equal(f.pending(), 0);
+});
 
 test("one desktop owner prompt reaches the authenticated scripted session and streams correlated text", async (t) => {
   const f = setup(t);
@@ -230,7 +478,8 @@ test("one desktop owner prompt reaches the authenticated scripted session and st
   assert.deepEqual(f.methods, ["initialize", "session/new", "session/prompt"]);
   const audit = JSON.stringify(new AuditLog(f.db).recent());
   for (const value of [f.credential, "hello owner", "first second", f.identity.signIn]) assert.equal(audit.includes(value), false);
-  await assert.rejects(f.open(), /unavailable/);
+  assert.equal(f.launcher.view(true).profile?.consented, false);
+  await assert.rejects(f.open(), /Review/);
 });
 
 test("billing qualification and explicit revision-bound consent are mandatory and independent", async (t) => {
