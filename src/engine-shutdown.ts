@@ -1,5 +1,28 @@
 import type { Server } from "node:http";
 
+function shutdownRequested(message: unknown) {
+  return typeof message === "object" && message !== null && "type" in message && message.type === "shutdown";
+}
+
+// Before any launcher or task can run, the OS can release the listening
+// socket and SQLite lock immediately. Keep this guard until the full drain
+// handlers are installed, including throughout asynchronous discovery.
+export function guardEngineStartup() {
+  const stop = () => process.exit(0);
+  if (process.connected === false) stop();
+  if (!process.send) return () => {};
+  const requested = (message: unknown) => {
+    if (shutdownRequested(message)) stop();
+  };
+  process.on("disconnect", stop);
+  process.on("message", requested);
+  return () => {
+    if (!process.connected) stop();
+    process.off("message", requested);
+    process.off("disconnect", stop);
+  };
+}
+
 /** Drain every native integration before propagating a shutdown failure, including a previously rejected stop. */
 export async function drainEngineTasks(...closers: (() => Promise<void> | undefined)[]) {
   const outcomes = await Promise.allSettled(closers.map((close) => Promise.resolve().then(close)));
@@ -34,7 +57,7 @@ export function installEngineShutdown(server: Server, closeTasks: () => Promise<
     }
   }
   process.on("message", (message) => {
-    if (typeof message === "object" && message !== null && "type" in message && message.type === "shutdown") stop("the app asked");
+    if (shutdownRequested(message)) stop("the app asked");
   });
   process.on("disconnect", () => stop("the app that started it is gone"));
   for (const signal of ["SIGINT", "SIGTERM", "SIGHUP", "SIGBREAK"] as const) process.on(signal, () => stop(signal));
