@@ -184,6 +184,18 @@ app
           if (extra.length) failures.push(`${theme} ${page} still has its own ${extra.join(", ")} button`);
         }
 
+        // The local Registry follows engine changes without a manual refresh. Expired evidence must stop
+        // counting even if the engine cannot answer the recheck, then disappear on successful recovery.
+        await open("capabilities");
+        const accountAccess = "document.querySelector('#settings-panel').innerText.includes('Confirmed. Read')";
+        process.send?.("temporary-entitlement");
+        await wait(accountAccess, "a temporary account entitlement from the engine change");
+        failing = "/api/registry";
+        await wait(`!(${accountAccess})`, "the entitlement deadline while offline");
+        failing = "";
+        process.send?.("change");
+        await wait("!document.querySelector('#settings-panel').innerText.includes('synthetic check')", "expired entitlement removed by the local read");
+
         // Agents, when only the launched sessions can't be read: the first read, a retry and the recovery each tell
         // the truth. No "updated" while anything failed; the Grok Build card comes back once the read works.
         const announced = () => run("document.querySelector('.settings-head .ui-visually-hidden[role=status]')?.textContent ?? ''");
