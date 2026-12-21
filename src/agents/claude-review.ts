@@ -6,9 +6,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
 import { claudeReviewRecipient } from "../live.ts";
-import { DatabaseSync } from "node:sqlite";
-import { config as settings } from "../config.ts";
-import { existsSync } from "node:fs";
+import { withDiagnosticLedger } from "../diagnostics.ts";
 import { dedicatedConfigDir, personalSubscription } from "./claude-controls.ts";
 import { diagnosticEnvironment, statusArgs, usageArgs, withClaudeDiagnostics } from "./claude-diagnostics.ts";
 import { startJsonProcess } from "../quotas.ts";
@@ -123,7 +121,7 @@ export async function diagnoseClaudeReview(session: string) {
   const run = async () => {
     const original = await recipient().catch(() => undefined);
     if (!original) return { reason: "session-unverified" };
-    return withLedger((db) =>
+    return withDiagnosticLedger((db) =>
       withClaudeDiagnostics(db, async (_report, qualify) =>
         guardedDiagnostic(async () => ((await recipient()) === original ? original : undefined), qualify, dedicatedSignals),
       ),
@@ -139,21 +137,10 @@ export async function diagnoseClaudeReview(session: string) {
   };
 }
 
-async function withLedger<T>(use: (db: DatabaseSync) => Promise<T>) {
-  const path = join(settings.dataDir, "ledger.db");
-  if (!existsSync(path)) throw Error("No current ledger.");
-  const db = new DatabaseSync(path);
-  try {
-    return await use(db);
-  } finally {
-    db.close();
-  }
-}
-
 if (import.meta.main) {
   const [id, ...rest] = process.argv.slice(2);
   if (id === "--offline-check" && !rest.length) {
-    const report = await withLedger((db) => withClaudeDiagnostics(db, async (report) => report)).catch(() => undefined);
+    const report = await withDiagnosticLedger((db) => withClaudeDiagnostics(db, async (report) => report)).catch(() => undefined);
     console.log(JSON.stringify(report ?? { reason: "diagnostics-unavailable" }));
     process.exitCode = report?.status && report.quota ? 0 : 2;
   } else {

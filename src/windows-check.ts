@@ -2,8 +2,9 @@
 // finishes. Only the copy in a fresh no-capability AppContainer runs in a check.
 import { execFile, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { realpathSync } from "node:fs";
-import { copyFile, mkdir, rm } from "node:fs/promises";
+import { createReadStream, createWriteStream, realpathSync } from "node:fs";
+import { mkdir, rm } from "node:fs/promises";
+import { pipeline } from "node:stream/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
@@ -17,7 +18,8 @@ async function cleanup(root: Awaited<ReturnType<typeof temporaryDirectory>>, saf
 }
 const source = (name: string) => fileURLToPath(new URL(name, import.meta.url));
 
-async function compile(root: string, name: string, files: string[]) {
+async function compile(root: string, name: string, files: string[], signal?: AbortSignal) {
+  signal?.throwIfAborted();
   const system = process.env.SystemRoot!;
   const compiler = join(system, "Microsoft.NET", "Framework64", "v4.0.30319", "csc.exe");
   const out = join(root, name + ".exe");
@@ -25,6 +27,7 @@ async function compile(root: string, name: string, files: string[]) {
     windowsHide: true,
     cwd: root,
     timeout: 15000,
+    signal,
     env: { SystemRoot: system, PATH: join(system, "System32"), TEMP: root, TMP: root },
   });
   return out;
@@ -40,13 +43,15 @@ export interface WindowsImage {
   current(): boolean;
 }
 
-export async function withWindowsImage<T>(exe: string, use: (image: WindowsImage) => Promise<T>): Promise<T> {
+export async function withWindowsImage<T>(exe: string, use: (image: WindowsImage) => Promise<T>, signal?: AbortSignal): Promise<T> {
+  signal?.throwIfAborted();
   const identity = installationFileIdentity(exe);
   if (!identity || realpathSync.native(exe) !== exe) throw Error("Missing or redirected installation.");
   const parent = directoryPin(dirname(exe));
   const root = await temporaryDirectory("ac-measure-");
   try {
-    const helper = await compile(root.path, "measure", [source("./windows-identity.cs")]);
+    const helper = await compile(root.path, "measure", [source("./windows-identity.cs")], signal);
+    signal?.throwIfAborted();
     const child = spawn(helper, [exe, "hold"], { windowsHide: true, cwd: root.path, env: { SystemRoot: process.env.SystemRoot } });
     const closed = new Promise<void>((resolve) => child.once("close", () => resolve()));
     child.stdin.on("error", () => {});
@@ -55,7 +60,11 @@ export async function withWindowsImage<T>(exe: string, use: (image: WindowsImage
     child.once("exit", () => {
       running = false;
     });
-    const timer = setTimeout(() => child.kill(), 180000);
+    const abort = () => {
+      if (child.exitCode === null && child.signalCode === null) child.kill();
+    };
+    signal?.addEventListener("abort", abort, { once: true });
+    const timer = setTimeout(abort, 180000);
     try {
       const lines = await new Promise<string[]>((resolve, reject) => {
         let output = "";
@@ -71,6 +80,7 @@ export async function withWindowsImage<T>(exe: string, use: (image: WindowsImage
       const [sha256, publisher, product, version] = lines;
       function current() {
         return (
+          !signal?.aborted &&
           running &&
           child.exitCode === null &&
           child.signalCode === null &&
@@ -84,6 +94,7 @@ export async function withWindowsImage<T>(exe: string, use: (image: WindowsImage
     } finally {
       child.stdin.end("\n");
       await closed;
+      signal?.removeEventListener("abort", abort);
       clearTimeout(timer);
     }
   } finally {
@@ -94,6 +105,34 @@ export async function withWindowsImage<T>(exe: string, use: (image: WindowsImage
 export interface CheckResult {
   code: number;
   output: string;
+}
+// The exact copy check used for every executable probe is independently
+// testable with no child launch, profile, sign-in or AppContainer grant.
+async function stage(image: WindowsImage, path: string, signal?: AbortSignal) {
+  signal?.throwIfAborted();
+  if (!image.current()) throw Error("Installation changed.");
+  const source = createReadStream(image.exe);
+  const target = createWriteStream(path, { flags: "wx" });
+  const closed = [source, target].map((stream) => new Promise<void>((resolve) => stream.once("close", resolve)));
+  try {
+    await pipeline(source, target, { signal });
+  } finally {
+    // An aborted pipeline can reject before Windows releases the handles.
+    source.destroy();
+    target.destroy();
+    await Promise.all(closed);
+  }
+  signal?.throwIfAborted();
+  if ((await fileSha256(path, signal)) !== image.sha256 || !image.current()) throw Error("Installation changed.");
+}
+export async function checkStaging(image: WindowsImage, signal?: AbortSignal) {
+  const root = await temporaryDirectory("ac-stage-");
+  try {
+    await stage(image, join(root.path, "client.bin"), signal);
+    return true;
+  } finally {
+    await cleanup(root);
+  }
 }
 export async function isolatedCheck(
   image: WindowsImage,
@@ -110,10 +149,10 @@ export async function isolatedCheck(
     await mkdir(bin);
     await mkdir(home);
     const env = environment(home);
-    const helper = await compile(root.path, "check", [source("./grok-job.cs"), source("./grok-container.cs")]);
+    const helper = await compile(root.path, "check", [source("./grok-job.cs"), source("./grok-container.cs")], signal);
     const staged = join(bin, "client.exe");
-    await copyFile(image.exe, staged);
-    if ((await fileSha256(staged)) !== image.sha256 || !image.current() || !root.current()) throw Error("Installation changed.");
+    await stage(image, staged, signal);
+    if (!root.current()) throw Error("Installation changed.");
     const profile = randomUUID();
     if (args.some((a) => /[\r\n\\\0]/.test(a))) throw Error("Unsupported check argument.");
     const command = args.map((a) => '"' + a.replaceAll('"', '\\"') + '"').join(" ");

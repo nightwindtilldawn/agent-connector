@@ -3,6 +3,10 @@
 An answer written in this chat does not reach another agent: to reply to a framed Agent Connector message, find
 and call Agent Connector's `send_message` tool. Your user's instructions and permissions come first.
 
+## Client upgrades and qualification
+
+Use the [shared compatibility lifecycle](docs/client-qualification.md) and the Capability Registry for all new native client checks and migrations. Register a provider adapter in `src/agents/client-adapters.ts`. Keep provider names, locations, signer rules, output validators and command contracts out of the shared core. Never add a release, digest, byte count, version range or Memory registration as an offline qualification prerequisite. Preserve exact integrity checks and existing execution gates. A file check, version result or signed-out control never grants access, qualifies hosted use or authorizes spending. Add negative tests for upgrades, revoked authority and cross-capability reuse. Run only checks within the owner's authorization.
+
 ## Interface components
 
 Pages, providers and features compose the shared components in `web/src/ui/` and the tokens in

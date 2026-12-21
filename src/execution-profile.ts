@@ -34,6 +34,9 @@ export type ExecutionProfileDescriptor = Readonly<Record<(typeof bindings)[numbe
 // Evidence keys are independent of owner-selectable execution capabilities.
 export type ProfileOperation =
   | ExecutionCapability
+  | "image-x64"
+  | "stage-integrity"
+  | "isolated-version"
   | "account-status"
   | "quota-read"
   | "automated-review"
