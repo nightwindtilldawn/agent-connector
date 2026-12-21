@@ -1,0 +1,98 @@
+// A stand-in for the Agent Connector Engine: one process that owns the data directory.
+// It serves a loopback API, streams ticks, and writes non-billing rows, as the real engine does.
+// arch "direct": agents write the ledger themselves. "main": this thread writes. "worker": a worker thread writes.
+import { createServer } from "node:http";
+import { monitorEventLoopDelay } from "node:perf_hooks";
+import { install, open, recoverAll, stats, tx } from "../request-holds.mjs";
+import { localService, threadedService } from "./service.mjs";
+
+const [file, arch, json] = process.argv.slice(2);
+const o = { batch: false, slowMs: 0, limit: 128, busyMs: 2000, background: true, ...JSON.parse(json ?? "{}") };
+const db = open(file, { busyMs: o.busyMs });
+install(db);
+stats.slowMs = o.slowMs;
+// One owner per data directory: every hold found at start was left by the previous owner.
+const recovered = arch === "direct" ? 0 : recoverAll(db);
+const service = arch === "main" ? localService(db, o) : arch === "worker" ? threadedService(file, o) : null;
+
+const pct = (a, p) => (a.length ? a.sort((x, y) => x - y)[Math.min(a.length - 1, Math.floor((a.length * p) / 100))] : 0);
+const summary = (a) => ({ n: a.length, p50: pct(a, 50), p99: pct(a, 99), max: a.length ? a[a.length - 1] : 0 });
+const loop = monitorEventLoopDelay({ resolution: 1 });
+loop.enable();
+let jitter = [],
+  writes = [],
+  writeBusy = 0,
+  streamed = [],
+  inflight = 0,
+  maxInflight = 0,
+  cpu = process.cpuUsage(),
+  expected = performance.now() + 20,
+  serial = 0;
+// Streaming: a 20 ms tick to subscribers. Its lateness is what a watching person would see.
+setInterval(() => {
+  const now = performance.now();
+  jitter.push(Math.max(0, now - expected));
+  expected = now + 20;
+}, 20).unref();
+// Non-billing database activity on the engine's own connection: transcript events, every 50 ms.
+const insert = db.prepare("INSERT INTO events(key,session,agent,model,at,input,output,reasoning,cache_read,cache_write) VALUES(?,?,?,?,?,1,1,0,0,0)");
+if (o.background)
+  setInterval(() => {
+    const batch = streamed.splice(0);
+    const started = performance.now();
+    try {
+      tx(db, () => {
+        for (let i = 0; i < 20 + batch.length; i++) insert.run(`e${process.pid}-${++serial}`, "s", "bench", "m", Date.now());
+      });
+    } catch (error) {
+      if (error.errcode === 5) writeBusy++;
+      else throw error;
+    }
+    writes.push(performance.now() - started);
+  }, 50).unref();
+
+const server = createServer((req, res) => {
+  if (req.url === "/ping") return res.end("ok");
+  let body = "";
+  req.on("data", (c) => (body += c));
+  req.on("end", async () => {
+    const send = (v) => res.end(JSON.stringify(v));
+    if (req.url === "/event") {
+      streamed.push(1);
+      return send({});
+    }
+    if (req.url === "/reset") {
+      jitter = [];
+      writes = [];
+      writeBusy = 0;
+      maxInflight = 0;
+      loop.reset();
+      cpu = process.cpuUsage();
+      if (service) service.depth.max = service.depth.refused = 0;
+      return send({});
+    }
+    if (req.url === "/stats") {
+      const used = process.cpuUsage(cpu);
+      return send({
+        recovered,
+        loop: { p50: loop.percentile(50) / 1e6, p99: loop.percentile(99) / 1e6, max: loop.max / 1e6 },
+        jitter: summary(jitter),
+        writes: summary(writes),
+        writeBusy,
+        maxInflight,
+        depth: service?.depth ?? null,
+        cpuMs: (used.user + used.system) / 1000,
+        rssMb: process.memoryUsage().rss / 2 ** 20,
+        main: { ...stats },
+        writer: service ? await service.stats() : null,
+      });
+    }
+    if (!service) return send({ ok: false, reason: "no service" });
+    maxInflight = Math.max(maxInflight, ++inflight);
+    const result = await service.submit(JSON.parse(body));
+    inflight--;
+    send(result);
+  });
+});
+server.keepAliveTimeout = 60000;
+server.listen(0, "127.0.0.1", () => process.send?.({ port: server.address().port }));

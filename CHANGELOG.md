@@ -18,6 +18,11 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Added
 
+- An offline study of [request-level reservations in the Billing Ledger](experiments/billing-ledger-requests/README.md),
+  with a [measured comparison of three ways to write it](experiments/billing-ledger-requests/architecture.md): agents
+  writing SQLite directly, the Engine's main thread, and a worker thread. Experiments and a recommendation only. No
+  production billing code, provider, key or paid request is involved.
+
 - An optional desktop-only [Trusted Local offline rehearsal](experiments/grok-acp/offline-product.md) for unified Grok Build.
   Each engine run requires separate owner consent. Scripted exchanges support Stop and cleanup. Hosted calls,
   collaboration and recovery stay disabled. The AppContainer connection check remains available independently.

@@ -1,0 +1,6435 @@
+[
+ {
+  "arch": "direct",
+  "agents": 1,
+  "workload": "steady",
+  "slowMs": 0,
+  "perSecond": 4,
+  "admittedPerSecond": 4,
+  "admitMs": {
+   "p50": 17.72,
+   "p95": 19.42,
+   "p99": 19.42,
+   "max": 19.4
+  },
+  "settleMs": {
+   "p50": 17.91,
+   "p99": 21.04
+  },
+  "loopMs": {
+   "p99": 16.1,
+   "max": 22.3
+  },
+  "streamLateMs": {
+   "p99": 29.1,
+   "max": 33.5
+  },
+  "pingMs": {
+   "p50": 0.7,
+   "p99": 6.89,
+   "max": 8.6
+  },
+  "cancelMs": {
+   "p50": 0.14,
+   "max": 16.7
+  },
+  "otherWritesMs": {
+   "p99": 21.9,
+   "max": 21.9,
+   "busy": 0
+  },
+  "queue": null,
+  "refused": {},
+  "contention": {
+   "waitsOver1ms": 24,
+   "maxWaitMs": 16.4,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 17,
+   "medianCycles": 17,
+   "worstAgentP95Ms": 19.42,
+   "medianAgentP95Ms": 19.42
+  },
+  "cpuMs": {
+   "engine": 15,
+   "agents": 62
+  },
+  "rssMb": {
+   "engine": 133,
+   "agents": 130
+  },
+  "correct": true,
+  "check": {
+   "holds": 17,
+   "forwards": 17,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "main",
+  "agents": 1,
+  "workload": "steady",
+  "slowMs": 0,
+  "perSecond": 5,
+  "admittedPerSecond": 5,
+  "admitMs": {
+   "p50": 3.44,
+   "p95": 10.76,
+   "p99": 10.76,
+   "max": 10.8
+  },
+  "settleMs": {
+   "p50": 3.4,
+   "p99": 7.91
+  },
+  "loopMs": {
+   "p99": 16.4,
+   "max": 18.9
+  },
+  "streamLateMs": {
+   "p99": 16,
+   "max": 17.1
+  },
+  "pingMs": {
+   "p50": 0.65,
+   "p99": 3.59,
+   "max": 6.1
+  },
+  "cancelMs": {
+   "p50": 0.66,
+   "max": 3.6
+  },
+  "otherWritesMs": {
+   "p99": 5.9,
+   "max": 5.9,
+   "busy": 0
+  },
+  "queue": {
+   "max": 0,
+   "refused": 0
+  },
+  "refused": {},
+  "contention": {
+   "waitsOver1ms": 0,
+   "maxWaitMs": 0.1,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 19,
+   "medianCycles": 19,
+   "worstAgentP95Ms": 10.76,
+   "medianAgentP95Ms": 10.76
+  },
+  "cpuMs": {
+   "engine": 62,
+   "agents": 47
+  },
+  "rssMb": {
+   "engine": 134,
+   "agents": 130
+  },
+  "correct": true,
+  "check": {
+   "holds": 19,
+   "forwards": 19,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "worker",
+  "agents": 1,
+  "workload": "steady",
+  "slowMs": 0,
+  "perSecond": 5,
+  "admittedPerSecond": 5,
+  "admitMs": {
+   "p50": 3.97,
+   "p95": 7.49,
+   "p99": 7.49,
+   "max": 7.5
+  },
+  "settleMs": {
+   "p50": 3.71,
+   "p99": 9
+  },
+  "loopMs": {
+   "p99": 16.4,
+   "max": 17.3
+  },
+  "streamLateMs": {
+   "p99": 14.8,
+   "max": 14.9
+  },
+  "pingMs": {
+   "p50": 0.7,
+   "p99": 5.2,
+   "max": 5.5
+  },
+  "cancelMs": {
+   "p50": 0.79,
+   "max": 4.4
+  },
+  "otherWritesMs": {
+   "p99": 4.9,
+   "max": 4.9,
+   "busy": 0
+  },
+  "queue": {
+   "max": 2,
+   "refused": 0,
+   "restarts": 0
+  },
+  "refused": {},
+  "contention": {
+   "waitsOver1ms": 0,
+   "maxWaitMs": 0.1,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 19,
+   "medianCycles": 19,
+   "worstAgentP95Ms": 7.49,
+   "medianAgentP95Ms": 7.49
+  },
+  "cpuMs": {
+   "engine": 156,
+   "agents": 47
+  },
+  "rssMb": {
+   "engine": 154,
+   "agents": 130
+  },
+  "correct": true,
+  "check": {
+   "holds": 19,
+   "forwards": 19,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "direct",
+  "agents": 5,
+  "workload": "steady",
+  "slowMs": 0,
+  "perSecond": 21,
+  "admittedPerSecond": 21,
+  "admitMs": {
+   "p50": 18.07,
+   "p95": 33.47,
+   "p99": 85.91,
+   "max": 85.9
+  },
+  "settleMs": {
+   "p50": 17.49,
+   "p99": 34.8
+  },
+  "loopMs": {
+   "p99": 18.7,
+   "max": 51.8
+  },
+  "streamLateMs": {
+   "p99": 29.4,
+   "max": 61.6
+  },
+  "pingMs": {
+   "p50": 0.77,
+   "p99": 18.63,
+   "max": 35.6
+  },
+  "cancelMs": {
+   "p50": 14.84,
+   "max": 62.7
+  },
+  "otherWritesMs": {
+   "p99": 50.6,
+   "max": 50.6,
+   "busy": 0
+  },
+  "queue": null,
+  "refused": {},
+  "contention": {
+   "waitsOver1ms": 110,
+   "maxWaitMs": 77.2,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 17,
+   "medianCycles": 17,
+   "worstAgentP95Ms": 85.91,
+   "medianAgentP95Ms": 38.62
+  },
+  "cpuMs": {
+   "engine": 109,
+   "agents": 250
+  },
+  "rssMb": {
+   "engine": 133,
+   "agents": 652
+  },
+  "correct": true,
+  "check": {
+   "holds": 85,
+   "forwards": 85,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "main",
+  "agents": 5,
+  "workload": "steady",
+  "slowMs": 0,
+  "perSecond": 23,
+  "admittedPerSecond": 23,
+  "admitMs": {
+   "p50": 3.85,
+   "p95": 14,
+   "p99": 20.11,
+   "max": 20.1
+  },
+  "settleMs": {
+   "p50": 3.76,
+   "p99": 19.88
+  },
+  "loopMs": {
+   "p99": 16.1,
+   "max": 19.6
+  },
+  "streamLateMs": {
+   "p99": 14.4,
+   "max": 14.8
+  },
+  "pingMs": {
+   "p50": 0.67,
+   "p99": 6.42,
+   "max": 7.1
+  },
+  "cancelMs": {
+   "p50": 3.17,
+   "max": 6.8
+  },
+  "otherWritesMs": {
+   "p99": 7.2,
+   "max": 7.2,
+   "busy": 0
+  },
+  "queue": {
+   "max": 0,
+   "refused": 0
+  },
+  "refused": {},
+  "contention": {
+   "waitsOver1ms": 0,
+   "maxWaitMs": 0.1,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 18,
+   "medianCycles": 18,
+   "worstAgentP95Ms": 20.11,
+   "medianAgentP95Ms": 14
+  },
+  "cpuMs": {
+   "engine": 78,
+   "agents": 48
+  },
+  "rssMb": {
+   "engine": 138,
+   "agents": 649
+  },
+  "correct": true,
+  "check": {
+   "holds": 91,
+   "forwards": 91,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "worker",
+  "agents": 5,
+  "workload": "steady",
+  "slowMs": 0,
+  "perSecond": 23,
+  "admittedPerSecond": 23,
+  "admitMs": {
+   "p50": 4.03,
+   "p95": 12.89,
+   "p99": 18.55,
+   "max": 18.6
+  },
+  "settleMs": {
+   "p50": 3.86,
+   "p99": 19.15
+  },
+  "loopMs": {
+   "p99": 16.1,
+   "max": 18.4
+  },
+  "streamLateMs": {
+   "p99": 14.4,
+   "max": 14.7
+  },
+  "pingMs": {
+   "p50": 0.66,
+   "p99": 3.74,
+   "max": 6.6
+  },
+  "cancelMs": {
+   "p50": 2.95,
+   "max": 12
+  },
+  "otherWritesMs": {
+   "p99": 15.6,
+   "max": 15.6,
+   "busy": 0
+  },
+  "queue": {
+   "max": 5,
+   "refused": 0,
+   "restarts": 0
+  },
+  "refused": {},
+  "contention": {
+   "waitsOver1ms": 4,
+   "maxWaitMs": 13.2,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 18,
+   "medianCycles": 18,
+   "worstAgentP95Ms": 18.55,
+   "medianAgentP95Ms": 12.89
+  },
+  "cpuMs": {
+   "engine": 656,
+   "agents": 482
+  },
+  "rssMb": {
+   "engine": 160,
+   "agents": 648
+  },
+  "correct": true,
+  "check": {
+   "holds": 92,
+   "forwards": 92,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "direct",
+  "agents": 10,
+  "workload": "steady",
+  "slowMs": 0,
+  "perSecond": 29,
+  "admittedPerSecond": 29,
+  "admitMs": {
+   "p50": 64.58,
+   "p95": 206.71,
+   "p99": 332.06,
+   "max": 767.1
+  },
+  "settleMs": {
+   "p50": 48.15,
+   "p99": 785.35
+  },
+  "loopMs": {
+   "p99": 145.2,
+   "max": 206.6
+  },
+  "streamLateMs": {
+   "p99": 155.6,
+   "max": 186.4
+  },
+  "pingMs": {
+   "p50": 2.68,
+   "p99": 205.41,
+   "max": 205.4
+  },
+  "cancelMs": {
+   "p50": 0.19,
+   "max": 79.4
+  },
+  "otherWritesMs": {
+   "p99": 204.8,
+   "max": 204.8,
+   "busy": 0
+  },
+  "queue": null,
+  "refused": {},
+  "contention": {
+   "waitsOver1ms": 223,
+   "maxWaitMs": 874.9,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 8,
+   "medianCycles": 12,
+   "worstAgentP95Ms": 767.13,
+   "medianAgentP95Ms": 206.71
+  },
+  "cpuMs": {
+   "engine": 94,
+   "agents": 376
+  },
+  "rssMb": {
+   "engine": 133,
+   "agents": 1300
+  },
+  "correct": true,
+  "check": {
+   "holds": 116,
+   "forwards": 116,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "main",
+  "agents": 10,
+  "workload": "steady",
+  "slowMs": 0,
+  "perSecond": 45,
+  "admittedPerSecond": 45,
+  "admitMs": {
+   "p50": 5.53,
+   "p95": 14.93,
+   "p99": 50.78,
+   "max": 54.1
+  },
+  "settleMs": {
+   "p50": 4.95,
+   "p99": 14.99
+  },
+  "loopMs": {
+   "p99": 16.1,
+   "max": 29.8
+  },
+  "streamLateMs": {
+   "p99": 15.2,
+   "max": 27.2
+  },
+  "pingMs": {
+   "p50": 0.6,
+   "p99": 6.18,
+   "max": 21.5
+  },
+  "cancelMs": {
+   "p50": 4.04,
+   "max": 9.2
+  },
+  "otherWritesMs": {
+   "p99": 14.6,
+   "max": 14.6,
+   "busy": 0
+  },
+  "queue": {
+   "max": 0,
+   "refused": 0
+  },
+  "refused": {},
+  "contention": {
+   "waitsOver1ms": 0,
+   "maxWaitMs": 0.1,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 18,
+   "medianCycles": 18,
+   "worstAgentP95Ms": 54.06,
+   "medianAgentP95Ms": 42.22
+  },
+  "cpuMs": {
+   "engine": 656,
+   "agents": 499
+  },
+  "rssMb": {
+   "engine": 138,
+   "agents": 1297
+  },
+  "correct": true,
+  "check": {
+   "holds": 181,
+   "forwards": 181,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "worker",
+  "agents": 10,
+  "workload": "steady",
+  "slowMs": 0,
+  "perSecond": 45,
+  "admittedPerSecond": 45,
+  "admitMs": {
+   "p50": 5.93,
+   "p95": 19.26,
+   "p99": 50.85,
+   "max": 51.2
+  },
+  "settleMs": {
+   "p50": 4.56,
+   "p99": 19.24
+  },
+  "loopMs": {
+   "p99": 16,
+   "max": 30.8
+  },
+  "streamLateMs": {
+   "p99": 15,
+   "max": 29.7
+  },
+  "pingMs": {
+   "p50": 0.61,
+   "p99": 6.86,
+   "max": 19.4
+  },
+  "cancelMs": {
+   "p50": 4.2,
+   "max": 9.9
+  },
+  "otherWritesMs": {
+   "p99": 28.6,
+   "max": 28.6,
+   "busy": 0
+  },
+  "queue": {
+   "max": 10,
+   "refused": 0,
+   "restarts": 0
+  },
+  "refused": {},
+  "contention": {
+   "waitsOver1ms": 14,
+   "maxWaitMs": 26.2,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 18,
+   "medianCycles": 18,
+   "worstAgentP95Ms": 51.18,
+   "medianAgentP95Ms": 50.57
+  },
+  "cpuMs": {
+   "engine": 188,
+   "agents": 265
+  },
+  "rssMb": {
+   "engine": 166,
+   "agents": 1297
+  },
+  "correct": true,
+  "check": {
+   "holds": 180,
+   "forwards": 180,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "direct",
+  "agents": 20,
+  "workload": "steady",
+  "slowMs": 0,
+  "perSecond": 33,
+  "admittedPerSecond": 32,
+  "admitMs": {
+   "p50": 65.82,
+   "p95": 1435.96,
+   "p99": 2263.67,
+   "max": 2265.7
+  },
+  "settleMs": {
+   "p50": 64.73,
+   "p99": 2381.97
+  },
+  "loopMs": {
+   "p99": 270.3,
+   "max": 656.4
+  },
+  "streamLateMs": {
+   "p99": 636,
+   "max": 636
+  },
+  "pingMs": {
+   "p50": 11.35,
+   "p99": 408.27,
+   "max": 408.3
+  },
+  "cancelMs": {
+   "p50": 13.27,
+   "max": 80.6
+  },
+  "otherWritesMs": {
+   "p99": 655.4,
+   "max": 655.4,
+   "busy": 0
+  },
+  "queue": null,
+  "refused": {
+   "busy": 2
+  },
+  "contention": {
+   "waitsOver1ms": 245,
+   "maxWaitMs": 2263.2,
+   "busyErrors": 6
+  },
+  "fairness": {
+   "slowestAgentCycles": 3,
+   "medianCycles": 7,
+   "worstAgentP95Ms": 2265.72,
+   "medianAgentP95Ms": 1113.14
+  },
+  "cpuMs": {
+   "engine": 78,
+   "agents": 484
+  },
+  "rssMb": {
+   "engine": 133,
+   "agents": 2587
+  },
+  "correct": true,
+  "check": {
+   "holds": 128,
+   "forwards": 128,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "main",
+  "agents": 20,
+  "workload": "steady",
+  "slowMs": 0,
+  "perSecond": 87,
+  "admittedPerSecond": 87,
+  "admitMs": {
+   "p50": 8.92,
+   "p95": 28.01,
+   "p99": 59.43,
+   "max": 75.3
+  },
+  "settleMs": {
+   "p50": 7.77,
+   "p99": 23.03
+  },
+  "loopMs": {
+   "p99": 20.7,
+   "max": 56
+  },
+  "streamLateMs": {
+   "p99": 24.1,
+   "max": 54.1
+  },
+  "pingMs": {
+   "p50": 0.66,
+   "p99": 16.54,
+   "max": 34.6
+  },
+  "cancelMs": {
+   "p50": 6.24,
+   "max": 21.6
+  },
+  "otherWritesMs": {
+   "p99": 7.9,
+   "max": 7.9,
+   "busy": 0
+  },
+  "queue": {
+   "max": 0,
+   "refused": 0
+  },
+  "refused": {},
+  "contention": {
+   "waitsOver1ms": 0,
+   "maxWaitMs": 0.1,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 17,
+   "medianCycles": 17,
+   "worstAgentP95Ms": 75.27,
+   "medianAgentP95Ms": 41.57
+  },
+  "cpuMs": {
+   "engine": 1094,
+   "agents": 1188
+  },
+  "rssMb": {
+   "engine": 140,
+   "agents": 2592
+  },
+  "correct": true,
+  "check": {
+   "holds": 348,
+   "forwards": 348,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "worker",
+  "agents": 20,
+  "workload": "steady",
+  "slowMs": 0,
+  "perSecond": 87,
+  "admittedPerSecond": 87,
+  "admitMs": {
+   "p50": 8.11,
+   "p95": 34.68,
+   "p99": 66.22,
+   "max": 66.6
+  },
+  "settleMs": {
+   "p50": 6.97,
+   "p99": 26.63
+  },
+  "loopMs": {
+   "p99": 16.3,
+   "max": 31.6
+  },
+  "streamLateMs": {
+   "p99": 16,
+   "max": 31.3
+  },
+  "pingMs": {
+   "p50": 0.59,
+   "p99": 12.14,
+   "max": 19.2
+  },
+  "cancelMs": {
+   "p50": 5.45,
+   "max": 19.3
+  },
+  "otherWritesMs": {
+   "p99": 30.7,
+   "max": 30.7,
+   "busy": 0
+  },
+  "queue": {
+   "max": 21,
+   "refused": 0,
+   "restarts": 0
+  },
+  "refused": {},
+  "contention": {
+   "waitsOver1ms": 39,
+   "maxWaitMs": 27.6,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 17,
+   "medianCycles": 17,
+   "worstAgentP95Ms": 66.59,
+   "medianAgentP95Ms": 42.18
+  },
+  "cpuMs": {
+   "engine": 469,
+   "agents": 393
+  },
+  "rssMb": {
+   "engine": 167,
+   "agents": 2592
+  },
+  "correct": true,
+  "check": {
+   "holds": 346,
+   "forwards": 346,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "direct",
+  "agents": 50,
+  "workload": "steady",
+  "slowMs": 0,
+  "perSecond": 45,
+  "admittedPerSecond": 37,
+  "admitMs": {
+   "p50": 173.33,
+   "p95": 2279.59,
+   "p99": 2292.27,
+   "max": 2292.8
+  },
+  "settleMs": {
+   "p50": 65.87,
+   "p99": 2373.66
+  },
+  "loopMs": {
+   "p99": 203.9,
+   "max": 1210.1
+  },
+  "streamLateMs": {
+   "p99": 341.1,
+   "max": 1189.7
+  },
+  "pingMs": {
+   "p50": 2.63,
+   "p99": 1205.79,
+   "max": 1205.8
+  },
+  "cancelMs": {
+   "p50": 0.19,
+   "max": 30.2
+  },
+  "otherWritesMs": {
+   "p99": 1205.3,
+   "max": 1205.3,
+   "busy": 0
+  },
+  "queue": null,
+  "refused": {
+   "busy": 34
+  },
+  "contention": {
+   "waitsOver1ms": 288,
+   "maxWaitMs": 2276.8,
+   "busyErrors": 37
+  },
+  "fairness": {
+   "slowestAgentCycles": 2,
+   "medianCycles": 3,
+   "worstAgentP95Ms": 2292.8,
+   "medianAgentP95Ms": 2276.98
+  },
+  "cpuMs": {
+   "engine": 250,
+   "agents": 846
+  },
+  "rssMb": {
+   "engine": 131,
+   "agents": 6446
+  },
+  "correct": true,
+  "check": {
+   "holds": 147,
+   "forwards": 147,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "main",
+  "agents": 50,
+  "workload": "steady",
+  "slowMs": 0,
+  "perSecond": 161,
+  "admittedPerSecond": 161,
+  "admitMs": {
+   "p50": 43.38,
+   "p95": 76.26,
+   "p99": 162.3,
+   "max": 177.6
+  },
+  "settleMs": {
+   "p50": 41.93,
+   "p99": 75.35
+  },
+  "loopMs": {
+   "p99": 77,
+   "max": 125
+  },
+  "streamLateMs": {
+   "p99": 57,
+   "max": 120.2
+  },
+  "pingMs": {
+   "p50": 32.56,
+   "p99": 76.24,
+   "max": 76.2
+  },
+  "cancelMs": {
+   "p50": 54.76,
+   "max": 109.5
+  },
+  "otherWritesMs": {
+   "p99": 12.7,
+   "max": 12.7,
+   "busy": 0
+  },
+  "queue": {
+   "max": 0,
+   "refused": 0
+  },
+  "refused": {},
+  "contention": {
+   "waitsOver1ms": 0,
+   "maxWaitMs": 0.1,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 12,
+   "medianCycles": 13,
+   "worstAgentP95Ms": 177.56,
+   "medianAgentP95Ms": 89.61
+  },
+  "cpuMs": {
+   "engine": 923,
+   "agents": 1610
+  },
+  "rssMb": {
+   "engine": 141,
+   "agents": 6473
+  },
+  "correct": true,
+  "check": {
+   "holds": 642,
+   "forwards": 642,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "worker",
+  "agents": 50,
+  "workload": "steady",
+  "slowMs": 0,
+  "perSecond": 150,
+  "admittedPerSecond": 150,
+  "admitMs": {
+   "p50": 54.44,
+   "p95": 138.36,
+   "p99": 145.43,
+   "max": 148.3
+  },
+  "settleMs": {
+   "p50": 50.78,
+   "p99": 113.9
+  },
+  "loopMs": {
+   "p99": 62.9,
+   "max": 97
+  },
+  "streamLateMs": {
+   "p99": 78.1,
+   "max": 82.1
+  },
+  "pingMs": {
+   "p50": 19.12,
+   "p99": 82.24,
+   "max": 82.2
+  },
+  "cancelMs": {
+   "p50": 45.71,
+   "max": 134.8
+  },
+  "otherWritesMs": {
+   "p99": 93.7,
+   "max": 93.7,
+   "busy": 0
+  },
+  "queue": {
+   "max": 48,
+   "refused": 0,
+   "restarts": 0
+  },
+  "refused": {},
+  "contention": {
+   "waitsOver1ms": 68,
+   "maxWaitMs": 90.8,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 11,
+   "medianCycles": 12,
+   "worstAgentP95Ms": 148.27,
+   "medianAgentP95Ms": 139.32
+  },
+  "cpuMs": {
+   "engine": 1000,
+   "agents": 2434
+  },
+  "rssMb": {
+   "engine": 166,
+   "agents": 6474
+  },
+  "correct": true,
+  "check": {
+   "holds": 599,
+   "forwards": 599,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "direct",
+  "agents": 100,
+  "workload": "steady",
+  "slowMs": 0,
+  "perSecond": 68,
+  "admittedPerSecond": 43,
+  "admitMs": {
+   "p50": 1212.91,
+   "p95": 2273.83,
+   "p99": 2277.18,
+   "max": 2288.5
+  },
+  "settleMs": {
+   "p50": 202.29,
+   "p99": 3396.13
+  },
+  "loopMs": {
+   "p99": 980.4,
+   "max": 2277.5
+  },
+  "streamLateMs": {
+   "p99": 2256.1,
+   "max": 2256.1
+  },
+  "pingMs": {
+   "p50": 0.87,
+   "p99": 2234.87,
+   "max": 2234.9
+  },
+  "cancelMs": {
+   "p50": 0.12,
+   "max": 264.4
+  },
+  "otherWritesMs": {
+   "p99": 2272.8,
+   "max": 2272.8,
+   "busy": 2
+  },
+  "queue": null,
+  "refused": {
+   "busy": 98
+  },
+  "contention": {
+   "waitsOver1ms": 333,
+   "maxWaitMs": 2276.7,
+   "busyErrors": 121
+  },
+  "fairness": {
+   "slowestAgentCycles": 1,
+   "medianCycles": 2,
+   "worstAgentP95Ms": 2288.52,
+   "medianAgentP95Ms": 2268.5
+  },
+  "cpuMs": {
+   "engine": 171,
+   "agents": 2125
+  },
+  "rssMb": {
+   "engine": 134,
+   "agents": 12871
+  },
+  "correct": true,
+  "check": {
+   "holds": 172,
+   "forwards": 172,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "main",
+  "agents": 100,
+  "workload": "steady",
+  "slowMs": 0,
+  "perSecond": 176,
+  "admittedPerSecond": 176,
+  "admitMs": {
+   "p50": 148.5,
+   "p95": 255.06,
+   "p99": 462.9,
+   "max": 495.6
+  },
+  "settleMs": {
+   "p50": 145.39,
+   "p99": 204.54
+  },
+  "loopMs": {
+   "p99": 190.2,
+   "max": 210
+  },
+  "streamLateMs": {
+   "p99": 189.9,
+   "max": 189.9
+  },
+  "pingMs": {
+   "p50": 145.12,
+   "p99": 190.51,
+   "max": 190.5
+  },
+  "cancelMs": {
+   "p50": 126.94,
+   "max": 140.1
+  },
+  "otherWritesMs": {
+   "p99": 7.8,
+   "max": 7.8,
+   "busy": 0
+  },
+  "queue": {
+   "max": 0,
+   "refused": 0
+  },
+  "refused": {},
+  "contention": {
+   "waitsOver1ms": 0,
+   "maxWaitMs": 0.1,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 6,
+   "medianCycles": 7,
+   "worstAgentP95Ms": 495.61,
+   "medianAgentP95Ms": 215.99
+  },
+  "cpuMs": {
+   "engine": 1156,
+   "agents": 2736
+  },
+  "rssMb": {
+   "engine": 145,
+   "agents": 12824
+  },
+  "correct": true,
+  "check": {
+   "holds": 702,
+   "forwards": 702,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "worker",
+  "agents": 100,
+  "workload": "steady",
+  "slowMs": 0,
+  "perSecond": 175,
+  "admittedPerSecond": 175,
+  "admitMs": {
+   "p50": 175.99,
+   "p95": 298.66,
+   "p99": 320.59,
+   "max": 381.4
+  },
+  "settleMs": {
+   "p50": 183.8,
+   "p99": 309.98
+  },
+  "loopMs": {
+   "p99": 140.1,
+   "max": 195
+  },
+  "streamLateMs": {
+   "p99": 184.4,
+   "max": 184.4
+  },
+  "pingMs": {
+   "p50": 66.46,
+   "p99": 145.1,
+   "max": 145.1
+  },
+  "cancelMs": {
+   "p50": 171.72,
+   "max": 245
+  },
+  "otherWritesMs": {
+   "p99": 190.8,
+   "max": 190.8,
+   "busy": 0
+  },
+  "queue": {
+   "max": 78,
+   "refused": 0,
+   "restarts": 0
+  },
+  "refused": {},
+  "contention": {
+   "waitsOver1ms": 51,
+   "maxWaitMs": 188.3,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 6,
+   "medianCycles": 7,
+   "worstAgentP95Ms": 381.36,
+   "medianAgentP95Ms": 240.3
+  },
+  "cpuMs": {
+   "engine": 1126,
+   "agents": 2882
+  },
+  "rssMb": {
+   "engine": 173,
+   "agents": 12825
+  },
+  "correct": true,
+  "check": {
+   "holds": 700,
+   "forwards": 700,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "direct",
+  "agents": 1,
+  "workload": "burst",
+  "slowMs": 0,
+  "perSecond": 6,
+  "admittedPerSecond": 6,
+  "admitMs": {
+   "p50": 6.97,
+   "p95": 26.98,
+   "p99": 35.5,
+   "max": 35.5
+  },
+  "settleMs": {
+   "p50": 2.25,
+   "p99": 3.55
+  },
+  "loopMs": {
+   "p99": 16.5,
+   "max": 19
+  },
+  "streamLateMs": {
+   "p99": 17,
+   "max": 17.4
+  },
+  "pingMs": {
+   "p50": 0.71,
+   "p99": 6.25,
+   "max": 6.8
+  },
+  "cancelMs": {
+   "p50": 0.12,
+   "max": 15.4
+  },
+  "otherWritesMs": {
+   "p99": 6.3,
+   "max": 6.3,
+   "busy": 0
+  },
+  "queue": null,
+  "refused": {},
+  "contention": {
+   "waitsOver1ms": 5,
+   "maxWaitMs": 15.4,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 5,
+   "medianCycles": 5,
+   "worstAgentP95Ms": 26.98,
+   "medianAgentP95Ms": 26.98
+  },
+  "cpuMs": {
+   "engine": 0,
+   "agents": 47
+  },
+  "rssMb": {
+   "engine": 132,
+   "agents": 130
+  },
+  "correct": true,
+  "check": {
+   "holds": 25,
+   "forwards": 25,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "main",
+  "agents": 1,
+  "workload": "burst",
+  "slowMs": 0,
+  "perSecond": 5,
+  "admittedPerSecond": 5,
+  "admitMs": {
+   "p50": 11.48,
+   "p95": 18.94,
+   "p99": 18.94,
+   "max": 18.9
+  },
+  "settleMs": {
+   "p50": 3.07,
+   "p99": 6.09
+  },
+  "loopMs": {
+   "p99": 17.2,
+   "max": 18.2
+  },
+  "streamLateMs": {
+   "p99": 16.3,
+   "max": 19.1
+  },
+  "pingMs": {
+   "p50": 0.62,
+   "p99": 2.18,
+   "max": 3.4
+  },
+  "cancelMs": {
+   "p50": 0.58,
+   "max": 3.9
+  },
+  "otherWritesMs": {
+   "p99": 9.1,
+   "max": 9.1,
+   "busy": 0
+  },
+  "queue": {
+   "max": 0,
+   "refused": 0
+  },
+  "refused": {},
+  "contention": {
+   "waitsOver1ms": 0,
+   "maxWaitMs": 0.1,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 4,
+   "medianCycles": 4,
+   "worstAgentP95Ms": 18.94,
+   "medianAgentP95Ms": 18.94
+  },
+  "cpuMs": {
+   "engine": 125,
+   "agents": 46
+  },
+  "rssMb": {
+   "engine": 134,
+   "agents": 130
+  },
+  "correct": true,
+  "check": {
+   "holds": 20,
+   "forwards": 20,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "worker",
+  "agents": 1,
+  "workload": "burst",
+  "slowMs": 0,
+  "perSecond": 5,
+  "admittedPerSecond": 5,
+  "admitMs": {
+   "p50": 13.89,
+   "p95": 19.69,
+   "p99": 19.69,
+   "max": 19.7
+  },
+  "settleMs": {
+   "p50": 3.18,
+   "p99": 7.17
+  },
+  "loopMs": {
+   "p99": 16.1,
+   "max": 19.2
+  },
+  "streamLateMs": {
+   "p99": 16.4,
+   "max": 19.9
+  },
+  "pingMs": {
+   "p50": 0.65,
+   "p99": 3.88,
+   "max": 9.3
+  },
+  "cancelMs": {
+   "p50": 0.76,
+   "max": 4.5
+  },
+  "otherWritesMs": {
+   "p99": 18.1,
+   "max": 18.1,
+   "busy": 0
+  },
+  "queue": {
+   "max": 5,
+   "refused": 0,
+   "restarts": 0
+  },
+  "refused": {},
+  "contention": {
+   "waitsOver1ms": 1,
+   "maxWaitMs": 15,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 4,
+   "medianCycles": 4,
+   "worstAgentP95Ms": 19.69,
+   "medianAgentP95Ms": 19.69
+  },
+  "cpuMs": {
+   "engine": 93,
+   "agents": 0
+  },
+  "rssMb": {
+   "engine": 155,
+   "agents": 130
+  },
+  "correct": true,
+  "check": {
+   "holds": 20,
+   "forwards": 20,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "direct",
+  "agents": 5,
+  "workload": "burst",
+  "slowMs": 0,
+  "perSecond": 25,
+  "admittedPerSecond": 25,
+  "admitMs": {
+   "p50": 7.91,
+   "p95": 90.45,
+   "p99": 124.08,
+   "max": 124.1
+  },
+  "settleMs": {
+   "p50": 2.24,
+   "p99": 34.12
+  },
+  "loopMs": {
+   "p99": 18.6,
+   "max": 50.3
+  },
+  "streamLateMs": {
+   "p99": 46.1,
+   "max": 49.3
+  },
+  "pingMs": {
+   "p50": 0.63,
+   "p99": 17.6,
+   "max": 18.2
+  },
+  "cancelMs": {
+   "p50": 0.14,
+   "max": 92
+  },
+  "otherWritesMs": {
+   "p99": 49.6,
+   "max": 49.6,
+   "busy": 0
+  },
+  "queue": null,
+  "refused": {},
+  "contention": {
+   "waitsOver1ms": 24,
+   "maxWaitMs": 109.5,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 4,
+   "medianCycles": 4,
+   "worstAgentP95Ms": 124.08,
+   "medianAgentP95Ms": 94.43
+  },
+  "cpuMs": {
+   "engine": 93,
+   "agents": 266
+  },
+  "rssMb": {
+   "engine": 133,
+   "agents": 651
+  },
+  "correct": true,
+  "check": {
+   "holds": 100,
+   "forwards": 100,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "main",
+  "agents": 5,
+  "workload": "burst",
+  "slowMs": 0,
+  "perSecond": 25,
+  "admittedPerSecond": 25,
+  "admitMs": {
+   "p50": 40.32,
+   "p95": 73.93,
+   "p99": 83.09,
+   "max": 83.1
+  },
+  "settleMs": {
+   "p50": 8.71,
+   "p99": 18.92
+  },
+  "loopMs": {
+   "p99": 21.2,
+   "max": 70.8
+  },
+  "streamLateMs": {
+   "p99": 56.6,
+   "max": 57
+  },
+  "pingMs": {
+   "p50": 0.65,
+   "p99": 62.42,
+   "max": 66.1
+  },
+  "cancelMs": {
+   "p50": 0.91,
+   "max": 8.6
+  },
+  "otherWritesMs": {
+   "p99": 8.6,
+   "max": 8.6,
+   "busy": 0
+  },
+  "queue": {
+   "max": 0,
+   "refused": 0
+  },
+  "refused": {},
+  "contention": {
+   "waitsOver1ms": 0,
+   "maxWaitMs": 0.2,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 4,
+   "medianCycles": 4,
+   "worstAgentP95Ms": 83.09,
+   "medianAgentP95Ms": 73.93
+  },
+  "cpuMs": {
+   "engine": 422,
+   "agents": 374
+  },
+  "rssMb": {
+   "engine": 136,
+   "agents": 649
+  },
+  "correct": true,
+  "check": {
+   "holds": 100,
+   "forwards": 100,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "worker",
+  "agents": 5,
+  "workload": "burst",
+  "slowMs": 0,
+  "perSecond": 25,
+  "admittedPerSecond": 25,
+  "admitMs": {
+   "p50": 65.62,
+   "p95": 79.28,
+   "p99": 95.48,
+   "max": 95.5
+  },
+  "settleMs": {
+   "p50": 10.85,
+   "p99": 42.16
+  },
+  "loopMs": {
+   "p99": 16.8,
+   "max": 64.7
+  },
+  "streamLateMs": {
+   "p99": 44.8,
+   "max": 62.9
+  },
+  "pingMs": {
+   "p50": 0.64,
+   "p99": 20.76,
+   "max": 36
+  },
+  "cancelMs": {
+   "p50": 0.78,
+   "max": 65.4
+  },
+  "otherWritesMs": {
+   "p99": 61.8,
+   "max": 61.8,
+   "busy": 0
+  },
+  "queue": {
+   "max": 25,
+   "refused": 0,
+   "restarts": 0
+  },
+  "refused": {},
+  "contention": {
+   "waitsOver1ms": 13,
+   "maxWaitMs": 59.2,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 4,
+   "medianCycles": 4,
+   "worstAgentP95Ms": 95.48,
+   "medianAgentP95Ms": 82.67
+  },
+  "cpuMs": {
+   "engine": 94,
+   "agents": 310
+  },
+  "rssMb": {
+   "engine": 161,
+   "agents": 648
+  },
+  "correct": true,
+  "check": {
+   "holds": 100,
+   "forwards": 100,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "direct",
+  "agents": 10,
+  "workload": "burst",
+  "slowMs": 0,
+  "perSecond": 54,
+  "admittedPerSecond": 54,
+  "admitMs": {
+   "p50": 6.92,
+   "p95": 226.1,
+   "p99": 791.78,
+   "max": 998.9
+  },
+  "settleMs": {
+   "p50": 2.89,
+   "p99": 82.71
+  },
+  "loopMs": {
+   "p99": 49.8,
+   "max": 720.9
+  },
+  "streamLateMs": {
+   "p99": 246.6,
+   "max": 732.4
+  },
+  "pingMs": {
+   "p50": 0.66,
+   "p99": 49.78,
+   "max": 66.5
+  },
+  "cancelMs": {
+   "p50": 0.15,
+   "max": 45.4
+  },
+  "otherWritesMs": {
+   "p99": 720.7,
+   "max": 720.7,
+   "busy": 0
+  },
+  "queue": null,
+  "refused": {},
+  "contention": {
+   "waitsOver1ms": 78,
+   "maxWaitMs": 986.1,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 4,
+   "medianCycles": 4,
+   "worstAgentP95Ms": 466.64,
+   "medianAgentP95Ms": 216.45
+  },
+  "cpuMs": {
+   "engine": 125,
+   "agents": 249
+  },
+  "rssMb": {
+   "engine": 133,
+   "agents": 1301
+  },
+  "correct": true,
+  "check": {
+   "holds": 215,
+   "forwards": 215,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "main",
+  "agents": 10,
+  "workload": "burst",
+  "slowMs": 0,
+  "perSecond": 63,
+  "admittedPerSecond": 63,
+  "admitMs": {
+   "p50": 102.11,
+   "p95": 338.51,
+   "p99": 366.46,
+   "max": 372.5
+  },
+  "settleMs": {
+   "p50": 15.98,
+   "p99": 39
+  },
+  "loopMs": {
+   "p99": 82.4,
+   "max": 888.1
+  },
+  "streamLateMs": {
+   "p99": 126.2,
+   "max": 754.7
+  },
+  "pingMs": {
+   "p50": 0.8,
+   "p99": 744.49,
+   "max": 744.5
+  },
+  "cancelMs": {
+   "p50": 0.61,
+   "max": 3.4
+  },
+  "otherWritesMs": {
+   "p99": 743.9,
+   "max": 743.9,
+   "busy": 0
+  },
+  "queue": {
+   "max": 0,
+   "refused": 0
+  },
+  "refused": {},
+  "contention": {
+   "waitsOver1ms": 0,
+   "maxWaitMs": 0.1,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 5,
+   "medianCycles": 5,
+   "worstAgentP95Ms": 366.46,
+   "medianAgentP95Ms": 318.57
+  },
+  "cpuMs": {
+   "engine": 453,
+   "agents": 424
+  },
+  "rssMb": {
+   "engine": 139,
+   "agents": 1298
+  },
+  "correct": true,
+  "check": {
+   "holds": 250,
+   "forwards": 250,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "worker",
+  "agents": 10,
+  "workload": "burst",
+  "slowMs": 0,
+  "perSecond": 63,
+  "admittedPerSecond": 63,
+  "admitMs": {
+   "p50": 128.62,
+   "p95": 146.55,
+   "p99": 146.97,
+   "max": 147.3
+  },
+  "settleMs": {
+   "p50": 19.28,
+   "p99": 60.25
+  },
+  "loopMs": {
+   "p99": 29.4,
+   "max": 127.9
+  },
+  "streamLateMs": {
+   "p99": 114.1,
+   "max": 124.7
+  },
+  "pingMs": {
+   "p50": 0.77,
+   "p99": 99.71,
+   "max": 100.6
+  },
+  "cancelMs": {
+   "p50": 0.87,
+   "max": 18.1
+  },
+  "otherWritesMs": {
+   "p99": 125,
+   "max": 125,
+   "busy": 0
+  },
+  "queue": {
+   "max": 50,
+   "refused": 0,
+   "restarts": 0
+  },
+  "refused": {},
+  "contention": {
+   "waitsOver1ms": 24,
+   "maxWaitMs": 120.1,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 5,
+   "medianCycles": 5,
+   "worstAgentP95Ms": 146.97,
+   "medianAgentP95Ms": 146.55
+  },
+  "cpuMs": {
+   "engine": 702,
+   "agents": 499
+  },
+  "rssMb": {
+   "engine": 171,
+   "agents": 1297
+  },
+  "correct": true,
+  "check": {
+   "holds": 250,
+   "forwards": 250,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "direct",
+  "agents": 20,
+  "workload": "burst",
+  "slowMs": 0,
+  "perSecond": 88,
+  "admittedPerSecond": 88,
+  "admitMs": {
+   "p50": 7.15,
+   "p95": 896.24,
+   "p99": 1546.92,
+   "max": 2286.7
+  },
+  "settleMs": {
+   "p50": 2.8,
+   "p99": 332.22
+  },
+  "loopMs": {
+   "p99": 64.4,
+   "max": 460.8
+  },
+  "streamLateMs": {
+   "p99": 91.8,
+   "max": 440.8
+  },
+  "pingMs": {
+   "p50": 0.63,
+   "p99": 51.07,
+   "max": 460.4
+  },
+  "cancelMs": {
+   "p50": 0.14,
+   "max": 30.6
+  },
+  "otherWritesMs": {
+   "p99": 459.8,
+   "max": 459.8,
+   "busy": 0
+  },
+  "queue": null,
+  "refused": {},
+  "contention": {
+   "waitsOver1ms": 131,
+   "maxWaitMs": 2269.5,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 3,
+   "medianCycles": 4,
+   "worstAgentP95Ms": 2286.72,
+   "medianAgentP95Ms": 1210.17
+  },
+  "cpuMs": {
+   "engine": 141,
+   "agents": 642
+  },
+  "rssMb": {
+   "engine": 133,
+   "agents": 2598
+  },
+  "correct": true,
+  "check": {
+   "holds": 350,
+   "forwards": 350,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "main",
+  "agents": 20,
+  "workload": "burst",
+  "slowMs": 0,
+  "perSecond": 125,
+  "admittedPerSecond": 125,
+  "admitMs": {
+   "p50": 152.29,
+   "p95": 282.63,
+   "p99": 298.96,
+   "max": 303.8
+  },
+  "settleMs": {
+   "p50": 29.93,
+   "p99": 52.76
+  },
+  "loopMs": {
+   "p99": 260.3,
+   "max": 293.1
+  },
+  "streamLateMs": {
+   "p99": 270,
+   "max": 278.8
+  },
+  "pingMs": {
+   "p50": 0.69,
+   "p99": 279.15,
+   "max": 279.1
+  },
+  "cancelMs": {
+   "p50": 0.55,
+   "max": 24
+  },
+  "otherWritesMs": {
+   "p99": 6.9,
+   "max": 6.9,
+   "busy": 0
+  },
+  "queue": {
+   "max": 0,
+   "refused": 0
+  },
+  "refused": {},
+  "contention": {
+   "waitsOver1ms": 0,
+   "maxWaitMs": 0.1,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 5,
+   "medianCycles": 5,
+   "worstAgentP95Ms": 301.93,
+   "medianAgentP95Ms": 264.86
+  },
+  "cpuMs": {
+   "engine": 858,
+   "agents": 1280
+  },
+  "rssMb": {
+   "engine": 141,
+   "agents": 2594
+  },
+  "correct": true,
+  "check": {
+   "holds": 500,
+   "forwards": 500,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "worker",
+  "agents": 20,
+  "workload": "burst",
+  "slowMs": 0,
+  "perSecond": 125,
+  "admittedPerSecond": 125,
+  "admitMs": {
+   "p50": 209.71,
+   "p95": 287.85,
+   "p99": 288.39,
+   "max": 288.6
+  },
+  "settleMs": {
+   "p50": 37.91,
+   "p99": 125.61
+  },
+  "loopMs": {
+   "p99": 58.9,
+   "max": 272.4
+  },
+  "streamLateMs": {
+   "p99": 207.6,
+   "max": 270.1
+  },
+  "pingMs": {
+   "p50": 0.64,
+   "p99": 196.77,
+   "max": 196.8
+  },
+  "cancelMs": {
+   "p50": 13.17,
+   "max": 176.4
+  },
+  "otherWritesMs": {
+   "p99": 268.9,
+   "max": 268.9,
+   "busy": 0
+  },
+  "queue": {
+   "max": 101,
+   "refused": 0,
+   "restarts": 0
+  },
+  "refused": {},
+  "contention": {
+   "waitsOver1ms": 46,
+   "maxWaitMs": 266.4,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 5,
+   "medianCycles": 5,
+   "worstAgentP95Ms": 288.44,
+   "medianAgentP95Ms": 287.72
+  },
+  "cpuMs": {
+   "engine": 828,
+   "agents": 954
+  },
+  "rssMb": {
+   "engine": 187,
+   "agents": 2595
+  },
+  "correct": true,
+  "check": {
+   "holds": 500,
+   "forwards": 500,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "direct",
+  "agents": 50,
+  "workload": "burst",
+  "slowMs": 0,
+  "perSecond": 144,
+  "admittedPerSecond": 137,
+  "admitMs": {
+   "p50": 7.12,
+   "p95": 2298.61,
+   "p99": 3620.29,
+   "max": 4501.3
+  },
+  "settleMs": {
+   "p50": 2.86,
+   "p99": 2092.27
+  },
+  "loopMs": {
+   "p99": 80.1,
+   "max": 1093.7
+  },
+  "streamLateMs": {
+   "p99": 776.4,
+   "max": 1073.3
+  },
+  "pingMs": {
+   "p50": 0.9,
+   "p99": 615.8,
+   "max": 615.8
+  },
+  "cancelMs": {
+   "p50": 31.06,
+   "max": 984.5
+  },
+  "otherWritesMs": {
+   "p99": 1090.6,
+   "max": 1090.6,
+   "busy": 0
+  },
+  "queue": null,
+  "refused": {
+   "busy": 26
+  },
+  "contention": {
+   "waitsOver1ms": 227,
+   "maxWaitMs": 2278.3,
+   "busyErrors": 29
+  },
+  "fairness": {
+   "slowestAgentCycles": 1,
+   "medianCycles": 2,
+   "worstAgentP95Ms": 4501.3,
+   "medianAgentP95Ms": 2323.74
+  },
+  "cpuMs": {
+   "engine": 218,
+   "agents": 1770
+  },
+  "rssMb": {
+   "engine": 133,
+   "agents": 6467
+  },
+  "correct": true,
+  "check": {
+   "holds": 549,
+   "forwards": 549,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "main",
+  "agents": 50,
+  "workload": "burst",
+  "slowMs": 0,
+  "perSecond": 188,
+  "admittedPerSecond": 188,
+  "admitMs": {
+   "p50": 371.06,
+   "p95": 806.49,
+   "p99": 983.84,
+   "max": 1098.8
+  },
+  "settleMs": {
+   "p50": 99.86,
+   "p99": 183.93
+  },
+  "loopMs": {
+   "p99": 331.1,
+   "max": 373
+  },
+  "streamLateMs": {
+   "p99": 355.2,
+   "max": 355.2
+  },
+  "pingMs": {
+   "p50": 0.69,
+   "p99": 711.58,
+   "max": 711.6
+  },
+  "cancelMs": {
+   "p50": 3.56,
+   "max": 180.6
+  },
+  "otherWritesMs": {
+   "p99": 5.9,
+   "max": 5.9,
+   "busy": 0
+  },
+  "queue": {
+   "max": 0,
+   "refused": 0
+  },
+  "refused": {},
+  "contention": {
+   "waitsOver1ms": 0,
+   "maxWaitMs": 0.1,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 3,
+   "medianCycles": 3,
+   "worstAgentP95Ms": 1098.78,
+   "medianAgentP95Ms": 663.95
+  },
+  "cpuMs": {
+   "engine": 875,
+   "agents": 1750
+  },
+  "rssMb": {
+   "engine": 148,
+   "agents": 6474
+  },
+  "correct": true,
+  "check": {
+   "holds": 750,
+   "forwards": 750,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "worker",
+  "agents": 50,
+  "workload": "burst",
+  "slowMs": 0,
+  "perSecond": 250,
+  "admittedPerSecond": 132,
+  "admitMs": {
+   "p50": 333.01,
+   "p95": 375.57,
+   "p99": 379.24,
+   "max": 380.7
+  },
+  "settleMs": {
+   "p50": 60.42,
+   "p99": 124.05
+  },
+  "loopMs": {
+   "p99": 75.5,
+   "max": 332.1
+  },
+  "streamLateMs": {
+   "p99": 314.9,
+   "max": 329.8
+  },
+  "pingMs": {
+   "p50": 2.08,
+   "p99": 328.89,
+   "max": 328.9
+  },
+  "cancelMs": {
+   "p50": 0.93,
+   "max": 97.9
+  },
+  "otherWritesMs": {
+   "p99": 328.2,
+   "max": 328.2,
+   "busy": 0
+  },
+  "queue": {
+   "max": 128,
+   "refused": 476,
+   "restarts": 0
+  },
+  "refused": {
+   "busy": 474
+  },
+  "contention": {
+   "waitsOver1ms": 33,
+   "maxWaitMs": 325.6,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 4,
+   "medianCycles": 4,
+   "worstAgentP95Ms": 380.68,
+   "medianAgentP95Ms": 374.76
+  },
+  "cpuMs": {
+   "engine": 734,
+   "agents": 1840
+  },
+  "rssMb": {
+   "engine": 167,
+   "agents": 6468
+  },
+  "correct": true,
+  "check": {
+   "holds": 526,
+   "forwards": 526,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "direct",
+  "agents": 100,
+  "workload": "burst",
+  "slowMs": 0,
+  "perSecond": 199,
+  "admittedPerSecond": 163,
+  "admitMs": {
+   "p50": 8.09,
+   "p95": 5182.58,
+   "p99": 7120.9,
+   "max": 7999.5
+  },
+  "settleMs": {
+   "p50": 2.88,
+   "p99": 655.74
+  },
+  "loopMs": {
+   "p99": 64.4,
+   "max": 172.9
+  },
+  "streamLateMs": {
+   "p99": 121.9,
+   "max": 152.7
+  },
+  "pingMs": {
+   "p50": 0.73,
+   "p99": 63.58,
+   "max": 171.5
+  },
+  "cancelMs": {
+   "p50": 0.17,
+   "max": 76.9
+  },
+  "otherWritesMs": {
+   "p99": 125.9,
+   "max": 170.9,
+   "busy": 0
+  },
+  "queue": null,
+  "refused": {
+   "busy": 145
+  },
+  "contention": {
+   "waitsOver1ms": 304,
+   "maxWaitMs": 2275.4,
+   "busyErrors": 145
+  },
+  "fairness": {
+   "slowestAgentCycles": 1,
+   "medianCycles": 1,
+   "worstAgentP95Ms": 7999.54,
+   "medianAgentP95Ms": 4348.64
+  },
+  "cpuMs": {
+   "engine": 281,
+   "agents": 3792
+  },
+  "rssMb": {
+   "engine": 131,
+   "agents": 12896
+  },
+  "correct": true,
+  "check": {
+   "holds": 650,
+   "forwards": 650,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "main",
+  "agents": 100,
+  "workload": "burst",
+  "slowMs": 0,
+  "perSecond": 260,
+  "admittedPerSecond": 201,
+  "admitMs": {
+   "p50": 322.33,
+   "p95": 1203.05,
+   "p99": 1754.64,
+   "max": 1871.9
+  },
+  "settleMs": {
+   "p50": 182.13,
+   "p99": 657
+  },
+  "loopMs": {
+   "p99": 357.3,
+   "max": 366.2
+  },
+  "streamLateMs": {
+   "p99": 346,
+   "max": 346
+  },
+  "pingMs": {
+   "p50": 0.83,
+   "p99": 695.98,
+   "max": 696
+  },
+  "cancelMs": {
+   "p50": 149.77,
+   "max": 487.1
+  },
+  "otherWritesMs": {
+   "p99": 4.8,
+   "max": 4.8,
+   "busy": 0
+  },
+  "queue": {
+   "max": 0,
+   "refused": 0
+  },
+  "refused": {
+   "connection": 235
+  },
+  "contention": {
+   "waitsOver1ms": 0,
+   "maxWaitMs": 0.1,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 2,
+   "medianCycles": 2,
+   "worstAgentP95Ms": 1871.89,
+   "medianAgentP95Ms": 798.72
+  },
+  "cpuMs": {
+   "engine": 1016,
+   "agents": 2712
+  },
+  "rssMb": {
+   "engine": 147,
+   "agents": 12856
+  },
+  "correct": true,
+  "check": {
+   "holds": 805,
+   "forwards": 805,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "worker",
+  "agents": 100,
+  "workload": "burst",
+  "slowMs": 0,
+  "perSecond": 446,
+  "admittedPerSecond": 144,
+  "admitMs": {
+   "p50": 16.98,
+   "p95": 406.52,
+   "p99": 587.86,
+   "max": 643.6
+  },
+  "settleMs": {
+   "p50": 84.01,
+   "p99": 467.57
+  },
+  "loopMs": {
+   "p99": 105.7,
+   "max": 337.1
+  },
+  "streamLateMs": {
+   "p99": 330.6,
+   "max": 332.8
+  },
+  "pingMs": {
+   "p50": 0.63,
+   "p99": 334.85,
+   "max": 334.8
+  },
+  "cancelMs": {
+   "p50": 14.17,
+   "max": 358.6
+  },
+  "otherWritesMs": {
+   "p99": 329.3,
+   "max": 329.3,
+   "busy": 0
+  },
+  "queue": {
+   "max": 128,
+   "refused": 1190,
+   "restarts": 0
+  },
+  "refused": {
+   "busy": 1169,
+   "connection": 42
+  },
+  "contention": {
+   "waitsOver1ms": 42,
+   "maxWaitMs": 324.3,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 3,
+   "medianCycles": 4,
+   "worstAgentP95Ms": 643.57,
+   "medianAgentP95Ms": 401.48
+  },
+  "cpuMs": {
+   "engine": 813,
+   "agents": 2543
+  },
+  "rssMb": {
+   "engine": 172,
+   "agents": 12890
+  },
+  "correct": true,
+  "check": {
+   "holds": 574,
+   "forwards": 574,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "direct",
+  "agents": 1,
+  "workload": "overload",
+  "slowMs": 0,
+  "perSecond": 195,
+  "admittedPerSecond": 195,
+  "admitMs": {
+   "p50": 2.07,
+   "p95": 3.95,
+   "p99": 7.05,
+   "max": 24.1
+  },
+  "settleMs": {
+   "p50": 2.08,
+   "p99": 7
+  },
+  "loopMs": {
+   "p99": 997.2,
+   "max": 1537.2
+  },
+  "streamLateMs": {
+   "p99": 1544.5,
+   "max": 1544.5
+  },
+  "pingMs": {
+   "p50": 18.47,
+   "p99": 1536.79,
+   "max": 1536.8
+  },
+  "cancelMs": {
+   "p50": 1114.53,
+   "max": 1114.5
+  },
+  "otherWritesMs": {
+   "p99": 1535.9,
+   "max": 1535.9,
+   "busy": 0
+  },
+  "queue": null,
+  "refused": {},
+  "contention": {
+   "waitsOver1ms": 4,
+   "maxWaitMs": 15.1,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 778,
+   "medianCycles": 778,
+   "worstAgentP95Ms": 3.95,
+   "medianAgentP95Ms": 3.95
+  },
+  "cpuMs": {
+   "engine": 0,
+   "agents": 501
+  },
+  "rssMb": {
+   "engine": 131,
+   "agents": 138
+  },
+  "correct": true,
+  "check": {
+   "holds": 778,
+   "forwards": 778,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "main",
+  "agents": 1,
+  "workload": "overload",
+  "slowMs": 0,
+  "perSecond": 154,
+  "admittedPerSecond": 154,
+  "admitMs": {
+   "p50": 2.97,
+   "p95": 5.07,
+   "p99": 8,
+   "max": 15
+  },
+  "settleMs": {
+   "p50": 2.96,
+   "p99": 7.93
+  },
+  "loopMs": {
+   "p99": 15,
+   "max": 16
+  },
+  "streamLateMs": {
+   "p99": 13.9,
+   "max": 14.3
+  },
+  "pingMs": {
+   "p50": 1.62,
+   "p99": 6.58,
+   "max": 8
+  },
+  "cancelMs": {
+   "p50": 3.16,
+   "max": 12.1
+  },
+  "otherWritesMs": {
+   "p99": 6,
+   "max": 6,
+   "busy": 0
+  },
+  "queue": {
+   "max": 0,
+   "refused": 0
+  },
+  "refused": {},
+  "contention": {
+   "waitsOver1ms": 0,
+   "maxWaitMs": 0.1,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 615,
+   "medianCycles": 615,
+   "worstAgentP95Ms": 5.07,
+   "medianAgentP95Ms": 5.07
+  },
+  "cpuMs": {
+   "engine": 891,
+   "agents": 484
+  },
+  "rssMb": {
+   "engine": 141,
+   "agents": 133
+  },
+  "correct": true,
+  "check": {
+   "holds": 615,
+   "forwards": 615,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "worker",
+  "agents": 1,
+  "workload": "overload",
+  "slowMs": 0,
+  "perSecond": 137,
+  "admittedPerSecond": 137,
+  "admitMs": {
+   "p50": 3.02,
+   "p95": 6.59,
+   "p99": 16.93,
+   "max": 24.4
+  },
+  "settleMs": {
+   "p50": 3,
+   "p99": 10.29
+  },
+  "loopMs": {
+   "p99": 15.5,
+   "max": 24.1
+  },
+  "streamLateMs": {
+   "p99": 15.1,
+   "max": 22.3
+  },
+  "pingMs": {
+   "p50": 0.48,
+   "p99": 7.65,
+   "max": 18.8
+  },
+  "cancelMs": {
+   "p50": 1.92,
+   "max": 4.9
+  },
+  "otherWritesMs": {
+   "p99": 23.8,
+   "max": 23.8,
+   "busy": 0
+  },
+  "queue": {
+   "max": 2,
+   "refused": 0,
+   "restarts": 0
+  },
+  "refused": {},
+  "contention": {
+   "waitsOver1ms": 17,
+   "maxWaitMs": 16.6,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 548,
+   "medianCycles": 548,
+   "worstAgentP95Ms": 6.59,
+   "medianAgentP95Ms": 6.59
+  },
+  "cpuMs": {
+   "engine": 953,
+   "agents": 469
+  },
+  "rssMb": {
+   "engine": 163,
+   "agents": 133
+  },
+  "correct": true,
+  "check": {
+   "holds": 548,
+   "forwards": 548,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "direct",
+  "agents": 5,
+  "workload": "overload",
+  "slowMs": 0,
+  "perSecond": 195,
+  "admittedPerSecond": 194,
+  "admitMs": {
+   "p50": 2.07,
+   "p95": 4.91,
+   "p99": 1101.07,
+   "max": 2277.1
+  },
+  "settleMs": {
+   "p50": 2.07,
+   "p99": 7.05
+  },
+  "loopMs": {
+   "p99": 1446,
+   "max": 1642.1
+  },
+  "streamLateMs": {
+   "p99": 1652.9,
+   "max": 1652.9
+  },
+  "pingMs": {
+   "p50": 317.47,
+   "p99": 1339.98,
+   "max": 1340
+  },
+  "cancelMs": {
+   "p50": 2276.39,
+   "max": 2276.4
+  },
+  "otherWritesMs": {
+   "p99": 1641.8,
+   "max": 1641.8,
+   "busy": 0
+  },
+  "queue": null,
+  "refused": {
+   "busy": 3
+  },
+  "contention": {
+   "waitsOver1ms": 10,
+   "maxWaitMs": 1976.5,
+   "busyErrors": 3
+  },
+  "fairness": {
+   "slowestAgentCycles": 2,
+   "medianCycles": 98,
+   "worstAgentP95Ms": 2276.94,
+   "medianAgentP95Ms": 4.91
+  },
+  "cpuMs": {
+   "engine": 31,
+   "agents": 765
+  },
+  "rssMb": {
+   "engine": 131,
+   "agents": 658
+  },
+  "correct": true,
+  "check": {
+   "holds": 777,
+   "forwards": 777,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "main",
+  "agents": 5,
+  "workload": "overload",
+  "slowMs": 0,
+  "perSecond": 164,
+  "admittedPerSecond": 164,
+  "admitMs": {
+   "p50": 13.01,
+   "p95": 19.07,
+   "p99": 24.03,
+   "max": 30.1
+  },
+  "settleMs": {
+   "p50": 13.06,
+   "p99": 23.91
+  },
+  "loopMs": {
+   "p99": 22.1,
+   "max": 30.2
+  },
+  "streamLateMs": {
+   "p99": 21.1,
+   "max": 22
+  },
+  "pingMs": {
+   "p50": 12.49,
+   "p99": 29.32,
+   "max": 29.3
+  },
+  "cancelMs": {
+   "p50": 11.43,
+   "max": 18.1
+  },
+  "otherWritesMs": {
+   "p99": 6.9,
+   "max": 6.9,
+   "busy": 0
+  },
+  "queue": {
+   "max": 0,
+   "refused": 0
+  },
+  "refused": {},
+  "contention": {
+   "waitsOver1ms": 0,
+   "maxWaitMs": 0.1,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 130,
+   "medianCycles": 131,
+   "worstAgentP95Ms": 19.96,
+   "medianAgentP95Ms": 19.1
+  },
+  "cpuMs": {
+   "engine": 984,
+   "agents": 907
+  },
+  "rssMb": {
+   "engine": 140,
+   "agents": 650
+  },
+  "correct": true,
+  "check": {
+   "holds": 655,
+   "forwards": 655,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "worker",
+  "agents": 5,
+  "workload": "overload",
+  "slowMs": 0,
+  "perSecond": 151,
+  "admittedPerSecond": 151,
+  "admitMs": {
+   "p50": 11.03,
+   "p95": 32.28,
+   "p99": 38.91,
+   "max": 48.1
+  },
+  "settleMs": {
+   "p50": 11.88,
+   "p99": 37.4
+  },
+  "loopMs": {
+   "p99": 26.9,
+   "max": 34.4
+  },
+  "streamLateMs": {
+   "p99": 27.6,
+   "max": 29.4
+  },
+  "pingMs": {
+   "p50": 2.76,
+   "p99": 19.84,
+   "max": 20.1
+  },
+  "cancelMs": {
+   "p50": 7.7,
+   "max": 33.9
+  },
+  "otherWritesMs": {
+   "p99": 32.9,
+   "max": 32.9,
+   "busy": 0
+  },
+  "queue": {
+   "max": 6,
+   "refused": 0,
+   "restarts": 0
+  },
+  "refused": {},
+  "contention": {
+   "waitsOver1ms": 81,
+   "maxWaitMs": 30.2,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 119,
+   "medianCycles": 121,
+   "worstAgentP95Ms": 38.07,
+   "medianAgentP95Ms": 31.37
+  },
+  "cpuMs": {
+   "engine": 859,
+   "agents": 451
+  },
+  "rssMb": {
+   "engine": 164,
+   "agents": 650
+  },
+  "correct": true,
+  "check": {
+   "holds": 604,
+   "forwards": 604,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "direct",
+  "agents": 10,
+  "workload": "overload",
+  "slowMs": 0,
+  "perSecond": 207,
+  "admittedPerSecond": 204,
+  "admitMs": {
+   "p50": 2.07,
+   "p95": 5.05,
+   "p99": 2275.31,
+   "max": 2284.9
+  },
+  "settleMs": {
+   "p50": 2.07,
+   "p99": 7.88
+  },
+  "loopMs": {
+   "p99": 1426.1,
+   "max": 2275.4
+  },
+  "streamLateMs": {
+   "p99": 2285.5,
+   "max": 2285.5
+  },
+  "pingMs": {
+   "p50": 15.71,
+   "p99": 1410.1,
+   "max": 1410.1
+  },
+  "cancelMs": {
+   "p50": 2274.69,
+   "max": 2274.7
+  },
+  "otherWritesMs": {
+   "p99": 2273.9,
+   "max": 2273.9,
+   "busy": 1
+  },
+  "queue": null,
+  "refused": {
+   "busy": 9
+  },
+  "contention": {
+   "waitsOver1ms": 22,
+   "maxWaitMs": 2280.7,
+   "busyErrors": 10
+  },
+  "fairness": {
+   "slowestAgentCycles": 2,
+   "medianCycles": 2,
+   "worstAgentP95Ms": 2284.95,
+   "medianAgentP95Ms": 2275.4
+  },
+  "cpuMs": {
+   "engine": 32,
+   "agents": 641
+  },
+  "rssMb": {
+   "engine": 131,
+   "agents": 1308
+  },
+  "correct": true,
+  "check": {
+   "holds": 817,
+   "forwards": 817,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "main",
+  "agents": 10,
+  "workload": "overload",
+  "slowMs": 0,
+  "perSecond": 167,
+  "admittedPerSecond": 167,
+  "admitMs": {
+   "p50": 25.89,
+   "p95": 34.1,
+   "p99": 37.26,
+   "max": 46.1
+  },
+  "settleMs": {
+   "p50": 25.99,
+   "p99": 35.82
+  },
+  "loopMs": {
+   "p99": 34.1,
+   "max": 38
+  },
+  "streamLateMs": {
+   "p99": 27.9,
+   "max": 29.4
+  },
+  "pingMs": {
+   "p50": 25.15,
+   "p99": 34.98,
+   "max": 35
+  },
+  "cancelMs": {
+   "p50": 23.1,
+   "max": 31.1
+  },
+  "otherWritesMs": {
+   "p99": 7.6,
+   "max": 7.6,
+   "busy": 0
+  },
+  "queue": {
+   "max": 0,
+   "refused": 0
+  },
+  "refused": {},
+  "contention": {
+   "waitsOver1ms": 0,
+   "maxWaitMs": 0.1,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 64,
+   "medianCycles": 67,
+   "worstAgentP95Ms": 34.9,
+   "medianAgentP95Ms": 34.06
+  },
+  "cpuMs": {
+   "engine": 891,
+   "agents": 984
+  },
+  "rssMb": {
+   "engine": 142,
+   "agents": 1297
+  },
+  "correct": true,
+  "check": {
+   "holds": 666,
+   "forwards": 666,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "worker",
+  "agents": 10,
+  "workload": "overload",
+  "slowMs": 0,
+  "perSecond": 157,
+  "admittedPerSecond": 157,
+  "admitMs": {
+   "p50": 28.1,
+   "p95": 50.7,
+   "p99": 64.23,
+   "max": 73.4
+  },
+  "settleMs": {
+   "p50": 27.67,
+   "p99": 57.35
+  },
+  "loopMs": {
+   "p99": 35.6,
+   "max": 50.2
+  },
+  "streamLateMs": {
+   "p99": 39.3,
+   "max": 40
+  },
+  "pingMs": {
+   "p50": 18.44,
+   "p99": 35.35,
+   "max": 35.4
+  },
+  "cancelMs": {
+   "p50": 13.38,
+   "max": 33.7
+  },
+  "otherWritesMs": {
+   "p99": 47.9,
+   "max": 47.9,
+   "busy": 0
+  },
+  "queue": {
+   "max": 11,
+   "refused": 0,
+   "restarts": 0
+  },
+  "refused": {},
+  "contention": {
+   "waitsOver1ms": 83,
+   "maxWaitMs": 45.3,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 60,
+   "medianCycles": 63,
+   "worstAgentP95Ms": 58.91,
+   "medianAgentP95Ms": 50.8
+  },
+  "cpuMs": {
+   "engine": 907,
+   "agents": 500
+  },
+  "rssMb": {
+   "engine": 168,
+   "agents": 1296
+  },
+  "correct": true,
+  "check": {
+   "holds": 629,
+   "forwards": 629,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "direct",
+  "agents": 20,
+  "workload": "overload",
+  "slowMs": 0,
+  "perSecond": 213,
+  "admittedPerSecond": 206,
+  "admitMs": {
+   "p50": 2.07,
+   "p95": 7.91,
+   "p99": 2275.23,
+   "max": 2278.7
+  },
+  "settleMs": {
+   "p50": 2.06,
+   "p99": 7.08
+  },
+  "loopMs": {
+   "p99": 994.1,
+   "max": 2277.5
+  },
+  "streamLateMs": {
+   "p99": 2257.7,
+   "max": 2257.7
+  },
+  "pingMs": {
+   "p50": 795.19,
+   "p99": 962.64,
+   "max": 962.6
+  },
+  "cancelMs": {
+   "p50": 2264.06,
+   "max": 2264.1
+  },
+  "otherWritesMs": {
+   "p99": 2263,
+   "max": 2263,
+   "busy": 1
+  },
+  "queue": null,
+  "refused": {
+   "busy": 28
+  },
+  "contention": {
+   "waitsOver1ms": 16,
+   "maxWaitMs": 2275.2,
+   "busyErrors": 29
+  },
+  "fairness": {
+   "slowestAgentCycles": 2,
+   "medianCycles": 2,
+   "worstAgentP95Ms": 2278.75,
+   "medianAgentP95Ms": 2275.11
+  },
+  "cpuMs": {
+   "engine": 31,
+   "agents": 874
+  },
+  "rssMb": {
+   "engine": 131,
+   "agents": 2593
+  },
+  "correct": true,
+  "check": {
+   "holds": 822,
+   "forwards": 822,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "main",
+  "agents": 20,
+  "workload": "overload",
+  "slowMs": 0,
+  "perSecond": 164,
+  "admittedPerSecond": 164,
+  "admitMs": {
+   "p50": 52.24,
+   "p95": 63.87,
+   "p99": 66.81,
+   "max": 67.9
+  },
+  "settleMs": {
+   "p50": 52.07,
+   "p99": 66.73
+  },
+  "loopMs": {
+   "p99": 66,
+   "max": 66.8
+  },
+  "streamLateMs": {
+   "p99": 46.8,
+   "max": 46.8
+  },
+  "pingMs": {
+   "p50": 50.83,
+   "p99": 66.09,
+   "max": 66.1
+  },
+  "cancelMs": {
+   "p50": 49.16,
+   "max": 54
+  },
+  "otherWritesMs": {
+   "p99": 7.7,
+   "max": 7.7,
+   "busy": 0
+  },
+  "queue": {
+   "max": 0,
+   "refused": 0
+  },
+  "refused": {},
+  "contention": {
+   "waitsOver1ms": 0,
+   "maxWaitMs": 0.1,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 30,
+   "medianCycles": 33,
+   "worstAgentP95Ms": 66.81,
+   "medianAgentP95Ms": 63.99
+  },
+  "cpuMs": {
+   "engine": 1109,
+   "agents": 1297
+  },
+  "rssMb": {
+   "engine": 141,
+   "agents": 2592
+  },
+  "correct": true,
+  "check": {
+   "holds": 657,
+   "forwards": 657,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "worker",
+  "agents": 20,
+  "workload": "overload",
+  "slowMs": 0,
+  "perSecond": 168,
+  "admittedPerSecond": 168,
+  "admitMs": {
+   "p50": 50.77,
+   "p95": 85.5,
+   "p99": 95.2,
+   "max": 126.1
+  },
+  "settleMs": {
+   "p50": 52.31,
+   "p99": 107.4
+  },
+  "loopMs": {
+   "p99": 58,
+   "max": 66.1
+  },
+  "streamLateMs": {
+   "p99": 51.3,
+   "max": 54.3
+  },
+  "pingMs": {
+   "p50": 22.79,
+   "p99": 52.08,
+   "max": 52.1
+  },
+  "cancelMs": {
+   "p50": 49.66,
+   "max": 95
+  },
+  "otherWritesMs": {
+   "p99": 65,
+   "max": 65,
+   "busy": 0
+  },
+  "queue": {
+   "max": 21,
+   "refused": 0,
+   "restarts": 0
+  },
+  "refused": {},
+  "contention": {
+   "waitsOver1ms": 74,
+   "maxWaitMs": 62.2,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 31,
+   "medianCycles": 34,
+   "worstAgentP95Ms": 108.86,
+   "medianAgentP95Ms": 87.52
+  },
+  "cpuMs": {
+   "engine": 968,
+   "agents": 1514
+  },
+  "rssMb": {
+   "engine": 169,
+   "agents": 2594
+  },
+  "correct": true,
+  "check": {
+   "holds": 673,
+   "forwards": 673,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "direct",
+  "agents": 50,
+  "workload": "overload",
+  "slowMs": 0,
+  "perSecond": 251,
+  "admittedPerSecond": 229,
+  "admitMs": {
+   "p50": 1.93,
+   "p95": 2255.49,
+   "p99": 2265.97,
+   "max": 2266.3
+  },
+  "settleMs": {
+   "p50": 2.06,
+   "p99": 5.09
+  },
+  "loopMs": {
+   "p99": 2252.3,
+   "max": 2252.3
+  },
+  "streamLateMs": {
+   "p99": 2262.3,
+   "max": 2262.3
+  },
+  "pingMs": {
+   "p50": 332.5,
+   "p99": 2180.83,
+   "max": 2180.8
+  },
+  "cancelMs": {
+   "p50": 2264.56,
+   "max": 2264.6
+  },
+  "otherWritesMs": {
+   "p99": 2251.9,
+   "max": 2251.9,
+   "busy": 1
+  },
+  "queue": null,
+  "refused": {
+   "busy": 89
+  },
+  "contention": {
+   "waitsOver1ms": 17,
+   "maxWaitMs": 2256.1,
+   "busyErrors": 92
+  },
+  "fairness": {
+   "slowestAgentCycles": 2,
+   "medianCycles": 2,
+   "worstAgentP95Ms": 2266.32,
+   "medianAgentP95Ms": 2265.34
+  },
+  "cpuMs": {
+   "engine": 32,
+   "agents": 872
+  },
+  "rssMb": {
+   "engine": 131,
+   "agents": 6451
+  },
+  "correct": true,
+  "check": {
+   "holds": 916,
+   "forwards": 916,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "main",
+  "agents": 50,
+  "workload": "overload",
+  "slowMs": 0,
+  "perSecond": 189,
+  "admittedPerSecond": 189,
+  "admitMs": {
+   "p50": 115.64,
+   "p95": 132.02,
+   "p99": 143.21,
+   "max": 271.3
+  },
+  "settleMs": {
+   "p50": 115.12,
+   "p99": 135.89
+  },
+  "loopMs": {
+   "p99": 132.7,
+   "max": 134.7
+  },
+  "streamLateMs": {
+   "p99": 126,
+   "max": 126
+  },
+  "pingMs": {
+   "p50": 113.16,
+   "p99": 134.38,
+   "max": 134.4
+  },
+  "cancelMs": {
+   "p50": 103.61,
+   "max": 113
+  },
+  "otherWritesMs": {
+   "p99": 6.8,
+   "max": 6.8,
+   "busy": 0
+  },
+  "queue": {
+   "max": 0,
+   "refused": 0
+  },
+  "refused": {},
+  "contention": {
+   "waitsOver1ms": 0,
+   "maxWaitMs": 0.2,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 13,
+   "medianCycles": 15,
+   "worstAgentP95Ms": 271.27,
+   "medianAgentP95Ms": 135.06
+  },
+  "cpuMs": {
+   "engine": 969,
+   "agents": 1501
+  },
+  "rssMb": {
+   "engine": 146,
+   "agents": 6472
+  },
+  "correct": true,
+  "check": {
+   "holds": 755,
+   "forwards": 755,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "worker",
+  "agents": 50,
+  "workload": "overload",
+  "slowMs": 0,
+  "perSecond": 198,
+  "admittedPerSecond": 198,
+  "admitMs": {
+   "p50": 130.89,
+   "p95": 181.63,
+   "p99": 186.21,
+   "max": 202.1
+  },
+  "settleMs": {
+   "p50": 129.16,
+   "p99": 186.16
+  },
+  "loopMs": {
+   "p99": 104.5,
+   "max": 135.4
+  },
+  "streamLateMs": {
+   "p99": 125.7,
+   "max": 125.7
+  },
+  "pingMs": {
+   "p50": 19.93,
+   "p99": 112.4,
+   "max": 112.4
+  },
+  "cancelMs": {
+   "p50": 167.53,
+   "max": 185.9
+  },
+  "otherWritesMs": {
+   "p99": 134.1,
+   "max": 134.1,
+   "busy": 0
+  },
+  "queue": {
+   "max": 51,
+   "refused": 0,
+   "restarts": 0
+  },
+  "refused": {},
+  "contention": {
+   "waitsOver1ms": 38,
+   "maxWaitMs": 131.8,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 13,
+   "medianCycles": 16,
+   "worstAgentP95Ms": 202.12,
+   "medianAgentP95Ms": 185.43
+  },
+  "cpuMs": {
+   "engine": 750,
+   "agents": 953
+  },
+  "rssMb": {
+   "engine": 176,
+   "agents": 6478
+  },
+  "correct": true,
+  "check": {
+   "holds": 790,
+   "forwards": 790,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "direct",
+  "agents": 100,
+  "workload": "overload",
+  "slowMs": 0,
+  "perSecond": 273,
+  "admittedPerSecond": 227,
+  "admitMs": {
+   "p50": 2.06,
+   "p95": 2256.43,
+   "p99": 2257.72,
+   "max": 2284.4
+  },
+  "settleMs": {
+   "p50": 2.03,
+   "p99": 5.9
+  },
+  "loopMs": {
+   "p99": 1760.6,
+   "max": 2260.7
+  },
+  "streamLateMs": {
+   "p99": 2270,
+   "max": 2270
+  },
+  "pingMs": {
+   "p50": 1730.28,
+   "p99": 2259.59,
+   "max": 2259.6
+  },
+  "cancelMs": {
+   "p50": 2.26,
+   "max": 2.3
+  },
+  "otherWritesMs": {
+   "p99": 2258.9,
+   "max": 2258.9,
+   "busy": 1
+  },
+  "queue": null,
+  "refused": {
+   "busy": 183
+  },
+  "contention": {
+   "waitsOver1ms": 23,
+   "maxWaitMs": 2268.8,
+   "busyErrors": 186
+  },
+  "fairness": {
+   "slowestAgentCycles": 2,
+   "medianCycles": 2,
+   "worstAgentP95Ms": 2284.36,
+   "medianAgentP95Ms": 2256.37
+  },
+  "cpuMs": {
+   "engine": 0,
+   "agents": 1185
+  },
+  "rssMb": {
+   "engine": 131,
+   "agents": 12870
+  },
+  "correct": true,
+  "check": {
+   "holds": 907,
+   "forwards": 907,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "main",
+  "agents": 100,
+  "workload": "overload",
+  "slowMs": 0,
+  "perSecond": 199,
+  "admittedPerSecond": 199,
+  "admitMs": {
+   "p50": 226.97,
+   "p95": 308.37,
+   "p99": 555.94,
+   "max": 568.4
+  },
+  "settleMs": {
+   "p50": 222.87,
+   "p99": 257.82
+  },
+  "loopMs": {
+   "p99": 246,
+   "max": 253.9
+  },
+  "streamLateMs": {
+   "p99": 233.9,
+   "max": 233.9
+  },
+  "pingMs": {
+   "p50": 218.7,
+   "p99": 260.1,
+   "max": 260.1
+  },
+  "cancelMs": {
+   "p50": 229.1,
+   "max": 229.1
+  },
+  "otherWritesMs": {
+   "p99": 4.8,
+   "max": 4.8,
+   "busy": 0
+  },
+  "queue": {
+   "max": 0,
+   "refused": 0
+  },
+  "refused": {},
+  "contention": {
+   "waitsOver1ms": 0,
+   "maxWaitMs": 0.2,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 6,
+   "medianCycles": 8,
+   "worstAgentP95Ms": 568.39,
+   "medianAgentP95Ms": 287.03
+  },
+  "cpuMs": {
+   "engine": 1094,
+   "agents": 2374
+  },
+  "rssMb": {
+   "engine": 142,
+   "agents": 12815
+  },
+  "correct": true,
+  "check": {
+   "holds": 795,
+   "forwards": 795,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "worker",
+  "agents": 100,
+  "workload": "overload",
+  "slowMs": 0,
+  "perSecond": 215,
+  "admittedPerSecond": 215,
+  "admitMs": {
+   "p50": 230.93,
+   "p95": 295.11,
+   "p99": 356.6,
+   "max": 389.2
+  },
+  "settleMs": {
+   "p50": 228.96,
+   "p99": 407.17
+  },
+  "loopMs": {
+   "p99": 193.9,
+   "max": 211
+  },
+  "streamLateMs": {
+   "p99": 204.3,
+   "max": 204.3
+  },
+  "pingMs": {
+   "p50": 0.56,
+   "p99": 195.87,
+   "max": 195.9
+  },
+  "cancelMs": {
+   "p50": 243.73,
+   "max": 261.5
+  },
+  "otherWritesMs": {
+   "p99": 210.3,
+   "max": 210.3,
+   "busy": 0
+  },
+  "queue": {
+   "max": 101,
+   "refused": 0,
+   "restarts": 0
+  },
+  "refused": {},
+  "contention": {
+   "waitsOver1ms": 34,
+   "maxWaitMs": 207.7,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 7,
+   "medianCycles": 9,
+   "worstAgentP95Ms": 389.22,
+   "medianAgentP95Ms": 267.91
+  },
+  "cpuMs": {
+   "engine": 859,
+   "agents": 2730
+  },
+  "rssMb": {
+   "engine": 181,
+   "agents": 12822
+  },
+  "correct": true,
+  "check": {
+   "holds": 859,
+   "forwards": 859,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "direct",
+  "agents": 20,
+  "workload": "steady",
+  "slowMs": 5,
+  "perSecond": 27,
+  "admittedPerSecond": 25,
+  "admitMs": {
+   "p50": 80.48,
+   "p95": 2254.74,
+   "p99": 2258.42,
+   "max": 2267.4
+  },
+  "settleMs": {
+   "p50": 61.24,
+   "p99": 1962.44
+  },
+  "loopMs": {
+   "p99": 142.5,
+   "max": 346.3
+  },
+  "streamLateMs": {
+   "p99": 215.8,
+   "max": 326.2
+  },
+  "pingMs": {
+   "p50": 18.13,
+   "p99": 317.35,
+   "max": 317.4
+  },
+  "cancelMs": {
+   "p50": 0.15,
+   "max": 45.6
+  },
+  "otherWritesMs": {
+   "p99": 344.7,
+   "max": 344.7,
+   "busy": 0
+  },
+  "queue": null,
+  "refused": {
+   "busy": 9
+  },
+  "contention": {
+   "waitsOver1ms": 195,
+   "maxWaitMs": 2254.4,
+   "busyErrors": 9
+  },
+  "fairness": {
+   "slowestAgentCycles": 2,
+   "medianCycles": 5,
+   "worstAgentP95Ms": 2267.36,
+   "medianAgentP95Ms": 2254.07
+  },
+  "cpuMs": {
+   "engine": 172,
+   "agents": 714
+  },
+  "rssMb": {
+   "engine": 133,
+   "agents": 2585
+  },
+  "correct": true,
+  "check": {
+   "holds": 100,
+   "forwards": 100,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "main",
+  "agents": 20,
+  "workload": "steady",
+  "slowMs": 5,
+  "perSecond": 27,
+  "admittedPerSecond": 27,
+  "admitMs": {
+   "p50": 220.8,
+   "p95": 255.36,
+   "p99": 315.48,
+   "max": 330.7
+  },
+  "settleMs": {
+   "p50": 203.26,
+   "p99": 251.92
+  },
+  "loopMs": {
+   "p99": 329.5,
+   "max": 329.5
+  },
+  "streamLateMs": {
+   "p99": 325.1,
+   "max": 325.1
+  },
+  "pingMs": {
+   "p50": 205.48,
+   "p99": 237.86,
+   "max": 237.9
+  },
+  "cancelMs": {
+   "p50": 342.94,
+   "max": 342.9
+  },
+  "otherWritesMs": {
+   "p99": 19,
+   "max": 19,
+   "busy": 0
+  },
+  "queue": {
+   "max": 0,
+   "refused": 0
+  },
+  "refused": {},
+  "contention": {
+   "waitsOver1ms": 0,
+   "maxWaitMs": 0.1,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 5,
+   "medianCycles": 5,
+   "worstAgentP95Ms": 330.71,
+   "medianAgentP95Ms": 251.41
+  },
+  "cpuMs": {
+   "engine": 516,
+   "agents": 531
+  },
+  "rssMb": {
+   "engine": 136,
+   "agents": 2567
+  },
+  "correct": true,
+  "check": {
+   "holds": 109,
+   "forwards": 109,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "worker",
+  "agents": 20,
+  "workload": "steady",
+  "slowMs": 5,
+  "perSecond": 21,
+  "admittedPerSecond": 21,
+  "admitMs": {
+   "p50": 375.3,
+   "p95": 438.8,
+   "p99": 483.01,
+   "max": 483
+  },
+  "settleMs": {
+   "p50": 408.29,
+   "p99": 482.91
+  },
+  "loopMs": {
+   "p99": 345.5,
+   "max": 363.9
+  },
+  "streamLateMs": {
+   "p99": 359.8,
+   "max": 359.8
+  },
+  "pingMs": {
+   "p50": 23.51,
+   "p99": 299.91,
+   "max": 299.9
+  },
+  "cancelMs": {
+   "p50": 373.69,
+   "max": 402.9
+  },
+  "otherWritesMs": {
+   "p99": 361.4,
+   "max": 361.4,
+   "busy": 0
+  },
+  "queue": {
+   "max": 21,
+   "refused": 0,
+   "restarts": 0
+  },
+  "refused": {},
+  "contention": {
+   "waitsOver1ms": 44,
+   "maxWaitMs": 343.7,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 4,
+   "medianCycles": 4,
+   "worstAgentP95Ms": 483.01,
+   "medianAgentP95Ms": 427.88
+  },
+  "cpuMs": {
+   "engine": 187,
+   "agents": 185
+  },
+  "rssMb": {
+   "engine": 160,
+   "agents": 2563
+  },
+  "correct": true,
+  "check": {
+   "holds": 82,
+   "forwards": 82,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "main+batch",
+  "agents": 20,
+  "workload": "steady",
+  "slowMs": 5,
+  "perSecond": 78,
+  "admittedPerSecond": 78,
+  "admitMs": {
+   "p50": 18.45,
+   "p95": 50.41,
+   "p99": 50.8,
+   "max": 50.9
+  },
+  "settleMs": {
+   "p50": 18.47,
+   "p99": 49.62
+  },
+  "loopMs": {
+   "p99": 34.1,
+   "max": 34.2
+  },
+  "streamLateMs": {
+   "p99": 30.1,
+   "max": 30.6
+  },
+  "pingMs": {
+   "p50": 3.06,
+   "p99": 20.84,
+   "max": 33.6
+  },
+  "cancelMs": {
+   "p50": 43.64,
+   "max": 47.6
+  },
+  "otherWritesMs": {
+   "p99": 22.9,
+   "max": 22.9,
+   "busy": 0
+  },
+  "queue": {
+   "max": 20,
+   "refused": 0
+  },
+  "refused": {},
+  "contention": {
+   "waitsOver1ms": 0,
+   "maxWaitMs": 0.2,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 15,
+   "medianCycles": 16,
+   "worstAgentP95Ms": 50.95,
+   "medianAgentP95Ms": 50.62
+  },
+  "cpuMs": {
+   "engine": 297,
+   "agents": 313
+  },
+  "rssMb": {
+   "engine": 139,
+   "agents": 2591
+  },
+  "correct": true,
+  "check": {
+   "holds": 310,
+   "forwards": 310,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "worker+batch",
+  "agents": 20,
+  "workload": "steady",
+  "slowMs": 5,
+  "perSecond": 53,
+  "admittedPerSecond": 53,
+  "admitMs": {
+   "p50": 67.46,
+   "p95": 127.28,
+   "p99": 139.86,
+   "max": 143.4
+  },
+  "settleMs": {
+   "p50": 67.48,
+   "p99": 127.31
+  },
+  "loopMs": {
+   "p99": 65,
+   "max": 65.9
+  },
+  "streamLateMs": {
+   "p99": 58.5,
+   "max": 58.5
+  },
+  "pingMs": {
+   "p50": 34.27,
+   "p99": 50.3,
+   "max": 50.3
+  },
+  "cancelMs": {
+   "p50": 61.15,
+   "max": 126.3
+  },
+  "otherWritesMs": {
+   "p99": 64.6,
+   "max": 64.6,
+   "busy": 0
+  },
+  "queue": {
+   "max": 20,
+   "refused": 0,
+   "restarts": 0
+  },
+  "refused": {},
+  "contention": {
+   "waitsOver1ms": 75,
+   "maxWaitMs": 44.3,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 9,
+   "medianCycles": 11,
+   "worstAgentP95Ms": 143.44,
+   "medianAgentP95Ms": 127.11
+  },
+  "cpuMs": {
+   "engine": 391,
+   "agents": 702
+  },
+  "rssMb": {
+   "engine": 169,
+   "agents": 2590
+  },
+  "correct": true,
+  "check": {
+   "holds": 210,
+   "forwards": 210,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "direct",
+  "agents": 20,
+  "workload": "burst",
+  "slowMs": 5,
+  "perSecond": 80,
+  "admittedPerSecond": 79,
+  "admitMs": {
+   "p50": 6.13,
+   "p95": 1423.7,
+   "p99": 1974.01,
+   "max": 2926
+  },
+  "settleMs": {
+   "p50": 2.07,
+   "p99": 206.17
+  },
+  "loopMs": {
+   "p99": 64.6,
+   "max": 97.3
+  },
+  "streamLateMs": {
+   "p99": 76.7,
+   "max": 77.2
+  },
+  "pingMs": {
+   "p50": 2.75,
+   "p99": 96.64,
+   "max": 96.6
+  },
+  "cancelMs": {
+   "p50": 0.12,
+   "max": 123.8
+  },
+  "otherWritesMs": {
+   "p99": 96.1,
+   "max": 96.1,
+   "busy": 0
+  },
+  "queue": null,
+  "refused": {
+   "busy": 3
+  },
+  "contention": {
+   "waitsOver1ms": 122,
+   "maxWaitMs": 1960,
+   "busyErrors": 3
+  },
+  "fairness": {
+   "slowestAgentCycles": 2,
+   "medianCycles": 3,
+   "worstAgentP95Ms": 2925.96,
+   "medianAgentP95Ms": 1634.63
+  },
+  "cpuMs": {
+   "engine": 157,
+   "agents": 390
+  },
+  "rssMb": {
+   "engine": 133,
+   "agents": 2593
+  },
+  "correct": true,
+  "check": {
+   "holds": 317,
+   "forwards": 317,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "main",
+  "agents": 20,
+  "workload": "burst",
+  "slowMs": 5,
+  "perSecond": 28,
+  "admittedPerSecond": 28,
+  "admitMs": {
+   "p50": 729.54,
+   "p95": 1796.27,
+   "p99": 1857.6,
+   "max": 1873.3
+  },
+  "settleMs": {
+   "p50": 293.76,
+   "p99": 375.25
+  },
+  "loopMs": {
+   "p99": 496.2,
+   "max": 946.3
+  },
+  "streamLateMs": {
+   "p99": 925.8,
+   "max": 925.8
+  },
+  "pingMs": {
+   "p50": 2.81,
+   "p99": 776.59,
+   "max": 776.6
+  },
+  "cancelMs": {
+   "p50": 16.89,
+   "max": 246
+  },
+  "otherWritesMs": {
+   "p99": 23.7,
+   "max": 23.7,
+   "busy": 0
+  },
+  "queue": {
+   "max": 0,
+   "refused": 0
+  },
+  "refused": {},
+  "contention": {
+   "waitsOver1ms": 0,
+   "maxWaitMs": 0.1,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 1,
+   "medianCycles": 1,
+   "worstAgentP95Ms": 1873.31,
+   "medianAgentP95Ms": 1314.99
+  },
+  "cpuMs": {
+   "engine": 297,
+   "agents": 659
+  },
+  "rssMb": {
+   "engine": 138,
+   "agents": 2565
+  },
+  "correct": true,
+  "check": {
+   "holds": 110,
+   "forwards": 110,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "worker",
+  "agents": 20,
+  "workload": "burst",
+  "slowMs": 5,
+  "perSecond": 25,
+  "admittedPerSecond": 25,
+  "admitMs": {
+   "p50": 1693.22,
+   "p95": 1696.28,
+   "p99": 1696.65,
+   "max": 1696.6
+  },
+  "settleMs": {
+   "p50": 405.62,
+   "p99": 914.22
+  },
+  "loopMs": {
+   "p99": 347.1,
+   "max": 1674.6
+  },
+  "streamLateMs": {
+   "p99": 1662,
+   "max": 1662
+  },
+  "pingMs": {
+   "p50": 1.67,
+   "p99": 344.08,
+   "max": 344.1
+  },
+  "cancelMs": {
+   "p50": 696.06,
+   "max": 1680.9
+  },
+  "otherWritesMs": {
+   "p99": 1660.5,
+   "max": 1660.5,
+   "busy": 0
+  },
+  "queue": {
+   "max": 101,
+   "refused": 0,
+   "restarts": 0
+  },
+  "refused": {},
+  "contention": {
+   "waitsOver1ms": 31,
+   "maxWaitMs": 1641.9,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 1,
+   "medianCycles": 1,
+   "worstAgentP95Ms": 1696.65,
+   "medianAgentP95Ms": 1696.03
+  },
+  "cpuMs": {
+   "engine": 250,
+   "agents": 282
+  },
+  "rssMb": {
+   "engine": 161,
+   "agents": 2564
+  },
+  "correct": true,
+  "check": {
+   "holds": 100,
+   "forwards": 100,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "main+batch",
+  "agents": 20,
+  "workload": "burst",
+  "slowMs": 5,
+  "perSecond": 125,
+  "admittedPerSecond": 125,
+  "admitMs": {
+   "p50": 49.01,
+   "p95": 82.96,
+   "p99": 83.52,
+   "max": 83.9
+  },
+  "settleMs": {
+   "p50": 30.86,
+   "p99": 47.22
+  },
+  "loopMs": {
+   "p99": 34.2,
+   "max": 38.1
+  },
+  "streamLateMs": {
+   "p99": 32.5,
+   "max": 36
+  },
+  "pingMs": {
+   "p50": 2.7,
+   "p99": 20.74,
+   "max": 33.7
+  },
+  "cancelMs": {
+   "p50": 15.62,
+   "max": 46.3
+  },
+  "otherWritesMs": {
+   "p99": 21.4,
+   "max": 21.4,
+   "busy": 0
+  },
+  "queue": {
+   "max": 100,
+   "refused": 0
+  },
+  "refused": {},
+  "contention": {
+   "waitsOver1ms": 0,
+   "maxWaitMs": 0.1,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 5,
+   "medianCycles": 5,
+   "worstAgentP95Ms": 83.8,
+   "medianAgentP95Ms": 75.45
+  },
+  "cpuMs": {
+   "engine": 531,
+   "agents": 1794
+  },
+  "rssMb": {
+   "engine": 142,
+   "agents": 2597
+  },
+  "correct": true,
+  "check": {
+   "holds": 500,
+   "forwards": 500,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "worker+batch",
+  "agents": 20,
+  "workload": "burst",
+  "slowMs": 5,
+  "perSecond": 93,
+  "admittedPerSecond": 93,
+  "admitMs": {
+   "p50": 97.5,
+   "p95": 142.58,
+   "p99": 143.1,
+   "max": 143.3
+  },
+  "settleMs": {
+   "p50": 121.28,
+   "p99": 126.74
+  },
+  "loopMs": {
+   "p99": 65.2,
+   "max": 79
+  },
+  "streamLateMs": {
+   "p99": 56.4,
+   "max": 58.9
+  },
+  "pingMs": {
+   "p50": 19.6,
+   "p99": 52.39,
+   "max": 52.4
+  },
+  "cancelMs": {
+   "p50": 57.13,
+   "max": 125.1
+  },
+  "otherWritesMs": {
+   "p99": 75.4,
+   "max": 75.4,
+   "busy": 0
+  },
+  "queue": {
+   "max": 100,
+   "refused": 0,
+   "restarts": 0
+  },
+  "refused": {},
+  "contention": {
+   "waitsOver1ms": 59,
+   "maxWaitMs": 57.6,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 3,
+   "medianCycles": 4,
+   "worstAgentP95Ms": 143.34,
+   "medianAgentP95Ms": 142.68
+  },
+  "cpuMs": {
+   "engine": 563,
+   "agents": 1343
+  },
+  "rssMb": {
+   "engine": 179,
+   "agents": 2594
+  },
+  "correct": true,
+  "check": {
+   "holds": 370,
+   "forwards": 370,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "direct",
+  "agents": 20,
+  "workload": "overload",
+  "slowMs": 5,
+  "perSecond": 237,
+  "admittedPerSecond": 230,
+  "admitMs": {
+   "p50": 2.04,
+   "p95": 5.05,
+   "p99": 2273.53,
+   "max": 2273.6
+  },
+  "settleMs": {
+   "p50": 2.03,
+   "p99": 5.91
+  },
+  "loopMs": {
+   "p99": 886,
+   "max": 2258.6
+  },
+  "streamLateMs": {
+   "p99": 2253.8,
+   "max": 2253.8
+  },
+  "pingMs": {
+   "p50": 782.74,
+   "p99": 2258.25,
+   "max": 2258.3
+  },
+  "cancelMs": {
+   "p50": 2.25,
+   "max": 2.2
+  },
+  "otherWritesMs": {
+   "p99": 2257.8,
+   "max": 2257.8,
+   "busy": 1
+  },
+  "queue": null,
+  "refused": {
+   "busy": 27
+  },
+  "contention": {
+   "waitsOver1ms": 16,
+   "maxWaitMs": 2253.9,
+   "busyErrors": 29
+  },
+  "fairness": {
+   "slowestAgentCycles": 2,
+   "medianCycles": 2,
+   "worstAgentP95Ms": 2273.62,
+   "medianAgentP95Ms": 2273.53
+  },
+  "cpuMs": {
+   "engine": 15,
+   "agents": 721
+  },
+  "rssMb": {
+   "engine": 131,
+   "agents": 2594
+  },
+  "correct": true,
+  "check": {
+   "holds": 921,
+   "forwards": 921,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "main",
+  "agents": 20,
+  "workload": "overload",
+  "slowMs": 5,
+  "perSecond": 29,
+  "admittedPerSecond": 29,
+  "admitMs": {
+   "p50": 325.09,
+   "p95": 339.84,
+   "p99": 341.87,
+   "max": 346.6
+  },
+  "settleMs": {
+   "p50": 325.91,
+   "p99": 343.02
+  },
+  "loopMs": {
+   "p99": 342.1,
+   "max": 342.1
+  },
+  "streamLateMs": {
+   "p99": 325.1,
+   "max": 325.1
+  },
+  "pingMs": {
+   "p50": 312.86,
+   "p99": 315.25,
+   "max": 315.3
+  },
+  "cancelMs": {
+   "p50": 322.97,
+   "max": 323
+  },
+  "otherWritesMs": {
+   "p99": 23,
+   "max": 23,
+   "busy": 0
+  },
+  "queue": {
+   "max": 0,
+   "refused": 0
+  },
+  "refused": {},
+  "contention": {
+   "waitsOver1ms": 0,
+   "maxWaitMs": 0.1,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 5,
+   "medianCycles": 6,
+   "worstAgentP95Ms": 346.64,
+   "medianAgentP95Ms": 328.9
+  },
+  "cpuMs": {
+   "engine": 78,
+   "agents": 111
+  },
+  "rssMb": {
+   "engine": 135,
+   "agents": 2564
+  },
+  "correct": true,
+  "check": {
+   "holds": 117,
+   "forwards": 117,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "worker",
+  "agents": 20,
+  "workload": "overload",
+  "slowMs": 5,
+  "perSecond": 22,
+  "admittedPerSecond": 22,
+  "admitMs": {
+   "p50": 410.35,
+   "p95": 756.28,
+   "p99": 834.43,
+   "max": 834.4
+  },
+  "settleMs": {
+   "p50": 404.97,
+   "p99": 834.34
+  },
+  "loopMs": {
+   "p99": 357.8,
+   "max": 359.4
+  },
+  "streamLateMs": {
+   "p99": 343.5,
+   "max": 343.5
+  },
+  "pingMs": {
+   "p50": 18.42,
+   "p99": 350.72,
+   "max": 350.7
+  },
+  "cancelMs": {
+   "p50": 424.42,
+   "max": 541.8
+  },
+  "otherWritesMs": {
+   "p99": 356.8,
+   "max": 356.8,
+   "busy": 0
+  },
+  "queue": {
+   "max": 21,
+   "refused": 0,
+   "restarts": 0
+  },
+  "refused": {},
+  "contention": {
+   "waitsOver1ms": 35,
+   "maxWaitMs": 338.7,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 4,
+   "medianCycles": 4,
+   "worstAgentP95Ms": 834.43,
+   "medianAgentP95Ms": 587.89
+  },
+  "cpuMs": {
+   "engine": 93,
+   "agents": 748
+  },
+  "rssMb": {
+   "engine": 159,
+   "agents": 2561
+  },
+  "correct": true,
+  "check": {
+   "holds": 88,
+   "forwards": 88,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "main+batch",
+  "agents": 20,
+  "workload": "overload",
+  "slowMs": 5,
+  "perSecond": 269,
+  "admittedPerSecond": 269,
+  "admitMs": {
+   "p50": 31.08,
+   "p95": 47.17,
+   "p99": 51.14,
+   "max": 51.5
+  },
+  "settleMs": {
+   "p50": 31.01,
+   "p99": 48.15
+  },
+  "loopMs": {
+   "p99": 33.1,
+   "max": 34.1
+  },
+  "streamLateMs": {
+   "p99": 31,
+   "max": 33.2
+  },
+  "pingMs": {
+   "p50": 3.31,
+   "p99": 20.59,
+   "max": 23.2
+  },
+  "cancelMs": {
+   "p50": 44.74,
+   "max": 47.6
+  },
+  "otherWritesMs": {
+   "p99": 23.9,
+   "max": 23.9,
+   "busy": 0
+  },
+  "queue": {
+   "max": 21,
+   "refused": 0
+  },
+  "refused": {},
+  "contention": {
+   "waitsOver1ms": 0,
+   "maxWaitMs": 0.1,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 50,
+   "medianCycles": 54,
+   "worstAgentP95Ms": 48.13,
+   "medianAgentP95Ms": 47.17
+  },
+  "cpuMs": {
+   "engine": 734,
+   "agents": 3407
+  },
+  "rssMb": {
+   "engine": 143,
+   "agents": 2593
+  },
+  "correct": true,
+  "check": {
+   "holds": 1075,
+   "forwards": 1075,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "worker+batch",
+  "agents": 20,
+  "workload": "overload",
+  "slowMs": 5,
+  "perSecond": 116,
+  "admittedPerSecond": 116,
+  "admitMs": {
+   "p50": 62.53,
+   "p95": 125.53,
+   "p99": 171.54,
+   "max": 171.7
+  },
+  "settleMs": {
+   "p50": 62.34,
+   "p99": 171.63
+  },
+  "loopMs": {
+   "p99": 63,
+   "max": 64.9
+  },
+  "streamLateMs": {
+   "p99": 56.7,
+   "max": 56.8
+  },
+  "pingMs": {
+   "p50": 34.56,
+   "p99": 52.91,
+   "max": 52.9
+  },
+  "cancelMs": {
+   "p50": 30.9,
+   "max": 171.4
+  },
+  "otherWritesMs": {
+   "p99": 63.8,
+   "max": 63.8,
+   "busy": 0
+  },
+  "queue": {
+   "max": 21,
+   "refused": 0,
+   "restarts": 0
+  },
+  "refused": {},
+  "contention": {
+   "waitsOver1ms": 58,
+   "maxWaitMs": 44.1,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 20,
+   "medianCycles": 23,
+   "worstAgentP95Ms": 126.65,
+   "medianAgentP95Ms": 125.11
+  },
+  "cpuMs": {
+   "engine": 407,
+   "agents": 735
+  },
+  "rssMb": {
+   "engine": 183,
+   "agents": 2593
+  },
+  "correct": true,
+  "check": {
+   "holds": 463,
+   "forwards": 463,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "direct",
+  "agents": 20,
+  "workload": "steady",
+  "slowMs": 20,
+  "perSecond": 23,
+  "admittedPerSecond": 21,
+  "admitMs": {
+   "p50": 82.85,
+   "p95": 2256.81,
+   "p99": 2256.84,
+   "max": 2256.8
+  },
+  "settleMs": {
+   "p50": 79.99,
+   "p99": 2460.39
+  },
+  "loopMs": {
+   "p99": 310.1,
+   "max": 583.5
+  },
+  "streamLateMs": {
+   "p99": 563.1,
+   "max": 563.1
+  },
+  "pingMs": {
+   "p50": 47.87,
+   "p99": 554.07,
+   "max": 554.1
+  },
+  "cancelMs": {
+   "p50": 0.15,
+   "max": 137.2
+  },
+  "otherWritesMs": {
+   "p99": 580.8,
+   "max": 580.8,
+   "busy": 0
+  },
+  "queue": null,
+  "refused": {
+   "busy": 7
+  },
+  "contention": {
+   "waitsOver1ms": 161,
+   "maxWaitMs": 2068.6,
+   "busyErrors": 8
+  },
+  "fairness": {
+   "slowestAgentCycles": 2,
+   "medianCycles": 5,
+   "worstAgentP95Ms": 2256.84,
+   "medianAgentP95Ms": 1746.44
+  },
+  "cpuMs": {
+   "engine": 46,
+   "agents": 499
+  },
+  "rssMb": {
+   "engine": 133,
+   "agents": 2585
+  },
+  "correct": true,
+  "check": {
+   "holds": 85,
+   "forwards": 85,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "main",
+  "agents": 20,
+  "workload": "steady",
+  "slowMs": 20,
+  "perSecond": 15,
+  "admittedPerSecond": 15,
+  "admitMs": {
+   "p50": 489.52,
+   "p95": 622.1,
+   "p99": 684.43,
+   "max": 684.4
+  },
+  "settleMs": {
+   "p50": 406.06,
+   "p99": 633.21
+  },
+  "loopMs": {
+   "p99": 649.1,
+   "max": 649.1
+  },
+  "streamLateMs": {
+   "p99": 628.9,
+   "max": 628.9
+  },
+  "pingMs": {
+   "p50": 404.01,
+   "p99": 620.47,
+   "max": 620.5
+  },
+  "cancelMs": {
+   "p50": 353.37,
+   "max": 353.4
+  },
+  "otherWritesMs": {
+   "p99": 38.9,
+   "max": 38.9,
+   "busy": 0
+  },
+  "queue": {
+   "max": 0,
+   "refused": 0
+  },
+  "refused": {},
+  "contention": {
+   "waitsOver1ms": 0,
+   "maxWaitMs": 0.1,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 2,
+   "medianCycles": 3,
+   "worstAgentP95Ms": 684.43,
+   "medianAgentP95Ms": 551.76
+  },
+  "cpuMs": {
+   "engine": 32,
+   "agents": 376
+  },
+  "rssMb": {
+   "engine": 134,
+   "agents": 2560
+  },
+  "correct": true,
+  "check": {
+   "holds": 59,
+   "forwards": 59,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "worker",
+  "agents": 20,
+  "workload": "steady",
+  "slowMs": 20,
+  "perSecond": 14,
+  "admittedPerSecond": 14,
+  "admitMs": {
+   "p50": 735.33,
+   "p95": 906.29,
+   "p99": 906.4,
+   "max": 906.4
+  },
+  "settleMs": {
+   "p50": 749.14,
+   "p99": 938.4
+  },
+  "loopMs": {
+   "p99": 689.4,
+   "max": 693.1
+  },
+  "streamLateMs": {
+   "p99": 696.5,
+   "max": 696.5
+  },
+  "pingMs": {
+   "p50": 80.02,
+   "p99": 685.12,
+   "max": 685.1
+  },
+  "cancelMs": {
+   "p50": 740.46,
+   "max": 740.5
+  },
+  "otherWritesMs": {
+   "p99": 690.1,
+   "max": 690.1,
+   "busy": 0
+  },
+  "queue": {
+   "max": 21,
+   "refused": 0,
+   "restarts": 0
+  },
+  "refused": {},
+  "contention": {
+   "waitsOver1ms": 22,
+   "maxWaitMs": 654.5,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 2,
+   "medianCycles": 3,
+   "worstAgentP95Ms": 906.4,
+   "medianAgentP95Ms": 757.51
+  },
+  "cpuMs": {
+   "engine": 141,
+   "agents": 325
+  },
+  "rssMb": {
+   "engine": 157,
+   "agents": 2561
+  },
+  "correct": true,
+  "check": {
+   "holds": 57,
+   "forwards": 57,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "main+batch",
+  "agents": 20,
+  "workload": "steady",
+  "slowMs": 20,
+  "perSecond": 54,
+  "admittedPerSecond": 54,
+  "admitMs": {
+   "p50": 80.69,
+   "p95": 82.5,
+   "p99": 82.67,
+   "max": 82.7
+  },
+  "settleMs": {
+   "p50": 80.52,
+   "p99": 96.94
+  },
+  "loopMs": {
+   "p99": 64.6,
+   "max": 67.2
+  },
+  "streamLateMs": {
+   "p99": 57.1,
+   "max": 57.1
+  },
+  "pingMs": {
+   "p50": 33.95,
+   "p99": 50.88,
+   "max": 50.9
+  },
+  "cancelMs": {
+   "p50": 93.79,
+   "max": 94.1
+  },
+  "otherWritesMs": {
+   "p99": 36.6,
+   "max": 36.6,
+   "busy": 0
+  },
+  "queue": {
+   "max": 20,
+   "refused": 0
+  },
+  "refused": {},
+  "contention": {
+   "waitsOver1ms": 0,
+   "maxWaitMs": 0.2,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 10,
+   "medianCycles": 11,
+   "worstAgentP95Ms": 82.73,
+   "medianAgentP95Ms": 82.5
+  },
+  "cpuMs": {
+   "engine": 234,
+   "agents": 923
+  },
+  "rssMb": {
+   "engine": 140,
+   "agents": 2592
+  },
+  "correct": true,
+  "check": {
+   "holds": 214,
+   "forwards": 214,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "worker+batch",
+  "agents": 20,
+  "workload": "steady",
+  "slowMs": 20,
+  "perSecond": 34,
+  "admittedPerSecond": 34,
+  "admitMs": {
+   "p50": 128.14,
+   "p95": 157.38,
+   "p99": 158.62,
+   "max": 158.8
+  },
+  "settleMs": {
+   "p50": 217.56,
+   "p99": 249.89
+  },
+  "loopMs": {
+   "p99": 125,
+   "max": 125.1
+  },
+  "streamLateMs": {
+   "p99": 105.1,
+   "max": 105.1
+  },
+  "pingMs": {
+   "p50": 81.35,
+   "p99": 97.87,
+   "max": 97.9
+  },
+  "cancelMs": {
+   "p50": 216.92,
+   "max": 217.2
+  },
+  "otherWritesMs": {
+   "p99": 123.8,
+   "max": 123.8,
+   "busy": 0
+  },
+  "queue": {
+   "max": 21,
+   "refused": 0,
+   "restarts": 0
+  },
+  "refused": {},
+  "contention": {
+   "waitsOver1ms": 42,
+   "maxWaitMs": 90.1,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 6,
+   "medianCycles": 7,
+   "worstAgentP95Ms": 158.8,
+   "medianAgentP95Ms": 157.17
+  },
+  "cpuMs": {
+   "engine": 282,
+   "agents": 720
+  },
+  "rssMb": {
+   "engine": 163,
+   "agents": 2569
+  },
+  "correct": true,
+  "check": {
+   "holds": 137,
+   "forwards": 137,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "direct",
+  "agents": 20,
+  "workload": "burst",
+  "slowMs": 20,
+  "perSecond": 55,
+  "admittedPerSecond": 52,
+  "admitMs": {
+   "p50": 6.93,
+   "p95": 2349.22,
+   "p99": 4610.45,
+   "max": 4734.6
+  },
+  "settleMs": {
+   "p50": 2.08,
+   "p99": 346.01
+  },
+  "loopMs": {
+   "p99": 95.6,
+   "max": 97.9
+  },
+  "streamLateMs": {
+   "p99": 90.7,
+   "max": 102.9
+  },
+  "pingMs": {
+   "p50": 34,
+   "p99": 95.16,
+   "max": 95.2
+  },
+  "cancelMs": {
+   "p50": 0.11,
+   "max": 2.4
+  },
+  "otherWritesMs": {
+   "p99": 96.7,
+   "max": 96.7,
+   "busy": 0
+  },
+  "queue": null,
+  "refused": {
+   "busy": 12
+  },
+  "contention": {
+   "waitsOver1ms": 87,
+   "maxWaitMs": 2260.6,
+   "busyErrors": 13
+  },
+  "fairness": {
+   "slowestAgentCycles": 1,
+   "medianCycles": 2,
+   "worstAgentP95Ms": 4734.56,
+   "medianAgentP95Ms": 2272.15
+  },
+  "cpuMs": {
+   "engine": 93,
+   "agents": 641
+  },
+  "rssMb": {
+   "engine": 133,
+   "agents": 2588
+  },
+  "correct": true,
+  "check": {
+   "holds": 208,
+   "forwards": 208,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "main",
+  "agents": 20,
+  "workload": "burst",
+  "slowMs": 20,
+  "perSecond": 25,
+  "admittedPerSecond": 25,
+  "admitMs": {
+   "p50": 1814.79,
+   "p95": 3459.16,
+   "p99": 3956.6,
+   "max": 3956.6
+  },
+  "settleMs": {
+   "p50": 620.94,
+   "p99": 1059.85
+  },
+  "loopMs": {
+   "p99": 1203.8,
+   "max": 1244.7
+  },
+  "streamLateMs": {
+   "p99": 1223,
+   "max": 1223
+  },
+  "pingMs": {
+   "p50": 34.1,
+   "p99": 1215.84,
+   "max": 1215.8
+  },
+  "cancelMs": {
+   "p50": 31.61,
+   "max": 31.6
+  },
+  "otherWritesMs": {
+   "p99": 38.4,
+   "max": 38.4,
+   "busy": 0
+  },
+  "queue": {
+   "max": 0,
+   "refused": 0
+  },
+  "refused": {},
+  "contention": {
+   "waitsOver1ms": 0,
+   "maxWaitMs": 0.1,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 1,
+   "medianCycles": 1,
+   "worstAgentP95Ms": 3956.6,
+   "medianAgentP95Ms": 3116.76
+  },
+  "cpuMs": {
+   "engine": 297,
+   "agents": 859
+  },
+  "rssMb": {
+   "engine": 132,
+   "agents": 2541
+  },
+  "correct": true,
+  "check": {
+   "holds": 100,
+   "forwards": 100,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "worker",
+  "agents": 20,
+  "workload": "burst",
+  "slowMs": 20,
+  "perSecond": 25,
+  "admittedPerSecond": 25,
+  "admitMs": {
+   "p50": 2335.37,
+   "p95": 3235.07,
+   "p99": 3235.58,
+   "max": 3235.6
+  },
+  "settleMs": {
+   "p50": 762.71,
+   "p99": 1484.18
+  },
+  "loopMs": {
+   "p99": 901.3,
+   "max": 2277.5
+  },
+  "streamLateMs": {
+   "p99": 2276.1,
+   "max": 2276.1
+  },
+  "pingMs": {
+   "p50": 34.08,
+   "p99": 2272.21,
+   "max": 2272.2
+  },
+  "cancelMs": {
+   "p50": 80.15,
+   "max": 80.2
+  },
+  "otherWritesMs": {
+   "p99": 2271.6,
+   "max": 2271.6,
+   "busy": 1
+  },
+  "queue": {
+   "max": 100,
+   "refused": 0,
+   "restarts": 0
+  },
+  "refused": {},
+  "contention": {
+   "waitsOver1ms": 32,
+   "maxWaitMs": 865.2,
+   "busyErrors": 1
+  },
+  "fairness": {
+   "slowestAgentCycles": 1,
+   "medianCycles": 1,
+   "worstAgentP95Ms": 3235.58,
+   "medianAgentP95Ms": 3234.52
+  },
+  "cpuMs": {
+   "engine": 187,
+   "agents": 577
+  },
+  "rssMb": {
+   "engine": 150,
+   "agents": 2524
+  },
+  "correct": true,
+  "check": {
+   "holds": 100,
+   "forwards": 100,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "main+batch",
+  "agents": 20,
+  "workload": "burst",
+  "slowMs": 20,
+  "perSecond": 100,
+  "admittedPerSecond": 100,
+  "admitMs": {
+   "p50": 95.47,
+   "p95": 159.6,
+   "p99": 216.99,
+   "max": 217.3
+  },
+  "settleMs": {
+   "p50": 62.15,
+   "p99": 82.49
+  },
+  "loopMs": {
+   "p99": 68.6,
+   "max": 81.9
+  },
+  "streamLateMs": {
+   "p99": 60,
+   "max": 60
+  },
+  "pingMs": {
+   "p50": 34,
+   "p99": 50.25,
+   "max": 50.3
+  },
+  "cancelMs": {
+   "p50": 33.9,
+   "max": 91.8
+  },
+  "otherWritesMs": {
+   "p99": 39.2,
+   "max": 39.2,
+   "busy": 0
+  },
+  "queue": {
+   "max": 100,
+   "refused": 0
+  },
+  "refused": {},
+  "contention": {
+   "waitsOver1ms": 0,
+   "maxWaitMs": 0.1,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 4,
+   "medianCycles": 4,
+   "worstAgentP95Ms": 217.3,
+   "medianAgentP95Ms": 159.8
+  },
+  "cpuMs": {
+   "engine": 156,
+   "agents": 610
+  },
+  "rssMb": {
+   "engine": 142,
+   "agents": 2595
+  },
+  "correct": true,
+  "check": {
+   "holds": 400,
+   "forwards": 400,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "worker+batch",
+  "agents": 20,
+  "workload": "burst",
+  "slowMs": 20,
+  "perSecond": 75,
+  "admittedPerSecond": 75,
+  "admitMs": {
+   "p50": 160.34,
+   "p95": 163.23,
+   "p99": 163.82,
+   "max": 164.1
+  },
+  "settleMs": {
+   "p50": 217.12,
+   "p99": 330.46
+  },
+  "loopMs": {
+   "p99": 123.3,
+   "max": 127.2
+  },
+  "streamLateMs": {
+   "p99": 122,
+   "max": 122
+  },
+  "pingMs": {
+   "p50": 33.87,
+   "p99": 116.18,
+   "max": 116.2
+  },
+  "cancelMs": {
+   "p50": 155.05,
+   "max": 218
+  },
+  "otherWritesMs": {
+   "p99": 122.6,
+   "max": 122.6,
+   "busy": 0
+  },
+  "queue": {
+   "max": 100,
+   "refused": 0,
+   "restarts": 0
+  },
+  "refused": {},
+  "contention": {
+   "waitsOver1ms": 54,
+   "maxWaitMs": 91.7,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 3,
+   "medianCycles": 3,
+   "worstAgentP95Ms": 164.11,
+   "medianAgentP95Ms": 163.18
+  },
+  "cpuMs": {
+   "engine": 546,
+   "agents": 809
+  },
+  "rssMb": {
+   "engine": 175,
+   "agents": 2592
+  },
+  "correct": true,
+  "check": {
+   "holds": 300,
+   "forwards": 300,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "direct",
+  "agents": 20,
+  "workload": "overload",
+  "slowMs": 20,
+  "perSecond": 236,
+  "admittedPerSecond": 229,
+  "admitMs": {
+   "p50": 2.05,
+   "p95": 5.03,
+   "p99": 2254.14,
+   "max": 2255.4
+  },
+  "settleMs": {
+   "p50": 2.03,
+   "p99": 5.85
+  },
+  "loopMs": {
+   "p99": 2256.5,
+   "max": 2256.5
+  },
+  "streamLateMs": {
+   "p99": 2264.5,
+   "max": 2264.5
+  },
+  "pingMs": {
+   "p50": 1742.22,
+   "p99": 2255.95,
+   "max": 2255.9
+  },
+  "cancelMs": {
+   "p50": 2.42,
+   "max": 2.4
+  },
+  "otherWritesMs": {
+   "p99": 2255.2,
+   "max": 2255.2,
+   "busy": 1
+  },
+  "queue": null,
+  "refused": {
+   "busy": 28
+  },
+  "contention": {
+   "waitsOver1ms": 16,
+   "maxWaitMs": 2251,
+   "busyErrors": 31
+  },
+  "fairness": {
+   "slowestAgentCycles": 2,
+   "medianCycles": 2,
+   "worstAgentP95Ms": 2255.4,
+   "medianAgentP95Ms": 2254.14
+  },
+  "cpuMs": {
+   "engine": 31,
+   "agents": 594
+  },
+  "rssMb": {
+   "engine": 131,
+   "agents": 2591
+  },
+  "correct": true,
+  "check": {
+   "holds": 916,
+   "forwards": 916,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "main",
+  "agents": 20,
+  "workload": "overload",
+  "slowMs": 20,
+  "perSecond": 16,
+  "admittedPerSecond": 16,
+  "admitMs": {
+   "p50": 650.75,
+   "p95": 654.07,
+   "p99": 656.73,
+   "max": 656.7
+  },
+  "settleMs": {
+   "p50": 651.78,
+   "p99": 684.38
+  },
+  "loopMs": {
+   "p99": 684.2,
+   "max": 684.2
+  },
+  "streamLateMs": {
+   "p99": 664,
+   "max": 664
+  },
+  "pingMs": {
+   "p50": 623.87,
+   "p99": 624.39,
+   "max": 624.4
+  },
+  "cancelMs": {
+   "p50": 683.85,
+   "max": 683.8
+  },
+  "otherWritesMs": {
+   "p99": 38.2,
+   "max": 38.2,
+   "busy": 0
+  },
+  "queue": {
+   "max": 0,
+   "refused": 0
+  },
+  "refused": {},
+  "contention": {
+   "waitsOver1ms": 0,
+   "maxWaitMs": 0.1,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 2,
+   "medianCycles": 3,
+   "worstAgentP95Ms": 656.73,
+   "medianAgentP95Ms": 653.04
+  },
+  "cpuMs": {
+   "engine": 188,
+   "agents": 109
+  },
+  "rssMb": {
+   "engine": 134,
+   "agents": 2557
+  },
+  "correct": true,
+  "check": {
+   "holds": 64,
+   "forwards": 64,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "worker",
+  "agents": 20,
+  "workload": "overload",
+  "slowMs": 20,
+  "perSecond": 14,
+  "admittedPerSecond": 14,
+  "admitMs": {
+   "p50": 747.94,
+   "p95": 1264.24,
+   "p99": 1571.44,
+   "max": 1571.4
+  },
+  "settleMs": {
+   "p50": 748.79,
+   "p99": 1467.59
+  },
+  "loopMs": {
+   "p99": 686.3,
+   "max": 691.5
+  },
+  "streamLateMs": {
+   "p99": 697,
+   "max": 697
+  },
+  "pingMs": {
+   "p50": 33.44,
+   "p99": 689.81,
+   "max": 689.8
+  },
+  "cancelMs": {
+   "p50": 960.45,
+   "max": 960.4
+  },
+  "otherWritesMs": {
+   "p99": 689.3,
+   "max": 689.3,
+   "busy": 0
+  },
+  "queue": {
+   "max": 21,
+   "refused": 0,
+   "restarts": 0
+  },
+  "refused": {},
+  "contention": {
+   "waitsOver1ms": 23,
+   "maxWaitMs": 654.3,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 2,
+   "medianCycles": 3,
+   "worstAgentP95Ms": 1571.44,
+   "medianAgentP95Ms": 930.91
+  },
+  "cpuMs": {
+   "engine": 173,
+   "agents": 498
+  },
+  "rssMb": {
+   "engine": 157,
+   "agents": 2556
+  },
+  "correct": true,
+  "check": {
+   "holds": 55,
+   "forwards": 55,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "main+batch",
+  "agents": 20,
+  "workload": "overload",
+  "slowMs": 20,
+  "perSecond": 136,
+  "admittedPerSecond": 136,
+  "admitMs": {
+   "p50": 62.07,
+   "p95": 64.56,
+   "p99": 99.48,
+   "max": 99.7
+  },
+  "settleMs": {
+   "p50": 62,
+   "p99": 67.01
+  },
+  "loopMs": {
+   "p99": 64.6,
+   "max": 67.2
+  },
+  "streamLateMs": {
+   "p99": 58,
+   "max": 58
+  },
+  "pingMs": {
+   "p50": 33.95,
+   "p99": 38.68,
+   "max": 38.7
+  },
+  "cancelMs": {
+   "p50": 92.97,
+   "max": 95.9
+  },
+  "otherWritesMs": {
+   "p99": 37.8,
+   "max": 37.8,
+   "busy": 0
+  },
+  "queue": {
+   "max": 21,
+   "refused": 0
+  },
+  "refused": {},
+  "contention": {
+   "waitsOver1ms": 0,
+   "maxWaitMs": 0.1,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 25,
+   "medianCycles": 27,
+   "worstAgentP95Ms": 67.16,
+   "medianAgentP95Ms": 64.44
+  },
+  "cpuMs": {
+   "engine": 250,
+   "agents": 2034
+  },
+  "rssMb": {
+   "engine": 142,
+   "agents": 2594
+  },
+  "correct": true,
+  "check": {
+   "holds": 543,
+   "forwards": 543,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "worker+batch",
+  "agents": 20,
+  "workload": "overload",
+  "slowMs": 20,
+  "perSecond": 57,
+  "admittedPerSecond": 57,
+  "admitMs": {
+   "p50": 140.89,
+   "p95": 219,
+   "p99": 328.52,
+   "max": 328.6
+  },
+  "settleMs": {
+   "p50": 141.07,
+   "p99": 328.67
+  },
+  "loopMs": {
+   "p99": 109,
+   "max": 109.3
+  },
+  "streamLateMs": {
+   "p99": 108,
+   "max": 108
+  },
+  "pingMs": {
+   "p50": 34.14,
+   "p99": 97.87,
+   "max": 97.9
+  },
+  "cancelMs": {
+   "p50": 129.1,
+   "max": 171.3
+  },
+  "otherWritesMs": {
+   "p99": 107.7,
+   "max": 107.7,
+   "busy": 0
+  },
+  "queue": {
+   "max": 21,
+   "refused": 0,
+   "restarts": 0
+  },
+  "refused": {},
+  "contention": {
+   "waitsOver1ms": 35,
+   "maxWaitMs": 77.9,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 10,
+   "medianCycles": 11,
+   "worstAgentP95Ms": 328.62,
+   "medianAgentP95Ms": 218.04
+  },
+  "cpuMs": {
+   "engine": 32,
+   "agents": 0
+  },
+  "rssMb": {
+   "engine": 161,
+   "agents": 2569
+  },
+  "correct": true,
+  "check": {
+   "holds": 227,
+   "forwards": 227,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "main+batch",
+  "agents": 100,
+  "workload": "burst",
+  "slowMs": 0,
+  "perSecond": 625,
+  "admittedPerSecond": 419,
+  "admitMs": {
+   "p50": 39.48,
+   "p95": 84.92,
+   "p99": 96.15,
+   "max": 105.6
+  },
+  "settleMs": {
+   "p50": 9.8,
+   "p99": 27.48
+  },
+  "loopMs": {
+   "p99": 19.9,
+   "max": 23.2
+  },
+  "streamLateMs": {
+   "p99": 16.5,
+   "max": 20
+  },
+  "pingMs": {
+   "p50": 0.56,
+   "p99": 36.57,
+   "max": 44
+  },
+  "cancelMs": {
+   "p50": 0.53,
+   "max": 27.7
+  },
+  "otherWritesMs": {
+   "p99": 9.4,
+   "max": 9.4,
+   "busy": 0
+  },
+  "queue": {
+   "max": 128,
+   "refused": 689
+  },
+  "refused": {
+   "busy": 660,
+   "connection": 165
+  },
+  "contention": {
+   "waitsOver1ms": 0,
+   "maxWaitMs": 0.1,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 5,
+   "medianCycles": 5,
+   "worstAgentP95Ms": 102.39,
+   "medianAgentP95Ms": 76.9
+  },
+  "cpuMs": {
+   "engine": 1047,
+   "agents": 3300
+  },
+  "rssMb": {
+   "engine": 157,
+   "agents": 12952
+  },
+  "correct": true,
+  "check": {
+   "holds": 1675,
+   "forwards": 1675,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "worker+batch",
+  "agents": 100,
+  "workload": "burst",
+  "slowMs": 0,
+  "perSecond": 625,
+  "admittedPerSecond": 229,
+  "admitMs": {
+   "p50": 36.34,
+   "p95": 54.77,
+   "p99": 78.6,
+   "max": 99.9
+  },
+  "settleMs": {
+   "p50": 8.8,
+   "p99": 22.96
+  },
+  "loopMs": {
+   "p99": 17.3,
+   "max": 34.5
+  },
+  "streamLateMs": {
+   "p99": 28.9,
+   "max": 29.5
+  },
+  "pingMs": {
+   "p50": 0.55,
+   "p99": 24.65,
+   "max": 39
+  },
+  "cancelMs": {
+   "p50": 0.79,
+   "max": 26
+  },
+  "otherWritesMs": {
+   "p99": 28.3,
+   "max": 28.3,
+   "busy": 0
+  },
+  "queue": {
+   "max": 128,
+   "refused": 1425,
+   "restarts": 0
+  },
+  "refused": {
+   "busy": 1424,
+   "connection": 162
+  },
+  "contention": {
+   "waitsOver1ms": 15,
+   "maxWaitMs": 26,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 5,
+   "medianCycles": 5,
+   "worstAgentP95Ms": 99.25,
+   "medianAgentP95Ms": 53.53
+  },
+  "cpuMs": {
+   "engine": 688,
+   "agents": 3845
+  },
+  "rssMb": {
+   "engine": 198,
+   "agents": 12955
+  },
+  "correct": true,
+  "check": {
+   "holds": 914,
+   "forwards": 914,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "main+batch",
+  "agents": 100,
+  "workload": "overload",
+  "slowMs": 0,
+  "perSecond": 1946,
+  "admittedPerSecond": 1750,
+  "admitMs": {
+   "p50": 21.32,
+   "p95": 45.63,
+   "p99": 59.21,
+   "max": 76.1
+  },
+  "settleMs": {
+   "p50": 20.9,
+   "p99": 58.02
+  },
+  "loopMs": {
+   "p99": 35.3,
+   "max": 49
+  },
+  "streamLateMs": {
+   "p99": 33.6,
+   "max": 46.5
+  },
+  "pingMs": {
+   "p50": 9.82,
+   "p99": 38.05,
+   "max": 38
+  },
+  "cancelMs": {
+   "p50": 23.08,
+   "max": 47
+  },
+  "otherWritesMs": {
+   "p99": 12.5,
+   "max": 12.5,
+   "busy": 0
+  },
+  "queue": {
+   "max": 101,
+   "refused": 0
+  },
+  "refused": {
+   "task threshold": 787
+  },
+  "contention": {
+   "waitsOver1ms": 0,
+   "maxWaitMs": 0.1,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 71,
+   "medianCycles": 78,
+   "worstAgentP95Ms": 57.74,
+   "medianAgentP95Ms": 46.41
+  },
+  "cpuMs": {
+   "engine": 2969,
+   "agents": 13955
+  },
+  "rssMb": {
+   "engine": 162,
+   "agents": 12954
+  },
+  "correct": true,
+  "check": {
+   "holds": 6998,
+   "forwards": 6998,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ },
+ {
+  "arch": "worker+batch",
+  "agents": 100,
+  "workload": "overload",
+  "slowMs": 0,
+  "perSecond": 1754,
+  "admittedPerSecond": 1588,
+  "admitMs": {
+   "p50": 23.03,
+   "p95": 44.23,
+   "p99": 57.92,
+   "max": 111.2
+  },
+  "settleMs": {
+   "p50": 21.96,
+   "p99": 57.94
+  },
+  "loopMs": {
+   "p99": 28.5,
+   "max": 41.2
+  },
+  "streamLateMs": {
+   "p99": 25.2,
+   "max": 27.2
+  },
+  "pingMs": {
+   "p50": 5.31,
+   "p99": 34.15,
+   "max": 34.2
+  },
+  "cancelMs": {
+   "p50": 23.33,
+   "max": 49.3
+  },
+  "otherWritesMs": {
+   "p99": 33.8,
+   "max": 33.8,
+   "busy": 0
+  },
+  "queue": {
+   "max": 101,
+   "refused": 0,
+   "restarts": 0
+  },
+  "refused": {
+   "task threshold": 662
+  },
+  "contention": {
+   "waitsOver1ms": 68,
+   "maxWaitMs": 30.5,
+   "busyErrors": 0
+  },
+  "fairness": {
+   "slowestAgentCycles": 63,
+   "medianCycles": 70,
+   "worstAgentP95Ms": 53.95,
+   "medianAgentP95Ms": 44.2
+  },
+  "cpuMs": {
+   "engine": 3437,
+   "agents": 14937
+  },
+  "rssMb": {
+   "engine": 183,
+   "agents": 12933
+  },
+  "correct": true,
+  "check": {
+   "holds": 6352,
+   "forwards": 6352,
+   "left": 0,
+   "over": 0,
+   "limits": true,
+   "anomalies": 0
+  }
+ }
+]
