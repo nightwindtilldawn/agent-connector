@@ -476,6 +476,45 @@ for (const what of ["withdrawal", "account", "model", "stale sign-in", "API over
   });
 }
 
+test("withdrawing supervised consent during initialize burns the attempt without creating a session", async (t) => {
+  const f = setup(t, "provider", { id: "a".repeat(64), prompt: trialPrompt });
+  f.edit();
+  f.qualify();
+  await f.consent();
+  f.scenario.stall = true;
+  const opening = assert.rejects(f.open());
+  await setImmediate();
+  assert.deepEqual(f.methods, ["initialize"]);
+  await f.launcher.decide({ revision: f.revision(), accept: false });
+  await opening;
+  assert.equal(f.scenario.stops, 1);
+  assert.equal(f.launcher.view(true).profile?.consented, false);
+  f.scenario.stall = false;
+  await f.consent();
+  await assert.rejects(f.open());
+  assert.deepEqual(f.methods, ["initialize"]);
+  assert.equal(f.integrations.get("grok-acp"), undefined);
+});
+
+test("supervised withdrawal suppresses late chunks and cannot repeat a prompt during failed cleanup", async (t) => {
+  const f = setup(t, "provider", { id: "d".repeat(64), prompt: trialPrompt });
+  f.edit();
+  const { send, route, id } = await f.start();
+  await send(trialPrompt);
+  f.chunk("before");
+  f.scenario.stopFails = true;
+  await assert.rejects(f.launcher.decide({ revision: f.revision(), accept: false }), /cleanup/);
+  f.chunk("forbidden");
+  assert.doesNotMatch(JSON.stringify(route.workbench!.conversation!(id, 100) ?? []), /forbidden/);
+  assert.equal(f.launcher.view(true).profile?.consented, false);
+  assert.ok("error" in (await send(trialPrompt)));
+  f.scenario.stopFails = false;
+  await f.launcher.close();
+  assert.equal(f.integrations.get(route.id), undefined);
+  assert.deepEqual(f.methods, ["initialize", "session/new", "session/prompt", "session/cancel"]);
+  assert.deepEqual(f.prompts, [trialPrompt]);
+});
+
 test("a billing withdrawal during a stream cancels and retains ownership until cleanup succeeds", async (t) => {
   const f = setup(t, "provider");
   f.edit();

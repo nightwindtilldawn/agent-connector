@@ -1,7 +1,9 @@
 // Operational evidence only. An adapter can test a signed-out contract.
 // No result here supplies consent, account facts or a dispatch capability.
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync } from "node:fs";
+import { closeSync, fstatSync, lstatSync, openSync, realpathSync } from "node:fs";
+import { pathToFileURL } from "node:url";
+import { SCHEMA_VERSION } from "./migrations.ts";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { config } from "./config.ts";
@@ -14,12 +16,44 @@ import { z } from "zod";
 // create or migrate a ledger here or fall back to a disposable version floor.
 export async function withDiagnosticLedger<T>(use: (db: Db) => Promise<T>) {
   const path = join(config.dataDir, "ledger.db");
-  if (!existsSync(path)) throw Error("No current ledger.");
-  const db = new DatabaseSync(path);
+  // Refuse a runtime that treats SQLite URI filenames as literal paths.
+  // This read-only probe cannot create a file on an unsupported build.
+  const probe = new DatabaseSync("file::memory:?mode=memory", { readOnly: true });
   try {
-    return await use(db);
+    if (probe.prepare("PRAGMA database_list").get()?.file !== "") throw Error("SQLite URI open unavailable.");
   } finally {
-    db.close();
+    probe.close();
+  }
+  const target = realpathSync.native(path);
+  const before = lstatSync(path, { bigint: true });
+  if (!before.isFile() || !before.ino || before.size < 100n) throw Error("No current ledger.");
+  const unchanged = (file: typeof before) => file.isFile() && before.dev === file.dev && before.ino === file.ino && before.birthtimeNs === file.birthtimeNs;
+  const uri = pathToFileURL(target);
+  uri.searchParams.set("mode", "rw");
+  const db = new DatabaseSync(uri.href, { open: false });
+  // Keep the original identity alive across open. No deletion, repair,
+  // migration or disposable fallback if the named file changed.
+  const fd = openSync(path, "r");
+  try {
+    if (!unchanged(fstatSync(fd, { bigint: true }))) throw Error("Changed ledger.");
+    db.open();
+    try {
+      if (realpathSync.native(path) !== target || !unchanged(lstatSync(path, { bigint: true }))) throw Error("Changed ledger.");
+      // Confirm schema and write availability without keeping a transaction
+      // across the operator callback or touching operational rows.
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        if (db.prepare("PRAGMA user_version").get()?.user_version !== SCHEMA_VERSION) throw Error("Incompatible ledger.");
+        db.prepare("SELECT seq, subject, field, source_id, confirmed_at, valid_until FROM registry_observation LIMIT 0").all();
+      } finally {
+        db.exec("ROLLBACK");
+      }
+      return await use(db);
+    } finally {
+      db.close();
+    }
+  } finally {
+    closeSync(fd);
   }
 }
 
@@ -68,16 +102,26 @@ export function diagnosticQuery(d: ExecutionProfileDescriptor, generation: strin
   );
 }
 
-// Only ordered numeric native versions participate in automatic upgrades.
-function compare(version: string, previous: string) {
-  const parse = (s: string) => {
-    if (!/^(?:0|[1-9]\d{0,8})(?:\.(?:0|[1-9]\d{0,8})){2,3}$/.test(s)) throw Error("Unrecognized version.");
-    return s.split(".").map(Number);
-  };
-  const a = parse(version),
-    b = parse(previous);
-  for (let i = 0; i < 4; i++) if ((a[i] ?? 0) !== (b[i] ?? 0)) return (a[i] ?? 0) - (b[i] ?? 0);
-  return 0;
+// Automatic checks still require ordered numeric versions. Only an explicit
+// isolated command may report a prerelease or a hexadecimal build label.
+export const numericVersion = /^(?:0|[1-9]\d{0,8})(?:\.(?:0|[1-9]\d{0,8})){2,3}$/;
+function release(value: string, isolated: boolean) {
+  const suffix = isolated ? /^(\d+\.\d+\.\d+)(?:-([a-z]{1,16})\.(\d+(?:\.\d+)?)|\+[a-f0-9]{1,40})$/.exec(value) : null;
+  const core = suffix?.[1] ?? value;
+  if (!numericVersion.test(core)) throw Error("Unrecognized version.");
+  const sequence = suffix?.[3]?.split(".") ?? [];
+  if (sequence.some((n) => !/^(?:0|[1-9]\d{0,8})$/.test(n))) throw Error("Unrecognized prerelease.");
+  return { core: core.split(".").map(Number), tag: suffix?.[2], sequence: sequence.map(Number) };
+}
+
+function compare(version: string, previous: string, isolated: boolean) {
+  const a = release(version, isolated),
+    b = release(previous, isolated);
+  for (let i = 0; i < 4; i++) if ((a.core[i] ?? 0) !== (b.core[i] ?? 0)) return (a.core[i] ?? 0) - (b.core[i] ?? 0);
+  if (!a.tag || !b.tag) return Number(!!b.tag) - Number(!!a.tag);
+  if (a.tag !== b.tag) throw Error("Incomparable prerelease channels.");
+  for (let i = 0; i < Math.min(a.sequence.length, b.sequence.length); i++) if (a.sequence[i] !== b.sequence[i]) return a.sequence[i] - b.sequence[i];
+  return a.sequence.length - b.sequence.length;
 }
 
 export class DiagnosticLifecycle {
@@ -234,16 +278,29 @@ export class DiagnosticLifecycle {
       throw Error("Invalid operation scope.");
     if (passive !== d.harness.endsWith("/image") || (!passive && checks.some((c) => passiveOperations.some((op) => op === c.operation))))
       throw Error("Invalid check scope.");
-    if (!passive || d.harnessVersion !== "unreported") compare(d.harnessVersion, d.harnessVersion);
+    if (!passive || d.harnessVersion !== "unreported") release(d.harnessVersion, !!reserved);
     const slot = installationQuery(d);
     const fingerprint = digest(d.installationIdentity, d.build, d.harnessVersion);
     const session = this.atomic(() => {
       if (!current()) throw Error("Installation changed.");
       const old = this.inventory(slot);
       if (reserved && (old?.lease !== reserved || (old.until ?? 0) <= this.now())) throw Error("Expired version reservation.");
+      // A previously observed image cannot become a newer release just by
+      // changing its output, even after intermediate upgrades or a restart.
+      if (
+        reserved &&
+        this.registry.history(slot).some((row) => {
+          if (row.source.id !== reader.id) return false;
+          const prior = inventorySchema.parse(JSON.parse(String(row.value)));
+          return prior.fingerprint && prior.build === d.build && prior.version !== d.harnessVersion;
+        })
+      )
+        return;
       if (old && !passive && (!reserved || old.version !== "unreported")) {
-        const order = compare(d.harnessVersion, old.version);
-        if (order < 0 || (order === 0 && d.build !== old.build) || (order !== 0 && d.build === old.build)) {
+        const order = compare(d.harnessVersion, old.version, !!reserved);
+        // A changed label cannot order a repack or contradict the same bytes.
+        const changedLabel = !!reserved && d.harnessVersion !== old.version;
+        if (order < 0 || (order === 0 && (d.build !== old.build || changedLabel)) || (order !== 0 && d.build === old.build)) {
           if (old.fingerprint) this.save(slot, { version: old.version, build: old.build, generation: randomUUID(), fingerprint: "" });
           return;
         }

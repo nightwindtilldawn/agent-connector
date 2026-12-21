@@ -140,6 +140,7 @@ export async function isolatedCheck(
   args: string[],
   input?: string,
   signal?: AbortSignal,
+  beforeLaunch?: () => Promise<void>,
 ): Promise<CheckResult> {
   const root = await temporaryDirectory("ac-check-");
   let safe = true;
@@ -157,6 +158,7 @@ export async function isolatedCheck(
     if (args.some((a) => /[\r\n\\\0]/.test(a))) throw Error("Unsupported check argument.");
     const command = args.map((a) => '"' + a.replaceAll('"', '\\"') + '"').join(" ");
     try {
+      await beforeLaunch?.();
       signal?.throwIfAborted();
       if (!image.current() || !root.current()) throw Error("Check withdrawn before launch.");
       const child = spawn(helper, [profile, staged, command, image.sha256], { windowsHide: true, env, cwd: root.path, signal });

@@ -24,6 +24,39 @@ function ledger(t: TestContext) {
   return { child, file };
 }
 
+test("a move, signer failure and reinstall retire identical unversioned images across restarts", (t) => {
+  const { child, file } = ledger(t);
+  openDb(file).close();
+  for (const channel of ["grok-standalone", "codex-native"]) {
+    const run = (folder: string, signer = "original") =>
+      child(
+        `
+ import {openDb} from "./src/db.ts";
+ import {inspectClient} from "./src/client-compatibility.ts";
+ import {versionFixture} from "./test/fixtures/version-client.ts";
+ import {join} from "node:path";
+ const [,channel,folder,signer]=process.argv;
+ const {adapter,checks,machine}=versionFixture(channel,"");
+ const db=openDb(join(process.env.AGENT_CONNECTOR_DATA,"ledger.db"));
+ adapter.locate=async()=>join("C:/",folder,adapter.binary);
+ const measure=checks.measure;
+ if(signer!=="original")checks.measure=(path,use)=>measure(path,img=>use({...img,publisher:signer}));
+ const result=await inspectClient(db,adapter,AbortSignal.timeout(5000),undefined,checks).then(r=>r.fileVersion,()=>"refused");
+ db.close();
+ console.log(JSON.stringify([result,machine.stages,machine.probes]));
+ `,
+        channel,
+        folder,
+        signer,
+      );
+    assert.deepEqual(run("old"), [null, 1, 0]);
+    assert.deepEqual(run("old"), [null, 0, 0]);
+    assert.deepEqual(run("new"), [null, 1, 0]);
+    assert.deepEqual(run("new", "unexpected"), ["refused", 0, 0]);
+    assert.deepEqual(run("new"), [null, 1, 0]);
+  }
+});
+
 test("diagnostic evidence, selective expiry, opposition and downgrade protection survive process restarts", (t) => {
   const { child, file } = ledger(t);
   const run = (version: string, letter: string, day: number) =>
@@ -85,7 +118,9 @@ test("operator version checks share the engine floor across process exits, passi
     const [,channel, letter, output, mode] = process.argv;
     const { adapter, machine, checks } = versionFixture(channel, output);
     machine.sha = letter.repeat(64);
-    const result = await checkClient(adapter, AbortSignal.timeout(5000), mode === "passive" ? undefined : machine.sha, checks)
+    const preview = await checkClient(adapter, AbortSignal.timeout(5000), undefined,checks);
+    machine.stages=0;
+    const result = await checkClient(adapter, AbortSignal.timeout(5000), mode === "passive" ? undefined : machine.sha, checks,preview.identity)
       .then(r => r.isolatedVersion, () => "refused");
     console.log(JSON.stringify([result, machine.probes, machine.stages]));
     `,
@@ -95,7 +130,7 @@ test("operator version checks share the engine floor across process exits, passi
       mode,
     );
   const codex = "codex-native",
-    grok = "grok-native";
+    grok = "grok-standalone";
   assert.deepEqual(run(codex, "a", "codex-cli 1.0.0", "passive"), [null, 0, 1]);
   assert.deepEqual(run(codex, "a", "codex-cli 1.0.0"), ["refused", 0, 0]);
   assert.ok(!existsSync(file));
@@ -122,4 +157,10 @@ test("operator version checks share the engine floor across process exits, passi
   } finally {
     db.close();
   }
+  assert.deepEqual(run(codex, "d", "codex-cli 2.1.0-alpha.3.11"), ["2.1.0-alpha.3.11", 1, 1]);
+  assert.deepEqual(run(codex, "e", "codex-cli 2.1.0-alpha.3.9"), ["refused", 1, 1]);
+  assert.deepEqual(run(codex, "a", "codex-cli 3.0.0"), ["refused", 1, 1]);
+  assert.deepEqual(run(grok, "d", "grok 1.0.1 (012345abcdef)"), ["1.0.1+012345abcdef", 1, 1]);
+  assert.deepEqual(run(grok, "e", "grok 1.0.1 (012345abcdef)"), ["refused", 1, 1]);
+  assert.deepEqual(run(grok, "d", "grok 1.0.1 (000000000000)"), ["refused", 1, 1]);
 });

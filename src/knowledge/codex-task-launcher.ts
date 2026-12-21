@@ -13,6 +13,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import { codexExecutable } from "../agents/codex-hook-review.ts";
+import { pinInstallation } from "../windows-installation.ts";
 import { canonicalPath } from "../messaging/projects.ts";
 import { type ClaudeReadTask, ClaudeTaskTeardownError } from "./claude-read-pilot.ts";
 import { CASE_OPERATIONS, type CaseOperation, type CasePacket, genuineDeliveryRunner, pilotQualifying } from "./case-packet.ts";
@@ -48,15 +49,13 @@ export const QUALIFIED_CODEX_BUILDS = loadCodexLoopbackBuilds(new URL("./codex-b
  */
 export const QUALIFIED_CODEX_SUBSCRIPTION_BUILDS = loadQualifiedBuilds(new URL("./codex-subscription-builds.json", import.meta.url), CODEX_BUILD_VERSION);
 
-export async function qualifiedCodexExecutable(registry: readonly CodexBuild[] = QUALIFIED_CODEX_BUILDS): Promise<{ exe: string; build: CodexBuild }> {
+export async function qualifiedCodexExecutable(registry: readonly CodexBuild[] = QUALIFIED_CODEX_BUILDS) {
   if (process.platform !== "win32") throw Error("The Codex memory adapter requires Windows qualification.");
-  const found = codexExecutable();
-  if (!found) throw Error("Codex is not installed.");
-  const exe = await realpath(found);
+  const { exe, current } = pinInstallation(codexExecutable);
   const sha256 = await fileSha256(exe);
   const build = registry.find((b) => b.sha256 === sha256);
-  if (!build) throw Error("Codex executable differs from every qualified build.");
-  return { exe, build };
+  if (!build || !current()) throw Error("Codex executable differs from every qualified build.");
+  return { exe, build, current };
 }
 
 /**
@@ -392,7 +391,7 @@ export function createCodexTaskLauncher(host: CodexTaskHost) {
   return async (task: ClaudeReadTask): Promise<string> => {
     if (task.profile !== expected || host.profile !== expected || task.signal.aborted || Date.now() >= task.expiresAt || typeof task.prompt !== "string")
       throw refused();
-    const { exe, build } = await qualifiedCodexExecutable(subscription ? QUALIFIED_CODEX_SUBSCRIPTION_BUILDS : QUALIFIED_CODEX_BUILDS);
+    const { exe, build, current } = await qualifiedCodexExecutable(subscription ? QUALIFIED_CODEX_SUBSCRIPTION_BUILDS : QUALIFIED_CODEX_BUILDS);
     if ((build.toolSurface ?? "legacy") !== surface) throw refused();
     // The genuine pilot smoke qualifies the pilot capabilities, including subscription observations, for this build.
     const qualifying = pilot && subscription && pilotQualifying();
@@ -424,6 +423,10 @@ export function createCodexTaskLauncher(host: CodexTaskHost) {
       tools: declared.map((o) => o.name),
     });
     const system = process.env.SystemRoot ?? "C:\\Windows";
+    if (!current() || task.signal.aborted || Date.now() >= task.expiresAt) {
+      await rm(dir, { recursive: true, force: true });
+      throw refused();
+    }
     const child = spawn(exe, ["app-server", ...config.flatMap((c) => ["-c", c])], {
       cwd: workspace,
       windowsHide: true,

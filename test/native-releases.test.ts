@@ -281,6 +281,28 @@ test("the installed trial refuses changed retry policy and never restores a cons
   const restart = f.load();
   assert.equal(restart.view().choices[0].qualified, false);
   await assert.rejects(restart.change({ revision: restart.view().revision, id }));
+  // A replacement must not inherit consent, or revive the old attempt
+  // when the original file is put back.
+  const exe = f.input.installation;
+  renameSync(exe, exe + ".held");
+  writeFileSync(exe, "changed synthetic installation");
+  await assert.rejects(f.record(f.report));
+  const next = await prepareRelease({ ...f.input, build: await fileSha256(exe), version: "3.1.3" });
+  assert.notEqual(next.id, id);
+  await f.record({
+    ...next,
+    results: Object.fromEntries(operations.map((op) => [op, { passed: true, evidence: "replacement-" + op }])),
+    reviewer: "second",
+    reviewedAt: Date.now(),
+  });
+  const upgraded = f.load();
+  await upgraded.change({ revision: upgraded.view().revision, id: next.id });
+  assert.equal(upgraded.active()?.view(true).profile?.consented, false);
+  renameSync(exe, exe + ".new");
+  renameSync(exe + ".held", exe);
+  assert.equal(upgraded.status()?.current, false);
+  const restored = f.load();
+  await assert.rejects(restored.change({ revision: restored.view().revision, id }));
 });
 
 test("failed removal immediately invalidates the lease and leaves only cleanup retry", windows, async (t) => {

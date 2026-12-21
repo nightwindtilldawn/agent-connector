@@ -534,6 +534,7 @@ function createTaskLauncher(
       else if (recipient === "subscription") args[args.indexOf("--max-turns") + 1] = tools === nativeObserveTools ? "6" : "4";
       if (invalid || task.signal.aborted || Date.now() >= task.expiresAt || !projectCurrent() || shutdownSignal?.aborted) throw refused();
       checkpoint?.("spawn");
+      if (!qualified.current()) throw refused();
       const proc = spawn(exe, args, { cwd: workspace, env, windowsHide: true, stdio: ["pipe", "pipe", "ignore"] });
       child = proc;
       stopped = new Promise((resolve) => proc.once("close", resolve));
