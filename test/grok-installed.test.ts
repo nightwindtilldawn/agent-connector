@@ -1,0 +1,180 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { grokNativePrincipal } from "../src/agents/grok-quota.ts";
+import { Billing } from "../src/billing.ts";
+import { openDb } from "../src/db.ts";
+import { discoverInstalledGrok, installedAccount, installedGrokLauncher, plainGrokProfile } from "../src/grok-installed.ts";
+import { GROK_BUILD } from "../src/grok-managed.ts";
+import { installedDestination, installedGrokSelection } from "../src/grok-native-policy.ts";
+import { privateEnvironment, processPipes } from "../src/grok-native-process.ts";
+import { grokPipeSession } from "../src/grok-native-session.ts";
+import { grokLaunchers } from "../src/grok-profiles.ts";
+import { Integrations } from "../src/messaging/integration.ts";
+import { Registry } from "../src/registry/registry.ts";
+import { Requests } from "../src/requests.ts";
+import { LaunchSlot } from "../src/session-launcher.ts";
+
+const key = { provider: "grok", operation: randomUUID(), scope: "synthetic" };
+const account = "synthetic";
+const issuer = "https://auth.x.ai::" + account;
+const entry = { user_id: account, key: "placeholder", refresh_token: "fake-refresh", expires_at: Date.now() + 120000 };
+const login = { [issuer]: entry };
+const selection = { account, home: "C:\\synthetic", workspace: "C:\\empty", tenant: "one", file: "example", signIn: "generation", expires: Date.now() + 60000 };
+const identity = {
+  account,
+  tenant: selection.tenant,
+  workspace: selection.workspace,
+  model: "grok-4.7",
+  configuration: "test",
+  build: GROK_BUILD.sha256,
+  installationIdentity: "unqualified",
+  signIn: selection.signIn,
+  destination: installedDestination,
+};
+
+test("installed discovery fails closed on relative paths, UNC paths, missing or renamed binaries and lookalikes", async (t) => {
+  const temp = mkdtempSync(join(tmpdir(), "ac-discovery-"));
+  t.after(() => rmSync(temp, { recursive: true, force: true }));
+  const path = join(temp, "grok.exe");
+  for (const candidate of ["grok.exe", "", String.raw`\\unused\share\grok.exe`, join(temp, "other.exe"), path])
+    assert.equal(await discoverInstalledGrok(candidate), undefined);
+  writeFileSync(path, "not a client");
+  assert.equal(await discoverInstalledGrok(path), undefined);
+});
+
+test("no environment or legacy launcher selection enables installed discovery, billing or owner startup", async (t) => {
+  const db = openDb(":memory:");
+  t.after(() => db.close());
+  const registry = new Registry(db);
+  const integrations = new Integrations({ billing: new Billing(db) });
+  const options = { db, registry, integrations, slot: new LaunchSlot(), changed() {} };
+  const previous = process.env.AGENT_CONNECTOR_GROK_SUPERVISED;
+  process.env.AGENT_CONNECTOR_GROK_SUPERVISED = "1";
+  t.after(() => {
+    if (previous === undefined) delete process.env.AGENT_CONNECTOR_GROK_SUPERVISED;
+    else process.env.AGENT_CONNECTOR_GROK_SUPERVISED = previous;
+  });
+  assert.equal(installedGrokSelection(), undefined);
+  assert.equal(await installedGrokLauncher(options, import.meta.filename), undefined);
+  const { isolated, local, native } = await grokLaunchers(
+    { ...options, requests: new Requests(), dataDir: process.cwd(), executable: import.meta.filename },
+    registry,
+  );
+  assert.equal(native, undefined);
+  assert.equal(isolated.info.id, "grok-acp");
+  assert.equal(local.info.id, "grok-local");
+  assert.equal(integrations.get("grok-acp"), undefined);
+  const fail = (): never => assert.fail("disabled adapter was reached");
+  assert.throws(
+    () =>
+      grokPipeSession(
+        { ...options, identity, funding: "provider" },
+        { read: fail, authenticated: fail },
+        { installation: "example", harness: "example", disclosure: "example", open: fail, stop: fail },
+      ),
+    /disabled/,
+  );
+  for (const kind of ["installed", "windows-fixture"] as const) {
+    const pipes = processPipes(
+      { kind, home: selection.home, current: fail, executable: "grok.exe", build: GROK_BUILD.sha256 },
+      selection.workspace,
+      identity.model,
+    );
+    await assert.rejects(pipes.open({ key, signal: new AbortController().signal, current: fail, disconnected: fail }), /disabled/);
+    await pipes.stop();
+  }
+});
+
+test("native login is a single unexpired first-party principal without key or tenant conflicts", () => {
+  assert.deepEqual(grokNativePrincipal(login, "one"), { account, expires: entry.expires_at });
+  for (const patch of [
+    { user_id: "other" },
+    { expires_at: 0 },
+    { expires_at: null },
+    { key: "" },
+    { api_key: "other" },
+    { apiKey: "other" },
+    { refresh_token: undefined },
+    { team_id: "other" },
+  ]) {
+    assert.equal(grokNativePrincipal({ [issuer]: { ...entry, ...patch } }, "one"), undefined);
+  }
+  for (const invalid of [null, {}, [], { ...login, additional: {} }, { "https://other::synthetic": entry }])
+    assert.equal(grokNativePrincipal(invalid, "one"), undefined);
+});
+
+test("installed account checks the qualified generation, operation and native session without retaining login contents", () => {
+  let current = true,
+    reads = 0;
+  const source = installedAccount(
+    selection,
+    identity,
+    () => current,
+    () => {
+      reads++;
+      return login;
+    },
+  );
+  const id = randomUUID();
+  assert.equal(source.authenticated(key, id), false);
+  const evidence = source.read(key)!;
+  assert.equal(evidence.authentication, "native");
+  assert.equal(evidence.expires, selection.expires);
+  assert.doesNotMatch(JSON.stringify(evidence), /placeholder|fake-refresh/);
+  assert.equal(source.authenticated(key, "arbitrary"), false);
+  assert.equal(source.authenticated(key, id), true);
+  assert.equal(source.authenticated({ ...key }, id), false);
+  assert.equal(source.authenticated(key, randomUUID()), false);
+  current = false;
+  assert.equal(source.read(key), undefined);
+  assert.equal(source.authenticated(key, id), false);
+  assert.equal(reads, 1);
+  for (const patch of [{ expires: 0 }, { signIn: "new" }, { tenant: "other" }, { account: "other" }, { workspace: "other" }])
+    assert.equal(
+      installedAccount(
+        { ...selection, ...patch },
+        identity,
+        () => true,
+        () => assert.fail(),
+      ).read(key),
+      undefined,
+    );
+  assert.equal(
+    installedAccount(
+      selection,
+      identity,
+      () => true,
+      () => ({ [issuer]: { ...entry, user_id: "other" } }),
+    ).read(key),
+    undefined,
+  );
+});
+
+test("native profile stays dedicated and process environment contains no key or endpoint overrides", () => {
+  const env = privateEnvironment(selection.home, "scratch");
+  assert.equal(env.GROK_HOME, join(selection.home, ".grok"));
+  assert.equal(env.USERPROFILE, selection.home);
+  assert.deepEqual(
+    Object.keys(env).filter((k) => /KEY|TOKEN|BASE_URL|PROXY|AUTH|AGENT_CONNECTOR/.test(k)),
+    [],
+  );
+});
+
+test("native admission refuses config overrides in the dedicated home and workspace", (t) => {
+  const temp = mkdtempSync(join(tmpdir(), "ac-settings-"));
+  t.after(() => rmSync(temp, { recursive: true, force: true }));
+  const home = join(temp, "profile"),
+    project = join(temp, "project"),
+    workspace = join(project, "empty");
+  mkdirSync(home);
+  mkdirSync(workspace, { recursive: true });
+  assert.equal(plainGrokProfile(home, workspace), true);
+  writeFileSync(join(home, "config.toml"), "synthetic");
+  assert.equal(plainGrokProfile(home, workspace), false);
+  mkdirSync(join(workspace, ".grok"));
+  assert.equal(plainGrokProfile(temp, workspace), false);
+});

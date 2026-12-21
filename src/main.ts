@@ -281,7 +281,7 @@ const grokProfiles =
         registry,
       )
     : undefined;
-const launchers = grokProfiles ? [grokProfiles.isolated, grokProfiles.local] : [];
+const launchers = grokProfiles ? [grokProfiles.isolated, grokProfiles.local, ...(grokProfiles.native ? [grokProfiles.native] : [])] : [];
 const server = startServer({
   launchers,
   boundServer: endpoint,

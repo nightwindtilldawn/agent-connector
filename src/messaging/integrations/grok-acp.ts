@@ -213,6 +213,12 @@ export function managedGrokSession(options: GrokOptions) {
   return connect(options, true);
 }
 
+/** Desktop-owner ACP requires a separate admission check before bootstrap. */
+export function supervisedGrokSession(options: GrokOptions) {
+  if (!options.supervised || !options.signal || !options.disconnected) throw Error(HOSTED_BLOCK);
+  return connect(options, false);
+}
+
 /** Only for scripted localhost peers and protocol tests. */
 export function scriptedGrokSession(options: GrokOptions) {
   return connect(options, false);

@@ -1,5 +1,4 @@
-// Supervised desktop-owner messaging. There is deliberately no engine registration,
-// provider login, HTTP transport or configuration switch in this milestone.
+// Supervised desktop-owner messaging. The adapter owns native authentication.
 import { createHash, randomUUID } from "node:crypto";
 import type { BillingProof, IncludedOperation, IncludedReceipt, Settlement } from "./billing.ts";
 import { Billing } from "./billing.ts";
@@ -44,7 +43,7 @@ export interface SubscriptionEvidence extends NativeEvidence {
   autoTopUp: boolean;
 }
 export interface NativeAdapter {
-  transport: "scripted" | "windows-fixture";
+  transport: "scripted" | "windows-fixture" | "installed";
   // Trusted local adapter observations, never supplied by an API request.
   read(key: IncludedOperation): NativeEvidence | SubscriptionEvidence | undefined;
   connect(options: { key: IncludedOperation; signal: AbortSignal; current(): boolean; disconnected(): void }): Promise<AgentIntegration>;
@@ -109,7 +108,7 @@ export function nativeSessionLauncher(options: NativeOptions) {
       })
     : undefined;
   if (
-    (adapter.transport !== "scripted" && adapter.transport !== "windows-fixture") ||
+    (adapter.transport !== "scripted" && adapter.transport !== "windows-fixture" && adapter.transport !== "installed") ||
     (!delegated && (!adapter.receipt || (options.funding !== undefined && options.funding !== "subscription"))) ||
     !integrations.checksBilling ||
     fields.some((k) => typeof identity[k] !== "string" || !identity[k].trim()) ||
@@ -195,7 +194,7 @@ export function nativeSessionLauncher(options: NativeOptions) {
       // Explicit allowlist. No delivery, tools, relay, tasks, checkpoints or peer sessions.
       unregister = integrations.enroll({
         id: integration,
-        name: descriptor.provider + " (scripted native check)",
+        name: descriptor.provider + (adapter.transport === "installed" ? " (Trusted Local)" : " (scripted native check)"),
         billing: managed ?? { provider, verify: (id) => (maySend(id) ? proof() : { source: "unknown" }) },
         workbench: {
           desktopOnly: true,
@@ -283,9 +282,12 @@ export function nativeSessionLauncher(options: NativeOptions) {
       id: descriptor.id,
       integration,
       name: descriptor.provider,
-      help: managed
-        ? "Offline owner messaging with Provider Managed billing simulated. No hosted requests."
-        : "Offline Subscription Only check with synthetic evidence. No hosted requests.",
+      help:
+        adapter.transport === "installed"
+          ? descriptor.disclosure
+          : managed
+            ? "Offline owner messaging with Provider Managed billing simulated. No hosted requests."
+            : "Offline Subscription Only check with synthetic evidence. No hosted requests.",
     },
     (workspace, _limits, recovery, authorized) => {
       if (recovery !== undefined) throw Error(denied);
