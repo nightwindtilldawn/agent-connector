@@ -264,6 +264,23 @@ export class Billing {
     const totals = this.totals(id, month());
     return totals.pending > 0 || totals.blocked;
   }
+  // An additional owner opt-in is required by the practical review entry point.
+  // Reserve the attempt, never an amount or a strict subscription receipt.
+  reviewAttempt(provider: string, operation: string) {
+    return this.atomic(() => {
+      if (
+        !validIntegrationId(provider) ||
+        !/^[a-f0-9]{64}$/.test(operation) ||
+        this.effective(provider).mode !== "subscription" ||
+        this.unsettled(provider) ||
+        this.db.prepare("SELECT 1 FROM audit_log WHERE action='practical-review' AND subject=?").get(operation)
+      )
+        return;
+      const revision = this.global().revision;
+      this.audit.record(system, "practical-review", operation, "consumed");
+      return () => this.global().revision === revision && this.effective(provider).mode === "subscription" && !this.unsettled(provider);
+    });
+  }
   /** Claim the operation before any potentially billable startup. Never charge
    * an artificial cent to the paid ledger for a subscription reservation. */
   beginIncluded(key: IncludedOperation, proof: BillingProof) {

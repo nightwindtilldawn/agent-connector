@@ -1,0 +1,90 @@
+{
+  "version": "2.1.353",
+  "digest": "133e0a0bcd1da2ce0184474e050d8976e76b8697e499b46b537adb4af905c9db",
+  "model": "claude-sonnet-4-6",
+  "recipient": "synthetic loopback",
+  "scenario": "success",
+  "quotaFixture": {
+    "httpStatus": 429,
+    "messages": 1,
+    "retriesObserved": 0,
+    "assistantError": "rate_limit",
+    "resultSubtype": "success",
+    "rawApiKeyTranscript": "incomplete",
+    "syntheticSubscriptionShape": "paused",
+    "stopped": true
+  },
+  "requests": {
+    "messages": 1,
+    "countTokens": 0,
+    "unexpectedPath": 0,
+    "rejected": 0
+  },
+  "fast": false,
+  "tools": 0,
+  "plugins": 0,
+  "stopped": true,
+  "registered": false,
+  "platform": "Windows x64",
+  "date": "2026-12-21",
+  "profile": "dedicated practical reviewer",
+  "accountUsed": false,
+  "liveQualified": false,
+  "existingMemorySuite": {
+    "version": "2.1.353",
+    "sha256": "133e0a0bcd1da2ce0184474e050d8976e76b8697e499b46b537adb4af905c9db",
+    "checked": "2026-12-21",
+    "revision": "cb805845717c06f513ca57404e1624f57b4caf1f",
+    "dirty": false,
+    "genuine": false,
+    "verdict": "material-change",
+    "checks": [
+      {
+        "name": "workbench read",
+        "command": "workbench-read-check.mjs",
+        "ok": false,
+        "reason": "bootstrap init-plugins"
+      },
+      {
+        "name": "workbench observation",
+        "command": "workbench-read-check.mjs observe",
+        "ok": false,
+        "reason": "bootstrap init-plugins"
+      },
+      {
+        "name": "workbench shutdown",
+        "command": "workbench-shutdown-check.mjs",
+        "ok": false,
+        "reason": "failed"
+      },
+      {
+        "name": "owner task",
+        "command": "native-owner-task-check.mjs",
+        "ok": false,
+        "reason": "bootstrap init-plugins"
+      },
+      {
+        "name": "owner stop",
+        "command": "native-owner-task-check.mjs --loopback-owner-stop",
+        "ok": false,
+        "reason": "bootstrap init-plugins"
+      },
+      {
+        "name": "owner expiry",
+        "command": "native-owner-task-check.mjs --loopback-owner-expiry",
+        "ok": false,
+        "reason": "bootstrap init-plugins"
+      },
+      {
+        "name": "admission and negative controls",
+        "command": "rollout-admission-check.mjs --subscription-profile",
+        "ok": false,
+        "reason": "failed"
+      }
+    ]
+  },
+  "extraBuiltins": [
+    "cc-plugin-flag-gate",
+    "cc-plugin-flag"
+  ]
+}
