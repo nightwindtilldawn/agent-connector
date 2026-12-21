@@ -117,8 +117,22 @@ interface Head {
 }
 
 const unknownResult = (): Resolved => ({ status: "unknown", basis: null, stale: false, seqs: [], others: [] });
+/** Interpret an already resolved verification dimension so the status and evidence always refer to the same read. */
+export function dimensionState(r: Resolved, minimumConfirmedAt?: number): DimensionState {
+  if (r.status !== "resolved") return r.status;
+  if (r.stale || (minimumConfirmedAt !== undefined && (r.at ?? 0) < minimumConfirmedAt)) return "stale";
+  return r.value === true ? "confirmed" : "denied";
+}
+
 function checkTurnAccount(items: Query[]) {
-  const accounts = new Set(items.map((item) => item.scope?.account).filter((account) => account !== undefined));
+  const accounts = new Set<string>();
+  for (const { scope } of items) {
+    if (scope?.account === undefined) continue;
+    // The reader's "agent|" key groups unnamed accounts for history only. Each reading is its own
+    // identity here, including the legacy bucket with no connection.
+    const anonymous = /^[^|]+\|$/.test(scope.account);
+    accounts.add(JSON.stringify([scope.account, anonymous ? scope.connection : null]));
+  }
   if (accounts.size > 1) throw new RegistryError("A turn reference cannot include more than one account.");
 }
 const keyOf = (kind: string, subject: string, field: string, scope: string) => JSON.stringify([kind, subject, field, scope]);
@@ -224,9 +238,7 @@ export class Registry {
   verify(query: Omit<Query, "field"> & { dimension: Dimension }, options: { maxAgeMs?: number } = {}): DimensionState {
     if (!isDimension(query.dimension)) throw new RegistryError(`"${query.dimension}" is not a verification dimension.`);
     const r = this.resolve({ kind: query.kind, subject: query.subject, field: query.dimension, scope: query.scope });
-    if (r.status !== "resolved") return r.status;
-    if (r.stale || (options.maxAgeMs !== undefined && this.now() - (r.at ?? 0) > options.maxAgeMs)) return "stale";
-    return r.value === true ? "confirmed" : "denied";
+    return dimensionState(r, options.maxAgeMs === undefined ? undefined : this.now() - options.maxAgeMs);
   }
 
   /**
