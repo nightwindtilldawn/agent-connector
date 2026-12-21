@@ -68,8 +68,8 @@ type Client = ReturnType<typeof startJsonProcess>;
 
 // Reject contradictory optional markers even when the authoritative controls
 // below report first-party subscription use. Absence here proves nothing.
-function conflicts(frame: Frame) {
-  if (!frame || typeof frame !== "object") return true;
+function conflictingMarkers(frame: Frame) {
+  if (!frame || typeof frame !== "object" || Array.isArray(frame)) return true;
   return (
     ("apiKeySource" in frame && frame.apiKeySource !== "none") ||
     ("tokenSource" in frame && frame.tokenSource !== "claude.ai") ||
@@ -83,6 +83,20 @@ function conflicts(frame: Frame) {
     frame.spend_limit != null
   );
 }
+// Only descend through the known usage envelopes. Fail closed on repeated
+// nesting instead of traversing arbitrary provider data.
+function usageConflict(frame: Frame, depth: number): boolean {
+  return (
+    depth > 2 ||
+    conflictingMarkers(frame) ||
+    frame.error != null ||
+    (frame.errors != null && (!Array.isArray(frame.errors) || frame.errors.length > 0)) ||
+    ("is_error" in frame && frame.is_error !== false) ||
+    ("extra_usage" in frame && usageConflict(frame.extra_usage, depth + 1)) ||
+    ("usage" in frame && usageConflict(frame.usage, depth + 1))
+  );
+}
+const conflicts = (frame: Frame) => usageConflict(frame, 0);
 function account(status: Frame) {
   if (conflicts(status)) return;
   if (!personalSubscription(status) || typeof status.email !== "string" || !status.email.trim() || typeof status.orgId !== "string" || !status.orgId.trim())
@@ -214,11 +228,12 @@ export function currentClaudeSubscription(
   };
 }
 
-async function control(proc: Client, subtype: string) {
+async function control(proc: Client, subtype: string, session: string) {
   const id = randomUUID();
   proc.send({ type: "control_request", request_id: id, request: { subtype, ...(subtype === "get_usage" ? { skip_behaviors: true } : {}) } });
   const m = await proc.next(() => true, Date.now() + 10000);
   if (m?.type !== "control_response" || m.response?.request_id !== id || m.response.subtype !== "success") throw Error();
+  if ([m, m.response].some((frame) => conflicts(frame) || ("session_id" in frame && frame.session_id !== session))) throw Error();
   return m.response.response;
 }
 
@@ -231,11 +246,9 @@ export async function readReviewResult(proc: Pick<Client, "next">, session: stri
     if (!current() || Date.now() >= deadline) return incomplete;
     if (!m) continue;
     if (m.session_id !== session) return incomplete;
-    if (conflicts(m)) return incomplete;
     if ((m.type === "assistant" || m.type === "result") && (m.error === "rate_limit" || m.error?.type === "rate_limit_error"))
-      return { state: "paused", reason: "quota" };
-    if (m.error != null || (m.errors != null && (!Array.isArray(m.errors) || m.errors.length > 0)) || ("is_error" in m && m.is_error !== false))
-      return incomplete;
+      return conflictingMarkers(m) ? incomplete : { state: "paused", reason: "quota" };
+    if (conflicts(m)) return incomplete;
     if (m.type === "rate_limit_event") {
       if (conflicts(m.rate_limit_info)) return incomplete;
       const reason = subscriptionLimitRefusal(m.rate_limit_info);
@@ -366,12 +379,12 @@ async function openReview(target: PracticalTarget, live: () => boolean) {
     return {
       current,
       async inspect() {
-        const init = await control(proc, "initialize");
-        const config = await control(proc, "get_settings");
+        const init = await control(proc, "initialize", target.session);
+        const config = await control(proc, "get_settings", target.session);
         if (!current() || !reviewConfigurationValid(config)) return;
         const after = await status();
         if (!isDeepStrictEqual(before, after) || !current()) return;
-        const usage = await control(proc, "get_usage");
+        const usage = await control(proc, "get_usage", target.session);
         if (!proc.pid || !current()) return;
         return currentClaudeSubscription(target, proc, after, init, config, usage);
       },
