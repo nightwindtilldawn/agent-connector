@@ -9,7 +9,7 @@ import { Billing } from "../src/billing.ts";
 import { openDb } from "../src/db.ts";
 import { profileQuery } from "../src/execution-profile.ts";
 import { coreCapabilities } from "../src/execution-profile-types.ts";
-import { prepareNativeGrokFixture } from "../src/grok-native-process.ts";
+import { prepareNativeGrokFixture } from "./fixtures/native-grok.ts";
 import { Integrations } from "../src/messaging/integration.ts";
 import { Registry } from "../src/registry/registry.ts";
 import { LaunchSlot } from "../src/session-launcher.ts";

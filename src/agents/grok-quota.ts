@@ -41,14 +41,7 @@ function jwtExpiry(key: string): number | undefined {
   }
 }
 
-/** The CLI's sign-ins with a token, by entry name. */
-export function grokSignIns(home = config.grokHome): GrokSignIn[] {
-  let auth: any;
-  try {
-    auth = JSON.parse(readFileSync(join(home, "auth.json"), "utf8"));
-  } catch {
-    return [];
-  }
+function signIns(auth: unknown): GrokSignIn[] {
   const out: GrokSignIn[] = [];
   for (const [name, entry] of Object.entries<any>(auth && typeof auth === "object" ? auth : {})) {
     const key = text(entry?.key);
@@ -58,6 +51,37 @@ export function grokSignIns(home = config.grokHome): GrokSignIn[] {
     out.push({ name, key, expires: jwtExpiry(key) ?? (Number.isFinite(listed) ? listed : undefined), email: text(entry.email) });
   }
   return out.sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/** The CLI's sign-ins with a token, by entry name. */
+export function grokSignIns(home = config.grokHome): GrokSignIn[] {
+  try {
+    return signIns(JSON.parse(readFileSync(join(home, "auth.json"), "utf8")));
+  } catch {
+    return [];
+  }
+}
+
+// Project the existing native login into non-secret facts only. The expiry
+// can shorten a prior qualification, never establish or extend one.
+export function grokNativePrincipal(auth: unknown, tenant: string) {
+  if (!auth || typeof auth !== "object" || Array.isArray(auth) || Object.keys(auth).length !== 1) return;
+  const [login] = signIns(auth);
+  if (!login?.expires || !Number.isSafeInteger(login.expires) || login.expires <= Date.now()) return;
+  const entry = Object.values(auth)[0];
+  const user = entry.user_id;
+  if (
+    typeof user !== "string" ||
+    !/^[a-zA-Z0-9_-]{1,128}$/.test(user) ||
+    login.name !== "https://auth.x.ai::" + user ||
+    !text(entry.refresh_token) ||
+    entry.api_key !== undefined ||
+    entry.apiKey !== undefined ||
+    !tenant.trim() ||
+    [entry.team_id, entry.team_uuid, entry.tenant_id, entry.workspace_id].some((value) => value !== undefined && value !== tenant)
+  )
+    return;
+  return { account: user, expires: login.expires };
 }
 
 /** xAI's product names in the billing answer, as people know them. */

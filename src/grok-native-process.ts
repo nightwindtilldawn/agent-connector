@@ -1,27 +1,25 @@
-// Private, same-account ACP transport. There is deliberately no installed
-// client selector. Only the checked-in offline peer can reach the launcher.
-import { execFile, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { randomUUID } from "node:crypto";
+// Shared same-account Windows transport. The installed launcher owns the
+// release and identity checks. No service, endpoint or credential is injected.
+import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { constants, realpathSync } from "node:fs";
-import { copyFile, mkdir, mkdtemp, rm, rmdir, writeFile } from "node:fs/promises";
+import { copyFile, mkdtemp, rm, rmdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
-import { promisify } from "node:util";
 import { grokStdioArguments, prepareLoopbackJob } from "./grok-loopback.ts";
-import { grokPipeSession, type GrokSessionOptions, type NativeAccount } from "./grok-native-session.ts";
-import { grokFileIdentity, spawnGrokClient, stopManagedGrokChild } from "./grok-process.ts";
+import { installedGrokSelection } from "./grok-native-policy.ts";
+import { GROK_BUILD } from "./grok-managed.ts";
+import { spawnGrokClient, stopManagedGrokChild } from "./grok-process.ts";
 import { fileSha256 } from "./knowledge/qualified-builds.ts";
 import { directoryId } from "./messaging/project-consent.ts";
 import type { NativeAdapter } from "./native-session.ts";
 
-function directoryPin(path: string) {
+export function directoryPin(path: string) {
   const id = directoryId(path);
   if (!id || realpathSync.native(path) !== path) throw Error("Unqualified native directory.");
   return { id, current: () => directoryId(path, false) === id && realpathSync.native(path) === path };
 }
 
-async function temporaryDirectory(prefix: string) {
+export async function temporaryDirectory(prefix: string) {
   const path = await mkdtemp(join(realpathSync.native(tmpdir()), prefix));
   try {
     return { path, ...directoryPin(path) };
@@ -32,7 +30,7 @@ async function temporaryDirectory(prefix: string) {
   }
 }
 
-function privateEnvironment(home: string, scratch: string) {
+export function privateEnvironment(home: string, scratch: string) {
   // Do not spread the parent environment or inject API keys, endpoints or
   // billing overrides. Home selection is not filesystem isolation.
   const system = process.env.SystemRoot!;
@@ -60,15 +58,22 @@ interface Installation {
   home: string;
   build: string;
   current(): boolean;
+  kind: "installed" | "windows-fixture";
 }
-function processPipes({ executable, home, build, current: installed }: Installation, workspace: string, model: string) {
+export function processPipes({ executable, home, build, current: valid, kind }: Installation, workspace: string, model: string) {
+  const installed = kind === "installed";
   let child: ChildProcessWithoutNullStreams | undefined;
   let scratch: { path: string; current(): boolean } | undefined;
   return {
     async open({ signal, current, disconnected }: Parameters<NativeAdapter["connect"]>[0]) {
       function check() {
         signal.throwIfAborted();
-        if (!installed() || !current() || (scratch && !scratch.current())) throw Error("Native launch authority changed.");
+        if (installed || build === GROK_BUILD.sha256) {
+          const selected = installedGrokSelection();
+          if (!installed || !selected || selected.home !== home || selected.workspace !== workspace || build !== GROK_BUILD.sha256)
+            throw Error("Installed Grok execution is disabled.");
+        }
+        if (!valid() || !current() || (scratch && !scratch.current())) throw Error("Native launch authority changed.");
       }
       check();
       scratch = await temporaryDirectory("ac-native-job-");
@@ -77,11 +82,13 @@ function processPipes({ executable, home, build, current: installed }: Installat
       const env = privateEnvironment(home, path);
       const helper = await prepareLoopbackJob(path, env);
       check();
-      const staged = join(path, "client.exe");
+      const staged = join(path, installed ? "grok.exe" : "client.exe");
       await copyFile(executable, staged, constants.COPYFILE_EXCL);
       if ((await fileSha256(staged)) !== build) throw Error("Native build changed.");
       check();
-      child = spawnGrokClient(helper, staged, grokStdioArguments(model, 1, path), { cwd: workspace, env });
+      const args = grokStdioArguments(model, 1, path);
+      if (installed) args.unshift("--tools", "");
+      child = spawnGrokClient(helper, staged, args, { cwd: workspace, env });
       child.once("error", disconnected);
       child.once("exit", disconnected);
       return { input: child.stdin, output: child.stdout };
@@ -96,78 +103,4 @@ function processPipes({ executable, home, build, current: installed }: Installat
       }
     },
   };
-}
-
-// Compile a disposable local peer. No configurable program, account path,
-// workspace, model, URL or launcher registration can turn this into hosted use.
-export async function prepareNativeGrokFixture() {
-  if (process.platform !== "win32" || process.arch !== "x64") throw Error("Requires Windows x64.");
-  const base = await temporaryDirectory("ac-native-check-");
-  const root = base.path;
-  const dispose = async () => {
-    if (!base.current()) throw Error("Fixture directory changed.");
-    await rm(root, { recursive: true, maxRetries: 5, retryDelay: 100 });
-  };
-  try {
-    const home = join(root, "home"),
-      workspace = join(root, "workspace");
-    const grok = join(home, ".grok");
-    await mkdir(grok, { recursive: true });
-    await mkdir(workspace);
-    const login = join(grok, "synthetic-login");
-    await writeFile(login, "fixture-" + randomUUID().replaceAll("-", ""), { flag: "wx" });
-    const executable = join(root, "fixture.exe");
-    const compiler = join(process.env.SystemRoot!, "Microsoft.NET", "Framework64", "v4.0.30319", "csc.exe");
-    const source = fileURLToPath(new URL("../test/fixtures/native-acp.cs", import.meta.url));
-    await promisify(execFile)(compiler, ["/nologo", "/platform:x64", "/reference:System.Web.Extensions.dll", "/out:" + executable, source], {
-      cwd: root,
-      windowsHide: true,
-      timeout: 10000,
-      env: privateEnvironment(home, root),
-    });
-    const file = grokFileIdentity(executable),
-      signIn = grokFileIdentity(login);
-    if (!file || !signIn) throw Error("Unqualified Windows fixture.");
-    const pins = [base, ...[workspace, home, grok].map(directoryPin)];
-    const build = await fileSha256(executable);
-    const identity = Object.freeze({
-      account: "offline-example",
-      tenant: "personal",
-      signIn,
-      workspace,
-      build,
-      model: "grok-4.7",
-      configuration: "Windows x64 · native text v1 · fresh private pipes",
-      installationIdentity: JSON.stringify([file, ...pins.map((p) => p.id)]),
-      destination: "Windows ACP fixture",
-    });
-    function current() {
-      return pins.every((p) => p.current()) && grokFileIdentity(executable) === file && grokFileIdentity(login) === signIn;
-    }
-    return {
-      identity,
-      executable,
-      login,
-      dispose,
-      launcher(options: Omit<GrokSessionOptions, "identity">, account: NativeAccount) {
-        return grokPipeSession(
-          { ...options, identity },
-          {
-            read: (key) => (current() ? account.read(key) : undefined),
-            authenticated: (key, id) => current() && account.authenticated(key, id),
-            receipt: account.receipt?.bind(account),
-          },
-          {
-            installation: executable,
-            harness: "Windows native ACP fixture",
-            disclosure: "Runs a local test program as your Windows user with a disposable profile and folder. No hosted calls.",
-            ...processPipes({ executable, home, build, current }, workspace, identity.model),
-          },
-        );
-      },
-    };
-  } catch (error) {
-    await dispose();
-    throw error;
-  }
 }

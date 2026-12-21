@@ -1,6 +1,7 @@
 // Installation evidence for the scripted Windows route only. This module
 // supplies adapter facts to the shared profile, never a trust decision.
 import { grokFileIdentity } from "./grok-process.ts";
+import { installedGrokLauncher } from "./grok-installed.ts";
 import { setTimeout as wait } from "node:timers/promises";
 import { Billing } from "./billing.ts";
 import { openDb } from "./db.ts";
@@ -136,5 +137,9 @@ export async function grokLaunchers(options: Options, registry: Registry) {
     undefined,
     { slot, profile },
   );
-  return { isolated, local } as const;
+  const native = await installedGrokLauncher(
+    { db: options.db, registry, integrations: options.integrations, slot, changed: options.changed },
+    installation,
+  ).catch(() => undefined);
+  return { isolated, local, native } as const;
 }

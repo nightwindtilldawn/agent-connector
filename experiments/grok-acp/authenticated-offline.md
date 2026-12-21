@@ -2,11 +2,23 @@
 
 **Provider Managed is the shorter path to a supervised native exchange if the owner accepts potential charges.** Subscription Only stays the default. The earlier milestone scoped its one exchange to Subscription Only and carried that route's guarantees into the live-readiness checklist. Applying those gates to Provider Managed would exceed the contract already used for ordinary Claude Code and Codex messaging.
 
-The [Grok adapter](../../src/grok-native-session.ts) and [scripted responder](../../test/native-session.test.ts) exercise both funding choices through in-memory ACP. The desktop preview has a synthetic billing entry. The normal engine does not register either authenticated launcher. No switch, key, URL or account setting enables hosted traffic here.
+The [Grok adapter](../../src/grok-native-session.ts) and [scripted responder](../../test/native-session.test.ts) exercise both funding choices through in-memory ACP. The desktop preview has a synthetic billing entry. The normal engine registers no authenticated launcher while the installed execution gate is closed.
+
+## Installed client
+
+[Workbench](../../src/main.ts) uses the [launcher inventory](../../src/grok-profiles.ts) and one shared slot for AppContainer, the local diagnostic and the [installed client](../../src/grok-installed.ts). The installed branch has a [closed release gate](../../src/grok-native-policy.ts). There is no runtime switch or selection in this build. Neither environment discovery, a Registry observation, nor the old supervised file can activate it. With no release the installed branch returns before login inspection, activation of a billing target, compilation or spawn.
+
+The adapter resolves the configured ACP executable or the existing versioned qualification location. It uses the canonical local Windows x64 file, exact size and SHA-256 of the previously signature-verified unified 2.0.15 binary. It checks file and directory identities and hashes the staged executable before launch. It does not revalidate certificate revocation or fall back to a standalone PATH client.
+
+The release must bind a dedicated home, workspace, file identity, account, verified billing tenant, exact login file generation and expiry. Any future source for that selection needs separate review and owner approval. Do not put production identifiers or credentials in source. The installed route declares Provider Managed support only. Global Subscription Only therefore blocks it until the desktop owner explicitly accepts the Grok override. Registry qualifications and separate session consent still apply.
+
+After admission, the native account adapter projects one login through the [existing sign-in parser](../../src/agents/grok-quota.ts). It rejects ambiguity, stale or switched identity and conflicting tenant information. The CLI uses its own dedicated `GROK_HOME`. No token is placed on the command line, copied to staging, returned in the evidence or stored by Connector. The account adapter correlates the fresh ACP session ID with the admitted operation on its private pipes. A UUID alone does not attest the remote account. Authentication format, actual tenant selection and server acceptance remain to be verified under separate approval.
+
+The launcher requests an empty tool list and no MCP servers. It refuses local configuration overrides in the dedicated profile and workspace. The [CLI flags](https://docs.grok.com/build/cli/reference) and [settings scopes](https://docs.grok.com/build/settings) need version-specific verification, including ancestor or managed configuration, hooks and automatic reads. These checks cannot contain a same-user client. Verify effective restrictions before releasing the gate. No installed session, credential file, tool behavior or hosted model has been exercised for this milestone.
 
 ## Windows process transport
 
-The [process adapter](../../src/grok-native-process.ts) runs the [checked-in C# peer](../../test/fixtures/native-acp.cs) through the same kill-on-close Windows job and private ACP pipes as the Trusted Local client. The only factory creates a disposable workspace, synthetic sign-in and compiled peer. It accepts no executable, profile path, account credentials or network destination. Registry evidence for this transport is separate from in-memory checks and from any future installed client.
+The [shared process transport](../../src/grok-native-process.ts) stages the selected executable in a kill-on-close Windows job with private ACP pipes. The [C# responder](../../test/fixtures/native-acp.cs), its [compiler and fake sign-in](../../test/fixtures/native-grok.ts), synthetic login records and in-memory ACP responder exist only for tests. The in-memory launcher helper remains in the adapter module for protocol tests. The installed route uses the real binary and compiles only the existing Windows job helper. Test evidence cannot qualify an installed client.
 
 The adapter checks directory and file identities, hashes the staged copy, revalidates authority across asynchronous setup and supplies an explicit environment to the compilers and client. It sends no provider keys and requests no MCP servers. The shared Windows drive check runs a fixed local PowerShell query. A disposable home does not confine same-account file access. File identity checks detect ordinary replacement and do not defend against a malicious same-user process.
 
@@ -52,6 +64,6 @@ A distinct descriptor and evidence scope keep funding decisions separate. The si
 
 ## Reproduce
 
-Run `node --test test/grok-native-process.test.ts` on Windows x64 with a local fixed NTFS temporary directory and the Windows .NET Framework compiler. It uses synthetic credentials and an in-memory database.
+Run `node --test test/grok-installed.test.ts test/grok-native-process.test.ts` on Windows x64 with a local fixed NTFS temporary directory and the Windows .NET Framework compiler. It uses synthetic credentials and an in-memory database.
 
 Run `node --test test/native-session.test.ts test/billing.test.ts test/native-start.test.ts test/profile-launcher.test.ts test/execution-profile.test.ts` on Windows. The tests use disposable profiles and local fixtures. The billing UI test changes an unsaved draft in a synthetic window. No provider account, hosted inference or real settings change is involved.
