@@ -51,6 +51,25 @@ test("a partial Claude registry identifies unreadable live PID files and ignores
   assert.equal(missing.unreadablePids, undefined);
 });
 
+test("review diagnostics require a single, live Claude image with matching start time", async () => {
+  const { claudeReviewRecipient } = await import("../src/live.ts");
+  clearRegistry();
+  const entry = { pid: process.pid, sessionId: "review", procStart: "134405417815847470" };
+  const live = async () => new Map([[process.pid, { start: entry.procStart, path: "C:/test/claude.exe" }]]);
+  try {
+    register("one", { ...entry, procStart: undefined });
+    assert.equal(await claudeReviewRecipient("review", live), undefined);
+    register("one", entry);
+    assert.ok(await claudeReviewRecipient("review", live));
+    assert.equal(await claudeReviewRecipient("review", async () => null), undefined);
+    assert.equal(await claudeReviewRecipient("review", async () => new Map([[process.pid, { start: entry.procStart, path: "C:/other.exe" }]])), undefined);
+    register("two", entry);
+    assert.equal(await claudeReviewRecipient("review", live), undefined);
+  } finally {
+    clearRegistry();
+  }
+});
+
 test("a session whose pid now belongs to another program is not running (verified), and is dropped from presence once known", async () => {
   clearRegistry();
   // All name this (living) process; only one recorded its real start time.
