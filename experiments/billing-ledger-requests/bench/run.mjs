@@ -61,7 +61,6 @@ export async function run({ arch, agents, workload, seconds = 4, batch = false, 
         return new Promise((resolve) => child.once("message", () => resolve(child)));
       }),
     );
-    await get(port, "/reset", "POST");
     const startAt = Date.now() + 300,
       endAt = startAt + seconds * 1000;
     const results = Promise.all(
@@ -77,7 +76,9 @@ export async function run({ arch, agents, workload, seconds = 4, batch = false, 
     const pings = [],
       cancels = [];
     let cancelFailed = 0;
-    await wait(300);
+    // The Engine's own figures cover exactly the measured interval: reset at the start, read at the cutoff, before any drain.
+    await wait(Math.max(0, startAt - Date.now()));
+    await get(port, "/reset", "POST");
     for (let i = 0; Date.now() < endAt; i++) {
       let started = performance.now();
       await get(port, "/ping");
@@ -94,8 +95,8 @@ export async function run({ arch, agents, workload, seconds = 4, batch = false, 
       }
       await wait(25);
     }
-    const out = await results;
     const engineStats = JSON.parse(await get(port, "/stats"));
+    const out = await results;
     const sorted = (k) => out.flatMap((r) => r[k]).sort((a, b) => a - b);
     const okMs = sorted("okMs"),
       refusedMs = sorted("refusedMs"),
@@ -127,10 +128,15 @@ export async function run({ arch, agents, workload, seconds = 4, batch = false, 
       agents,
       workload,
       slowMs,
+      // target: what the schedule asks for. started: requests begun inside the window. accepted and refused: answered
+      // inside it. late: begun inside and answered after the cutoff. missed: scheduled and never begun.
       targetPerSecond: target ? target * agents : null,
-      offeredPerSecond: round(sum("offered") / seconds, 0),
+      startedPerSecond: round(sum("started") / seconds, 0),
       acceptedPerSecond: round(sum("accepted") / seconds, 0),
       refusedPerSecond: round(sum("refused") / seconds, 0),
+      latePerSecond: round((sum("acceptedLate") + sum("refusedLate")) / seconds, 0),
+      missedPerSecond: round(sum("missed") / seconds, 0),
+      counts: { started: sum("started"), accepted: sum("accepted"), acceptedLate: sum("acceptedLate"), refused: sum("refused"), refusedLate: sum("refusedLate"), missed: sum("missed") },
       acceptedMs: lat(okMs),
       refusedMs: lat(refusedMs),
       settleMs: { p50: round(pct(settle, 50), 2), p99: round(pct(settle, 99), 2) },
@@ -142,13 +148,14 @@ export async function run({ arch, agents, workload, seconds = 4, batch = false, 
       otherWritesMs: { p99: round(engineStats.writes.p99), max: round(engineStats.writes.max), busy: engineStats.writeBusy },
       queue: engineStats.depth,
       refused: reasons,
-      mix: { requests: sum("offered"), ...mix },
+      mix: { requests: sum("started"), ...mix },
       contention: {
         waitsOver1ms: writers.reduce((n, w) => n + w.waits, 0) + (arch === "worker" ? engineStats.main.waits : 0),
         maxWaitMs: round(Math.max(...writers.map((w) => w.maxWaitMs), arch === "direct" ? 0 : engineStats.main.maxWaitMs)),
         busyErrors: writers.reduce((n, w) => n + w.busy, 0) + engineStats.main.busy,
       },
       fairness: { slowestAgentCycles: cycles[0], medianCycles: pct(cycles, 50), worstAgentP95Ms: round(agentP95.at(-1) ?? 0, 2), medianAgentP95Ms: round(pct(agentP95, 50), 2) },
+      // Engine CPU is for the measured interval only. Agent CPU includes each agent's drain.
       cpuMs: { engine: round(engineStats.cpuMs, 0), agents: round(sum("cpuMs"), 0) },
       rssMb: { engine: round(engineStats.rssMb, 0), agents: round(sum("rssMb"), 0) },
       correct,
@@ -170,7 +177,7 @@ if (process.argv[1] === import.meta.filename) {
     const row = await run(config);
     rows.push(row);
     console.log(
-      `${row.arch.padEnd(13)} ${String(row.agents).padStart(3)} ${row.workload.padEnd(8)} slow=${row.slowMs} offered ${row.offeredPerSecond}/s accepted ${row.acceptedPerSecond}/s refused ${row.refusedPerSecond}/s ok p50 ${row.acceptedMs.p50} p95 ${row.acceptedMs.p95} p99 ${row.acceptedMs.p99} loop max ${row.loopMs.max} ping p99 ${row.pingMs.p99} stop max ${row.stop.max} failed ${row.stop.failed} correct=${row.correct}` +
+      `${row.arch.padEnd(13)} ${String(row.agents).padStart(3)} ${row.workload.padEnd(8)} slow=${row.slowMs} target ${row.targetPerSecond ?? "-"} started ${row.startedPerSecond} accepted ${row.acceptedPerSecond} refused ${row.refusedPerSecond} late ${row.latePerSecond} missed ${row.missedPerSecond} | ok p50 ${row.acceptedMs.p50} p95 ${row.acceptedMs.p95} p99 ${row.acceptedMs.p99} | loop ${row.loopMs.max} cpu ${row.cpuMs.engine} stop ${row.stop.max}/${row.stop.failed} correct=${row.correct}` +
         (row.correct ? "" : " " + JSON.stringify(row.check)),
     );
     if (!quick) writeFileSync(join(here, "results.json"), JSON.stringify(rows, null, 1));

@@ -358,13 +358,12 @@ test("regression (review of #232): a polled final sample can be overtaken, which
   assert.equal(reconcile(l.db, provider, new Date().toISOString().slice(0, 7), 64, 0).counted, 64);
 });
 
-for (const [what, cents, at] of [
-  ["a larger amount", 5, () => 0],
-  ["a later timestamp", 0, () => Date.now() + 50],
-])
+for (const what of ["a larger amount", "a later timestamp"])
   test(`a polled estimate overtaken by a settlement with ${what} alone stops a healthy task as 'unreliable usage'`, async (t) => {
     const l = ledger(t);
-    // One settlement lands between the meter's read and the monitor's check. Only one of amount and time moves.
+    // One settlement lands between the meter's read and the monitor's check. Only one of amount and time moves,
+    // and the stored reading stays fresh, so nothing but the overtaking can stop the task.
+    const amount = what === "a larger amount";
     let id,
       raced = false;
     const cancelled = [];
@@ -374,7 +373,9 @@ for (const [what, cents, at] of [
       const sample = await read(task);
       if (id && !raced) {
         raced = true;
-        assert.ok(settle(l.db, { task: id, attempt: "1", receipt: "r1", cents }, at()).ok);
+        // Amount: 5 cents recorded at time zero, which moves no timestamp. Time: zero cents, one millisecond after the sample.
+        if (!amount) sample.at = Date.now() - 1;
+        assert.ok(settle(l.db, { task: id, attempt: "1", receipt: "r1", cents: amount ? 5 : 0 }, amount ? 0 : sample.at + 1).ok);
       }
       return sample;
     };
@@ -386,10 +387,11 @@ for (const [what, cents, at] of [
     id = dispatched[0];
     await wait(1300);
     assert.equal(raced, true);
-    assert.deepEqual(exposure(l.db, id), { exposure: cents, counted: cents, open: 0 });
+    assert.deepEqual(exposure(l.db, id), { exposure: amount ? 5 : 0, counted: amount ? 5 : 0, open: 0 });
     const after = l.db.prepare("SELECT estimate, observed FROM billing_tasks WHERE id=?").get(id);
-    assert.equal(Number(after.estimate) > Number(before.estimate), cents > 0);
-    assert.equal(Number(after.observed) > Number(before.observed), cents === 0);
+    assert.equal(Number(after.estimate) > Number(before.estimate), amount);
+    assert.equal(Number(after.observed) > Number(before.observed), !amount);
+    assert.ok(Number(after.observed) <= Date.now(), "the stored reading is not in the future");
     assert.deepEqual(cancelled, [id]);
     assert.ok(l.db.prepare("SELECT 1 FROM audit_log WHERE action='billing-meter' AND outcome='stop-requested' AND reason LIKE '%unreliable usage'").get());
   });

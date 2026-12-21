@@ -11,9 +11,11 @@ import { join } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
 import { Billing } from "../../src/billing.ts";
 import { admit, exposure, install, invariants, ledgerMeter, liveness, missing, open, reconcile, recoverAll, route, settle, stats, status } from "./request-holds.mjs";
+import { agentLoop } from "./bench/agent-loop.mjs";
 import { localService, threadedService } from "./bench/service.mjs";
 
 const month = new Date().toISOString().slice(0, 7);
+const lastMonth = new Date(Date.UTC(new Date().getUTCFullYear(), new Date().getUTCMonth() - 1, 1)).toISOString().slice(0, 7);
 const engineScript = join(import.meta.dirname, "bench", "engine.mjs");
 
 function ledger(t, { busyMs = 2000 } = {}) {
@@ -174,16 +176,16 @@ test("month rollover: reconciliation and limits count one period, and an unsettl
   l.task("old", 100);
   assert.ok(admit(l.db, request("o", 40, "old")).ok);
   assert.ok(settle(l.db, { task: "old", attempt: "o", receipt: "ro", cents: 40 }).ok);
-  l.db.prepare("UPDATE billing_tasks SET month='2026-11', charged=40 WHERE id='old'").run();
+  l.db.prepare("UPDATE billing_tasks SET month=?, charged=40 WHERE id='old'").run(lastMonth);
   l.task("t", 100);
   assert.ok(admit(l.db, request("a", 70)).ok);
   assert.ok(settle(l.db, { task: "t", attempt: "a", receipt: "ra", cents: 70 }).ok);
   assert.deepEqual(reconcile(l.db, "fund", month, 70, 0), { counted: 70, difference: 0, within: true });
-  assert.deepEqual(reconcile(l.db, "fund", "2026-11", 40, 0), { counted: 40, difference: 0, within: true });
+  assert.deepEqual(reconcile(l.db, "fund", lastMonth, 40, 0), { counted: 40, difference: 0, within: true });
   assert.deepEqual(invariants(l.db, "fund", 100), { overTask: 0, committed: 100, requests: 70, ok: true });
   // Billing.totals carries an unsettled earlier month into this one, and blocks until its receipt.
   l.task("carried", 30);
-  l.db.prepare("UPDATE billing_tasks SET month='2026-11' WHERE id='carried'").run();
+  l.db.prepare("UPDATE billing_tasks SET month=? WHERE id='carried'").run(lastMonth);
   assert.equal(invariants(l.db, "fund", 100).committed, 130);
   assert.equal(admit(l.db, request("b", 1)).reason, "paused");
 });
@@ -266,7 +268,7 @@ test("the worker queue is bounded: a flood is refused at once instead of waiting
 // The three single-process assumptions found in the direct-writer study, under each single-writer form.
 // The real Billing runs on the main connection with no busy timeout, as production does today.
 for (const arch of ["main", "worker"])
-  test(`issue 1 (no busy timeout) ${arch === "main" ? "cannot occur" : "returns"} when the ledger writer is the ${arch} thread`, async (t) => {
+  test(`issue 1 (no busy timeout) ${arch === "main" ? "is not observed" : "returns"} when the ledger writer is the ${arch} thread`, async (t) => {
     const l = ledger(t, { busyMs: 0 });
     const billing = new Billing(l.db);
     const cancelled = [],
@@ -295,7 +297,7 @@ for (const arch of ["main", "worker"])
     assert.deepEqual(cancelled, arch === "main" ? [] : dispatched);
   });
 
-test("issue 3 (poll against settlement) cannot occur on the main thread: no settlement fits between the read and the check", async (t) => {
+test("issue 3 (poll against settlement) is not observed on the main thread while the meter's read does not yield: 500 settlements, three polls", async (t) => {
   const l = ledger(t, { busyMs: 0 });
   const billing = new Billing(l.db);
   const cancelled = [],
@@ -335,4 +337,44 @@ test("issue 2 (one owner) is the rule a single writer already satisfies: a resta
   assert.equal(recoverAll(l.db), 1);
   assert.equal(Number(l.db.prepare("SELECT stopping FROM billing_tasks WHERE id=?").get(dispatched[0]).stopping), 1);
   assert.deepEqual(status(l.file, "fund"), { reserved: 100, charged: 0, held: 40, unresolved: 1, paused: true });
+});
+
+// The benchmark's measurement window, on a virtual clock. A blocking writer takes 55 ms per call.
+function virtual() {
+  let time = 1000;
+  return { now: () => time, wait: async (ms) => void (time += ms), block: (ms) => void (time += ms) };
+}
+test("benchmark window: nothing starts at or after the cutoff, late answers are counted apart, latency runs from the schedule", async () => {
+  const clock = virtual();
+  const calls = [];
+  const call = async (m) => {
+    calls.push([m.op, clock.now() - 1000]);
+    clock.block(55);
+    return m.op === "admit" ? { ok: true } : { ok: true, replayed: false };
+  };
+  const m = { startAt: 1000, endAt: 1120, seed: 9, own: "t", shared: "t", workload: { periodMs: 1000, burst: 5, providerMs: 100 } };
+  const out = await agentLoop({ call, post: async () => ({}), wait: clock.wait, m, name: "a", now: clock.now });
+  const admits = calls.filter((c) => c[0] === "admit").map((c) => c[1]);
+  // Five were scheduled at 0. The third starts at 110 and is answered at 165, after the cutoff at 120. Two never start.
+  assert.equal(admits.filter((at, i) => i < 3 || at >= 120).length, admits.length, JSON.stringify(admits));
+  assert.ok(admits.every((at) => at < 120));
+  assert.equal(out.started + out.missed, 5);
+  assert.equal(out.started, out.accepted + out.acceptedLate);
+  assert.ok(out.acceptedLate >= 1 && out.missed >= 1);
+  // Latency is from the scheduled instant, so waiting behind earlier items of the burst is included.
+  assert.ok(out.okMs.every((ms, i) => ms >= 55 * (i + 1)));
+  // Every hold is settled, though the settlements begin after the cutoff and count as drain, not as latency.
+  assert.equal(calls.filter((c) => c[0] === "settle").length >= out.forwards, true);
+  assert.equal(out.settleMs.length, 0);
+  assert.ok(out.drainMs > 0);
+});
+
+test("benchmark window: a slot already a whole period late is skipped and counted, not run late", async () => {
+  const clock = virtual();
+  const call = async () => (clock.block(450), { ok: true });
+  const m = { startAt: 1000, endAt: 2000, seed: 9, own: "t", shared: "t", workload: { periodMs: 200 } };
+  const out = await agentLoop({ call, post: async () => ({}), wait: clock.wait, m, name: "a", now: clock.now });
+  // Five slots in the second. Each cycle takes 900 ms of the clock, so most slots pass unserved.
+  assert.equal(out.started + out.missed, 5);
+  assert.ok(out.missed >= 3, JSON.stringify(out));
 });
