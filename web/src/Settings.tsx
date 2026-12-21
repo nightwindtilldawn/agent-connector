@@ -337,7 +337,7 @@ export function SettingsDialog({
               {section === "notifications" && <Notifications />}
               {section === "messaging" && <MessagingSettings onSubpage={setSub} />}
               {section === "billing" && <BillingSettings />}
-              {section === "capabilities" && <RegistrySettings />}
+              {section === "capabilities" && <RegistrySettings changes={changes} />}
               {section === "knowledge" && <KnowledgeSettings changes={changes} />}
               {section === "agents" && <Agents changes={changes} hooks={hooks} setHooks={setHooks} onOpenSession={onOpenSession} />}
             </div>

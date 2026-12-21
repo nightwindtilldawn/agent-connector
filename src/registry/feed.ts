@@ -3,6 +3,7 @@
 import { createHash } from "node:crypto";
 import { accountKey } from "../balances.ts";
 import type { QuotaReading } from "../quotas.ts";
+import type { Scope } from "./fields.ts";
 import type { Registry } from "./registry.ts";
 
 /**
@@ -18,6 +19,18 @@ export function accountOf(reading: Pick<QuotaReading, "agent" | "account">): str
 }
 
 /**
+ * An unnamed account is a history bucket, not proof of a continuing sign-in. Bind its facts to one reading,
+ * including its shape in case two different readings share a timestamp. Keep the key stable over a restart
+ * without persisting a label or error text. Never use this key as an authenticated identity.
+ */
+export function readingScope(reading: QuotaReading): Scope {
+  const account = accountOf(reading);
+  if (reading.account?.id || reading.account?.label) return { account };
+  const facts = [reading.observedAt, reading.source, reading.account?.plan, reading.accountSignal, !!reading.error];
+  return { account, connection: "reading:" + createHash("sha256").update(JSON.stringify(facts)).digest("hex") };
+}
+
+/**
  * Records the account facts of one successful reading; returns how many. A failed read records nothing: a failure
  * is never a "no", and the facts it leaves behind go stale by themselves. So does a reading that can't say when the
  * service was asked.
@@ -27,7 +40,7 @@ export function observeReading(registry: Registry, reading: QuotaReading): numbe
   const base = {
     kind: "account",
     subject: reading.agent,
-    scope: { account: accountOf(reading) },
+    scope: readingScope(reading),
     source: { kind: "reader" as const, id: `quota:${reading.agent}`, locator: reading.source || undefined },
     fetchedAt: reading.observedAt,
   };

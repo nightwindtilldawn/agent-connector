@@ -1321,16 +1321,24 @@ export interface SessionMemoryView {
 }
 
 /** One fact the Provider Capability Registry holds about an account (docs/provider-capability-registry.md §11). */
-export interface RegistryFactView {
+export interface RegistryEvidenceView {
+  /** When it was last read, and where from, in the reader's words. */
+  at?: number;
+  source?: string;
+  /** First instant the UI must stop presenting this result as current. */
+  recheckAt?: number;
+}
+export interface RegistryCheckView extends RegistryEvidenceView {
+  dimension: import("./registry/fields.ts").Dimension;
+  state: import("./registry/fields.ts").DimensionState;
+}
+export interface RegistryFactView extends RegistryEvidenceView {
   field: "plan" | "signal";
   /** "stale": too old to use until read again. "disputed": the sources that decide it disagree. */
   status: "resolved" | "unknown" | "stale" | "disputed";
   value?: string;
   /** What was last read, when it is too old to count. */
   lastValue?: string;
-  /** When it was last read, and where from, in the reader's words. */
-  at?: number;
-  source?: string;
 }
 export interface RegistryAccountView {
   agent: string;
@@ -1339,6 +1347,7 @@ export interface RegistryAccountView {
   /** Why the latest read failed; the facts shown are then from an earlier one. */
   readError?: string;
   facts: RegistryFactView[];
+  checks: RegistryCheckView[];
 }
 /** Information only: nothing in it turns anything on. */
 export interface RegistryView {
