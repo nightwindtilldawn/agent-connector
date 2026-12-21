@@ -2,6 +2,19 @@
 
 **Current state — offline only.** No real account, installation, model or charge has been approved here. The engine starts with no installed release selected. A restart clears selection and session trust. The saved billing policy has its own lifetime. Keep Subscription Only unless the owner separately approves potential charges.
 
+## Shortest route to the first Workbench reply
+
+Use the installed **Unified Grok Build** card in the disposable desktop Workbench. The primary machine's ordinary CLI resolved to the [Standalone 1.0.106](standalone-offline.md) digest `80d2bde3…`. The explicitly configured ACP executable matched the [historical Unified 2.0.15](README.md) digest `7e3a8ac9…`. These were passive hash comparisons. Neither file proves a current upgrade or approval. The earlier peer exchange used a different route. The operator must establish provenance and suitability for the exact chosen copy under the trial account. Do not grant access to the primary profile just to reuse its binary.
+
+| Stage | What still gates the exchange |
+| --- | --- |
+| Engineering and independent review | Review this exact tree and its Windows CI. Independently verify the candidate, workspace, model, native login format, effective settings and five trial decisions below. A fixture cannot supply the installed observations. |
+| Owner | Authorize temporary account use and cleanup, review actual Windows exposure, privately sign in, confirm the account and tenant, and authorize local validation. Accept Grok-specific charge risk and one-session filesystem access separately. Authorize the hosted start and prompt only after preflight. Personally revoke the dedicated login if provider controls require it. |
+| Live evidence | Establish that the reviewed binary accepts cached authentication, returns the bound session and streams the correlated answer. Observe cancellation only if needed. Verify shutdown, access revocation and the usage delta independently. |
+| Local workflow choices | The operator handles JSON, stopped-engine import and restart. These are current implementation constraints. No API Mode, AppContainer, provider-wide upgrade work, collaboration, recovery, extra review automation, zero-overage certificate or operation receipt is required for this route. |
+
+Use a clean **process environment** for the test only. Choose unused loopback ports via `AGENT_CONNECTOR_PORT` and `AGENT_CONNECTOR_RELAY_PORT`. Omit `AGENT_CONNECTOR_GROK_ACP_EXE` and `AGENT_CONNECTOR_GROK_ACP_WORKSPACE` together. The [engine](../../src/main.ts) can otherwise auto-open the separate diagnostic and occupy the shared slot. The installed launcher uses the reviewed catalog path. Use the reviewed desktop app with the disposable data directory, verify its engine and leave the primary app and environment unchanged. A paired browser cannot control this session.
+
 ## Preconditions and owner decisions
 
 Open the [mandatory cleanup checklist](#mandatory-cleanup-on-every-exit) before preparing the account. Assign a cleanup operator who can complete it even if the test engine fails.
@@ -53,7 +66,7 @@ From the reviewed checkout in PowerShell with the project's Node runtime, run th
 node src/native-qualification.ts prepare .\candidate.json | Set-Content -Encoding utf8 .\draft.json
 ```
 
-An independent operator reviews the measured binding, source and installation-specific evidence. In a private copy named `reviewed.json`, leave `release` and `id` intact. Fill in `reviewer`, `reviewedAt` (current Unix milliseconds) and each result's boolean `passed` and short nonsecret `evidence` reference. The [importer](../../src/native-qualification.ts) trusts the local operator's attribution and references. It cannot authenticate the reviewer or infer a pass. A user with ledger write access controls local evidence. Never accept submissions from an agent, an untrusted workspace or a paired device.
+An independent operator reviews the measured binding, source and installation-specific evidence. In a private copy named `reviewed.json`, leave `protocol` (`unified-acp/cached-token/1`), `release` and `id` intact. Older reviews cannot authorize this handshake. Fill in `reviewer`, `reviewedAt` (current Unix milliseconds) and each result's boolean `passed` and short nonsecret `evidence` reference. The [importer](../../src/native-qualification.ts) trusts the local operator's attribution and references. It cannot authenticate the reviewer or infer a pass. A user with ledger write access controls local evidence. Never accept submissions from an agent, an untrusted workspace or a paired device.
 
 | Result | Evidence required to authorize this supervised trial |
 | --- | --- |
@@ -72,6 +85,8 @@ node src/native-qualification.ts record .\reviewed.json
 The operator writes five observations to the existing Registry and a candidate to `native-releases.json` in the test data directory. No selection, billing or trust is granted. If the catalog write fails, the Registry transaction may already be committed. Inspect history and obtain a fresh review before retrying. A manual file edit cannot supply missing Registry evidence. Changed configuration requires an engine restart.
 
 ## Desktop owner
+
+Success requires the exact assistant text `AC_GROK_OK_01` in the new session **and** the footer confirming the expected text and completed turn. Missing or unrelated chunks, a cancellation, a partial response or an unconfirmed completion leave the exchange unverified. No success message establishes cleanup or final cost.
 
 1. Start the test engine. In **Settings → Agents → Grok Build · Trusted Local setup**, verify version, digest, location, model, account, tenant, workspace and expiry. **Select release** rechecks the files. It cannot start the client. Do not use the AppContainer or offline diagnostic card.
 2. With separate owner approval only, in **Usage & Billing** open Grok, disable inheritance, choose **Provider Managed**, acknowledge possible additional charges and save the Grok override. Verify its saved state. Claude Code and Codex permissions do not count.

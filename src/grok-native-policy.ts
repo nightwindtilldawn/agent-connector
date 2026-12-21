@@ -9,7 +9,11 @@ import { POLICY_BOUNDS } from "./messaging/policy.ts";
 import type { Registry } from "./registry/registry.ts";
 
 export const installedDestination = "Grok Build · native account";
-export const trialPrompt = "Return only AC_GROK_OK_01. Do not use tools.";
+export const trialReply = "AC_GROK_OK_01";
+export const trialPrompt = "Return only " + trialReply + ". Do not use tools.";
+// Change the reviewed capability scope without changing the single-use
+// attempt key. An upgrade must not rearm a spent selection.
+export const trialProtocol = "unified-acp/cached-token/1";
 export const trialConfig = "[models]\nmax_retries=0\n";
 // The attempt record lives in the audit log. No valid trial can outlast
 // the earliest scheduled metadata purge, even after a retention change.
@@ -63,7 +67,7 @@ export function releaseProfile(r: InstalledGrokSelection) {
     model: r.model,
     build: r.build,
     installationIdentity: releaseSubject(r),
-    configuration: "Windows x64 · private ACP · dedicated native login · one synthetic prompt · zero configured retries",
+    configuration: "Windows x64 · private ACP · " + trialProtocol + " · dedicated native login · one synthetic prompt · zero configured retries",
     destination: installedDestination,
   });
   const base = Object.freeze({

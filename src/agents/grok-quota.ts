@@ -41,13 +41,18 @@ function jwtExpiry(key: string): number | undefined {
   }
 }
 
+function listedExpiry(at: unknown) {
+  if (typeof at === "string") return Date.parse(at);
+  const value = number(at);
+  return value === undefined ? NaN : value > 1e10 ? value : value * 1000;
+}
+
 function signIns(auth: unknown): GrokSignIn[] {
   const out: GrokSignIn[] = [];
   for (const [name, entry] of Object.entries<any>(auth && typeof auth === "object" ? auth : {})) {
     const key = text(entry?.key);
     if (!key || /[\0\r\n]/.test(key)) continue;
-    const at = entry.expires_at;
-    const listed = typeof at === "string" ? Date.parse(at) : number(at) !== undefined ? (number(at)! > 1e10 ? number(at)! : number(at)! * 1000) : NaN;
+    const listed = listedExpiry(entry.expires_at);
     out.push({ name, key, expires: jwtExpiry(key) ?? (Number.isFinite(listed) ? listed : undefined), email: text(entry.email) });
   }
   return out.sort((a, b) => a.name.localeCompare(b.name));
@@ -81,7 +86,10 @@ export function grokNativePrincipal(auth: unknown, tenant: string) {
     [entry.team_id, entry.team_uuid, entry.tenant_id, entry.workspace_id].some((value) => value !== undefined && value !== tenant)
   )
     return;
-  return { account: user, expires: login.expires };
+  // Either clock can shorten admission. A longer JWT lifetime must not
+  // mask a stale or unparseable expiry on the selected local login.
+  const expires = entry.expires_at === undefined ? login.expires : Math.min(login.expires, listedExpiry(entry.expires_at));
+  if (Number.isSafeInteger(expires) && expires > Date.now()) return { account: user, expires };
 }
 
 /** xAI's product names in the billing answer, as people know them. */

@@ -67,6 +67,8 @@ test("preparation grants nothing and a catalog cannot self-certify an installati
   const f = await setup(t);
   assert.deepEqual(f.load().view().choices, []);
   await assert.rejects(f.record(f.preview));
+  await assert.rejects(f.record({ ...f.report, protocol: undefined }));
+  await assert.rejects(f.record({ ...f.report, protocol: "older-contract" }));
   await assert.rejects(f.record({ ...f.report, reviewedAt: Date.now() + 60000 }));
   await assert.rejects(f.record({ ...f.report, release: { ...f.report.release, model: "grok-other" } }));
   await assert.rejects(f.record({ ...f.report, results: { ...f.report.results, cancel: undefined } }));

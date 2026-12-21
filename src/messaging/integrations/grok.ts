@@ -70,7 +70,7 @@ export function grokIntegration(
   return {
     id: "grok",
     name: "Grok",
-    billing: { note: "Regular sessions are send-only. Managed hosted turns remain disabled pending separate qualification." },
+    billing: { note: "Regular CLI sessions are send-only. A hosted owner session requires a separately qualified and selected Grok Build installation." },
     tools: [
       "whoami",
       "list_sessions",
