@@ -14,7 +14,7 @@ export interface ClientAdapter {
   readonly binary: string;
   readonly publisher: string;
   readonly product?: string;
-  locate(): Promise<string | undefined>;
+  locate(signal: AbortSignal): Promise<string | undefined>;
   // Exact signed-out command, never an inherited environment or arguments
   // supplied by a user. The result is *only* evidence for that command.
   version?: {
@@ -73,7 +73,8 @@ export async function inspectClient(
   const retire = lifecycle.onDiscoveryFailure(query);
   let measured = false;
   try {
-    const path = await adapter.locate();
+    signal.throwIfAborted();
+    const path = await adapter.locate(signal);
     if (!path || !/^[a-z]:\\/i.test(path) || basename(path).toLowerCase() !== adapter.binary) throw Error("Native installation unavailable.");
     signal.throwIfAborted();
     const parent = checks.parent(dirname(path));
@@ -94,7 +95,7 @@ export async function inspectClient(
         disclosure: "no client execution",
       };
       const selected = async () => {
-        if (!current() || (await adapter.locate()) !== path || !current()) throw Error("Changed installation.");
+        if (!current() || (await adapter.locate(signal)) !== path || !current()) throw Error("Changed installation.");
       };
       await selected();
       measured = true;
@@ -173,8 +174,9 @@ export function watchClients(db: Db, adapters: readonly ClientAdapter[], inspect
     const passive = watchDiagnostics(
       db,
       installationQuery(slot(adapter)),
-      async () => {
-        const path = await adapter.locate().catch(() => undefined);
+      async (signal) => {
+        const path = await adapter.locate(signal).catch(() => undefined);
+        signal.throwIfAborted();
         const file = path && identity(path);
         return file && digest(path, file);
       },

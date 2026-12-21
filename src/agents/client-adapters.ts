@@ -16,12 +16,14 @@ function onPath(binary: string) {
     .find(existsSync);
 }
 
-async function codexLocation() {
+async function codexLocation(signal: AbortSignal) {
+  signal.throwIfAborted();
   const path = onPath("codex.exe");
   if (path && !/\\WindowsApps\\/i.test(path)) return path;
   // The active package can move while the previous copy still exists.
   const ps = join(process.env.SystemRoot!, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
   const run = await promisify(execFile)(ps, ["-NoProfile", "-NonInteractive", "-Command", codexAppLocation], {
+    signal,
     windowsHide: true,
     timeout: 15000,
     maxBuffer: 4096,

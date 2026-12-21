@@ -313,7 +313,7 @@ export class DiagnosticLifecycle {
 export function watchDiagnostics(
   db: Db,
   slot: Query,
-  identity: () => string | undefined | Promise<string | undefined>,
+  identity: (signal: AbortSignal) => string | undefined | Promise<string | undefined>,
   refresh: (signal: AbortSignal) => Promise<void>,
   mode: "enrolled" | "passive" = "enrolled",
 ) {
@@ -328,10 +328,10 @@ export function watchDiagnostics(
     if (running || signal.aborted) return;
     running = (async () => {
       if (mode === "enrolled" && registry.resolve(slot).status !== "resolved") return;
-      const observation = identity();
+      const observation = identity(signal);
       const file = typeof observation === "string" || observation === undefined ? observation : await observation;
-      if (mode === "passive" && !file && !signal.aborted && registry.resolve(slot).status === "unknown") return;
       if (signal.aborted) return;
+      if (mode === "passive" && !file && registry.resolve(slot).status === "unknown") return;
       if (last === file && Date.now() < next) return;
       last = file;
       next = Date.now() + 15 * 60000;
