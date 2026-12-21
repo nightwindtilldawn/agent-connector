@@ -96,7 +96,7 @@ export function subscriptionReview(input: ReviewTarget, route: ReviewRoute, auth
     const start = Date.now();
     const { profile } = target;
     function qualified() {
-      return (["create", "message", "cancel", "cleanup", "billing"] as const).every((op) => {
+      return (["create", "message", "cancel", "cleanup", "billing", "automated-review"] as const).every((op) => {
         const query = profileQuery(profile, op);
         const result = registry.resolve(query);
         return (
@@ -106,6 +106,10 @@ export function subscriptionReview(input: ReviewTarget, route: ReviewRoute, auth
           !result.stale &&
           !result.expired &&
           result.seqs.length > 0 &&
+          (op !== "automated-review" ||
+            registry
+              .history(query)
+              .some((row) => result.seqs.includes(row.seq) && row.source.kind === "qualification" && row.source.id === "strict-review/1")) &&
           result.others.length === 0 &&
           !!result.at &&
           result.at <= Date.now()

@@ -107,8 +107,11 @@ function quietSettings(): string {
 }
 
 /** Control only. No user turn, cached reading or account inference. */
+export function claudeUsageControl() {
+  return { type: "control_request", request_id: "agent-connector-usage", request: { subtype: "get_usage", skip_behaviors: true } };
+}
 export async function requestClaudeUsage(engine: JsonProcess) {
-  engine.send({ type: "control_request", request_id: "agent-connector-usage", request: { subtype: "get_usage", skip_behaviors: true } });
+  engine.send(claudeUsageControl());
   return engine.next((x) => x?.type === "control_response" && x.response?.request_id === "agent-connector-usage", Date.now() + 40_000);
 }
 

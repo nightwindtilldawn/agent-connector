@@ -1,0 +1,270 @@
+// Operational evidence only. An adapter can test a signed-out contract.
+// No result here supplies consent, account facts or a dispatch capability.
+import { createHash, randomUUID } from "node:crypto";
+import type { Db } from "./db.ts";
+import { profileQuery, type ExecutionProfileDescriptor } from "./execution-profile.ts";
+import { Registry, type Query } from "./registry/registry.ts";
+import { z } from "zod";
+
+const diagnosticOperations = ["account-status", "quota-read"] as const;
+export type DiagnosticOperation = (typeof diagnosticOperations)[number];
+export interface DiagnosticCheck {
+  operation: DiagnosticOperation;
+  contract: string;
+  // Call again after each await and at the point of every client launch.
+  run(valid: () => boolean, lease: string): Promise<boolean>;
+}
+export interface DiagnosticCandidate {
+  profile: ExecutionProfileDescriptor;
+  current(): boolean;
+  checks: readonly DiagnosticCheck[];
+}
+const lifetime = 7 * 86400000;
+const leaseMs = 120000;
+const reader = { kind: "reader", id: "installation/1" } as const;
+const digest = (...parts: unknown[]) => createHash("sha256").update(JSON.stringify(parts)).digest("hex");
+const producer = (op: DiagnosticOperation) => "isolated/" + op + "/1";
+const hash = z.string().regex(/^[0-9a-f]{64}$/);
+const inventorySchema = z.strictObject({
+  version: z.string(),
+  build: hash,
+  fingerprint: z.union([hash, z.literal("")]),
+  generation: z.uuid(),
+  contracts: z.partialRecord(z.enum(diagnosticOperations), z.strictObject({ key: hash, epoch: z.uuid() })).optional(),
+  lease: z.uuid().optional(),
+  until: z.number().int().positive().optional(),
+});
+type Inventory = z.infer<typeof inventorySchema>;
+
+export function installationQuery(d: Pick<ExecutionProfileDescriptor, "provider" | "harness" | "installation">): Query {
+  return { kind: "installation", subject: digest(d.provider, d.harness, d.installation), field: "installation", scope: { harness: d.harness } };
+}
+
+export function diagnosticQuery(d: ExecutionProfileDescriptor, generation: string, check: DiagnosticCheck) {
+  if (!diagnosticOperations.includes(check.operation) || !check.contract.trim()) throw Error("Unsupported diagnostic.");
+  return profileQuery(
+    { ...d, installationIdentity: digest(d.installationIdentity, generation), configuration: digest(d.configuration, check.contract) },
+    check.operation,
+  );
+}
+
+// Only ordered numeric native versions participate in automatic upgrades.
+function compare(version: string, previous: string) {
+  const parse = (s: string) => {
+    if (!/^(?:0|[1-9]\d{0,8})(?:\.(?:0|[1-9]\d{0,8})){2,3}$/.test(s)) throw Error("Unrecognized version.");
+    return s.split(".").map(Number);
+  };
+  const a = parse(version),
+    b = parse(previous);
+  for (let i = 0; i < 4; i++) if ((a[i] ?? 0) !== (b[i] ?? 0)) return (a[i] ?? 0) - (b[i] ?? 0);
+  return 0;
+}
+
+export class DiagnosticLifecycle {
+  private readonly registry: Registry;
+  private readonly db: Db;
+  private readonly now: () => number;
+  constructor(db: Db, now: () => number = Date.now) {
+    this.db = db;
+    this.now = now;
+    this.registry = new Registry(db, { now });
+  }
+  private atomic<T>(work: () => T) {
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const result = work();
+      this.db.exec("COMMIT");
+      return result;
+    } catch (err) {
+      this.db.exec("ROLLBACK");
+      throw err;
+    }
+  }
+
+  private inventory(q: Query): Inventory | undefined {
+    const r = this.registry.resolve(q);
+    if (r.status === "unknown" && !r.expired) return;
+    const last = this.registry.history(q).at(-1);
+    if (
+      r.status !== "resolved" ||
+      r.seqs.length !== 1 ||
+      !last ||
+      r.seqs[0] !== last.seq ||
+      last.source.id !== reader.id ||
+      last.confirmedAt > this.now() ||
+      last.validUntil !== null
+    )
+      throw Error("Unverified inventory.");
+    const entry = inventorySchema.parse(JSON.parse(String(r.value)));
+    if (!!entry.lease !== !!entry.until) throw Error("Malformed check lease.");
+    return entry;
+  }
+  private save(q: Query, record: Inventory) {
+    this.registry.observe({ ...q, value: JSON.stringify(inventorySchema.parse(record)), source: reader });
+  }
+  // Removal or failed signature verification also breaks continuity. Preserve
+  // the high water mark so reinstalling an old image cannot bypass rollback.
+  invalidate(q: Query, expected?: number) {
+    this.atomic(() => {
+      if (expected !== undefined && this.registry.history(q).at(-1)?.seq !== expected) return;
+      const old = this.inventory(q);
+      if (old?.fingerprint) this.save(q, { version: old.version, build: old.build, fingerprint: "", generation: randomUUID() });
+    });
+  }
+
+  // A delayed discovery failure must never retire a newer installation or
+  // cancel another process's check lease.
+  onDiscoveryFailure(q: Query) {
+    const seq = this.registry.history(q).at(-1)?.seq;
+    return () => {
+      if (seq !== undefined) this.invalidate(q, seq);
+    };
+  }
+
+  private state(q: Query, check: DiagnosticCheck) {
+    const { operation } = check;
+    const result = this.registry.resolve(q);
+    const rows = this.registry.history(q);
+    const row = rows.at(-1);
+    // A second producer cannot silently renew or resurrect this producer's pass.
+    if (rows.some((r) => r.source.id !== producer(operation) || r.source.kind !== "qualification")) return "blocked";
+    if (!row) return "missing";
+    if (
+      row.value !== true ||
+      row.source.locator !== "isolated/" + digest(check.contract) ||
+      row.confirmedAt > this.now() ||
+      row.fetchedAt !== row.confirmedAt ||
+      row.validUntil !== row.fetchedAt + lifetime ||
+      row.evidence !== digest(q.subject, operation, row.fetchedAt, true)
+    )
+      return "blocked";
+    if (row.validUntil <= this.now()) return "missing";
+    return result.status === "resolved" &&
+      result.value === true &&
+      result.basis === "authoritative" &&
+      !result.stale &&
+      !result.expired &&
+      !result.others.length &&
+      result.seqs.length === 1 &&
+      result.seqs[0] === row.seq
+      ? "verified"
+      : "blocked";
+  }
+
+  async refresh(candidate: DiagnosticCandidate) {
+    const { current } = candidate;
+    const d = Object.freeze({ ...candidate.profile });
+    const checks = candidate.checks.map((check) => Object.freeze({ ...check }));
+    if (
+      !checks.length ||
+      new Set(checks.map((c) => c.operation)).size !== checks.length ||
+      !/^[a-f0-9]{64}$/.test(d.build) ||
+      Object.values(d).some((s) => typeof s !== "string" || !s.trim())
+    )
+      throw Error("Invalid installation.");
+    compare(d.harnessVersion, d.harnessVersion);
+    const slot = installationQuery(d);
+    const fingerprint = digest(d.installationIdentity, d.build, d.harnessVersion);
+    const session = this.atomic(() => {
+      if (!current()) throw Error("Installation changed.");
+      const old = this.inventory(slot);
+      if (old) {
+        const order = compare(d.harnessVersion, old.version);
+        if (order < 0 || (order === 0 && d.build !== old.build) || (order !== 0 && d.build === old.build)) {
+          if (old.fingerprint) this.save(slot, { version: old.version, build: old.build, generation: randomUUID(), fingerprint: "" });
+          return;
+        }
+      }
+      const record: Inventory = old?.fingerprint === fingerprint ? old : { version: d.harnessVersion, build: d.build, generation: randomUUID(), fingerprint };
+      if (record.lease && (record.until ?? 0) > this.now()) throw Error("Check in progress.");
+      const contracts: NonNullable<Inventory["contracts"]> = {};
+      const queries = checks.map((check) => {
+        const key = digest(d.configuration, d.executionEnvironment, d.destination, d.disclosure, d.id, check.contract);
+        const previous = record.contracts?.[check.operation];
+        const epoch = previous?.key === key ? previous.epoch : randomUUID();
+        contracts[check.operation] = { key, epoch };
+        return { check, epoch, q: diagnosticQuery(d, digest(record.generation, epoch), check) };
+      });
+      const changed = JSON.stringify(record.contracts) !== JSON.stringify(contracts);
+      const pending = queries.filter(({ q, check }) => this.state(q, check) === "missing");
+      const lease = pending.length ? randomUUID() : undefined;
+      if (lease || record.lease || record !== old || changed) this.save(slot, { ...record, contracts, lease, until: lease ? this.now() + leaseMs : undefined });
+      return { record, queries, pending, lease };
+    });
+    if (!session) throw Error("Downgrade or changed release requires review.");
+    const { record, queries, pending, lease } = session;
+    const live = () => {
+      const row = this.inventory(slot);
+      return current() && row?.generation === record.generation && row.fingerprint === fingerprint;
+    };
+    if (lease) {
+      try {
+        for (const { check, q } of pending) {
+          const valid = () => {
+            const slotNow = this.inventory(slot);
+            return live() && slotNow?.lease === lease && (slotNow.until ?? 0) > this.now() && this.state(q, check) === "missing";
+          };
+          if (!valid()) throw Error("Check superseded.");
+          const passed = await check.run(valid, lease);
+          this.atomic(() => {
+            if (!valid()) throw Error("Evidence changed.");
+            const at = this.now();
+            this.registry.observe({
+              ...q,
+              value: passed === true,
+              source: { kind: "qualification", id: producer(check.operation), locator: "isolated/" + digest(check.contract) },
+              fetchedAt: at,
+              validUntil: at + lifetime,
+              evidence: digest(q.subject, check.operation, at, passed === true),
+            });
+          });
+        }
+      } finally {
+        this.atomic(() => {
+          const row = this.inventory(slot);
+          if (row?.lease === lease) this.save(slot, { ...row, lease: undefined, until: undefined });
+        });
+      }
+    }
+    return (op: DiagnosticOperation) => {
+      const entry = queries.find((e) => e.check.operation === op);
+      return !!entry && live() && this.inventory(slot)?.contracts?.[op]?.epoch === entry.epoch && this.state(entry.q, entry.check) === "verified";
+    };
+  }
+}
+
+// The inexpensive poll only hints at changes. Always verify the actual image before use.
+export function watchDiagnostics(db: Db, slot: Query, identity: () => string | undefined, refresh: (signal: AbortSignal) => Promise<void>) {
+  const registry = new Registry(db);
+  const controller = new AbortController();
+  const { signal } = controller;
+
+  let last: string | undefined;
+  let next = 0;
+  let running: Promise<void> | undefined;
+  function poll() {
+    if (running || signal.aborted) return;
+    running = (async () => {
+      if (registry.resolve(slot).status !== "resolved") return;
+      const file = identity();
+      if (last === file && Date.now() < next) return;
+      last = file;
+      next = Date.now() + 15 * 60000;
+      await refresh(signal);
+    })()
+      .catch(() => {
+        if (!signal.aborted) console.error("[diagnostics] Offline verification unavailable. Check the installation and review changed builds.");
+      })
+      .finally(() => {
+        running = undefined;
+      });
+  }
+  const interval = setInterval(poll, 60000);
+  interval.unref();
+  poll();
+  return async () => {
+    clearInterval(interval);
+    controller.abort();
+    await running;
+  };
+}

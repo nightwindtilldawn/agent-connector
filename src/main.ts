@@ -18,6 +18,7 @@ import { Requests } from "./requests.ts";
 import { logToFile } from "./log-file.ts";
 import { TRANSCRIPT_AGENTS } from "./agents/index.ts";
 import { Registry } from "./registry/registry.ts";
+import { watchClaudeDiagnostics } from "./agents/claude-diagnostics.ts";
 import { observeReading, seedAgents } from "./registry/feed.ts";
 import { superviseRelay } from "./relay/supervisor.ts";
 import { AntigravityChannel } from "./antigravity-channel.ts";
@@ -315,8 +316,10 @@ process.once("exit", () => directoryLock.close());
 // its agent asks in its own window. The exit handler then removes server.json,
 // only while it's still this process's. Run on its own (npm start), there is
 // no channel and none of this happens.
+let stopDiagnostics: (() => Promise<void>) | undefined;
 installEngineShutdown(server, () =>
   drainEngineTasks(
+    () => stopDiagnostics?.(),
     () => reads?.shutdown(),
     async () => {
       await Promise.all([...launchers.map((launcher) => launcher.shutdown()), grokProfiles?.releases.active()?.shutdown()]);
@@ -324,6 +327,7 @@ installEngineShutdown(server, () =>
   ),
 );
 finishStartup();
+if (process.platform === "win32") stopDiagnostics = watchClaudeDiagnostics(db);
 // No environment-driven launch before the app shutdown handlers own cleanup.
 const grokWorkspace = process.env.AGENT_CONNECTOR_GROK_ACP_WORKSPACE;
 if (grokProfiles && grokWorkspace && process.env.AGENT_CONNECTOR_GROK_ACP_EXE) {

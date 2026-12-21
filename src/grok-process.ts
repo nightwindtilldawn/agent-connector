@@ -1,28 +1,11 @@
 // This launcher alone owns a kill-on-close Windows job. A raw PID or an
 // arbitrary child exit cannot establish that its descendants have stopped.
-import { createHash } from "node:crypto";
-import { statSync } from "node:fs";
-import { hostname, release } from "node:os";
+export { installationFileIdentity as grokFileIdentity } from "./windows-installation.ts";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { execFile, spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-
-// Scope evidence to this host and installed file, including a replacement at
-// the same path. The staged copy still needs its own digest verification.
-export function grokFileIdentity(path: string, expectedSize?: bigint) {
-  if (process.platform !== "win32" || process.arch !== "x64" || !/^[a-z]:[\\/]/i.test(path)) return;
-  try {
-    const file = statSync(path, { bigint: true });
-    if (!file.isFile() || !file.ino || (expectedSize !== undefined && file.size !== expectedSize)) return;
-    return createHash("sha256")
-      .update(JSON.stringify([hostname(), release(), String(file.dev), String(file.ino), String(file.birthtimeNs), String(file.mtimeNs)]))
-      .digest("hex");
-  } catch {
-    return;
-  }
-}
 
 // Compile the checked-in helper in the private launch directory, never in the
 // project or profile. No shell handles protocol input or model arguments.

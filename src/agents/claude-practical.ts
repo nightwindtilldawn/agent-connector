@@ -297,7 +297,7 @@ async function openReview(target: PracticalTarget, live: () => boolean) {
     const checked = async () => {
       if (!live() || (await dedicatedConfigDir()) !== config) throw Error();
       await requireNoLocalClaudePolicy(env, cwd);
-      // The exact review installation and build have their own five current
+      // The exact review installation and build have their own six current
       // Registry observations. Memory profile registration cannot grant review.
       const { exe, sha256 } = await installedClaudeExecutable();
       if (

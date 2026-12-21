@@ -31,14 +31,23 @@ const bindings = [
 ] as const;
 export type ExecutionProfileDescriptor = Readonly<Record<(typeof bindings)[number], string>>;
 
-function subject(d: ExecutionProfileDescriptor, operation?: ExecutionCapability) {
+// Evidence keys are independent of owner-selectable execution capabilities.
+export type ProfileOperation =
+  | ExecutionCapability
+  | "account-status"
+  | "quota-read"
+  | "automated-review"
+  | "memory-read"
+  | "memory-contribute"
+  | "hosted-execution";
+function subject(d: ExecutionProfileDescriptor, operation?: ProfileOperation) {
   const tuple = ["execution-profile/1", ...bindings.map((key) => d[key]), operation];
   return createHash("sha256").update(JSON.stringify(tuple)).digest("hex");
 }
 
 /** Same key for the qualification producer and the launcher. Installation paths
  * and disclosure text never appear in the Registry subject or the audit log. */
-export function profileQuery(d: ExecutionProfileDescriptor, operation: ExecutionCapability): Query {
+export function profileQuery(d: ExecutionProfileDescriptor, operation: ProfileOperation): Query {
   return {
     kind: "route-capability",
     subject: subject(d, operation),

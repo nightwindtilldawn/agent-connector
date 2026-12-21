@@ -41,6 +41,7 @@ static class GrokClient {
     static extern bool CreateProcessW(string file, StringBuilder command, IntPtr pa, IntPtr ta, bool inherit,
         int flags, IntPtr env, string cwd, ref StartupInfoEx startup, out ProcessInfo process);
     [DllImport("kernel32.dll")] static extern uint WaitForSingleObject(IntPtr handle, uint ms);
+    [DllImport("kernel32.dll")] static extern bool GetExitCodeProcess(IntPtr handle, out int code);
     [DllImport("kernel32.dll")] static extern uint ResumeThread(IntPtr thread);
     [DllImport("advapi32.dll", SetLastError = true)]
     static extern bool OpenProcessToken(IntPtr process, int access, out IntPtr token);
@@ -81,13 +82,29 @@ static class GrokClient {
         var root = AppDomain.CurrentDomain.BaseDirectory;
         var bin = Path.Combine(root, "bin");
         var home = Path.Combine(root, "home");
+#if DIAGNOSTIC
+        var exe = Path.Combine(bin, "client.exe");
+#else
         var exe = Path.Combine(bin, "grok.exe");
+#endif
         var name = "AgentConnector.Grok." + Guid.ParseExact(args[0], "D").ToString("N");
         if (args.Length == 1) {
             var result = DeleteAppContainerProfile(name);
             return result >= 0 || result == unchecked((int)0x80070002) ? 0 : 74;
         }
+#if DIAGNOSTIC
+        if (args.Length != 4 || !String.Equals(args[1], exe, StringComparison.OrdinalIgnoreCase)) return 74;
+        using (var image = File.Open(exe, FileMode.Open, FileAccess.Read, FileShare.Read))
+        using (var sha = System.Security.Cryptography.SHA256.Create()) {
+            if (BitConverter.ToString(sha.ComputeHash(image)).Replace("-", "").ToLowerInvariant() != args[3]) return 74;
+            return Launch(name, bin, home, exe, args[2]);
+        }
+#else
         if (args.Length != 3 || !String.Equals(args[1], exe, StringComparison.OrdinalIgnoreCase)) return 74;
+        return Launch(name, bin, home, exe, args[2]);
+#endif
+    }
+    static int Launch(string name, string bin, string home, string exe, string command) {
         IntPtr package;
         Marshal.ThrowExceptionForHR(CreateAppContainerProfile(name, name, name, IntPtr.Zero, 0, out package));
         var sid = new SecurityIdentifier(package);
@@ -113,9 +130,15 @@ static class GrokClient {
         ProcessInfo child;
         // EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW | CREATE_SUSPENDED.
         // No ordinary-process retry.
-        Check(CreateProcessW(exe, new StringBuilder("\"" + exe + "\" " + args[2]), IntPtr.Zero, IntPtr.Zero, true,
+        Check(CreateProcessW(exe, new StringBuilder("\"" + exe + "\" " + command), IntPtr.Zero, IntPtr.Zero, true,
             0x08080004, IntPtr.Zero, home, ref si, out child));
         if (!IsIsolated(child.process, sid) || ResumeThread(child.thread) != 1) return 74;
-        return WaitForSingleObject(child.process, UInt32.MaxValue) == 0 ? 0 : 74;
+        if (WaitForSingleObject(child.process, UInt32.MaxValue) != 0) return 74;
+#if DIAGNOSTIC
+        int code;
+        return GetExitCodeProcess(child.process, out code) ? code : 74;
+#else
+        return 0;
+#endif
     }
 }

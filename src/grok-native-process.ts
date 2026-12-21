@@ -1,33 +1,17 @@
 // Shared same-account Windows transport. The installed launcher owns the
 // release and identity checks. No service, endpoint or credential is injected.
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
-import { constants, realpathSync } from "node:fs";
-import { copyFile, mkdtemp, rm, rmdir } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { constants } from "node:fs";
+import { copyFile, rm } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { grokStdioArguments, prepareLoopbackJob } from "./grok-loopback.ts";
 import type { InstalledGrokSelection } from "./grok-native-policy.ts";
 import { spawnGrokClient, stopManagedGrokChild } from "./grok-process.ts";
 import { fileSha256 } from "./knowledge/qualified-builds.ts";
-import { directoryId } from "./messaging/project-consent.ts";
+import { temporaryDirectory, directoryPin } from "./windows-installation.ts";
 import type { NativeAdapter } from "./native-session.ts";
 
-export function directoryPin(path: string) {
-  const id = directoryId(path);
-  if (!id || realpathSync.native(path) !== path) throw Error("Unqualified native directory.");
-  return { id, current: () => directoryId(path, false) === id && realpathSync.native(path) === path };
-}
-
-export async function temporaryDirectory(prefix: string) {
-  const path = await mkdtemp(join(realpathSync.native(tmpdir()), prefix));
-  try {
-    return { path, ...directoryPin(path) };
-  } catch (error) {
-    // An unqualified path is never a recursive deletion target.
-    await rmdir(path);
-    throw error;
-  }
-}
+export { temporaryDirectory, directoryPin };
 
 export function privateEnvironment(home: string, scratch: string) {
   // Do not spread the parent environment or inject API keys, endpoints or
