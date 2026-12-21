@@ -101,9 +101,7 @@ new KnowledgeEnrollment(db).change({ action: "enroll", id: randomUUID(), root: p
 // Capabilities: three synthetic account readings (one fresh, one two days old, one that reports no plan). The readers
 // return fixed values and reach nothing.
 const { Quotas } = await import("../../src/quotas.ts");
-
-const { observeReading, seedAgents } = await import("../../src/registry/feed.ts");
-
+const { observeReading, readingScope, seedAgents } = await import("../../src/registry/feed.ts");
 seedAgents(registry, [
   { id: "claude", name: "Claude Code" },
   { id: "codex", name: "Codex" },
@@ -186,6 +184,14 @@ try {
   });
   child.on("message", (message) => {
     if (message === "change") engine.emit("change");
+    if (message === "temporary-entitlement") {
+      registry.observe({
+        kind: "harness", subject: "claude", field: "entitlement", value: true,
+        scope: readingScope(quotas.list().find(r=>r.agent==="claude")),
+        source: {kind:"reader",id:"synthetic check"},validUntil:Date.now()+2500,
+      });
+      engine.emit("change");
+    }
   });
   const killed = setTimeout(() => child.kill(), 240_000);
   code = await new Promise((r) => child.on("close", r));

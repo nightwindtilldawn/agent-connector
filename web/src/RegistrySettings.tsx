@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { RegistryAccountView, RegistryView } from "../../src/api-types.ts";
 import { AgentLogo } from "./AgentLogo.tsx";
 import { api } from "./api.ts";
-import { FACT_LABELS, factLine } from "./registry-view.ts";
+import { CHECK_LABELS, checkLine, FACT_LABELS, factLine, nextRecheck } from "./registry-view.ts";
 import { PageRefresh, providerName } from "./settingsParts.tsx";
 import { Card, CardHelp, EmptyState, Footnote, Notice, StatusItem, StatusList } from "./ui/index.ts";
 
@@ -20,7 +20,10 @@ function Account({ account, now }: { account: RegistryAccountView; now: number }
           const line = factLine(fact, now);
           return <StatusItem key={fact.field} tone={line.tone} label={FACT_LABELS[fact.field]} value={line.value} />;
         })}
-        <StatusItem tone="off" label="Models this account can use" value="Not checked. No source for this is connected." />
+        {account.checks.map((check) => {
+          const line = checkLine(check, now);
+          return <StatusItem key={check.dimension} tone={line.tone} label={CHECK_LABELS[check.dimension]} value={line.value} />;
+        })}
       </StatusList>
     </Card>
   );
@@ -31,46 +34,76 @@ function Account({ account, now }: { account: RegistryAccountView; now: number }
  * (docs/provider-capability-registry.md §11). Read-only. The header's refresh asks the agents' own readers to read
  * again, as the toolbar's usage does; it reaches nothing they don't already reach.
  */
-export function RegistrySettings() {
+export function RegistrySettings({ changes }: { changes: EventTarget }) {
   const [view, setView] = useState<RegistryView>();
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [now, setNow] = useState(() => Date.now());
-  const reload = useCallback(async (reread: boolean, signal?: AbortSignal) => {
-    setLoading(true);
+  const requested = useRef(0);
+  const shown = useRef(0);
+  const reload = useCallback(async (mode: "initial" | "refresh" | "background", signal?: AbortSignal) => {
+    const strict = mode !== "background";
+    if (strict) setLoading(true);
+    let request = 0;
     try {
-      if (reread) await api.refreshQuotas();
+      if (mode === "refresh") await api.refreshQuotas();
+      request = ++requested.current;
       const data = await api.registry(signal);
       if (signal?.aborted) return false;
-      setView(data);
-      setNow(Date.now());
-      setError("");
+      if (request > shown.current) {
+        shown.current = request;
+        setView(data);
+        setNow(Date.now());
+      }
+      if (strict) setError("");
       return true;
     } catch (e) {
-      if (!signal?.aborted) setError((e as Error).message);
+      if (signal?.aborted) return false;
+      if (request && shown.current > request) return true;
+      if (strict) setError((e as Error).message);
       return false;
     } finally {
-      if (!signal?.aborted) setLoading(false);
+      if (strict && !signal?.aborted) setLoading(false);
     }
   }, []);
   useEffect(() => {
     const controller = new AbortController();
-    void reload(false, controller.signal);
-    return () => controller.abort();
-  }, [reload]);
+    void reload("initial", controller.signal);
+    const follow = () => {
+      setNow(Date.now());
+      void reload("background", controller.signal);
+    };
+    changes.addEventListener("change", follow);
+    window.addEventListener("focus", follow);
+    return () => {
+      controller.abort();
+      changes.removeEventListener("change", follow);
+      window.removeEventListener("focus", follow);
+    };
+  }, [reload, changes]);
+  useEffect(() => {
+    if (!view) return;
+    const deadline = nextRecheck(view, now);
+    const timer = window.setTimeout(
+      () => {
+        const time = Date.now();
+        setNow(time);
+        if (time >= deadline) void reload("background");
+      },
+      Math.max(0, Math.min(60_000, deadline - Date.now())),
+    );
+    return () => window.clearTimeout(timer);
+  }, [view, now, reload]);
   return (
     <div className="ui-page" aria-busy={loading}>
       <PageRefresh
         label="Read account details again"
         busy={loading}
-        refresh={() => reload(true)}
+        refresh={() => reload("refresh")}
         progress="Reading account details…"
         done="Account details updated."
       />
-      <Footnote intro>
-        What Agent Connector has recorded about each agent's account, and how recently. This is information only: nothing here turns on a model, spending or a
-        permission.
-      </Footnote>
+      <Footnote intro>Each check applies to the agent shown. These results grant no permissions and do not enable spending or model access.</Footnote>
       {error && (
         <Notice tone="danger" title="Account details not updated">
           {error}
