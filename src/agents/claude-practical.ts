@@ -66,7 +66,39 @@ export function reviewEnvironment(root: string, systemRoot: string) {
 type Frame = Record<string, any>;
 type Client = ReturnType<typeof startJsonProcess>;
 
+// Reject contradictory optional markers even when the authoritative controls
+// below report first-party subscription use. Absence here proves nothing.
+function conflictingMarkers(frame: Frame) {
+  if (!frame || typeof frame !== "object" || Array.isArray(frame)) return true;
+  return (
+    ("apiKeySource" in frame && frame.apiKeySource !== "none") ||
+    ("tokenSource" in frame && frame.tokenSource !== "claude.ai") ||
+    ("apiProvider" in frame && frame.apiProvider !== "firstParty") ||
+    ("authMethod" in frame && frame.authMethod !== "claude.ai") ||
+    ("loggedIn" in frame && frame.loggedIn !== true) ||
+    ("served_by_anthropic" in frame && frame.served_by_anthropic !== true) ||
+    ("fast_mode_state" in frame && frame.fast_mode_state !== "off") ||
+    ["fastMode", "is_using_overage", "overage_enabled", "isUsingOverage", "overageEnabled"].some((key) => key in frame && frame[key] !== false) ||
+    ("extra_usage" in frame && frame.extra_usage?.is_enabled !== false) ||
+    frame.spend_limit != null
+  );
+}
+// Only descend through the known usage envelopes. Fail closed on repeated
+// nesting instead of traversing arbitrary provider data.
+function usageConflict(frame: Frame, depth: number): boolean {
+  return (
+    depth > 2 ||
+    conflictingMarkers(frame) ||
+    frame.error != null ||
+    (frame.errors != null && (!Array.isArray(frame.errors) || frame.errors.length > 0)) ||
+    ("is_error" in frame && frame.is_error !== false) ||
+    ("extra_usage" in frame && usageConflict(frame.extra_usage, depth + 1)) ||
+    ("usage" in frame && usageConflict(frame.usage, depth + 1))
+  );
+}
+const conflicts = (frame: Frame) => usageConflict(frame, 0);
 function account(status: Frame) {
+  if (conflicts(status)) return;
   if (!personalSubscription(status) || typeof status.email !== "string" || !status.email.trim() || typeof status.orgId !== "string" || !status.orgId.trim())
     return;
   return reviewDigest(JSON.stringify([status.email, status.orgId, status.subscriptionType]));
@@ -75,6 +107,8 @@ function account(status: Frame) {
 export function reviewConfigurationValid(config: Frame) {
   const applied = config.applied;
   return (
+    !conflicts(config) &&
+    !conflicts(applied) &&
     config.served_settings_state === "ineligible" &&
     isDeepStrictEqual(config.effective, settings()) &&
     isDeepStrictEqual(config.sources, [{ source: "flagSettings", settings: settings() }]) &&
@@ -115,6 +149,7 @@ export function currentClaudeSubscription(
   const a = init.account;
   const pid = proc.pid;
   const generation = loginGeneration(status);
+  if ([init, a, usage, usage.rate_limits].some(conflicts)) return;
   if (
     !generation ||
     generation !== target.generation ||
@@ -155,15 +190,14 @@ export function currentClaudeSubscription(
   )
     return;
   const limits = usage.rate_limits;
-  if (limits?.extra_usage?.is_enabled !== false || limits.spend_limit != null || (limits.is_using_overage !== undefined && limits.is_using_overage !== false))
-    return;
+  if (limits?.extra_usage?.is_enabled !== false) return;
   // The initial profile is personal Pro/Max, standard Sonnet only.
   const windows = [limits.five_hour, limits.seven_day];
   if (limits.seven_day_sonnet != null) windows.push(limits.seven_day_sonnet);
   if (limits.limits != null) {
     if (!Array.isArray(limits.limits)) return;
     for (const row of limits.limits) {
-      if (row?.kind !== "weekly_scoped" || typeof row.scope?.model?.id !== "string") return;
+      if (conflicts(row) || row?.kind !== "weekly_scoped" || typeof row.scope?.model?.id !== "string") return;
       const family = row.scope.model.id.toLowerCase();
       if (family === "sonnet" || family === practicalModel) windows.push({ utilization: row.percent, resets_at: row.resets_at });
       else if (!/^(claude-)?(opus|haiku|fable|mythos)(-|$)/.test(family)) return;
@@ -173,6 +207,7 @@ export function currentClaudeSubscription(
   let until = Math.min(now + 60000, Date.parse(status.loginExpiresAt));
   let exhausted = false;
   for (const w of windows) {
+    if (conflicts(w)) return;
     const reset = typeof w?.resets_at === "string" ? Date.parse(w.resets_at) : NaN;
     if (!Number.isFinite(reset) || reset <= now || !Number.isFinite(w.utilization) || w.utilization < 0 || w.utilization > 100) return;
     until = Math.min(until, reset);
@@ -193,11 +228,12 @@ export function currentClaudeSubscription(
   };
 }
 
-async function control(proc: Client, subtype: string) {
+async function control(proc: Client, subtype: string, session: string) {
   const id = randomUUID();
   proc.send({ type: "control_request", request_id: id, request: { subtype, ...(subtype === "get_usage" ? { skip_behaviors: true } : {}) } });
   const m = await proc.next(() => true, Date.now() + 10000);
   if (m?.type !== "control_response" || m.response?.request_id !== id || m.response.subtype !== "success") throw Error();
+  if ([m, m.response].some((frame) => conflicts(frame) || ("session_id" in frame && frame.session_id !== session))) throw Error();
   return m.response.response;
 }
 
@@ -210,7 +246,11 @@ export async function readReviewResult(proc: Pick<Client, "next">, session: stri
     if (!current() || Date.now() >= deadline) return incomplete;
     if (!m) continue;
     if (m.session_id !== session) return incomplete;
+    if ((m.type === "assistant" || m.type === "result") && (m.error === "rate_limit" || m.error?.type === "rate_limit_error"))
+      return conflictingMarkers(m) ? incomplete : { state: "paused", reason: "quota" };
+    if (conflicts(m)) return incomplete;
     if (m.type === "rate_limit_event") {
+      if (conflicts(m.rate_limit_info)) return incomplete;
       const reason = subscriptionLimitRefusal(m.rate_limit_info);
       if (reason === "limit-rejected") return { state: "paused", reason: "quota" };
       if (reason) return incomplete;
@@ -234,6 +274,7 @@ export async function readReviewResult(proc: Pick<Client, "next">, session: stri
     if (m.type === "assistant" && !m.error) {
       const msg = m.message;
       if (
+        conflicts(msg) ||
         answer !== undefined ||
         m.parent_tool_use_id !== null ||
         msg?.model !== practicalModel ||
@@ -249,7 +290,6 @@ export async function readReviewResult(proc: Pick<Client, "next">, session: stri
       answer = msg.content[0].text;
       continue;
     }
-    if (m.type === "assistant" && m.error === "rate_limit") return { state: "paused", reason: "quota" };
     if (
       m.type === "result" &&
       m.subtype === "success" &&
@@ -257,6 +297,7 @@ export async function readReviewResult(proc: Pick<Client, "next">, session: stri
       m.num_turns === 1 &&
       m.stop_reason === "end_turn" &&
       isDeepStrictEqual(Object.keys(m.modelUsage ?? {}), [practicalModel]) &&
+      !conflicts(m.modelUsage[practicalModel]) &&
       m.result === answer &&
       m.fast_mode_state === "off" &&
       typeof m.result === "string" &&
@@ -338,12 +379,12 @@ async function openReview(target: PracticalTarget, live: () => boolean) {
     return {
       current,
       async inspect() {
-        const init = await control(proc, "initialize");
-        const config = await control(proc, "get_settings");
+        const init = await control(proc, "initialize", target.session);
+        const config = await control(proc, "get_settings", target.session);
         if (!current() || !reviewConfigurationValid(config)) return;
         const after = await status();
         if (!isDeepStrictEqual(before, after) || !current()) return;
-        const usage = await control(proc, "get_usage");
+        const usage = await control(proc, "get_usage", target.session);
         if (!proc.pid || !current()) return;
         return currentClaudeSubscription(target, proc, after, init, config, usage);
       },

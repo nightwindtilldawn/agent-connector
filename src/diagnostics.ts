@@ -1,7 +1,9 @@
 // Operational evidence only. An adapter can test a signed-out contract.
 // No result here supplies consent, account facts or a dispatch capability.
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync } from "node:fs";
+import { closeSync, fstatSync, lstatSync, openSync, realpathSync } from "node:fs";
+import { pathToFileURL } from "node:url";
+import { SCHEMA_VERSION } from "./migrations.ts";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { config } from "./config.ts";
@@ -14,12 +16,44 @@ import { z } from "zod";
 // create or migrate a ledger here or fall back to a disposable version floor.
 export async function withDiagnosticLedger<T>(use: (db: Db) => Promise<T>) {
   const path = join(config.dataDir, "ledger.db");
-  if (!existsSync(path)) throw Error("No current ledger.");
-  const db = new DatabaseSync(path);
+  // Refuse a runtime that treats SQLite URI filenames as literal paths.
+  // This read-only probe cannot create a file on an unsupported build.
+  const probe = new DatabaseSync("file::memory:?mode=memory", { readOnly: true });
   try {
-    return await use(db);
+    if (probe.prepare("PRAGMA database_list").get()?.file !== "") throw Error("SQLite URI open unavailable.");
   } finally {
-    db.close();
+    probe.close();
+  }
+  const target = realpathSync.native(path);
+  const before = lstatSync(path, { bigint: true });
+  if (!before.isFile() || !before.ino || before.size < 100n) throw Error("No current ledger.");
+  const unchanged = (file: typeof before) => file.isFile() && before.dev === file.dev && before.ino === file.ino && before.birthtimeNs === file.birthtimeNs;
+  const uri = pathToFileURL(target);
+  uri.searchParams.set("mode", "rw");
+  const db = new DatabaseSync(uri.href, { open: false });
+  // Keep the original identity alive across open. No deletion, repair,
+  // migration or disposable fallback if the named file changed.
+  const fd = openSync(path, "r");
+  try {
+    if (!unchanged(fstatSync(fd, { bigint: true }))) throw Error("Changed ledger.");
+    db.open();
+    try {
+      if (realpathSync.native(path) !== target || !unchanged(lstatSync(path, { bigint: true }))) throw Error("Changed ledger.");
+      // Confirm schema and write availability without keeping a transaction
+      // across the operator callback or touching operational rows.
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        if (db.prepare("PRAGMA user_version").get()?.user_version !== SCHEMA_VERSION) throw Error("Incompatible ledger.");
+        db.prepare("SELECT seq, subject, field, source_id, confirmed_at, valid_until FROM registry_observation LIMIT 0").all();
+      } finally {
+        db.exec("ROLLBACK");
+      }
+      return await use(db);
+    } finally {
+      db.close();
+    }
+  } finally {
+    closeSync(fd);
   }
 }
 
