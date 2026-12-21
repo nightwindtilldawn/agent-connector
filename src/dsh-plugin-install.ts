@@ -129,7 +129,11 @@ export function dshPluginReport() {
   if (start < 0 && end < 0 && !text.includes(ROW) && !/agent-connector-[a-f0-9]{12}\.mjs/.test(text)) return report("off");
   if (start < 0 || end <= start || lines.lastIndexOf(START) !== start || lines.lastIndexOf(END) !== end) return report("mismatch");
   const rest = [...lines.slice(0, start), ...lines.slice(end + 1)].join("\n");
-  if (rest.includes(ROW) || /agent-connector-[a-f0-9]{12}\.mjs/.test(rest) || (content(rest).length && !/^- /m.test(rest))) return report("mismatch");
+  // Only the generated block is understood here. Reject ambiguous document
+  // boundaries and non-list rows. Never certify unrelated YAML by substring.
+  if (rest.includes(ROW) || /agent-connector-[a-f0-9]{12}\.mjs/.test(rest)) return report("mismatch");
+  const other = rest.split("\n").filter((line) => line.trim() && !line.trimStart().startsWith("#"));
+  if (other.length && (!/^- /.test(other[0]) || other.some((line) => !/^(?:- | +\S)/.test(line)))) return report("mismatch");
   const row = lines.slice(start, end + 1).join("\n");
   configured = /^ {4}- id: agent-connector-plugin-([a-f0-9]{12})-[a-f0-9]{6}$/m.exec(row)?.[1] ?? null;
   if (!configured) return report("mismatch");
@@ -145,10 +149,19 @@ export function dshPluginReport() {
     const bytes = readFileSync(file);
     if (createHash("sha256").update(bytes).digest("hex").slice(0, 12) !== configured) return report("file-changed");
     if (configured !== expected) return report("different");
-    return report(bytes.equals(Buffer.from(source)) ? "installed" : "file-changed");
+    if (!bytes.equals(Buffer.from(source))) return report("file-changed");
+    return report(other.length ? "other-rows" : "installed");
   } catch (e) {
     return report((e as NodeJS.ErrnoException).code === "ENOENT" ? "file-missing" : "file-unreadable");
   }
+}
+
+/** Older Settings pages index a fixed table by state. Keep its keys stable,
+ * and send finer diagnostics separately. A hash does not imply older/newer. */
+export function dshPluginView() {
+  const { state: diagnostic, ...info } = dshPluginReport();
+  const state = diagnostic === "installed" || diagnostic === "no-harness" ? diagnostic : "off";
+  return { state, diagnostic, ...info } as const;
 }
 
 export function dshPluginInstalled(): boolean {

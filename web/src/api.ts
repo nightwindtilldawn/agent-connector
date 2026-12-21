@@ -140,20 +140,11 @@ export interface Integrations {
   claudePlugin: { installed: boolean | null; install: string };
   /** Passive Connector plugin evidence only. */
   deepseekPlugin: {
-    state:
-      | "installed"
-      | "different"
-      | "mismatch"
-      | "off"
-      | "no-harness"
-      | "source-unreadable"
-      | "patch-unreadable"
-      | "file-unreadable"
-      | "file-missing"
-      | "file-changed";
-    expected: string | null;
-    configured: string | null;
-    loaded: "unknown";
+    state: "installed" | "outdated" | "off" | "no-harness";
+    diagnostic?: import("./deepseek-plugin.ts").PluginDiagnostic;
+    expected?: string | null;
+    configured?: string | null;
+    loaded?: "unknown";
     file: string;
     install: string;
   };

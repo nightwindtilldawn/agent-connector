@@ -5,6 +5,16 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 
+import { pluginLine } from "../web/src/deepseek-plugin.ts";
+
+test("mixed engine and page revisions never upgrade a legacy assertion", () => {
+  for (const state of ["installed", "outdated", "off", "no-harness"]) {
+    const legacy: { state: string; diagnostic?: string } = { state };
+    assert.equal(pluginLine(legacy.diagnostic)[0], "warning");
+  }
+  for (const value of ["unrecognized", "constructor", null]) assert.equal(pluginLine(value)[0], "warning");
+  assert.equal(pluginLine("installed")[0], "success");
+});
 test("Harness configuration, Connector bytes and loaded state are separate observations", async (t) => {
   const root = mkdtempSync(join(tmpdir(), "dsh-status-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -12,7 +22,7 @@ test("Harness configuration, Connector bytes and loaded state are separate obser
   const data = join(root, "data");
   process.env.DSH_HOME = home;
   process.env.AGENT_CONNECTOR_DATA = data;
-  const { dshPluginReport: status, dshPluginInstalled, block, DSH_PLUGIN_SOURCE } = await import("../src/dsh-plugin-install.ts");
+  const { dshPluginReport: status, dshPluginView, dshPluginInstalled, block, DSH_PLUGIN_SOURCE } = await import("../src/dsh-plugin-install.ts");
   assert.equal(status().state, "no-harness");
   assert.equal(existsSync(home), false);
   mkdirSync(home);
@@ -37,6 +47,8 @@ test("Harness configuration, Connector bytes and loaded state are separate obser
   }
   writeFileSync(patch, row.replaceAll("\n", "\r\n").trimEnd());
   assert.equal(status().state, "file-missing");
+  assert.equal(dshPluginView().state, "off");
+  assert.equal(dshPluginView().diagnostic, "file-missing");
   assert.equal(existsSync(data), false);
   mkdirSync(file, { recursive: true });
   assert.equal(status().state, "file-unreadable");
@@ -48,6 +60,18 @@ test("Harness configuration, Connector bytes and loaded state are separate obser
   const { expected } = status();
   assert.ok(expected);
   assert.deepEqual(status(), { expected, configured: expected, state: "installed", loaded: "unknown" });
+  assert.equal(dshPluginView().state, "installed");
+  assert.equal(dshPluginView().diagnostic, "installed");
+  for (const prefix of ["[]\n- insert: []\n", "- insert: []\n---\n", "key: value\n", "...\n", "- insert: []\n[]\n"]) {
+    writeFileSync(patch, prefix + row);
+    assert.equal(status().state, "mismatch");
+    assert.equal(dshPluginView().state, "off");
+  }
+  writeFileSync(patch, "- insert: []\n" + row);
+  assert.equal(status().state, "other-rows");
+  assert.equal(dshPluginInstalled(), false);
+  writeFileSync(patch, "# harmless comment\n" + row);
+  assert.equal(status().state, "installed");
   const sessions = join(data, "deepseek-channel", "sessions");
   mkdirSync(sessions, { recursive: true });
   writeFileSync(join(sessions, "example.json"), JSON.stringify({ host: process.pid, at: Date.now(), client: "deepseek-harness" }));

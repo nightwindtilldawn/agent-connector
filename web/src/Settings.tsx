@@ -55,6 +55,8 @@ import {
   type DotTone,
 } from "./ui/index.ts";
 
+import { pluginLine } from "./deepseek-plugin.ts";
+
 type Theme = "system" | "light" | "dark";
 const THEMES: Array<[Theme, string]> = [
   ["system", "System"],
@@ -641,19 +643,6 @@ const TRUST: Record<NonNullable<HookStatus["trust"]>, [DotTone, string]> = {
   unknown: ["neutral", "Unknown"],
 };
 
-const PLUGIN: Record<Integrations["deepseekPlugin"]["state"], [DotTone, string]> = {
-  installed: ["success", "Matches on disk"],
-  different: ["warning", "Different plugin build"],
-  mismatch: ["warning", "Check the plugin configuration"],
-  off: ["off", "No plugin entry"],
-  "no-harness": ["off", "Harness folder not found"],
-  "source-unreadable": ["warning", "Check the Connector source"],
-  "patch-unreadable": ["warning", "Cannot inspect the patch file"],
-  "file-unreadable": ["warning", "Cannot inspect the plugin file"],
-  "file-missing": ["warning", "Plugin file missing"],
-  "file-changed": ["warning", "Plugin contents changed"],
-};
-
 /**
  * Every agent, one card each, the same layout; only what each supports. Entering the page reads every agent's
  * state; the refresh button in the header reads it again. A refresh only replaces what the engine reports: what
@@ -740,7 +729,7 @@ function Agents({
       : integrations.claudePlugin.installed
         ? ["success", "Installed"]
         : ["off", "Not installed"];
-  const dsh = integrations ? PLUGIN[integrations.deepseekPlugin.state] : (["neutral", "Checking…"] as [DotTone, string]);
+  const dsh = integrations ? pluginLine(integrations.deepseekPlugin.diagnostic) : (["neutral", "Checking…"] as const);
 
   return (
     <div className="ui-page">
