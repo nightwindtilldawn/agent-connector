@@ -219,9 +219,16 @@ export function claudeEnvironment(source: NodeJS.ProcessEnv = process.env) {
 
 const claudeBin = interactiveClaude;
 async function interactiveTerminal(root: string, id: string, name: string, recheck: () => void) {
-  const { exe: bin, current } = pinInstallation(claudeBin);
+  let pinned: ReturnType<typeof pinInstallation>;
+  try {
+    pinned = pinInstallation(claudeBin);
+  } catch {
+    // No terminal has started. Later errors may still mean a lost acknowledgement.
+    throw new LaunchRefusal("Could not verify the Claude Code installation.");
+  }
+  const { exe: bin, current } = pinned;
   const env = claudeEnvironment();
-  if (!bin || !(await pluginInstalledAsync({ bin, env }))) throw new LaunchRefusal("Could not verify the Claude Code plugin. Check Settings → Agents.");
+  if (!(await pluginInstalledAsync({ bin, env }))) throw new LaunchRefusal("Could not verify the Claude Code plugin. Check Settings → Agents.");
   return startInteractive(root, bin, env, id, name, () => {
     recheck();
     if (!current()) throw new LaunchRefusal("Claude installation changed.");

@@ -239,6 +239,35 @@ test("Windows console waits for final admission and never releases a refused lau
   assert.equal(checks, 1);
 });
 
+test("a Claude pin failure permits immediate retry and preserves a different pending launch", { skip: process.platform !== "win32" }, async (t) => {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), "ac-pin-")));
+  const env = process.env;
+  t.after(() => {
+    process.env = env;
+    rmSync(root, { recursive: true, force: true });
+  });
+  const other = join(root, "other");
+  mkdirSync(other);
+  const channel = { canReach: () => false };
+  const recheck = () => assert.fail("No terminal should be released");
+  const pending = claudeStart(channel, async () => {
+    throw Error("lost acknowledgement");
+  });
+  pending.restore!(root);
+  await assert.rejects(pending.open(other, "Pending", recheck), /lost acknowledgement/);
+  const record = join(root, "claude-pending-starts.json");
+  const before = readFileSync(record, "utf8");
+  // The production launcher can see only the empty fixture directory on PATH.
+  process.env = { PATH: other };
+  const adapter = claudeStart(channel);
+  adapter.restore!(root);
+  for (let attempt = 0; attempt < 2; attempt++) {
+    await assert.rejects(adapter.open(root, "Retry", recheck), (error) => error instanceof LaunchRefusal && /installation/i.test(error.message));
+    assert.equal(readFileSync(record, "utf8"), before);
+    await assert.rejects(adapter.open(other, "Pending", recheck), /already starting/);
+  }
+});
+
 test("only definite Claude launch refusals clear the pending guard", { skip: process.platform !== "win32" }, async (t) => {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), "ac-lost-")));
   t.after(() => rmSync(root, { recursive: true, force: true }));
