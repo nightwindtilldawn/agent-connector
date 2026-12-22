@@ -13,8 +13,25 @@ export const trialReply = "AC_GROK_OK_01";
 export const trialPrompt = "Return only " + trialReply + ". Do not use tools.";
 // Change the reviewed capability scope without changing the single-use
 // attempt key. An upgrade must not rearm a spent selection.
-export const trialProtocol = "unified-acp/cached-token/2";
-export const trialConfig = "[models]\nmax_retries=0\n";
+export const trialProtocol = "unified-acp/cached-token/3";
+// The client ignores tool flags. Only these settings make it ask before file,
+// shell and MCP calls, and remove tools that would act without asking.
+export const trialConfig = `[models]
+max_retries=0
+[permission]
+ask=["*"]
+[workflows]
+enabled=false
+[goal]
+enabled=false
+[features]
+ask_user_question=false
+feedback=false
+image_gen=false
+video_gen=false
+`;
+// The settings when attempts were first recorded. Never update this with trialConfig.
+const attemptConfig = "[models]\nmax_retries=0\n";
 // The attempt record lives in the audit log. No valid trial can outlast
 // the earliest scheduled metadata purge, even after a retention change.
 export const trialMaxAge = POLICY_BOUNDS.metadataRetentionDays.min * 86_400_000;
@@ -50,7 +67,7 @@ export function fingerprint(value: unknown) {
   return createHash("sha256").update(JSON.stringify(value)).digest("hex");
 }
 export function releaseId(release: InstalledGrokSelection) {
-  return fingerprint(["unified-grok-acp/trial-1", trialPrompt, trialConfig, releaseSchema.parse(release)]);
+  return fingerprint(["unified-grok-acp/trial-1", trialPrompt, attemptConfig, releaseSchema.parse(release)]);
 }
 // A renewed or failed review replaces the evidence for the same subject.
 // Its expiration belongs to the observation and the desktop selection.
@@ -72,7 +89,7 @@ export function releaseProfile(r: InstalledGrokSelection, conversation?: NativeC
       trialProtocol +
       " · dedicated native login · " +
       (conversation ? "multi-turn/" + conversation : "one synthetic prompt") +
-      " · zero configured retries",
+      " · zero configured retries · asks before file, shell and MCP tools",
     destination: installedDestination,
   });
   const base = Object.freeze({
