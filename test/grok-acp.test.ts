@@ -60,6 +60,80 @@ test("withdrawing authority during cached authentication prevents session creati
   assert.deepEqual(sent, ["initialize", "authenticate"]);
 });
 
+test("a cached sign-in needs the answer its own service gives: empty for xAI, a confirmed personal account for Cursor", async (t) => {
+  const db = openDb(":memory:");
+  t.after(() => db.close());
+  // Recorded from build 2.0.15 with an invented login.
+  const personal = {
+    email: null,
+    auth_mode: "Oidc",
+    team_id: null,
+    is_team_principal: false,
+    is_organization_principal: false,
+    team_name: null,
+    is_zdr: false,
+    team_role: null,
+    coding_data_retention_opt_out: true,
+    can_administer_team: null,
+    coding_data_team: null,
+    show_resolved_model: null,
+    gate: null,
+    subscription_tier: null,
+    feedback_trace_offer: false,
+    backend_billed: true,
+  };
+  async function started(signIn: "cursor" | "xai" | undefined, result: unknown) {
+    const input = new PassThrough(),
+      output = new PassThrough();
+    const sent: string[] = [];
+    input.on("data", (chunk) => {
+      const { method, id } = JSON.parse(chunk.toString());
+      sent.push(method);
+      const value = method === "initialize" ? { protocolVersion: 1, authMethods: [{ id: "cached_token" }] } : method === "authenticate" ? result : {};
+      output.write(JSON.stringify({ jsonrpc: "2.0", id, result: value }) + "\n");
+    });
+    // The stand-in never opens a session, so every start fails somewhere.
+    await assert.rejects(
+      supervisedGrokSession({
+        db,
+        input,
+        output,
+        workspace: process.cwd(),
+        expectedModel: "grok-4.7",
+        installedTrial: { expectedReply: "AC_GROK_OK_01" },
+        signIn,
+        signal: new AbortController().signal,
+        disconnected: () => {},
+        supervised: () => true,
+      }),
+    );
+    return sent.includes("session/new");
+  }
+  for (const route of ["xai", undefined] as const) {
+    for (const accepted of [null, {}]) assert.equal(await started(route, accepted), true, JSON.stringify(accepted));
+    for (const refused of [{ _meta: personal }, { _meta: {} }, { unexpected: true }, [], "ok"])
+      assert.equal(await started(route, refused), false, JSON.stringify(refused));
+  }
+  for (const accepted of [{ _meta: personal }, { _meta: { ...personal, email: "person@example.test", subscription_tier: "fixture" } }])
+    assert.equal(await started("cursor", accepted), true, JSON.stringify(accepted));
+  for (const refused of [
+    null,
+    {},
+    { unexpected: true },
+    { _meta: personal, unexpected: true },
+    { _meta: null },
+    { _meta: {} },
+    { _meta: { ...personal, auth_mode: "ApiKey" } },
+    { _meta: { ...personal, team_id: 7 } },
+    { _meta: { ...personal, is_team_principal: true } },
+    { _meta: { ...personal, is_organization_principal: undefined } },
+    { _meta: { ...personal, gate: "fixture" } },
+    [],
+    "ok",
+  ])
+    assert.equal(await started("cursor", refused), false, JSON.stringify(refused));
+});
+
 test("Workbench sends only initialize, even without the billing wrapper and with a permissive preflight", async (t) => {
   const db = openDb(":memory:");
   t.after(() => db.close());

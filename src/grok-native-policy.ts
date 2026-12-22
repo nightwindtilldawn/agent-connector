@@ -13,7 +13,7 @@ export const trialReply = "AC_GROK_OK_01";
 export const trialPrompt = "Return only " + trialReply + ". Do not use tools.";
 // Change the reviewed capability scope without changing the single-use
 // attempt key. An upgrade must not rearm a spent selection.
-export const trialProtocol = "unified-acp/cached-token/3";
+export const trialProtocol = "unified-acp/cached-token/4";
 // The client ignores tool flags. Only these settings make it ask before file,
 // shell and MCP calls, and remove tools that would act without asking.
 export const trialConfig = `[models]
@@ -42,6 +42,11 @@ const localPath = z
   .max(512)
   .regex(/^[A-Za-z]:\\[^:*?"<>|\r\n]+$/);
 const principal = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/);
+// A Cursor login names its identity provider before the user.
+const account = z
+  .string()
+  .max(128)
+  .regex(/^[A-Za-z0-9_-]+(?:\|[A-Za-z0-9_-]+)?$/);
 export const releaseInput = z.strictObject({
   installation: localPath,
   home: localPath,
@@ -56,7 +61,7 @@ export const releaseInput = z.strictObject({
     .regex(/^grok-[a-z0-9]+(?:[.-][a-z0-9]+)*$/)
     .max(100)
     .refine((m) => m !== "grok-auto"),
-  account: principal,
+  account,
   tenant: principal,
   expires: z.number().int().positive(),
 });
@@ -112,7 +117,7 @@ export function releaseProfile(r: InstalledGrokSelection, conversation?: NativeC
             : conversation === "coding"
               ? "The client can request an edit to an existing workspace file. Review every edit. Each prompt can use multiple model steps."
               : "Only desktop owner text is enabled.")
-        : "Only the synthetic prompt may be sent to the signed-in Grok account. This grants one attempt, even if startup fails."),
+        : "Only the synthetic prompt may be sent to the signed-in Cursor or Grok account. If the connection drops, the client can send it twice. This grants one attempt, even if startup fails."),
   });
   return { identity, base, descriptor: nativeDescriptor(base, identity, "grok", "grok-acp", "installed", true, conversation) };
 }
