@@ -68,6 +68,10 @@ test("a saved thread is confirmed only when Codex wrote exactly what it reported
   const usual = [special("root", "read"), at(root, "write"), special("slash_tmp", "write"), special("tmpdir", "write"), at(root + "\\.git", "read")];
   const plain = kept(workspace);
   assert.ok(savedAsReported(saved(usual), plain, root));
+  // Keep the profile ID identical on both sides, so the refusal depends on the inherited profile.
+  const named = kept(workspace, { activePermissionProfile: { id: ":workspace", extends: null } });
+  assert.ok(savedAsReported(saved(usual, "restricted", { active_permission_profile: { id: ":workspace" } }), named, root));
+  assert.equal(savedAsReported(saved(usual, "restricted", { active_permission_profile: { id: ":workspace", extends: "other" } }), named, root), false);
   assert.ok(savedAsReported(saved([...usual, at(extra, "write"), at(extra, "write")]), kept({ ...workspace, writableRoots: [extra] }), root));
   assert.ok(savedAsReported(saved(usual, "enabled"), kept({ ...workspace, networkAccess: true }), root));
   const full = kept({ type: "dangerFullAccess" }, { activePermissionProfile: { id: ":danger-full-access", extends: null } });

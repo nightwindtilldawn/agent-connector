@@ -27,6 +27,7 @@ test("only the desktop owner lists models, and a session opens only with one tha
   const origin = "http://127.0.0.1:" + port;
   const opened: unknown[] = [];
   let reads = 0;
+  let refuseReview = false;
   const integrations = new Integrations({ billing: new Billing(db) }).register({
     id: "synthetic",
     billing: { providerManaged: true, note: "Synthetic" },
@@ -41,6 +42,7 @@ test("only the desktop owner lists models, and a session opens only with one tha
         },
         async review(_root, _model, recheck) {
           recheck();
+          if (refuseReview) throw Error("The synthetic settings changed.");
           return { rows: [{ label: "Files", value: "Read only" }], key: "private-key" };
         },
         async open(_root, name, recheck, model, retained) {
@@ -124,4 +126,17 @@ test("only the desktop owner lists models, and a session opens only with one tha
     ["New", undefined, undefined],
   ]);
   assert.equal(reads, 1);
+  const retry = await preview();
+  await list(retry);
+  const previous = await review(retry);
+  assert.equal(previous.status, 200);
+  refuseReview = true;
+  assert.equal((await review(retry)).status, 409);
+  assert.equal((await create(retry, "deep-1", previous.body.id)).body.code, "not-started");
+  assert.equal(opened.length, 2);
+  const fallback = await preview();
+  await list(fallback);
+  assert.equal((await review(fallback)).status, 409);
+  assert.equal((await create(fallback)).status, 200);
+  assert.deepEqual(opened.at(-1), ["New", undefined, undefined]);
 });

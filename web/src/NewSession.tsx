@@ -17,7 +17,9 @@ export function NewSession({ projects, initial, open }: { projects: Project[]; i
   const [model, setModel] = useState("");
   // Undefined while the provider is asked. Null when it couldn't say: its default still works.
   const [models, setModels] = useState<Models | null>();
-  const [error, fail] = useState("");
+  const [launchError, fail] = useState("");
+  const [reviewError, failReview] = useState("");
+  const error = launchError || reviewError;
   const [busy, setBusy] = useState(false);
   const [created, setCreated] = useState<{ key: string }>();
 
@@ -74,6 +76,9 @@ export function NewSession({ projects, initial, open }: { projects: Project[]; i
   useEffect(() => {
     asked.current++;
     setReview(undefined);
+    // A failed check made no session. A different choice may proceed, but a failed
+    // creation still needs fresh options and an uncertain launch stays locked.
+    failReview("");
     setChecking(false);
   }, [token, selected, model]);
   const unseen = !!model && !!option?.review && !review;
@@ -85,7 +90,7 @@ export function NewSession({ projects, initial, open }: { projects: Project[]; i
       const result = await api.reviewNative(token, selected, model);
       if (mounted.current && asked.current === turn) setReview(result);
     } catch (e) {
-      if (mounted.current && asked.current === turn) fail((e as Error).message);
+      if (mounted.current && asked.current === turn) failReview((e as Error).message);
     } finally {
       if (mounted.current && asked.current === turn) setChecking(false);
     }
