@@ -304,7 +304,8 @@ test("real queues cannot prove a spending ceiling, even with an owner limit", as
       const i = registry.get(id)!;
       const result = await i.replies!.send("s", "hidden");
       assert.ok("error" in result && /Billing/.test(result.error));
-      assert.equal((await i.delivery!.dispatch("s", { id: "1", text: "hidden" }, { mayWake: false })).state, "refused");
+      if (id === "antigravity") assert.equal(i.delivery, undefined);
+      else assert.equal((await i.delivery!.dispatch("s", { id: "1", text: "hidden" }, { mayWake: false })).state, "refused");
     }
   }
   db.close();

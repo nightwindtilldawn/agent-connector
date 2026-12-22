@@ -3,14 +3,14 @@ import { readText } from "./files.ts";
 import { PlanReader, type PlanAdapter, type PlanView } from "./run-plan.ts";
 import { planReports } from "./plan-reports.ts";
 import { openIn } from "./open-app.ts";
-import type { Integrations } from "./messaging/integration.ts";
+import { Integrations } from "./messaging/integration.ts";
 import type { Db } from "./db.ts";
 import type { Engine } from "./engine.ts";
 import type { SessionView, TokenTotals } from "./api-types.ts";
 export type { SessionView, TokenTotals } from "./api-types.ts";
 import { RECENT_MS, type ClaudeProcess } from "./live.ts";
 import type { ConversationItem } from "./agents/types.ts";
-import { antigravityConversation } from "./agents/antigravity.ts";
+import { antigravityIntegration } from "./messaging/integrations/antigravity.ts";
 import { grokBotConversation } from "./agents/grok-bot.ts";
 
 const TOTALS = `
@@ -169,6 +169,8 @@ export function conversation(db: Db, engine: Engine, key: string, limit = 300): 
   return conversationView(db, engine, key, limit, false)?.items ?? null;
 }
 
+// Direct history callers have no engine registry or reply transport.
+const historyOnly = new Integrations().register(antigravityIntegration());
 const NO_PLAN: PlanView = { plan: null, previous: null, run: null };
 
 /**
@@ -185,18 +187,17 @@ export function conversationView(
   integrations?: Integrations,
 ): ({ items: ConversationItem[]; supported: boolean } & PlanView) | null {
   const separator = key.indexOf(":");
-  const external = integrations?.get(key.slice(0, separator))?.workbench?.conversation;
-  if (external) {
-    const items = external(key.slice(separator + 1), limit);
+  const external = separator > 0 ? (integrations ?? historyOnly).get(key.slice(0, separator))?.workbench : undefined;
+  if (external?.conversation) {
+    const items = external.conversation(key.slice(separator + 1), limit);
     if (!items) return null;
+    if (external.supportsPlan === false) return { items, ...NO_PLAN, supported: false };
     const plan = new PlanReader();
     if (withPlan) plan.publish(planReports(db, key));
     return { items, ...plan.view(), supported: true };
   }
-  if (key.startsWith("antigravity:") || key.startsWith("grok-bot:")) {
-    const items = key.startsWith("antigravity:")
-      ? antigravityConversation(key.slice("antigravity:".length), limit)
-      : grokBotConversation(key.slice("grok-bot:".length))?.slice(-limit);
+  if (key.startsWith("grok-bot:")) {
+    const items = grokBotConversation(key.slice("grok-bot:".length))?.slice(-limit);
     return items ? { items, ...NO_PLAN, supported: false } : null;
   }
   const row = db.prepare("SELECT agent, file FROM sessions WHERE key = ?").get(key) as any;

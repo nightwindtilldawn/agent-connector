@@ -129,8 +129,8 @@ fills when you type while it works), through a short-lived `codex app-server` (`
 If no app has the thread open, the Codex app is asked to wake it. Codex's approval-reviewer threads take no
 messages.
 
-**DeepSeek Harness** receives workbench replies through its plugin. **Antigravity Desktop** receives them
-through its sidecar. Grok CLI and Grok Bot sessions are read-only in the workbench.
+DeepSeek Harness and Antigravity Desktop replies remain blocked by billing policy.
+Grok CLI and Grok Bot sessions are read-only in the workbench.
 
 **Stop.** While a session's turn runs, a square **Stop** button next to the box stops it, for the agents whose
 integration can (today: Claude Code, through its plugin's `$.turn.abort`; sessions opened before the update need
@@ -214,12 +214,13 @@ tokens are kept only on Cursor's servers, so Grok Bot sessions show none.
 ## Antigravity Desktop
 
 Antigravity Desktop conversations and their indexed user and assistant messages are read from
-`~/.gemini/antigravity/conversation_summaries.db`. To enable replies, run
-`npm run antigravity:install` and restart Antigravity Desktop. The workbench shows a reply box
-while the sidecar is connected. The workbench uses Antigravity’s local message records and transcript steps
-to show sidecar prompts in conversation order. Run
-`npm run antigravity:remove` and restart Antigravity to disable it. The same sidecar reports Antigravity's plan usage (the ring in
-the top bar), and its token usage is read from each conversation's own file for Statistics.
+`~/.gemini/antigravity/conversation_summaries.db`. Local message records and transcript steps
+put sidecar prompts in conversation order. An installed sidecar can report plan usage for the
+top bar. Statistics reads token usage from each conversation’s own file.
+
+Workbench replies and peer delivery are disabled. The [offline Desktop rehearsal](docs/antigravity-desktop.md)
+uses a disposable ledger and a scripted peer. Its `antigravity-desktop` billing row is separate from
+the experimental ACP route’s `antigravity` row. Neither authorizes a live Desktop conversation.
 
 ## DeepSeek Harness
 

@@ -69,7 +69,8 @@ async function drain() {
       publish(path, { id, takenAt: Date.now(), expiresAt });
       try {
         await send(session, prompt.text);
-        publish(path, { id, startedAt: Date.now() });
+        // Exit 0 proves submission only. Never claim a conversation step.
+        publish(path, { id, refused: "Delivery unconfirmed. Check the Antigravity conversation before sending again." });
       } catch {
         publish(path, { id, refused: "Antigravity couldn't confirm delivery. Check the conversation before sending again." });
       }
