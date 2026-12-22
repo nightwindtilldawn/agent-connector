@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
@@ -145,7 +145,7 @@ async function exchange({ name, steps, decision }) {
       await wait(50);
     }
     const reads = workbench.conversation(sessionId, 100).filter((i) => i.tool?.name === "Read").length;
-    return { name, reads, cards, state: state(), changed: readFileSync(file, "utf8") === AFTER, leaked, readBack, text: readFileSync(file, "utf8") };
+    return { name, calls: step, files: readdirSync(workspace).sort().join(), reads, cards, state: state(), changed: readFileSync(file, "utf8") === AFTER, leaked, readBack, text: readFileSync(file, "utf8") };
   } finally {
     lifetime.abort();
     session?.close();
@@ -169,6 +169,7 @@ const cases = [
   { name: "read outside the workspace", steps: [read((w) => join(w, "..", "other.txt"))], decision: "allow", expect: [1, 0, "idle", false] },
   { name: "read a hidden file", steps: [read((w) => join(w, ".env"))], decision: "allow", expect: [1, 0, "idle", false] },
   { name: "replace every match", steps: [["StrReplace", (w) => ({ ...edit(w), replace_all: true })]], decision: "allow", expect: [0, 0, "closed", false] },
+  { name: "write a new file", steps: [["Write", (w) => ({ path: join(w, "new.js"), contents: "x\n" })]], decision: "allow", expect: [0, 0, "closed", false] },
   { name: "shell command", steps: [["Shell", (w) => ({ command: `cat "${join(w, "..", "other.txt")}"`, description: "x" })]], decision: "allow", expect: [0, 0, "closed", false] },
 ];
 // Two at a time. More can push client startup past the adapter's limit.
@@ -183,6 +184,9 @@ console.table(results.map(({ text, ...r }) => r));
 for (const [i, r] of results.entries()) {
   assert.deepEqual([r.reads, r.cards, r.state, r.changed], cases[i].expect, r.name);
   assert.equal(r.leaked, false, "Protected text reached the model: " + r.name);
+  // Without the real tool calls every refusal below would pass by accident.
+  assert.equal(r.calls, cases[i].steps.length, "The model was not offered every tool: " + r.name);
+  assert.equal(r.files, ".env,long.js,sum.js", "The workspace gained or lost a file: " + r.name);
   if (!r.changed) assert.equal(r.text, BEFORE, r.name);
 }
 assert.ok(results[2].readBack > 60_000, "The long file did not reach the model whole.");
