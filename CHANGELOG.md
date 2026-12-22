@@ -568,6 +568,9 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Fixed
 
+- In New session, choosing Default after a failed model settings check works without
+  refreshing the dialog. A failed launch still requires fresh options.
+
 - Opening Claude Code from New session could time out on a computer with many PowerShell modules. The launcher
   no longer uses a command that makes PowerShell search them.
 
