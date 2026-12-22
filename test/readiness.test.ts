@@ -1243,3 +1243,45 @@ test("a client that listed while the engine was away is told to list again once 
   assert.deepEqual(mcp.getServerCapabilities()?.tools, {});
   assert.deepEqual(c.mcp.getServerCapabilities()?.tools, { listChanged: true });
 });
+
+test("a relay's environment session value is used to identify it and never kept, shown or returned", async (t) => {
+  // For some agents the value is private (a launch nonce). "guarded" stands for one whose resolver also declines
+  // to name a session outside an active turn: its startup and idle reports stay unattributed, which is fine.
+  const NONCE = "launch-nonce-5f3c9a7e21b84d06";
+  const guarded = soloAgent("guarded", { open: ["g1"] });
+  const seen: Array<string | undefined> = [];
+  const identity = guarded.integration.identity as IdentityResolver;
+  identity.resolve = async (ctx) => {
+    seen.push(ctx.envSessionId);
+    return { ok: false, reason: "No turn is active for this launch." };
+  };
+  const dir = mkdtempSync(join(root, "nonce-project-"));
+  const open = soloAgent("open", { open: ["o1"], workspace: dir });
+  const e = await engine([guarded, open]);
+  t.after(e.close);
+  assert.ok(e.projects.register(dir).ok);
+  const c = await client(e, "guarded", NONCE);
+  t.after(c.close);
+  assert.deepEqual(seen, [NONCE], "the resolver is given the value, once");
+  // The relay is connected and tied to no session; the guard is not relaxed and nothing is inferred.
+  const g1 = await e.of("guarded", "g1");
+  assert.deepEqual([g1.connected.state, g1.sessionVerified.state, g1.unattributedRelays], ["unknown", "unknown", 1]);
+  assert.equal(e.state.grants.size, 0);
+  // Nothing that is kept or shown holds it: the table, each session's answers, the owner's view, list_sessions.
+  const answers = await e.post("/api/v1/agent/ready", { integration: "guarded", relayId: c.relayId, phase: "listed", envSessionId: NONCE });
+  const tool = listSessionsTool({
+    messenger: e.messenger,
+    view: new SessionView(e.integrations, e.projects, e.access),
+    integrations: e.integrations,
+    policy: () => ({ ...DEFAULT_POLICY, enabled: true }),
+    readiness: (sessions) => readinessOf(e.deps, sessions),
+    seesPeerReadiness: () => true,
+  });
+  const listed = await tool.run({ principal: principal("open", "o1", "corroborated", dir) } as ToolCall);
+  const everything = JSON.stringify([e.state.readiness.fresh(), g1, await readinessView(e.deps), answers.body, listed]);
+  assert.ok(!everything.includes(NONCE));
+  assert.ok(everything.includes(c.relayId), "the check does read the table");
+  // A changed value is still noticed: the relay is asked about again.
+  await e.post("/api/v1/agent/ready", { integration: "guarded", relayId: c.relayId, phase: "listed", envSessionId: `${NONCE}-next` });
+  assert.deepEqual(seen.slice(1), [`${NONCE}-next`]);
+});

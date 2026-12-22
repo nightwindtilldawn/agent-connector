@@ -43,6 +43,14 @@ because a report has none.
   reports have (the resolver's `grantContextKey`), the relay is shared. It is never tied to a session by a report
   again, even after that grant ends.
 
+A resolver may also decline to name a session from a report (one that identifies a session only during an active
+turn, for example). Its relay then stays unattributed at startup and while idle. Readiness never relaxes such a
+guard.
+
+The value a client puts in the relay's environment to name its session can be private (a launch nonce). It is
+handed to the resolver and not kept: the table holds only a digest, to notice that it changed, and no view, tool
+answer or log shows it.
+
 When a report and a call name different sessions on the same relay (a client that moved to a new session, as after
 `/clear`), the later check stands and the earlier one stops counting.
 

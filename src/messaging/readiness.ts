@@ -46,7 +46,10 @@ export interface RelayReport {
   tools: string[] | null;
   /** The engine's digest of the list those names came from. */
   catalog: string | null;
-  /** The session id the client put in the relay's environment, when it does. */
+  /**
+   * What the client put in the relay's environment to name its session, when it does. For some agents this is a
+   * private value (a launch nonce), so it is passed to the identity resolver and never kept: see RelayRecord.env.
+   */
   envSessionId: string | null;
 }
 
@@ -58,7 +61,9 @@ type Attribution =
   /** The resolver could not: no verdict on any session. */
   | { kind: "none"; at: number };
 
-interface RelayRecord extends RelayReport {
+interface RelayRecord extends Omit<RelayReport, "envSessionId"> {
+  /** A digest of the report's environment session value, only to notice that it changed. The value isn't kept. */
+  env: string | null;
   firstAt: number;
   reportedAt: number;
   attribution: Attribution;
@@ -137,19 +142,21 @@ export class Readiness {
 
   /** Records a relay's report. False when the table is full of relays that are all still reporting. */
   report(input: RelayReport, now = Date.now()): RelayRecord | false {
+    const { envSessionId, ...kept } = input;
+    const env = envSessionId === null ? null : createHash("sha256").update(envSessionId).digest("hex");
     const id = key(input.integration, input.relayId);
     const known = this.relays.get(id);
     if (known) {
       // A different asserted session, or a client that initialized again, is a different subject: ask again.
-      const moved = known.envSessionId !== input.envSessionId || RELAY_PHASES.indexOf(input.phase) < RELAY_PHASES.indexOf(known.phase);
-      Object.assign(known, input, { reportedAt: now });
+      const moved = known.env !== env || RELAY_PHASES.indexOf(input.phase) < RELAY_PHASES.indexOf(known.phase);
+      Object.assign(known, kept, { env, reportedAt: now });
       if (moved && known.attribution.kind !== "pending") known.attribution = { kind: "pending" };
       return known;
     }
     this.sweep(now);
     const peers = [...this.relays.values()].filter((r) => r.integration === input.integration).length;
     if (this.relays.size >= READINESS.maxRelays || peers >= READINESS.maxPerIntegration) return false;
-    const record: RelayRecord = { ...input, firstAt: now, reportedAt: now, attribution: { kind: "pending" }, contextKey: null, shared: false };
+    const record: RelayRecord = { ...kept, env, firstAt: now, reportedAt: now, attribution: { kind: "pending" }, contextKey: null, shared: false };
     this.relays.set(id, record);
     return record;
   }
