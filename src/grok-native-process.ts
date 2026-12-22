@@ -9,7 +9,7 @@ import type { InstalledGrokSelection } from "./grok-native-policy.ts";
 import { spawnGrokClient, stopManagedGrokChild } from "./grok-process.ts";
 import { fileSha256 } from "./knowledge/qualified-builds.ts";
 import { temporaryDirectory, directoryPin } from "./windows-installation.ts";
-import type { NativeAdapter } from "./native-session.ts";
+import type { NativeAdapter, NativeConversation } from "./native-session.ts";
 
 export { temporaryDirectory, directoryPin };
 
@@ -33,6 +33,11 @@ export function privateEnvironment(home: string, scratch: string) {
     TEMP: scratch,
     TMP: scratch,
     GROK_DISABLE_AUTOUPDATER: "1",
+    // max_retries=0 leaves a separate turn-level loop that sends the same
+    // prompt again after a server error or a dropped or cut-off response.
+    GROK_TURN_TRANSIENT_RETRY: "0",
+    // Otherwise each completed turn sends the answer in one more model request.
+    GROK_TURN_SUMMARY: "0",
   };
 }
 
@@ -42,9 +47,10 @@ interface Installation {
   build: string;
   current(): boolean;
   release?: InstalledGrokSelection;
+  conversation?: NativeConversation;
   kind: "installed" | "windows-fixture";
 }
-export function processPipes({ executable, home, build, current: valid, kind, release }: Installation, workspace: string, model: string) {
+export function processPipes({ executable, home, build, current: valid, kind, release, conversation }: Installation, workspace: string, model: string) {
   const installed = kind === "installed";
   let child: ChildProcessWithoutNullStreams | undefined;
   let scratch: { path: string; current(): boolean } | undefined;
@@ -77,12 +83,12 @@ export function processPipes({ executable, home, build, current: valid, kind, re
       await copyFile(executable, staged, constants.COPYFILE_EXCL);
       if ((await fileSha256(staged)) !== build) throw Error("Native build changed.");
       check();
-      const args = grokStdioArguments(model, 1, path);
-      if (installed) args.unshift("--tools", "");
+      const args = grokStdioArguments(model, conversation && conversation !== "owner" ? 3 : 1, path);
+      if (installed) args.unshift("--tools", conversation === "coding" ? "Edit" : "");
       child = spawnGrokClient(helper, staged, args, { cwd: workspace, env });
       child.once("error", disconnected);
       child.once("exit", disconnected);
-      return { input: child.stdin, output: child.stdout };
+      return { input: child.stdin, output: child.stdout, ...(conversation === "collaboration" && { child }) };
     },
     async stop() {
       if (child) await stopManagedGrokChild(child);

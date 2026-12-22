@@ -82,7 +82,7 @@ test("no environment or legacy launcher selection enables installed discovery, b
       selection.workspace,
       identity.model,
     );
-    await assert.rejects(pipes.open({ key, signal: new AbortController().signal, current: fail, disconnected: fail }), /disabled/);
+    await assert.rejects(pipes.open({ key, signal: new AbortController().signal, promptWindowMs: 30_000, current: fail, disconnected: fail }), /disabled/);
     await pipes.stop();
   }
 });
@@ -168,6 +168,20 @@ test("native profile stays dedicated and process environment contains no key or 
     Object.keys(env).filter((k) => /KEY|TOKEN|BASE_URL|PROXY|AUTH|AGENT_CONNECTOR/.test(k)),
     [],
   );
+});
+
+test("native launch turns off repeated prompts and turn summaries whatever the parent environment says", (t) => {
+  const names = ["GROK_TURN_TRANSIENT_RETRY", "GROK_TURN_SUMMARY"] as const;
+  for (const name of names) {
+    const previous = process.env[name];
+    process.env[name] = "1";
+    t.after(() => {
+      if (previous === undefined) delete process.env[name];
+      else process.env[name] = previous;
+    });
+  }
+  const env = privateEnvironment(selection.home, "scratch");
+  for (const name of names) assert.equal(env[name], "0");
 });
 
 test("native admission refuses config overrides in the dedicated home and workspace", (t) => {
