@@ -35,6 +35,17 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   readiness and authorization stay separate: the summary is evidence for no session and nothing that decides a
   call reads it. The Agent tools page shows it under "Recent startups by agent".
 
+- **Native session duration.** Disabled follow-up launchers can use desktop owner settings for session
+  and prompt deadlines. The one-shot Grok qualification keeps its fixed 60-second session and
+  30-second prompt. Time limits do not cap charges. If a session closes during an authorization
+  check, the first refresh shows the updated consent status.
+
+- **Offline Grok Build follow-up.** The existing native adapter can exercise multiple owner turns,
+  separately approved agent messaging and a supervised single-file edit with Run Plan reporting.
+  The session closes on unapproved tool progress or a detected change to an unapproved edit target.
+  Only the Windows test harness selects these modes. The installed Workbench trial still permits
+  one exact prompt with no tools or peers.
+
 - An optional desktop-only [Trusted Local offline rehearsal](experiments/grok-acp/offline-product.md) for unified Grok Build.
   Each engine run requires separate owner consent. Scripted exchanges support Stop and cleanup. Hosted calls,
   collaboration and recovery stay disabled. The AppContainer connection check remains available independently.
