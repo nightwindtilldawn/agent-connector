@@ -38,6 +38,10 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   - A Muse session is created only when the host's `account/read` reports the owner-stated account through a stored
     sign-in. A different, partial, malformed, refused or missing answer creates no session, and any later
     `account/changed` closes it. The answer is compared and not kept. A matching account opens nothing by itself.
+  - A measurement of a Muse Code image for the process launcher: the signed file is verified and hashed without
+    being executed, and the result stops being current when the file, its folder, the private home or the workspace
+    changes. It expects no release, digest or version, grants nothing, and has measured only the test program.
+    The process launcher refuses a measurement made for another workspace.
 
 - [Antigravity Desktop offline rehearsal](docs/antigravity-desktop.md) for owner replies, delivery confirmation and busy turns.
   Settings shows passive Windows image and staged-copy checks when the Desktop language server is found.

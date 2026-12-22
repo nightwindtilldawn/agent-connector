@@ -16,8 +16,9 @@ The earlier research on `origin/codex/muse-m1a-preservation` pinned release 1.4.
 | Session | [muse-session.ts](../src/messaging/integrations/muse-session.ts) | `scriptedMuseSession`. One supervised session in `owner`, `collaboration` or `coding` mode. The host's account reading must match the owner-stated account before a session is created. Every host notification is placed by [an explicit list](#notifications). | No |
 | Launcher | [muse-native-session.ts](../src/muse-native-session.ts) | `musePipeSession` puts the `owner` mode behind the existing `nativeSessionLauncher`, over in-memory pipes (`scriptedMuseSessionLauncher`) or a process. `museAdapter` is the adapter it hands to that launcher. One start timeout covers staging, the process, the handshake and the new session, and the launcher's prompt window is the turn limit. | No |
 | Process | [muse-native-process.ts](../src/muse-native-process.ts) | `museProcessPipes` starts one host in a kill-on-close Windows job with an allowlisted environment and a private data folder. See [Process launcher](#process-launcher). | No |
+| Measurement | [muse-installation.ts](../src/muse-installation.ts) | `measureMuseInstallation` verifies a signed image without executing it and returns the path, the SHA-256 and a check that the file, its folder, the home and the workspace are still the ones measured. It grants nothing. | No |
 
-Both enabling factories refuse a ledger that is not in memory. A [source test](../test/muse-session.test.ts) fails if any engine file imports them.
+Both enabling factories refuse a ledger that is not in memory. A [source test](../test/muse-session.test.ts) fails if any engine file imports them, the process transport or the measurement.
 
 ## Billing
 
@@ -103,7 +104,7 @@ Each closing group shows the owner its own reason. Several names in the last two
 
 The fixture kind starts only a file named `fixture.exe` and refuses any approval. The installed kind starts only a file named `muse.exe`, and only with an approval that names the same image path, private home, workspace and build and has not expired. The approval is a launch check that the caller supplies and the launcher compares at each step. It is not a live grant: it carries no authority, and the Registry evidence, the owner's trust and the billing override are checked separately by the shared launcher. Nothing in the repository creates an approval, calls the installed kind outside [one test](../test/muse-native-process.test.ts) that uses a copy of the test program, or registers either kind in the engine.
 
-File checks, a version result, a signed-out control, evidence for another route and another provider's billing override do not open a launch. The launcher asks the shared execution profile for `create`, `message`, `cancel`, `cleanup` and `billing` evidence on the exact descriptor, and the passive `muse-native` checks are different operations on a different descriptor.
+File checks, a measurement, a version result, a signed-out control, evidence for another route and another provider's billing override do not open a launch. The launcher asks the shared execution profile for `create`, `message`, `cancel`, `cleanup` and `billing` evidence on the exact descriptor, and the passive `muse-native` checks are different operations on a different descriptor.
 
 ### What a first real exchange needs
 
@@ -124,10 +125,11 @@ An installed Muse Code cannot be started by this code as it stands, and no singl
 - *Change:* none. A first real exchange fits the rule as it stands: an `installed` transport with a `trial` is one exact prompt and one attempt, including a failed start, and closes within 60 seconds.
 - *Why it matters later:* everyday use is more than one prompt. On `main` the shared launcher also accepts an `installed` transport with `conversation: "owner"`, Provider Managed only, with durations the owner sets. That needs no rule change either, only this branch brought onto `main`.
 
-**4. A measurement of the installation.**
-- *File:* a new Muse file.
-- *Change:* from the path the `muse-native` adapter locates, verify the signed image and return the executable, its SHA-256 and a `current()` that fails when the file, its folder, the profile or the workspace changes. `withWindowsImage` and `pinInstallation` do the work. The installed Grok route's equivalent is `discoverInstalledGrok`.
-- *Why:* `museProcessPipes` takes these three values and nothing produces them for a real file. Nothing is executed.
+**4. A measurement of the installation. Exists, and has measured only the test program.**
+- *File:* [muse-installation.ts](../src/muse-installation.ts). Nothing imports it but [its tests](../test/muse-measurement.test.ts).
+- *What it does:* `measureMuseInstallation` takes a path, a private home and a workspace. The shared `withWindowsImage` verifies the signature and hashes the file under a lock, and the shared `pinInstallation` and `directoryPin` pin the file, its folder, the home, the data folder and the workspace. The file name and the signer are the ones the `muse-native` adapter registers. It returns the executable, its SHA-256, the home, the workspace and a `current()` that turns false, for good, once any of the five is seen to be another than the one measured. A home inside the workspace, or the reverse, is refused. Nothing is executed, nothing is written, and no release, digest, size or version is expected.
+- *What it does not do:* it opens nothing. The installed kind still needs the caller's launch check, the Registry evidence, the owner's trust and the billing override. `museProcessPipes` now refuses a measurement made for one workspace when it is asked to start in another.
+- *Still assumed:* the real signature check has run here only on an unsigned file and on a file another publisher signed, which were both refused. It has never seen a file the vendor signed, so assumption 25 stands. The profile is pinned as two folders, not by content: no documented file holds the sign-in, so a sign-out and sign-in inside the same folder is left to the account comparison in part 5. `current()` reads the disk when it is called and sees nothing between two calls.
 
 **5. Account evidence. The comparison exists, against the scripted host and the test program. The recorded identity does not.**
 - *File:* `muse-session.ts`, with the account passed in by `museAdapter`.
