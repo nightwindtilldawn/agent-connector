@@ -40,9 +40,38 @@ max_retries=0
 
 The [Grok settings reference](https://docs.grok.com/build/settings/reference) describes this as a default and also lists per-model overrides. The [CLI reference](https://docs.grok.com/build/cli/reference) describes the turn limit. Neither proves the number of provider requests. Before approving **message**, require version-specific evidence that the chosen native model and effective settings honor zero inference retries, including failure and timeout. Check for auxiliary requests and distinguish them from a retry. Prior [local observations](README.md) included separate title work. Stop if retry behavior or the allowed scope of background work remains unresolved. One Connector dispatch does not guarantee one network request or charge.
 
+**Measured offline on 22 December 2026 with Unified 2.0.15** (`7e3a8ac9…`). `max_retries=0` alone does not stop repeats. After a server error, a dropped connection or a cut-off stream the client sent the identical turn request three times. The launcher now also sets two switches. Neither the settings reference nor the CLI reference mentions them, so repeat both checks for every build. Close heavy programs first. Each takes about a minute.
+
+```powershell
+node experiments/grok-acp/request-check.mjs <absolute-path-to-grok.exe>
+node experiments/grok-acp/tool-check.mjs <absolute-path-to-grok.exe>
+```
+
+| Launcher switches | Case | Turn requests | Title requests | Summary requests |
+| --- | --- | ---: | ---: | ---: |
+| Both | Answer completes | 1 | 1 | 0 |
+| Both | Server error, rate limit, dropped connection or cut-off stream | 1 | 1 | 0 |
+| Without `GROK_TURN_TRANSIENT_RETRY=0` | Server error, dropped connection or cut-off stream | 3 | 1 | 0 |
+| Without `GROK_TURN_TRANSIENT_RETRY=0` | Answer completes | 1 | 1 | 0 |
+| Without `GROK_TURN_SUMMARY=0` | Answer completes | 1 | 1 | 1 |
+| Without `GROK_TURN_SUMMARY=0` | Server error | 1 | 1 | 0 |
+
+The first check recognizes each request by its content and fails on any other request, a missing title, a different repeat or an unexpected result. The session title request remains. The owner must accept it or stop. Both checks use a custom model on a local server. They do not show how the signed-in first-party route behaves.
+
+**The empty tool list has no effect on this build.** The model is still offered the 22 tools listed in [local-client.mjs](local-client.mjs), including Shell, Write and Delete. The second check declines every permission request and records:
+
+| Model asks to | Permission request | Result |
+| --- | --- | --- |
+| Read a file outside the workspace | **No** | Contents reached the model |
+| Run `cat` on that file | **No** | Contents reached the model |
+| Run `Get-Content` on that file | Yes | Not run |
+| Write a file with a shell command, write a file outside the workspace, edit a file, delete a file | Yes | Files unchanged |
+
+The trial closes on any tool notice, which can be too late to prevent an unprompted read. It depends on the fixed prompt, one model turn and an account that cannot reach sensitive files. The **create** and **message** decisions must record that the owner accepted this.
+
 ## Local qualification operator
 
-Verify publisher signature, provenance, version, independently trusted SHA-256, Windows x64 compatibility and exact first-party model. Check effective managed and ancestor settings, hooks, plugins, auto-reads, staged execution and the [launch flags](../../src/grok-loopback.ts) including the [empty tool list](../../src/grok-native-process.ts). Confirm there is no model redirection or alternate endpoint. Stop if any of this is unknown. The software checks the digest against the operator's input. It does not attest the publisher, model entitlement or server account online.
+Verify publisher signature, provenance, version, independently trusted SHA-256, Windows x64 compatibility and exact first-party model. Check effective managed and ancestor settings, hooks, plugins, auto-reads, staged execution and the [launch flags](../../src/grok-loopback.ts) including the [empty tool list](../../src/grok-native-process.ts), which build 2.0.15 [ignores](#one-attempt-on-the-reviewed-ledger). Confirm there is no model redirection or alternate endpoint. Stop if any of this is unknown. The software checks the digest against the operator's input. It does not attest the publisher, model entitlement or server account online.
 
 Prepare a private `candidate.json` outside Git. Replace every example value, including the placeholder digest and expired Unix time in milliseconds. Use existing canonical paths. The expiry must be in the future and less than 24 hours after review, so the shortest permitted audit retention cannot remove a still-valid attempt marker. Use a short window for this supervised run.
 
@@ -66,7 +95,7 @@ From the reviewed checkout in PowerShell with the project's Node runtime, run th
 node src/native-qualification.ts prepare .\candidate.json | Set-Content -Encoding utf8 .\draft.json
 ```
 
-An independent operator reviews the measured binding, source and installation-specific evidence. In a private copy named `reviewed.json`, leave `protocol` (`unified-acp/cached-token/1`), `release` and `id` intact. Older reviews cannot authorize this handshake. Fill in `reviewer`, `reviewedAt` (current Unix milliseconds) and each result's boolean `passed` and short nonsecret `evidence` reference. The [importer](../../src/native-qualification.ts) trusts the local operator's attribution and references. It cannot authenticate the reviewer or infer a pass. A user with ledger write access controls local evidence. Never accept submissions from an agent, an untrusted workspace or a paired device.
+An independent operator reviews the measured binding, source and installation-specific evidence. In a private copy named `reviewed.json`, leave `protocol` (`unified-acp/cached-token/2`), `release` and `id` intact. Older reviews cannot authorize this handshake. Fill in `reviewer`, `reviewedAt` (current Unix milliseconds) and each result's boolean `passed` and short nonsecret `evidence` reference. The [importer](../../src/native-qualification.ts) trusts the local operator's attribution and references. It cannot authenticate the reviewer or infer a pass. A user with ledger write access controls local evidence. Never accept submissions from an agent, an untrusted workspace or a paired device.
 
 | Result | Evidence required to authorize this supervised trial |
 | --- | --- |

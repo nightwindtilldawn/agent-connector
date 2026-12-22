@@ -13,7 +13,7 @@ export const trialReply = "AC_GROK_OK_01";
 export const trialPrompt = "Return only " + trialReply + ". Do not use tools.";
 // Change the reviewed capability scope without changing the single-use
 // attempt key. An upgrade must not rearm a spent selection.
-export const trialProtocol = "unified-acp/cached-token/1";
+export const trialProtocol = "unified-acp/cached-token/2";
 export const trialConfig = "[models]\nmax_retries=0\n";
 // The attempt record lives in the audit log. No valid trial can outlast
 // the earliest scheduled metadata purge, even after a retention change.
