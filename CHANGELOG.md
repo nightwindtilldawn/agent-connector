@@ -40,7 +40,8 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
     `account/changed` closes it. The answer is compared and not kept. A matching account opens nothing by itself.
   - A measurement of a Muse Code image for the process launcher: the signed file is verified and hashed without
     being executed, and the result stops being current when the file, its folder, the private home or the workspace
-    changes. It expects no release, digest or version, grants nothing, and has measured only the test program.
+    changes. It expects no release, digest or version and grants nothing. No vendor-signed file has been measured:
+    the tests accept only the test program, with the signer's name supplied by the test.
     The process launcher refuses a measurement made for another workspace.
 
 - [Antigravity Desktop offline rehearsal](docs/antigravity-desktop.md) for owner replies, delivery confirmation and busy turns.
