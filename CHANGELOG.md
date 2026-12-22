@@ -18,6 +18,12 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Added
 
+- **Choose a model for a new session.** New session has a **Model** list with what the installed Codex or
+  Claude Code offers for your account. **Default** keeps today's behaviour. Reading the list runs no model
+  turn. The engine refuses a model that dialog wasn't offered. For Codex, the choice is saved
+  with the blank thread, so it still applies when Codex Desktop opens it.
+  See [model selection](docs/model-selection.md).
+
 - **Native session duration.** Disabled follow-up launchers can use desktop owner settings for session
   and prompt deadlines. The one-shot Grok qualification keeps its fixed 60-second session and
   30-second prompt. Time limits do not cap charges. If a session closes during an authorization

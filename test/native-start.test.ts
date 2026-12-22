@@ -12,6 +12,9 @@ import { EventEmitter } from "node:events";
 import { claudeEnvironment, claudeStart, createCodexThread, nativeEnvironment, startInteractive } from "../src/agents/native-start.ts";
 import { codexIntegration } from "../src/messaging/integrations/codex.ts";
 import type { JsonProcess } from "../src/quotas.ts";
+import { claudeModels, codexModels } from "../src/agents/native-models.ts";
+import { execFileSync } from "node:child_process";
+import { setTimeout as sleep } from "node:timers/promises";
 import { openDb } from "../src/db.ts";
 
 function fixture() {
@@ -416,4 +419,216 @@ test("desktop restart recovers only launched, verified, checked-in Claude sessio
   await fourth.reconnect!();
   assert.deepEqual(fourth.beforeLog!(), []);
   assert.equal(launches, 1);
+});
+
+function modelFixture() {
+  const flags = { allowed: true, reads: 0, fail: false, opened: [] as unknown[][] };
+  const integrations = new Integrations().register({
+    id: "sample",
+    replies: { send: () => ({ error: "no prompt" }), status: () => undefined },
+    workbench: {
+      nativeStart: {
+        note: "Native",
+        modelNote: "Also saved.",
+        unavailable: () => undefined,
+        async models() {
+          flags.reads++;
+          if (flags.fail) throw Error("private detail");
+          return [
+            { id: "fast-1", name: " Fast ", description: "Quick" },
+            { id: "fast-1", name: "Duplicate" },
+            { id: 'x" --danger', name: "Injected" },
+            { id: "--flag", name: "Flag" },
+            { id: "", name: "Empty" },
+            { id: "deep[1m]", name: "" },
+          ];
+        },
+        async open(...args) {
+          args[2]();
+          flags.opened.push([args.length, args[3]]);
+          return "thread";
+        },
+      },
+    },
+  });
+  const service = new NativeStarts(integrations, { providerReady: () => flags.allowed }, () => "root");
+  return { service, flags, preview: () => service.preview("project").token! };
+}
+
+test("a new session takes only a model its own preview offered, and none unless the owner picks one", async () => {
+  const { service, flags, preview } = modelFixture();
+  const { options } = service.preview("project");
+  assert.deepEqual([options?.[0].models, options?.[0].modelNote, flags.reads], [true, "Also saved.", 0]);
+  const token = preview();
+  const [list, again] = await Promise.all([service.models(token, "sample"), service.models(token, "sample")]);
+  assert.deepEqual(list, [
+    { id: "fast-1", name: "Fast", description: "Quick" },
+    { id: "deep[1m]", name: "deep[1m]" },
+  ]);
+  assert.deepEqual([again, flags.reads], [list, 1]);
+  await service.open(token, "sample", "New", "deep[1m]");
+  await service.open(preview(), "sample", "New");
+  assert.deepEqual(flags.opened, [
+    [4, "deep[1m]"],
+    [3, undefined],
+  ]);
+  // Never listed under this preview, refused by the filter, or simply unknown.
+  await assert.rejects(service.open(preview(), "sample", "New", "fast-1"), LaunchRefusal);
+  for (const model of ["--flag", 'x" --danger', "", "other"]) {
+    const token = preview();
+    await service.models(token, "sample");
+    await assert.rejects(service.open(token, "sample", "New", model), (e) => e instanceof LaunchRefusal && /wasn't offered/.test(e.message));
+  }
+  assert.equal(flags.opened.length, 2);
+});
+
+test("listing models needs a current preview and billing, and a failed read can be retried", async () => {
+  const { service, flags, preview } = modelFixture();
+  await assert.rejects(service.models("absent", "sample"), /Reopen/);
+  await assert.rejects(service.models(preview(), "other"), /Reopen/);
+  flags.allowed = false;
+  await assert.rejects(service.models(preview(), "sample"), /Provider Managed/);
+  assert.equal(flags.reads, 0);
+  flags.allowed = true;
+  flags.fail = true;
+  const token = preview();
+  await assert.rejects(service.models(token, "sample"));
+  await assert.rejects(service.open(preview(), "sample", "New", "fast-1"), LaunchRefusal);
+  flags.fail = false;
+  assert.equal((await service.models(token, "sample")).length, 2);
+});
+
+/** Answers each request from `reply`, as the client would. */
+function scripted(reply: (message: any) => unknown) {
+  const sent: any[] = [];
+  const answers: unknown[] = [];
+  const state = { closed: 0 };
+  const process: JsonProcess = {
+    send(m: any) {
+      sent.push(m);
+      const answer = reply(m);
+      if (answer) answers.push(answer);
+    },
+    async next(want) {
+      while (answers.length) {
+        const m = answers.shift();
+        if (want(m)) return m;
+      }
+      return null;
+    },
+    stderr: () => "",
+    close() {
+      state.closed++;
+    },
+  };
+  return { process, sent, state };
+}
+
+test("Codex and Claude Code list their own models with control requests only", async () => {
+  const codex = scripted((m) => {
+    if (m.method === "initialize") return { id: m.id, result: {} };
+    if (m.method !== "model/list") return;
+    if (!m.params.cursor)
+      return {
+        id: m.id,
+        result: {
+          data: [
+            { model: "one", displayName: "One", description: "First" },
+            { model: "internal", displayName: "Internal", hidden: true },
+          ],
+          nextCursor: "next",
+        },
+      };
+    return { id: m.id, result: { data: [{ model: "two", displayName: "Two" }], nextCursor: null } };
+  });
+  assert.deepEqual(await codexModels(codex.process), [
+    { id: "one", name: "One", description: "First" },
+    { id: "two", name: "Two", description: "" },
+  ]);
+  assert.deepEqual(
+    codex.sent.map((m) => m.method),
+    ["initialize", "initialized", "model/list", "model/list"],
+  );
+  const reply = (models: unknown) =>
+    scripted((m) => ({ type: "control_response", response: { subtype: "success", request_id: m.request_id, response: { models } } }));
+  const claude = reply([
+    { value: "default", displayName: "Default" },
+    { value: "sonnet", displayName: "Sonnet", description: "Everyday" },
+  ]);
+  assert.deepEqual(await claudeModels(claude.process), [{ id: "sonnet", name: "Sonnet", description: "Everyday" }]);
+  assert.deepEqual(
+    claude.sent.map((m) => [m.type, m.request.subtype]),
+    [["control_request", "initialize"]],
+  );
+  const silent = scripted(() => undefined);
+  const malformed = reply("none");
+  await assert.rejects(codexModels(silent.process), /model list/);
+  await assert.rejects(claudeModels(malformed.process), /model list/);
+  assert.deepEqual([codex.state.closed, claude.state.closed, silent.state.closed, malformed.state.closed], [1, 1, 1, 1]);
+});
+
+test("Codex confirms a chosen model is saved with the blank thread before reporting it", { skip: process.platform !== "win32" }, async (t) => {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), "ac-model-")));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(join(root, "sessions"));
+  const id = randomUUID();
+  const path = join(root, "sessions", "rollout-" + id + ".jsonl");
+  const meta = JSON.stringify({ type: "session_meta", payload: { id, cwd: root, originator: "agent_connector" } });
+  const thread = { id, path, ephemeral: false, turns: [], name: "Test", cwd: root };
+  const run = (started: string, saved: string) => {
+    writeFileSync(path, meta);
+    const server = scripted((m) => {
+      if (!m.id) return;
+      if (m.method === "thread/settings/update")
+        writeFileSync(
+          path,
+          meta + "\n" + JSON.stringify({ type: "event_msg", payload: { type: "thread_settings_applied", thread_settings: { model: saved } } }),
+        );
+      return { id: m.id, result: m.method === "thread/start" ? { thread, model: started } : { thread } };
+    });
+    return { server, result: createCodexThread(server.process, root, root, "Test", () => {}, "chosen") };
+  };
+  const good = run("chosen", "chosen");
+  assert.equal(await good.result, id);
+  // Saved only once the thread exists: earlier, Codex forgets it.
+  assert.deepEqual(
+    good.server.sent.map((m) => m.method),
+    ["initialize", "initialized", "thread/start", "thread/name/set", "thread/settings/update", "thread/read"],
+  );
+  assert.deepEqual(good.server.sent[2].params, { cwd: root, model: "chosen" });
+  assert.deepEqual(good.server.sent[4].params, { threadId: id, model: "chosen" });
+  const db = openDb(":memory:");
+  t.after(() => db.close());
+  assert.equal(codexIntegration(db).workbench?.state?.(id, path, Date.now(), new Map(), "agent_connector"), "idle");
+  const rerouted = run("other", "chosen");
+  await assert.rejects(rerouted.result, /confirm/);
+  assert.equal(rerouted.server.sent.length, 3);
+  await assert.rejects(run("chosen", "other").result, /confirm/);
+});
+
+test("the Claude terminal gets --model only when one was chosen", { skip: process.platform !== "win32" }, async (t) => {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), "ac-args-")));
+  t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 10 }));
+  const source = join(root, "args.cs");
+  // A windowless program that records its arguments and stays open briefly, as a terminal would.
+  writeFileSync(
+    source,
+    'class P{static void Main(string[] a){var d=System.AppDomain.CurrentDomain.BaseDirectory;System.IO.File.WriteAllLines(d+"tmp",a);System.IO.File.Move(d+"tmp",d+a[1]);System.Threading.Thread.Sleep(500);}}',
+  );
+  const exe = join(root, "args.exe");
+  execFileSync(join(process.env.SystemRoot!, "Microsoft.NET", "Framework64", "v4.0.30319", "csc.exe"), ["/nologo", "/target:winexe", "/out:" + exe, source]);
+  const launch = async (model?: string) => {
+    const id = randomUUID();
+    const child = await startInteractive(root, exe, nativeEnvironment(), id, "Two words", () => {}, model);
+    const exited = new Promise((done) => child.once("exit", done));
+    let written: string | undefined;
+    for (const until = Date.now() + 10000; written === undefined && Date.now() < until; await sleep(50)) {
+      try {
+        written = readFileSync(join(root, id), "utf8");
+      } catch {}
+    }
+    assert.deepEqual(written?.trim().split(/\r?\n/), ["--session-id", id, "--name", "Two words", ...(model ? ["--model", model] : [])]);
+    await exited;
+  };
+  await Promise.all([launch(), launch("deep[1m]")]);
 });

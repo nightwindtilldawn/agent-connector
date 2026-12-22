@@ -399,12 +399,17 @@ export const api = {
   changeKnowledgeEnrollment: (action: "enroll" | "withdraw" | "erase", id: string, root?: string) =>
     post<import("../../src/api-types.ts").EnrollmentView>("/api/v1/knowledge/enrollment", { action, id, root }),
   nativeOptions: (project: string) =>
-    post<{ project: string; token: string; options: { id: string; name: string; note: string; disabled?: string }[] }>("/api/v1/workbench/native-sessions", {
-      action: "preview",
-      project,
-    }),
-  createNative: (token: string, id: string, name: string) =>
-    post<{ key: string; project: string }>("/api/v1/workbench/native-sessions", { action: "create", token, id, name }),
+    post<{ project: string; token: string; options: { id: string; name: string; note: string; disabled?: string; models?: true; modelNote?: string }[] }>(
+      "/api/v1/workbench/native-sessions",
+      {
+        action: "preview",
+        project,
+      },
+    ),
+  nativeModels: (token: string, id: string) =>
+    post<{ models: import("../../src/api-types.ts").NativeModel[] }>("/api/v1/workbench/native-sessions", { action: "models", token, id }),
+  createNative: (token: string, id: string, name: string, model?: string) =>
+    post<{ key: string; project: string }>("/api/v1/workbench/native-sessions", { action: "create", token, id, name, model }),
   launchers: () =>
     get<{ launchers: import("../../src/api-types.ts").LauncherView[]; releases?: import("../../src/api-types.ts").NativeReleaseView }>(
       "/api/v1/workbench/launchers",
