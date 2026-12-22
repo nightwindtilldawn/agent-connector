@@ -1791,6 +1791,13 @@ test("a resolver that succeeds may copy the environment value into its anchor or
   assert.equal(copying.resolved, lookups, "the cheap recheck sufficed: no second full lookup");
   assert.equal((await e.of("copying", "c1")).sessionVerified.by, "handshake");
   assert.ok(!everything().includes(NONCE), "and after the recheck");
+  // A call binds a grant whose own context key and anchor hold the value, as grants always have. What readiness
+  // reads of that grant, and every answer built from it, still does not.
+  assert.ok((await c.call("whoami")).ok);
+  assert.equal(e.state.grants.live().length, 1);
+  const working = await e.of("copying", "c1");
+  assert.equal(working.observedWorking.state, true);
+  assert.ok(!JSON.stringify([everything(), working, await readinessView(e.deps)]).includes(NONCE), "and with a live grant");
 });
 
 test("Claude Code's own resolver copies the environment value into its anchor: the kept attribution does not hold it", async (t) => {

@@ -95,8 +95,11 @@ export interface Grant {
   supersededBy?: number;
 }
 
-/** A grant as readiness reads it: no token, and nothing that can be used to call. */
-export type GrantEvidence = Pick<Grant, "integration" | "relayId" | "contextKey" | "principal" | "issuedAt" | "worked"> & { verifiedAt: number };
+/**
+ * A grant as readiness reads it: no token, nothing that can be used to call, and no context key or anchor, which a
+ * resolver may have built from a private value.
+ */
+export type GrantEvidence = Pick<Grant, "integration" | "relayId" | "principal" | "issuedAt" | "worked"> & { verifiedAt: number };
 
 export interface GrantsOptions {
   idleMs?: number;
@@ -302,10 +305,9 @@ export class Grants {
   live(now = Date.now()): GrantEvidence[] {
     return [...this.byToken.values()]
       .filter((g) => this.active(g, now) && g.verified !== undefined && g.verified.seq > (g.supersededBy ?? 0))
-      .map(({ integration, relayId, contextKey, principal, issuedAt, worked, verified }) => ({
+      .map(({ integration, relayId, principal, issuedAt, worked, verified }) => ({
         integration,
         relayId,
-        contextKey,
         principal,
         issuedAt,
         worked,
