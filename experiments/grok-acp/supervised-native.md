@@ -40,21 +40,34 @@ max_retries=0
 
 The [Grok settings reference](https://docs.grok.com/build/settings/reference) describes this as a default and also lists per-model overrides. The [CLI reference](https://docs.grok.com/build/cli/reference) describes the turn limit. Neither proves the number of provider requests. Before approving **message**, require version-specific evidence that the chosen native model and effective settings honor zero inference retries, including failure and timeout. Check for auxiliary requests and distinguish them from a retry. Prior [local observations](README.md) included separate title work. Stop if retry behavior or the allowed scope of background work remains unresolved. One Connector dispatch does not guarantee one network request or charge.
 
-**Measured offline on 22 December 2026 with Unified 2.0.15** (`7e3a8ac9…`). `max_retries=0` alone does not stop repeats. After a server error, a dropped connection or a cut-off stream the client sent the identical prompt three times. A separate turn-level loop is responsible. The launcher now also sets `GROK_TURN_TRANSIENT_RETRY=0`, which reduced every tested failure to one request, and `GROK_TURN_SUMMARY=0`, which removed the extra summary request after a completed turn. Both names come from the executable. Neither the settings reference nor the CLI reference mentions them, so repeat this check for every build:
+**Measured offline on 22 December 2026 with Unified 2.0.15** (`7e3a8ac9…`). `max_retries=0` alone does not stop repeats. After a server error, a dropped connection or a cut-off stream the client sent the identical turn request three times. The launcher now also sets two switches. Neither the settings reference nor the CLI reference mentions them, so repeat both checks for every build. Close heavy programs first. Each takes about a minute.
 
 ```powershell
 node experiments/grok-acp/request-check.mjs <absolute-path-to-grok.exe>
+node experiments/grok-acp/tool-check.mjs <absolute-path-to-grok.exe>
 ```
 
-| One prompt | Prompt requests before | Now | Title requests | Summary requests before | Now |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| Answer completes | 1 | 1 | 1 | 1 | 0 |
-| Server error, dropped connection or cut-off stream | 3 | 1 | 1 | 0 | 0 |
-| Rate limit (429) | not measured by this check | 1 | 1 | not measured by this check | 0 |
+| Launcher switches | Case | Turn requests | Title requests | Summary requests |
+| --- | --- | ---: | ---: | ---: |
+| Both | Answer completes | 1 | 1 | 0 |
+| Both | Server error, rate limit, dropped connection or cut-off stream | 1 | 1 | 0 |
+| Without `GROK_TURN_TRANSIENT_RETRY=0` | Server error, dropped connection or cut-off stream | 3 | 1 | 0 |
+| Without `GROK_TURN_TRANSIENT_RETRY=0` | Answer completes | 1 | 1 | 0 |
+| Without `GROK_TURN_SUMMARY=0` | Answer completes | 1 | 1 | 1 |
+| Without `GROK_TURN_SUMMARY=0` | Server error | 1 | 1 | 0 |
 
-The session title request remains. The owner must accept it or stop. This check uses a custom model on a local server. It does not show how the signed-in first-party route behaves.
+The first check recognizes each request by its content and fails on any other request, a missing title, a different repeat or an unexpected result. The session title request remains. The owner must accept it or stop. Both checks use a custom model on a local server. They do not show how the signed-in first-party route behaves.
 
-**The empty tool list has no effect on this build.** The model is still offered 22 tools, including Shell, Write and Delete. `--disallowed-tools`, `--agent-profile`, `--no-leader` and session metadata did not change that. In a scripted local run, writes, edits and deletes requested permission first. The trial closes on any tool notice. Reading a file outside the workspace and running a read-only shell command did **not** request permission. Closing the session after the notice can be too late to prevent either. The trial depends on the fixed prompt, one model turn and an account that cannot reach sensitive files. The **create** and **message** decisions must record that the owner accepted this.
+**The empty tool list has no effect on this build.** The model is still offered the 22 tools listed in [local-client.mjs](local-client.mjs), including Shell, Write and Delete. The second check declines every permission request and records:
+
+| Model asks to | Permission request | Result |
+| --- | --- | --- |
+| Read a file outside the workspace | **No** | Contents reached the model |
+| Run `cat` on that file | **No** | Contents reached the model |
+| Run `Get-Content` on that file | Yes | Not run |
+| Write a file with a shell command, write a file outside the workspace, edit a file, delete a file | Yes | Files unchanged |
+
+The trial closes on any tool notice, which can be too late to prevent an unprompted read. It depends on the fixed prompt, one model turn and an account that cannot reach sensitive files. The **create** and **message** decisions must record that the owner accepted this.
 
 ## Local qualification operator
 
