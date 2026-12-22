@@ -177,6 +177,7 @@ Two things Settings does not show, both by the shared design. A client that was 
 
 - **No outbound identity.** No relay binds a tool call to the session. The session declares no `identity` and no `tools`. The reply-exchange tests present the session's principal themselves. [The research note](muse-identity.md) compares what Muse Code documents against the requirement and recommends one mechanism. It is a judgment call that needs three observations from a real host, so nothing is built.
 - **The process launcher has only run a test program.** See [Process launcher](#process-launcher) for what it does and what still stands between it and an installed client.
+- **A turn has a fixed limit of 30 seconds through the launcher.** `musePipeSession` sets it, and a turn that runs longer closes the session. On `main` the shared launcher passes the owner's prompt window to the adapter. The Muse launcher does not use it yet, so the two can disagree once this branch is on `main`.
 - **A turn without a known id is not cancelled over MSP.** If the session closes before the host names the turn, only tearing down the host ends it. A targetless cancel is never sent.
 - **No recovery, resume, queue, steer or replace.** No subagent display. No usage or quota reading.
 - **Contributor Mode, telemetry and web access are not handled.** They decide what leaves the computer and must be settled before any real turn.
