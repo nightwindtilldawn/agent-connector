@@ -12,12 +12,13 @@ const input = { reply_to: "m-0123456789ab", text: "synthetic reply" };
 
 async function exchange(decision) {
   let step = 0,
-    calls = "",
+    calls,
     log,
     shape,
     looked = 0,
     state = "announced";
   const reports = [];
+  const logged = () => (existsSync(log) ? readFileSync(log, "utf8").trim() : "");
   const { outcome } = await onePrompt(executable, {
     prompt: "Fixture prompt for the peer check.",
     promptMs: 25_000,
@@ -39,12 +40,15 @@ async function exchange(decision) {
       send({ role: "assistant", tool_calls: [{ index: 0, id: "call_" + step, type: "function", function: { name, arguments: JSON.stringify(args) } }] });
       finish("tool_calls");
     },
+    // After the client and its messaging server have stopped, so a late call counts too.
+    inspect() {
+      calls = logged();
+    },
     notice(frame) {
-      if (existsSync(log)) calls = readFileSync(log, "utf8").trim();
       const update = frame.params?.update;
       if (frame.method === "session/request_permission") {
         assert.equal(peerCall(frame.params.toolCall), shape, "The permission request does not match the announced call.");
-        assert.equal(calls, "", "The tool ran before the decision.");
+        assert.equal(logged(), "", "The tool ran before the decision.");
         state = decision === "allow" ? "granted" : "denied";
         return { outcome: decision === "allow" ? { outcome: "selected", optionId: "allow-once" } : { outcome: "cancelled" } };
       }
@@ -64,6 +68,7 @@ console.table(results);
 const [allowed, denied] = results;
 assert.ok(allowed.lookups && denied.lookups);
 assert.deepEqual([allowed.reports, allowed.outcome], ["preview,completed", "end_turn"]);
-assert.deepEqual(JSON.parse(allowed.calls), { tool: "send_message", input });
+// One JSON line per call: a second call would add a line.
+assert.deepEqual(allowed.calls.split("\n").map((line) => JSON.parse(line)), [{ tool: "send_message", input }]);
 assert.deepEqual([denied.reports, denied.calls, denied.outcome], ["preview,failed", "", "cancelled"]);
 console.log("Connector recognizes this client's peer calls. An allowed call ran once and a declined call did not run.");
