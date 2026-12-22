@@ -36,6 +36,61 @@ function object(value: unknown): Record<string, unknown> | undefined {
   return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined;
 }
 
+// Unified 2.0.15 announces the model's arguments, then repeats them with its
+// own defaults. Accept only that one replacement and compare what it changes.
+function singleEdit(value: unknown) {
+  const { file_path, old_string, new_string, replace_all = false, variant = "SearchReplace", ...rest } = object(value) ?? {};
+  if (
+    Object.keys(rest).length ||
+    typeof file_path !== "string" ||
+    typeof old_string !== "string" ||
+    !old_string ||
+    typeof new_string !== "string" ||
+    new_string === old_string ||
+    replace_all !== false ||
+    variant !== "SearchReplace"
+  )
+    return;
+  return { file_path, old_string, new_string };
+}
+type SingleEdit = NonNullable<ReturnType<typeof singleEdit>>;
+
+function editShape(workspace: string, edit: SingleEdit) {
+  const file = readIdentity(workspace, edit.file_path);
+  if (!file) return;
+  try {
+    const stat = lstatSync(edit.file_path, { bigint: true });
+    return JSON.stringify([file, String(stat.mtimeNs), String(stat.size), edit]);
+  } catch {
+    return;
+  }
+}
+
+type EditState = "announced" | "requested" | "granted" | "denied" | "done";
+
+/** Whether a client report about an edit fits the exact edit it announced and the owner's decision so far. */
+function editReport(update: Record<string, unknown>, edit: SingleEdit, state: EditState) {
+  const { status, rawInput, rawOutput, content, locations } = update;
+  if (locations !== undefined && (!Array.isArray(locations) || locations.length !== 1 || object(locations[0])?.path !== edit.file_path)) return false;
+  if (rawInput !== undefined && JSON.stringify(singleEdit(rawInput)) !== JSON.stringify(edit)) return false;
+  const item = Array.isArray(content) && content.length === 1 ? object(content[0]) : undefined;
+  const diff = item?.type === "diff" && item.path === edit.file_path && item.oldText === edit.old_string && item.newText === edit.new_string;
+  const notRun = object(update._meta)?.toolNotRun;
+  if (status === undefined)
+    return state === "announced" && rawOutput === undefined && notRun === undefined && (content === undefined ? rawInput !== undefined : diff);
+  if (status === "failed") {
+    // A declined edit must say that it did not run. An allowed one may only fail for its own reasons.
+    if (rawOutput !== undefined || (content !== undefined && item?.type !== "content")) return false;
+    return state === "denied" ? notRun === "cancelled" || notRun === "rejected" : state === "granted" && notRun === undefined;
+  }
+  if (state !== "granted" || notRun !== undefined || (content !== undefined && !diff)) return false;
+  if (status === "in_progress") return rawOutput === undefined;
+  if (status !== "completed") return false;
+  if (rawOutput === undefined) return true;
+  const applied = object(object(rawOutput)?.EditsApplied);
+  return applied?.old_string === edit.old_string && applied.new_string === edit.new_string && applied.absolute_path === edit.file_path;
+}
+
 // Compare the announced call, private permission request and final owner
 // decision. Unknown contracts never get a card or a standing grant.
 function approvedShape(mode: NativeConversation, workspace: string, call: Record<string, unknown>) {
@@ -50,26 +105,18 @@ function approvedShape(mode: NativeConversation, workspace: string, call: Record
     peerTools.some((name) => call.title === "agent_connector__" + name)
   )
     return JSON.stringify(raw);
+  if (mode !== "coding") return;
+  const tool = object(object(call._meta)?.["x.ai/tool"]);
+  const edit = singleEdit(raw);
   if (
-    mode !== "coding" ||
-    call.title !== "Edit" ||
-    raw.variant !== "Edit" ||
-    Object.keys(raw).length !== 4 ||
-    typeof raw.old_string !== "string" ||
-    !raw.old_string ||
-    typeof raw.new_string !== "string" ||
-    raw.new_string === raw.old_string
+    !edit ||
+    tool?.version !== 1 ||
+    tool.namespace !== "grok_build" ||
+    tool.name !== "search_replace" ||
+    (call.title !== "search_replace" && call.title !== "Edit `" + edit.file_path + "`")
   )
     return;
-  const file = readIdentity(workspace, raw.file_path);
-  if (file && typeof raw.file_path === "string") {
-    try {
-      const stat = lstatSync(raw.file_path, { bigint: true });
-      return JSON.stringify([file, String(stat.mtimeNs), String(stat.size), raw]);
-    } catch {
-      return;
-    }
-  }
+  return editShape(workspace, edit);
 }
 
 interface Pending {
@@ -386,13 +433,15 @@ async function connect(options: GrokOptions, offline: boolean): Promise<{ integr
 
   let historyMessage: string | undefined;
   let clippedReplay = false;
-  const announced = new Map<string, { shape: string; rawInput: unknown; state: "announced" | "requested" | "granted" | "denied" }>();
-  function unapprovedTool() {
-    // Trusted Local cannot prevent a native side effect. Do not retain a
-    // claimed success or return this connection to the idle pool.
-    if (active && transcript.at(-1)?.id === "answer:" + active.promptId) transcript.pop();
-    expire("Native tool activity without approval. Inspect the workspace before continuing.");
+  const announced = new Map<string, { shape: string; rawInput: unknown; state: EditState }>();
+  function rejectTool(reason: string) {
+    // Trusted Local cannot prevent a native side effect. Do not retain a claimed success, whether
+    // it came before or after the report, or return this connection to the idle pool.
+    const claimed = active && "answer:" + active.promptId;
+    for (let i = transcript.length - 1; claimed && i >= 0; i--) if (transcript[i].id === claimed) transcript.splice(i, 1);
+    expire(reason);
   }
+  const unapprovedTool = () => rejectTool("Native tool activity without approval. Inspect the workspace before continuing.");
   pipe.onNotice = (method, raw) => {
     if (!authorized()) return;
     const params = object(raw);
@@ -405,31 +454,50 @@ async function connect(options: GrokOptions, offline: boolean): Promise<{ integr
         return expire("The supervised model could not be verified.");
       if (update?.sessionUpdate === "tool_call" || update?.sessionUpdate === "tool_call_update") {
         const id = update.toolCallId;
+        const promptId = object(params?._meta)?.promptId;
+        // The client omits the prompt ID on its last preview of an edit. The
+        // announced ID still binds it until the client asks for permission.
+        const preview =
+          conversation === "coding" &&
+          promptId === undefined &&
+          update.sessionUpdate === "tool_call_update" &&
+          update.status === undefined &&
+          announced.get(String(id))?.state === "announced";
         if (
           !interactive ||
           !active ||
           !pipe.waiting ||
           method !== "session/update" ||
           params?.sessionId !== remoteId ||
-          object(params?._meta)?.promptId !== active.promptId ||
+          (promptId !== active.promptId && !preview) ||
           typeof id !== "string" ||
           !id
         )
-          return expire("Unexpected native tool.");
+          return rejectTool("Unexpected native tool.");
         if (update.sessionUpdate === "tool_call") {
           const shape = approvedShape(conversation, workspace, update);
-          if (!shape || announced.has(id) || announced.size >= 16) return expire("Unqualified native tool.");
+          if (!shape || announced.has(id) || announced.size >= 16) return rejectTool("Unqualified native tool.");
           if (update.status !== undefined && update.status !== "pending") return unapprovedTool();
           announced.set(id, { shape, rawInput: update.rawInput, state: "announced" });
         } else {
           const tool = announced.get(id);
-          if (!tool || update.rawInput !== undefined) return expire("Unknown or changed native tool.");
+          const edit = conversation === "coding" && tool ? singleEdit(tool.rawInput) : undefined;
+          if (tool && edit) {
+            const decided = tool.state === "granted" || tool.state === "done";
+            if (editReport(update, edit, tool.state) && (decided || editShape(workspace, edit) === tool.shape)) {
+              if (update.status === "completed" || update.status === "failed") tool.state = tool.state === "denied" ? "denied" : "done";
+              return;
+            }
+            if (decided || update.rawInput !== undefined || update.content !== undefined) return rejectTool("Unknown or changed native tool.");
+            return unapprovedTool();
+          }
+          if (!tool || update.rawInput !== undefined) return rejectTool("Unknown or changed native tool.");
           if (tool.state !== "granted") return unapprovedTool();
         }
         return;
       }
       if (update?.sessionUpdate === "config_option_update" || update?.sessionUpdate === "current_mode_update") {
-        return expire("The supervised configuration changed or attempted tool use.");
+        return rejectTool("The supervised configuration changed or attempted tool use.");
       }
     }
     // Replay is display-only. It cannot acknowledge a message, create a plan, grant a read or count usage.
@@ -639,7 +707,7 @@ async function connect(options: GrokOptions, offline: boolean): Promise<{ integr
         kind: "permission",
         sessionId: info.sessionId,
         cwd: workspace,
-        toolName: call.title,
+        toolName: conversation === "coding" ? "Edit" : call.title,
         summary: call.title,
         ...(grant ? { alwaysRule: "read this file for this session", sessionRead: true } : {}),
         detail,
@@ -809,7 +877,8 @@ async function connect(options: GrokOptions, offline: boolean): Promise<{ integr
             // before ending or cancelling the turn. Recheck every ungranted edit.
             if (conversation === "coding") {
               for (const { state, shape, rawInput } of announced.values()) {
-                if (state !== "granted" && approvedShape(conversation, workspace, { title: "Edit", rawInput }) !== shape) return unapprovedTool();
+                const edit = singleEdit(rawInput);
+                if (state !== "granted" && state !== "done" && (!edit || editShape(workspace, edit) !== shape)) return unapprovedTool();
               }
             }
             const result = object(raw);
