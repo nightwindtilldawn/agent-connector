@@ -83,6 +83,8 @@ interface Turn {
   evidence?: true;
   /** The host reported a terminal state, possibly before acknowledging the command. */
   done?: true;
+  /** An approval request that arrived before the acknowledgement. It is presented only once the turn is confirmed. */
+  approval?: MspObject;
   cancelling?: true;
   until: number;
   timer: ReturnType<typeof setTimeout>;
@@ -179,21 +181,25 @@ export async function scriptedMuseSession(options: MuseSessionOptions): Promise<
     }
     expire("Native tool activity without approval. Inspect the workspace before continuing.");
   }
-  function endTurn() {
+  // A turn the host finished before acknowledging it keeps the slot until the acknowledgement confirms it.
+  function endTurn(release = active?.acknowledged) {
     if (!active) return;
-    clearTimeout(active.timer);
     active.done = true;
-    active = undefined;
+    active.approval = undefined;
     announced.clear();
     withdraw();
     if (stop?.status.state === "waiting") stop.status = { state: "refused", reason: "The turn finished before cancellation." };
+    if (release) {
+      clearTimeout(active.timer);
+      active = undefined;
+    }
     changed();
   }
 
   function onItem(method: string, params: MspObject) {
     const item = record(params.item);
     const id = item?.itemId;
-    if (!active || params.turnId !== active.turnId || !item || typeof id !== "string" || !id || id.length > 128 || typeof item.kind !== "string")
+    if (!active || active.done || params.turnId !== active.turnId || !item || typeof id !== "string" || !id || id.length > 128 || typeof item.kind !== "string")
       return expire("Unexpected native output.");
     if (item.kind === "agentMessage" || item.kind === "userMessage" || item.kind === "reasoning") {
       const known = active.items.get(id);
@@ -239,10 +245,10 @@ export async function scriptedMuseSession(options: MuseSessionOptions): Promise<
       return expire("The supervised model or workspace could not be verified.");
     if (IGNORED.has(method)) return;
     if (method === "turn/started") {
-      if (!active || typeof params.turnId !== "string" || !params.turnId || (active.turnId !== undefined && params.turnId !== active.turnId))
+      if (!active || active.done || typeof params.turnId !== "string" || !params.turnId || (active.turnId !== undefined && params.turnId !== active.turnId))
         return expire("Unexpected native turn.");
       active.turnId = params.turnId;
-      // The host began this exact command. The message reached the conversation.
+      // The host began this exact command. It counts once the acknowledgement names the same turn.
       active.evidence = true;
       if (active.acknowledged) remember(active.messageId);
       return changed();
@@ -250,7 +256,7 @@ export async function scriptedMuseSession(options: MuseSessionOptions): Promise<
     if (method === "item/started" || method === "item/updated" || method === "item/completed") return onItem(method, params);
     if (method === "item/delta") {
       const kind = typeof params.itemId === "string" ? active?.items.get(params.itemId) : undefined;
-      if (!active || !kind || typeof params.delta !== "string") return expire("Unexpected native output.");
+      if (!active || active.done || !kind || typeof params.delta !== "string") return expire("Unexpected native output.");
       if (kind !== "agentMessage" || (params.field !== undefined && params.field !== "text")) return;
       const id = "answer:" + params.itemId;
       const row = transcript.find((r) => r.id === id);
@@ -272,7 +278,7 @@ export async function scriptedMuseSession(options: MuseSessionOptions): Promise<
       return;
     }
     if (method === "turn/completed") {
-      if (!active?.turnId || params.turnId !== active.turnId) return expire("Unexpected native turn.");
+      if (!active?.turnId || active.done || params.turnId !== active.turnId) return expire("Unexpected native turn.");
       // A client can change a target without reporting progress. Recheck every edit that was not granted.
       for (const [id, edit] of announced) {
         if (edit.state === "granted") continue;
@@ -303,6 +309,11 @@ export async function scriptedMuseSession(options: MuseSessionOptions): Promise<
   };
   function onApproval(params: MspObject) {
     if (!live()) return;
+    // No card and no decision before the host confirms this exact command and turn.
+    if (active && !active.acknowledged && !active.done && !active.approval) {
+      active.approval = params;
+      return;
+    }
     const requests = options.requests;
     const subject = record(params.subject);
     const requirement = record(params.requirementId);
@@ -320,6 +331,8 @@ export async function scriptedMuseSession(options: MuseSessionOptions): Promise<
       mode !== "coding" ||
       !requests ||
       !active?.turnId ||
+      !active.acknowledged ||
+      active.done ||
       permission ||
       stop?.status.state === "waiting" ||
       params.sessionId !== nativeId ||
@@ -428,7 +441,7 @@ export async function scriptedMuseSession(options: MuseSessionOptions): Promise<
     try {
       // No queue, steer or replace disposition, no attachments, no shell action.
       const ack = await client.request("turn/start", { sessionId: nativeId, commandId, input: [{ type: "text", text }] }, 15_000);
-      if ((active !== turn && !turn.done) || !live()) return { state: "uncertain", reason: CLOSED };
+      if (active !== turn || !live()) return { state: "uncertain", reason: CLOSED };
       if (
         ack.commandId !== commandId ||
         typeof ack.turnId !== "string" ||
@@ -443,15 +456,22 @@ export async function scriptedMuseSession(options: MuseSessionOptions): Promise<
       turn.turnId = ack.turnId;
       turn.acknowledged = true;
       if (turn.evidence) remember(message.id);
+      const held = turn.approval;
+      turn.approval = undefined;
+      if (turn.done) endTurn();
+      else if (held) onApproval(held);
       return { state: "queued", receipt: message.id };
     } catch {
-      if (!client.open) return { state: "uncertain", reason: CLOSED };
-      // A typed refusal started nothing.
-      if (active === turn) {
-        const at = transcript.findIndex((row) => row.id === commandId);
-        if (at >= 0) transcript.splice(at, 1);
-        endTurn();
+      if (!client.open || active !== turn) return { state: "uncertain", reason: CLOSED };
+      // An error for a turn the host already reported as started contradicts it.
+      if (turn.turnId !== undefined || turn.evidence || turn.done || turn.approval || turn.items.size || announced.size) {
+        expire("The Muse Code host did not start exactly this turn.");
+        return { state: "uncertain", reason: CLOSED };
       }
+      // A typed refusal started nothing.
+      const at = transcript.findIndex((row) => row.id === commandId);
+      if (at >= 0) transcript.splice(at, 1);
+      endTurn(true);
       return { state: "refused", reason: "Muse Code refused the turn." };
     }
   }

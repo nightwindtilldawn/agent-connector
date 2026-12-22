@@ -707,3 +707,143 @@ test("authority withdrawn while a card waits removes the card and sends no decis
   assert.equal(f.count("turn/cancel"), 1);
   assert.equal(readFileSync(f.file, "utf8"), "alpha beta\n");
 });
+
+// The acknowledgement of turn/start is held back so the host can speak first.
+async function stalled<T>(t: TestContext, mode: MuseMode, send: (f: Awaited<ReturnType<typeof setup>>) => T) {
+  const f = await setup(t, mode);
+  f.peer.scenario.stall = "turn/start";
+  f.peer.scenario.cancelCompletes = false;
+  const sending = Promise.resolve(send(f));
+  await setImmediate();
+  const call = f.peer.calls.at(-1)!;
+  assert.equal(call.method, "turn/start");
+  f.peer.scenario.stall = undefined;
+  const turnId: string = call.params.commandId;
+  const sessionId = f.peer.sessionId();
+  return {
+    ...f,
+    sending,
+    call,
+    turnId,
+    sessionId,
+    started: () => f.peer.notify("turn/started", { sessionId, turnId }),
+    acknowledge: (fields: object = {}) => f.peer.send({ id: call.id, result: { commandId: turnId, turnId, disposition: "started", ...fields } }),
+  };
+}
+const contradiction = { turnId: "018f0000-0000-7000-8000-000000000001", disposition: "queued" };
+const journal = (f: Awaited<ReturnType<typeof setup>>) => f.integration.delivery!.dispatch(f.id, { id: "journal-1", text: "peer text" }, { mayWake: false });
+const observed = (f: Awaited<ReturnType<typeof setup>>) => f.integration.delivery!.observe(f.id, { id: "journal-1", receipt: "journal-1", sentAt: Date.now() });
+
+for (const confirmed of [true, false]) {
+  test("no card and no decision exist before the acknowledgement confirms exactly this turn: " + (confirmed ? "confirmed" : "contradicted"), async (t) => {
+    const f = await stalled(t, "coding", (s) => s.integration.replies!.send(s.id, "Change alpha to gamma in notes.txt"));
+    const file = join(f.workspace, "notes.txt");
+    writeFileSync(file, "alpha beta\n");
+    const edit = { path: file, oldText: "alpha", newText: "gamma" };
+    f.started();
+    const itemId = f.peer.startItem("fileChange", { ...edit, status: "pending" }, f.turnId);
+    f.peer.approval({
+      turnId: f.turnId,
+      approvalId: "approval-1",
+      requirementId: { approvalId: "approval-1", sourceIndex: 0 },
+      itemId,
+      subject: { kind: "fileAccess", access: "write", ...edit },
+      choices: [
+        { choiceId: "once", kind: "allowOnce" },
+        { choiceId: "no", kind: "deny" },
+      ],
+    });
+    await setImmediate();
+    // The early notices are kept, but nothing the owner could act on exists yet.
+    assert.equal(f.requests.list().length, 0);
+    assert.equal(f.state(), "running");
+    assert.equal(f.count("approval/decide"), 0);
+    f.acknowledge(confirmed ? {} : contradiction);
+    const result = await f.sending;
+    await setImmediate();
+    if (!confirmed) {
+      assert.ok("error" in result);
+      assert.equal(f.state(), "closed");
+      assert.equal(f.requests.list().length, 0);
+      assert.equal(f.count("approval/decide"), 0);
+      return;
+    }
+    assert.ok("id" in result);
+    assert.equal(f.state(), "waiting");
+    assert.equal(f.requests.decide(f.requests.list()[0].id, { kind: "allow" }), undefined);
+    await setImmediate();
+    assert.deepEqual(
+      f.peer.decisions.map((d) => d.choiceId),
+      ["once"],
+    );
+  });
+
+  test(
+    "a turn that completes before its acknowledgement keeps the slot and gives no evidence until then: " + (confirmed ? "confirmed" : "contradicted"),
+    async (t) => {
+      const f = await stalled(t, "collaboration", journal);
+      f.started();
+      f.peer.finish("completed", f.turnId);
+      await setImmediate();
+      assert.equal(observed(f), "pending");
+      assert.equal(f.integration.delivery!.availability(f.id).ok, false);
+      assert.equal(f.integration.delivery!.turnActive!(f.id), true);
+      assert.equal((await f.integration.delivery!.dispatch(f.id, { id: "journal-2", text: "second" }, { mayWake: false })).state, "refused");
+      assert.equal(f.count("turn/start"), 1);
+      // Nothing more may arrive for a turn the host has finished.
+      f.acknowledge(confirmed ? {} : contradiction);
+      const result = await f.sending;
+      if (confirmed) {
+        assert.deepEqual(result, { state: "queued", receipt: "journal-1" });
+        assert.equal(observed(f), "observed");
+        assert.equal(f.integration.delivery!.availability(f.id).ok, true);
+        assert.equal(f.state(), "idle");
+      } else {
+        assert.equal(result.state, "uncertain");
+        assert.equal(observed(f), "unknown");
+        assert.equal(f.state(), "closed");
+      }
+    },
+  );
+}
+
+test("output for a turn the host already finished closes the session while its acknowledgement is outstanding", async (t) => {
+  const f = await stalled(t, "collaboration", journal);
+  f.started();
+  f.peer.finish("completed", f.turnId);
+  f.peer.startItem("agentMessage", {}, f.turnId);
+  assert.equal((await f.sending).state, "uncertain");
+  assert.equal(f.state(), "closed");
+  assert.equal(observed(f), "unknown");
+});
+
+test("a typed error after the host reported the turn as started is uncertain and closes the route, and a clean refusal does not", async (t) => {
+  for (const completed of [false, true]) {
+    const f = await stalled(t, "collaboration", journal);
+    f.started();
+    if (completed) {
+      const itemId = f.peer.startItem("agentMessage", {}, f.turnId);
+      f.peer.delta(itemId, "streamed");
+      f.peer.notify("item/completed", { sessionId: f.sessionId, turnId: f.turnId, item: { itemId, kind: "agentMessage", text: "streamed" } });
+      f.peer.finish("completed", f.turnId);
+    }
+    f.peer.send({ id: f.call.id, error: { code: -32602, message: "private host detail" } });
+    assert.equal((await f.sending).state, "uncertain");
+    assert.equal(f.state(), "closed");
+    assert.equal(f.integration.delivery!.availability(f.id).ok, false);
+    assert.equal(observed(f), "unknown");
+    assert.equal((await f.integration.delivery!.dispatch(f.id, { id: "journal-2", text: "again" }, { mayWake: false })).state, "refused");
+    assert.equal(f.count("turn/start"), 1);
+  }
+  // Before any started evidence the same error is an ordinary refusal.
+  const clean = await stalled(t, "collaboration", journal);
+  clean.peer.send({ id: clean.call.id, error: { code: -32602, message: "private host detail" } });
+  assert.equal((await clean.sending).state, "refused");
+  assert.equal(clean.state(), "idle");
+  assert.deepEqual(clean.transcript(), []);
+  assert.equal(clean.integration.delivery!.availability(clean.id).ok, true);
+  assert.deepEqual(await clean.integration.delivery!.dispatch(clean.id, { id: "journal-2", text: "again" }, { mayWake: false }), {
+    state: "queued",
+    receipt: "journal-2",
+  });
+});
