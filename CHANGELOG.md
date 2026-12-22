@@ -28,6 +28,12 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   installation through the shared lifecycle. A [research note](docs/muse-identity.md) compares what Muse Code documents
   with the per-call attribution requirement and records what an account reader could read. Nothing is built from it.
 
+- **Grok sign-in through Cursor.** Unified Grok 2.0.15 signs in through Cursor. The supervised Grok trial
+  now accepts that login in its exact measured form, and checks the sign-in before using its single
+  attempt. Only a confirmed personal account is accepted. That login ignores the configured retry limit,
+  so Connector closes Grok at its first retry report. A dropped connection can still send the prompt
+  twice, which blocks the trial's message decision. Earlier qualification reviews no longer apply.
+
 - [Antigravity Desktop offline rehearsal](docs/antigravity-desktop.md) for owner replies, delivery confirmation and busy turns.
   Settings shows passive Windows image and staged-copy checks when the Desktop language server is found.
   Live sends remain disabled in every billing mode.
@@ -564,6 +570,16 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 - Measured live Claude working-directory changes and project remapping using synthetic reads. The session registry stayed at the launch folder during a Bash round trip. [Workspace qualification](docs/stage-8a-live-workspace.md)
 
 ### Fixed
+
+- The disabled Grok collaboration mode now recognizes how Unified 2.0.15 really calls Connector's messaging tools. Each call
+  still needs its own approval. An [offline check](experiments/grok-acp/after-first-exchange.md#messages-to-other-agents) covers it.
+
+- The disabled Grok coding mode can now [read ordinary workspace files](experiments/grok-acp/after-first-exchange.md#workspace-reads)
+  and show its to-do list. Other paths are declined before they are read. Every edit still needs its own approval.
+
+- The disabled Grok coding mode now recognizes the edit messages Unified 2.0.15 really sends and stays open after a
+  declined edit. An [offline check](experiments/grok-acp/after-first-exchange.md#what-the-real-client-does) runs it against
+  the real client. Nothing was enabled.
 
 - CI starts Windows PowerShell once before the tests. Its slow first start could fail an unrelated folder test.
 
