@@ -24,9 +24,9 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   reviewed file edit. Everything runs against a scripted in-memory host. The engine registers none of it beyond the
   passive file check, and nothing installs, starts or signs in to Muse Code. A process launcher for the MSP host
   (allowlisted environment, private data folder, kill-on-close job, start timeout, fail-closed exit) runs only a test
-  program and is not registered in the engine. A [research note](docs/muse-identity.md) compares what Muse Code
-  documents with the per-call attribution requirement and records what an account reader could read. Nothing is built
-  from it.
+  program and is not registered in the engine. Tests pin what Settings shows for a missing, present and qualified
+  installation through the shared lifecycle. A [research note](docs/muse-identity.md) compares what Muse Code documents
+  with the per-call attribution requirement and records what an account reader could read. Nothing is built from it.
 
 - An optional desktop-only [Trusted Local offline rehearsal](experiments/grok-acp/offline-product.md) for unified Grok Build.
   Each engine run requires separate owner consent. Scripted exchanges support Stop and cleanup. Hosted calls,

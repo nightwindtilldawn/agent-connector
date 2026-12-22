@@ -10,7 +10,7 @@ The earlier research on `origin/codex/muse-m1a-preservation` pinned release 1.4.
 
 | Part | File | What it does | Reachable from the engine |
 |---|---|---|---|
-| Passive adapter | [client-adapters.ts](../src/agents/client-adapters.ts), [native-locations.ts](../src/agents/native-locations.ts) | Channel `muse-native`. Signed-image, x64 and staging file checks under the [shared lifecycle](client-qualification.md). No version contract, so nothing can execute the file. | Yes, as a passive file check only |
+| Passive adapter | [client-adapters.ts](../src/agents/client-adapters.ts), [native-locations.ts](../src/agents/native-locations.ts) | Channel `muse-native`. Signed-image, x64 and staging file checks under the [shared lifecycle](client-qualification.md). No version contract, so nothing can execute the file. See [Installation](#installation). | Yes, as a passive file check only |
 | MSP client | [msp-client.ts](../src/msp-client.ts) | Newline-delimited JSON-RPC 2.0 over two streams. Bounded lines, id correlation, notifications, host requests, one close path. | No |
 | History | [muse.ts](../src/messaging/integrations/muse.ts) | `museHistory` lists stored sessions and reads committed text through MSP from a supplied host and a required root. `museIntegration` exposes `workbench.list` and `workbench.conversation` only. | No. `workbenchIntegrations` registers it only when given a source, and the engine gives none |
 | Session | [muse-session.ts](../src/messaging/integrations/muse-session.ts) | `scriptedMuseSession`. One supervised session in `owner`, `collaboration` or `coding` mode. | No |
@@ -146,6 +146,31 @@ Once parts 1 to 7 exist, the Registry record for one measured installation is th
 | 27 | `MUSE_HOME` selects the data folder, and `initialize` reports that folder as `museHome`. | `museHome` is documented. The variable is not: only `XDG_CONFIG_HOME` is documented as moving a folder, and it moves the settings file. If the client ignores `MUSE_HOME` and reports another folder, the start is refused |
 | 28 | The client is one self-contained image that runs from a copy in another folder. | Assumed. If it needs files beside it, the start fails closed and staging must be redesigned |
 | 29 | A key in the environment takes precedence over a stored sign-in, so nothing from the engine's environment may be inherited. | Documented in the research (`META_API_KEY`) |
+
+## Installation
+
+Finding an installed client and showing it use shared paths only: the [adapter list](../src/agents/client-adapters.ts), the [shared lifecycle](client-qualification.md), the Capability Registry and Settings. There is no Muse page, route or record. Nothing here installs, updates or runs anything, and [the tests](../test/muse-installation.test.ts) use a synthetic machine and synthetic files.
+
+| Question | Answer |
+|---|---|
+| Where it is | `AGENT_CONNECTOR_MUSE_EXE`, or the first `muse.exe` under a drive path on `PATH`. The vendor documents a PowerShell installer that "puts a native `muse` binary on your path" and names no folder, so no folder is searched. The path appears only in the local operator's report from `node src/client-check.ts muse-native`. Settings shows one-way identities, never a path. |
+| Signed image | Windows must verify the file from its local cache as signed by Meta Platforms, Inc. An unsigned file, another signer's file, a redirected path or another file name is never recorded. |
+| Architecture | The `image-x64` check reads the PE header under the file lock. |
+| Staging | The `stage-integrity` check copies the file to a disposable folder, hashes the copy and removes it. |
+| Version | Windows file metadata when present, otherwise unknown. `muse --version` is documented, but running it is an execution and the adapter offers no version contract. |
+
+What the owner sees in Settings:
+
+| State | Where | Shown |
+|---|---|---|
+| Missing, never found | Capabilities, Local compatibility | No Muse entry. The card says "No installation in recent history" only when no client of any provider was found. |
+| Missing after it was found, moved, renamed or no longer verifiable | Local compatibility, Installation identities | `muse native · image`, "Unverified. Check path and signature." The fingerprint and build are withdrawn. |
+| Present | Installation identities | "Recorded on disk", the file version or "Version unknown", the installation slot, fingerprint and build SHA-256. |
+| Present | Offline check history | "Windows image format" and "Staged copy integrity", each Passed, Failed or, after seven days, Expired. A replaced image gets its own check records. |
+| Present but unqualified | The launcher card, once a launcher is registered | Session creation, Messaging, Cancellation, Cleanup and Billing check each "Not yet qualified", with "Required capabilities need verification." Trust cannot be given and no session opens. The two file checks never change this. |
+| Present and qualified | The launcher card | The five lines "Qualified" for that exact image, account, model and workspace. Trust can then be given, and the `muse` billing override is still separate. A replaced image is a different descriptor and starts at "Not yet qualified". |
+
+Two things Settings does not show, both by the shared design. A client that was never found has no line, because the card lists Registry history and a missing client has none. And the card does not join an installation to its checks: each check belongs to its own profile. Showing either means changing the shared card for every provider. The last two rows need part 7 of [What a first real exchange needs](#what-a-first-real-exchange-needs): no Muse launcher is registered, so no launcher card exists in a running engine today.
 
 ## Known gaps
 
