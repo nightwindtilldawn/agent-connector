@@ -13,7 +13,7 @@ The earlier research on `origin/codex/muse-m1a-preservation` pinned release 1.4.
 | Passive adapter | [client-adapters.ts](../src/agents/client-adapters.ts), [native-locations.ts](../src/agents/native-locations.ts) | Channel `muse-native`. Signed-image, x64 and staging file checks under the [shared lifecycle](client-qualification.md). No version contract, so nothing can execute the file. See [Installation](#installation). | Yes, as a passive file check only |
 | MSP client | [msp-client.ts](../src/msp-client.ts) | Newline-delimited JSON-RPC 2.0 over two streams. Bounded lines, id correlation, notifications, host requests, one close path. | No |
 | History | [muse.ts](../src/messaging/integrations/muse.ts) | `museHistory` lists stored sessions and reads committed text through MSP from a supplied host and a required root. `museIntegration` exposes `workbench.list` and `workbench.conversation` only. | No. `workbenchIntegrations` registers it only when given a source, and the engine gives none |
-| Session | [muse-session.ts](../src/messaging/integrations/muse-session.ts) | `scriptedMuseSession`. One supervised session in `owner`, `collaboration` or `coding` mode. | No |
+| Session | [muse-session.ts](../src/messaging/integrations/muse-session.ts) | `scriptedMuseSession`. One supervised session in `owner`, `collaboration` or `coding` mode. Every host notification is placed by [an explicit list](#notifications). | No |
 | Launcher | [muse-native-session.ts](../src/muse-native-session.ts) | `musePipeSession` puts the `owner` mode behind the existing `nativeSessionLauncher`, over in-memory pipes (`scriptedMuseSessionLauncher`) or a process. `museAdapter` is the adapter it hands to that launcher. One start timeout covers staging, the process, the handshake and the new session, and the launcher's prompt window is the turn limit. | No |
 | Process | [muse-native-process.ts](../src/muse-native-process.ts) | `museProcessPipes` starts one host in a kill-on-close Windows job with an allowlisted environment and a private data folder. See [Process launcher](#process-launcher). | No |
 
@@ -27,7 +27,7 @@ No included-use proof exists for Muse, so there is no subscription route. Nothin
 
 ## Modes
 
-- **owner**: desktop owner text, streamed agent text, Stop and Close. Any tool item, approval request or other host request closes the session.
+- **owner**: desktop owner text, streamed agent text, Stop and Close. Any tool item, approval request, approval notice or other host request closes the session.
 - **collaboration**: inbound peer delivery, plus outbound replies only with a test-injected principal and tools. It adds `sessions` and `delivery`, so peers can start turns through Messenger. Edits still close the session.
 - **coding**: one announced edit to an existing workspace file for each turn. The owner decides on a permission card. A standing grant is never offered. Whole-list plans are reported to the Run Plan in this mode and in collaboration.
 
@@ -56,14 +56,31 @@ Read-only sources: the public SDK documentation for the 1.5 series at <https://m
 | 15 | Kinds `agentMessage`, `userMessage` and `reasoning` are not tool activity. Every other kind is. | Assumed |
 | 16 | `turn/completed` carries `sessionId`, `turnId` and `terminal` as `completed`, `failed` or `cancelled`. | Documented |
 | 17 | `turn/cancel` takes `commandId`, `sessionId` and `turnId`. Its acknowledgement is not terminal evidence. | Parameters documented |
-| 18 | Every notification carries `sessionId` or a `session` object, and both must name this session when both are present. A private pipe carries one session. | Assumed |
-| 19 | The notifications `session/started`, `approval/requested`, `approval/resolved`, `usage/changed` and `turn/modelAttemptStarted` can be ignored. Any other unrecognized notification closes the session. | Assumed. The 1.5 reference lists 85 notifications, among them `session/statusChanged`, `session/tokenUsage` and `session/contextUsage`. A real host will send notices this rule closes on, so the rule must become an explicit list before a first exchange |
+| 18 | Every notification the session acts on or ignores carries `sessionId` or a `session` object, and both must name this session when both are present. A private pipe carries one session. `usage/changed` alone may name no session, because subscription usage belongs to the host. A closing notice closes the session whichever session it names. | Assumed. `account/changed` is documented as carrying the account state only, so not every notice names a session. That `usage/changed` names none is a guess |
+| 19 | Six notifications carry status or usage only and are ignored. Every other name closes the session. See [Notifications](#notifications). | The names are from the 1.5 reference. What each carries is judged from its name: no notification page except `item/delta`, `turn/completed` and `turn/toolBatchSubmitted` was read |
 | 20 | `approval/request` is a host request whose response is a receipt. The decision is the separate command `approval/decide` with `sessionId`, `commandId`, `approvalId`, `requirementId` as `{ approvalId, sourceIndex }` and `choiceId`. Its acknowledgement has `status: "accepted"` and `approvalId`. Approvals never expire on the host. | Documented |
 | 21 | The request carries `turnId`, `itemId`, a `subject` of `{ kind: "fileAccess", access: "write", path, oldText, newText }` and `choices` of `{ choiceId, kind }` with kinds `allowOnce` and `deny`. | Assumed, and partly contradicted. The 1.5 reference names the menu `availableChoices` and the target `currentRequirementId`, adds `toolCallId`, `toolName`, `rawArgs` and `subagentOrigin`, lists seven subject kinds, and shows no `oldText` or `newText`. The coding mode would close on a real approval request. The owner mode closes on any approval request, so it is unaffected |
 | 22 | An edit is announced as an item of kind `fileChange` with `path`, `oldText`, `newText` and `status: "pending"`, later `completed` or `declined`. | Assumed |
 | 23 | `session/todoListChanged` replaces the whole list with `items` of `{ content, status }` and statuses `pending`, `inProgress`, `completed`. | Notification documented in the research. Field names assumed |
 | 24 | The default approval mode asks before an edit. Connector sets no approval mode. | Assumed |
 | 25 | The Windows binary is `muse.exe`, signed by Meta Platforms, Inc. | Assumed from the research |
+
+### Notifications
+
+Every name is placed by an explicit list in [muse-session.ts](../src/messaging/integrations/muse-session.ts), and [the tests](../test/muse-notices.test.ts) keep their own copy of the reference list. The 1.5 reference is said to list 85 notifications. The fetch tool returned 78 names, so seven are unknown here and fall under the last row.
+
+| Disposition | Names | Why |
+|---|---|---|
+| Turn protocol | `turn/started`, `turn/completed`, `item/started`, `item/updated`, `item/delta`, `item/completed`, `session/todoListChanged` | Rules 12 to 16 and 23. A plan list is used in the collaboration and coding modes and dropped in the owner mode. |
+| Ignored | `session/started`, `session/statusChanged`, `session/tokenUsage`, `session/contextUsage`, `usage/changed`, `turn/modelAttemptStarted` | Status or usage. Nothing is read from them, nothing is shown, and no later check is relaxed. A supplied session id or session object must still name this session, model and workspace. |
+| Closes: account | `account/changed`, `account/loginCompleted` | The account the owner approved may no longer be the one in effect. |
+| Closes: approvals and permissions | `approval/requested`, `approval/resolved`, `approval/reviewing`, `approval/updated`, `admission/requested`, `admission/resolved`, `session/approvalModeChanged`, `session/permissionProfileChanged`, `session/rulesChanged` | The coding mode ignores the first two, because it decides approvals itself through `approval/request` and `approval/decide`. The owner and collaboration modes close on all nine. |
+| Closes: tools, plugins and extensions | `turn/toolBatchSubmitted`, `backgroundTerminal/inboxItemDrained`, `computerUse/activity`, `computerUse/preview/frame`, `computerUseSetup/changed`, `cua/lockChanged`, `mcpServer/forfeited`, `mcpServer/oauthLoginCompleted`, `monitor/inboxItemAdmitted`, `monitor/inboxItemDrained`, `monitor/inboxItemVoided`, `plugin/changed`, `plugin/marketplaceChanged`, `plugin/removed`, `plugin/replyCallEnded`, `plugin/replyCallStarted`, `pluginData/changed`, `session/runningHooksChanged`, `skill/changed` | A text session uses no tool. |
+| Closes: the session itself | `session/modelChanged`, `session/modelFallbackChanged`, `session/modelRouteUnserved`, `session/reasoningEffortChanged`, `session/activationChanged`, `session/branchChanged`, `session/driveChanged`, `session/goalChanged`, `session/nameChanged`, `session/listChanged`, `session/closed`, `session/leaveCompleted` | The session's model, route, holder, name or existence changed, or another session appeared. |
+| Closes: outside a text session | `turn/foregroundCompleted`, `turn/modelRetryScheduled`, `turn/retryScheduled`, `turn/retracted`, `turn/unqueued`, `model/completed`, `recap/completed`, `userInput/engaged`, `userInput/requested`, `userInput/settled`, `peer/inboxItemDrained`, `peer/settlementsChanged`, `feedback/solicited`, `journal/confirmThrough`, `log/gap`, `log/physicalLine`, `log/physicalReset`, `log/record`, `view/gap`, `session/eventLogDegraded`, `session/logFlushDegraded`, `session/viewHealthChanged`, `initialized` | Not status or usage by name, or belonging to a feature this client never asks for. |
+| Closes: unlisted | Any other name | The default. |
+
+Each closing group shows the owner its own reason. Several names in the last two closing groups may well arrive in an ordinary text turn on a real host: a generated title (`session/nameChanged`), a model retry (`turn/modelRetryScheduled`, `turn/retryScheduled`), `turn/foregroundCompleted`, and the log and view health notices. They close because only their names were read. Moving one to the ignored row needs its documented fields or a recorded frame, and is a decision for each name.
 
 ## Process launcher
 
@@ -128,10 +145,10 @@ An installed Muse Code cannot be started by this code as it stands, and no singl
 - *Shape B, a second release selection:* the `NativeReleases` interface is already provider-neutral, but `startServer` takes one and compares against it in five places, and the launcher list returns one `releases` view. Taking a list in those places, and rendering one picker for each in Settings, lets Muse supply its own selection from a Muse file and get the hosted-start confirmation and the display that Grok has. It is a change to shared server, API and page code, and the page change needs the screenshot review in [ui-components.md](ui-components.md).
 - *Why:* a launcher the engine does not construct cannot be opened by the owner.
 
-**8. An explicit notification list.**
-- *File:* `muse-session.ts`.
-- *Change:* replace rule 19 with a list taken from the 1.5 reference: which notices are ignored in the owner mode and which close the session.
-- *Why:* a real host sends status and usage notices that the rule closes on. This is offline work and needs no installed client, only a decision for each name.
+**8. An explicit notification list. Exists.**
+- *File:* `muse-session.ts`, with [the table above](#notifications).
+- *What it does:* six status and usage notices are ignored, and every other name closes the session, each group with its own reason.
+- *Still assumed:* the names come from a second-hand reading and seven of the 85 were not returned. What a notice carries is judged from its name. A real host may send a closing notice in an ordinary turn, and may send `usage/changed` with a session id or a status notice without one. Each is settled by recorded frames, not here.
 
 **9. Contributor mode and web access for each launch.**
 - *File:* `museEnvironment` in [muse-native-process.ts](../src/muse-native-process.ts).
@@ -193,7 +210,7 @@ Each item needs the owner's authorization and its own review. None is implied by
 1. Confirm the installed binary's path, signer and product independently. Then run the passive check only.
 2. Export the schema from that binary and replace every assumption above with the exported contract. Compare the manifest fingerprint, the exported fingerprint and `initialize.schema.fingerprint`.
 3. Record real frames for the handshake, a list, a read, a text turn, a cancel, an approval and a plan in an isolated environment with a synthetic profile, and replay them against this client in place of the scripted host.
-4. Enumerate every notification a real host sends, then replace rule 19 with an explicit list.
+4. Enumerate every notification a real host sends in a text turn and compare it with [the explicit list](#notifications). Decide each name that closes an ordinary turn.
 5. Establish whether `session/list` and `session/read` are free of side effects on a real profile before pointing history at one. Until then history has no source.
 6. Qualify a billing route for the exact account, and verify the effective Contributor Mode, before any turn. A working sign-in or handshake settles neither.
 7. Review the [process launcher](#process-launcher) against the installed client's real command line, environment and data folder, and decide each part under [What a first real exchange needs](#what-a-first-real-exchange-needs).

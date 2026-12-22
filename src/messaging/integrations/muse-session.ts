@@ -27,8 +27,52 @@ const RECENT_RECEIPTS = 128;
 const ITEM_LIMIT = 4096;
 const TEXT_LIMIT = 32000;
 const OWNER_DECISION_MS = 10 * 60_000;
-// Documented or fixture-observed notifications that carry nothing this session uses.
-const IGNORED = new Set(["session/started", "approval/requested", "approval/resolved", "usage/changed", "turn/modelAttemptStarted"]);
+// Every notification name read from the 1.5 reference has a place here or in the handler (docs/muse.md).
+// A name found in neither closes the session.
+// Ignored: status or usage. Nothing in these can change what the session may do, and nothing is read from them.
+const IGNORED = new Set([
+  "session/started",
+  "session/statusChanged",
+  "session/tokenUsage",
+  "session/contextUsage",
+  "usage/changed",
+  "turn/modelAttemptStarted",
+]);
+// The host's own account of an approval. The coding mode decides approvals itself. Every other mode closes on one.
+const APPROVAL_NOTICES = new Set(["approval/requested", "approval/resolved"]);
+const ACCOUNT = "The Muse Code account changed.";
+const PERMISSION = "The host reported an approval or permission change.";
+const TOOLS = "The host reported tool, plugin or extension activity.";
+const SESSION = "The host reported a change to the session.";
+const OUTSIDE = "The host sent a notice outside a supervised text session.";
+const CLOSING = new Map<string, string>();
+function closes(reason: string, names: string) {
+  for (const name of names.split(" ")) CLOSING.set(name, reason);
+}
+closes(ACCOUNT, "account/changed account/loginCompleted");
+closes(
+  PERMISSION,
+  "admission/requested admission/resolved approval/reviewing approval/updated session/approvalModeChanged session/permissionProfileChanged session/rulesChanged",
+);
+closes(
+  TOOLS,
+  "backgroundTerminal/inboxItemDrained computerUse/activity computerUse/preview/frame computerUseSetup/changed cua/lockChanged " +
+    "mcpServer/forfeited mcpServer/oauthLoginCompleted monitor/inboxItemAdmitted monitor/inboxItemDrained monitor/inboxItemVoided " +
+    "plugin/changed plugin/marketplaceChanged plugin/removed plugin/replyCallEnded plugin/replyCallStarted pluginData/changed " +
+    "session/runningHooksChanged skill/changed turn/toolBatchSubmitted",
+);
+closes(
+  SESSION,
+  "session/activationChanged session/branchChanged session/closed session/driveChanged session/goalChanged session/leaveCompleted " +
+    "session/listChanged session/modelChanged session/modelFallbackChanged session/modelRouteUnserved session/nameChanged session/reasoningEffortChanged",
+);
+closes(
+  OUTSIDE,
+  "feedback/solicited initialized journal/confirmThrough log/gap log/physicalLine log/physicalReset log/record model/completed " +
+    "peer/inboxItemDrained peer/settlementsChanged recap/completed session/eventLogDegraded session/logFlushDegraded session/viewHealthChanged " +
+    "turn/foregroundCompleted turn/modelRetryScheduled turn/retracted turn/retryScheduled turn/unqueued " +
+    "userInput/engaged userInput/requested userInput/settled view/gap",
+);
 const planStatus: Record<string, string> = { pending: "pending", inProgress: "in_progress", in_progress: "in_progress", completed: "completed" };
 
 /** Commands and new sessions are identified by client-minted UUIDv7 values. */
@@ -300,17 +344,21 @@ export async function scriptedMuseSession(options: MuseSessionOptions): Promise<
 
   client.onNotification = (method, params) => {
     if (!authorized()) return;
+    // A closing notice closes the session whichever session it names. The account notices name none.
+    const fatal = CLOSING.get(method) ?? (mode !== "coding" && APPROVAL_NOTICES.has(method) ? PERMISSION : undefined);
+    if (fatal) return expire(fatal);
     const session = record(params.session);
     // One private pipe carries one session. Every identifier supplied must name it.
+    // Subscription usage belongs to the host, so that one notice may name no session.
     if (
-      (params.sessionId === undefined && !session) ||
+      (params.sessionId === undefined && !session && method !== "usage/changed") ||
       (params.sessionId !== undefined && params.sessionId !== nativeId) ||
       (params.session !== undefined && session?.sessionId !== nativeId)
     )
       return expire("Unexpected native session.");
     if (session && (session.modelId !== options.expectedModel || canonicalPath(session.workspaceRoot) !== workspace))
       return expire("The supervised model or workspace could not be verified.");
-    if (IGNORED.has(method)) return;
+    if (IGNORED.has(method) || (mode === "coding" && APPROVAL_NOTICES.has(method))) return;
     if (method === "turn/started") {
       if (!active || active.done || typeof params.turnId !== "string" || !params.turnId || (active.turnId !== undefined && params.turnId !== active.turnId))
         return expire("Unexpected native turn.");
@@ -367,7 +415,7 @@ export async function scriptedMuseSession(options: MuseSessionOptions): Promise<
       } else return expire("The Muse Code turn failed.");
       return endTurn();
     }
-    // Model, mode and configuration notices have no verified names. Fail closed.
+    // A name the reference does not list. Fail closed.
     expire("Unrecognized host notification.");
   };
 

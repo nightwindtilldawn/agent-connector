@@ -31,6 +31,10 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 - **Muse Code offline follow-up** ([docs/muse.md](docs/muse.md)). Still scripted only, and still not registered in the engine.
   - A Muse turn now ends at the prompt window the shared launcher passes, in place of a fixed 30 seconds. A window
     that is not a whole number of milliseconds above zero and at most ten minutes is refused before anything opens.
+  - Host notifications are placed by an explicit list taken from the 1.5 reference. Six status and usage notices are
+    ignored. Account, approval, permission, tool, plugin and session notices close the session with their own reason,
+    and so does any name that is not listed. The owner and collaboration modes now also close on the host's approval
+    notices, which were ignored before.
 
 - [Antigravity Desktop offline rehearsal](docs/antigravity-desktop.md) for owner replies, delivery confirmation and busy turns.
   Settings shows passive Windows image and staged-copy checks when the Desktop language server is found.
