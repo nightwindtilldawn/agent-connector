@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { copyFileSync, mkdirSync, readFileSync, writeFileSync, existsSync } from "node:fs";
+import { copyFileSync, existsSync, linkSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
@@ -492,6 +492,103 @@ for (const scenario of [
     await launcher.close();
   });
 }
+
+test("coding reads ordinary workspace files without a card and declines every other path before it is read", windows, async (t) => {
+  const f = await setup(t, "coding");
+  const outside = join(f.workspace, "..", "other.txt");
+  writeFileSync(outside, "synthetic outside", { flag: "wx" });
+  mkdirSync(join(f.workspace, "src"));
+  writeFileSync(join(f.workspace, "src", "a.txt"), "synthetic inside");
+  writeFileSync(join(f.workspace, ".env"), "synthetic hidden");
+  writeFileSync(join(f.workspace, "secrets.txt"), "synthetic secret");
+  writeFileSync(join(f.workspace, "large.txt"), Buffer.alloc(1024 * 1024 + 1, 97));
+  linkSync(outside, join(f.workspace, "hard.txt"));
+  symlinkSync(join(f.workspace, ".."), join(f.workspace, "up"), "junction");
+  const { send, session, launcher, route, id } = await f.next("coding");
+  const items = () => route.workbench!.conversation!(id, 100)!;
+  const cases: [string, boolean][] = [
+    ["src\\a.txt", true],
+    ["src/a.txt", true],
+    ["SRC\\A.TXT", true],
+    [join(f.workspace, "src", "a.txt"), true],
+    [outside, false],
+    ["..\\other.txt", false],
+    ["up\\other.txt", false],
+    ["hard.txt", false],
+    [".env", false],
+    ["secrets.txt", false],
+    ["large.txt", false],
+    ["src", false],
+    ["~\\a.txt", false],
+    ["\\\\localhost\\c$\\a.txt", false],
+    ["src\\a.txt:stream", false],
+  ];
+  for (const [path, allowed] of cases) {
+    const before = items().length;
+    await send("read|ask|" + path);
+    await eventually(async () => (await f.request(session)).state === "idle");
+    const added = items().slice(before);
+    assert.deepEqual(
+      added.map((i) => i.tool?.name ?? i.text?.split(".")[0]),
+      ["read|ask|" + path.split(".")[0], "looking", "Read", allowed ? "read done" : "Declined"],
+      path,
+    );
+    assert.equal(new Set(items().map((i) => i.id)).size, items().length);
+    assert.deepEqual(await f.request("/api/requests"), []);
+  }
+  // File text never enters Connector's own records.
+  assert.doesNotMatch(JSON.stringify(items()), /synthetic/);
+  // A path that does not exist is left to the client to report. Nothing was read.
+  await send("read|ask|missing.txt");
+  await eventually(async () => (await f.request(session)).state === "idle");
+  assert.equal(items().at(-1)?.text, "read done");
+  // An edit still needs its own decision after a read.
+  const file = join(f.workspace, "sum.js");
+  const before = "export const sum = (a,b) => a-b;";
+  writeFileSync(file, before);
+  await send("read|ask|sum.js");
+  await eventually(async () => (await f.request(session)).state === "idle");
+  await send("edit");
+  await eventually(async () => (await f.request("/api/requests")).length === 1);
+  assert.equal(readFileSync(file, "utf8"), before);
+  await launcher.close();
+});
+
+for (const mode of ["unasked", "ignore-refusal", "other-path", "foreign", "twice"]) {
+  test("a read that does not follow from a permission closes the coding session: " + mode, windows, async (t) => {
+    const f = await setup(t, "coding");
+    const path = mode === "ignore-refusal" ? ".env" : "a.txt";
+    writeFileSync(join(f.workspace, path), "synthetic");
+    const { send, route, launcher, id } = await f.next("coding");
+    await send("read|" + mode + "|" + path);
+    const row = () => route.workbench!.list!(1)[0];
+    if (mode === "other-path" || mode === "foreign") {
+      // The mismatched request is refused, so nothing is read and the session stays usable.
+      await eventually(() => row().state === "idle" || row().state === "closed");
+      assert.equal(row().state, "idle");
+      assert.ok(!route.workbench!.conversation!(id, 10)?.some((i) => i.text === "read done"));
+      return launcher.close();
+    }
+    await eventually(() => row().state === "closed" || row().state === "idle");
+    assert.equal(row().state, "closed");
+    const footer = route.workbench!.footer!(row());
+    assert.ok(footer?.kind === "offline");
+    assert.match(footer.title, /read a file without permission/);
+    assert.deepEqual(await f.request("/api/requests"), []);
+    await launcher.close();
+  });
+}
+
+test("a to-do update shows a plan, and one that turns into another tool closes the session", windows, async (t) => {
+  const f = await setup(t, "coding");
+  const { send, session, launcher, route } = await f.next("coding");
+  await send("todo");
+  await eventually(async () => (await f.request(session)).state === "idle");
+  assert.match(JSON.stringify(await f.request(session + "/conversation?plan=1")), /Read the file/);
+  await send("todo-changed");
+  await eventually(() => route.workbench!.list!(1)[0].state === "closed");
+  await launcher.close();
+});
 
 test("an edit outside the coding workspace closes the session before it can offer a permission", windows, async (t) => {
   const f = await setup(t, "coding");

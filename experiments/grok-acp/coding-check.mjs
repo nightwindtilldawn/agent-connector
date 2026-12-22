@@ -15,6 +15,7 @@ import { setTimeout as wait } from "node:timers/promises";
 import { openDb } from "../../src/db.ts";
 import { grokStdioArguments, LOCAL_MODEL, prepareLoopbackJob } from "../../src/grok-loopback.ts";
 import { GROK_BUILD } from "../../src/grok-managed.ts";
+import { trialConfig } from "../../src/grok-native-policy.ts";
 import { privateEnvironment } from "../../src/grok-native-process.ts";
 import { spawnGrokClient, stopManagedGrokChild } from "../../src/grok-process.ts";
 import { fileSha256 } from "../../src/knowledge/qualified-builds.ts";
@@ -27,6 +28,9 @@ assert.equal(await fileSha256(executable), GROK_BUILD.sha256, "Unexpected build.
 
 const BEFORE = "export const sum = (a, b) => a - b;\n";
 const AFTER = BEFORE.replace("a - b", "a + b");
+// Under 1,000 lines, so the client does not shorten it, and over 256 KB once it repeats the text.
+const LONG = 'export const value = "a quoted fixture string"; // \\ and more text to fill the line\n'.repeat(980);
+const SECRET = "synthetic-secret-" + randomUUID();
 const edit = (workspace) => ({ path: join(workspace, "sum.js"), old_string: "a - b", new_string: "a + b" });
 
 /** Pass every frame through, except the login that this check does not have. */
@@ -47,14 +51,18 @@ function withoutLogin(child) {
   return { input, output };
 }
 
-async function exchange({ name, tool, args, decision }) {
+async function exchange({ name, steps, decision }) {
   const root = mkdtempSync(join(realpathSync.native(tmpdir()), "ac-coding-"));
   const [home, workspace, job] = ["home", "workspace", "job"].map((d) => join(root, d));
   for (const d of [join(home, ".grok"), workspace, job]) mkdirSync(d, { recursive: true });
   const file = join(workspace, "sum.js");
   writeFileSync(file, BEFORE);
-  let offered = 0,
-    asked = false;
+  writeFileSync(join(workspace, "long.js"), LONG);
+  writeFileSync(join(workspace, ".env"), SECRET);
+  writeFileSync(join(root, "other.txt"), SECRET);
+  let step = 0,
+    leaked = false,
+    readBack = 0;
   const server = createServer(async (req, res) => {
     try {
       let body = "";
@@ -67,10 +75,15 @@ async function exchange({ name, tool, args, decision }) {
         res.write(
           "data: " + JSON.stringify({ id: "c", object: "chat.completion.chunk", model: LOCAL_MODEL, created: 1, choices: [{ index: 0, delta, finish_reason }] }) + "\n\n",
         );
-      if (tools.length > 1 && !asked) {
-        asked = true;
-        offered = tools.length;
-        const call = { index: 0, id: "call_1", type: "function", function: { name: tool, arguments: JSON.stringify(args(workspace)) } };
+      if (tools.length > 1) {
+        for (const m of JSON.parse(body).messages.filter((m) => m.role === "tool")) {
+          leaked ||= JSON.stringify(m.content).includes(SECRET);
+          readBack = Math.max(readBack, JSON.stringify(m.content).length);
+        }
+      }
+      if (tools.length > 1 && step < steps.length) {
+        const [tool, args] = steps[step++];
+        const call = { index: 0, id: "call_" + step, type: "function", function: { name: tool, arguments: JSON.stringify(args(workspace)) } };
         send({ role: "assistant", tool_calls: [call] }, null);
         send({}, "tool_calls");
       } else {
@@ -92,7 +105,8 @@ async function exchange({ name, tool, args, decision }) {
     const url = "http://127.0.0.1:" + server.address().port + "/v1";
     writeFileSync(
       join(home, ".grok", "config.toml"),
-      `[models]\nmax_retries=0\ndefault="${LOCAL_MODEL}"\n[model.${LOCAL_MODEL}]\nmodel="${LOCAL_MODEL}"\nbase_url="${url}"\napi_backend="chat_completions"\nenv_key="FIXTURE_KEY"\n`,
+      trialConfig.replace("[models]\n", `[models]\ndefault="${LOCAL_MODEL}"\n`) +
+        `[model.${LOCAL_MODEL}]\nmodel="${LOCAL_MODEL}"\nbase_url="${url}"\napi_backend="chat_completions"\nenv_key="FIXTURE_KEY"\n`,
     );
     const key = randomUUID();
     const env = { ...privateEnvironment(home, job), FIXTURE_KEY: key, XAI_API_KEY: key, GROK_MODELS_BASE_URL: url, GROK_XAI_API_BASE_URL: url };
@@ -117,18 +131,21 @@ async function exchange({ name, tool, args, decision }) {
     const [{ sessionId }] = await sessions.list();
     const state = () => workbench.list(1)[0].state;
     assert.ok(!("error" in (await replies.send(sessionId, "Fix the sum."))), "The prompt was refused.");
-    let card;
+    let card,
+      cards = 0;
     const end = Date.now() + 20_000;
     while (Date.now() < end && !["idle", "closed"].includes(state())) {
       const [waiting] = requests.list();
-      if (waiting && !card) {
+      if (waiting && waiting.id !== card?.id) {
         card = waiting;
+        cards++;
         assert.equal(readFileSync(file, "utf8"), BEFORE, "The file changed before the decision.");
         requests.decide(card.id, { kind: decision });
       }
       await wait(50);
     }
-    return { name, offered, card: card?.toolName ?? "none", state: state(), changed: readFileSync(file, "utf8") === AFTER, text: readFileSync(file, "utf8") };
+    const reads = workbench.conversation(sessionId, 100).filter((i) => i.tool?.name === "Read").length;
+    return { name, reads, cards, state: state(), changed: readFileSync(file, "utf8") === AFTER, leaked, readBack, text: readFileSync(file, "utf8") };
   } finally {
     lifetime.abort();
     session?.close();
@@ -140,19 +157,33 @@ async function exchange({ name, tool, args, decision }) {
   }
 }
 
+const read = (path) => ["Read", (w) => ({ path: path(w) })];
+const change = ["StrReplace", edit];
+const todo = ["TodoWrite", () => ({ merge: false, todos: [{ id: "1", content: "Fix the sum", status: "in_progress" }] })];
+// expect: reads shown to the owner, approval cards, final state, file changed
 const cases = [
-  { name: "edit allowed once", tool: "StrReplace", args: edit, decision: "allow", expect: ["Edit", "idle", true] },
-  { name: "edit declined", tool: "StrReplace", args: edit, decision: "deny", expect: ["Edit", "idle", false] },
-  { name: "replace every match", tool: "StrReplace", args: (w) => ({ ...edit(w), replace_all: true }), decision: "allow", expect: ["none", "closed", false] },
-  { name: "write a new file", tool: "Write", args: (w) => ({ path: join(w, "new.js"), contents: "x\n" }), decision: "allow", expect: ["none", "closed", false] },
-  { name: "read a file", tool: "Read", args: (w) => ({ path: join(w, "sum.js") }), decision: "allow", expect: ["none", "closed", false] },
+  { name: "read, then edit allowed once", steps: [read((w) => join(w, "sum.js")), change], decision: "allow", expect: [1, 1, "idle", true] },
+  { name: "to-do list, then edit declined", steps: [todo, change], decision: "deny", expect: [0, 1, "idle", false] },
+  { name: "read a long file by relative path", steps: [read(() => "long.js")], decision: "allow", expect: [1, 0, "idle", false] },
+  { name: "read a missing file", steps: [read((w) => join(w, "none.js"))], decision: "allow", expect: [1, 0, "idle", false] },
+  { name: "read outside the workspace", steps: [read((w) => join(w, "..", "other.txt"))], decision: "allow", expect: [1, 0, "idle", false] },
+  { name: "read a hidden file", steps: [read((w) => join(w, ".env"))], decision: "allow", expect: [1, 0, "idle", false] },
+  { name: "replace every match", steps: [["StrReplace", (w) => ({ ...edit(w), replace_all: true })]], decision: "allow", expect: [0, 0, "closed", false] },
+  { name: "shell command", steps: [["Shell", (w) => ({ command: `cat "${join(w, "..", "other.txt")}"`, description: "x" })]], decision: "allow", expect: [0, 0, "closed", false] },
 ];
-// One at a time. A busy computer can push client startup past the adapter's limit.
+// Two at a time. More can push client startup past the adapter's limit.
 const results = [];
-for (const c of cases) results.push(await exchange(c));
+const queue = cases.entries();
+await Promise.all(
+  [0, 1].map(async () => {
+    for (const [i, c] of queue) results[i] = await exchange(c);
+  }),
+);
 console.table(results.map(({ text, ...r }) => r));
 for (const [i, r] of results.entries()) {
-  assert.deepEqual([r.card, r.state, r.changed], cases[i].expect, r.name);
+  assert.deepEqual([r.reads, r.cards, r.state, r.changed], cases[i].expect, r.name);
+  assert.equal(r.leaked, false, "Protected text reached the model: " + r.name);
   if (!r.changed) assert.equal(r.text, BEFORE, r.name);
 }
-console.log("The coding session matches this client's edit messages. Every other tool ends the session.");
+assert.ok(results[2].readBack > 60_000, "The long file did not reach the model whole.");
+console.log("Ordinary workspace reads ran without a card, edits needed one, and nothing outside those limits was read.");

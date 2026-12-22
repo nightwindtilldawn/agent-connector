@@ -8,7 +8,7 @@ import { Billing } from "../src/billing.ts";
 import { openDb } from "../src/db.ts";
 import { profileQuery } from "../src/execution-profile.ts";
 import { installedGrokLauncher, separateGrokFolders } from "../src/grok-installed.ts";
-import { fingerprint, operations, releaseId, releaseProfile, releaseQualified } from "../src/grok-native-policy.ts";
+import { fingerprint, operations, releaseId, releaseProfile, releaseQualified, trialConfig } from "../src/grok-native-policy.ts";
 import { nativeDescriptor, trialUnused } from "../src/native-session.ts";
 import { AuditLog } from "../src/messaging/audit.ts";
 import { fileSha256 } from "../src/knowledge/qualified-builds.ts";
@@ -41,7 +41,7 @@ async function setup(t: TestContext) {
   mkdirSync(join(home, ".grok"), { recursive: true });
   mkdirSync(workspace);
   const login = join(home, ".grok", "auth.json");
-  writeFileSync(join(home, ".grok", "config.toml"), "[models]\nmax_retries=0\n");
+  writeFileSync(join(home, ".grok", "config.toml"), trialConfig);
   writeFileSync(login, "synthetic noncredential marker");
   writeFileSync(installation, "unexecutable test file");
   const input = {
@@ -86,28 +86,32 @@ test("preparation grants nothing and a catalog cannot self-certify an installati
   assert.ok(f.load().view().error);
 });
 
-test("cached authentication invalidates all prior capability evidence without rearming the same trial", windows, async (t) => {
+test("a changed launch contract invalidates all prior capability evidence without rearming the same trial", windows, async (t) => {
   const f = await setup(t);
   const { release } = f.preview;
   const { identity, base, descriptor } = releaseProfile(release);
-  const configuration = "Windows x64 · private ACP · dedicated native login · one synthetic prompt · zero configured retries";
-  const legacy = nativeDescriptor({ ...base, configuration }, { ...identity, configuration }, "grok", "grok-acp", "installed", true);
   assert.equal(operations.length, 5);
-  for (const operation of operations) {
-    const old = profileQuery(legacy, operation);
-    const current = profileQuery(descriptor, operation);
-    assert.notEqual(current.subject, old.subject);
-    f.registry.observe({
-      ...old,
-      source: { kind: "qualification", id: "native-review/1", locator: "independent" },
-      value: true,
-      validUntil: release.expires,
-      evidence: "prior-" + operation,
-    });
-    assert.equal(f.registry.resolve(old).value, true);
-    assert.equal(f.registry.history(current).length, 0);
+  // Before cached login, before repeated prompts and summaries were off, then
+  // before the client had to ask for file, shell and MCP tools.
+  for (const protocol of ["", "unified-acp/cached-token/1 · ", "unified-acp/cached-token/2 · "]) {
+    const configuration = "Windows x64 · private ACP · " + protocol + "dedicated native login · one synthetic prompt · zero configured retries";
+    const legacy = nativeDescriptor({ ...base, configuration }, { ...identity, configuration }, "grok", "grok-acp", "installed", true);
+    for (const operation of operations) {
+      const old = profileQuery(legacy, operation);
+      const current = profileQuery(descriptor, operation);
+      assert.notEqual(current.subject, old.subject);
+      f.registry.observe({
+        ...old,
+        source: { kind: "qualification", id: "native-review/1", locator: "independent" },
+        value: true,
+        validUntil: release.expires,
+        evidence: "prior-" + operation,
+      });
+      assert.equal(f.registry.resolve(old).value, true);
+      assert.equal(f.registry.history(current).length, 0);
+    }
+    assert.equal(releaseQualified(f.registry, release), false);
   }
-  assert.equal(releaseQualified(f.registry, release), false);
   // The historical release schema canonicalized the measured fields in
   // this order before hashing, independently of the operator's JSON order.
   const { file, signIn, directories, ...candidate } = release;
@@ -291,10 +295,10 @@ test("the installed trial refuses changed retry policy and never restores a cons
   await c.change({ revision: c.view().revision, id });
   assert.equal(c.status()?.trialPrompt, "Return only AC_GROK_OK_01. Do not use tools.");
   const path = join(f.input.home, ".grok", "config.toml");
-  writeFileSync(path, "[models]\nmax_retries=1\n");
+  writeFileSync(path, trialConfig.replace("max_retries=0", "max_retries=1"));
   assert.equal(c.status()?.current, false);
   await assert.rejects(prepareRelease(f.input));
-  writeFileSync(path, "[models]\nmax_retries=0\n");
+  writeFileSync(path, trialConfig);
   assert.equal(c.status()?.current, false);
   await c.change({ revision: c.view().revision, id: null });
   const fresh = f.load();

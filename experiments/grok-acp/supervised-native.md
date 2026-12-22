@@ -36,13 +36,57 @@ For the newly prepared, disposable native profile only, the qualification operat
 ```toml
 [models]
 max_retries=0
+[permission]
+ask=["*"]
+[workflows]
+enabled=false
+[goal]
+enabled=false
+[features]
+ask_user_question=false
+feedback=false
+image_gen=false
+video_gen=false
 ```
+
+The retry line and the two launcher switches limit repeats. The other lines make the client ask before a file, shell or MCP call and remove tools that would act without asking.
 
 The [Grok settings reference](https://docs.grok.com/build/settings/reference) describes this as a default and also lists per-model overrides. The [CLI reference](https://docs.grok.com/build/cli/reference) describes the turn limit. Neither proves the number of provider requests. Before approving **message**, require version-specific evidence that the chosen native model and effective settings honor zero inference retries, including failure and timeout. Check for auxiliary requests and distinguish them from a retry. Prior [local observations](README.md) included separate title work. Stop if retry behavior or the allowed scope of background work remains unresolved. One Connector dispatch does not guarantee one network request or charge.
 
+**Measured offline on 22 December 2026 with Unified 2.0.15** (`7e3a8ac9…`). `max_retries=0` alone does not stop repeats. After a server error, a dropped connection or a cut-off stream the client sent the identical turn request three times. The launcher now also sets two switches. Neither the settings reference nor the CLI reference mentions them, so repeat both checks for every build. Close heavy programs first. Each takes about a minute.
+
+```powershell
+node experiments/grok-acp/request-check.mjs <absolute-path-to-grok.exe>
+node experiments/grok-acp/tool-check.mjs <absolute-path-to-grok.exe>
+```
+
+| Launcher switches | Case | Turn requests | Title requests | Summary requests |
+| --- | --- | ---: | ---: | ---: |
+| Both | Answer completes | 1 | 1 | 0 |
+| Both | Server error, rate limit, dropped connection or cut-off stream | 1 | 1 | 0 |
+| Without `GROK_TURN_TRANSIENT_RETRY=0` | Server error, dropped connection or cut-off stream | 3 | 1 | 0 |
+| Without `GROK_TURN_TRANSIENT_RETRY=0` | Answer completes | 1 | 1 | 0 |
+| Without `GROK_TURN_SUMMARY=0` | Answer completes | 1 | 1 | 1 |
+| Without `GROK_TURN_SUMMARY=0` | Server error | 1 | 1 | 0 |
+
+The first check recognizes each request by its content and fails on any other request, a missing title, a different repeat or an unexpected result. The session title request remains. The owner must accept it or stop. Both checks use a custom model on a local server. They do not show how the signed-in first-party route behaves.
+
+**Tool flags have no effect on this build; the settings above do.** With the empty tool list alone, the model was offered 22 tools, and a read or `cat` of a file outside the workspace ran without asking. `--sandbox`, `--deny` and `GROK_SANDBOX` did not stop that read. With the reviewed settings the second check records:
+
+| Model asks to | Result |
+| --- | --- |
+| Read, search or list outside the workspace, run any tested shell command, write, edit or delete a file, call an MCP tool | One permission request. Declined, and nothing ran |
+| Run a script, generate an image, start a goal | The tool no longer exists |
+| Update the to-do list | Runs without asking. Affects only the session |
+| Control: read or `cat` outside the workspace without the `ask` line | Runs without asking, and the contents reach the model |
+
+The 15 remaining tools are listed in [local-client.mjs](local-client.mjs). `Await` and `SwitchMode` also run without asking. Switching mode adds a planning tool, and Connector closes the session when the mode changes. `GetMcpTools`, `ListMcpResources` and `FetchMcpResource` did not ask either, with no MCP server configured.
+
+The trial declines every request and closes on any tool notice. These settings are the client's own rules, not isolation. Repeat both checks for every build, and still use an account that cannot reach sensitive files.
+
 ## Local qualification operator
 
-Verify publisher signature, provenance, version, independently trusted SHA-256, Windows x64 compatibility and exact first-party model. Check effective managed and ancestor settings, hooks, plugins, auto-reads, staged execution and the [launch flags](../../src/grok-loopback.ts) including the [empty tool list](../../src/grok-native-process.ts). Confirm there is no model redirection or alternate endpoint. Stop if any of this is unknown. The software checks the digest against the operator's input. It does not attest the publisher, model entitlement or server account online.
+Verify publisher signature, provenance, version, independently trusted SHA-256, Windows x64 compatibility and exact first-party model. Check effective managed and ancestor settings, hooks, plugins, auto-reads, staged execution and the [launch flags](../../src/grok-loopback.ts) including the [empty tool list](../../src/grok-native-process.ts), which build 2.0.15 [ignores](#one-attempt-on-the-reviewed-ledger). Confirm there is no model redirection or alternate endpoint. Stop if any of this is unknown. The software checks the digest against the operator's input. It does not attest the publisher, model entitlement or server account online.
 
 Prepare a private `candidate.json` outside Git. Replace every example value, including the placeholder digest and expired Unix time in milliseconds. Use existing canonical paths. The expiry must be in the future and less than 24 hours after review, so the shortest permitted audit retention cannot remove a still-valid attempt marker. Use a short window for this supervised run.
 
@@ -66,7 +110,7 @@ From the reviewed checkout in PowerShell with the project's Node runtime, run th
 node src/native-qualification.ts prepare .\candidate.json | Set-Content -Encoding utf8 .\draft.json
 ```
 
-An independent operator reviews the measured binding, source and installation-specific evidence. In a private copy named `reviewed.json`, leave `protocol` (`unified-acp/cached-token/1`), `release` and `id` intact. Older reviews cannot authorize this handshake. Fill in `reviewer`, `reviewedAt` (current Unix milliseconds) and each result's boolean `passed` and short nonsecret `evidence` reference. The [importer](../../src/native-qualification.ts) trusts the local operator's attribution and references. It cannot authenticate the reviewer or infer a pass. A user with ledger write access controls local evidence. Never accept submissions from an agent, an untrusted workspace or a paired device.
+An independent operator reviews the measured binding, source and installation-specific evidence. In a private copy named `reviewed.json`, leave `protocol` (`unified-acp/cached-token/2`), `release` and `id` intact. Older reviews cannot authorize this handshake. Fill in `reviewer`, `reviewedAt` (current Unix milliseconds) and each result's boolean `passed` and short nonsecret `evidence` reference. The [importer](../../src/native-qualification.ts) trusts the local operator's attribution and references. It cannot authenticate the reviewer or infer a pass. A user with ledger write access controls local evidence. Never accept submissions from an agent, an untrusted workspace or a paired device.
 
 | Result | Evidence required to authorize this supervised trial |
 | --- | --- |
