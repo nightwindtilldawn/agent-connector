@@ -1,11 +1,17 @@
 // Review helper for the first supervised Grok trial. Started by: start-trial.cmd review
 //
 // It builds candidate.json and reviewed.json from what the reviewer types, so nobody edits JSON by hand.
-// It decides nothing: every verdict, the reviewer's name and the final RECORD are typed by the person.
+// It decides nothing: every verdict, every evidence reference that states something the reviewer did, the
+// reviewer's name and the final RECORD are typed by the person. A reference is offered only where it cites
+// completed offline checks of this exact build and nothing else.
 // The measurement and the import are done by the reviewed build's own native-qualification.ts.
-// It prints no token. From the sign-in file it shows only the account ID, the sign-in type and the expiry.
+// It shows nothing from the sign-in file until the build's own check has accepted it, and then only the
+// account ID, the sign-in route and the expiry. A file the build rejects is never echoed.
+// A real review needs a person at the window: piped or redirected input is refused. The rehearsal switch
+// works only with the invented account of the offline checks. A live window is a guard, not proof of identity.
+// Until the import starts, stopping records nothing. If the import fails, decisions may already be recorded.
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
@@ -19,6 +25,9 @@ function stop(reason) {
   process.exit(1);
 }
 if (!APP || !RUN || !DATA || !CLIENT) stop("start this with start-trial.cmd review.");
+const REHEARSAL_ACCOUNT = "auth0|user_SYNTHETIC";
+const rehearsal = process.env.AC_TRIAL_REHEARSAL === "1";
+if (!rehearsal && (!process.stdin.isTTY || !process.stdout.isTTY)) stop("the review needs a person at this window. Piped or redirected input is refused.");
 
 // One queue of typed lines. It also works when the answers are piped in for a rehearsal.
 const lines = [];
@@ -33,7 +42,8 @@ rl.on("close", () => {
 async function ask(question) {
   process.stdout.write(question + " ");
   const answer = lines.length ? lines.shift() : ended ? null : await new Promise((give) => waiting.push(give));
-  if (!process.stdin.isTTY) console.log(answer ?? "");
+  // A piped rehearsal answer is not echoed.
+  if (!process.stdin.isTTY) console.log("");
   if (answer === null) stop("the input ended.");
   if (answer.trim().toLowerCase() === "stop") stop("you typed stop.");
   return answer.trim();
@@ -60,31 +70,38 @@ const { trialProtocol } = await import(pathToFileURL(join(APP, "src", "grok-nati
 const home = join(RUN, "native-home");
 const loginFile = join(home, ".grok", "auth.json");
 if (!existsSync(loginFile)) stop("no sign-in file. Sign in first with start-trial.cmd login.");
-let login;
-try {
-  login = JSON.parse(readFileSync(loginFile, "utf8"));
-} catch {
-  stop("the sign-in file cannot be read.");
-}
-const entries = Object.entries(login ?? {});
-rule();
-console.log("SIGN-IN (from the sign-in file; no token is shown)");
-for (const [name, entry] of entries) {
-  console.log("  entry:    " + name);
-  console.log("  account:  " + entry?.user_id);
-  console.log("  type:     " + entry?.auth_mode + " via " + entry?.oidc_issuer);
-  console.log("  team:     " + ([entry?.team_id, entry?.team_uuid, entry?.tenant_id, entry?.workspace_id].filter((v) => v !== undefined).join(", ") || "none"));
-  console.log("  expires:  " + entry?.expires_at);
-}
-if (entries.length !== 1) stop("the sign-in file must hold exactly one sign-in. It holds " + entries.length + ".");
+console.log("\nThe name you type next is only a label kept with the review. It does not verify who pays.");
 const tenant = await askUntil(
-  "\nYour short name for the account that pays (letters, digits, - and _). Press Enter for personal:",
+  "Your short name for the account that pays (letters, digits, - and _). Press Enter for personal:",
   (a) => a === "" || /^[A-Za-z0-9_-]{1,128}$/.test(a),
   "Use letters, digits, - and _ only.",
 ).then((a) => a || "personal");
+// A plain single-link file at its real path, read once. Its identity is compared again after the measurement.
+function loginIdentity() {
+  const stat = lstatSync(loginFile, { bigint: true });
+  if (!stat.isFile() || stat.nlink !== 1n || realpathSync.native(loginFile) !== loginFile || stat.size > 65_536n) throw Error();
+  return [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.birthtimeNs].join("/");
+}
+let login;
+let loginRead;
+try {
+  loginRead = loginIdentity();
+  login = JSON.parse(readFileSync(loginFile, "utf8"));
+  if (loginIdentity() !== loginRead) throw Error();
+} catch {
+  stop("the sign-in file is not a plain, readable file at its own path, or it changed while it was read. Its contents are not shown.");
+}
+// The build's check comes first. It accepts one sign-in of a known form with an account ID of letters, digits, _ - and |.
 const principal = grokNativePrincipal(login, tenant);
-if (!principal) stop("the reviewed build does not accept this sign-in (unsupported form, a team sign-in, or expired).");
-console.log("  The build accepts this sign-in. Account " + principal.account + ", route " + principal.route + ", valid until " + new Date(principal.expires).toLocaleString() + ".");
+if (!principal || !/^[A-Za-z0-9_-]+(?:\|[A-Za-z0-9_-]+)?$/.test(principal.account) || !["cursor", "xai"].includes(principal.route) || !Number.isSafeInteger(principal.expires))
+  stop("the reviewed build does not accept this sign-in file: an unsupported form, more than one sign-in, a team sign-in or an expired one. Its contents are not shown.");
+if (rehearsal && principal.account !== REHEARSAL_ACCOUNT) stop("a rehearsal works only with the invented account of the offline checks.");
+login = undefined;
+rule();
+console.log("SIGN-IN (accepted by the build; nothing else of the file is shown)");
+console.log("  account:     " + principal.account);
+console.log("  route:       " + (principal.route === "cursor" ? "Cursor sign-in" : "xAI sign-in"));
+console.log("  valid until: " + new Date(principal.expires).toLocaleString());
 if ((await ask("Is this the account you signed in with, and a personal one? Type yes:")).toLowerCase() !== "yes") stop("the account was not confirmed.");
 
 // 3. The model. A wrong name spends the single attempt, so it is typed and then confirmed.
@@ -129,6 +146,13 @@ if (prepared.status !== 0)
   );
 const draft = JSON.parse(prepared.stdout);
 if (draft.protocol !== trialProtocol || !draft.release || !/^[0-9a-f]{64}$/.test(draft.id)) stop("unexpected measurement.");
+// The measurement must be of the sign-in that was shown: same file generation, same account, same model.
+let loginNow;
+try {
+  loginNow = loginIdentity();
+} catch {}
+if (loginNow !== loginRead || draft.release.account !== principal.account || draft.release.model !== model || draft.release.tenant !== tenant)
+  stop("the sign-in file changed during the review, or the measurement is of something else. Start the review again.");
 writeFileSync(join(folder, "draft.json"), prepared.stdout, { flag: "wx" });
 const short = draft.id.slice(0, 12);
 rule();
@@ -149,64 +173,72 @@ for (const [label, value] of [
   console.log("  " + (label + ":").padEnd(13) + value);
 
 // 6. The five decisions. The text is the agent's summary; the verdict is the reviewer's.
+const RUNS = "run in this build on 22 December 2026 against the staged client and a local stand-in";
 const decisions = [
   {
     key: "create",
     asks: "Exact client and launch settings, isolated test data, a supported sign-in, a known workspace and session creation.",
     evidence: [
-      "Client 2.0.15, SHA-256 7e3a8ac9…ab91, signature valid (X Corp.). The build just re-hashed it.",
-      "The build accepted the sign-in form above before any attempt is used.",
-      "Profile, workspace and test ledger measured just now. Settings file holds exactly the reviewed bytes.",
-      "Session creation observed only offline, against a local stand-in (signed-in-check, 28 cases pass).",
+      "Client 2.0.15, SHA-256 7e3a8ac9…ab91, signature valid (X Corp.). The build re-hashed it in the measurement above.",
+      "The build accepted the form of the sign-in file. That check does not contact the service.",
+      "Profile, workspace and test ledger measured just now. The settings file holds exactly the reviewed bytes.",
+      "Session creation was observed offline only: signed-in-check, 28 cases, exit 0, " + RUNS + ".",
     ],
     recommend: "pass, if the account and model above are right.",
     unsure: "A real session has never been opened with this sign-in. A model the service does not offer ends the attempt.",
-    reference: "five-decisions.md at d36e98e; client 7e3a8ac9 signed; sign-in form and measurement " + short + " checked by owner",
+    reference: "Client 7e3a8ac9 signed; build accepted the sign-in form; measurement " + short + "; session creation seen offline only (d36e98e)",
   },
   {
     key: "message",
-    asks: "Approved model and destination, the exact synthetic prompt, one Connector dispatch, client requests within the offline counts under your amendment.",
+    asks: "Approved model and destination, the exact synthetic prompt, one Connector dispatch, and client requests within the offline counts under your amendment.",
     evidence: [
       "Your amendment of 22 December 2026, first trial only: a resend after a connection failure and its charges are accepted.",
-      "Connector writes the prompt once after an answer, a failure, a retry report and a stop (tests in the build).",
-      "Offline launcher cases: answer 2 requests (turn and title); server error 1; dropped connection 2, second unread; no answer 1 or 2, closed at 30 s.",
+      "Connector writes the prompt once after an answer, a failed request, a retry report and a stop (tests in the build).",
+      "Launcher cases of signed-in-check, " + RUNS + ":",
+      "  Answer, and owner Stop: 2 requests each, one recognized turn and one taken to be the title (inferred, not read).",
+      "  Server error, unavailable service, empty reply: 1 request each, unread. Closed at the retry report.",
+      "  Dropped connection: 2 requests, both unread. The second may repeat the prompt.",
+      "  Partial answer, then silence: 2 requests, one recognized turn. Closed at the 30-second turn limit.",
+      "  Service never answers: 1 request, unread. Closed at the 30-second turn limit.",
     ],
     recommend: "pass under the amendment. Without the amendment this would be a fail.",
-    unsure: "Hosted behavior is unproven. Whether the second request after a drop repeats the prompt was not read. Nothing bounds hosted resends.",
-    reference: "Owner amendment 2026-12-22 (first trial only); PR 265 d36e98e; signed-in-check launcher cases offline; not zero retries",
+    unsure: "Hosted behavior is unproven by any of this. No case read a repeated prompt. Nothing bounds hosted resends.",
+    reference: "Owner amendment 2026-12-22, first trial only; PR 265 d36e98e; launcher cases offline only; hosted unproven; not zero retries",
   },
   {
     key: "cancel",
     asks: "An independent way to cancel a running turn, with a bounded timeout.",
     evidence: [
-      "Offline, through the trial's launcher: Stop ended the turn as cancelled and the client closed the model request in about 20 to 35 ms.",
-      "With no Stop, Connector closed the client at the 30-second turn limit, with no further request.",
+      "Launcher case, " + RUNS + ": Stop ended the turn as cancelled and the client closed the model request 35 ms later.",
+      "Two launcher cases with no Stop: Connector closed the client at the 30-second turn limit, and no request followed.",
     ],
     recommend: "pass, on offline evidence.",
     unsure: "A fast live answer leaves live cancellation unobserved.",
-    reference: "signed-in-check launcher cancel and time-limit cases at d36e98e, offline stand-in only",
+    reference: "signed-in-check launcher cancel and two time-limit cases at d36e98e; offline stand-in only",
   },
   {
     key: "cleanup",
     asks: "Confirmed shutdown of the client, its descendants and pipes, including after a failed start.",
     evidence: [
-      "Offline, through the launcher: the client had ended 24 to 36 ms after each failure. The check fails if anything runs after Close.",
-      "The trial account is used for this run only and is disabled again afterwards.",
+      "Launcher cases, " + RUNS + ": the client had ended 24 to 33 ms after each failure. The check fails if anything runs after Close.",
+      "Revoking the dashboard session, disabling the trial account and replacing its password come after the run. None has happened yet.",
     ],
-    recommend: "pass for the local shutdown.",
-    unsure: "Revoking the new dashboard session can only be done and checked by you after the run.",
-    reference: "signed-in-check launcher close cases at d36e98e; dashboard session revoked by owner after the run",
+    recommend: "pass for the local shutdown only.",
+    unsure: "Whether the dashboard session can be revoked is known only after the run.",
+    reference: "signed-in-check launcher close cases at d36e98e, offline only; no dashboard revocation or account cleanup at review time",
   },
   {
     key: "billing",
     asks: "The account and tenant match, and Provider Managed is admitted and revocable before any effect.",
     evidence: [
       "Provider Managed starts off, needs its own consent in the app, and withdrawing it stops a session (tests in the build).",
-      "The account above is the one the build will require at startup.",
+      "The account above is the one the build will require at startup. The tenant name is your label, not a verification.",
+      "Nothing here verifies who pays. The client's own sign-in answer is not used for that.",
     ],
-    recommend: "pass only if you have checked this account's plan and balances today and accept possible charges for one attempt.",
-    unsure: "Which plan pays is not settled by anything the client reports. No ceiling is guaranteed, and cancelling does not guarantee a refund.",
-    reference: "Owner checked plan and balances today; account matches the sign-in; Provider Managed consent given separately in the app",
+    recommend: "pass only if you have verified in your own account pages that this account pays and have read its plan and balances. Otherwise fail.",
+    unsure: "Which plan pays cannot be established by the helper. No ceiling is guaranteed, and cancelling does not guarantee a refund. Consent in the app comes later and is separate.",
+    // No reference is offered: what the reviewer verified is theirs to state.
+    reference: null,
   },
 ];
 const results = {};
@@ -218,11 +250,20 @@ for (const [index, d] of decisions.entries()) {
   for (const line of d.evidence) console.log("    - " + line);
   console.log("  Recommended: " + d.recommend);
   console.log("  Still uncertain: " + d.unsure);
-  const verdict = await askUntil("\nYour verdict for " + d.key + ". Type pass or fail:", (a) => ["pass", "fail"].includes(a.toLowerCase()), "Type pass or fail.");
-  console.log("  Evidence reference, kept with the decision (no secrets, at most 200 characters). Press Enter to use:");
-  console.log("    " + d.reference);
-  const reference = await askUntil("Reference:", (a) => a.length <= 200, "At most 200 characters.").then((a) => a || d.reference);
-  results[d.key] = { passed: verdict.toLowerCase() === "pass", evidence: reference };
+  const passed = (await askUntil("\nYour verdict for " + d.key + ". Type pass or fail:", (a) => ["pass", "fail"].includes(a.toLowerCase()), "Type pass or fail.")).toLowerCase() === "pass";
+  let reference;
+  if (passed && d.reference) {
+    // The offered text cites completed offline checks only. It states nothing the reviewer did and nothing that comes later.
+    console.log("  Evidence reference, kept with the decision (no secrets, at most 200 characters). Press Enter to use:");
+    console.log("    " + d.reference);
+    reference = await askUntil("Reference:", (a) => a.length <= 200, "At most 200 characters.").then((a) => a || d.reference);
+  } else
+    reference = await askUntil(
+      (passed ? "Your evidence reference for this pass: what you verified, in your words" : "Your reason for the fail") + " (no secrets, 1 to 200 characters):",
+      (a) => a.length >= 1 && a.length <= 200,
+      "Type 1 to 200 characters.",
+    );
+  results[d.key] = { passed, evidence: reference };
 }
 
 // 7. Confirm and import.
@@ -239,7 +280,15 @@ const reviewed = { ...draft, reviewedAt: Date.now(), reviewer, results };
 writeFileSync(join(folder, "reviewed.json"), JSON.stringify(reviewed, null, 2) + "\n", { flag: "wx" });
 const recorded = spawnSync(process.execPath, [tool, "record", join(folder, "reviewed.json")], { encoding: "utf8", env: process.env, windowsHide: true });
 rl.close();
-if (recorded.status !== 0) stop("the build refused the import.\n" + (recorded.stderr ?? "").trim() + "\nThe files are in " + folder);
+if (recorded.status !== 0) {
+  // The importer commits to the Registry before it writes the catalog, so a failure does not mean nothing was written.
+  console.error("\nThe import did not finish. Some or all of the five decisions MAY already be recorded.");
+  console.error((recorded.stderr ?? "").trim());
+  console.error("Do not run the review again and do not start a session. Keep this file and tell the agent: " + join(folder, "reviewed.json"));
+  console.error("The Registry history has to be inspected, and a fresh review is needed, before anything else.");
+  process.exit(2);
+}
 console.log("\n" + recorded.stdout.trim());
 console.log("Files kept in " + folder);
 console.log("Next: tell the agent the review is recorded. Do not start a session yet.");
+if (rehearsal) console.log("This was a rehearsal with the invented account.");

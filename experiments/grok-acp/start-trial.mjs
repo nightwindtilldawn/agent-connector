@@ -1,6 +1,6 @@
 // Disposable Agent Connector desktop for the supervised Grok trial.
 // Template: the copy in the trial folder carries the real account SID and machine name, and sits beside
-// the build folder, the staged client and review-trial.mjs.
+// the build folder, the staged client, trial-environment.mjs and review-trial.mjs.
 // Offline preparation only: starting it selects no release, trusts nothing and sends nothing.
 //
 //   node start-trial.mjs                 start the disposable desktop app
@@ -14,11 +14,12 @@
 // It changes no permission, label or existing file. On any failed check it stops before writing.
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { hostname } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { baseEnvironment, loginEnvironment } from "./trial-environment.mjs";
 
 const ACCOUNT = "AC-Grok-Qual";
 const SID = "REPLACE_WITH_THE_TRIAL_ACCOUNT_SID";
@@ -66,18 +67,16 @@ for (const d of dirs) {
 // The dedicated profile holds exactly the reviewed settings. Written once, never overwritten.
 const retry = join(RUN, "native-home", ".grok", "config.toml");
 if (!existsSync(retry)) writeFileSync(retry, RETRY, { flag: "wx" });
-const stat = lstatSync(retry);
-if (!stat.isFile() || stat.nlink !== 1 || realpathSync.native(retry) !== retry || !readFileSync(retry).equals(Buffer.from(RETRY)))
-  stop("the profile settings file does not hold exactly the reviewed bytes.");
+// The build's own rule for the profile: the settings file is a plain single-link file at its real path with exactly
+// the reviewed bytes, and no managed settings, hooks, plugins or workspace settings exist.
+const { plainGrokProfile } = await import(pathToFileURL(join(APP, "src", "grok-installed.ts")).href);
+const profileIntact = () => plainGrokProfile(join(RUN, "native-home", ".grok"), join(RUN, "workspace"));
+if (!profileIntact()) stop("the trial profile does not hold exactly the reviewed settings, or holds unsupported ones.");
 
 // 4. A minimal environment built from a fixed list. Nothing else is inherited: no API keys,
 //    no automatic ACP startup variables, no ordinary CLI homes.
-const keep = ["SystemRoot", "SystemDrive", "windir", "ComSpec", "PATHEXT", "TEMP", "TMP", "USERPROFILE", "USERNAME", "USERDOMAIN", "HOMEDRIVE", "HOMEPATH",
-  "LOCALAPPDATA", "APPDATA", "ProgramData", "ProgramFiles", "ProgramFiles(x86)", "CommonProgramFiles", "PUBLIC", "ALLUSERSPROFILE", "COMPUTERNAME",
-  "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE", "OS"];
-const env = Object.fromEntries(keep.filter((k) => process.env[k] !== undefined).map((k) => [k, process.env[k]]));
-const root = env.SystemRoot ?? "C:\\Windows";
-env.PATH = [join(root, "System32"), root, join(root, "System32", "WindowsPowerShell", "v1.0"), "C:\\Program Files\\nodejs"].join(";");
+const base = baseEnvironment(process.env);
+const env = { ...base };
 Object.assign(env, {
   AGENT_CONNECTOR_DATA: join(RUN, "data"),
   AGENT_CONNECTOR_PORT: String(PORTS[0]),
@@ -121,28 +120,43 @@ if (mode === "qualify") {
   if (createHash("sha256").update(readFileSync(client)).digest("hex") !== GROK_BUILD.sha256) stop("the staged client is not the reviewed build.");
   const home = join(RUN, "native-home");
   if (mode === "review") {
+    // The helper takes answers from a person at this window only. The rehearsal switch is never passed on.
+    if (!process.stdin.isTTY || !process.stdout.isTTY) stop("the review needs a person at this window. Piped or redirected input is refused.");
     Object.assign(env, { AC_TRIAL_APP: APP, AC_TRIAL_RUN: RUN, AC_TRIAL_CLIENT: client, AC_TRIAL_BUILD: GROK_BUILD.sha256, AC_TRIAL_VERSION: "2.0.15" });
     const child = spawn(process.execPath, [join(import.meta.dirname, "review-trial.mjs")], { cwd: PROFILE, env, stdio: "inherit" });
     child.on("exit", (code) => process.exit(code ?? 1));
   } else {
     let clientEnv;
+    let scratch;
     if (mode === "login") {
-      // The browser has to open, so this keeps the account's ordinary environment and only points the client at the trial profile.
-      clientEnv = { ...process.env, GROK_HOME: join(home, ".grok"), GROK_DISABLE_AUTOUPDATER: "1" };
+      // The browser has to open, so the client keeps the account's real profile folders. Everything else comes from the
+      // same fixed list as the desktop: no API key, endpoint, proxy or other variable of the calling window is passed on.
+      clientEnv = loginEnvironment(base, home);
       console.log("\nA browser opens at cursor.com. Sign in with the Cursor account your Grok plan is linked to.\n");
     } else {
+      // A folder of this run for the client's temporary files. It must not exist before, and is removed after.
+      scratch = join(RUN, "client-scratch");
+      if (existsSync(scratch)) stop("a client scratch folder is left from an earlier command. Report this instead of removing it here.");
+      mkdirSync(scratch);
       // The same environment the trial gives the client. Offline, this command made one model-list request, one terms
-      // request and two analytics requests to api2.cursor.sh, and no model request.
+      // request and two analytics requests to api2.cursor.sh, and no model request. That is one observation, not a guarantee.
       const { privateEnvironment } = await import(pathToFileURL(join(APP, "src", "grok-native-process.ts")).href);
-      clientEnv = privateEnvironment(home, mkdtempSync(join(env.TEMP, "ac-trial-models-")));
+      clientEnv = privateEnvironment(home, scratch);
       console.log("");
     }
-    const child = spawn(client, [mode], { cwd: env.TEMP, env: clientEnv, stdio: "inherit" });
+    const child = spawn(client, [mode], { cwd: scratch ?? PROFILE, env: clientEnv, stdio: "inherit" });
     child.on("exit", (code) => {
-      // Neither command may leave the reviewed settings changed.
-      const same = existsSync(retry) && readFileSync(retry).equals(Buffer.from(RETRY));
-      console.log(same ? "\nThe profile settings are unchanged." : "\nWARNING: the profile settings file changed. Stop and report this.");
-      process.exit(same ? (code ?? 1) : 1);
+      let removed = !scratch;
+      if (scratch)
+        try {
+          rmSync(scratch, { recursive: true, maxRetries: 5, retryDelay: 200 });
+          removed = !existsSync(scratch);
+        } catch {}
+      // Neither command may leave the reviewed profile changed in bytes, file type, location or added settings.
+      const intact = profileIntact();
+      console.log(intact ? "\nThe trial profile still holds exactly the reviewed settings." : "\nWARNING: the trial profile changed. Stop and report this.");
+      if (!removed) console.log("WARNING: the client scratch folder could not be removed: " + scratch + ". Stop and report this.");
+      process.exit(intact && removed ? (code ?? 1) : 1);
     });
   }
 } else stop("unknown mode: " + mode);
