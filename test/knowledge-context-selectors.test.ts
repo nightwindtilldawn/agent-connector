@@ -282,6 +282,10 @@ test("both selectors fit the budget in the exact model-visible text, for both de
 
 test("fts5-bm25-v1 at the 2,000-revision bound, through packing and release: its time is measured", (t) => {
   const f = setup(t);
+  // This disposable population makes 2,000 commits. Sync the WAL at checkpoints during setup
+  // and restore the original connection setting before measurement or release.
+  const original = f.db.prepare("PRAGMA synchronous").get()!.synchronous;
+  f.db.exec("PRAGMA synchronous = NORMAL");
   // Short, dense records rank first and fill the packet; every long one after them must then be skipped.
   for (let i = 0; i < 9; i++) f.submit(`Dispatch reserve ${i}: dispatch reserve.`, false);
   for (let i = 0; i < 1991; i++) f.submit(`Record ${i} mentions the dispatch once. ${"filler words for the bench log ".repeat(50)}`, false);
@@ -290,6 +294,9 @@ test("fts5-bm25-v1 at the 2,000-revision bound, through packing and release: its
     .all()
     .map((r) => String(r.item));
   for (let i = 0; i < items.length; i += 50) f.store.classify(f.enrollment, f.collection(), items.slice(i, i + 50), true);
+  assert.equal(items.length, 2000);
+  f.db.exec(`PRAGMA synchronous = ${original}`);
+  assert.equal(f.db.prepare("PRAGMA synchronous").get()!.synchronous, original);
   const time = (budget: number, query: string) => {
     const started = performance.now();
     const entries = f.release(query, "fts5-bm25-v1", budget).entries;
