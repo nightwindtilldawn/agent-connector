@@ -11,7 +11,7 @@
 // It writes <label>-<theme>-<width>-<page>.png for light and dark, at a wide and a narrow window, and runs the
 // keyboard and layout checks in window.cjs. Paths under the user's profile are shown as %USERPROFILE%.
 import { spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { randomBytes, randomUUID } from "node:crypto";
@@ -26,6 +26,7 @@ const { values: args } = parseArgs({
     checks: { type: "boolean", default: false },
     "compatibility-only": { type: "boolean", default: false },
     "checks-only": { type: "boolean", default: false },
+    "plan-only": { type: "boolean", default: false },
   },
 });
 if (!args.out) throw Error("--out <folder> is required");
@@ -137,7 +138,16 @@ const durationPreview = new SessionLauncher(
   () => { throw Error("No preview startup."); },
   undefined, undefined, { durationStore: new LimitStore(join(dir, "session-limits.json")) },
 );
-const engine = new Engine(db, []);
+// --plan-only exercises the real transcript and inspector with an isolated, synthetic file.
+const planOnly = args["plan-only"];
+const engine = new Engine(db, planOnly ? [(await import("../../src/agents/claude.ts")).claude] : []);
+if (planOnly) {
+  const { peerPlan } = await import("../../test/fixtures/peer-plan.ts");
+  const file = join(dir, "s.jsonl");
+  writeFileSync(file, peerPlan().join("\n") + "\n");
+  db.prepare("INSERT INTO sessions(key,agent,session_id,file,title,cwd,updated_at) VALUES(?,?,?,?,?,?,?)")
+    .run("claude:s", "claude", "s", file, "Synthetic Plan", project, Date.now());
+}
 const port = await freePort();
 const policy = new PolicyStore(process.env.AGENT_CONNECTOR_DATA);
 // Enrolled for Knowledge, so its page shows Shared Memory and Project Trusted (no session is ever paired).
@@ -217,7 +227,8 @@ try {
     env: {
       ...process.env,
       UI_PREVIEW_COMPAT: args["compatibility-only"] ? "1" : "",
-      UI_PREVIEW_URL: `${origin}/#pair=${pair}`,
+      UI_PREVIEW_URL: `${origin}/${planOnly ? "?session=claude%3As" : ""}#pair=${pair}`,
+      UI_PREVIEW_PLAN: planOnly ? "1" : "",
       UI_PREVIEW_ORIGIN: origin,
       UI_PREVIEW_BEARER: appBearer(workbenchKey, { pid: process.pid, instance }),
       UI_PREVIEW_PROFILE: join(dir, "profile"),
