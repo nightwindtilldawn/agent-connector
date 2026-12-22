@@ -957,3 +957,43 @@ test("a second Stop after the host refused the cancellation returns that refusal
   assert.equal(f.count("turn/cancel"), 2);
   assert.equal(f.integration.interrupt!.status(f.id, third.id)?.state, "stopped");
 });
+
+test("an item id that still has a displayed answer is never forgotten, however many items later turns open", async (t) => {
+  const f = await setup(t, "collaboration", { turnTimeoutMs: 600_000 });
+  await journal(f);
+  const first = f.peer.say("first answer");
+  f.peer.finish();
+  await setImmediate();
+  const next = async (id: string) => assert.equal((await f.integration.delivery!.dispatch(f.id, { id, text: "more" }, { mayWake: false })).state, "queued");
+  // Sixteen turns of sixty-four hidden items overflow the recent item ids.
+  for (let turn = 0; turn < 16; turn++) {
+    await next("fill-" + turn);
+    for (let i = 0; i < 64; i++) f.peer.completeItem(f.peer.startItem("reasoning"), "reasoning");
+    f.peer.finish();
+    await setImmediate();
+    assert.equal(f.state(), "idle");
+  }
+  await next("reuse");
+  f.peer.scenario.cancelCompletes = false;
+  f.peer.notify("item/started", { sessionId: f.peer.sessionId(), turnId: f.peer.turnId(), item: { itemId: first, kind: "agentMessage" } });
+  f.peer.completeItem(first, "agentMessage", { text: "replaced" });
+  await setImmediate();
+  assert.equal(f.state(), "closed");
+  assert.equal(texts(f).includes("first answer"), true);
+  assert.equal(texts(f).includes("replaced"), false);
+});
+
+test("an item or delta that arrives before the host named the turn is bound to nothing and closes the session", async (t) => {
+  for (const turnId of [undefined, "018f0000-0000-7000-8000-000000000001"]) {
+    const f = await stalled(t, "collaboration", journal);
+    const itemId = "unbound-item";
+    f.peer.notify("item/started", { sessionId: f.sessionId, ...(turnId && { turnId }), item: { itemId, kind: "agentMessage" } });
+    f.peer.delta(itemId, "unbound text");
+    await setImmediate();
+    assert.equal(f.state(), "closed");
+    assert.deepEqual(texts(f), ["peer text"]);
+    f.acknowledge();
+    assert.equal((await f.sending).state, "uncertain");
+    assert.equal(observed(f), "unknown");
+  }
+});

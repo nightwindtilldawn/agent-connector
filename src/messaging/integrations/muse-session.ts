@@ -130,6 +130,25 @@ export async function scriptedMuseSession(options: MuseSessionOptions): Promise<
   // Every item id belongs to the turn that opened it. No later turn can reopen one.
   const opened = new Set<string>();
   const transcript: ConversationItem[] = [];
+  // The item behind each displayed row. A row is written only through the turn that opened its item.
+  const source = new WeakMap<ConversationItem, string>();
+  const rowId = (kind: "answer" | "tool", turn: Turn, id: string) => kind + ":" + turn.commandId + ":" + id;
+  function open(id: string) {
+    opened.add(id);
+    if (opened.size <= RECENT_ITEMS) return;
+    // An id that still has a displayed row is kept, however old it is.
+    const shown = new Set(transcript.map((row) => source.get(row)));
+    for (const old of opened)
+      if (!shown.has(old)) {
+        opened.delete(old);
+        break;
+      }
+  }
+  function show(row: ConversationItem, item?: string) {
+    if (item !== undefined) source.set(row, item);
+    transcript.push(row);
+    if (transcript.length > 100) transcript.shift();
+  }
   const announced = new Map<string, Edit>();
   const grant = Object.freeze({ decision: "allow" });
   const refuse = Object.freeze({ decision: "deny" });
@@ -187,8 +206,8 @@ export async function scriptedMuseSession(options: MuseSessionOptions): Promise<
     // A local client can act before asking. Never keep a claimed success or
     // return this connection to the idle pool.
     if (active) {
-      const answers = new Set([...active.items.keys()].map((id) => "answer:" + id));
-      for (let i = transcript.length - 1; i >= 0; i--) if (answers.has(transcript[i].id)) transcript.splice(i, 1);
+      const answers = rowId("answer", active, "");
+      for (let i = transcript.length - 1; i >= 0; i--) if (transcript[i].id.startsWith(answers)) transcript.splice(i, 1);
     }
     expire("Native tool activity without approval. Inspect the workspace before continuing.");
   }
@@ -210,7 +229,17 @@ export async function scriptedMuseSession(options: MuseSessionOptions): Promise<
   function onItem(method: string, params: MspObject) {
     const item = record(params.item);
     const id = item?.itemId;
-    if (!active || active.done || params.turnId !== active.turnId || !item || typeof id !== "string" || !id || id.length > 128 || typeof item.kind !== "string")
+    // An item belongs to a turn the host has named. Before that nothing binds it.
+    if (
+      !active?.turnId ||
+      active.done ||
+      params.turnId !== active.turnId ||
+      !item ||
+      typeof id !== "string" ||
+      !id ||
+      id.length > 128 ||
+      typeof item.kind !== "string"
+    )
       return expire("Unexpected native output.");
     if (item.kind === "agentMessage" || item.kind === "userMessage" || item.kind === "reasoning") {
       const known = active.items.get(id);
@@ -218,15 +247,15 @@ export async function scriptedMuseSession(options: MuseSessionOptions): Promise<
       if (method === "item/started" ? opened.has(id) || active.items.size >= 64 : known !== kind || active.completed.has(id))
         return expire("Unexpected native output.");
       active.items.set(id, kind);
-      opened.add(id);
-      if (opened.size > RECENT_ITEMS) opened.delete(opened.values().next().value!);
+      if (method === "item/started") open(id);
       if (method === "item/completed") active.completed.add(id);
       if (kind !== "agentMessage" || method !== "item/completed") return;
       // Committed text replaces the streamed preview.
       if (typeof item.text !== "string") return expire("Unexpected native output.");
-      const row = transcript.find((r) => r.id === "answer:" + id);
+      const key = rowId("answer", active, id);
+      const row = transcript.find((r) => r.id === key);
       if (row) row.text = item.text.slice(0, TEXT_LIMIT);
-      else if (item.text) transcript.push({ id: "answer:" + id, role: "assistant", at: Date.now(), text: item.text.slice(0, TEXT_LIMIT) });
+      else if (item.text) show({ id: key, role: "assistant", at: Date.now(), text: item.text.slice(0, TEXT_LIMIT) }, id);
       return changed();
     }
     // Everything else is tool activity. Only one announced edit in coding mode qualifies.
@@ -245,8 +274,9 @@ export async function scriptedMuseSession(options: MuseSessionOptions): Promise<
     if (fields.some((key) => item[key] !== undefined) && fields.some((key) => item[key] !== edit[key])) return expire("Changed native tool.");
     if (edit.state === "denied" && method === "item/completed" && item.status === "declined") return;
     if (edit.state !== "granted") return unapprovedTool();
-    if (method === "item/completed" && item.status === "completed" && !transcript.some((row) => row.id === "tool:" + id)) {
-      transcript.push({ id: "tool:" + id, role: "tool", at: Date.now(), tool: { name: "Edit", input: edit.path.slice((workspace as string).length + 1) } });
+    const key = rowId("tool", active, id);
+    if (method === "item/completed" && item.status === "completed" && !transcript.some((row) => row.id === key)) {
+      show({ id: key, role: "tool", at: Date.now(), tool: { name: "Edit", input: edit.path.slice((workspace as string).length + 1) } }, id);
       changed();
     }
   }
@@ -277,7 +307,7 @@ export async function scriptedMuseSession(options: MuseSessionOptions): Promise<
     if (method === "item/delta") {
       const kind = typeof params.itemId === "string" ? active?.items.get(params.itemId) : undefined;
       if (
-        !active ||
+        !active?.turnId ||
         active.done ||
         !kind ||
         typeof params.delta !== "string" ||
@@ -286,11 +316,10 @@ export async function scriptedMuseSession(options: MuseSessionOptions): Promise<
       )
         return expire("Unexpected native output.");
       if (kind !== "agentMessage" || (params.field !== undefined && params.field !== "text")) return;
-      const id = "answer:" + params.itemId;
+      const id = rowId("answer", active, params.itemId as string);
       const row = transcript.find((r) => r.id === id);
-      if (!row) transcript.push({ id, role: "assistant", at: Date.now(), text: params.delta.slice(0, TEXT_LIMIT) });
+      if (!row) show({ id, role: "assistant", at: Date.now(), text: params.delta.slice(0, TEXT_LIMIT) }, params.itemId as string);
       else if ((row.text?.length ?? 0) < TEXT_LIMIT) row.text = (row.text + params.delta).slice(0, TEXT_LIMIT);
-      if (transcript.length > 100) transcript.shift();
       return changed();
     }
     if (method === "session/todoListChanged") {
@@ -464,8 +493,7 @@ export async function scriptedMuseSession(options: MuseSessionOptions): Promise<
       completed: new Set(),
     };
     active = turn;
-    transcript.push({ id: commandId, role: "user", at: Date.now(), text });
-    if (transcript.length > 100) transcript.shift();
+    show({ id: commandId, role: "user", at: Date.now(), text });
     changed();
     try {
       // No queue, steer or replace disposition, no attachments, no shell action.
