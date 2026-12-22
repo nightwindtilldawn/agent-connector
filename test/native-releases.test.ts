@@ -86,28 +86,31 @@ test("preparation grants nothing and a catalog cannot self-certify an installati
   assert.ok(f.load().view().error);
 });
 
-test("cached authentication invalidates all prior capability evidence without rearming the same trial", windows, async (t) => {
+test("a changed launch contract invalidates all prior capability evidence without rearming the same trial", windows, async (t) => {
   const f = await setup(t);
   const { release } = f.preview;
   const { identity, base, descriptor } = releaseProfile(release);
-  const configuration = "Windows x64 · private ACP · dedicated native login · one synthetic prompt · zero configured retries";
-  const legacy = nativeDescriptor({ ...base, configuration }, { ...identity, configuration }, "grok", "grok-acp", "installed", true);
   assert.equal(operations.length, 5);
-  for (const operation of operations) {
-    const old = profileQuery(legacy, operation);
-    const current = profileQuery(descriptor, operation);
-    assert.notEqual(current.subject, old.subject);
-    f.registry.observe({
-      ...old,
-      source: { kind: "qualification", id: "native-review/1", locator: "independent" },
-      value: true,
-      validUntil: release.expires,
-      evidence: "prior-" + operation,
-    });
-    assert.equal(f.registry.resolve(old).value, true);
-    assert.equal(f.registry.history(current).length, 0);
+  // Before cached login, then before repeated prompts and summaries were off.
+  for (const protocol of ["", "unified-acp/cached-token/1 · "]) {
+    const configuration = "Windows x64 · private ACP · " + protocol + "dedicated native login · one synthetic prompt · zero configured retries";
+    const legacy = nativeDescriptor({ ...base, configuration }, { ...identity, configuration }, "grok", "grok-acp", "installed", true);
+    for (const operation of operations) {
+      const old = profileQuery(legacy, operation);
+      const current = profileQuery(descriptor, operation);
+      assert.notEqual(current.subject, old.subject);
+      f.registry.observe({
+        ...old,
+        source: { kind: "qualification", id: "native-review/1", locator: "independent" },
+        value: true,
+        validUntil: release.expires,
+        evidence: "prior-" + operation,
+      });
+      assert.equal(f.registry.resolve(old).value, true);
+      assert.equal(f.registry.history(current).length, 0);
+    }
+    assert.equal(releaseQualified(f.registry, release), false);
   }
-  assert.equal(releaseQualified(f.registry, release), false);
   // The historical release schema canonicalized the measured fields in
   // this order before hashing, independently of the operator's JSON order.
   const { file, signIn, directories, ...candidate } = release;
