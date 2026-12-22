@@ -18,6 +18,10 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Added
 
+- [Antigravity Desktop offline rehearsal](docs/antigravity-desktop.md) for owner replies, delivery confirmation and busy turns.
+  Settings shows passive Windows image and staged-copy checks when the Desktop language server is found.
+  Live sends remain disabled in every billing mode.
+
 - An optional desktop-only [Trusted Local offline rehearsal](experiments/grok-acp/offline-product.md) for unified Grok Build.
   Each engine run requires separate owner consent. Scripted exchanges support Stop and cleanup. Hosted calls,
   collaboration and recovery stay disabled. The AppContainer connection check remains available independently.
@@ -478,6 +482,9 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 - `experiments/run-plan-survey/survey.ts` counts what the Plan panel would show for the owner's recent Claude Code and Codex sessions. It prints numbers only.
 
 ### Changed
+
+- Antigravity Desktop no longer advertises peer delivery or suggests installing a helper to enable replies.
+  A successful helper command now counts as unconfirmed, including receipts from older helper copies.
 
 - **Supervised Grok Build exchange.** The installed Trusted Local trial now authenticates with the
   existing native login before creating a session. The Workbench footer distinguishes a complete

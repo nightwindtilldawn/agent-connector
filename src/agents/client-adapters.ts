@@ -1,6 +1,7 @@
 // Provider-specific origins, discovery and strictly local command contracts.
 // No release lists, quota readers, shell wrappers or launch configuration.
 import { execFile } from "node:child_process";
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import type { ClientAdapter } from "../client-compatibility.ts";
@@ -111,6 +112,9 @@ export const clientAdapters: readonly ClientAdapter[] = [
     channel: "antigravity-desktop",
     binary: "language_server.exe",
     publisher: "Google LLC",
-    locate: async () => antigravityDesktopServer(),
+    locate: async () => {
+      const server = antigravityDesktopServer();
+      return /^[a-z]:\\/i.test(server) && existsSync(server) ? server : undefined;
+    },
   },
 ];

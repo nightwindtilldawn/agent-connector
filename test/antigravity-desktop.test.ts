@@ -13,6 +13,15 @@ import { ClaudeChannel } from "../src/claude-channel.ts";
 import { Integrations } from "../src/messaging/integration.ts";
 import { antigravityIntegration, scriptedDesktop } from "../src/messaging/integrations/antigravity.ts";
 import { sample } from "./fixtures/sample-client.ts";
+import { once } from "node:events";
+import { config } from "../src/config.ts";
+import { Engine } from "../src/engine.ts";
+import { conversationView } from "../src/queries.ts";
+import { clientView } from "../src/registry/client-view.ts";
+import { Requests } from "../src/requests.ts";
+import { startServer } from "../src/server.ts";
+import { stats } from "../src/stats.ts";
+import { freePort, wb, WORKBENCH_INSTANCE, WORKBENCH_KEY } from "./workbench-client.ts";
 
 const desktop = "antigravity-desktop";
 const owner = { kind: "user" } as const;
@@ -27,6 +36,9 @@ test("Desktop passive diagnostics follow image replacement without qualifying ex
   f.machine.publisher = "Google LLC";
   const first = await inspect();
   assert.equal(first.stageIntegrity, true);
+  const installed = clientView(f.registry).installations.find((i) => i.harness === desktop + "/image");
+  assert.equal(installed?.state, "recorded");
+  assert.equal(installed?.version, "unreported");
   assert.equal(first.isolatedVersion, null);
   await assert.rejects(inspect(first.sha256), /authorization/);
   f.machine.id = "replacement";
@@ -38,6 +50,16 @@ test("Desktop passive diagnostics follow image replacement without qualifying ex
   assert.equal(f.registry.list({ kind: "account" }).length, 0);
   const operations = f.registry.list({ kind: "route-capability" }).map((q) => f.registry.history(q)[0].source.id);
   assert.deepEqual(new Set(operations), new Set(["isolated/image-x64/1", "isolated/stage-integrity/1"]));
+  const local = process.env.LOCALAPPDATA;
+  process.env.LOCALAPPDATA = join(tmpdir(), randomUUID());
+  try {
+    const missing = clientAdapters.find((a) => a.channel === desktop)!;
+    await assert.rejects(inspectClient(f.db, missing, f.signal.signal, undefined, f.checks), /unavailable/);
+  } finally {
+    if (local === undefined) delete process.env.LOCALAPPDATA;
+    else process.env.LOCALAPPDATA = local;
+  }
+  assert.equal(clientView(f.registry).installations.find((i) => i.harness === desktop + "/image")?.state, "retired");
   f.machine.current = false;
   await assert.rejects(inspect());
 });
@@ -132,6 +154,7 @@ function fixture(t: TestContext) {
 test("Desktop is owner reply only and the ordinary engine has no opt-in", async (t) => {
   const f = fixture(t);
   f.change(desktop, true);
+  assert.throws(() => scriptedDesktop(f.history, f.peer), /in-memory ledger/);
   const ordinary = f.policy.guard(antigravityIntegration(new ClaudeChannel("unused")));
   for (const i of [ordinary, f.route]) {
     assert.ok(i.replies);
@@ -192,7 +215,7 @@ test("Desktop waits for a fresh step, matching receipt and terminal idle before 
   const f = fixture(t);
   f.change(desktop, true);
   const replies = f.route.replies!;
-  for (const text of ["", " /clear", "a\0b", "x".repeat(8001)]) assert.ok("error" in (await replies.send("one", text)));
+  for (const text of ["", " /clear", "!shell", " @file", "a\0b", "x".repeat(8001)]) assert.ok("error" in (await replies.send("one", text)));
   for (const state of [true, "unknown"] as const) {
     f.peer.turnActive = () => state;
     assert.ok("error" in (await f.send()));
@@ -305,3 +328,111 @@ for (const failure of [
     assert.deepEqual(f.sent, ["hello"]);
   });
 }
+
+test("Desktop HTTP exchange stays owner-only across revocation, preserves history, statistics and index refresh", { timeout: 12000 }, async (t) => {
+  const f = fixture(t);
+  const old = { ...config };
+  const homes = { ANTIGRAVITY_HOME: f.dir, GROK_BOT_DIR: join(f.dir, "empty") };
+  const previous = Object.entries(homes).map(([name]) => [name, process.env[name]] as const);
+  Object.assign(process.env, homes);
+  Object.assign(config, { claudeHome: f.dir, grokHome: f.dir, codexHome: f.dir, dataDir: f.dir, dshHome: f.dir });
+  t.after(() => {
+    Object.assign(config, old);
+    for (const [name, value] of previous) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  });
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  const engine = new Engine(f.db, []);
+  const port = await freePort();
+  const server = startServer({
+    db: f.db,
+    port,
+    engine,
+    requests: new Requests(),
+    integrations: f.integrations,
+    webDir: f.dir,
+    dataDir: f.dir,
+    workbenchKey: WORKBENCH_KEY,
+    instance: WORKBENCH_INSTANCE,
+  });
+  t.after(async () => {
+    server.closeAllConnections();
+    await new Promise<void>((r) => server.close(() => r()));
+  });
+  await once(server, "listening");
+  const origin = "http://127.0.0.1:" + port;
+  const call = (path: string, body?: object, browser?: Record<string, string>) => {
+    const init = { headers: { origin, "content-type": "application/json", ...browser }, ...(body && { method: "POST", body: JSON.stringify(body) }) };
+    return fetch(origin + path, browser ? init : wb(init));
+  };
+  const bind = "b".repeat(64);
+  const { code } = await (await call("/api/v1/workbench/pair-codes", {})).json();
+  const pair = await call("/api/v1/workbench/pair", { code, bind }, {});
+  assert.equal(pair.status, 200);
+  const browser = { cookie: pair.headers.get("set-cookie")!.split(";")[0], "x-workbench-bind": bind };
+  const key = "antigravity:one";
+  const path = "/api/sessions/" + encodeURIComponent(key);
+  const send = () => call(path + "/reply", { text: "hello" });
+  const open = async () => (await call(path)).json();
+  assert.equal((await send()).status, 409);
+  f.change(desktop, true);
+  assert.deepEqual(await (await call("/api/sessions", undefined, browser)).json(), []);
+  // A key without a separator must not resolve by discarding its last character.
+  f.history.exec("INSERT INTO conversation_summaries VALUES ('antigravityx','Private','','[]',NULL)");
+  assert.equal((await call("/api/sessions/antigravityx/conversation", undefined, browser)).status, 404);
+  f.history.exec("DELETE FROM conversation_summaries WHERE conversation_id='antigravityx'");
+  for (const suffix of ["", "/conversation"]) assert.equal((await call(path + suffix, undefined, browser)).status, 404);
+  assert.equal((await call(path + "/reply", { text: "hello" }, browser)).status, 403);
+  assert.equal((await call("/api/sessions/antigravity%3Atwo/reply", { text: "hello" })).status, 409);
+  assert.deepEqual(f.sent, []);
+  const sessions = await (await call("/api/sessions")).json();
+  assert.equal(sessions.length, 2);
+  assert.equal((await open()).reply.kind, "composer");
+  assert.deepEqual(await (await call(path + "/conversation")).json(), []);
+  const sent = await send();
+  assert.equal(sent.status, 200);
+  const { id } = await sent.json();
+  const receipt = path + "/reply/" + id;
+  assert.equal((await call(receipt, undefined, browser)).status, 404);
+  const status = async () => (await (await call(receipt)).json()).state;
+  assert.equal(await status(), "taken");
+  assert.equal((await send()).status, 409);
+  assert.equal((await open()).state, "running");
+  f.evidence();
+  assert.equal(await status(), "started");
+  assert.equal((await send()).status, 409);
+  f.change(desktop, false);
+  f.scope.current = () => false;
+  t.mock.timers.tick(3000);
+  const stream = (await call("/api/stream")).body!.getReader();
+  await stream.read();
+  f.history.prepare("INSERT INTO conversations_fts VALUES(?,?,?,?,?,?)").run("one", 0, "", "world", "[]", "[[2,0]]");
+  f.ack.finished = true;
+  t.mock.timers.tick(3000);
+  assert.match(new TextDecoder().decode((await stream.read()).value), /event: change/);
+  await stream.cancel();
+  assert.equal(await status(), "started");
+  assert.equal((await open()).reply.kind, "readonly");
+  assert.equal((await send()).status, 409);
+  assert.deepEqual(f.sent, ["hello"]);
+  const view = await (await call(path + "/conversation?plan=1")).json();
+  assert.deepEqual(
+    view.items.map((i: { text: string }) => i.text),
+    ["hello", "world"],
+  );
+  assert.equal(view.supported, false);
+  assert.deepEqual([view.plan, view.previous, view.run], [null, null, null]);
+  assert.deepEqual(conversationView(f.db, engine, key, 300, true), view);
+  assert.equal((await (await call(path + "/conversation?limit=1")).json())[0].text, "world");
+  const future = new Integrations().register({ id: "future", workbench: { conversation: () => [] } });
+  assert.equal(conversationView(f.db, engine, "future:one", 300, true, null, future)?.supported, true);
+  f.db
+    .prepare(
+      "INSERT INTO events (key,session,agent,model,at,input,output,reasoning,cache_read,cache_write) VALUES ('e',?,'antigravity','sample',1000,1,2,0,0,0)",
+    )
+    .run(key);
+  assert.equal(stats(f.db, [0, 2000]).sessions[key].title, "Example");
+  assert.equal((await open()).tokens.total, 3);
+});

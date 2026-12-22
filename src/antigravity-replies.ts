@@ -13,7 +13,7 @@ export interface DesktopPeer {
   receipt(session: string, prompt: string): { session: string; prompt: string; message: string; finished: boolean } | undefined;
 }
 
-const unconfirmed = "Delivery unconfirmed. Check the Antigravity conversation before sending again.";
+const unconfirmed = "Delivery unconfirmed. Check the conversation in Antigravity. This session is blocked until the engine restarts.";
 type Attempt = {
   status: ReplyStatus;
   deadline: number;
@@ -59,7 +59,7 @@ export function desktopReplies(peer: DesktopPeer, current: (session: string) => 
   const replies: WorkbenchReplies = {
     send(session, text) {
       const words = text.trim();
-      if (!words || words.startsWith("/") || text.includes("\0") || text.length > 8000 || !/^[\w-]{1,128}$/.test(session))
+      if (!words || /^[/@!]/.test(words) || text.includes("\0") || text.length > 8000 || !/^[\w-]{1,128}$/.test(session))
         return { error: "Invalid Desktop conversation or reply." };
       const id = randomUUID();
       try {

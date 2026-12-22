@@ -1,5 +1,5 @@
 import type { ClaudeChannel } from "../../claude-channel.ts";
-import { antigravitySessions } from "../../agents/antigravity.ts";
+import { antigravityConversation, antigravitySessions } from "../../agents/antigravity.ts";
 import { Billing } from "../../billing.ts";
 import type { Db } from "../../db.ts";
 import { channelReplies } from "../channel-delivery.ts";
@@ -18,14 +18,16 @@ export function antigravityIntegration(channel?: ClaudeChannel): AgentIntegratio
     // No peer delivery, identity, tools or interrupt. A heartbeat only establishes presence.
     workbench: {
       list: antigravitySessions,
+      conversation: antigravityConversation,
+      supportsPlan: false,
       ledgerUsage: true,
       footer: (s) =>
         s.reachable
-          ? { kind: "composer", takenNote: "Sending to Antigravity…" }
+          ? { kind: "readonly", title: "Billing cannot be verified. Desktop replies are disabled." }
           : {
               kind: "offline",
               title: "Antigravity reply helper is offline",
-              help: ["Run ", { code: "npm run antigravity:install" }, ", then restart Antigravity Desktop."],
+              help: ["History is available. Installing the helper does not enable replies."],
             },
     },
   };
@@ -55,6 +57,7 @@ export function scriptedDesktop(db: Db, peer: DesktopPeer, clock?: () => number)
     workbench: {
       ...base.workbench,
       desktopOnly: true,
+      conversation: (id, limit) => antigravityConversation(id, limit, peer.index),
       list: (limit, id) =>
         antigravitySessions(limit, id, peer.index).map((s) => {
           const active = turnActive(s.sessionId);
