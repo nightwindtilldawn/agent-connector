@@ -13,6 +13,8 @@ export function onPath(binary: string, path = process.env.PATH ?? "") {
 
 export const dedicatedClaude = () => join(homedir(), ".local", "bin", "claude.exe");
 export const interactiveClaude = () => onPath("claude.exe");
+export const antigravityConfigDir = () => process.env.ANTIGRAVITY_CONFIG_DIR ?? join(homedir(), ".gemini", "config");
+export const antigravityHelper = () => join(antigravityConfigDir(), "sidecars", "agent-connector-replies", "replies.mjs");
 export const antigravityDesktopServer = () =>
   join(process.env.LOCALAPPDATA ?? join(homedir(), "AppData", "Local"), "Programs", "Antigravity", "resources", "bin", "language_server.exe");
 // Match the ordinary launcher's drive-path precedence. A rooted or

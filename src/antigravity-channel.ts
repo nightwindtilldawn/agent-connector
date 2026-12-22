@@ -4,17 +4,20 @@ import { antigravitySessions } from "./agents/antigravity.ts";
 import { CHECK_IN_LIFETIME_MS, ClaudeChannel } from "./claude-channel.ts";
 
 export class AntigravityChannel extends ClaudeChannel {
-  private connected(now: number) {
+  private heartbeat(now: number) {
     try {
-      const { at } = JSON.parse(readFileSync(join(this.dir, "sidecar.json"), "utf8"));
-      return typeof at === "number" && at <= now && now - at < CHECK_IN_LIFETIME_MS;
-    } catch {
-      return false;
-    }
+      const record = JSON.parse(readFileSync(join(this.dir, "sidecar.json"), "utf8"));
+      if (Number.isSafeInteger(record.at) && record.at <= now && now - record.at < CHECK_IN_LIFETIME_MS) return record;
+    } catch {} // missing or partially replaced heartbeat
+  }
+
+  matches(helper: string, server: string) {
+    const record = this.heartbeat(Date.now());
+    return record?.promptReceipts === true && record.helper === helper && record.server === server;
   }
 
   override canReach(id: string, now = Date.now()) {
-    return this.connected(now) && antigravitySessions(1, id).length > 0;
+    return !!this.heartbeat(now) && antigravitySessions(1, id).length > 0;
   }
 
   override leave(id: string, text: string, promptId?: string) {
@@ -64,6 +67,6 @@ export class AntigravityChannel extends ClaudeChannel {
   }
 
   override reachable(now = Date.now()) {
-    return new Set(this.connected(now) ? antigravitySessions(-1).map((s) => s.sessionId) : []);
+    return new Set(this.heartbeat(now) ? antigravitySessions(-1).map((s) => s.sessionId) : []);
   }
 }

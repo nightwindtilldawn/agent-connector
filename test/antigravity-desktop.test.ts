@@ -1,10 +1,13 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import type { DesktopPeer } from "../src/antigravity-replies.ts";
+import { installedDesktopPeer, type DesktopPeer } from "../src/antigravity-replies.ts";
+import { AntigravityChannel } from "../src/antigravity-channel.ts";
+import { antigravityDesktopServer, antigravityHelper } from "../src/agents/native-locations.ts";
+import { workbenchIntegrations } from "../src/messaging/integrations/index.ts";
 import { test, type TestContext } from "node:test";
 import { clientAdapters } from "../src/agents/client-adapters.ts";
 import { Billing } from "../src/billing.ts";
@@ -69,7 +72,7 @@ function fixture(t: TestContext) {
   const policy = new Billing(db);
   const sent: string[] = [];
   const scope = { current: (id: string): boolean => id === "one" };
-  const dir = mkdtempSync(join(tmpdir(), "desktop-owner-"));
+  const dir = realpathSync.native(mkdtempSync(join(tmpdir(), "desktop-owner-")));
   const index = join(dir, "conversation_summaries.db");
   const history = new DatabaseSync(index);
   t.after(() => {
@@ -391,8 +394,17 @@ test("Desktop HTTP exchange stays owner-only across revocation, preserves histor
   assert.equal(sessions.length, 2);
   assert.equal((await open()).reply.kind, "composer");
   assert.deepEqual(await (await call(path + "/conversation")).json(), []);
+  let requestOwner: ((session: string) => boolean) | undefined;
+  const submit = f.peer.submit;
+  f.peer.submit = (session, prompt, text, check) => {
+    requestOwner = check;
+    if (!check?.(session) || check("two")) return;
+    submit(session, prompt, text);
+  };
   const sent = await send();
   assert.equal(sent.status, 200);
+  assert.ok(requestOwner);
+  assert.equal(requestOwner("one"), false);
   const { id } = await sent.json();
   const receipt = path + "/reply/" + id;
   assert.equal((await call(receipt, undefined, browser)).status, 404);
@@ -435,4 +447,81 @@ test("Desktop HTTP exchange stays owner-only across revocation, preserves histor
     .run(key);
   assert.equal(stats(f.db, [0, 2000]).sessions[key].title, "Example");
   assert.equal((await open()).tokens.total, 3);
+});
+
+test("installed Desktop peer requires explicit registration and pinned paths, and unknown turns never reach the queue", {
+  skip: process.platform !== "win32",
+}, async (t) => {
+  const f = fixture(t);
+  for (const name of ["ANTIGRAVITY_HOME", "ANTIGRAVITY_CONFIG_DIR", "LOCALAPPDATA"]) {
+    const prev = process.env[name];
+    process.env[name] = f.dir;
+    t.after(() => {
+      if (prev === undefined) delete process.env[name];
+      else process.env[name] = prev;
+    });
+  }
+  const helper = antigravityHelper(),
+    server = antigravityDesktopServer();
+  const channel = new AntigravityChannel(f.dir, 60_000);
+  const register = (requested = true) =>
+    workbenchIntegrations(f.db, { antigravity: channel, ...(requested && { antigravityOwnerReplies: true as const }) }).get("antigravity")!;
+  assert.equal(register().billing?.providerManaged, undefined);
+  f.change("antigravity", true);
+  assert.equal(register().billing?.providerManaged, undefined);
+  f.change(desktop, true);
+  assert.equal(register().billing?.providerManaged, undefined);
+  for (const path of [helper, server]) {
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, "disposable synthetic file, never executed");
+  }
+  const signal = (extra: object = {}) =>
+    writeFileSync(join(f.dir, "sidecar.json"), JSON.stringify({ at: Date.now(), helper, server, promptReceipts: true, ...extra }));
+  signal();
+  assert.equal(register(false).billing?.providerManaged, undefined);
+  const route = register();
+  assert.equal(route.billing?.provider, desktop);
+  assert.equal(route.workbench?.desktopOnly, true);
+  assert.equal(route.delivery, undefined);
+  const revision = f.policy.providerRevision(desktop, route.billing);
+  assert.ok(revision !== undefined);
+  const create = () => installedDesktopPeer(channel, () => revision === f.policy.providerRevision(desktop, route.billing));
+  const peer = create();
+  const owner = (session: string) => session === "one";
+  assert.equal(peer.authorized("one"), false);
+  assert.equal(peer.authorized("two", owner), false);
+  assert.equal(peer.authorized("one", owner), true);
+  for (const extra of [{ promptReceipts: false }, { at: 1 }, { server: helper }, { helper: server }, { at: Date.now() + 60000 }]) {
+    signal(extra);
+    assert.equal(peer.authorized("one", owner), false);
+  }
+  signal();
+  assert.equal(peer.turnActive("one"), "unknown");
+  assert.throws(() => peer.submit("one", randomUUID(), "blocked", owner), /blocked/);
+  assert.ok("error" in (await route.replies!.send("one", "blocked", undefined, owner)));
+  assert.equal(existsSync(join(f.dir, "prompts")), false);
+  const prompt = randomUUID();
+  const message = randomUUID();
+  const at = Date.now();
+  mkdirSync(join(f.dir, "prompts", "one"), { recursive: true });
+  writeFileSync(
+    join(f.dir, "prompts", "one", prompt + ".json"),
+    JSON.stringify({ session: "one", id: prompt, prompt, message, takenAt: at, submittedAt: at, expiresAt: at + 60000, finished: false }),
+  );
+  assert.deepEqual(peer.receipt("one", prompt), { session: "one", prompt, message, finished: false });
+  assert.equal(peer.receipt("two", prompt), undefined);
+  assert.equal(peer.turnActive("one"), "unknown");
+  writeFileSync(server, "changed");
+  assert.equal(peer.authorized("one", owner), false);
+  assert.equal(peer.receipt("one", prompt), undefined);
+  const second = create();
+  assert.equal(second.authorized("one", owner), true);
+  writeFileSync(helper, "changed");
+  assert.equal(second.authorized("one", owner), false);
+  const third = create();
+  assert.equal(third.authorized("one", owner), true);
+  f.change(desktop, false);
+  assert.equal(third.authorized("one", owner), false);
+  f.change(desktop, true);
+  assert.equal(third.authorized("one", owner), false);
 });

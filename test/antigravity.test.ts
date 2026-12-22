@@ -97,6 +97,7 @@ test("Antigravity sidecar delivers a workbench reply with literal arguments", { 
       'if(process.argv[4]==="json") console.log(JSON.stringify({messageId:id}));',
       'if(process.argv[4]==="ambiguous") console.log(JSON.stringify({id,finished:true,debug:"SENSITIVE"}));',
       'if(process.argv[4]==="other") console.log("SENSITIVE");',
+      'if(process.argv[4]==="oversized") console.log("SENSITIVE".repeat(3000));',
       'if(process.argv[4]==="duplicate") console.log(\'{"id":"\'+id+\'","id":"\'+id+\'"}\');',
     ].join("\n"),
   );
@@ -142,7 +143,7 @@ test("Antigravity sidecar delivers a workbench reply with literal arguments", { 
   assert.equal(heartbeat.helper, script);
   assert.equal(heartbeat.server, server);
   assert.equal(heartbeat.promptReceipts, true);
-  const cases = ["bare", "json", "ambiguous", "other", "duplicate"];
+  const cases = ["bare", "json", "ambiguous", "other", "duplicate", "oversized"];
   for (const word of cases) assert.deepEqual(channel.leave("test-session", word, word), { id: word });
   for (const word of cases) {
     await until(() => !!receipt(word).submittedAt || !!receipt(word).refused);

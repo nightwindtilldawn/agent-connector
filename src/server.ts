@@ -1019,7 +1019,16 @@ export function startServer({
           if (!text.trim()) return json(res, 400, { error: "Nothing to send." });
           const to = replyTarget(key);
           if (!to) return json(res, 400, { error: "This agent does not have a connected reply channel." });
-          const left = await to.replies.send(to.id, text);
+          const ownerCurrent =
+            desktopOwner && desktopSession(key)
+              ? (sessionId: string) => {
+                  if (sessionId !== to.id || res.destroyed || res.writableEnded || !desktopSession(key) || replyTarget(key)?.replies !== to.replies)
+                    return false;
+                  const fresh = auth.check(req);
+                  return fresh.ok && fresh.via === "app";
+                }
+              : undefined;
+          const left = await to.replies.send(to.id, text, undefined, ownerCurrent);
           if ("error" in left) return json(res, 409, left);
           console.log(`[reply] queued ${text.length} characters for session ${key.slice(0, 20)}`);
           return json(res, 200, left);
