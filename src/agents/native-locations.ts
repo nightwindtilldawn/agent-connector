@@ -26,6 +26,8 @@ function standaloneSource() {
 }
 export const standaloneGrok = () => standaloneSource() ?? undefined;
 export const unifiedGrok = () => process.env.AGENT_CONNECTOR_GROK_ACP_EXE || undefined;
+// An operator override or a drive-path PATH entry. Discovery never installs, starts or signs in to the client.
+export const museCode = () => process.env.AGENT_CONNECTOR_MUSE_EXE || onPath("muse.exe");
 // A configured channel is an operator claim. Reject aliases of the
 // other channel at discovery and when rechecking the installed trial.
 export const overlaps = (other: () => string | null | undefined) => (path: string, file: string) => {
