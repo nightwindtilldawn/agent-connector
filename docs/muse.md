@@ -68,6 +68,7 @@ Read-only sources: the public SDK documentation for the 1.5 series at <https://m
 
 - **No outbound identity.** No relay binds a tool call to the session, and the research found no trustworthy per-call attribution. The session declares no `identity` and no `tools`. The reply-exchange tests present the session's principal themselves.
 - **No process.** There is no launcher for `muse serve`, no environment allowlist, no private data folder, no shutdown or descendant cleanup.
+- **A turn without a known id is not cancelled over MSP.** If the session closes before the host names the turn, only tearing down the host ends it. A targetless cancel is never sent.
 - **No recovery, resume, queue, steer or replace.** No subagent display. No usage or quota reading.
 - **Contributor Mode, telemetry and web access are not handled.** They decide what leaves the computer and must be settled before any real turn.
 - **History is a cache.** Rows are stored records, always shown closed and unreachable. A conversation is one read and is not refreshed until the list is.

@@ -187,6 +187,23 @@ test("a delivery is observed only once the host reports the start of that comman
   assert.equal(f.integration.delivery!.availability(f.id).ok, false);
 });
 
+test("a started notice for a turn the acknowledgement does not confirm is never delivery evidence", async (t) => {
+  for (const startAck of [
+    { turnId: "018f0000-0000-7000-8000-000000000001" },
+    { disposition: "queued" },
+    { commandId: "018f0000-0000-7000-8000-000000000002" },
+  ]) {
+    const f = await setup(t, "collaboration");
+    f.peer.scenario.noticeFirst = true;
+    f.peer.scenario.startAck = startAck;
+    const result = await f.integration.delivery!.dispatch(f.id, { id: "journal-1", text: "peer text" }, { mayWake: false });
+    assert.equal(result.state, "uncertain");
+    assert.equal(f.integration.delivery!.observe(f.id, { id: "journal-1", receipt: "journal-1", sentAt: Date.now() }), "unknown");
+    assert.equal(f.integration.replies!.status(f.id, "journal-1")?.state, "waiting");
+    assert.equal(f.state(), "closed");
+  }
+});
+
 for (const mode of ["native", "pull"] as const) {
   test("a turn in the collaboration session asks a peer and receives the correlated reply: " + mode, async (t) => {
     t.mock.timers.enable({ apis: ["Date"], now: Date.now() });

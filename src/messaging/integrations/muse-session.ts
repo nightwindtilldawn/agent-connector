@@ -79,6 +79,8 @@ interface Turn {
   commandId: string;
   turnId?: string;
   acknowledged: boolean;
+  /** The host reported this turn as started or completed. Counted only with a valid acknowledgement. */
+  evidence?: true;
   /** The host reported a terminal state, possibly before acknowledging the command. */
   done?: true;
   cancelling?: true;
@@ -133,14 +135,21 @@ export async function scriptedMuseSession(options: MuseSessionOptions): Promise<
     active.cancelling = true;
     client.request("turn/cancel", { commandId: uuidv7(), sessionId: nativeId, turnId: active.turnId }, 15_000).catch(() => refused?.());
   }
-  function expire(reason: string) {
-    if (!client.open) return;
-    closedReason = reason;
+  // An in-memory host can answer the cancellation before the pipe closes. Nothing it says after the decision to close counts.
+  let closing = false;
+  function shut(reason?: string) {
+    if (closing || !client.open) return;
+    closing = true;
     cancel();
-    client.close();
+    client.close(reason);
+  }
+  function expire(reason: string) {
+    if (closing || !client.open) return;
+    closedReason = reason;
+    shut();
   }
   function authorized() {
-    if (!client.open || options.signal.aborted) return false;
+    if (closing || !client.open || options.signal.aborted) return false;
     try {
       if (options.supervised(ready ? nativeId : undefined) === true) return true;
     } catch {
@@ -234,7 +243,8 @@ export async function scriptedMuseSession(options: MuseSessionOptions): Promise<
         return expire("Unexpected native turn.");
       active.turnId = params.turnId;
       // The host began this exact command. The message reached the conversation.
-      remember(active.messageId);
+      active.evidence = true;
+      if (active.acknowledged) remember(active.messageId);
       return changed();
     }
     if (method === "item/started" || method === "item/updated" || method === "item/completed") return onItem(method, params);
@@ -269,9 +279,10 @@ export async function scriptedMuseSession(options: MuseSessionOptions): Promise<
         if (editShape(workspace as string, edit) !== edit.shape) return unapprovedTool();
         announced.delete(id);
       }
-      const messageId = active.messageId;
-      if (params.terminal === "completed") remember(messageId);
-      else if (params.terminal === "cancelled") {
+      if (params.terminal === "completed") {
+        active.evidence = true;
+        if (active.acknowledged) remember(active.messageId);
+      } else if (params.terminal === "cancelled") {
         if (stop?.status.state === "waiting") stop.status = { state: "stopped" };
       } else return expire("The Muse Code turn failed.");
       return endTurn();
@@ -381,10 +392,7 @@ export async function scriptedMuseSession(options: MuseSessionOptions): Promise<
   const poll = setInterval(authorized, 1000);
   poll.unref();
   // Ask the host to stop the turn before the pipe goes away.
-  const aborted = () => {
-    cancel();
-    client.close("aborted");
-  };
+  const aborted = () => shut("aborted");
   options.signal.addEventListener("abort", aborted, { once: true });
   client.onClosed = () => {
     clearInterval(poll);
@@ -434,6 +442,7 @@ export async function scriptedMuseSession(options: MuseSessionOptions): Promise<
       }
       turn.turnId = ack.turnId;
       turn.acknowledged = true;
+      if (turn.evidence) remember(message.id);
       return { state: "queued", receipt: message.id };
     } catch {
       if (!client.open) return { state: "uncertain", reason: CLOSED };
@@ -557,9 +566,6 @@ export async function scriptedMuseSession(options: MuseSessionOptions): Promise<
   }
   return {
     integration,
-    close: () => {
-      cancel();
-      client.close();
-    },
+    close: () => shut(),
   };
 }
