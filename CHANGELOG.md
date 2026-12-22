@@ -20,6 +20,7 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 - **Offline Grok Build follow-up.** The existing native adapter can exercise multiple owner turns,
   separately approved agent messaging and a supervised single-file edit with Run Plan reporting.
+  The session closes on unapproved tool progress or a detected change to an unapproved edit target.
   Only the Windows test harness selects these modes. The installed Workbench trial still permits
   one exact prompt with no tools or peers.
 

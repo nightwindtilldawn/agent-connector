@@ -45,11 +45,22 @@ static class NativeAcp {
             return !result.ContainsKey("isError") || !(bool)result["isError"];
         }
     }
-    static bool Permit(object prompt, string title, object raw) {
+    static void Announce(object prompt, string title, object raw) {
         Write(new {jsonrpc="2.0",method="session/update",@params=new {sessionId=Session,_meta=new {promptId=prompt},
             update=new {sessionUpdate="tool_call",toolCallId="call1",title,rawInput=raw}}});
+    }
+    static void Progress(object prompt, string status) {
+        var update=new Map {{"sessionUpdate","tool_call_update"},{"toolCallId","call1"}};
+        if (status!=null) update["status"]=status;
+        Write(new {jsonrpc="2.0",method="session/update",@params=new {sessionId=Session,_meta=new {promptId=prompt},update}});
+    }
+    static void Request(object prompt, string title, object raw) {
+        Announce(prompt,title,raw);
         Write(new {jsonrpc="2.0",method="session/request_permission",id="permission",@params=new {sessionId=Session,_meta=new {promptId=prompt},
             toolCall=new {toolCallId="call1",title,rawInput=raw},options=new[]{new {kind="allow_once",optionId="once"}}}});
+    }
+    static bool Permit(object prompt, string title, object raw) {
+        Request(prompt,title,raw);
         var response=(Map)Json.DeserializeObject(Console.ReadLine());
         var outcome=(Map)((Map)response["result"])["outcome"];
         return (string)outcome["outcome"]=="selected" && (string)outcome["optionId"]=="once";
@@ -152,6 +163,32 @@ static class NativeAcp {
                             var outside=Path.Combine(Environment.CurrentDirectory,"..","other.js");
                             Permit(promptId,"Edit",new {variant="Edit",file_path=outside,old_string="a",new_string="b"});
                             return 19;
+                        case "completed": case "in_progress": case "missing-status": case "silent": case "replaced": case "after-denial": case "pending":
+                            if (!coding) return 18;
+                            string scenario=(string)part["text"];
+                            string target=Path.Combine(Environment.CurrentDirectory,"sum.js");
+                            if (File.ReadAllText(target)!="synthetic before") return 20;
+                            var raw=new {variant="Edit",file_path=target,old_string="synthetic before",new_string="after"};
+                            if (scenario=="after-denial") {
+                                if (Permit(promptId,"Edit",raw)) return 21;
+                            } else if (scenario=="pending") Request(promptId,"Edit",raw);
+                            else Announce(promptId,"Edit",raw);
+                            if (scenario=="silent" || scenario=="replaced") {
+                                // A refused method provides a round trip so the host has
+                                // bound the original file before we change it.
+                                Write(new {jsonrpc="2.0",method="fixture/barrier",id="barrier"});
+                                var barrier=(Map)Json.DeserializeObject(Console.ReadLine());
+                                if ((string)barrier["id"]!="barrier" || !barrier.ContainsKey("error")) return 22;
+                                if (scenario=="silent") File.WriteAllText(target,"after");
+                                else {
+                                    var timestamp=File.GetLastWriteTimeUtc(target);
+                                    File.Move(target,target+".old");
+                                    File.WriteAllText(target,"synthetic change");
+                                    File.SetLastWriteTimeUtc(target,timestamp);
+                                }
+                            } else Progress(promptId,scenario=="missing-status"?null:scenario=="in_progress"?scenario:"completed");
+                            Chunk(promptId,"claimed success");
+                            break;
                         case "edit":
                             if (!coding) return 18;
                             Write(new {jsonrpc="2.0",method="session/update",@params=new {sessionId=Session,_meta=new {promptId},
@@ -159,7 +196,11 @@ static class NativeAcp {
                             string file=Path.Combine(Environment.CurrentDirectory,"sum.js");
                             const string before="export const sum = (a,b) => a-b;", after="export const sum = (a,b) => a+b;";
                             bool permitted=Permit(promptId,"Edit",new {variant="Edit",file_path=file,old_string=before,new_string=after});
-                            if (permitted && File.ReadAllText(file)==before) File.WriteAllText(file,after);
+                            if (permitted && File.ReadAllText(file)==before) {
+                                Progress(promptId,"in_progress");
+                                File.WriteAllText(file,after);
+                                Progress(promptId,"completed");
+                            }
                             Chunk(promptId,permitted?"applied":"declined");
                             break;
                         case "Return only AC_GROK_OK_01. Do not use tools.":

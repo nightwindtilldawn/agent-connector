@@ -386,7 +386,13 @@ async function connect(options: GrokOptions, offline: boolean): Promise<{ integr
 
   let historyMessage: string | undefined;
   let clippedReplay = false;
-  const announced = new Map<string, string>();
+  const announced = new Map<string, { shape: string; rawInput: unknown; state: "announced" | "requested" | "granted" | "denied" }>();
+  function unapprovedTool() {
+    // Trusted Local cannot prevent a native side effect. Do not retain a
+    // claimed success or return this connection to the idle pool.
+    if (active && transcript.at(-1)?.id === "answer:" + active.promptId) transcript.pop();
+    expire("Native tool activity without approval. Inspect the workspace before continuing.");
+  }
   pipe.onNotice = (method, raw) => {
     if (!authorized()) return;
     const params = object(raw);
@@ -413,8 +419,13 @@ async function connect(options: GrokOptions, offline: boolean): Promise<{ integr
         if (update.sessionUpdate === "tool_call") {
           const shape = approvedShape(conversation, workspace, update);
           if (!shape || announced.has(id) || announced.size >= 16) return expire("Unqualified native tool.");
-          announced.set(id, shape);
-        } else if (!announced.has(id) || update.rawInput !== undefined) return expire("Unknown or changed native tool.");
+          if (update.status !== undefined && update.status !== "pending") return unapprovedTool();
+          announced.set(id, { shape, rawInput: update.rawInput, state: "announced" });
+        } else {
+          const tool = announced.get(id);
+          if (!tool || update.rawInput !== undefined) return expire("Unknown or changed native tool.");
+          if (tool.state !== "granted") return unapprovedTool();
+        }
         return;
       }
       if (update?.sessionUpdate === "config_option_update" || update?.sessionUpdate === "current_mode_update") {
@@ -564,6 +575,7 @@ async function connect(options: GrokOptions, offline: boolean): Promise<{ integr
     clearTimeout(windowTimer);
     grants.clear();
     reads.clear();
+    announced.clear();
     abortCheck?.();
     withdraw();
     if (stop?.status.state === "waiting") stop.status = { state: "refused", reason: CLOSED };
@@ -600,10 +612,10 @@ async function connect(options: GrokOptions, offline: boolean): Promise<{ integr
     if (detail.length > 8000 || call.title.length > 256) return false;
     const file = readPath(call, remoteId);
     const toolId = typeof call.toolCallId === "string" ? call.toolCallId : "";
-    const announcedShape = announced.get(toolId);
+    const tool = announced.get(toolId);
     if (conversation) {
-      if (!announcedShape || approvedShape(conversation, workspace, call) !== announcedShape) return false;
-      announced.set(toolId, "");
+      if (tool?.state !== "announced" || approvedShape(conversation, workspace, call) !== tool.shape) return false;
+      tool.state = "requested";
     }
     const grant = !active.ownerWaitUntil && file && reads.get(toolId) === file ? readIdentity(workspace, file) : undefined;
     reads.delete(toolId);
@@ -643,12 +655,14 @@ async function connect(options: GrokOptions, offline: boolean): Promise<{ integr
           return;
         }
         if (!live() || !pipe.waiting || active?.promptId !== promptId) return;
-        answer(response && Date.now() < decisionUntil ? response : { outcome: { outcome: "cancelled" } });
+        const result = response && Date.now() < decisionUntil ? response : { outcome: { outcome: "cancelled" } };
+        if (tool) tool.state = result === selected ? "granted" : "denied";
+        answer(result);
       },
       (_request, decision) => {
         if (decision.kind === "deny") return { outcome: { outcome: "cancelled" } };
         if (!live() || expired() || Date.now() >= decisionUntil || stop?.status.state === "waiting") return;
-        if (conversation && (decision.kind !== "allow" || approvedShape(conversation, workspace, call) !== announcedShape)) return;
+        if (conversation && (decision.kind !== "allow" || approvedShape(conversation, workspace, call) !== tool?.shape)) return;
         if (decision.kind === "allow") return selected;
         if (decision.kind === "always" && grant && grant === readIdentity(workspace, file)) {
           audit.record({ kind: "user" }, "session-read", info.sessionId, "granted");
@@ -791,6 +805,13 @@ async function connect(options: GrokOptions, offline: boolean): Promise<{ integr
           (raw) => {
             if (!live()) return;
             if (expired()) return expire();
+            // Even a client that omits progress entirely can change a target
+            // before ending or cancelling the turn. Recheck every ungranted edit.
+            if (conversation === "coding") {
+              for (const { state, shape, rawInput } of announced.values()) {
+                if (state !== "granted" && approvedShape(conversation, workspace, { title: "Edit", rawInput }) !== shape) return unapprovedTool();
+              }
+            }
             const result = object(raw);
             if (result?.stopReason === "end_turn") {
               if (options.installedTrial) {
@@ -815,6 +836,7 @@ async function connect(options: GrokOptions, offline: boolean): Promise<{ integr
         )
         .finally(() => {
           clearTimeout(windowTimer);
+          announced.clear();
           withdraw();
           if (stop?.status.state === "waiting") stop.status = { state: "refused", reason: "The turn finished before cancellation." };
           active = undefined;

@@ -281,9 +281,9 @@ export function nativeSessionLauncher(options: NativeOptions) {
           conversation: workbench.conversation,
           footer: (row) => {
             if (row.state !== "running" && !maySend(row.sessionId)) {
-              if (trial && sent && adapter.transport === "installed") {
+              if ((conversation || (trial && sent)) && adapter.transport === "installed") {
                 const status = workbench.footer?.(row);
-                if (status?.kind === "readonly" || status?.kind === "offline") return status;
+                if ((trial && status?.kind === "readonly") || status?.kind === "offline") return status;
               }
               return { kind: "readonly", title: trial && sent ? "The supervised prompt was used. Close this session." : denied };
             }

@@ -314,6 +314,32 @@ test("coding accepts a single reviewed workspace edit and publishes a Run Plan w
   assert.deepEqual(await f.request("/api/requests"), []);
 });
 
+for (const scenario of ["completed", "in_progress", "missing-status", "silent", "replaced", "after-denial", "pending"]) {
+  test("unapproved edit closes the coding session and discards claimed success: " + scenario, windows, async (t) => {
+    const f = await setup(t, "coding");
+    const file = join(f.workspace, "sum.js");
+    writeFileSync(file, "synthetic before", { flag: "wx" });
+    const { send, route, launcher, id } = await f.next("coding");
+    await send(scenario);
+    if (scenario === "after-denial") {
+      await eventually(async () => (await f.request("/api/requests")).length === 1);
+      const [card] = await f.request("/api/requests");
+      await f.request("/api/requests/" + card.id + "/decision", { kind: "deny" });
+    }
+    const row = () => route.workbench!.list!(1)[0];
+    await eventually(() => row().state === "closed" || row().state === "idle");
+    assert.equal(row().state, "closed");
+    const footer = route.workbench!.footer!(row());
+    assert.ok(footer?.kind === "offline");
+    assert.match(footer.title, /without approval/);
+    assert.ok(!route.workbench!.conversation!(id, 10)?.some((item) => item.text === "claimed success"));
+    assert.deepEqual(await f.request("/api/requests"), []);
+    assert.ok("error" in (await route.replies!.send(id, "ping")));
+    assert.equal(readFileSync(file, "utf8"), scenario === "silent" ? "after" : scenario === "replaced" ? "synthetic change" : "synthetic before");
+    await launcher.close();
+  });
+}
+
 test("an edit outside the coding workspace closes the session before it can offer a permission", windows, async (t) => {
   const f = await setup(t, "coding");
   const { send, launcher } = await f.next("coding");
