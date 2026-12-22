@@ -548,6 +548,10 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Fixed
 
+- The disabled Grok coding mode now recognizes the edit messages Unified 2.0.15 really sends and stays open after a
+  declined edit. An [offline check](experiments/grok-acp/after-first-exchange.md#what-the-real-client-does) runs it against
+  the real client. Nothing was enabled.
+
 - The claiming acceptance script now points Antigravity's and Grok Bot's folders at empty ones too. Until then the
   engine it starts could include the owner's sessions from those two folders in its session list, and copy
   Antigravity's usage figures into its scratch ledger. No evidence file holds any of them. The script hasn't been run

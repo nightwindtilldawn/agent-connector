@@ -426,6 +426,7 @@ test("coding accepts a single reviewed workspace edit and publishes a Run Plan w
     await eventually(async () => (await f.request("/api/requests")).length === 1);
     const [card] = await f.request("/api/requests");
     assert.equal(card.toolName, "Edit");
+    assert.equal(card.summary, "Edit `" + file + "`");
     assert.equal(JSON.parse(card.detail).file_path, file);
     assert.equal(readFileSync(file, "utf8"), before);
     const url = "/api/requests/" + card.id + "/decision";
@@ -435,7 +436,8 @@ test("coding accepts a single reviewed workspace edit and publishes a Run Plan w
     await f.request(url, { kind: decision });
     await f.request(url, { kind: "allow" }, 409);
     await eventually(async () => (await f.request(session)).state === "idle");
-    assert.equal((await history()).at(-1), decision === "allow" ? "applied" : "declined");
+    // The client ends a declined turn itself. The session stays usable.
+    assert.equal((await history()).at(-1), decision === "allow" ? "applied" : "edit");
   }
   assert.equal(readFileSync(file, "utf8"), before.replace("a-b", "a+b"));
   assert.match(JSON.stringify(await f.request(session + "/conversation?plan=1")), /Fix addition/);
@@ -449,8 +451,24 @@ test("coding accepts a single reviewed workspace edit and publishes a Run Plan w
   assert.deepEqual(await f.request("/api/requests"), []);
 });
 
-for (const scenario of ["completed", "in_progress", "missing-status", "silent", "replaced", "after-denial", "pending"]) {
+for (const scenario of [
+  "completed",
+  "in_progress",
+  "missing-status",
+  "silent",
+  "replaced",
+  "after-denial",
+  "pending",
+  "other-preview",
+  "replace-all",
+  "unlabelled",
+]) {
   test("unapproved edit closes the coding session and discards claimed success: " + scenario, windows, async (t) => {
+    const reasons: Record<string, RegExp> = {
+      "replace-all": /Unqualified native tool/,
+      "other-preview": /changed native tool/,
+      unlabelled: /Unexpected native tool/,
+    };
     const f = await setup(t, "coding");
     const file = join(f.workspace, "sum.js");
     writeFileSync(file, "synthetic before", { flag: "wx" });
@@ -466,7 +484,7 @@ for (const scenario of ["completed", "in_progress", "missing-status", "silent", 
     assert.equal(row().state, "closed");
     const footer = route.workbench!.footer!(row());
     assert.ok(footer?.kind === "offline");
-    assert.match(footer.title, /without approval/);
+    assert.match(footer.title, reasons[scenario] ?? /without approval/);
     assert.ok(!route.workbench!.conversation!(id, 10)?.some((item) => item.text === "claimed success"));
     assert.deepEqual(await f.request("/api/requests"), []);
     assert.ok("error" in (await route.replies!.send(id, "ping")));

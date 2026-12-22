@@ -36,6 +36,51 @@ function object(value: unknown): Record<string, unknown> | undefined {
   return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined;
 }
 
+// Unified 2.0.15 announces the model's arguments, then repeats them with its
+// own defaults. Accept only that one replacement and compare what it changes.
+function singleEdit(value: unknown) {
+  const { file_path, old_string, new_string, replace_all = false, variant = "SearchReplace", ...rest } = object(value) ?? {};
+  if (
+    Object.keys(rest).length ||
+    typeof file_path !== "string" ||
+    typeof old_string !== "string" ||
+    !old_string ||
+    typeof new_string !== "string" ||
+    new_string === old_string ||
+    replace_all !== false ||
+    variant !== "SearchReplace"
+  )
+    return;
+  return { file_path, old_string, new_string };
+}
+type SingleEdit = NonNullable<ReturnType<typeof singleEdit>>;
+
+function editShape(workspace: string, edit: SingleEdit) {
+  const file = readIdentity(workspace, edit.file_path);
+  if (!file) return;
+  try {
+    const stat = lstatSync(edit.file_path, { bigint: true });
+    return JSON.stringify([file, String(stat.mtimeNs), String(stat.size), edit]);
+  } catch {
+    return;
+  }
+}
+
+/** The client's display of an announced edit before it asks. It reports no progress and changes nothing. */
+function editPreview(update: Record<string, unknown>, edit: SingleEdit) {
+  if (update.status !== undefined || update.rawOutput !== undefined || (update.rawInput === undefined && update.content === undefined)) return false;
+  if (update.rawInput !== undefined && JSON.stringify(singleEdit(update.rawInput)) !== JSON.stringify(edit)) return false;
+  if (update.content === undefined) return true;
+  const diff = Array.isArray(update.content) && update.content.length === 1 ? object(update.content[0]) : undefined;
+  return diff?.type === "diff" && diff.path === edit.file_path && diff.oldText === edit.old_string && diff.newText === edit.new_string;
+}
+
+/** The client's own report that a declined edit did not run. The file is still compared separately. */
+function editNotRun(update: Record<string, unknown>) {
+  const reason = object(update._meta)?.toolNotRun;
+  return update.status === "failed" && update.rawOutput === undefined && (reason === "cancelled" || reason === "rejected");
+}
+
 // Compare the announced call, private permission request and final owner
 // decision. Unknown contracts never get a card or a standing grant.
 function approvedShape(mode: NativeConversation, workspace: string, call: Record<string, unknown>) {
@@ -50,26 +95,18 @@ function approvedShape(mode: NativeConversation, workspace: string, call: Record
     peerTools.some((name) => call.title === "agent_connector__" + name)
   )
     return JSON.stringify(raw);
+  if (mode !== "coding") return;
+  const tool = object(object(call._meta)?.["x.ai/tool"]);
+  const edit = singleEdit(raw);
   if (
-    mode !== "coding" ||
-    call.title !== "Edit" ||
-    raw.variant !== "Edit" ||
-    Object.keys(raw).length !== 4 ||
-    typeof raw.old_string !== "string" ||
-    !raw.old_string ||
-    typeof raw.new_string !== "string" ||
-    raw.new_string === raw.old_string
+    !edit ||
+    tool?.version !== 1 ||
+    tool.namespace !== "grok_build" ||
+    tool.name !== "search_replace" ||
+    (call.title !== "search_replace" && call.title !== "Edit `" + edit.file_path + "`")
   )
     return;
-  const file = readIdentity(workspace, raw.file_path);
-  if (file && typeof raw.file_path === "string") {
-    try {
-      const stat = lstatSync(raw.file_path, { bigint: true });
-      return JSON.stringify([file, String(stat.mtimeNs), String(stat.size), raw]);
-    } catch {
-      return;
-    }
-  }
+  return editShape(workspace, edit);
 }
 
 interface Pending {
@@ -405,13 +442,22 @@ async function connect(options: GrokOptions, offline: boolean): Promise<{ integr
         return expire("The supervised model could not be verified.");
       if (update?.sessionUpdate === "tool_call" || update?.sessionUpdate === "tool_call_update") {
         const id = update.toolCallId;
+        const promptId = object(params?._meta)?.promptId;
+        // The client omits the prompt ID on its last preview of an edit. The
+        // announced ID still binds it, since announcements end with the turn.
+        const preview =
+          conversation === "coding" &&
+          promptId === undefined &&
+          update.sessionUpdate === "tool_call_update" &&
+          update.status === undefined &&
+          announced.has(String(id));
         if (
           !interactive ||
           !active ||
           !pipe.waiting ||
           method !== "session/update" ||
           params?.sessionId !== remoteId ||
-          object(params?._meta)?.promptId !== active.promptId ||
+          (promptId !== active.promptId && !preview) ||
           typeof id !== "string" ||
           !id
         )
@@ -423,6 +469,14 @@ async function connect(options: GrokOptions, offline: boolean): Promise<{ integr
           announced.set(id, { shape, rawInput: update.rawInput, state: "announced" });
         } else {
           const tool = announced.get(id);
+          const edit = conversation === "coding" && tool ? singleEdit(tool.rawInput) : undefined;
+          if (
+            tool &&
+            edit &&
+            ((tool.state === "announced" && editPreview(update, edit)) || (tool.state === "denied" && editNotRun(update))) &&
+            editShape(workspace, edit) === tool.shape
+          )
+            return;
           if (!tool || update.rawInput !== undefined) return expire("Unknown or changed native tool.");
           if (tool.state !== "granted") return unapprovedTool();
         }
@@ -639,7 +693,7 @@ async function connect(options: GrokOptions, offline: boolean): Promise<{ integr
         kind: "permission",
         sessionId: info.sessionId,
         cwd: workspace,
-        toolName: call.title,
+        toolName: conversation === "coding" ? "Edit" : call.title,
         summary: call.title,
         ...(grant ? { alwaysRule: "read this file for this session", sessionRead: true } : {}),
         detail,
@@ -809,7 +863,8 @@ async function connect(options: GrokOptions, offline: boolean): Promise<{ integr
             // before ending or cancelling the turn. Recheck every ungranted edit.
             if (conversation === "coding") {
               for (const { state, shape, rawInput } of announced.values()) {
-                if (state !== "granted" && approvedShape(conversation, workspace, { title: "Edit", rawInput }) !== shape) return unapprovedTool();
+                const edit = singleEdit(rawInput);
+                if (state !== "granted" && (!edit || editShape(workspace, edit) !== shape)) return unapprovedTool();
               }
             }
             const result = object(raw);
