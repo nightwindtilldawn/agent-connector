@@ -6,6 +6,7 @@ import { promisify } from "node:util";
 import type { ClientAdapter } from "../client-compatibility.ts";
 import { claudeSlot, watchClaudeDiagnostics } from "./claude-diagnostics.ts";
 import {
+  antigravityDesktopServer,
   codexAppLocation,
   nativeCodexPath,
   packagedCodex,
@@ -104,5 +105,12 @@ export const clientAdapters: readonly ClientAdapter[] = [
     publisher: "Anthropic, PBC",
     product: "Claude Code",
     locate: async () => interactiveClaude(),
+  },
+  {
+    provider: "Antigravity Desktop",
+    channel: "antigravity-desktop",
+    binary: "language_server.exe",
+    publisher: "Google LLC",
+    locate: async () => antigravityDesktopServer(),
   },
 ];
