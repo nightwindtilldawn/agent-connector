@@ -2,10 +2,8 @@ import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { readFileSync, realpathSync, statSync, existsSync } from "node:fs";
 import { basename, dirname, join, isAbsolute } from "node:path";
-import { isDeepStrictEqual } from "node:util";
 import { createInterface } from "node:readline";
 import { readJsonFile, writeJsonFile } from "../json-file.ts";
-import type { NativeRetained } from "../api-types.ts";
 import { config } from "../config.ts";
 import { canonicalPath, within } from "../messaging/projects.ts";
 import { startJsonProcess, type JsonProcess } from "../quotas.ts";
@@ -16,6 +14,7 @@ import { channelConfigured, pluginInstalledAsync } from "../plugin-install.ts";
 import { claudeSessionsVerified } from "../live.ts";
 import type { ClaudeChannel } from "../claude-channel.ts";
 import { LaunchRefusal, type NativeStart } from "../native-start.ts";
+import { codexPermissions, permissionKey, permissionRows, savedAsReported } from "./codex-permissions.ts";
 import { claudeModelArguments, claudeModelOptions, claudeModels, codexModels } from "./native-models.ts";
 
 // Pass Windows profile paths, never the engine's provider overrides or Connector environment.
@@ -38,35 +37,6 @@ const codexBin = () => !process.env.AGENT_CONNECTOR_NO_CODEX_TRUST && executable
 const uuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
 const uncertain = "Could not confirm the new Codex session. Check recent sessions before creating another.";
 
-// What a started thread reports, never the configuration: Codex can apply less than its configuration asks for.
-const permissionKey = (started: any) =>
-  JSON.stringify([started.approvalPolicy, started.approvalsReviewer, started.sandbox, started.activePermissionProfile ?? null]);
-const approvals: Record<string, string> = {
-  "on-request": "Codex asks when it needs more access",
-  untrusted: "Codex asks before commands it doesn't trust",
-  "on-failure": "Codex asks after a command fails",
-  never: "Codex never asks",
-};
-function retainedRows({ approvalPolicy, approvalsReviewer, sandbox, activePermissionProfile }: any): NativeRetained[] {
-  const policy = typeof approvalPolicy === "string" ? approvalPolicy : JSON.stringify(approvalPolicy);
-  const roots: unknown[] = Array.isArray(sandbox?.writableRoots) ? sandbox.writableRoots : [];
-  const access: Record<string, string> = {
-    readOnly: "Read only",
-    workspaceWrite: "Can change files in the project" + (roots.length ? " and in " + roots.join(", ") : ""),
-    dangerFullAccess: "Full access to this computer, with no sandbox",
-  };
-  const kind = String(sandbox?.type);
-  const open = kind === "dangerFullAccess" || sandbox?.networkAccess === true || sandbox?.networkAccess === "enabled";
-  const caution = (when: boolean) => when && { caution: true as const };
-  return [
-    { label: "Approvals", value: `${approvals[policy] ?? "Custom"} (${policy})`, ...caution(policy !== "on-request" && policy !== "untrusted") },
-    ...(approvalsReviewer && approvalsReviewer !== "user" ? [{ label: "Approved by", value: String(approvalsReviewer), caution: true as const }] : []),
-    { label: "Files", value: `${access[kind] ?? "Custom"} (${kind})`, ...caution(kind !== "readOnly" && kind !== "workspaceWrite") },
-    { label: "Network", value: open ? "Allowed" : "Off", ...caution(open) },
-    ...(activePermissionProfile?.id ? [{ label: "Profile", value: String(activePermissionProfile.id) }] : []),
-  ];
-}
-
 /** The settings a thread started now would keep, from threads Codex never saves. No name, turn or settings change. */
 export async function reviewCodexThread(server: JsonProcess, root: string, model: string, recheck: () => void) {
   const failed = "Codex didn't report the settings this session would keep. Default doesn't need them.";
@@ -80,15 +50,21 @@ export async function reviewCodexThread(server: JsonProcess, root: string, model
   try {
     await request("initialize", { clientInfo: { name: "agent_connector", title: "Agent Connector", version: "0.1.0" } });
     server.send({ method: "initialized" });
-    recheck();
-    const usual = await request("thread/start", { cwd: root, ephemeral: true });
-    const chosen = await request("thread/start", { cwd: root, ephemeral: true, model });
-    for (const s of [usual, chosen])
-      if (s.thread?.ephemeral !== true || canonicalPath(s.thread.cwd) !== root || !s.approvalPolicy || typeof s.sandbox?.type !== "string") throw Error(failed);
-    if (chosen.model !== model) throw Error(failed);
+    // Each start opens the project in Codex, so each needs permission of its own.
+    const start = async (params: { model?: string }) => {
+      recheck();
+      const started = await request("thread/start", { cwd: root, ephemeral: true, ...params });
+      if (started.thread?.ephemeral !== true || canonicalPath(started.thread.cwd) !== root || (params.model && started.model !== params.model))
+        throw Error(failed);
+      const permissions = codexPermissions(started);
+      if (!permissions) throw Error("Codex reported approval or sandbox settings that can't be shown in full here. Choose Default, or set the model in Codex.");
+      return permissions;
+    };
+    const usual = await start({});
+    const chosen = await start({ model });
     if (permissionKey(usual) !== permissionKey(chosen))
       throw Error("Codex gives this model different approval or sandbox settings. Choose Default or another model.");
-    return { rows: retainedRows(chosen), key: permissionKey(chosen) };
+    return { rows: permissionRows(chosen), key: permissionKey(chosen) };
   } finally {
     server.close();
   }
@@ -124,7 +100,8 @@ export async function createCodexThread(server: JsonProcess, home: string, root:
     const started = await request("thread/start", { cwd: root, ...(model && { model }) });
     const { thread } = started;
     // Nothing is saved until the thread is named, so this refusal leaves no thread behind.
-    if (model && permissionKey(started) !== retained) {
+    const kept = model ? codexPermissions(started) : undefined;
+    if (model && (!kept || permissionKey(kept) !== retained)) {
       refusal = new LaunchRefusal("Codex's approval or sandbox settings changed since you checked them. Nothing was created. Check them again.");
       throw refusal;
     }
@@ -162,13 +139,7 @@ export async function createCodexThread(server: JsonProcess, home: string, root:
     for (const until = Date.now() + 5000; model; ) {
       const saved = blankThread(path, threadId)?.settings;
       if (saved) {
-        if (
-          saved.model !== model ||
-          !isDeepStrictEqual(saved.approval_policy, started.approvalPolicy) ||
-          (saved.active_permission_profile?.id ?? null) !== (started.activePermissionProfile?.id ?? null) ||
-          (saved.permission_profile?.type === "disabled") !== (started.sandbox?.type === "dangerFullAccess")
-        )
-          throw Error(uncertain);
+        if (saved.model !== model || !kept || !savedAsReported(saved, kept, root)) throw Error(uncertain);
         break;
       }
       if (Date.now() >= until) throw Error(uncertain);

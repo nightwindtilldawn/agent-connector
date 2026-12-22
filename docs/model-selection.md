@@ -81,9 +81,15 @@ home on Windows, the configuration said `workspace-write` while the thread ran r
 ephemeral: Codex doesn't save them, and no turn runs. Checking does start Codex in the project, so it can load the
 project's configuration and integrations, as creating the session does.
 
+Every part of the answer must be recognized. Custom permission profiles, granular approval rules, external
+sandboxes and any field Connector doesn't know can't be shown in full, so the model is refused and Default stays
+available. Extra writable folders, temporary folders, network access and an automatic approval reviewer each get
+their own line, and long paths wrap.
+
 At launch the new thread must report the same approval policy, reviewer, sandbox and profile that were shown. If not,
-the launch is refused before the thread is named, so nothing is saved. After saving, the approval policy, the
-profile and whether a sandbox applies are compared again with what Codex wrote.
+the launch is refused before the thread is named, so nothing is saved. After saving, what Codex wrote must
+match too: approval policy, reviewer, profile, network access and the exact set of writable places. Anything missing,
+unknown or different is reported as a launch to check.
 
 Exact parity with native timing is not a goal. Reopen this only for a new material risk.
 

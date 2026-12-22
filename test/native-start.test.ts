@@ -633,6 +633,12 @@ test("Codex confirms a chosen model is saved with the blank thread before report
   const thread = { id, path, ephemeral: false, turns: [], name: "Test", cwd: root };
   const kept = { approvalPolicy: "on-request", approvalsReviewer: "user", sandbox: { type: "readOnly", networkAccess: false }, activePermissionProfile: null };
   const key = JSON.stringify(Object.values(kept));
+  // As Codex 0.179.0 writes it for a read-only thread.
+  const readOnly = {
+    type: "managed",
+    file_system: { type: "restricted", entries: [{ path: { type: "special", value: { kind: "root" } }, access: "read" }] },
+    network: "restricted",
+  };
   const run = (started: string, saved: string, recheck = () => {}, now: object = kept, applied: object = {}) => {
     writeFileSync(path, meta);
     const server = scripted((m) => {
@@ -646,7 +652,7 @@ test("Codex confirms a chosen model is saved with the blank thread before report
               type: "event_msg",
               payload: {
                 type: "thread_settings_applied",
-                thread_settings: { model: saved, approval_policy: "on-request", permission_profile: { type: "managed" }, ...applied },
+                thread_settings: { model: saved, approval_policy: "on-request", approvals_reviewer: "user", permission_profile: readOnly, ...applied },
               },
             }),
         );
@@ -674,13 +680,23 @@ test("Codex confirms a chosen model is saved with the blank thread before report
   for (const now of [
     { ...kept, approvalPolicy: "never" },
     { ...kept, sandbox: { type: "dangerFullAccess" } },
+    { ...kept, approvalsReviewer: "auto_review" },
+    { ...kept, sandbox: { type: "unknown" } },
   ]) {
     const moved = run("chosen", "chosen", () => {}, now);
     await assert.rejects(moved.result, (e) => e instanceof LaunchRefusal && /Nothing was created/.test(e.message));
     assert.equal(moved.server.sent.at(-1).method, "thread/start");
   }
   // Codex saving something else than it reported is never confirmed.
-  for (const applied of [{ approval_policy: "never" }, { permission_profile: { type: "disabled" } }, { active_permission_profile: { id: ":other" } }])
+  for (const applied of [
+    { approval_policy: "never" },
+    { permission_profile: { type: "disabled" } },
+    { active_permission_profile: { id: ":other" } },
+    { permission_profile: undefined },
+    { permission_profile: { type: "unknown" } },
+    { approvals_reviewer: "auto_review" },
+    { approvals_reviewer: undefined },
+  ])
     await assert.rejects(run("chosen", "chosen", () => {}, kept, applied).result, (e) => !(e instanceof LaunchRefusal) && /confirm/.test((e as Error).message));
   // Permission withdrawn once the thread exists: no settings are written, and it isn't reported as safe to retry.
   let checks = 0;
@@ -754,6 +770,7 @@ test("reviewing a Codex model reads what a thread really keeps, saves nothing an
   const safe = run(plain);
   assert.deepEqual((await safe.result).rows, [
     { label: "Approvals", value: "Codex asks when it needs more access (on-request)" },
+    { label: "Approved by", value: "You (user)" },
     { label: "Files", value: "Read only (readOnly)" },
     { label: "Network", value: "Off" },
   ]);
@@ -769,11 +786,30 @@ test("reviewing a Codex model reads what a thread really keeps, saves nothing an
   const full = { ...plain, approvalPolicy: "never", sandbox: { type: "dangerFullAccess" } };
   assert.deepEqual((await run(full).result).rows, [
     { label: "Approvals", value: "Codex never asks (never)", caution: true },
+    { label: "Approved by", value: "You (user)" },
     { label: "Files", value: "Full access to this computer, with no sandbox (dangerFullAccess)", caution: true },
     { label: "Network", value: "Allowed", caution: true },
   ]);
   await assert.rejects(run(plain, full).result, /different approval or sandbox/);
-  await assert.rejects(run({ ...plain, sandbox: undefined }).result, /didn't report/);
+  await assert.rejects(run({ ...plain, sandbox: undefined }).result, /can't be shown in full/);
+  // Permission withdrawn while the first thread starts: the project isn't opened a second time.
+  let allowed = true;
+  const during = scripted((m) => {
+    if (!m.id) return;
+    if (m.method === "thread/start") allowed = false;
+    return { id: m.id, result: m.method === "thread/start" ? { thread: { ephemeral: true, cwd: root }, model: "usual", ...plain } : {} };
+  });
+  await assert.rejects(
+    reviewCodexThread(during.process, root, "chosen", () => {
+      if (!allowed) throw new LaunchRefusal("withdrawn");
+    }),
+    /withdrawn/,
+  );
+  assert.equal(during.sent.filter((m) => m.method === "thread/start").length, 1);
+  // An unusable first answer also stops there.
+  const unusable = run({ ...plain, sandbox: { type: "unknown", networkAccess: "unspecified" } }, plain);
+  await assert.rejects(unusable.result, /can't be shown in full/);
+  assert.equal(unusable.server.sent.filter((m) => m.method === "thread/start").length, 1);
   const refused = run(plain, plain, () => {
     throw new LaunchRefusal("withdrawn");
   });

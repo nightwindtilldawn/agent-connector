@@ -231,9 +231,9 @@ export function NewSession({ projects, initial, open }: { projects: Project[]; i
               <TextField label="Session name" value={name} disabled={submitted.current} required maxLength={80} onChange={(e) => setName(e.target.value)} />
               {review && (
                 <Notice tone={review.rows.some((r) => r.caution) ? "warning" : "info"} title={`This session will keep these ${option.name} settings`}>
-                  <StatusList>
-                    {review.rows.map((r) => (
-                      <StatusItem key={r.label} tone={r.caution ? "warning" : "neutral"} label={r.label} value={r.value} />
+                  <StatusList wrap>
+                    {review.rows.map((r, i) => (
+                      <StatusItem key={i} tone={r.caution ? "warning" : "neutral"} label={r.label} value={r.value} />
                     ))}
                   </StatusList>
                 </Notice>
