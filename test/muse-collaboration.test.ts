@@ -929,3 +929,31 @@ test("a nested session object that names another session is foreign even beside 
   await setImmediate();
   assert.equal(other.state(), "closed");
 });
+
+test("a second Stop after the host refused the cancellation returns that refusal and leaves nothing pending", async (t) => {
+  const f = await setup(t, "collaboration");
+  await journal(f);
+  f.peer.scenario.refuse = "turn/cancel";
+  const first = await f.integration.interrupt!.request(f.id);
+  assert.ok("id" in first);
+  await setImmediate();
+  assert.equal(f.integration.interrupt!.status(f.id, first.id)?.state, "refused");
+  f.peer.scenario.refuse = undefined;
+  const second = await f.integration.interrupt!.request(f.id);
+  assert.ok("id" in second);
+  await setImmediate();
+  // One cancellation per turn. The repeat is settled at once and sends nothing.
+  assert.equal(f.count("turn/cancel"), 1);
+  assert.deepEqual(f.integration.interrupt!.status(f.id, second.id), { state: "refused", reason: "Muse Code refused the cancellation." });
+  assert.equal(f.state(), "running");
+  // The turn can still end on its own, and the next turn can be stopped.
+  f.peer.finish();
+  await setImmediate();
+  assert.equal(f.state(), "idle");
+  assert.equal((await f.integration.delivery!.dispatch(f.id, { id: "journal-2", text: "second" }, { mayWake: false })).state, "queued");
+  const third = await f.integration.interrupt!.request(f.id);
+  assert.ok("id" in third);
+  await setImmediate();
+  assert.equal(f.count("turn/cancel"), 2);
+  assert.equal(f.integration.interrupt!.status(f.id, third.id)?.state, "stopped");
+});

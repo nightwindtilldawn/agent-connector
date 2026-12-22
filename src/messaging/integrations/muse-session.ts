@@ -87,6 +87,8 @@ interface Turn {
   /** An approval request that arrived before the acknowledgement. It is presented only once the turn is confirmed. */
   approval?: MspObject;
   cancelling?: true;
+  /** The host refused the one cancellation this turn gets. */
+  cancelRefused?: true;
   until: number;
   timer: ReturnType<typeof setTimeout>;
   /** This turn's text items by id. Only agent text is displayed. */
@@ -138,9 +140,13 @@ export async function scriptedMuseSession(options: MuseSessionOptions): Promise<
 
   // One cancellation per turn. Terminal evidence is the host's own completion, never this acknowledgement.
   function cancel(refused?: () => void) {
-    if (!active?.turnId || active.cancelling || !client.open) return;
-    active.cancelling = true;
-    client.request("turn/cancel", { commandId: uuidv7(), sessionId: nativeId, turnId: active.turnId }, 15_000).catch(() => refused?.());
+    const turn = active;
+    if (!turn?.turnId || turn.cancelling || !client.open) return;
+    turn.cancelling = true;
+    client.request("turn/cancel", { commandId: uuidv7(), sessionId: nativeId, turnId: turn.turnId }, 15_000).catch(() => {
+      turn.cancelRefused = true;
+      refused?.();
+    });
   }
   // An in-memory host can answer the cancellation before the pipe closes. Nothing it says after the decision to close counts.
   let closing = false;
@@ -568,6 +574,11 @@ export async function scriptedMuseSession(options: MuseSessionOptions): Promise<
         if (stop?.status.state !== "waiting") {
           const request = { id: randomUUID(), status: { state: "waiting" } as StopStatus };
           stop = request;
+          // The turn's one cancellation was already refused. Nothing more is sent, so nothing is left waiting.
+          if (active.cancelRefused) {
+            request.status = { state: "refused", reason: "Muse Code refused the cancellation." };
+            return { id: request.id };
+          }
           if (permission) options.requests?.settle(permission);
           // A refusal is final for this request. A closed pipe already settled it.
           cancel(() => {
