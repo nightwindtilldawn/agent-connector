@@ -187,6 +187,8 @@ export interface ServerOptions {
     resetAgentKey?: () => void;
     onAccessRevoked?: (subject: AccessSubject) => void;
     policy?: PolicyStore;
+    /** Each open session's tool readiness now, for the owner (src/messaging/readiness.ts). */
+    readinessView?: () => Promise<unknown>;
   };
   /** The workbench key; by default the one in the data folder (created when there's none). */
   workbenchKey?: string;

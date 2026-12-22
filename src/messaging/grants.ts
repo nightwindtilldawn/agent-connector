@@ -69,6 +69,11 @@ export interface Grant {
   inFlight: number;
   /** Replaced by a newer grant for the same relay and context; removed when its last call ends. */
   retired: boolean;
+  /**
+   * The last tool call that ran to its end and was answered under this grant. Evidence that the session's tools worked
+   * (src/messaging/readiness.ts): it ends with the grant, and nothing reads it to decide what a call may do.
+   */
+  worked?: { at: number; tool: string };
 }
 
 export interface GrantsOptions {
@@ -238,6 +243,29 @@ export class Grants {
   /** Recheck an in-flight operation without renewing its credential or recording another use. */
   active(grant: Grant, now = Date.now()): boolean {
     return this.byToken.get(grant.token) === grant && !grant.retired && now < this.expiresAt(grant);
+  }
+
+  /** Records a completed tool call on a grant that is still live. An observation: it renews nothing. */
+  observeWorked(grant: Grant, tool: string, now = Date.now()): void {
+    if (this.active(grant, now)) grant.worked = { at: now, tool };
+  }
+
+  /**
+   * The live grants as observations, for readiness: no use is recorded, nothing is renewed, and no token leaves.
+   * A grant with a call in flight counts as live, as it does for that call.
+   */
+  live(now = Date.now()): Array<Pick<Grant, "integration" | "relayId" | "contextKey" | "principal" | "issuedAt" | "usedAt" | "worked">> {
+    return [...this.byToken.values()]
+      .filter((g) => this.active(g, now))
+      .map(({ integration, relayId, contextKey, principal, issuedAt, usedAt, worked }) => ({
+        integration,
+        relayId,
+        contextKey,
+        principal,
+        issuedAt,
+        usedAt,
+        worked,
+      }));
   }
 
   /** Revokes every grant of one session ("<agent>:<id>"); returns how many. */

@@ -16,6 +16,7 @@
 //   POST /api/v1/agent/bind               x-agent-key  → a grant for the caller's session
 //   GET  /api/v1/agent/tools              x-agent-key  → the tools agents may call
 //   POST /api/v1/agent/tools/:name        x-agent-key, x-agent-grants → the tool's result
+//   POST /api/v1/agent/ready              x-agent-key  → a relay's startup report recorded (evidence only: no grant)
 //
 // Milestone 1 adds two workbench routes (workbench token) to exercise delivery:
 //   GET  /api/v1/messages                 the journal, newest first
@@ -40,6 +41,7 @@ import {
 import { keyMatches } from "./agent-key.ts";
 import type { Messenger } from "./messenger.ts";
 import { meetsTrust, sessionKey, type AgentSessionPrincipal } from "./principal.ts";
+import { attribute, catalogDigest, parseReport, READINESS, type Readiness } from "./readiness.ts";
 
 export interface AgentApiDeps {
   integrations: Integrations;
@@ -51,6 +53,8 @@ export interface AgentApiDeps {
   projects: Projects;
   tools: AgentTools;
   messenger: Messenger;
+  /** Relay startup reports (src/messaging/readiness.ts). Without it the route answers 404 and relays stay quiet. */
+  readiness?: Readiness;
   agentKey: () => string;
   readBody: (req: IncomingMessage) => Promise<any>;
   json: (res: ServerResponse, status: number, body: unknown) => void;
@@ -97,6 +101,22 @@ async function admitted(
   if (!integration.sessions) return { ok: false, reason: `${integration.id} sessions can't take part in messaging.` };
   const eligible = await integration.sessions.eligibility(principal.sessionId, anchor);
   return eligible.ok ? { ok: true, session: eligible.session } : eligible;
+}
+
+/**
+ * The tools a relay of `integration` is given before it binds: the catalog, narrowed by declarations. With no
+ * integration (a legacy relay), only what every integration declares. Advisory: each call is decided when made.
+ */
+export function listedTools(tools: AgentTools, integrations: Integrations, integration: AgentIntegration | undefined, privateMemory?: AgentIntegration) {
+  const scopes = integration ? [integration] : integrations.all().filter((i) => i.identity);
+  return tools
+    .list()
+    .filter(
+      (t) =>
+        scopes.length > 0 &&
+        scopes.every((i) => toolAllowed(i, t.name)) &&
+        (!privateMemory || !toolAllowed(privateMemory, t.name) || integration === privateMemory),
+    );
 }
 
 /** Seconds to wait after a check that couldn't be made now (at least one). */
@@ -211,19 +231,53 @@ export async function handleAgentApi(req: IncomingMessage, res: ServerResponse, 
         return true;
       }
       // Pre-bind discovery carries no authority. Legacy relays get only the common catalog.
-      const scopes = integration ? [integration] : integrations.all().filter((i) => i.identity);
-      const listed = tools
-        .list()
-        .filter(
-          (t) =>
-            scopes.length > 0 &&
-            scopes.every((i) => toolAllowed(i, t.name)) &&
-            (!privateMemory || !toolAllowed(privateMemory, t.name) || integration === privateMemory),
-        );
+      const listed = listedTools(tools, integrations, integration, privateMemory);
       // Instructions describe only the tools listed here, so the private memory relay gets none of the others'.
       const instructions = tools.instructions(listed.map((t) => t.name));
-      json(res, 200, { tools: listed, ...(instructions && { instructions }) });
+      // The digest names this exact list, so a relay can say later which list it gave its client.
+      json(res, 200, { tools: listed, catalog: catalogDigest(listed), ...(instructions && { instructions }) });
 
+      return true;
+    }
+
+    if (method === "POST" && path === "/api/v1/agent/ready") {
+      const readiness = deps.readiness;
+      if (!readiness) {
+        json(res, 404, { error: "Readiness reports aren't taken here." });
+        return true;
+      }
+      const body = await deps.readBody(req);
+      const report = parseReport(body);
+      // Only the integrations that take part in messaging: the private memory transport reports nothing.
+      const integration = typeof body?.integration === "string" ? integrations.get(body.integration) : undefined;
+      if (typeof report === "string" && report !== "closed") {
+        json(res, 400, { error: report });
+        return true;
+      }
+      if (!integration?.identity) {
+        json(res, 400, { error: "No readiness is kept for this integration." });
+        return true;
+      }
+      if (report === "closed") {
+        readiness.close(body.integration, body.relayId);
+        json(res, 200, { ok: true });
+        return true;
+      }
+      const record = readiness.report(report);
+      if (!record) {
+        send(res, json, {
+          status: 429,
+          body: { error: "Too many relays are reporting: try again later.", retryAfterMs: READINESS.heartbeatMs },
+          retryAfterMs: READINESS.heartbeatMs,
+        });
+        return true;
+      }
+      // A report carries no `_meta`: only the relay's own connection and environment can name a session. The same
+      // resolver a bind uses decides, under a rate limit of the reports' own. It issues nothing and admits nothing.
+      const context = contextOf(req, { integration: report.integration, envSessionId: report.envSessionId ?? undefined });
+      if (typeof context !== "string") await attribute(record, integration, context, () => readiness.mayResolve(integration.id, report.relayId));
+      // The current list's digest lets the relay tell its client when the list it advertised is no longer current.
+      json(res, 200, { ok: true, heartbeatMs: READINESS.heartbeatMs, catalog: catalogDigest(listedTools(tools, integrations, integration, privateMemory)) });
       return true;
     }
 
@@ -466,6 +520,8 @@ export async function handleAgentApi(req: IncomingMessage, res: ServerResponse, 
         res.once("finish", () => report("handed"));
         res.once("close", () => report("unknown"));
       }
+      // The tool ran to its end and is answered: the session's tools worked. An observation on the grant, nothing more.
+      grants.observeWorked(grant, tool.name);
       json(res, 200, { result });
       return true;
     }

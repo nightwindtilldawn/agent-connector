@@ -5,6 +5,10 @@
 // everything. It never holds the workbench token. Grants and the relay's
 // memory channel live only inside this process.
 //
+// It also tells the engine, unasked, how far its client's MCP startup got (started, initialized, listed) and
+// repeats that on a timer. Those reports are observations for the engine's readiness view: they carry no grant,
+// need no tool call and no model turn, and nothing the engine allows depends on them.
+//
 //   node src/relay/relay.ts --client <integration> [--session-env <VARIABLE>]
 //
 // --client names the integration the relay was installed for; --session-env
@@ -56,6 +60,15 @@ const BIND_WAIT_MS = 10_000;
 
 /** How long the relay waits at start for the engine's instructions (twice, with the retry). */
 const STARTUP_READ_MS = 1500;
+/**
+ * Readiness reports: how long one may take (the engine may look up the relay's client process while it answers),
+ * how long the last one may hold up the relay's exit, and the bounds on the engine's requested interval.
+ */
+const REPORT_MS = 5000;
+const CLOSED_REPORT_MS = 1500;
+const HEARTBEAT_MS = { default: 30_000, min: 1000, max: 120_000, unsupported: 10 * 60_000 };
+
+export type RelayPhase = "started" | "initialized" | "listed";
 /** The longest instructions the relay passes on. */
 const MAX_INSTRUCTIONS = 1000;
 
@@ -71,6 +84,8 @@ export class RelayClient {
   /** One grant per call context (the engine names the context in its answer), oldest first. */
   private readonly grants = new Map<string, string>();
   private engine: Engine | null = null;
+  /** The tool list last given to the client, and the engine's digest of it. */
+  private advertised: { names: string[]; catalog: string } | null = null;
 
   constructor(options: RelayOptions, env: NodeJS.ProcessEnv = process.env) {
     this.options = options;
@@ -142,7 +157,37 @@ export class RelayClient {
 
   async listTools(): Promise<Array<{ name: string; description: string; inputSchema: Record<string, unknown> }>> {
     const r = await this.request("/api/v1/agent/tools", { method: "GET" });
-    return r.status === 200 && Array.isArray(r.body?.tools) ? r.body.tools : [];
+    const tools = r.status === 200 && Array.isArray(r.body?.tools) ? r.body.tools : [];
+    // Only a list the engine named can be reported as advertised: an engine that sends no digest gets no claim.
+    this.advertised =
+      r.status === 200 && typeof r.body?.catalog === "string" ? { names: tools.map((t: { name: unknown }) => String(t.name)), catalog: r.body.catalog } : null;
+    return tools;
+  }
+
+  /**
+   * Tells the engine where this relay's MCP startup stands. Best effort and brief: an engine that isn't there, or
+   * doesn't take reports, changes nothing for the client. Returns when to report next, and whether the engine's
+   * tool list is no longer the one this relay advertised.
+   */
+  async ready(phase: RelayPhase | "closed", client?: { name?: string; version?: string }): Promise<{ nextMs: number | null; listChanged: boolean }> {
+    const body = {
+      integration: this.options.client,
+      relayId: this.relayId,
+      envSessionId: this.options.sessionEnv ? this.env[this.options.sessionEnv] : undefined,
+      phase,
+      ...(client?.name && { client: { name: client.name, version: client.version ?? "" } }),
+      ...(phase === "listed" && this.advertised && { tools: this.advertised.names, catalog: this.advertised.catalog }),
+    };
+    const r = await this.request("/api/v1/agent/ready", { method: "POST", body, timeoutMs: phase === "closed" ? CLOSED_REPORT_MS : REPORT_MS });
+    if (r.status === 200) {
+      const asked = Number(r.body?.heartbeatMs);
+      const nextMs = Number.isFinite(asked) && asked > 0 ? Math.min(HEARTBEAT_MS.max, Math.max(HEARTBEAT_MS.min, asked)) : HEARTBEAT_MS.default;
+      // Also when nothing could be advertised (the engine was away when the client listed): there is a list now.
+      return { nextMs, listChanged: phase === "listed" && typeof r.body?.catalog === "string" && r.body.catalog !== this.advertised?.catalog };
+    }
+    // This integration keeps no readiness: stop. An engine without the route (an older one) is asked again, rarely.
+    if (r.status === 400) return { nextMs: null, listChanged: false };
+    return { nextMs: r.status === 404 ? HEARTBEAT_MS.unsupported : HEARTBEAT_MS.default, listChanged: false };
   }
 
   /**
@@ -211,15 +256,91 @@ export class RelayClient {
   }
 }
 
+/**
+ * Reports a relay's MCP lifecycle to the engine as it happens, then on a timer, until closed. One report runs at a
+ * time and each carries the whole current state, so a lost or late one is corrected by the next. When the engine's
+ * tool list is no longer the one the client was given (it changed, or the engine was away when the client listed and
+ * it was given none), the client is told once per listing (MCP's list_changed), so it asks again.
+ */
+export function reportReadiness(client: RelayClient, server: Pick<Server, "getClientVersion" | "sendToolListChanged">) {
+  let phase: RelayPhase = "started";
+  let timer: NodeJS.Timeout | undefined;
+  let closed = false;
+  let running: Promise<void> | undefined;
+  let dirty = false;
+  /** Whether the client was already told that the list it last asked for is out of date. */
+  let told = false;
+  let closing: Promise<void> | undefined;
+  async function send() {
+    let nextMs: number | null = null;
+    do {
+      dirty = false;
+      const result = await client.ready(phase, server.getClientVersion());
+      if (closed) return;
+      nextMs = result.nextMs;
+      if (result.listChanged && !told) {
+        told = true;
+        server.sendToolListChanged().catch(() => {});
+      }
+    } while (dirty);
+    if (nextMs !== null) {
+      timer = setTimeout(report, nextMs);
+      timer.unref();
+    }
+  }
+  function report(): Promise<void> {
+    if (closed) return Promise.resolve();
+    if (running) {
+      dirty = true; // the report in flight is followed by one with the newer state
+      return running;
+    }
+    clearTimeout(timer);
+    running = send()
+      .catch(() => {})
+      .finally(() => {
+        running = undefined;
+      });
+    return running;
+  }
+  return {
+    /** Reports the current state now (the timer's own step). */
+    beat: report,
+    /** The phase only advances: one connection is initialized once. */
+    reached(next: RelayPhase) {
+      if (RELAY_ORDER.indexOf(next) > RELAY_ORDER.indexOf(phase)) phase = next;
+      if (next === "listed") told = false; // the client just asked: what it holds is a new listing
+      return report();
+    },
+    /** Says the client went away; a second call waits for the first. */
+    close() {
+      closing ??= (async () => {
+        closed = true;
+        clearTimeout(timer);
+        await running;
+        await client.ready("closed");
+      })();
+      return closing;
+    },
+  };
+}
+const RELAY_ORDER: RelayPhase[] = ["started", "initialized", "listed"];
+
 export function relayServer(
   client: RelayClient,
   context: (meta: Record<string, unknown> | undefined) => Record<string, unknown> | undefined = (meta) => meta,
   instructions?: string,
+  lifecycle?: { listed(): void },
 ) {
-  const server = new Server({ name: "agent-connector", version: "0.1.0" }, { capabilities: { tools: {} }, ...(instructions && { instructions }) });
-  server.setRequestHandler(ListToolsRequestSchema, async () => ({
-    tools: (await client.listTools()) as any,
-  }));
+  const server = new Server(
+    { name: "agent-connector", version: "0.1.0" },
+    // Only a relay that reports its lifecycle ever sends list_changed, so only it says it may.
+    { capabilities: { tools: lifecycle ? { listChanged: true } : {} }, ...(instructions && { instructions }) },
+  );
+  server.setRequestHandler(ListToolsRequestSchema, async () => {
+    const tools = (await client.listTools()) as any;
+    lifecycle?.listed();
+    return { tools };
+  });
   server.setRequestHandler(CallToolRequestSchema, async (request) => {
     const { name, arguments: args, _meta } = request.params as { name: string; arguments?: Record<string, unknown>; _meta?: Record<string, unknown> };
     const r = await client.call(name, args ?? {}, context(_meta));
@@ -233,8 +354,23 @@ export async function runRelay(options: RelayOptions) {
   if (options.client === "claude-memory" && ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"].some((key) => !!process.env[key])) {
     throw Error("The private memory relay cannot start with provider credentials.");
   }
-  const client = new RelayClient(options);
-  await relayServer(client, undefined, await client.instructions()).connect(new StdioServerTransport());
+  const { readiness } = await serveRelay(new RelayClient(options), new StdioServerTransport());
+  // A stdio client that goes away ends the relay's input, which the transport doesn't report as a close. The one
+  // brief report is all that keeps the process from ending at once; unsent, the engine's own time limit covers it.
+  process.stdin.once("end", () => void readiness.close());
+}
+
+/** Serves one MCP client over `transport`, telling the engine how far that client's startup got. */
+export async function serveRelay(client: RelayClient, transport: Parameters<Server["connect"]>[0]) {
+  let readiness: ReturnType<typeof reportReadiness> | undefined;
+  const server = relayServer(client, undefined, await client.instructions(), { listed: () => void readiness?.reached("listed") });
+  readiness = reportReadiness(client, server);
+  server.oninitialized = () => void readiness?.reached("initialized");
+  // The client went away: say so, briefly, and let the process end as it did before.
+  server.onclose = () => void readiness?.close();
+  await server.connect(transport);
+  void readiness.reached("started");
+  return { server, readiness };
 }
 
 if (import.meta.main) {
