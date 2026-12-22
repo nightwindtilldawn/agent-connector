@@ -1,16 +1,52 @@
 import { randomUUID } from "node:crypto";
-import { antigravitySessions, desktopConfirmation } from "./agents/antigravity.ts";
+import { antigravityDb, antigravitySessions, desktopConfirmation } from "./agents/antigravity.ts";
+import { antigravityDesktopServer, antigravityHelper } from "./agents/native-locations.ts";
+import type { AntigravityChannel } from "./antigravity-channel.ts";
+import { pinInstallation } from "./windows-installation.ts";
 import type { ReplyStatus } from "./claude-channel.ts";
 import type { WorkbenchReplies } from "./messaging/integration.ts";
 
-// Required evidence from a scripted Desktop peer. The installed helper
-// cannot currently attest either native message identity or terminal idle.
+type OwnerCheck = (session: string) => boolean;
+
+// The current installed helper can return candidate IDs, never terminal idle.
 export interface DesktopPeer {
   index: string;
-  authorized(session: string): boolean;
+  authorized(session: string, ownerCurrent?: OwnerCheck): boolean;
   turnActive(session: string): boolean | "unknown";
-  submit(session: string, prompt: string, text: string): void;
+  submit(session: string, prompt: string, text: string, ownerCurrent?: OwnerCheck): void;
   receipt(session: string, prompt: string): { session: string; prompt: string; message: string; finished: boolean } | undefined;
+}
+
+// Select the installed copies once per registration. A heartbeat is a
+// compatibility hint only. It cannot qualify an image, account or turn.
+export function installedDesktopPeer(channel: AntigravityChannel, billingCurrent: () => boolean): DesktopPeer {
+  const pin = (locate: () => string) =>
+    pinInstallation(() => {
+      const path = locate();
+      return /^[a-z]:\\/i.test(path) ? path : undefined;
+    });
+  const worker = pin(antigravityHelper);
+  const server = pin(antigravityDesktopServer);
+  const index = antigravityDb();
+  const current = () => worker.current() && server.current() && index === antigravityDb() && channel.matches(worker.exe, server.exe);
+  function authorized(session: string, ownerCurrent?: OwnerCheck) {
+    return ownerCurrent?.(session) === true && billingCurrent() && current() && channel.canReach(session);
+  }
+  function turnActive(_session: string): boolean | "unknown" {
+    // Neither stdout nor the heartbeat reports conversation-specific idle.
+    return "unknown";
+  }
+  return {
+    index,
+    authorized,
+    turnActive,
+    submit(session, prompt, text, ownerCurrent) {
+      if (!authorized(session, ownerCurrent) || turnActive(session) !== false) throw Error("Desktop handoff blocked.");
+      const result = channel.leave(session, text, prompt);
+      if ("error" in result || result.id !== prompt) throw Error("Desktop handoff unconfirmed.");
+    },
+    receipt: (session, prompt) => (current() ? channel.candidate(session, prompt) : undefined),
+  };
 }
 
 const unconfirmed = "Delivery unconfirmed. Check the conversation in Antigravity. This session is blocked until the engine restarts.";
@@ -23,7 +59,7 @@ type Attempt = {
 
 // No delayed queue. Check authority at synchronous handoff. An ambiguous
 // attempt blocks the conversation even after the confirmation window ends.
-export function desktopReplies(peer: DesktopPeer, current: (session: string) => boolean, clock = () => performance.now()) {
+export function desktopReplies(peer: DesktopPeer, current: (session: string, ownerCurrent?: OwnerCheck) => boolean, clock = () => performance.now()) {
   const pending = new Map<string, Attempt>();
   function observe(session: string, attempt: Attempt) {
     const { status, deadline } = attempt;
@@ -57,7 +93,7 @@ export function desktopReplies(peer: DesktopPeer, current: (session: string) => 
   }
   const receipts = new Map<string, { session: string; attempt: Attempt }>();
   const replies: WorkbenchReplies = {
-    send(session, text) {
+    send(session, text, _billingId, ownerCurrent) {
       const words = text.trim();
       if (!words || /^[/@!]/.test(words) || text.includes("\0") || text.length > 8000 || !/^[\w-]{1,128}$/.test(session))
         return { error: "Invalid Desktop conversation or reply." };
@@ -66,7 +102,7 @@ export function desktopReplies(peer: DesktopPeer, current: (session: string) => 
         if (!antigravitySessions(1, session, peer.index).length || turnActive(session) !== false)
           return { error: "The Desktop conversation is busy or its state is unavailable." };
         const confirm = desktopConfirmation(session, peer.index, words);
-        if (!confirm || peer.turnActive(session) !== false || !current(session))
+        if (!confirm || peer.turnActive(session) !== false || !current(session, ownerCurrent))
           return { error: "Desktop owner authorization or conversation evidence is unavailable." };
         const attempt: Attempt = { status: { id, state: "taken" }, deadline: clock() + 15000, confirm };
         pending.set(session, attempt);
@@ -75,7 +111,7 @@ export function desktopReplies(peer: DesktopPeer, current: (session: string) => 
         return { error: "Desktop conversation evidence is unavailable." };
       }
       try {
-        peer.submit(session, id, words);
+        peer.submit(session, id, words, ownerCurrent);
       } catch {} // May already have been accepted. Observe exactly this attempt.
       return { id };
     },

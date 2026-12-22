@@ -31,8 +31,8 @@ test("a new provider qualifies passive operations and a separately requested ver
   assert.ok(rows.every((row) => row.validUntil !== null && row.evidence && !JSON.stringify(row).includes("mock")));
 });
 
-test("engine shutdown cancels pending package discovery and measurement before waiting for cleanup", async (t) => {
-  for (const step of ["lookup", "measurement"]) {
+test("engine shutdown cancels pending package discovery, drive qualification and measurement before waiting for cleanup", async (t) => {
+  for (const step of ["lookup", "volume", "measurement"]) {
     const f = sample(t);
     const started = Promise.withResolvers<void>();
     let closed = false;
@@ -47,6 +47,12 @@ test("engine shutdown cancels pending package discovery and measurement before w
       f.adapter.locate = async (signal) => {
         await pending(signal);
         return undefined;
+      };
+    else if (step === "volume")
+      f.checks.parent = async (_dir, signal) => {
+        assert.ok(signal);
+        await pending(signal);
+        throw Error("stopped");
       };
     else
       f.checks.measure = async (_exe, _use, signal) => {

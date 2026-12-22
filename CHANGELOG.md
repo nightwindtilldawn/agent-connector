@@ -18,6 +18,34 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Added
 
+- **Muse Code, offline only** ([docs/muse.md](docs/muse.md)). A passive `muse-native` client adapter with signed-file checks
+  and no version contract. An MSP wire client. A read-only history source and a scripted owner session behind the
+  existing native session launcher with its own Provider Managed billing row, plus session-level peer delivery and one
+  reviewed file edit. Everything runs against a scripted in-memory host. The engine registers none of it beyond the
+  passive file check, and nothing installs, starts or signs in to Muse Code. A process launcher for the MSP host
+  (allowlisted environment, private data folder, kill-on-close job, start timeout, fail-closed exit) runs only a test
+  program and is not registered in the engine. Tests pin what Settings shows for a missing, present and qualified
+  installation through the shared lifecycle. A [research note](docs/muse-identity.md) compares what Muse Code documents
+  with the per-call attribution requirement and records what an account reader could read. Nothing is built from it.
+
+- **Muse Code offline follow-up** ([docs/muse.md](docs/muse.md)). Still scripted only, and still not registered in the engine.
+  - A Muse turn now ends at the prompt window the shared launcher passes, in place of a fixed 30 seconds. A window
+    that is not a whole number of milliseconds above zero and at most ten minutes is refused before anything opens.
+  - Host notifications are placed by an explicit list taken from the 1.5 reference. Six status and usage notices are
+    ignored. Account, approval, permission, tool, plugin and session notices close the session with their own reason,
+    and so does any name that is not listed. The owner and collaboration modes now also close on the host's approval
+    notices, which were ignored before.
+  - A Muse session is created only when the host's `account/read` reports the owner-stated account through a stored
+    sign-in. A different, partial, malformed, refused or missing answer creates no session, and any later
+    `account/changed` closes it. The answer is compared and not kept. A matching account opens nothing by itself.
+  - A measurement of a Muse Code image for the process launcher: the signed file is verified and hashed without
+    being executed, and the result stops being current when the file, its folder, the private home or the workspace
+    changes. It expects no release, digest or version and grants nothing. No vendor-signed file has been measured:
+    the tests accept only the test program, with the signer's name supplied by the test.
+    The process launcher refuses a measurement made for another workspace.
+
+- [Grok Build session selection](experiments/grok-acp/after-first-exchange.md), offline only. Separate reviews and desktop permissions for owner conversations, agent collaboration and coding. All three remain disabled in the product.
+
 - **Grok sign-in through Cursor.** Unified Grok 2.0.15 signs in through Cursor. The supervised Grok trial
   now accepts that login in its exact measured form, and checks the sign-in before using its single
   attempt. Only a confirmed personal account is accepted. That login ignores the configured retry limit,
@@ -500,6 +528,11 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Changed
 
+- Added offline coverage for a disabled [one-message Desktop probe](docs/antigravity-desktop-probe.md).
+  It requires a fresh owner statement for the selected conversation. No live controls are enabled.
+- The Antigravity Desktop helper now refuses missing or changed executable paths and no longer
+  searches PATH for `agentapi.exe`. It reports a possible message identifier separately from
+  confirmed delivery. The installed route remains disabled pending [supervised qualification](docs/antigravity-desktop-probe.md).
 - Antigravity Desktop no longer advertises peer delivery or suggests installing a helper to enable replies.
   A successful helper command now counts as unconfirmed, including receipts from older helper copies.
 
@@ -563,6 +596,12 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 - Task cards no longer list an empty line, or count a note, for a completion proposed without one. The role
   pickers name a session as the rest of the Workbench does (#141).
+
+- Native startup checks on Windows now share a cancellable drive check. Cancelling one
+  check leaves other callers running, and a cancelled result cannot qualify a drive.
+
+- The Grok process launcher refuses overlapping starts. Stop waits for an in-progress
+  start to finish cleaning up, and an unconfirmed cleanup can be retried.
 
 - The disabled Grok collaboration mode now recognizes how Unified 2.0.15 really calls Connector's messaging tools. Each call
   still needs its own approval. An [offline check](experiments/grok-acp/after-first-exchange.md#messages-to-other-agents) covers it.

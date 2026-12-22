@@ -1,10 +1,20 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import type { DesktopPeer } from "../src/antigravity-replies.ts";
+import { installedDesktopPeer, type DesktopPeer } from "../src/antigravity-replies.ts";
+import { AntigravityChannel } from "../src/antigravity-channel.ts";
+import { desktopProbe, idleStatement, probeText } from "../src/antigravity-probe.ts";
+import { AuditLog } from "../src/messaging/audit.ts";
+import { BindLimiter, Grants } from "../src/messaging/grants.ts";
+import { AgentAccess } from "../src/messaging/access.ts";
+import { Projects } from "../src/messaging/projects.ts";
+import { AgentTools } from "../src/messaging/agent-tools.ts";
+import { Messenger } from "../src/messaging/messenger.ts";
+import { antigravityDesktopServer, antigravityHelper } from "../src/agents/native-locations.ts";
+import { workbenchIntegrations } from "../src/messaging/integrations/index.ts";
 import { test, type TestContext } from "node:test";
 import { clientAdapters } from "../src/agents/client-adapters.ts";
 import { Billing } from "../src/billing.ts";
@@ -69,7 +79,7 @@ function fixture(t: TestContext) {
   const policy = new Billing(db);
   const sent: string[] = [];
   const scope = { current: (id: string): boolean => id === "one" };
-  const dir = mkdtempSync(join(tmpdir(), "desktop-owner-"));
+  const dir = realpathSync.native(mkdtempSync(join(tmpdir(), "desktop-owner-")));
   const index = join(dir, "conversation_summaries.db");
   const history = new DatabaseSync(index);
   t.after(() => {
@@ -329,8 +339,7 @@ for (const failure of [
   });
 }
 
-test("Desktop HTTP exchange stays owner-only across revocation, preserves history, statistics and index refresh", { timeout: 12000 }, async (t) => {
-  const f = fixture(t);
+async function desktopHttp(t: TestContext, f: ReturnType<typeof fixture>, integrations = f.integrations) {
   const old = { ...config };
   const homes = { ANTIGRAVITY_HOME: f.dir, GROK_BOT_DIR: join(f.dir, "empty") };
   const previous = Object.entries(homes).map(([name]) => [name, process.env[name]] as const);
@@ -346,12 +355,24 @@ test("Desktop HTTP exchange stays owner-only across revocation, preserves histor
   t.mock.timers.enable({ apis: ["setInterval"] });
   const engine = new Engine(f.db, []);
   const port = await freePort();
+  const agentKey = randomUUID();
+  const projects = new Projects(f.db),
+    access = new AgentAccess(f.db);
   const server = startServer({
     db: f.db,
     port,
     engine,
     requests: new Requests(),
-    integrations: f.integrations,
+    integrations,
+    messaging: {
+      agentKey: () => agentKey,
+      grants: new Grants(),
+      bindLimiter: new BindLimiter(),
+      projects,
+      access,
+      tools: new AgentTools(),
+      messenger: new Messenger(f.db, integrations, { projects, access }),
+    },
     webDir: f.dir,
     dataDir: f.dir,
     workbenchKey: WORKBENCH_KEY,
@@ -374,6 +395,12 @@ test("Desktop HTTP exchange stays owner-only across revocation, preserves histor
   const browser = { cookie: pair.headers.get("set-cookie")!.split(";")[0], "x-workbench-bind": bind };
   const key = "antigravity:one";
   const path = "/api/sessions/" + encodeURIComponent(key);
+  return { call, browser, key, path, engine, agentKey };
+}
+
+test("Desktop HTTP exchange stays owner-only across revocation, preserves history, statistics and index refresh", { timeout: 12000 }, async (t) => {
+  const f = fixture(t);
+  const { call, browser, key, path, engine, agentKey } = await desktopHttp(t, f);
   const send = () => call(path + "/reply", { text: "hello" });
   const open = async () => (await call(path)).json();
   assert.equal((await send()).status, 409);
@@ -385,14 +412,43 @@ test("Desktop HTTP exchange stays owner-only across revocation, preserves histor
   f.history.exec("DELETE FROM conversation_summaries WHERE conversation_id='antigravityx'");
   for (const suffix of ["", "/conversation"]) assert.equal((await call(path + suffix, undefined, browser)).status, 404);
   assert.equal((await call(path + "/reply", { text: "hello" }, browser)).status, 403);
+  assert.equal((await call("/api/v1/agent/tools", undefined, { "x-agent-key": agentKey })).status, 200);
+  assert.equal((await call(path + "/reply", { text: "hello" }, { "x-agent-key": agentKey })).status, 401);
   assert.equal((await call("/api/sessions/antigravity%3Atwo/reply", { text: "hello" })).status, 409);
   assert.deepEqual(f.sent, []);
   const sessions = await (await call("/api/sessions")).json();
   assert.equal(sessions.length, 2);
   assert.equal((await open()).reply.kind, "composer");
   assert.deepEqual(await (await call(path + "/conversation")).json(), []);
+  // Change the registration while the send is inside its authorization check.
+  // The request must lose its authority before it can reach submit.
+  let lostOwner: boolean | undefined;
+  f.peer.authorized = (session, check) => {
+    if (!check?.(session)) return false;
+    const source = f.route.workbench!;
+    source.desktopOnly = false;
+    try {
+      lostOwner = !check(session);
+      return !lostOwner;
+    } finally {
+      source.desktopOnly = true;
+    }
+  };
+  assert.equal((await send()).status, 409);
+  assert.equal(lostOwner, true);
+  assert.deepEqual(f.sent, []);
+  f.peer.authorized = (session, check) => f.scope.current(session) && check?.(session) === true;
+  let requestOwner: ((session: string) => boolean) | undefined;
+  const submit = f.peer.submit;
+  f.peer.submit = (session, prompt, text, check) => {
+    requestOwner = check;
+    if (!check?.(session) || check("two")) return;
+    submit(session, prompt, text);
+  };
   const sent = await send();
   assert.equal(sent.status, 200);
+  assert.ok(requestOwner);
+  assert.equal(requestOwner("one"), false);
   const { id } = await sent.json();
   const receipt = path + "/reply/" + id;
   assert.equal((await call(receipt, undefined, browser)).status, 404);
@@ -435,4 +491,261 @@ test("Desktop HTTP exchange stays owner-only across revocation, preserves histor
     .run(key);
   assert.equal(stats(f.db, [0, 2000]).sessions[key].title, "Example");
   assert.equal((await open()).tokens.total, 3);
+});
+
+function installedFixture(t: TestContext) {
+  const f = fixture(t);
+  for (const name of ["ANTIGRAVITY_HOME", "ANTIGRAVITY_CONFIG_DIR", "LOCALAPPDATA"]) {
+    const prev = process.env[name];
+    process.env[name] = f.dir;
+    t.after(() => {
+      if (prev === undefined) delete process.env[name];
+      else process.env[name] = prev;
+    });
+  }
+  const helper = antigravityHelper(),
+    server = antigravityDesktopServer();
+  const channel = new AntigravityChannel(f.dir, 60_000);
+  const writeImages = () => {
+    for (const path of [helper, server]) {
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, "disposable synthetic file, never executed");
+    }
+  };
+  const workerId = randomUUID();
+  const signal = (extra: object = {}) =>
+    writeFileSync(join(f.dir, "sidecar.json"), JSON.stringify({ at: Date.now(), helper, server, workerId, promptReceipts: true, ...extra }));
+  return { f, helper, server, channel, workerId, signal, writeImages };
+}
+
+test("installed Desktop peer requires explicit registration and pinned paths, and unknown turns never reach the queue", {
+  skip: process.platform !== "win32",
+}, async (t) => {
+  const { f, helper, server, channel, signal, writeImages } = installedFixture(t);
+  const register = (requested = true) =>
+    workbenchIntegrations(f.db, { antigravity: channel, ...(requested && { antigravityOwnerReplies: true as const }) }).get("antigravity")!;
+  assert.equal(register().billing?.providerManaged, undefined);
+  f.change("antigravity", true);
+  assert.equal(register().billing?.providerManaged, undefined);
+  f.change(desktop, true);
+  assert.equal(register().billing?.providerManaged, undefined);
+  writeImages();
+  signal();
+  assert.equal(register(false).billing?.providerManaged, undefined);
+  const route = register();
+  assert.equal(route.billing?.provider, desktop);
+  assert.equal(route.workbench?.desktopOnly, true);
+  assert.equal(route.delivery, undefined);
+  const revision = f.policy.providerRevision(desktop, route.billing);
+  assert.ok(revision !== undefined);
+  const create = () => installedDesktopPeer(channel, () => revision === f.policy.providerRevision(desktop, route.billing));
+  const peer = create();
+  const owner = (session: string) => session === "one";
+  assert.equal(peer.authorized("one"), false);
+  assert.equal(peer.authorized("two", owner), false);
+  assert.equal(peer.authorized("one", owner), true);
+  for (const extra of [{ promptReceipts: false }, { at: 1 }, { server: helper }, { helper: server }, { at: Date.now() + 60000 }]) {
+    signal(extra);
+    assert.equal(peer.authorized("one", owner), false);
+  }
+  signal();
+  assert.equal(peer.turnActive("one"), "unknown");
+  assert.throws(() => peer.submit("one", randomUUID(), "blocked", owner), /blocked/);
+  assert.ok("error" in (await route.replies!.send("one", "blocked", undefined, owner)));
+  assert.equal(existsSync(join(f.dir, "prompts")), false);
+  const prompt = randomUUID();
+  const message = randomUUID();
+  const at = Date.now();
+  mkdirSync(join(f.dir, "prompts", "one"), { recursive: true });
+  writeFileSync(
+    join(f.dir, "prompts", "one", prompt + ".json"),
+    JSON.stringify({ session: "one", id: prompt, prompt, message, takenAt: at, submittedAt: at, expiresAt: at + 60000, finished: false }),
+  );
+  assert.deepEqual(peer.receipt("one", prompt), { session: "one", prompt, message, finished: false });
+  assert.equal(peer.receipt("two", prompt), undefined);
+  assert.equal(peer.turnActive("one"), "unknown");
+  writeFileSync(server, "changed");
+  assert.equal(peer.authorized("one", owner), false);
+  assert.equal(peer.receipt("one", prompt), undefined);
+  const second = create();
+  assert.equal(second.authorized("one", owner), true);
+  writeFileSync(helper, "changed");
+  assert.equal(second.authorized("one", owner), false);
+  const third = create();
+  assert.equal(third.authorized("one", owner), true);
+  f.change(desktop, false);
+  assert.equal(third.authorized("one", owner), false);
+  f.change(desktop, true);
+  assert.equal(third.authorized("one", owner), false);
+});
+
+const fixedRequest = { text: probeText, attestation: idleStatement };
+
+function probeFixture(t: TestContext) {
+  const setup = installedFixture(t);
+  const { f, channel, signal, writeImages } = setup;
+  writeImages();
+  signal();
+  const register = (session = "one") => workbenchIntegrations(f.db, { antigravity: channel, antigravityOwnerReplies: { probe: session } });
+  f.change("antigravity", true);
+  assert.equal(register().get("antigravity")!.replies!.ownerStatement, undefined);
+  f.change(desktop, true);
+  const integrations = register();
+  const route = integrations.get("antigravity")!;
+  assert.equal(route.replies!.ownerStatement, idleStatement);
+  assert.equal(route.workbench?.desktopOnly, true);
+  assert.equal(route.delivery, undefined);
+  assert.equal(route.identity, undefined);
+  const audit = () => new AuditLog(f.db).recent().filter((a) => a.action.startsWith("desktop-probe"));
+  return { ...setup, register, integrations, route, audit };
+}
+
+test("one Desktop probe binds an explicit same-request owner statement, exact text, session and worker", { skip: process.platform !== "win32" }, async (t) => {
+  const { f, channel, workerId, register, integrations, audit } = probeFixture(t);
+  const { call, path, browser, agentKey } = await desktopHttp(t, f, integrations);
+  const send = (body: object = fixedRequest, auth?: Record<string, string>) => call(path + "/reply", body, auth);
+  assert.equal((await send(fixedRequest, browser)).status, 403);
+  assert.equal((await call("/api/v1/agent/tools", undefined, { "x-agent-key": agentKey })).status, 200);
+  assert.equal((await send(fixedRequest, { "x-agent-key": agentKey })).status, 401);
+  assert.equal((await send(fixedRequest, { authorization: "Bearer " + agentKey })).status, 401);
+  for (const bad of [
+    { text: probeText },
+    { text: probeText, attestation: true },
+    { ...fixedRequest, attestation: idleStatement + " " },
+    { ...fixedRequest, extra: true },
+  ])
+    assert.equal((await send(bad)).status, 403);
+  assert.equal((await send({ ...fixedRequest, text: probeText + "\n" })).status, 409);
+  assert.equal((await call("/api/sessions/antigravity%3Atwo/reply", fixedRequest)).status, 409);
+  assert.equal(existsSync(join(f.dir, "prompts")), false);
+  assert.deepEqual(audit(), []);
+  const requests = await Promise.all([send(), send(), send()]);
+  assert.deepEqual(requests.map((r) => r.status).sort(), [200, 409, 409]);
+  const { id } = await requests.find((r) => r.status === 200)!.json();
+  const file = join(f.dir, "prompts", "one", id + ".json");
+  const queued = JSON.parse(readFileSync(file, "utf8"));
+  assert.equal(queued.workerId, workerId);
+  assert.equal(queued.session, "one");
+  assert.equal(queued.probe, true);
+  assert.equal(queued.text, undefined);
+  assert.equal(queued.expiresAt - queued.at, 15000);
+  assert.deepEqual(
+    audit().map((a) => [a.subject, a.outcome, a.actor.kind]),
+    [[id, "attested", "user"]],
+  );
+  const poll = async () => (await (await call(path + "/reply/" + id)).json()).state;
+  assert.equal(await poll(), "taken");
+  const message = randomUUID();
+  const at = Date.now();
+  writeFileSync(
+    file,
+    JSON.stringify({ id, prompt: id, session: "one", message, finished: false, shape: "id", takenAt: at, submittedAt: at, expiresAt: queued.expiresAt }),
+  );
+  assert.equal(await poll(), "taken");
+  const timestamp = new Date().toISOString();
+  f.evidence({ message, text: probeText, timestamp, log: false });
+  assert.equal(await poll(), "taken");
+  f.evidence({ message, text: probeText, timestamp, file: false });
+  assert.equal(await poll(), "started");
+  f.history.prepare("INSERT INTO conversations_fts VALUES(?,?,?,?,?,?)").run("one", 0, "", "AC_DESKTOP_OK_01", "[]", "[[2,0]]");
+  assert.equal(await poll(), "started");
+  assert.equal((await send()).status, 409);
+  const rows = audit();
+  assert.equal(rows.length, 2);
+  const report = JSON.parse(rows[0].reason!);
+  assert.equal(report.shape, "id");
+  assert.equal(report.candidate, message);
+  assert.equal(report.step, 1);
+  assert.equal(report.fileMatched, true);
+  assert.equal(report.stepMatched, true);
+  assert.equal(report.turn, "unknown");
+  assert.equal(report.response, "match");
+  assert.ok(report.submissionMs <= report.fileMs && report.fileMs <= report.stepMs && report.stepMs <= report.responseMs && report.responseMs < 15000);
+  for (const privateValue of [probeText, idleStatement, "AC_DESKTOP_OK_01", f.dir, workerId, agentKey]) assert.ok(!JSON.stringify(rows).includes(privateValue));
+  assert.equal(register("two").get("antigravity")!.replies!.ownerStatement, undefined);
+  const ordinary = workbenchIntegrations(f.db, { antigravity: channel }).get("antigravity")!;
+  assert.equal(ordinary.replies!.ownerStatement, undefined);
+  assert.ok("error" in (await ordinary.replies!.send("one", probeText)));
+});
+
+for (const failure of ["revocation", "helper restart", "audit", "ambiguous handoff", "empty result"]) {
+  test("Desktop probe cannot retry after " + failure, { skip: process.platform !== "win32" }, async (t) => {
+    const { f, channel, integrations, audit, signal } = probeFixture(t);
+    const { call, path } = await desktopHttp(t, f, integrations);
+    const send = () => call(path + "/reply", fixedRequest);
+    const leave = channel.leaveProbe.bind(channel);
+    if (failure === "audit")
+      f.db.exec("CREATE TRIGGER reject_probe BEFORE INSERT ON audit_log WHEN NEW.action='desktop-probe-idle' BEGIN SELECT RAISE(ABORT,'refuse'); END;");
+    channel.leaveProbe = (session, id, worker, current) => {
+      if (failure === "revocation") {
+        f.change(desktop, false);
+        f.change(desktop, true);
+      }
+      if (failure === "helper restart") signal({ workerId: randomUUID() });
+      if (failure === "ambiguous handoff") throw Error("PRIVATE");
+      leave(session, id, worker, current);
+    };
+    const result = await send();
+    if (failure === "empty result") {
+      assert.equal(result.status, 200);
+      const { id } = await result.json();
+      const at = Date.now();
+      writeFileSync(
+        join(f.dir, "prompts", "one", id + ".json"),
+        JSON.stringify({ id, prompt: id, session: "one", shape: "empty", refused: "PRIVATE", takenAt: at, submittedAt: at, expiresAt: at + 15000 }),
+      );
+      assert.equal((await (await call(path + "/reply/" + id)).json()).state, "refused");
+      assert.equal(JSON.parse(audit()[0].reason!).shape, "empty");
+    } else {
+      assert.equal(result.status, 409);
+      assert.equal(existsSync(join(f.dir, "prompts", "one")) && readdirSync(join(f.dir, "prompts", "one")).length > 0, false);
+    }
+    assert.equal((await send()).status, 409);
+    assert.ok(!JSON.stringify(audit()).includes("PRIVATE"));
+    assert.equal(audit().filter((a) => a.outcome === "attested").length, failure === "audit" ? 0 : 1);
+  });
+}
+
+test("Desktop probe expires without promoting a late transcript or retaining a reusable grant", { skip: process.platform !== "win32" }, async (t) => {
+  const { f, integrations, audit } = probeFixture(t);
+  const { call, path } = await desktopHttp(t, f, integrations);
+  let now = 100;
+  t.mock.method(performance, "now", () => now);
+  const { id } = await (await call(path + "/reply", fixedRequest)).json();
+  const message = randomUUID();
+  const at = Date.now();
+  writeFileSync(
+    join(f.dir, "prompts", "one", id + ".json"),
+    JSON.stringify({ session: "one", prompt: id, id, shape: "text", message, finished: false, takenAt: at, submittedAt: at, expiresAt: at + 15000 }),
+  );
+  const timestamp = new Date().toISOString();
+  f.evidence({ message, timestamp, text: probeText, log: false });
+  now += 250;
+  const poll = async () => (await (await call(path + "/reply/" + id)).json()).state;
+  assert.equal(await poll(), "taken");
+  now += 14750;
+  f.evidence({ message, timestamp, text: probeText, file: false });
+  t.mock.timers.tick(500);
+  const row = audit()[0];
+  assert.equal(row.outcome, "unconfirmed");
+  const report = JSON.parse(row.reason!);
+  assert.equal(report.fileMatched, true);
+  assert.equal(report.fileMs, 250);
+  assert.equal(report.stepMatched, false);
+  assert.equal(report.response, "unobserved");
+  assert.equal(await poll(), "refused");
+  assert.equal((await call(path + "/reply", fixedRequest)).status, 409);
+});
+
+test("an attestation never overrules known busy or supplies a second attempt", async (t) => {
+  const { f, channel, signal } = installedFixture(t);
+  signal();
+  f.change(desktop, true);
+  f.peer.turnActive = () => true;
+  const replies = desktopProbe(f.db, channel, f.peer, "one");
+  const owner = Object.assign((s: string) => s === "one", { attestation: idleStatement });
+  assert.ok("error" in (await replies.send("one", probeText, undefined, owner)));
+  f.peer.turnActive = () => "unknown";
+  assert.ok("error" in (await replies.send("one", probeText, undefined, owner)));
+  assert.equal(existsSync(join(f.dir, "prompts")), false);
 });

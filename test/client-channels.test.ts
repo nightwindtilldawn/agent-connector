@@ -29,7 +29,7 @@ test("the operator must select one supported channel, stable instance and exact 
 });
 
 test("Windows drive paths preserve Claude and Codex precedence across separator styles", { skip: process.platform !== "win32" }, async (t) => {
-  const scratch = await temporaryDirectory("ac-drive-path-").catch(() => temporaryDirectory("ac-drive-path-"));
+  const scratch = await temporaryDirectory("ac-drive-path-");
   const root = scratch.path;
   const env = process.env;
   t.after(() => {
