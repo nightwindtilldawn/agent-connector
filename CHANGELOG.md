@@ -483,6 +483,8 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Changed
 
+- Added offline coverage for a disabled [one-message Desktop probe](docs/antigravity-desktop-probe.md).
+  It requires a fresh owner statement for the selected conversation. No live controls are enabled.
 - The Antigravity Desktop helper now refuses missing or changed executable paths and no longer
   searches PATH for `agentapi.exe`. It reports a possible message identifier separately from
   confirmed delivery. The installed route remains disabled pending [supervised qualification](docs/antigravity-desktop-probe.md).

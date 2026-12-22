@@ -14,7 +14,7 @@ import { grokInstalledAt } from "../../grok-install.ts";
 
 export function workbenchIntegrations(
   db: Db,
-  channels: { claude?: ClaudeChannel; deepseek?: ClaudeChannel; antigravity?: ClaudeChannel; antigravityOwnerReplies?: true } = {},
+  channels: { claude?: ClaudeChannel; deepseek?: ClaudeChannel; antigravity?: ClaudeChannel; antigravityOwnerReplies?: true | { probe: string } } = {},
 ): Integrations {
   const workspace = db.prepare("SELECT cwd FROM sessions WHERE key = ? AND agent = 'grok' AND updated_at IS NOT NULL");
   // The engine's agents: for those whose logs say whether each session is subordinate, a session isn't

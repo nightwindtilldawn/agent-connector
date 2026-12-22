@@ -57,7 +57,10 @@ There is no new language-server query, installer action or change to the Desktop
 
 Separate approval is required for real client execution, installation changes, access to real
 accounts or credentials, billing authorization and deployment. No live trial is ready.
-The [supervised probe procedure](antigravity-desktop-probe.md) describes the proposed evidence.
+The [supervised probe procedure](antigravity-desktop-probe.md) describes the disabled exception.
+It accepts only the fixed request with the exact owner statement in one desktop request.
+Registration and consumption last only for one engine run. The owner statement can cover unknown
+idle for that request alone. It cannot override a busy signal or qualify any future send.
 
 - Establish how the installed build maps an exact `agentapi send-message` attempt to a native
   message UUID and reports conversation-specific busy and terminal state. The scripted peer supplies

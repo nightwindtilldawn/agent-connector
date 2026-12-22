@@ -1013,12 +1013,26 @@ export function startServer({
         const reply = /^\/api\/sessions\/([^/]+)\/reply$/.exec(path);
         if (reply) {
           const key = decodeURIComponent(reply[1]);
-          const { text } = await readBody(req);
+          const body = await readBody(req);
+          const { text } = body;
           if (!desktopOwner && desktopSession(key)) return json(res, 403, { error: "Use the desktop app to reply in this session." });
           if (typeof text !== "string") return json(res, 400, { error: "Reply text must be a string." });
           if (!text.trim()) return json(res, 400, { error: "Nothing to send." });
           const to = replyTarget(key);
           if (!to) return json(res, 400, { error: "This agent does not have a connected reply channel." });
+          const statement = to.replies.ownerStatement;
+          if (statement !== undefined || Object.hasOwn(body, "attestation")) {
+            if (
+              !desktopOwner ||
+              !desktopSession(key) ||
+              !statement ||
+              body.attestation !== statement ||
+              Object.keys(body).length !== 2 ||
+              !Object.hasOwn(body, "text") ||
+              !Object.hasOwn(body, "attestation")
+            )
+              return json(res, 403, { error: "This request requires the exact desktop owner confirmation." });
+          }
           const ownerCurrent =
             desktopOwner && desktopSession(key)
               ? (sessionId: string) => {
@@ -1028,6 +1042,7 @@ export function startServer({
                   return fresh.ok && fresh.via === "app";
                 }
               : undefined;
+          if (ownerCurrent && statement) Object.assign(ownerCurrent, { attestation: statement });
           const left = await to.replies.send(to.id, text, undefined, ownerCurrent);
           if ("error" in left) return json(res, 409, left);
           console.log(`[reply] queued ${text.length} characters for session ${key.slice(0, 20)}`);

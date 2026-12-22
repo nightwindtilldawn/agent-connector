@@ -159,6 +159,22 @@ test("Antigravity sidecar delivers a workbench reply with literal arguments", { 
       assert.equal(channel.candidate("test-session", word), undefined);
     }
   }
+  const { probeText } = await import("../src/antigravity-probe.ts");
+  const at = Date.now();
+  writeFileSync(
+    join(dir, "prompts", "test-session", "stale-worker.json"),
+    JSON.stringify({
+      session: "test-session",
+      id: "stale-worker",
+      probe: true,
+      workerId: "old-worker",
+      at,
+      expiresAt: at + 15000,
+    }),
+  );
+  channel.leaveProbe("test-session", "probe", heartbeat.workerId, () => true);
+  await until(() => !!receipt("stale-worker").refused && !!receipt("probe").refused);
+  assert.equal(receipt("probe").shape, "empty");
   // Replacing the selected helper after startup invalidates this worker.
   writeFileSync(script, "// replacement");
   assert.deepEqual(channel.leave("test-session", "never", "upgrade"), { id: "upgrade" });
@@ -182,5 +198,5 @@ test("Antigravity sidecar delivers a workbench reply with literal arguments", { 
     .split("\n")
     .map((line) => JSON.parse(line));
   assert.deepEqual(deliveries[0], ["send-message", "test-session", prompt]);
-  assert.deepEqual(deliveries.slice(1).sort(), cases.map((word) => ["send-message", "test-session", word]).sort());
+  assert.deepEqual(deliveries.slice(1).sort(), [...cases, probeText].map((word) => ["send-message", "test-session", word]).sort());
 });

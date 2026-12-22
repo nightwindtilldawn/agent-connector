@@ -6,6 +6,7 @@ import { channelReplies } from "../channel-delivery.ts";
 import type { AgentIntegration } from "../integration.ts";
 import { desktopReplies, installedDesktopPeer, type DesktopPeer } from "../../antigravity-replies.ts";
 import { AntigravityChannel } from "../../antigravity-channel.ts";
+import { desktopProbe } from "../../antigravity-probe.ts";
 
 export function antigravityIntegration(channel?: ClaudeChannel): AgentIntegration {
   return {
@@ -46,14 +47,22 @@ const billing = { provider, providerManaged: true, ownerLaunch: true } as const;
 
 // Internal registration only. The ordinary engine does not request the
 // installed route. Never advertise a new billing option to bootstrap it.
-export function registerDesktop(db: Db, channel?: ClaudeChannel, requested = false): AgentIntegration {
-  if (requested === true && channel instanceof AntigravityChannel) {
+export function registerDesktop(db: Db, channel?: ClaudeChannel, requested?: true | { probe: string }): AgentIntegration {
+  if (requested && channel instanceof AntigravityChannel) {
     const policy = new Billing(db);
     const revision = policy.providerRevision(provider, billing);
     if (revision !== undefined) {
       try {
         const peer = installedDesktopPeer(channel, () => policy.providerRevision(provider, billing) === revision);
-        return ownerDesktop(db, peer, undefined, channel);
+        if (requested === true) return ownerDesktop(db, peer, undefined, channel);
+        const replies = desktopProbe(db, channel, peer, requested.probe);
+        const base = antigravityIntegration();
+        return {
+          ...base,
+          billing: { ...base.billing, ...billing },
+          replies,
+          workbench: { ...base.workbench, desktopOnly: true, footer: () => ({ kind: "readonly", title: "Supervised desktop probe only." }) },
+        };
       } catch {} // Missing or unpinnable selection leaves normal history intact.
     }
   }

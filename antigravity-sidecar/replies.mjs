@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -7,6 +8,7 @@ import { promisify } from "node:util";
 
 const run = promisify(execFile);
 const [dir, languageServer] = process.argv.slice(2);
+const workerId = randomUUID();
 const validId = (id) => /^[\w-]{1,128}$/.test(id);
 function folders(path) {
   try {
@@ -91,7 +93,15 @@ async function drain() {
         publish(path, { id, refused: "Delivery couldn't be confirmed. Check Antigravity before sending again." });
         continue;
       }
-      if (typeof prompt.text !== "string" || !Number.isFinite(expiresAt)) continue;
+      // A probe has no ordinary text field. Old copies cannot execute it.
+      // A new process must never pick up the previous worker's attempt.
+      const probe = prompt.probe !== undefined;
+      if (probe && (prompt.probe !== true || prompt.workerId !== workerId || prompt.session !== session || prompt.text !== undefined)) {
+        publish(path, { id, refused: "Desktop probe binding changed." });
+        continue;
+      }
+      const text = probe ? "Reply with exactly AC_DESKTOP_OK_01. Do not use tools or change files." : prompt.text;
+      if (typeof text !== "string" || !Number.isFinite(expiresAt)) continue;
       if (expiresAt <= Date.now()) {
         publish(path, { id, refused: "This reply expired before Antigravity could pick it up." });
         continue;
@@ -100,15 +110,15 @@ async function drain() {
       const takenAt = Date.now();
       publish(path, { id, takenAt, expiresAt });
       try {
-        const result = await send(session, prompt.text);
+        const result = await send(session, text);
         const submittedAt = Date.now();
         if (!result.message) {
-          publish(path, { id, shape: result.shape, refused: "Delivery unconfirmed. Check the Antigravity conversation before sending again." });
+          publish(path, { id, session, prompt: id, takenAt, submittedAt, expiresAt, shape: result.shape, refused: "Delivery unconfirmed. Check the Antigravity conversation before sending again." });
           continue;
         }
         publish(path, { id, takenAt, submittedAt, expiresAt, session, prompt: id, ...result, finished: false });
       } catch {
-        publish(path, { id, refused: "Antigravity couldn't confirm delivery. Check the conversation before sending again." });
+        publish(path, { id, session, prompt: id, takenAt, submittedAt: Date.now(), expiresAt, shape: "error", refused: "Antigravity couldn't confirm delivery. Check the conversation before sending again." });
       }
     }
   }
@@ -178,7 +188,7 @@ async function readQuota() {
 if (!dir || !process.env.ANTIGRAVITY_LS_ADDRESS) process.exit(1);
 mkdirSync(dir, { recursive: true });
 const checkIn = () => publish(join(dir, "sidecar.json"), {
-  at: Date.now(), ...(pinned() && { helper, server: languageServer, promptReceipts: true }),
+  at: Date.now(), ...(pinned() && { helper, server: languageServer, promptReceipts: true, workerId }),
 });
 checkIn();
 setInterval(checkIn, 2_000);

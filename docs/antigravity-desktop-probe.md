@@ -1,9 +1,10 @@
 # Antigravity Desktop supervised probe
 
-**Proposed only. Do not run on this revision.** The ordinary engine has no opt-in. The installed
-adapter reports unknown turn state and refuses every handoff. A separately reviewed one-attempt
-path and explicit owner approval are required. Never inject a prompt file, forge idle, or use ACP
-to get around a refusal.
+**Offline exception only. No live probe is authorized.** The normal engine never registers
+this exception. No setting, environment variable, saved consent or HTTP request can arm it.
+Tests explicitly register one target on a disposable engine. The ordinary adapter continues
+to refuse unknown turn state. Never inject a prompt file, change a heartbeat or use ACP to
+get around a refusal.
 
 ## Scope and preflight
 
@@ -19,25 +20,35 @@ to get around a refusal.
 - Check the reviewed installation and fresh `antigravity-channel/sidecar.json` heartbeat first.
   Require `promptReceipts: true` and exact canonical helper and server paths. A case mismatch,
   short path or redirected folder can fail this check. Stop on mismatch. No PATH fallback.
-- Take a local baseline of message filenames and last transcript step for that ID only. Confirm
-  the owner is in the desktop app, billing revision is current and the approved probe can verify
-  safe handoff. If the build cannot supply the required state, record the blocker and stop.
+- Verify the helper instance identifier is fresh. The engine captures a baseline of
+  message filenames, transcript steps and indexed item IDs. Stop if the owner cannot check that
+  the conversation is idle in Desktop. A human check can miss a concurrent start.
 
 ## One owner action
 
-Send exactly once through the reviewed owner control in that conversation.
+Only a separately approved owner control may submit the fixed text and this exact attestation
+together in a single desktop-owner request to the registered conversation.
+
+> I have checked this conversation is idle in Antigravity
+
+The only allowed message is
 
 > Reply with exactly AC_DESKTOP_OK_01. Do not use tools or change files.
 
-Start a monotonic timer at handoff. Never retry, including after a timeout, crash or empty result.
-Record only the following in the disposable local report.
+The first matching request consumes the attempt before handoff. A known busy state still blocks it.
+The attestation is audited and never supplies a general idle signal. The fixed command expires
+after 15 seconds and is bound to one helper instance. The helper receives no free text.
+Revocation blocks handoff but cannot recall a command already handed off. Never retry.
+
+The local audit uses the prompt ID to link the owner attestation and outcome. Elapsed times
+measure first observation from handoff. A missing value means unobserved within 15 seconds.
 
 | Observation | Evidence |
 | --- | --- |
 | Command | Prompt ID, submission time, exit outcome and result shape (empty, bare ID, JSON string, single ID field, unrecognized or error). No raw output or environment. |
 | Delivery | Under `ANTIGRAVITY_HOME/brain/<id>/.system_generated`, compare the candidate to one fresh `messages/<uuid>.json` from the Connector sidecar. Verify recipient, timestamp and exact text, then the matching new `SYSTEM_MESSAGE` step in `logs/transcript.jsonl`. Record only filename, step index, match flags and elapsed times. |
 | Timing | Record whether both records were observed before 15 seconds. Missing, late or ambiguous evidence remains unconfirmed. |
-| Turn | Record any already available per-conversation busy and terminal signals with times and turn binding. Record unknown if absent. A heartbeat, quiet period or assistant text never proves idle. No new server calls. |
+| Turn | Record the conversation state and observation time if available. The installed peer currently reports unknown. A heartbeat, quiet period or assistant text never proves idle. No new server calls. |
 | Response | Check the indexed assistant response in Workbench and record exact match or mismatch. Keep this separate from delivery and terminal status. |
 
 ## Cleanup
