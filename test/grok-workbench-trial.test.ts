@@ -493,6 +493,36 @@ for (const scenario of [
   });
 }
 
+for (const scenario of [
+  "altered-after-approval",
+  "unlabelled-after-approval",
+  "not-run-after-approval",
+  "other-output",
+  "again-after-done",
+  "changed-after-denial",
+  "unexplained-after-denial",
+]) {
+  test("a report that contradicts the reviewed edit or its decision closes the coding session: " + scenario, windows, async (t) => {
+    const f = await setup(t, "coding");
+    const file = join(f.workspace, "sum.js");
+    writeFileSync(file, "synthetic before", { flag: "wx" });
+    const { send, route, launcher, id } = await f.next("coding");
+    await send(scenario);
+    await eventually(async () => (await f.request("/api/requests")).length === 1);
+    const [card] = await f.request("/api/requests");
+    await f.request("/api/requests/" + card.id + "/decision", { kind: scenario.endsWith("denial") ? "deny" : "allow" });
+    const row = () => route.workbench!.list!(1)[0];
+    await eventually(() => row().state === "closed" || row().state === "idle");
+    assert.equal(row().state, "closed");
+    const footer = route.workbench!.footer!(row());
+    assert.ok(footer?.kind === "offline");
+    assert.match(footer.title, /native tool/i);
+    assert.ok(!route.workbench!.conversation!(id, 10)?.some((item) => item.text === "claimed success"));
+    assert.equal(readFileSync(file, "utf8"), "synthetic before");
+    await launcher.close();
+  });
+}
+
 test("an edit outside the coding workspace closes the session before it can offer a permission", windows, async (t) => {
   const f = await setup(t, "coding");
   const { send, launcher } = await f.next("coding");

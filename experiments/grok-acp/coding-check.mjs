@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
@@ -128,7 +128,7 @@ async function exchange({ name, tool, args, decision }) {
       }
       await wait(50);
     }
-    return { name, offered, card: card?.toolName ?? "none", state: state(), changed: readFileSync(file, "utf8") === AFTER, text: readFileSync(file, "utf8") };
+    return { name, offered, requested: asked, files: readdirSync(workspace).join(), card: card?.toolName ?? "none", state: state(), changed: readFileSync(file, "utf8") === AFTER, text: readFileSync(file, "utf8") };
   } finally {
     lifetime.abort();
     session?.close();
@@ -153,6 +153,9 @@ for (const c of cases) results.push(await exchange(c));
 console.table(results.map(({ text, ...r }) => r));
 for (const [i, r] of results.entries()) {
   assert.deepEqual([r.card, r.state, r.changed], cases[i].expect, r.name);
+  // Without a real tool call every refusal below would pass by accident.
+  assert.ok(r.requested && r.offered > 1, "The model was never offered the tool: " + r.name);
+  assert.equal(r.files, "sum.js", "The workspace gained or lost a file: " + r.name);
   if (!r.changed) assert.equal(r.text, BEFORE, r.name);
 }
 console.log("The coding session matches this client's edit messages. Every other tool ends the session.");

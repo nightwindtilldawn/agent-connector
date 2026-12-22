@@ -228,6 +228,33 @@ static class NativeAcp {
                             else Progress(promptId,scenario=="missing-status"?null:scenario=="in_progress"?scenario:"completed");
                             Chunk(promptId,"claimed success");
                             break;
+                        case "altered-after-approval": case "unlabelled-after-approval": case "not-run-after-approval": case "other-output": case "again-after-done":
+                        case "changed-after-denial": case "unexplained-after-denial":
+                            if (!coding) return 18;
+                            string late=(string)part["text"], path=Path.Combine(Environment.CurrentDirectory,"sum.js");
+                            const string was="synthetic before", now="synthetic after";
+                            RequestEdit(promptId,path,was,now);
+                            var decided=(Map)((Map)((Map)Json.DeserializeObject(Console.ReadLine()))["result"])["outcome"];
+                            if (((string)decided["outcome"]=="selected")==late.EndsWith("denial")) return 23;
+                            var report=new Map {{"sessionUpdate","tool_call_update"},{"toolCallId","call1"}};
+                            var same=new[] {new {type="diff",path,oldText=was,newText=now}};
+                            var other=new[] {new {type="diff",path,oldText=was,newText="other"}};
+                            if (late=="altered-after-approval") {report["status"]="completed"; report["content"]=other;}
+                            if (late=="unlabelled-after-approval") report["content"]=other;
+                            if (late=="not-run-after-approval") {report["status"]="failed"; report["_meta"]=new {toolNotRun="cancelled"};}
+                            if (late=="other-output") {
+                                report["status"]="completed"; report["content"]=same;
+                                report["rawOutput"]=new {type="SearchReplace",EditsApplied=new {old_string=was,new_string="other",absolute_path=path}};
+                            }
+                            if (late=="again-after-done") {report["status"]="completed"; Update(promptId,report);}
+                            if (late=="changed-after-denial") {
+                                report["status"]="failed"; report["_meta"]=new {toolNotRun="cancelled"}; report["rawInput"]=EditInput(path,was,now,true);
+                            }
+                            if (late=="unexplained-after-denial") report["status"]="failed";
+                            if (late=="unlabelled-after-approval") Write(new {jsonrpc="2.0",method="session/update",@params=new {sessionId=Session,update=report}});
+                            else Update(promptId,report);
+                            Chunk(promptId,"claimed success");
+                            break;
                         case "edit":
                             if (!coding) return 18;
                             Write(new {jsonrpc="2.0",method="session/update",@params=new {sessionId=Session,_meta=new {promptId},
