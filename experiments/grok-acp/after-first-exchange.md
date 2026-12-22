@@ -73,7 +73,7 @@ The earlier collaboration mode also expected a format this client does not send,
 node experiments/grok-acp/peer-check.mjs <absolute-path-to-grok.exe>
 ```
 
-With a stand-in messaging server, an allowed call ran once and a declined call did not run. A changed, unapproved or unknown call ends the session.
+With a stand-in messaging server, an allowed call ran once and a declined call did not run. A changed, unapproved or unknown call ends the session. If the client changes its report after an allowed call, the session ends but the message may already have been delivered. The client also reads resources from a messaging server without asking. Connector serves none; settle this before it does.
 
 These checks answer the cached login step themselves and use a custom local model. They do not qualify the signed-in client. Client startup is slow on a busy computer. Opening a session once took 17 seconds, beyond the 15-second limit, while other software used the whole processor.
 
