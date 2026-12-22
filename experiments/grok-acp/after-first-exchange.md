@@ -53,7 +53,7 @@ node experiments/grok-acp/coding-check.mjs <absolute-path-to-grok.exe>
 | Write a new file | No | Closed | Unchanged |
 | Read a workspace file | No | Closed | Unchanged |
 
-The earlier adapter expected a format that this client never sends, so the first real edit would have closed the session. The client also ignores `--tools Edit` and offers the model 22 tools. It asks before a write, edit or delete. It does **not** ask before reading any file the account can read, or before a read-only shell command. The adapter closes the session when it sees either, which can be too late to prevent it.
+The earlier adapter expected a format that this client never sends, so the first real edit would have closed the session. The client also ignores `--tools Edit` and offers the model 22 tools. It asks before a write, edit or delete. It does **not** ask before reading a file outside the workspace, or before some read-only shell commands such as `cat` and `whoami`. The adapter closes the session when it sees either, which can be too late to prevent it.
 
 Models normally read a file before editing it and may update a to-do list. Both still end the session. Deciding whether to permit workspace reads is an owner decision before coding mode is useful. The same measurement has not been made for collaboration messages.
 
