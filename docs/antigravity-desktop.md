@@ -38,6 +38,13 @@ The internal registration option defaults off. It needs an existing Desktop Prov
 override and uses the shared Windows installation pins for both files. The ordinary engine never
 requests it. A fresh desktop-app request is scoped to one conversation and ends with its HTTP
 response. A replaced file, withdrawn authorization or unknown turn state blocks handoff.
+Only the scripted fixture requires an in-memory ledger. The installed adapter can use an engine
+ledger, but it cannot create an override. Registration pins an existing Desktop override at
+startup. After a change to that override, a new registration at restart is required even if
+the same terms are restored. Other providers' decisions do not supply this consent.
+
+The installed footer stays read-only. A future owner composer needs a separate readiness check
+for rendering. It must never cache the authority supplied to a send request.
 
 The revised helper writes local helper and server paths and a prompt receipt capability flag
 to the channel heartbeat when both paths are pinned. These paths stay in the local data directory.

@@ -394,6 +394,24 @@ test("Desktop HTTP exchange stays owner-only across revocation, preserves histor
   assert.equal(sessions.length, 2);
   assert.equal((await open()).reply.kind, "composer");
   assert.deepEqual(await (await call(path + "/conversation")).json(), []);
+  // Change the registration while the send is inside its authorization check.
+  // The request must lose its authority before it can reach submit.
+  let lostOwner: boolean | undefined;
+  f.peer.authorized = (session, check) => {
+    if (!check?.(session)) return false;
+    const source = f.route.workbench!;
+    source.desktopOnly = false;
+    try {
+      lostOwner = !check(session);
+      return !lostOwner;
+    } finally {
+      source.desktopOnly = true;
+    }
+  };
+  assert.equal((await send()).status, 409);
+  assert.equal(lostOwner, true);
+  assert.deepEqual(f.sent, []);
+  f.peer.authorized = (session, check) => f.scope.current(session) && check?.(session) === true;
   let requestOwner: ((session: string) => boolean) | undefined;
   const submit = f.peer.submit;
   f.peer.submit = (session, prompt, text, check) => {

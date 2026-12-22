@@ -13,6 +13,9 @@ to get around a refusal.
 - Use one existing, disposable Desktop conversation titled **AC Desktop Probe 01** in an empty
   scratch workspace. Confirm its exact native conversation ID with the owner. Stop if it is missing,
   ambiguous or busy. No other writers, tools, files, memory links or peer messages.
+- Verify that `ANTIGRAVITY_CONFIG_DIR` is unset for the default install, or that its reviewed
+  value selects the intended copy. Under a future approved build the Desktop override must
+  precede engine startup. Changing it requires a fresh registration after restart.
 - Check the reviewed installation and fresh `antigravity-channel/sidecar.json` heartbeat first.
   Require `promptReceipts: true` and exact canonical helper and server paths. A case mismatch,
   short path or redirected folder can fail this check. Stop on mismatch. No PATH fallback.
