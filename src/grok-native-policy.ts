@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import { profileQuery } from "./execution-profile.ts";
 import { coreCapabilities } from "./execution-profile-types.ts";
-import { nativeDescriptor } from "./native-session.ts";
+import { nativeDescriptor, type NativeConversation } from "./native-session.ts";
 import { POLICY_BOUNDS } from "./messaging/policy.ts";
 import type { Registry } from "./registry/registry.ts";
 
@@ -58,7 +58,7 @@ export function releaseSubject(release: InstalledGrokSelection) {
   const { expires, ...binding } = releaseSchema.parse(release);
   return fingerprint(["unified-grok-acp/trial-1", trialPrompt, trialConfig, binding]);
 }
-export function releaseProfile(r: InstalledGrokSelection) {
+export function releaseProfile(r: InstalledGrokSelection, conversation?: NativeConversation) {
   const identity = Object.freeze({
     account: r.account,
     tenant: r.tenant,
@@ -67,11 +67,16 @@ export function releaseProfile(r: InstalledGrokSelection) {
     model: r.model,
     build: r.build,
     installationIdentity: releaseSubject(r),
-    configuration: "Windows x64 · private ACP · " + trialProtocol + " · dedicated native login · one synthetic prompt · zero configured retries",
+    configuration:
+      "Windows x64 · private ACP · " +
+      trialProtocol +
+      " · dedicated native login · " +
+      (conversation ? "multi-turn/" + conversation : "one synthetic prompt") +
+      " · zero configured retries",
     destination: installedDestination,
   });
   const base = Object.freeze({
-    id: "grok-native",
+    id: conversation ? "grok-native-" + conversation : "grok-native",
     provider: "Grok Build",
     executionEnvironment: "Trusted Local",
     installation: r.installation,
@@ -82,16 +87,25 @@ export function releaseProfile(r: InstalledGrokSelection) {
     harnessVersion: r.version,
     destination: installedDestination,
     disclosure:
-      "Grok Build runs as your Windows user. It can read files outside the workspace without asking, including credentials and Connector data. Hooks and helpers can write files. Only the synthetic prompt may be sent to the signed-in Grok account. This grants one attempt, even if startup fails.",
+      "Grok Build runs as your Windows user. It can read files outside the workspace without asking, including credentials and Connector data. Hooks and helpers can write files. " +
+      (conversation
+        ? "This session permits multiple potentially billable turns. " +
+          (conversation === "collaboration"
+            ? "Approved peers can start turns and receive replies through Agent Connector. Each prompt can use multiple model steps."
+            : conversation === "coding"
+              ? "The client can request an edit to an existing workspace file. Review every edit. Each prompt can use multiple model steps."
+              : "Only desktop owner text is enabled.")
+        : "Only the synthetic prompt may be sent to the signed-in Grok account. This grants one attempt, even if startup fails."),
   });
-  return { identity, base, descriptor: nativeDescriptor(base, identity, "grok", "grok-acp", "installed", true) };
+  return { identity, base, descriptor: nativeDescriptor(base, identity, "grok", "grok-acp", "installed", true, conversation) };
 }
 
-export function releaseQualified(registry: Registry, r: InstalledGrokSelection) {
+export function releaseQualified(registry: Registry, r: InstalledGrokSelection, conversation?: NativeConversation) {
   if (r.expires <= Date.now()) return false;
-  const { descriptor } = releaseProfile(r);
+  const { descriptor } = releaseProfile(r, conversation);
   try {
-    return operations.every((op) => {
+    const required = conversation === "collaboration" ? [...operations, "collaboration" as const] : operations;
+    return required.every((op) => {
       const query = profileQuery(descriptor, op);
       const e = registry.resolve(query);
       return (

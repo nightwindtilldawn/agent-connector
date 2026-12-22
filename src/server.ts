@@ -830,7 +830,12 @@ export function startServer({
           const edges = parseEdges(url.searchParams.get("edges"));
           return edges ? json(res, 200, stats(db, edges)) : json(res, 400, { error: "edges: 2 to 400 increasing times" });
         }
-        if (path === "/api/requests") return json(res, 200, requests.cards());
+        if (path === "/api/requests")
+          return json(
+            res,
+            200,
+            requests.cards().filter((card) => desktopOwner || !desktopSession(card.agent)),
+          );
         if (path === "/api/hooks") return json(res, 200, Object.fromEntries(HOOK_AGENTS.map((a) => [a, hookStatus(a)])));
         if (path === "/api/quotas") return json(res, 200, quotas?.list() ?? []);
         // Read-only: what the registry holds about each signed-in account. It changes nothing and reaches no service.
@@ -972,6 +977,7 @@ export function startServer({
           if (body.kind === "always" && requests.get(decide[1])?.sessionRead && !desktopOwner)
             return json(res, 403, { error: "Allow session reads in the desktop app." });
           const pending = requests.get(decide[1]);
+          if (!desktopOwner && pending && desktopSession(pending.agent)) return json(res, 403, { error: "Use the desktop app to decide this request." });
           if (
             body.kind === "answer" &&
             pending?.agent === "claude" &&

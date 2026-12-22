@@ -18,6 +18,12 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Added
 
+- **Offline Grok Build follow-up.** The existing native adapter can exercise multiple owner turns,
+  separately approved agent messaging and a supervised single-file edit with Run Plan reporting.
+  The session closes on unapproved tool progress or a detected change to an unapproved edit target.
+  Only the Windows test harness selects these modes. The installed Workbench trial still permits
+  one exact prompt with no tools or peers.
+
 - An optional desktop-only [Trusted Local offline rehearsal](experiments/grok-acp/offline-product.md) for unified Grok Build.
   Each engine run requires separate owner consent. Scripted exchanges support Stop and cleanup. Hosted calls,
   collaboration and recovery stay disabled. The AppContainer connection check remains available independently.
