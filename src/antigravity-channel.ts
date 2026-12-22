@@ -24,6 +24,14 @@ export class AntigravityChannel extends ClaudeChannel {
     return super.leave(id, text, promptId);
   }
 
+  override status(sessionId: string, id: string) {
+    const receipt = super.status(sessionId, id);
+    // Older helpers treated exit 0 as "started". There is no correlated step.
+    return receipt?.state === "started"
+      ? { id, state: "refused" as const, reason: "Delivery unconfirmed. Check the Antigravity conversation before sending again." }
+      : receipt;
+  }
+
   override reachable(now = Date.now()) {
     return new Set(this.connected(now) ? antigravitySessions(-1).map((s) => s.sessionId) : []);
   }
