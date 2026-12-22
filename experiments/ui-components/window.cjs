@@ -75,6 +75,27 @@ app
 
     await w.loadURL(process.env.UI_PREVIEW_URL);
     await wait("document.querySelector('[aria-label=Settings]')", "the workbench");
+    if (process.env.UI_PREVIEW_PLAN) {
+      w.webContents.debugger.attach("1.3");
+      await w.webContents.debugger.sendCommand("Emulation.setFocusEmulationEnabled", { enabled: true });
+      for (const [theme, width] of [["light", 1250], ["dark", 970]]) {
+        w.setSize(width, 840);
+        await run(`localStorage.setItem("theme", ${JSON.stringify(theme)}); location.reload(); void 0`);
+        await sleep(400);
+        await wait('document.querySelector(".run-inspector")?.innerText.includes("Agent-relayed objective")', "peer attribution");
+        await wait('document.querySelectorAll(".run-source").length === 2', "only successful tasks");
+        for (const text of ["Check totals", "Read sample"]) {
+          await run(`Array.from(document.querySelectorAll(".run-source")).find(b => b.textContent === ${JSON.stringify(text)}).click()`);
+          await wait(`document.activeElement.matches(".t-row") && document.activeElement.innerText.includes(${JSON.stringify(text)})`, "focus on the task source");
+          await wait('!document.querySelector(".float-chip") && document.querySelector(".pane .ui-notice button")', "one return action");
+          await shot(`${LABEL}-${theme}-${text.split(" ")[0]}`);
+          await run('document.querySelector(".pane .ui-notice button").click()');
+          await wait('document.activeElement.matches(".messages") && document.activeElement.innerText.includes("Later text 739") && Math.abs(document.activeElement.scrollHeight - document.activeElement.scrollTop - document.activeElement.clientHeight) < 2', "focus and scroll at the latest message");
+        }
+      }
+      console.log("Run Plan peer attribution, parallel sources, focus and return to latest passed.");
+      return app.exit(0);
+    }
     const failures = [];
     if (process.env.UI_PREVIEW_COMPAT) {
       w.webContents.debugger.attach("1.3");
@@ -168,6 +189,27 @@ app
               await wait(picker+".querySelector('.ui-confirm button')","remove confirmation");
               await run(`[...${picker}.querySelectorAll('button')].find(b=>/Confirm|Remove selection/.test(b.textContent)).click();void 0`);
               await wait(select);
+              if (await run(select + ".querySelector('option[value=collaboration]') !== null")) {
+                await run(`${select}.value='collaboration'; ${select}.dispatchEvent(new Event('change',{bubbles:true}));void 0`);
+                await wait(`!${button("Select release")}.disabled`);
+                await run(button("Select release")+".click();void 0");
+                const card = "document.querySelector('#profile-grok-native-collaboration-risk')?.closest('[aria-label]')";
+                await wait(card);
+                const trustButton = `[...${card}.querySelectorAll('button')].find(b=>b.textContent.includes('Trust this installation'))`;
+                const choices = card + ".querySelectorAll('input[type=checkbox]:not(:disabled)')";
+                await wait(choices+".length === 2", "separate collaboration approval");
+                if (await run("!" + trustButton + ".disabled || document.querySelector('#settings-panel').innerText.includes('AC_GROK_OK_01')")) failures.push("collaboration inherits trial");
+                await run(card+".scrollIntoView({block:'center'});void 0");
+                await shot(`${LABEL}-${theme}-${size}-collaboration`);
+                await run(choices+"[0].click();void 0");
+                if (await run("!" + trustButton + ".disabled")) failures.push("filesystem approval alone permits collaboration");
+                await run(choices+"[1].click();void 0");
+                await wait("!" + trustButton + ".disabled","both approvals required");
+                await run(button("Remove selection")+".click();void 0");
+                await wait(picker+".querySelector('.ui-confirm button')");
+                await run(`[...${picker}.querySelectorAll('button')].find(b=>/Confirm|Remove selection/.test(b.textContent)).click();void 0`);
+                await wait(select);
+              }
             }
             const profileCard = "document.querySelector('#settings-panel [aria-label=\"Grok Build · Trusted Local\"]')";
             if (await run(profileCard + " !== null")) {
@@ -189,6 +231,36 @@ app
             await shot(`${LABEL}-${theme}-${size}-agents-full`);
             w.setSize(width, height);
             await run("document.querySelector('#preview-full')?.remove(); for (const d of document.querySelectorAll('#settings-panel details')) d.open = false; void 0");
+            await sleep(300);
+          }
+          if (page === "messaging") {
+            // Agent tools (docs/mcp-readiness.md): the subpage with capture.mjs's synthetic sessions, the first
+            // few rows' details open, as one picture; then back to the overview.
+            await wait("document.querySelector('#ms-open-tools')", "the Agent tools row");
+            await run("document.querySelector('#ms-open-tools').click()");
+            await wait("document.querySelector('[aria-labelledby=ms-tools] .ms-list')", "the Agent tools page");
+            await run(`(() => {
+              [...document.querySelectorAll('[aria-labelledby=ms-tools] details')].forEach((d, i) => { d.open = [0, 3, 4, 5].includes(i); });
+              const s = document.createElement('style'); s.id = 'preview-full';
+              s.textContent = '.modal-backdrop{position:static!important;padding:16px!important}.modal.settings{height:auto!important;max-height:none!important}.settings-panel{overflow:visible!important}';
+              document.head.append(s);
+            })()`);
+            await sleep(300);
+            const full = await run("Math.ceil(document.querySelector('.modal.settings').getBoundingClientRect().height) + 40");
+            w.setSize(width, Math.max(height, full));
+            await sleep(500);
+            await shot(`${LABEL}-${theme}-${size}-messaging-tools`);
+            const wide = await run(`(() => {
+              const panel = document.querySelector('#settings-panel');
+              const edge = panel.getBoundingClientRect().right + 1;
+              return [...panel.querySelectorAll('*')].filter((el) => el.getClientRects().length && el.getBoundingClientRect().right > edge && getComputedStyle(el).position !== 'fixed')
+                .slice(0, 3).map((el) => el.tagName.toLowerCase() + '.' + [...el.classList].join('.'));
+            })()`);
+            if (wide.length) failures.push(`${theme} ${size} messaging-tools: wider than the panel: ${wide.join(", ")}`);
+            w.setSize(width, height);
+            await run("document.querySelector('#preview-full')?.remove(); void 0");
+            await run("document.querySelector('.settings-head [aria-label^=\"Back to\"]').click()");
+            await wait("document.querySelector('#ms-open-tools')", "the Messaging overview again");
             await sleep(300);
           }
           if (page === "knowledge") {

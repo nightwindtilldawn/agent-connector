@@ -863,6 +863,12 @@ function useReleaseClock(deadlines: number[]) {
   return now;
 }
 
+const nativeModes = {
+  owner: "Owner conversation",
+  collaboration: "Agent collaboration",
+  coding: "Coding with approval",
+} as const;
+
 function NativeReleasePicker({
   releases,
   busy,
@@ -875,6 +881,9 @@ function NativeReleasePicker({
   onChanged: (strict: boolean) => Promise<void>;
 }) {
   const { provider, choices, selected, revision } = releases;
+  const hasModes = choices.some((c) => c.mode);
+  const releaseLabel = (c: NativeReleaseView["choices"][number]) =>
+    (hasModes ? (c.mode ? nativeModes[c.mode] : "Single trial") + " · " : "") + c.version + " · " + c.model;
   const [draft, setDraft] = useState<{ revision: string; id: string }>();
   const [failure, setFailure] = useState("");
   const now = useReleaseClock(choices.map((c) => c.expires));
@@ -902,8 +911,8 @@ function NativeReleasePicker({
   return (
     <Card title={provider + " · Trusted Local setup"} status={<Badge>{selected === null ? "Off" : "Selected"}</Badge>}>
       <CardHelp>
-        Choose the exact installation and native account for owner messages. Selection resets when the engine restarts. Trust and billing each require separate
-        approval.
+        {hasModes ? "Choose the exact installation, account and session type." : "Choose the exact installation and native account for owner messages."}{" "}
+        Selection resets when the engine restarts. Trust and billing each require separate approval.
       </CardHelp>
       <CardSection>
         {releases.error && <Notice tone="warning">{releases.error}</Notice>}
@@ -914,11 +923,16 @@ function NativeReleasePicker({
           </CardHelp>
         )}
         {selected === null && choices.length > 0 && (
-          <Select label="Release and model" value={chosen?.id ?? ""} disabled={busy || !available} onChange={(e) => setDraft({ revision, id: e.target.value })}>
+          <Select
+            label={hasModes ? "Session, release and model" : "Release and model"}
+            value={chosen?.id ?? ""}
+            disabled={busy || !available}
+            onChange={(e) => setDraft({ revision, id: e.target.value })}
+          >
             <option value="">Choose a release…</option>
             {choices.map((c) => (
               <option key={c.id} value={c.id} disabled={!ready(c)}>
-                {c.version} · {c.model} · {c.account} · {c.tenant} · {c.workspace}
+                {releaseLabel(c)} · {c.account} · {c.tenant} · {c.workspace}
                 {ready(c) ? "" : " (unavailable)"}
               </option>
             ))}
@@ -929,7 +943,7 @@ function NativeReleasePicker({
             <StatusList>
               <StatusItem
                 tone={ready(chosen) ? "success" : "warning"}
-                label={chosen.version + " · " + chosen.model}
+                label={releaseLabel(chosen)}
                 value={ready(chosen) ? "Qualified until " + new Date(chosen.expires).toLocaleString() : "Needs verification"}
               />
               <StatusItem
@@ -945,6 +959,16 @@ function NativeReleasePicker({
             <CopyField label="Installation" value={chosen.installation} />
             <CopyField label="Build" value={chosen.build} />
             <CopyField label="Workspace" value={chosen.workspace} />
+            {chosen.mode && (
+              <Notice tone="warning">
+                Each message can incur additional charges.{" "}
+                {chosen.mode === "collaboration"
+                  ? "Approved agents can start billable turns and receive replies."
+                  : chosen.mode === "coding"
+                    ? "Review each file request. The client still has your Windows account’s access."
+                    : "Only you can send messages."}
+              </Notice>
+            )}
           </>
         )}
         {selected !== null && !chosen && (
@@ -1142,7 +1166,10 @@ function ProfileConsent({
 }) {
   const { capabilities, consented, revision } = profile;
   const [accepted, setAccepted] = useState(false);
+  const [peers, setPeers] = useState(false);
+  const collaboration = native?.mode === "collaboration";
   const eligible =
+    (!collaboration || capabilities.collaboration.qualification === "confirmed") &&
     coreCapabilities.every((key) => capabilities[key].qualification === "confirmed") &&
     (!profile.supervised || capabilities.billing.qualification === "confirmed");
   const editable = profile.editable && !!revision;
@@ -1157,7 +1184,10 @@ function ProfileConsent({
       <Notice tone={consented ? "neutral" : "warning"} live={false} title={`${profile.harness} ${profile.harnessVersion}`}>
         <span id={risk}>{profile.disclosure}</span>
       </Notice>
-      <Disclosure summary="Installation and permissions" meta={`${Object.values(options).filter(Boolean).length} of ${optionalCapabilities.length} optional`}>
+      <Disclosure
+        summary="Installation and permissions"
+        meta={collaboration ? "Collaboration required" : `${Object.values(options).filter(Boolean).length} of ${optionalCapabilities.length} optional`}
+      >
         <p>{profile.destination}</p>
         {profile.installation && <CopyField label="Installation" value={profile.installation} />}
         {profile.build && <CopyField label="Build" value={profile.build} />}
@@ -1182,13 +1212,24 @@ function ProfileConsent({
         </StatusList>
         <p>
           {native
-            ? "Trust applies to one owner session. Agent messages, collaboration and recovery stay off. You must confirm startup separately."
+            ? collaboration
+              ? "Trust applies to one session with approved agents. Recovery stays off. Confirm startup separately."
+              : "Trust applies to one owner session. Agent messages, collaboration and recovery stay off. You must confirm startup separately."
             : profile.supervised
               ? "Only the desktop owner can send messages. Billing permission is separate from trust. This check cannot send a hosted request."
               : "Subscription Only can block even scripted replies. This profile cannot authorize paid work."}
         </p>
         {held && <p>Close the session before changing optional permissions.</p>}
         {optionalCapabilities.map((key) => {
+          if (collaboration && key === "collaboration")
+            return (
+              <StatusItem
+                key={key}
+                tone={capabilities.collaboration.enabled ? "success" : "off"}
+                label="Agent collaboration"
+                value={capabilities.collaboration.enabled ? "Allowed for this session" : "Separate approval required"}
+              />
+            );
           const id = `profile-${profile.id}-${key}`;
           const { qualification, enabled } = capabilities[key];
           return (
@@ -1241,11 +1282,27 @@ function ProfileConsent({
             checked={accepted}
             onChange={(event) => setAccepted(event.target.checked)}
           />
+          {collaboration && (
+            <Checkbox
+              consent
+              label="I allow approved agents to start potentially billable turns and receive replies during this session."
+              checked={peers}
+              disabled={busy || held || !eligible}
+              onChange={(event) => setPeers(event.target.checked)}
+            />
+          )}
           <Actions>
             <Button
               variant="primary"
-              disabled={!accepted || (!eligible && !profile.canCheck) || held || busy}
-              onClick={() => revision && void decide(profile.canCheck ? { revision, check: true } : { revision, accept: true, options })}
+              disabled={!accepted || (collaboration && !peers) || (!eligible && !profile.canCheck) || held || busy}
+              onClick={() =>
+                revision &&
+                void decide(
+                  profile.canCheck
+                    ? { revision, check: true }
+                    : { revision, accept: true, options: collaboration ? { ...options, collaboration: peers } : options },
+                )
+              }
             >
               {native ? "Trust this installation" : profile.canCheck ? (busy ? "Checking installation…" : "Run offline check") : "Allow offline use"}
             </Button>
@@ -1328,7 +1385,11 @@ function LauncherCard({
     <Badge>{profile.consented ? (native ? "Trusted for one session" : "Offline trust on") : "Trust off"}</Badge>
   ) : undefined;
   return (
-    <Card title={launcher.name} mark={<AgentLogo agent={launcher.integration ?? launcher.id} size={18} />} status={status}>
+    <Card
+      title={native?.mode && profile ? profile.provider + " · " + nativeModes[native.mode] : launcher.name}
+      mark={<AgentLogo agent={launcher.integration ?? launcher.id} size={18} />}
+      status={status}
+    >
       <CardHelp>{launcher.help}</CardHelp>
       {native && (
         <CardSection>
@@ -1442,8 +1503,14 @@ function LauncherCard({
                     <bdi>
                       {native.account} · {native.tenant}
                     </bdi>
-                    ? This uses the single attempt even if startup fails. Only the exact synthetic prompt is allowed. Startup and background work may incur
-                    charges before you send it. Agent Connector cannot cap charges.
+                    ?{" "}
+                    {native.mode
+                      ? nativeModes[native.mode] +
+                        ". " +
+                        (native.mode === "collaboration" ? "Approved agents can initiate billable turns. " : "") +
+                        "Multiple messages are allowed. Startup, background work and messages may incur charges."
+                      : "Starting the client uses your one attempt, even if startup fails. Only the exact synthetic prompt is allowed. A dropped connection can cause the client to resend it. Startup and background work may also incur charges."}{" "}
+                    Agent Connector cannot cap charges.
                   </>
                 }
                 confirmLabel="Start session"

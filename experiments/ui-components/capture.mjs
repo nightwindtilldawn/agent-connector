@@ -11,7 +11,7 @@
 // It writes <label>-<theme>-<width>-<page>.png for light and dark, at a wide and a narrow window, and runs the
 // keyboard and layout checks in window.cjs. Paths under the user's profile are shown as %USERPROFILE%.
 import { spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { randomBytes, randomUUID } from "node:crypto";
@@ -26,13 +26,14 @@ const { values: args } = parseArgs({
     checks: { type: "boolean", default: false },
     "compatibility-only": { type: "boolean", default: false },
     "checks-only": { type: "boolean", default: false },
+    "plan-only": { type: "boolean", default: false },
   },
 });
 if (!args.out) throw Error("--out <folder> is required");
 mkdirSync(args.out, { recursive: true });
 
 const dir = mkdtempSync(join(tmpdir(), "ac-ui-preview-"));
-for (const variable of ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "AGENT_CONNECTOR_DATA", "GROK_HOME", "DSH_HOME", "GROK_BOT_DIR"]) {
+for (const variable of ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "AGENT_CONNECTOR_DATA", "GROK_HOME", "DSH_HOME", "GROK_BOT_DIR", "ANTIGRAVITY_HOME"]) {
   process.env[variable] = join(dir, variable);
   mkdirSync(process.env[variable]);
 }
@@ -116,12 +117,23 @@ for(const op of operations) registry.observe({...profileQuery(descriptor,op), va
 const selectedPreview=new SessionLauncher({id:descriptor.id,name:"Grok Build · Trusted Local · Owner session",integration:"grok-acp",help:"One attempt, including failed startup. Copy the exact prompt before starting. The session closes within 60 seconds."},
   ()=>{throw Error("No preview startup.");},undefined,undefined,
   {profile:new ExecutionProfile(descriptor, registry,new AuditLog(db),undefined,"supervised")});
+// Synthetic, in-memory owner decisions only. The product exposes no follow-up modes.
+const followups = new Map(["owner","collaboration","coding"].map(mode => {
+  const {descriptor} = releaseProfile(candidate, mode);
+  for(const op of [...operations,...(mode==="collaboration"?["collaboration"]:[])]) {
+    registry.observe({...profileQuery(descriptor,op), value:true,source:{kind:"qualification",id:"native-review/1"},validUntil:candidate.expires});
+  }
+  const profile = new ExecutionProfile(descriptor,registry,new AuditLog(db),undefined,mode==="collaboration"?"supervised-collaboration":"supervised");
+  return [mode,new SessionLauncher({id:descriptor.id,name:"Preview",integration:"grok-acp",help:"One supervised session."},
+    ()=>{throw Error("No preview startup.");},undefined,undefined,{profile})];
+}));
 let selected=null;
 const nativeReleases={
-  view:()=>({provider:"Grok Build",revision:"preview",selected,choices:[{...candidate,id:"sample",qualified:true}]}),
-  active:()=> selected ? selectedPreview : undefined,
-  status:()=>({...candidate,current:true,billingReady:false,trialPrompt}),
-  async change(input){selected=input.id==="sample"?"sample":null;},
+  view:()=>({provider:"Grok Build",revision:"preview",selected,choices:[{...candidate,id:"sample",qualified:true},
+    ...Array.from(followups.keys(),mode=>({...candidate,id:mode,mode,qualified:true}))]}),
+  active:()=> selected==="sample" ? selectedPreview : followups.get(selected),
+  status:()=>({...candidate,current:true,billingReady:false,...(selected==="sample"?{trialPrompt}:{mode:selected})}),
+  async change(input){selected=input.id==="sample"||followups.has(input.id)?input.id:null;},
 };
 const inertCheck = () => ({ ready: Promise.resolve(), key: () => undefined, ended: () => false, async stop() {}, release() {} });
 const offline = new SessionLauncher(
@@ -131,13 +143,84 @@ const offline = new SessionLauncher(
   undefined,
   { profile: new ExecutionProfile(sample, registry, new AuditLog(db), inertCheck) },
 );
+/** Tool readiness as the engine would report it (src/messaging/readiness.ts), made up for the pictures. */
+function readinessPreview(at) {
+  const unknown = (reason) => ({ state: "unknown", reason });
+  const names = ["whoami", "list_sessions", "send_message", "get_replies", "list_tasks", "claim_task", "report_progress"];
+  const loaded = {
+    supported: { state: true },
+    connected: { state: true, at: at - 12_000 },
+    advertised: { state: true, at: at - 12_000, tools: names },
+    sessionVerified: { state: true, by: "handshake", trust: "corroborated", at: at - 12_000 },
+    authorized: { state: true, tools: names },
+    observedWorking: unknown("No tool call from this session has completed under a live grant."),
+    unattributedRelays: 0,
+  };
+  const none = {
+    ...loaded,
+    connected: unknown("No relay has reported for this session."),
+    advertised: unknown("No relay tied to this session has reported a tool list."),
+    sessionVerified: unknown("No current evidence ties a relay to this session."),
+    authorized: { state: true, tools: names.slice(0, 5), reason: "Listed for the lowest identity level: this session's identity has not been checked recently." },
+  };
+  const session = (agent, agentName, n, title, tools) => ({ id: `${agent}:preview-${n}`, agent, agentName, sessionId: `preview-${n}`, title, tools });
+  return {
+    at,
+    ttlMs: 90_000,
+    heartbeatMs: 30_000,
+    sessions: [
+      session("claude", "Claude Code", 1, "Refactor the billing ledger", { ...loaded, observedWorking: { state: true, at: at - 4 * 60_000, tool: "send_message" } }),
+      session("claude", "Claude Code", 2, "Review the capability registry change", loaded),
+      session("claude", "Claude Code", 3, "A session whose client is still starting", { ...loaded, advertised: { state: false, reason: "The client has not listed the tools yet.", at: at - 3_000 } }),
+      session("claude", "Claude Code", 4, "A session whose client stopped while connecting, with a long title that has to wrap or be cut short in a narrow window", {
+        ...loaded,
+        connected: { state: false, reason: "The relay started, but its client has not completed MCP initialization.", at: at - 40_000 },
+        advertised: unknown("No relay tied to this session has reported a tool list."),
+      }),
+      session("codex", "Codex", 5, "Implement the Grok managed adapter", {
+        ...loaded,
+        sessionVerified: { state: true, by: "call", trust: "routing", at: at - 9 * 60_000 },
+        authorized: { state: true, tools: names.slice(0, 5) },
+        observedWorking: { state: true, at: at - 9 * 60_000, tool: "list_sessions" },
+      }),
+      session("codex", "Codex", 6, "A thread that has not used a tool", {
+        ...none,
+        connected: unknown("1 connected relay of this agent is tied to no session yet."),
+        unattributedRelays: 1,
+      }),
+      session("claude", "Claude Code", 7, "A session without the plugin", none),
+      session("claude", "Claude Code", 8, "A session after its tools changed", { ...loaded, advertised: unknown("The tool list changed after it was advertised.") }),
+      session("grok", "Grok", 9, null, { ...none, authorized: { state: false, reason: "You revoked this agent's access." } }),
+    ],
+    relays: [
+      { agent: "claude", agentName: "Claude Code", connected: 4, unattributed: 0 },
+      { agent: "codex", agentName: "Codex", connected: 1, unattributed: 1 },
+    ],
+    recorded: [
+      { agent: "claude", agentName: "Claude Code", startup: { status: "resolved", phase: "listed", at: at - 40_000 } },
+      { agent: "codex", agentName: "Codex", startup: { status: "resolved", phase: "initialized", at: at - 95_000 } },
+      { agent: "grok", agentName: "Grok", startup: { status: "stale", lastPhase: "listed", at: at - 3 * 3_600_000 } },
+      { agent: "antigravity", agentName: "Antigravity", startup: { status: "unknown" } },
+    ],
+    unread: [],
+  };
+}
 // An inert follow-up card exercises the shared time controls without selecting a native release.
 const durationPreview = new SessionLauncher(
   { id: "duration-preview", name: "Native conversation preview", help: "One supervised session. No automatic recovery." },
   () => { throw Error("No preview startup."); },
   undefined, undefined, { durationStore: new LimitStore(join(dir, "session-limits.json")) },
 );
-const engine = new Engine(db, []);
+// --plan-only exercises the real transcript and inspector with an isolated, synthetic file.
+const planOnly = args["plan-only"];
+const engine = new Engine(db, planOnly ? [(await import("../../src/agents/claude.ts")).claude] : []);
+if (planOnly) {
+  const { peerPlan } = await import("../../test/fixtures/peer-plan.ts");
+  const file = join(dir, "s.jsonl");
+  writeFileSync(file, peerPlan().join("\n") + "\n");
+  db.prepare("INSERT INTO sessions(key,agent,session_id,file,title,cwd,updated_at) VALUES(?,?,?,?,?,?,?)")
+    .run("claude:s", "claude", "s", file, "Synthetic Plan", project, Date.now());
+}
 const port = await freePort();
 const policy = new PolicyStore(process.env.AGENT_CONNECTOR_DATA);
 // Enrolled for Knowledge, so its page shows Shared Memory and Project Trusted (no session is ever paired).
@@ -198,6 +281,8 @@ const server = startServer({
     policy,
     messenger: new Messenger(db, integrations, { projects, access, policy: () => policy.get() }),
     agentKey: () => agentKey,
+    // Settings → Messaging → Agent tools: one synthetic session in each state the page can show. No relay runs.
+    readinessView: async () => readinessPreview(Date.now()),
   },
 });
 await new Promise((r) => server.once("listening", r));
@@ -217,7 +302,8 @@ try {
     env: {
       ...process.env,
       UI_PREVIEW_COMPAT: args["compatibility-only"] ? "1" : "",
-      UI_PREVIEW_URL: `${origin}/#pair=${pair}`,
+      UI_PREVIEW_URL: `${origin}/${planOnly ? "?session=claude%3As" : ""}#pair=${pair}`,
+      UI_PREVIEW_PLAN: planOnly ? "1" : "",
       UI_PREVIEW_ORIGIN: origin,
       UI_PREVIEW_BEARER: appBearer(workbenchKey, { pid: process.pid, instance }),
       UI_PREVIEW_PROFILE: join(dir, "profile"),

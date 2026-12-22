@@ -16,6 +16,7 @@
 //   POST /api/v1/agent/bind               x-agent-key  → a grant for the caller's session
 //   GET  /api/v1/agent/tools              x-agent-key  → the tools agents may call
 //   POST /api/v1/agent/tools/:name        x-agent-key, x-agent-grants → the tool's result
+//   POST /api/v1/agent/ready              x-agent-key  → a relay's startup report recorded (evidence only: no grant)
 //
 // Milestone 1 adds two workbench routes (workbench token) to exercise delivery:
 //   GET  /api/v1/messages                 the journal, newest first
@@ -40,6 +41,7 @@ import {
 import { keyMatches } from "./agent-key.ts";
 import type { Messenger } from "./messenger.ts";
 import { meetsTrust, sessionKey, type AgentSessionPrincipal } from "./principal.ts";
+import { catalogDigest, parseReport, READINESS, type Readiness } from "./readiness.ts";
 
 export interface AgentApiDeps {
   integrations: Integrations;
@@ -51,6 +53,10 @@ export interface AgentApiDeps {
   projects: Projects;
   tools: AgentTools;
   messenger: Messenger;
+  /** Relay startup reports (src/messaging/readiness.ts). Without it the route answers 404 and relays stay quiet. */
+  readiness?: Readiness;
+  /** Told after each relay report is recorded, with the reporting integration. */
+  readinessReported?(integration: string): void;
   agentKey: () => string;
   readBody: (req: IncomingMessage) => Promise<any>;
   json: (res: ServerResponse, status: number, body: unknown) => void;
@@ -97,6 +103,22 @@ async function admitted(
   if (!integration.sessions) return { ok: false, reason: `${integration.id} sessions can't take part in messaging.` };
   const eligible = await integration.sessions.eligibility(principal.sessionId, anchor);
   return eligible.ok ? { ok: true, session: eligible.session } : eligible;
+}
+
+/**
+ * The tools a relay of `integration` is given before it binds: the catalog, narrowed by declarations. With no
+ * integration (a legacy relay), only what every integration declares. Advisory: each call is decided when made.
+ */
+export function listedTools(tools: AgentTools, integrations: Integrations, integration: AgentIntegration | undefined, privateMemory?: AgentIntegration) {
+  const scopes = integration ? [integration] : integrations.all().filter((i) => i.identity);
+  return tools
+    .list()
+    .filter(
+      (t) =>
+        scopes.length > 0 &&
+        scopes.every((i) => toolAllowed(i, t.name)) &&
+        (!privateMemory || !toolAllowed(privateMemory, t.name) || integration === privateMemory),
+    );
 }
 
 /** Seconds to wait after a check that couldn't be made now (at least one). */
@@ -183,6 +205,8 @@ async function bindOnce(
   if (!issued.ok && issued.kind === "reset")
     return unavailableAnswer({ ok: false, unavailable: true, reason: issued.reason, retryAfterMs: issued.retryAfterMs });
   if (!issued.ok) return { status: 429, body: { error: issued.reason, capacity: true, retryAfterMs: issued.retryAfterMs }, retryAfterMs: issued.retryAfterMs };
+  // The identity check a bind makes just succeeded: noted for readiness (an observation; nothing reads it to allow a call).
+  deps.readiness?.called(issued.grant);
   console.log(`[agent] bound a ${integration.id} relay to ${sessionKey(principal).slice(0, 20)} (${principal.trust})`);
   // contextKey lets the relay hold one grant per context, replacing the one this replaced.
   return { status: 200, body: { grant: issued.grant.token, contextKey, principal } };
@@ -211,19 +235,68 @@ export async function handleAgentApi(req: IncomingMessage, res: ServerResponse, 
         return true;
       }
       // Pre-bind discovery carries no authority. Legacy relays get only the common catalog.
-      const scopes = integration ? [integration] : integrations.all().filter((i) => i.identity);
-      const listed = tools
-        .list()
-        .filter(
-          (t) =>
-            scopes.length > 0 &&
-            scopes.every((i) => toolAllowed(i, t.name)) &&
-            (!privateMemory || !toolAllowed(privateMemory, t.name) || integration === privateMemory),
-        );
+      const listed = listedTools(tools, integrations, integration, privateMemory);
       // Instructions describe only the tools listed here, so the private memory relay gets none of the others'.
       const instructions = tools.instructions(listed.map((t) => t.name));
-      json(res, 200, { tools: listed, ...(instructions && { instructions }) });
+      // The digest names this exact list, so a relay can say later which list it gave its client.
+      json(res, 200, { tools: listed, catalog: catalogDigest(listed), ...(instructions && { instructions }) });
 
+      return true;
+    }
+
+    if (method === "POST" && path === "/api/v1/agent/ready") {
+      const readiness = deps.readiness;
+      if (!readiness) {
+        json(res, 404, { error: "Readiness reports aren't taken here." });
+        return true;
+      }
+      const report = parseReport(await deps.readBody(req));
+      if (typeof report === "string") {
+        json(res, 400, { error: report });
+        return true;
+      }
+      // Only the integrations that take part in messaging: the private memory transport reports nothing.
+      const integration = integrations.get(report.integration);
+      const identity = integration?.identity;
+      if (!integration || !identity) {
+        json(res, 400, { error: "No readiness is kept for this integration." });
+        return true;
+      }
+      if ("closed" in report) {
+        readiness.close(report.integration, report.relayId);
+        json(res, 200, { ok: true });
+        return true;
+      }
+      // A report carries no `_meta`: only the relay's own connection and environment can name a session. The same
+      // resolver a bind uses decides, under a rate limit of the reports' own. It issues nothing and admits nothing.
+      const context = contextOf(req, { integration: report.integration, envSessionId: report.envSessionId ?? undefined });
+      let contextKey: string | null = null;
+      try {
+        if (typeof context !== "string") contextKey = identity.grantContextKey(context);
+      } catch {}
+      const record = readiness.report(report, contextKey);
+      // A summary for the agent, kept elsewhere (the Capability Registry). Its failure never fails a report.
+      if (record) {
+        try {
+          deps.readinessReported?.(integration.id);
+        } catch (error) {
+          console.error("[readiness]", error);
+        }
+      }
+      if (!record) {
+        send(res, json, {
+          status: 429,
+          body: { error: "Too many relays are reporting: try again later.", retryAfterMs: READINESS.heartbeatMs },
+          retryAfterMs: READINESS.heartbeatMs,
+        });
+        return true;
+      }
+      // A check that ties the relay to a session is later than any grant the relay holds for another session:
+      // those grants stop counting as evidence (they still allow whatever they allowed).
+      if (typeof context !== "string")
+        await readiness.attribute(record, integration, context, (session, seq) => grants.supersede(integration.id, report.relayId, session, seq));
+      // The current list's digest lets the relay tell its client when the list it advertised is no longer current.
+      json(res, 200, { ok: true, heartbeatMs: READINESS.heartbeatMs, catalog: catalogDigest(listedTools(tools, integrations, integration, privateMemory)) });
       return true;
     }
 
@@ -354,6 +427,9 @@ export async function handleAgentApi(req: IncomingMessage, res: ServerResponse, 
         json(res, 401, { error: "bind", reason: "This call doesn't belong to the session its grant was issued for." });
         return true;
       }
+      // This call's identity check succeeded: noted for readiness, which orders evidence by checks that succeeded,
+      // never by when a grant was presented. An observation: what follows decides the call exactly as before.
+      if (grants.observeVerified(grant) !== undefined) deps.readiness?.called(grant);
       if (sessionBinding && !(await identity.acceptsSessionBinding?.(grant.principal, context, grant.anchor))) {
         tool.unverifiedBinding?.(sessionBinding);
         json(res, 403, { error: "Project memory requires an unambiguous session binding." });
@@ -466,6 +542,8 @@ export async function handleAgentApi(req: IncomingMessage, res: ServerResponse, 
         res.once("finish", () => report("handed"));
         res.once("close", () => report("unknown"));
       }
+      // The tool ran to its end and is answered: the session's tools worked. An observation on the grant, nothing more.
+      grants.observeWorked(grant, tool.name);
       json(res, 200, { result });
       return true;
     }

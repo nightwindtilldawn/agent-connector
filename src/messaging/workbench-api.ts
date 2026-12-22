@@ -12,6 +12,7 @@
 //   POST /api/v1/messaging/directions           { action: "allow" | "remove", from, to, replies? }
 //   GET  /api/v1/messaging/pairs                approved pairs
 //   POST /api/v1/messaging/pairs                { action: "approve" | "revoke", a, b }
+//   GET  /api/v1/messaging/readiness            what is known now about each open session's Agent Connector tools
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { AccessSubject, AgentAccess } from "./access.ts";
 import type { Grants } from "./grants.ts";
@@ -30,6 +31,8 @@ export interface MessagingWorkbenchDeps {
   projects: Projects;
   /** Writes a new agent key and ends every grant. */
   resetAgentKey?: () => void;
+  /** Each open session's tool readiness now (src/messaging/readiness.ts). Read-only: it decides nothing. */
+  readinessView?: () => Promise<unknown>;
   readBody: (req: IncomingMessage) => Promise<any>;
   json: (res: ServerResponse, status: number, body: unknown) => void;
 }
@@ -115,6 +118,11 @@ export async function handleMessagingWorkbench(
       const ok = exchange[2] === "stop" ? messenger.stopExchange(exchange[1]) : messenger.extendExchange(exchange[1], (await deps.readBody(req))?.more);
       return reply(ok ? 200 : 409, ok ? { ok } : { error: "The exchange cannot be changed." });
     }
+  }
+
+  if (path === "/api/v1/messaging/readiness" && method === "GET") {
+    if (!deps.readinessView) return reply(501, { error: "Tool readiness isn't available here." });
+    return reply(200, await deps.readinessView());
   }
 
   if (path === "/api/v1/messaging/access") {

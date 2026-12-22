@@ -1,7 +1,7 @@
 // Owner-only first-contact exceptions. The message guard reads the same ledger and
 // transaction as project authorization. A failed identity probe never authorizes or revokes.
 import { randomUUID } from "node:crypto";
-import { spawnSync } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
 import { statSync } from "node:fs";
 import { join, parse } from "node:path";
 import type { Db } from "../db.ts";
@@ -24,32 +24,87 @@ export function contactWrite<T>(db: Db, fn: () => T): T {
 // Node's Windows statfs reports no filesystem type. Qualify the local fixed
 // drive once per volume. File and volume identity are still read for every use.
 const volumes = new Set<string>();
-export function directoryId(path: string, qualify = true): string | null {
+function directory(path: string) {
   try {
     const stat = statSync(path, { bigint: true });
     if (!stat.isDirectory() || !stat.dev || !stat.ino || stat.birthtimeNs <= 0n) return null;
     const drive = parse(path).root;
     if (process.platform !== "win32" || !/^[A-Z]:\\$/i.test(drive) || statSync(drive, { bigint: true }).dev !== stat.dev) return null;
-    const key = drive + stat.dev;
-    if (!volumes.has(key)) {
-      if (!qualify) return null;
-      const ps = join(process.env.SystemRoot ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
-      const probe = spawnSync(
-        ps,
-        [
-          "-NoProfile",
-          "-NonInteractive",
-          "-Command",
-          "$d=[System.IO.DriveInfo]::new($env:AC_VOLUME); if ($d.DriveType -eq 'Fixed' -and $d.DriveFormat -eq 'NTFS') { 'supported' }",
-        ],
-        { windowsHide: true, timeout: 3000, encoding: "utf8", env: { ...process.env, AC_VOLUME: drive } },
-      );
-      if (probe.status !== 0 || probe.stdout.trim() !== "supported") return null;
-      volumes.add(key);
-    }
-    return [stat.dev, stat.ino, stat.birthtimeNs].join("/");
+    return { drive, key: drive + stat.dev, id: [stat.dev, stat.ino, stat.birthtimeNs].join("/") };
   } catch {
     return null;
+  }
+}
+
+function driveCheck(drive: string) {
+  const ps = join(process.env.SystemRoot ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+  const args = [
+    "-NoProfile",
+    "-NonInteractive",
+    "-Command",
+    "$d=[System.IO.DriveInfo]::new($env:AC_VOLUME); if ($d.DriveType -eq 'Fixed' -and $d.DriveFormat -eq 'NTFS') { 'supported' }",
+  ];
+  const options = { windowsHide: true, encoding: "utf8" as const, env: { ...process.env, AC_VOLUME: drive } };
+  return { ps, args, options };
+}
+
+export function directoryId(path: string, qualify = true): string | null {
+  const entry = directory(path);
+  if (!entry || volumes.has(entry.key)) return entry?.id ?? null;
+  if (!qualify) return null;
+  try {
+    const { ps, args, options } = driveCheck(entry.drive);
+    const probe = spawnSync(ps, args, { ...options, timeout: 3000 });
+    if (probe.error || probe.status !== 0 || probe.stdout.trim() !== "supported" || directory(path)?.id !== entry.id) return null;
+    volumes.add(entry.key);
+    return entry.id;
+  } catch {
+    return null;
+  }
+}
+
+// Native diagnostics run during startup. A cold PowerShell can take longer
+// than the engine's entire shutdown deadline. Keep IPC responsive and share
+// one cold probe per volume across concurrent passive checks.
+type Probe = { controller: AbortController; result: Promise<boolean>; waiting: number };
+const pending = new Map<string, Probe>();
+export async function diagnosticDirectoryId(path: string, signal?: AbortSignal) {
+  signal?.throwIfAborted();
+  const entry = directory(path);
+  if (!entry || volumes.has(entry.key)) return entry?.id ?? null;
+  const { key, drive, id } = entry;
+  let probe = pending.get(key);
+  if (!probe) {
+    const { ps, args, options } = driveCheck(drive);
+    const controller = new AbortController();
+    // execFile's callback can report abort before the process exits.
+    const result = new Promise<boolean>((resolve) => {
+      let supported = false;
+      const child = execFile(ps, args, { ...options, timeout: 15000, signal: controller.signal }, (error, stdout) => {
+        supported = !error && stdout.trim() === "supported";
+      });
+      child.once("close", (code) => resolve(code === 0 && supported));
+    });
+    probe = { controller, result, waiting: 0 };
+    pending.set(key, probe);
+  }
+  probe.waiting++;
+  const cancelled = Promise.withResolvers<false>();
+  const cancel = () => cancelled.resolve(false);
+  signal?.addEventListener("abort", cancel, { once: true });
+  try {
+    const supported = await Promise.race([probe.result, cancelled.promise]);
+    signal?.throwIfAborted();
+    if (!supported || directory(path)?.id !== id) return null;
+    volumes.add(key);
+    return id;
+  } finally {
+    signal?.removeEventListener("abort", cancel);
+    if (!--probe.waiting) {
+      pending.delete(key);
+      probe.controller.abort();
+      await probe.result;
+    }
   }
 }
 

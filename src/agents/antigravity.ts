@@ -144,7 +144,7 @@ function sidecarRecords(id: string, dbPath: string, strict: boolean) {
       if (strict) throw e;
     }
   }
-  return { steps, files: new Set(files.map((file) => file.toLowerCase())), last, matches };
+  return { steps, files: new Set(files.map((file) => file.toLowerCase())), last, matches, sent };
 }
 
 function connectorSteps(id: string, dbPath: string) {
@@ -157,20 +157,26 @@ function connectorSteps(id: string, dbPath: string) {
 
 // Capture before handoff. The transcript rounds timestamps to seconds, so a
 // same-second collision cannot prove which message produced the step.
-export function desktopConfirmation(id: string, dbPath: string, text: string) {
+export function desktopEvidence(id: string, dbPath: string, text: string) {
   const snapshot = sidecarRecords(id, dbPath, true);
   if (!snapshot) return;
   const { files, last } = snapshot;
   const at = Date.now();
   return (messageId: string) => {
     const file = messageId + ".json";
-    if (!/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(messageId) || files.has(file.toLowerCase())) return false;
+    if (!/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(messageId) || files.has(file.toLowerCase())) return;
     const after = sidecarRecords(id, dbPath, true);
-    const matches = after?.matches.filter((item) => item.file === file);
-    if (matches?.length !== 1) return false;
-    const item = matches[0];
-    return item.step > last && item.at >= at && item.at <= Date.now() && item.text === text;
+    if (!after) return;
+    const fresh = [...after.sent.values()].some((item) => item.file === file && item.at >= at && item.at <= Date.now() && item.text === text);
+    if (!fresh) return;
+    const matches = after.matches.filter((item) => item.file === file);
+    return { step: matches.length === 1 && matches[0].step > last ? matches[0].step : undefined };
   };
+}
+
+export function desktopConfirmation(id: string, dbPath: string, text: string) {
+  const evidence = desktopEvidence(id, dbPath, text);
+  if (evidence) return (messageId: string) => evidence(messageId)?.step !== undefined;
 }
 
 export function antigravityConversation(id: string, limit: number, path = antigravityDb()): ConversationItem[] | null {

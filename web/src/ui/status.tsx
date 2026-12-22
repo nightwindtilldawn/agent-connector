@@ -32,13 +32,17 @@ export function StatusList({ children, wrap }: { children: ReactNode; wrap?: boo
   return <ul className={wrap ? "ui-status-list ui-status-list--wrap" : "ui-status-list"}>{children}</ul>;
 }
 
-/** One status line: a dot, what it is about, and its state in words. */
-export function StatusItem({ tone, label, value }: { tone: DotTone; label: ReactNode; value: ReactNode }) {
+/**
+ * One status line: a dot, what it is about, and its state in words. `note` adds a sentence under the line that
+ * wraps, for why the state is what it is; keep `value` to a few words.
+ */
+export function StatusItem({ tone, label, value, note }: { tone: DotTone; label: ReactNode; value: ReactNode; note?: ReactNode }) {
   return (
-    <li className="ui-status">
+    <li className={`ui-status${note ? " ui-status--noted" : ""}`}>
       <StatusDot tone={tone} />
       <span className="ui-status-label">{label}</span>
       <span className="ui-status-value">{value}</span>
+      {note && <span className="ui-status-note">{note}</span>}
     </li>
   );
 }

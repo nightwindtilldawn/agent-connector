@@ -228,7 +228,7 @@ for what has no component of its own:
 | --- | --- |
 | `Notice` | Information (`info`), progress (`neutral`), success, warning or error (`danger`), with its icon, an optional title and actions. `danger` is announced as an alert, the others as status. Use `live={false}` for one that is part of the page rather than a response. |
 | `Badge` | A short state in a card's head (Needs attention, Session open, Ended). `icon` adds the tone's icon. |
-| `StatusList`, `StatusItem` | An agent's states as label and value, each with a `StatusDot`. A long value is cut to one line; `wrap` shows it in full, for anything the owner confirms. |
+| `StatusList`, `StatusItem` | An agent's states as label and value, each with a `StatusDot`. Keep the value to a few words: a long one is cut to one line, and `wrap` shows it in full for anything the owner confirms. `note` adds a sentence under the line that wraps, for why a state is what it is. |
 | `Identity` | An agent or session: logo, title and metadata |
 
 Warnings are restrained. A card that needs attention shows one `Badge` in its head and one `Notice` saying what to
