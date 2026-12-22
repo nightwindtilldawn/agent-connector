@@ -131,6 +131,12 @@ const offline = new SessionLauncher(
   undefined,
   { profile: new ExecutionProfile(sample, registry, new AuditLog(db), inertCheck) },
 );
+// An inert follow-up card exercises the shared time controls without selecting a native release.
+const durationPreview = new SessionLauncher(
+  { id: "duration-preview", name: "Native conversation preview", help: "One supervised session. No automatic recovery." },
+  () => { throw Error("No preview startup."); },
+  undefined, undefined, { durationStore: new LimitStore(join(dir, "session-limits.json")) },
+);
 const engine = new Engine(db, []);
 const port = await freePort();
 const policy = new PolicyStore(process.env.AGENT_CONNECTOR_DATA);
@@ -173,7 +179,7 @@ const server = startServer({
   engine,
   requests: new Requests(),
   webDir: resolve(args.web),
-  launchers: [launcher, offline, ownerPreview],
+  launchers: [launcher, offline, ownerPreview, durationPreview],
   nativeReleases,
   // Two synthetic integrations, so Project Trusted has providers to show. Nothing connects as either.
   sessionMemory: new SessionMemory(db, () => engine.emit("change"), () => [

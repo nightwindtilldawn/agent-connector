@@ -1,15 +1,21 @@
 // Only for a native read that asked the host. Never interpret shell text or
 // install an "always allow" rule in the provider's profile.
 import { lstatSync, realpathSync } from "node:fs";
-import { join, sep } from "node:path";
+import { join, resolve, sep } from "node:path";
+
+function ordinaryName(path: string) {
+  const parts = path.split(sep);
+  if (parts.some((p) => !p || p.startsWith(".") || /[. ]$|[/:*?"<>|\p{Cc}\p{Cf}]/u.test(p) || /^(?:con|nul|prn|aux|com\d|lpt\d)(?:\.|$)/i.test(p)))
+    return false;
+  return !/(?:^|[\\._-])(?:credentials?|secrets?|id_rsa|id_ed25519|tokens?|pem|key|pfx|p12)(?:[\\._-]|$)/i.test(path);
+}
 
 export function readIdentity(workspace: string, file: unknown): string | undefined {
   if (typeof file !== "string" || !/^[A-Za-z]:\\/.test(workspace)) return;
   const root = workspace.endsWith(sep) ? workspace : workspace + sep;
   if (!file.startsWith(root) || file.length > 1024) return;
+  if (!ordinaryName(file.slice(root.length))) return;
   const parts = file.slice(root.length).split(sep);
-  if (parts.some((p) => !p || p.startsWith(".") || /[. ]$|[/:*?"<>|\p{Cc}\p{Cf}]/u.test(p) || /^(?:con|nul|prn|aux|com\d|lpt\d)(?:\.|$)/i.test(p))) return;
-  if (/(?:^|[\\._-])(?:credentials?|secrets?|id_rsa|id_ed25519|tokens?|pem|key|pfx|p12)(?:[\\._-]|$)/i.test(file.slice(root.length))) return;
   try {
     if (realpathSync.native(workspace) !== workspace) return;
     let path = workspace;
@@ -65,4 +71,55 @@ export function readPath(call: Record<string, unknown>, remote?: string) {
   const locations = call.locations;
   if (locations !== undefined && (!Array.isArray(locations) || locations.length !== 1 || record(locations[0])?.path !== file)) return;
   return file;
+}
+
+/** One file read as Unified 2.0.15 describes it, with the client's own repeats made comparable. */
+export function nativeRead(call: Record<string, unknown>) {
+  const tool = record(record(call._meta)?.["x.ai/tool"]);
+  const { target_file, offset, limit, variant = "ReadFile", ...rest } = record(call.rawInput) ?? {};
+  if (
+    tool?.version !== 1 ||
+    tool.namespace !== "grok_build" ||
+    tool.name !== "read_file" ||
+    tool.kind !== "read" ||
+    tool.read_only !== true ||
+    Object.keys(rest).length ||
+    variant !== "ReadFile" ||
+    typeof target_file !== "string" ||
+    !target_file ||
+    target_file.length > 1024 ||
+    [offset, limit].some((n) => n !== undefined && !Number.isSafeInteger(n)) ||
+    (call.title !== "read_file" && call.title !== "Read `" + target_file + "`")
+  )
+    return;
+  return { file: target_file, shape: JSON.stringify([target_file, offset, limit]) };
+}
+
+// The client repeats a short file several times in one message.
+const LARGEST_READ = 1024 * 1024;
+
+/**
+ * Whether a read stays on an ordinary file inside the workspace. A path that does not exist yet is
+ * allowed, so the client can report that itself. Links, hidden files and secret-looking names are not.
+ */
+export function workspaceRead(workspace: string, file: string): boolean {
+  // The client may expand a home folder or resolve a drive on its own.
+  if (file !== file.trim() || file.startsWith("~") || (!/^[A-Za-z]:[\\/]/.test(file) && (/^[\\/]/.test(file) || file.includes(":")))) return false;
+  const root = workspace.endsWith(sep) ? workspace : workspace + sep;
+  const path = resolve(workspace, file);
+  if (path.slice(0, root.length).toLowerCase() !== root.toLowerCase()) return false;
+  const inside = path.slice(root.length);
+  if (!ordinaryName(inside)) return false;
+  let at = workspace;
+  try {
+    if (realpathSync.native(workspace) !== workspace) return false;
+    for (const part of inside.split(sep)) {
+      at = join(at, part);
+      if (lstatSync(at).isSymbolicLink()) return false;
+    }
+    const real = realpathSync.native(at);
+    return real.toLowerCase() === at.toLowerCase() && !!readIdentity(workspace, real) && lstatSync(real).size <= LARGEST_READ;
+  } catch (error) {
+    return at !== workspace && (error as NodeJS.ErrnoException).code === "ENOENT";
+  }
 }

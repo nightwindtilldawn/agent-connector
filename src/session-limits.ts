@@ -10,11 +10,34 @@
 //   - windowMs: the whole prompt by the wall clock, waiting included. At its end the prompt is cancelled.
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
-import type { SessionLimits } from "./api-types.ts";
+import type { SessionDuration, SessionLimits } from "./api-types.ts";
 
 export type { SessionLimits } from "./api-types.ts";
 
 const MINUTE = 60_000;
+export const DEFAULT_DURATION = Object.freeze({ sessionMs: MINUTE, windowMs: 30_000 });
+export const DURATION_BOUNDS = { sessionMs: [MINUTE, 60 * MINUTE], windowMs: [30_000, 10 * MINUTE] } as const;
+
+function checkDuration(raw: unknown): SessionDuration | string {
+  if (
+    !raw ||
+    typeof raw !== "object" ||
+    Array.isArray(raw) ||
+    Object.keys(raw).length !== 2 ||
+    !Object.hasOwn(raw, "sessionMs") ||
+    !Object.hasOwn(raw, "windowMs")
+  )
+    return "Give only the session and prompt durations.";
+  const { sessionMs, windowMs } = raw as SessionDuration;
+  for (const key of ["sessionMs", "windowMs"] as const) {
+    const value = key === "sessionMs" ? sessionMs : windowMs;
+    const [low, high] = DURATION_BOUNDS[key];
+    if (!Number.isSafeInteger(value) || value % 1000 !== 0 || value < low || value > high)
+      return `${key === "sessionMs" ? "Session" : "Prompt"} duration must be a whole number from ${low / 1000} to ${high / 1000} seconds.`;
+  }
+  if (windowMs > sessionMs) return "A prompt cannot last longer than the session.";
+  return { sessionMs, windowMs };
+}
 export const DEFAULT_LIMITS: SessionLimits = { modelTurns: 6, turnMs: 10 * MINUTE, approvalMs: 10 * MINUTE, windowMs: 30 * MINUTE };
 /** Lowest and highest value the owner may set, per limit. */
 export const LIMIT_BOUNDS: { [K in keyof SessionLimits]: readonly [number, number] } = {
@@ -80,11 +103,26 @@ export class LimitStore {
   set(id: string, raw: unknown): string | undefined {
     const limits = checkLimits(raw);
     if (typeof limits === "string") return limits;
+    this.save(id, limits);
+  }
+
+  duration(id: string): SessionDuration {
+    const all = this.read();
+    const stored = Object.hasOwn(all, id) ? checkDuration(all[id]) : undefined;
+    return stored && typeof stored !== "string" ? stored : { ...DEFAULT_DURATION };
+  }
+
+  setDuration(id: string, raw: unknown): string | undefined {
+    const duration = checkDuration(raw);
+    if (typeof duration === "string") return duration;
+    this.save(id, duration);
+  }
+
+  private save(id: string, limits: SessionLimits | SessionDuration) {
     const launchers = { ...this.read(), [id]: limits };
     mkdirSync(dirname(this.file), { recursive: true });
     const next = `${this.file}.${process.pid}.tmp`;
     writeFileSync(next, JSON.stringify({ schema: SCHEMA, launchers }, null, 2));
     renameSync(next, this.file);
-    return undefined;
   }
 }

@@ -8,7 +8,7 @@ import { Billing } from "../src/billing.ts";
 import { openDb } from "../src/db.ts";
 import { profileQuery } from "../src/execution-profile.ts";
 import { installedGrokLauncher, separateGrokFolders } from "../src/grok-installed.ts";
-import { fingerprint, operations, releaseId, releaseProfile, releaseQualified } from "../src/grok-native-policy.ts";
+import { fingerprint, operations, releaseId, releaseProfile, releaseQualified, trialConfig } from "../src/grok-native-policy.ts";
 import { nativeDescriptor, trialUnused } from "../src/native-session.ts";
 import { AuditLog } from "../src/messaging/audit.ts";
 import { fileSha256 } from "../src/knowledge/qualified-builds.ts";
@@ -19,7 +19,7 @@ import { Registry } from "../src/registry/registry.ts";
 import { LaunchSlot } from "../src/session-launcher.ts";
 
 const windows = { skip: process.platform !== "win32" || process.arch !== "x64" };
-async function setup(t: TestContext) {
+async function setup(t: TestContext, signIn = "synthetic noncredential marker") {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), "ac-release-")));
   const monitored = config.grokHome;
   const previousDataDir = config.dataDir;
@@ -41,8 +41,8 @@ async function setup(t: TestContext) {
   mkdirSync(join(home, ".grok"), { recursive: true });
   mkdirSync(workspace);
   const login = join(home, ".grok", "auth.json");
-  writeFileSync(join(home, ".grok", "config.toml"), "[models]\nmax_retries=0\n");
-  writeFileSync(login, "synthetic noncredential marker");
+  writeFileSync(join(home, ".grok", "config.toml"), trialConfig);
+  writeFileSync(login, signIn);
   writeFileSync(installation, "unexecutable test file");
   const input = {
     home,
@@ -86,28 +86,32 @@ test("preparation grants nothing and a catalog cannot self-certify an installati
   assert.ok(f.load().view().error);
 });
 
-test("cached authentication invalidates all prior capability evidence without rearming the same trial", windows, async (t) => {
+test("a changed launch contract invalidates all prior capability evidence without rearming the same trial", windows, async (t) => {
   const f = await setup(t);
   const { release } = f.preview;
   const { identity, base, descriptor } = releaseProfile(release);
-  const configuration = "Windows x64 · private ACP · dedicated native login · one synthetic prompt · zero configured retries";
-  const legacy = nativeDescriptor({ ...base, configuration }, { ...identity, configuration }, "grok", "grok-acp", "installed", true);
   assert.equal(operations.length, 5);
-  for (const operation of operations) {
-    const old = profileQuery(legacy, operation);
-    const current = profileQuery(descriptor, operation);
-    assert.notEqual(current.subject, old.subject);
-    f.registry.observe({
-      ...old,
-      source: { kind: "qualification", id: "native-review/1", locator: "independent" },
-      value: true,
-      validUntil: release.expires,
-      evidence: "prior-" + operation,
-    });
-    assert.equal(f.registry.resolve(old).value, true);
-    assert.equal(f.registry.history(current).length, 0);
+  // Before cached login, before repeated prompts and summaries were off, then
+  // before the client had to ask for file, shell and MCP tools.
+  for (const protocol of ["", "unified-acp/cached-token/1 · ", "unified-acp/cached-token/2 · ", "unified-acp/cached-token/3 · "]) {
+    const configuration = "Windows x64 · private ACP · " + protocol + "dedicated native login · one synthetic prompt · zero configured retries";
+    const legacy = nativeDescriptor({ ...base, configuration }, { ...identity, configuration }, "grok", "grok-acp", "installed", true);
+    for (const operation of operations) {
+      const old = profileQuery(legacy, operation);
+      const current = profileQuery(descriptor, operation);
+      assert.notEqual(current.subject, old.subject);
+      f.registry.observe({
+        ...old,
+        source: { kind: "qualification", id: "native-review/1", locator: "independent" },
+        value: true,
+        validUntil: release.expires,
+        evidence: "prior-" + operation,
+      });
+      assert.equal(f.registry.resolve(old).value, true);
+      assert.equal(f.registry.history(current).length, 0);
+    }
+    assert.equal(releaseQualified(f.registry, release), false);
   }
-  assert.equal(releaseQualified(f.registry, release), false);
   // The historical release schema canonicalized the measured fields in
   // this order before hashing, independently of the operator's JSON order.
   const { file, signIn, directories, ...candidate } = release;
@@ -219,6 +223,17 @@ test("denials, catalog removal and stale reviews fail closed", windows, async (t
   assert.equal(control.active(), undefined);
 });
 
+test("a completed review of an earlier launch contract cannot be imported for the current settings", windows, async (t) => {
+  const f = await setup(t);
+  // Selection and attempt ID are unchanged by design. Only the protocol tells the two reviews apart.
+  for (const protocol of ["unified-acp/cached-token/1", "unified-acp/cached-token/2", "unified-acp/cached-token/3", undefined])
+    await assert.rejects(f.record({ ...f.report, protocol, reviewedAt: Date.now() }));
+  assert.equal(releaseQualified(f.registry, f.preview.release), false);
+  assert.equal(f.load().view().choices.length, 0);
+  await f.record();
+  assert.equal(releaseQualified(f.registry, f.preview.release), true);
+});
+
 test("a later denial with another expiry supersedes a positive review, even if the earlier catalog is replayed", windows, async (t) => {
   const f = await setup(t);
   const first = { ...f.report, reviewedAt: Date.now() - 1000 };
@@ -283,18 +298,43 @@ test("the monitored CLI and scoped desktop transcripts must remain disjoint", wi
   await assert.rejects(prepareRelease(f.input));
 });
 
+// Synthetic sign-ins with invented values. No service would accept them.
+const signInFor = (user_id: string) =>
+  JSON.stringify({ ["https://auth.x.ai::" + user_id]: { key: "fixture", refresh_token: "fixture", user_id, expires_at: Date.now() + 600_000 } });
+
+test("an unusable sign-in is refused without spending the attempt or starting the client", windows, async (t) => {
+  for (const signIn of ["synthetic noncredential marker", signInFor("other")]) {
+    const f = await setup(t, signIn);
+    await f.record();
+    const c = f.load();
+    await c.change({ revision: c.view().revision, id: f.preview.id });
+    const launcher = c.active()!;
+    const targets = [{ id: launcher.info.id, billing: launcher.billing }];
+    const billing = new Billing(f.db);
+    const rule = { mode: "provider", monthlyCents: 0, taskCents: 0, stopPercent: 80, sources: [] };
+    assert.equal(
+      billing.change({ kind: "user" }, { provider: "grok", revision: billing.view(targets).revision, rule, acceptProviderBilling: true }, targets),
+      undefined,
+    );
+    const rev = () => launcher.view(true).profile!.revision!;
+    await launcher.decide({ revision: rev(), accept: true, options: { collaboration: false, gracefulRecovery: false, crashRecovery: false } });
+    await assert.rejects(launcher.open(f.input.workspace, rev()), /attempt wasn't used/);
+    assert.equal(trialUnused(f.db, f.preview.id), true);
+  }
+});
+
 test("the installed trial refuses changed retry policy and never restores a consumed release", windows, async (t) => {
-  const f = await setup(t);
+  const f = await setup(t, signInFor("synthetic"));
   await f.record();
   const c = f.load();
   const id = f.preview.id;
   await c.change({ revision: c.view().revision, id });
   assert.equal(c.status()?.trialPrompt, "Return only AC_GROK_OK_01. Do not use tools.");
   const path = join(f.input.home, ".grok", "config.toml");
-  writeFileSync(path, "[models]\nmax_retries=1\n");
+  writeFileSync(path, trialConfig.replace("max_retries=0", "max_retries=1"));
   assert.equal(c.status()?.current, false);
   await assert.rejects(prepareRelease(f.input));
-  writeFileSync(path, "[models]\nmax_retries=0\n");
+  writeFileSync(path, trialConfig);
   assert.equal(c.status()?.current, false);
   await c.change({ revision: c.view().revision, id: null });
   const fresh = f.load();
@@ -317,8 +357,9 @@ test("the installed trial refuses changed retry policy and never restores a cons
   );
   const rev = () => launcher.view(true).profile!.revision!;
   await launcher.decide({ revision: rev(), accept: true, options: { collaboration: false, gracefulRecovery: false, crashRecovery: false } });
-  // Intentionally invalid synthetic sign-in, no executable can start.
+  // The sign-in is usable, but the installation is a text file that cannot start.
   await assert.rejects(launcher.open(f.input.workspace, rev()));
+  assert.equal(trialUnused(f.db, id), false);
   assert.equal(fresh.status()?.current, false);
   await fresh.change({ revision: fresh.view().revision, id: null });
   const restart = f.load();
