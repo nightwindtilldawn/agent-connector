@@ -9,12 +9,11 @@ import { Integrations } from "../src/messaging/integration.ts";
 import { listSessions, conversationView } from "../src/queries.ts";
 import { Engine } from "../src/engine.ts";
 import { EventEmitter } from "node:events";
-import { claudeEnvironment, claudeStart, createCodexThread, nativeEnvironment, startInteractive } from "../src/agents/native-start.ts";
+import { claudeCommandLine, claudeEnvironment, claudeStart, createCodexThread, nativeEnvironment, startInteractive } from "../src/agents/native-start.ts";
 import { codexIntegration } from "../src/messaging/integrations/codex.ts";
 import type { JsonProcess } from "../src/quotas.ts";
-import { claudeModels, codexModels } from "../src/agents/native-models.ts";
-import { execFileSync } from "node:child_process";
-import { setTimeout as sleep } from "node:timers/promises";
+import { claudeModelArguments, claudeModels, codexModels } from "../src/agents/native-models.ts";
+import { spawnSync } from "node:child_process";
 import { openDb } from "../src/db.ts";
 
 function fixture() {
@@ -422,7 +421,7 @@ test("desktop restart recovers only launched, verified, checked-in Claude sessio
 });
 
 function modelFixture() {
-  const flags = { allowed: true, reads: 0, fail: false, opened: [] as unknown[][] };
+  const flags = { allowed: true, reads: 0, fail: false, installed: true, opened: [] as unknown[][] };
   const integrations = new Integrations().register({
     id: "sample",
     replies: { send: () => ({ error: "no prompt" }), status: () => undefined },
@@ -434,7 +433,7 @@ function modelFixture() {
         async models() {
           flags.reads++;
           if (flags.fail) throw Error("private detail");
-          return [
+          const models = [
             { id: "fast-1", name: " Fast ", description: "Quick" },
             { id: "fast-1", name: "Duplicate" },
             { id: 'x" --danger', name: "Injected" },
@@ -442,6 +441,7 @@ function modelFixture() {
             { id: "", name: "Empty" },
             { id: "deep[1m]", name: "" },
           ];
+          return { models, current: () => flags.installed };
         },
         async open(...args) {
           args[2]();
@@ -452,7 +452,7 @@ function modelFixture() {
     },
   });
   const service = new NativeStarts(integrations, { providerReady: () => flags.allowed }, () => "root");
-  return { service, flags, preview: () => service.preview("project").token! };
+  return { service, flags, integrations, preview: () => service.preview("project").token! };
 }
 
 test("a new session takes only a model its own preview offered, and none unless the owner picks one", async () => {
@@ -496,6 +496,53 @@ test("listing models needs a current preview and billing, and a failed read can 
   await assert.rejects(service.open(preview(), "sample", "New", "fast-1"), LaunchRefusal);
   flags.fail = false;
   assert.equal((await service.models(token, "sample")).length, 2);
+});
+
+test("a model choice ends with the adapter or installation that offered it", async () => {
+  const { service, flags, integrations, preview } = modelFixture();
+  const refused = (e: unknown) => e instanceof LaunchRefusal;
+  // Another installation: refused at launch, and the list isn't shown again.
+  const token = preview();
+  await service.models(token, "sample");
+  flags.installed = false;
+  await assert.rejects(service.models(token, "sample"), /Reopen/);
+  flags.installed = true;
+  await service.models(token, "sample");
+  flags.installed = false;
+  await assert.rejects(service.open(token, "sample", "New", "fast-1"), refused);
+  // Default never depended on the list.
+  await service.open(preview(), "sample", "New");
+  flags.installed = true;
+  assert.equal(flags.opened.length, 1);
+
+  // Another adapter under the same id, between listing and launch, and while listing.
+  const original = integrations.get("sample")!;
+  const opened: unknown[] = [];
+  const nativeStart = {
+    note: "Replacement",
+    unavailable: () => undefined,
+    models: async () => ({ models: [{ id: "new", name: "New" }], current: () => true }),
+    open: async (...args: unknown[]) => {
+      opened.push(args[3]);
+      return "thread";
+    },
+  };
+  const get = integrations.get.bind(integrations);
+  let replaced = false;
+  integrations.get = (id) => (replaced && id === "sample" ? { ...original, workbench: { ...original.workbench, nativeStart } } : get(id));
+  const held = preview();
+  await service.models(held, "sample");
+  replaced = true;
+  await assert.rejects(service.open(held, "sample", "New", "fast-1"), refused);
+  replaced = false;
+  const during = preview();
+  const listing = service.models(during, "sample");
+  replaced = true;
+  await assert.rejects(listing, /Reopen/);
+  assert.deepEqual(await service.models(during, "sample"), [{ id: "new", name: "New" }]);
+  await service.open(during, "sample", "New", "new");
+  assert.deepEqual(opened, ["new"]);
+  assert.equal(flags.opened.length, 1);
 });
 
 /** Answers each request from `reply`, as the client would. */
@@ -575,7 +622,7 @@ test("Codex confirms a chosen model is saved with the blank thread before report
   const path = join(root, "sessions", "rollout-" + id + ".jsonl");
   const meta = JSON.stringify({ type: "session_meta", payload: { id, cwd: root, originator: "agent_connector" } });
   const thread = { id, path, ephemeral: false, turns: [], name: "Test", cwd: root };
-  const run = (started: string, saved: string) => {
+  const run = (started: string, saved: string, recheck = () => {}) => {
     writeFileSync(path, meta);
     const server = scripted((m) => {
       if (!m.id) return;
@@ -586,7 +633,7 @@ test("Codex confirms a chosen model is saved with the blank thread before report
         );
       return { id: m.id, result: m.method === "thread/start" ? { thread, model: started } : { thread } };
     });
-    return { server, result: createCodexThread(server.process, root, root, "Test", () => {}, "chosen") };
+    return { server, result: createCodexThread(server.process, root, root, "Test", recheck, "chosen") };
   };
   const good = run("chosen", "chosen");
   assert.equal(await good.result, id);
@@ -604,31 +651,31 @@ test("Codex confirms a chosen model is saved with the blank thread before report
   await assert.rejects(rerouted.result, /confirm/);
   assert.equal(rerouted.server.sent.length, 3);
   await assert.rejects(run("chosen", "other").result, /confirm/);
+  // Permission withdrawn once the thread exists: no settings are written, and it isn't reported as safe to retry.
+  let checks = 0;
+  const withdrawn = run("chosen", "chosen", () => {
+    if (++checks === 3) throw new LaunchRefusal("withdrawn");
+  });
+  await assert.rejects(withdrawn.result, (e) => !(e instanceof LaunchRefusal) && /confirm/.test((e as Error).message));
+  assert.deepEqual(
+    withdrawn.server.sent.map((m) => m.method),
+    ["initialize", "initialized", "thread/start", "thread/name/set"],
+  );
 });
 
-test("the Claude terminal gets --model only when one was chosen", { skip: process.platform !== "win32" }, async (t) => {
-  const root = realpathSync.native(mkdtempSync(join(tmpdir(), "ac-args-")));
-  t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 10 }));
-  const source = join(root, "args.cs");
-  // A windowless program that records its arguments and stays open briefly, as a terminal would.
-  writeFileSync(
-    source,
-    'class P{static void Main(string[] a){var d=System.AppDomain.CurrentDomain.BaseDirectory;System.IO.File.WriteAllLines(d+"tmp",a);System.IO.File.Move(d+"tmp",d+a[1]);System.Threading.Thread.Sleep(500);}}',
-  );
-  const exe = join(root, "args.exe");
-  execFileSync(join(process.env.SystemRoot!, "Microsoft.NET", "Framework64", "v4.0.30319", "csc.exe"), ["/nologo", "/target:winexe", "/out:" + exe, source]);
-  const launch = async (model?: string) => {
-    const id = randomUUID();
-    const child = await startInteractive(root, exe, nativeEnvironment(), id, "Two words", () => {}, model);
-    const exited = new Promise((done) => child.once("exit", done));
-    let written: string | undefined;
-    for (const until = Date.now() + 10000; written === undefined && Date.now() < until; await sleep(50)) {
-      try {
-        written = readFileSync(join(root, id), "utf8");
-      } catch {}
-    }
-    assert.deepEqual(written?.trim().split(/\r?\n/), ["--session-id", id, "--name", "Two words", ...(model ? ["--model", model] : [])]);
-    await exited;
-  };
-  await Promise.all([launch(), launch("deep[1m]")]);
+test("the Claude command line carries --model only when one was chosen, and listing turns hooks off itself", () => {
+  const id = randomUUID();
+  for (const [model, extra] of [
+    [undefined, []],
+    ["deep[1m]", ["--model", "deep[1m]"]],
+  ] as const) {
+    // Split by Windows itself: the exact string goes to a real process.
+    const seen = spawnSync(process.execPath, ["-p", "JSON.stringify(process.argv.slice(1))", "--", claudeCommandLine(id, "Two words", model)], {
+      argv0: "node",
+      windowsVerbatimArguments: true,
+      encoding: "utf8",
+    });
+    if (process.platform === "win32") assert.deepEqual(JSON.parse(seen.stdout), ["--session-id", id, "--name", "Two words", ...extra]);
+  }
+  assert.deepEqual(JSON.parse(claudeModelArguments[claudeModelArguments.indexOf("--settings") + 1]), { disableAllHooks: true });
 });

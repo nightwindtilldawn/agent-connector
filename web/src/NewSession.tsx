@@ -190,7 +190,9 @@ export function NewSession({ projects, initial, open }: { projects: Project[]; i
                       ? `Asking ${option.name} for its models…`
                       : models === null
                         ? `${option.name} didn't return its models. The session will use its default.`
-                        : (models.find((m) => m.id === model)?.description ?? `Uses the default set in ${option.name}.`)
+                        : model
+                          ? (models.find((m) => m.id === model)?.description ?? `Model ID: ${model}`)
+                          : `Uses the default set in ${option.name}.`
                   }
                 >
                   <option value="">Default</option>
@@ -201,7 +203,7 @@ export function NewSession({ projects, initial, open }: { projects: Project[]; i
                   ))}
                 </Select>
               )}
-              {model && option.modelNote && <FieldMessage tone="info">{option.modelNote}</FieldMessage>}
+              {model && option.modelNote && <FieldMessage tone="warning">{option.modelNote}</FieldMessage>}
               <TextField label="Session name" value={name} disabled={submitted.current} required maxLength={80} onChange={(e) => setName(e.target.value)} />
               <p>{option.note}</p>
               <small>Open only a trusted folder. Native plugins and hooks may run. No prompt is sent. Provider Managed charges can apply to messages.</small>

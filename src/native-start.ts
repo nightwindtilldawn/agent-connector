@@ -7,10 +7,15 @@ import type { Integrations, AgentIntegration } from "./messaging/integration.ts"
 import type { Projects } from "./messaging/projects.ts";
 import { directoryId } from "./messaging/project-consent.ts";
 
+export interface NativeModels {
+  models: NativeModel[];
+  /** Whether the installation that gave this list is still the one a launch would use. */
+  current(): boolean;
+}
 export interface NativeStart {
   note: string;
   /** What the installed client offers now. Absent: the client's own default is the only choice. */
-  models?(): Promise<NativeModel[]>;
+  models?(): Promise<NativeModels>;
   /** What else choosing a model changes, shown beside the choice. */
   modelNote?: string;
   unavailable(): string | undefined;
@@ -52,10 +57,16 @@ function offered(models: NativeModel[]): NativeModel[] {
   });
 }
 
+/** A list belongs to the exact adapter that gave it, not to whatever later has the same id. */
+interface Offer {
+  start: NativeStart;
+  list: Promise<NativeModels>;
+}
+
 export class LaunchRefusal extends Error {}
 const changed = "The project or launch options changed. Reopen New session to check them again.";
 export class NativeStarts {
-  private pending = new Map<string, { project: string; identity: string; until: number; models: Map<string, Promise<NativeModel[]>> }>();
+  private pending = new Map<string, { project: string; identity: string; until: number; offers: Map<string, Offer> }>();
   private busy = new Set<string>();
   private integrations: Integrations;
   private billing: Pick<Billing, "providerReady">;
@@ -85,7 +96,7 @@ export class NativeStarts {
     const token = randomUUID();
     // Keep at most 32 short-lived previews, oldest first. A preview is consumed even on refusal.
     for (const [key, item] of this.pending) if (item.until <= Date.now() || this.pending.size >= 32) this.pending.delete(key);
-    this.pending.set(token, { project, identity, until: Date.now() + 120000, models: new Map() });
+    this.pending.set(token, { project, identity, until: Date.now() + 120000, offers: new Map() });
     return { token, project, options };
   }
 
@@ -97,14 +108,22 @@ export class NativeStarts {
     if (!p || p.until <= Date.now() || !provider || !start?.models) throw Error(changed);
     const reason = this.reason(provider);
     if (reason) throw Error(reason);
-    let list = p.models.get(id);
-    if (!list) {
-      list = start.models().then(offered);
-      p.models.set(id, list);
+    let offer = p.offers.get(id);
+    if (offer?.start !== start) {
+      const next: Offer = { start, list: start.models().then(({ models, current }) => ({ models: offered(models), current })) };
+      p.offers.set(id, next);
       // A failed read may be tried again.
-      list.catch(() => p.models.delete(id));
+      next.list.catch(() => {
+        if (p.offers.get(id) === next) p.offers.delete(id);
+      });
+      offer = next;
     }
-    return list;
+    const { models, current } = await offer.list;
+    if (this.integrations.get(id)?.workbench?.nativeStart !== start || !current()) {
+      if (p.offers.get(id) === offer) p.offers.delete(id);
+      throw Error(changed);
+    }
+    return models;
   }
 
   async open(token: string, id: string, name: string, model?: string) {
@@ -127,11 +146,14 @@ export class NativeStarts {
       )
         throw Error("Use a short name without double quotes, control characters, a leading dash or a trailing backslash.");
       // Clients can accept an unknown model and fail only on the first message.
-      if (model !== undefined && !(await p.models.get(id)?.catch(() => []))?.some((m) => m.id === model))
+      const offer = p.offers.get(id);
+      const chosen = model === undefined || offer?.start !== start ? undefined : await offer.list.catch(() => undefined);
+      if (model !== undefined && !chosen?.models.some((m) => m.id === model))
         throw Error("That model wasn't offered. Reopen New session to read the list again.");
       const check = () => {
         if (p.until <= Date.now() || this.verify(p.project) !== p.identity || this.integrations.get(id)?.workbench?.nativeStart !== start)
           throw new LaunchRefusal(changed);
+        if (chosen && !chosen.current()) throw new LaunchRefusal(changed);
         const reason = this.reason(provider);
         if (reason) throw new LaunchRefusal(reason);
       };

@@ -97,7 +97,7 @@ function account(claudeJson: any, reported?: string) {
 }
 
 /** Settings for the engine started to ask: no hooks (the approval hook must not see it). */
-export function quietSettings(): string {
+function quietSettings(): string {
   const path = join(config.dataDir, "claude-quiet-settings.json");
   if (!existsSync(path)) {
     mkdirSync(config.dataDir, { recursive: true });

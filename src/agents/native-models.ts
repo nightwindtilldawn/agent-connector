@@ -36,7 +36,7 @@ export async function codexModels(server: JsonProcess): Promise<NativeModel[]> {
   }
 }
 
-export const claudeModelArguments = (settings: string) => [
+export const claudeModelArguments = [
   "-p",
   "--input-format",
   "stream-json",
@@ -46,7 +46,8 @@ export const claudeModelArguments = (settings: string) => [
   "--no-session-persistence",
   "--strict-mcp-config",
   "--settings",
-  settings,
+  // Given inline: a settings file could have been changed to let hooks run.
+  JSON.stringify({ disableAllHooks: true }),
 ];
 export const claudeModelOptions = (env: Record<string, string>) => ({
   env: { ...env, CLAUDE_CODE_ENTRYPOINT: "agent-connector" },

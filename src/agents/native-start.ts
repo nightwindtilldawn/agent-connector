@@ -14,7 +14,6 @@ import { channelConfigured, pluginInstalledAsync } from "../plugin-install.ts";
 import { claudeSessionsVerified } from "../live.ts";
 import type { ClaudeChannel } from "../claude-channel.ts";
 import { LaunchRefusal, type NativeStart } from "../native-start.ts";
-import { quietSettings } from "./claude-quota.ts";
 import { claudeModelArguments, claudeModelOptions, claudeModels, codexModels } from "./native-models.ts";
 
 // Pass Windows profile paths, never the engine's provider overrides or Connector environment.
@@ -79,7 +78,11 @@ export async function createCodexThread(server: JsonProcess, home: string, root:
     await request("thread/name/set", { threadId, name });
     // Codex doesn't save the model a blank thread started with: reopened, it would use the default. Settings
     // changed once the thread is saved are written to it, and any later Codex process resumes with them.
-    if (model) await request("thread/settings/update", { threadId, model });
+    if (model) {
+      // Not allowed(): the thread exists by now, so a refusal here is no longer one that is safe to retry.
+      recheck();
+      await request("thread/settings/update", { threadId, model });
+    }
     const { thread: saved } = await request("thread/read", { threadId });
     if (saved?.id !== threadId || saved.name !== name || saved.turns?.length !== 0 || saved.path !== thread.path || canonicalPath(saved.cwd) !== root)
       throw Error(uncertain);
@@ -140,9 +143,11 @@ export const codexStart: NativeStart = {
   note: "Creates an empty native thread. Codex can load project configuration and integrations. Sending a message later may wake Codex Desktop.",
   unavailable: () => (!process.env.AGENT_CONNECTOR_NO_CODEX_TRUST && codexAvailable() ? undefined : "The native Codex executable is unavailable."),
   // Codex saves the whole settings snapshot with the model (docs/model-selection.md).
-  modelNote: "Codex also saves its current approval and sandbox settings with this thread. Changing them in Codex's configuration later won't affect it.",
+  modelNote:
+    "This thread keeps Codex's current approval and sandbox settings from now on. If you tighten them in Codex's configuration later, it keeps the old ones. Codex does the same to any thread after its first message.",
   async models() {
-    return codexModels(codexServer(pinInstallation(() => codexBin() || null).exe));
+    const { exe, current } = pinInstallation(() => codexBin() || null);
+    return { models: await codexModels(codexServer(exe)), current };
   },
   open(root, name, recheck, model) {
     const { exe: bin, current } = pinInstallation(() => codexBin() || null);
@@ -165,14 +170,10 @@ const terminalScript = `
 $ErrorActionPreference='Stop'
 $cwd=$env:AC_NATIVE_ROOT
 $exe=$env:AC_NATIVE_EXE
-$id=$env:AC_NATIVE_ID
-$name=$env:AC_NATIVE_NAME
-$model=$env:AC_NATIVE_MODEL
-foreach ($key in 'AC_NATIVE_ROOT','AC_NATIVE_EXE','AC_NATIVE_ID','AC_NATIVE_NAME','AC_NATIVE_MODEL') {
+$arguments=$env:AC_NATIVE_ARGUMENTS
+foreach ($key in 'AC_NATIVE_ROOT','AC_NATIVE_EXE','AC_NATIVE_ARGUMENTS') {
   [Environment]::SetEnvironmentVariable($key,$null,'Process')
 }
-$arguments='--session-id '+$id+' --name '+[char]34+$name+[char]34
-if ($model) {$arguments+=' --model '+[char]34+$model+[char]34}
 [Console]::WriteLine('ready')
 if ([Console]::ReadLine() -ne 'start') {exit 1}
 $start=New-Object System.Diagnostics.ProcessStartInfo
@@ -185,6 +186,8 @@ if ($p.HasExited) {exit 1}
 [Console]::WriteLine('started')
 $p.WaitForExit()
 `;
+/** The command line as Windows takes it. Neither value can hold a quote or end in a backslash (src/native-start.ts). */
+export const claudeCommandLine = (id: string, name: string, model?: string) => `--session-id ${id} --name "${name}"` + (model ? ` --model "${model}"` : "");
 export function startInteractive(root: string, bin: string, env: Record<string, string>, id: string, name: string, recheck: () => void, model?: string) {
   return new Promise<ReturnType<typeof spawn>>((resolve, reject) => {
     const child = spawn(shell(), ["-NoProfile", "-NonInteractive", "-Command", terminalScript], {
@@ -193,7 +196,7 @@ export function startInteractive(root: string, bin: string, env: Record<string, 
       cwd: dirname(shell()),
       windowsHide: true,
       stdio: ["pipe", "pipe", "ignore"],
-      env: { ...env, AC_NATIVE_ROOT: root, AC_NATIVE_EXE: bin, AC_NATIVE_ID: id, AC_NATIVE_NAME: name, ...(model && { AC_NATIVE_MODEL: model }) },
+      env: { ...env, AC_NATIVE_ROOT: root, AC_NATIVE_EXE: bin, AC_NATIVE_ARGUMENTS: claudeCommandLine(id, name, model) },
     });
     let released = false;
     let finished = false;
@@ -357,8 +360,8 @@ export function claudeStart(
       await reconnect(id);
     },
     async models() {
-      const { exe } = pinInstallation(claudeBin);
-      return claudeModels(startJsonProcess([exe], claudeModelArguments(quietSettings()), claudeModelOptions(claudeEnvironment())));
+      const { exe, current } = pinInstallation(claudeBin);
+      return { models: await claudeModels(startJsonProcess([exe], claudeModelArguments, claudeModelOptions(claudeEnvironment()))), current };
     },
     async open(root, name, recheck, model) {
       const hash = digest(root);
