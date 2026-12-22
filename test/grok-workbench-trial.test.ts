@@ -26,6 +26,7 @@ import { grokIntegration } from "../src/messaging/integrations/grok.ts";
 import { Messenger } from "../src/messaging/messenger.ts";
 import { Projects } from "../src/messaging/projects.ts";
 import { prepareRelease, recordRelease } from "../src/native-qualification.ts";
+import { nativeReleases, selectionId } from "../src/native-releases.ts";
 import { Registry } from "../src/registry/registry.ts";
 import { Requests } from "../src/requests.ts";
 import { startServer } from "../src/server.ts";
@@ -37,7 +38,7 @@ const launch = "/api/v1/workbench/launchers",
 const windows = { skip: process.platform !== "win32" || process.arch !== "x64" };
 // Exercise the installed path end to end with the existing test executable.
 // No provider binary, user configuration, authentication service or model.
-async function setup(t: TestContext, mode: string) {
+async function setup(t: TestContext, mode: string, previewOwner = false) {
   const f = await prepareNativeGrokFixture();
   const root = dirname(f.executable),
     profile = dirname(f.login),
@@ -107,10 +108,48 @@ async function setup(t: TestContext, mode: string) {
   let extra: SessionLauncher | undefined;
   let settingsPreview: SessionLauncher | undefined;
   const store = new LimitStore(join(dataDir, "session-limits.json"));
-  const { isolated, local, releases } = await grokLaunchers(
-    { db, access, executable: installation, integrations, requests, dataDir, changed: () => engine.emit("change") },
-    registry,
-  );
+  const {
+    isolated,
+    local,
+    releases: shipping,
+  } = await grokLaunchers({ db, access, executable: installation, integrations, requests, dataDir, changed: () => engine.emit("change") }, registry);
+  const slot = new LaunchSlot();
+  const releases = previewOwner
+    ? nativeReleases(
+        db,
+        registry,
+        dataDir,
+        (r, current, selected) =>
+          installedGrokLauncher(
+            { db, registry, integrations, slot, changed: () => engine.emit("change") },
+            r,
+            current,
+            selected && { mode: selected, requests, dataDir },
+          ),
+        ["owner"],
+      )
+    : shipping;
+  if (previewOwner) {
+    const id = selectionId(candidate.release, "owner");
+    await recordRelease(
+      db,
+      dataDir,
+      {
+        ...candidate,
+        mode: "owner",
+        id,
+        firstExchange: "synthetic earlier exchange",
+        reviewedAt: Date.now(),
+        reviewer: "fixture",
+        results: Object.fromEntries(operations.map((op) => [op, { passed: true, evidence: "owner-" + op }])),
+      },
+      ["owner"],
+    );
+    assert.equal(
+      shipping.view().choices.some((c) => c.id === id),
+      false,
+    );
+  }
   const port = await freePort();
   if (mode === "collaboration") {
     writeFileSync(join(dataDir, "server.json"), JSON.stringify({ pid: process.pid, port }));
@@ -392,6 +431,44 @@ test("duration changes require a desktop owner", windows, async (t) => {
   });
   assert.equal(agent.status, 401);
   assert.deepEqual(f.store.duration(body.id), { sessionMs: 60_000, windowMs: 30_000 });
+});
+
+test("desktop switches from trial to independently reviewed owner messaging without inheriting consent", windows, async (t) => {
+  const f = await setup(t, "owner", true);
+  const view = async () => (await f.request(launch)).releases;
+  const select = async (id: string | null) => f.request(launch + "/release", { id, revision: (await view()).revision });
+  const browser = await f.pairedBrowser();
+  assert.equal((await (await browser(launch)).json()).releases, undefined);
+  await select(null);
+  const { revision, choices } = await view();
+  const choice = choices.find((c: { mode?: string }) => c.mode === "owner");
+  assert.equal((await browser(launch + "/release", { revision, id: choice.id })).status, 403);
+  await select(choice.id);
+  const id = "grok-native-owner";
+  const active = async () => (await f.request(launch)).launchers.find((l: { id: string }) => l.id === id);
+  const current = await active();
+  assert.equal(current.native.mode, "owner");
+  assert.equal(current.native.trialPrompt, undefined);
+  assert.equal(current.profile.consented, false);
+  const start = async (status: number) =>
+    f.request(launch, { id, action: "open", workspace: f.workspace, revision: (await active()).profile.revision, confirmHostedStart: true }, status);
+  await start(409);
+  assert.deepEqual(f.events(), []);
+  await f.request(launch + "/profile", {
+    id,
+    decision: { revision: (await active()).profile.revision, accept: true, options: { collaboration: false, gracefulRecovery: false, crashRecovery: false } },
+  });
+  const { key } = await start(200);
+  const session = "/api/sessions/" + encodeURIComponent(key);
+  for (let i = 1; i <= 2; i++) {
+    await f.request(session + "/reply", { text: "ping" });
+    await eventually(async () => (await f.request(session + "/conversation")).length === 2 * i && (await f.request(session)).state === "idle");
+  }
+  await f.request(launch, { id, action: "close" });
+  assert.equal((await active()).profile.consented, false);
+  await select(null);
+  assert.equal((await view()).selected, null);
+  assert.deepEqual(f.events(), ["initialize", "authenticate", "session/new", "session/prompt", "session/prompt"]);
 });
 
 test("offline follow-up uses one authenticated process across serial owner turns, cancellation and revocation", windows, async (t) => {
@@ -726,7 +803,7 @@ test("a qualified peer round trip uses Messenger, owner approval, the real MCP r
   assert.equal(f.integrations.get(route.id), undefined);
 });
 
-for (const scenario of ["declined", "unasked", "other-tool", "changed-report"]) {
+for (const scenario of ["declined", "unasked", "other-tool", "changed-report", "list-resources", "read-resource"]) {
   test("a peer call that was not approved exactly as shown sends nothing: " + scenario, windows, async (t) => {
     const f = await peerSession(t, "Return a reply. fixture:" + scenario);
     const { peer, received, route, launcher, history } = f;

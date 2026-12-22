@@ -124,6 +124,13 @@ needs availability and entitlement. A launcher needs entitlement, compatibility 
 announcement can confirm availability and nothing else; a plan page can confirm plan eligibility and nothing
 about the account.
 
+One operational field is not a dimension and answers none of them: `toolStartup`, the furthest point any client of
+a harness reached lately in starting Agent Connector's MCP tools, as its relays reported it to this engine
+([MCP readiness](mcp-readiness.md)). Its scope is the harness, only a reader source may write it, the owner
+cannot pin it and it is unusable ten minutes after its last recorded confirmation. One feed writes it; a row from
+any other reader or with any other value is displayed as unknown. It is a summary for display and diagnosis. It
+is not an installation fact, it names no session, and it is never read to decide what a session may do.
+
 **Authorization is not a dimension.** All five confirmed still authorizes nothing. The owner's decision is
 recorded where it already lives, and those places may consult the registry but are never written by it.
 
@@ -157,6 +164,7 @@ Source kinds: `reader`, `provider-api`, `documentation`, `qualification`, `catal
 |---|---|---|
 | Account plan, signals, entitlement | reader, provider-api | none |
 | Connector qualification | qualification | none |
+| Tool startup summary (`toolStartup`) | reader | none |
 | Harness compatibility | qualification, documentation | none |
 | Plans, benefits, credits, reserve rules, restrictions | documentation | none |
 | Global availability, list price, limits, effort levels | documentation, provider-api | catalogue, seed |

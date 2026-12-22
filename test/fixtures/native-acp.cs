@@ -253,6 +253,16 @@ static class NativeAcp {
                         // The real client reorders the fields between messages.
                         object shown=new {tool_input=new {text=input.text,reply_to=input.reply_to},variant="MCPTool",tool_name=tool};
                         Catalog(promptId);
+                        // Synthetic resource attempts, distinct from ordinary tool lookup.
+                        if (scenario=="list-resources" || scenario=="read-resource") {
+                            bool fetchResource=scenario=="read-resource";
+                            string resourceTool=fetchResource ? "FetchMcpResource" : "ListMcpResources";
+                            object resource=fetchResource ? (object)new {server="agent_connector",uri="fixture://note"} : new {};
+                            Update(promptId,new {sessionUpdate="tool_call",toolCallId="resource1",title=resourceTool,_meta=PeerTool(resourceTool),rawInput=resource});
+                            Chunk(promptId,"replied");
+                            Reply(id,new {stopReason="end_turn"});
+                            continue;
+                        }
                         if (scenario=="other-tool") {
                             Update(promptId,new {sessionUpdate="tool_call",toolCallId="call1",title="use_tool",_meta=PeerTool("use_tool"),
                                 rawInput=new {tool_name="agent_connector__mcp_auth",tool_input=new {}}});

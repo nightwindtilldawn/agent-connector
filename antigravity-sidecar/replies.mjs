@@ -1,11 +1,14 @@
 import { execFile } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { randomUUID } from "node:crypto";
+import { mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { isAbsolute, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { setTimeout } from "node:timers/promises";
 import { promisify } from "node:util";
 
 const run = promisify(execFile);
 const [dir, languageServer] = process.argv.slice(2);
+const workerId = randomUUID();
 const validId = (id) => /^[\w-]{1,128}$/.test(id);
 function folders(path) {
   try {
@@ -32,14 +35,44 @@ function publish(path, value) {
   }
 }
 
+// This standalone file is copied into Desktop. Keep the startup selections
+// fixed and stop dispatch on replacement. This is not publisher verification.
+function stamp(path) {
+  try {
+    if (!path || !isAbsolute(path) || (process.platform === "win32" && !/^[a-z]:\\/i.test(path)) || realpathSync.native(path) !== path) return;
+    const file = statSync(path, { bigint: true });
+    if (file.isFile() && file.ino) return [file.dev, file.ino, file.birthtimeNs, file.mtimeNs, file.size].join("/");
+  } catch {} // quota reporting may continue without a dispatch path
+}
+const helper = fileURLToPath(import.meta.url);
+const workerStamp = stamp(helper);
+const serverStamp = stamp(languageServer);
+function pinned() {
+  return workerStamp && serverStamp && stamp(helper) === workerStamp && stamp(languageServer) === serverStamp;
+}
+
+// Stdout is not a stable vendor contract. Never persist arbitrary command
+// output, diagnostic text or credentials. An ID-shaped value is just a
+// candidate for the engine's independent transcript check.
+function candidate(output) {
+  const text = output.trim();
+  if (!text) return { shape: "empty" };
+  // Accept only a single scalar. A JSON parser alone would silently
+  // collapse duplicate keys and turn ambiguous output into a candidate.
+  const field = /^\{\s*"(id|messageId)"\s*:\s*"([\da-f-]+)"\s*\}$/i.exec(text);
+  const quoted = /^"([\da-f-]+)"$/i.exec(text);
+  const message = field?.[2] ?? quoted?.[1] ?? text;
+  if (!/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(message)) return { shape: "unrecognized" };
+  return { shape: field?.[1] ?? (quoted ? "string" : "text"), message };
+}
+
 async function send(session, text) {
-  const args = ["send-message", session, text];
-  const options = { windowsHide: true, timeout: 15_000 };
-  if (languageServer && existsSync(languageServer)) {
-    await run(languageServer, ["agentapi", ...args], options);
-  } else {
-    await run("agentapi.exe", args, options);
-  }
+  if (!pinned()) throw Error("Desktop helper or server unavailable.");
+  const { stdout } = await run(languageServer, ["agentapi", "send-message", session, text], {
+    windowsHide: true, timeout: 15_000, maxBuffer: 16_384,
+  });
+  if (!pinned()) throw Error("Desktop helper or server changed.");
+  return candidate(stdout);
 }
 
 async function drain() {
@@ -54,25 +87,38 @@ async function drain() {
       } catch {
         continue; // request still being written or cleaned up
       }
-      if (prompt?.id !== name.slice(0, -5) || prompt.startedAt || prompt.refused) continue;
+      if (prompt?.id !== name.slice(0, -5) || prompt.startedAt || prompt.refused || prompt.submittedAt !== undefined) continue;
       const { id, expiresAt } = prompt;
       if (prompt.takenAt) {
         publish(path, { id, refused: "Delivery couldn't be confirmed. Check Antigravity before sending again." });
         continue;
       }
-      if (typeof prompt.text !== "string" || !Number.isFinite(expiresAt)) continue;
+      // A probe has no ordinary text field. Old copies cannot execute it.
+      // A new process must never pick up the previous worker's attempt.
+      const probe = prompt.probe !== undefined;
+      if (probe && (prompt.probe !== true || prompt.workerId !== workerId || prompt.session !== session || prompt.text !== undefined)) {
+        publish(path, { id, refused: "Desktop probe binding changed." });
+        continue;
+      }
+      const text = probe ? "Reply with exactly AC_DESKTOP_OK_01. Do not use tools or change files." : prompt.text;
+      if (typeof text !== "string" || !Number.isFinite(expiresAt)) continue;
       if (expiresAt <= Date.now()) {
         publish(path, { id, refused: "This reply expired before Antigravity could pick it up." });
         continue;
       }
       // Record the attempt before dispatch. A restarted worker must not resend it.
-      publish(path, { id, takenAt: Date.now(), expiresAt });
+      const takenAt = Date.now();
+      publish(path, { id, takenAt, expiresAt });
       try {
-        await send(session, prompt.text);
-        // Exit 0 proves submission only. Never claim a conversation step.
-        publish(path, { id, refused: "Delivery unconfirmed. Check the Antigravity conversation before sending again." });
+        const result = await send(session, text);
+        const submittedAt = Date.now();
+        if (!result.message) {
+          publish(path, { id, session, prompt: id, takenAt, submittedAt, expiresAt, shape: result.shape, refused: "Delivery unconfirmed. Check the Antigravity conversation before sending again." });
+          continue;
+        }
+        publish(path, { id, takenAt, submittedAt, expiresAt, session, prompt: id, ...result, finished: false });
       } catch {
-        publish(path, { id, refused: "Antigravity couldn't confirm delivery. Check the conversation before sending again." });
+        publish(path, { id, session, prompt: id, takenAt, submittedAt: Date.now(), expiresAt, shape: "error", refused: "Antigravity couldn't confirm delivery. Check the conversation before sending again." });
       }
     }
   }
@@ -141,7 +187,9 @@ async function readQuota() {
 
 if (!dir || !process.env.ANTIGRAVITY_LS_ADDRESS) process.exit(1);
 mkdirSync(dir, { recursive: true });
-const checkIn = () => publish(join(dir, "sidecar.json"), { at: Date.now() });
+const checkIn = () => publish(join(dir, "sidecar.json"), {
+  at: Date.now(), ...(pinned() && { helper, server: languageServer, promptReceipts: true, workerId }),
+});
 checkIn();
 setInterval(checkIn, 2_000);
 readQuota();
