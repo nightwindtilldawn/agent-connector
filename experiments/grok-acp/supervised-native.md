@@ -75,7 +75,7 @@ The first check recognizes each request by its content and fails on any other re
 
 | Model asks to | Result |
 | --- | --- |
-| Read, search or list outside the workspace, run any tested shell command, write, edit or delete a file, call an MCP tool | One permission request. Declined, and nothing ran |
+| Read, search or list outside the workspace, run any tested shell command, write, edit or delete a file, call an MCP tool | One permission request. After it was declined, the client reported a cancelled turn, no file content reached the model and no file changed |
 | Run a script, generate an image, start a goal | The tool no longer exists |
 | Update the to-do list | Runs without asking. Affects only the session |
 | Control: read or `cat` outside the workspace without the `ask` line | Runs without asking, and the contents reach the model |
