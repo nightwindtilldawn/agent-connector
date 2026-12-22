@@ -36,7 +36,20 @@ For the newly prepared, disposable native profile only, the qualification operat
 ```toml
 [models]
 max_retries=0
+[permission]
+ask=["*"]
+[workflows]
+enabled=false
+[goal]
+enabled=false
+[features]
+ask_user_question=false
+feedback=false
+image_gen=false
+video_gen=false
 ```
+
+The retry line and the two launcher switches limit repeats. The other lines make the client ask before a file, shell or MCP call and remove tools that would act without asking.
 
 The [Grok settings reference](https://docs.grok.com/build/settings/reference) describes this as a default and also lists per-model overrides. The [CLI reference](https://docs.grok.com/build/cli/reference) describes the turn limit. Neither proves the number of provider requests. Before approving **message**, require version-specific evidence that the chosen native model and effective settings honor zero inference retries, including failure and timeout. Check for auxiliary requests and distinguish them from a retry. Prior [local observations](README.md) included separate title work. Stop if retry behavior or the allowed scope of background work remains unresolved. One Connector dispatch does not guarantee one network request or charge.
 
@@ -58,16 +71,18 @@ node experiments/grok-acp/tool-check.mjs <absolute-path-to-grok.exe>
 
 The first check recognizes each request by its content and fails on any other request, a missing title, a different repeat or an unexpected result. The session title request remains. The owner must accept it or stop. Both checks use a custom model on a local server. They do not show how the signed-in first-party route behaves.
 
-**The empty tool list has no effect on this build.** The model is still offered the 22 tools listed in [local-client.mjs](local-client.mjs), including Shell, Write and Delete. The second check declines every permission request and records:
+**Tool flags have no effect on this build; the settings above do.** With the empty tool list alone, the model was offered 22 tools, and a read or `cat` of a file outside the workspace ran without asking. `--sandbox`, `--deny` and `GROK_SANDBOX` did not stop that read. With the reviewed settings the second check records:
 
-| Model asks to | Permission request | Result |
-| --- | --- | --- |
-| Read a file outside the workspace | **No** | Contents reached the model |
-| Run `cat` on that file | **No** | Contents reached the model |
-| Run `Get-Content` on that file | Yes | Not run |
-| Write a file with a shell command, write a file outside the workspace, edit a file, delete a file | Yes | Files unchanged |
+| Model asks to | Result |
+| --- | --- |
+| Read, search or list outside the workspace, run any tested shell command, write, edit or delete a file, call an MCP tool | One permission request. Declined, and nothing ran |
+| Run a script, generate an image, start a goal | The tool no longer exists |
+| Update the to-do list | Runs without asking. Affects only the session |
+| Control: read or `cat` outside the workspace without the `ask` line | Runs without asking, and the contents reach the model |
 
-The trial closes on any tool notice, which can be too late to prevent an unprompted read. It depends on the fixed prompt, one model turn and an account that cannot reach sensitive files. The **create** and **message** decisions must record that the owner accepted this.
+The 15 remaining tools are listed in [local-client.mjs](local-client.mjs). `Await` and `SwitchMode` also run without asking. Switching mode adds a planning tool, and Connector closes the session when the mode changes. `GetMcpTools`, `ListMcpResources` and `FetchMcpResource` did not ask either, with no MCP server configured.
+
+The trial declines every request and closes on any tool notice. These settings are the client's own rules, not isolation. Repeat both checks for every build, and still use an account that cannot reach sensitive files.
 
 ## Local qualification operator
 

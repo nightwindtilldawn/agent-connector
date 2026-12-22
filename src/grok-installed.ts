@@ -61,7 +61,7 @@ export function separateGrokFolders(profile: string, workspace: string, monitore
 
 // The initial profile does not support custom model destinations, plugins
 // or configuration layered over the reviewed launch. The dedicated test
-// profile must contain exactly the reviewed retry policy. Never edit it.
+// profile must contain exactly the reviewed settings. Never edit it.
 export function plainGrokProfile(profile: string, workspace: string) {
   const file = join(profile, "config.toml");
   try {

@@ -9,7 +9,7 @@ import { Billing } from "../src/billing.ts";
 import { openDb } from "../src/db.ts";
 import { discoverInstalledGrok, installedAccount, plainGrokProfile } from "../src/grok-installed.ts";
 import { GROK_BUILD } from "../src/grok-managed.ts";
-import { installedDestination } from "../src/grok-native-policy.ts";
+import { installedDestination, trialConfig } from "../src/grok-native-policy.ts";
 import { privateEnvironment, processPipes } from "../src/grok-native-process.ts";
 import { grokPipeSession } from "../src/grok-native-session.ts";
 import { grokLaunchers } from "../src/grok-profiles.ts";
@@ -193,11 +193,14 @@ test("native admission refuses config overrides in the dedicated home and worksp
   mkdirSync(home);
   mkdirSync(workspace, { recursive: true });
   assert.equal(plainGrokProfile(home, workspace), false);
-  writeFileSync(join(home, "config.toml"), "[models]\nmax_retries=0\n");
+  writeFileSync(join(home, "config.toml"), trialConfig);
   assert.equal(plainGrokProfile(home, workspace), true);
-  writeFileSync(join(home, "config.toml"), "synthetic");
-  assert.equal(plainGrokProfile(home, workspace), false);
-  writeFileSync(join(home, "config.toml"), "[models]\nmax_retries=0\n");
+  // The retry setting alone no longer passes, and no other setting may be loosened.
+  for (const other of ["synthetic", "[models]\nmax_retries=0\n", trialConfig.replace('ask=["*"]', "ask=[]"), trialConfig + "[ui]\n"]) {
+    writeFileSync(join(home, "config.toml"), other);
+    assert.equal(plainGrokProfile(home, workspace), false);
+  }
+  writeFileSync(join(home, "config.toml"), trialConfig);
   mkdirSync(join(workspace, ".grok"));
   assert.equal(plainGrokProfile(home, workspace), false);
 });

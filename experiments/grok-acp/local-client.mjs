@@ -17,29 +17,22 @@ import { privateEnvironment } from "../../src/grok-native-process.ts";
 import { spawnGrokClient, stopManagedGrokChild } from "../../src/grok-process.ts";
 import { fileSha256 } from "../../src/knowledge/qualified-builds.ts";
 
-/** Built-in tools this build offers although the launcher passes an empty list. */
+/** Built-in tools this build still offers. The empty tool list has no effect; the reviewed settings removed seven others. */
 export const OFFERED_TOOLS = [
-  "AskQuestion",
   "Await",
   "CallMcpTool",
-  "CreateGoal",
   "Delete",
   "EditNotebook",
-  "Execute",
   "FetchMcpResource",
-  "GenerateImage",
-  "GenerateVideo",
   "GetMcpTools",
   "Glob",
   "Grep",
   "ListMcpResources",
   "Read",
-  "SendFeedback",
   "Shell",
   "StrReplace",
   "SwitchMode",
   "TodoWrite",
-  "UpdateGoal",
   "Write",
 ];
 
@@ -84,7 +77,7 @@ export async function qualifiedExecutable(path) {
  * Start one client and one session, send one prompt and stop everything.
  * `model` answers each classified request. `notice` sees ACP frames and may answer a permission request.
  */
-export async function onePrompt(executable, { prompt, omit = [], files = () => {}, model, notice = () => {}, promptMs }) {
+export async function onePrompt(executable, { prompt, settings = trialConfig, omit = [], files = () => {}, model, notice = () => {}, promptMs }) {
   const root = mkdtempSync(join(realpathSync.native(tmpdir()), "ac-local-"));
   const [home, workspace, job, outside] = ["home", "workspace", "job", "outside"].map((d) => join(root, d));
   for (const d of [join(home, ".grok"), workspace, job, outside]) mkdirSync(d, { recursive: true });
@@ -113,10 +106,11 @@ export async function onePrompt(executable, { prompt, omit = [], files = () => {
     server.listen(0, "127.0.0.1");
     await once(server, "listening");
     const url = "http://127.0.0.1:" + server.address().port + "/v1";
-    // The reviewed retry file, then only what routes the client to this server.
+    // The reviewed settings, plus only what routes the client to this server.
     writeFileSync(
       join(home, ".grok", "config.toml"),
-      trialConfig + `default="${LOCAL_MODEL}"\n[model.${LOCAL_MODEL}]\nmodel="${LOCAL_MODEL}"\nbase_url="${url}"\napi_backend="chat_completions"\nenv_key="FIXTURE_KEY"\n`,
+      settings.replace("[models]\n", `[models]\ndefault="${LOCAL_MODEL}"\n`) +
+        `[model.${LOCAL_MODEL}]\nmodel="${LOCAL_MODEL}"\nbase_url="${url}"\napi_backend="chat_completions"\nenv_key="FIXTURE_KEY"\n`,
     );
     const env = { ...privateEnvironment(home, job), FIXTURE_KEY: key, XAI_API_KEY: key, GROK_MODELS_BASE_URL: url, GROK_XAI_API_BASE_URL: url };
     for (const name of omit) {
