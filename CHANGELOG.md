@@ -74,7 +74,7 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   now accepts that login in its exact measured form, and checks the sign-in before using its single
   attempt. Only a confirmed personal account is accepted. That login ignores the configured retry limit,
   so Connector closes Grok at its first retry report. A dropped connection can still send the prompt
-  twice, which blocks the trial's message decision. Earlier qualification reviews no longer apply.
+  twice. Earlier qualification reviews no longer apply.
 
 - [Antigravity Desktop offline rehearsal](docs/antigravity-desktop.md) for owner replies, delivery confirmation and busy turns.
   Settings shows passive Windows image and staged-copy checks when the Desktop language server is found.
@@ -551,6 +551,14 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 - `experiments/run-plan-survey/survey.ts` counts what the Plan panel would show for the owner's recent Claude Code and Codex sessions. It prints numbers only.
 
 ### Changed
+
+- **Retry requirement for the first Grok trial.** The owner amended the supervised Grok trial's message
+  decision on 22 December 2026, for the first trial only. It no longer requires zero provider retries:
+  Grok Build may send the synthetic prompt again after a connection failure, and those requests and the
+  session title request can be charged. Connector still sends the prompt once, and the consent text
+  now says all of this. Follow-up session types keep the old requirement. The guide lists what each
+  offline case observed, and the signed-in check gained two cases where the service never finishes.
+  See the [trial guide](experiments/grok-acp/supervised-native.md#what-the-message-decision-requires).
 
 - Added offline coverage for a disabled [one-message Desktop probe](docs/antigravity-desktop-probe.md).
   It requires a fresh owner statement for the selected conversation. No live controls are enabled.
