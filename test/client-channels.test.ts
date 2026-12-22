@@ -6,7 +6,7 @@ import { clientRequest } from "../src/client-check.ts";
 import { atInstallation, inspectClient } from "../src/client-compatibility.ts";
 import { clientAdapters } from "../src/agents/client-adapters.ts";
 import { codexExecutable } from "../src/agents/codex-hook-review.ts";
-import { interactiveClaude, standaloneGrok } from "../src/agents/native-locations.ts";
+import { interactiveClaude, nativeCodexPath, onPath, standaloneGrok } from "../src/agents/native-locations.ts";
 import { pinInstallation, temporaryDirectory } from "../src/windows-installation.ts";
 import { discoverInstalledGrok } from "../src/grok-installed.ts";
 import { grokExecutable } from "../src/agents/grok-presence.ts";
@@ -26,6 +26,46 @@ test("the operator must select one supported channel, stable instance and exact 
   assert.equal(request.selected[0].instance, "preview");
   assert.equal(request.identity, args[2]);
   assert.equal(atInstallation(entry("claude-native"), "copy", "C:\\test\\claude.exe").watchEnrolled, undefined);
+});
+
+test("Windows drive paths preserve Claude and Codex precedence across separator styles", { skip: process.platform !== "win32" }, async (t) => {
+  const scratch = await temporaryDirectory("ac-drive-path-").catch(() => temporaryDirectory("ac-drive-path-"));
+  const root = scratch.path;
+  const env = process.env;
+  t.after(() => {
+    process.env = env;
+    if (scratch.current()) rmSync(root, { recursive: true, force: true });
+  });
+  const first = join(root, "first client");
+  const second = join(root, "second");
+  const apps = join(root, "WindowsApps");
+  for (const dir of [first, second, apps]) {
+    mkdirSync(dir);
+    for (const binary of ["claude.exe", "codex.exe"]) writeFileSync(join(dir, binary), "fixture");
+  }
+  const slash = (dir: string) => dir.replaceAll("\\", "/");
+  process.env = { PATH: first + ";" + second };
+  const pins = [interactiveClaude, codexExecutable].map((select) => pinInstallation(select));
+  for (const dir of [slash(first), first.replace("\\", "/")]) {
+    process.env.PATH = dir + ";" + second;
+    assert.equal(await entry("claude-path").locate(signal), join(first, "claude.exe"));
+    assert.equal(await entry("codex-native").locate(signal), join(first, "codex.exe"));
+    assert.ok(pins.every((pin) => pin.current()));
+  }
+  process.env.PATH = slash(second) + ";" + first;
+  assert.ok(pins.every((pin) => !pin.current()));
+  assert.equal(interactiveClaude(), join(second, "claude.exe"));
+  assert.equal(codexExecutable(), join(second, "codex.exe"));
+  process.env.PATH = [slash(join(root, "missing")), slash(apps), second].join(";");
+  assert.equal(nativeCodexPath(), undefined);
+  assert.equal(nativeCodexPath(slash(join(first, "codex.exe"))), join(first, "codex.exe"));
+  assert.equal(nativeCodexPath(toNamespacedPath(join(first, "codex.exe"))), undefined);
+  assert.equal(
+    codexExecutable(slash(join(apps, "codex.exe")), () => ""),
+    null,
+  );
+  for (const unsupported of [first.slice(2), toNamespacedPath(first), ".", "C:relative", slash(join(root, "missing"))])
+    assert.equal(onPath("claude.exe", unsupported), undefined);
 });
 
 test("changed PATH invalidates selection for all three clients while original files remain", { skip: process.platform !== "win32" }, async (t) => {
