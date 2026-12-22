@@ -77,4 +77,14 @@ With a stand-in messaging server, an allowed call ran once and a declined call d
 
 These checks answer the cached login step themselves and use a custom local model. They do not qualify the signed-in client. Client startup is slow on a busy computer. Opening a session once took 17 seconds, beyond the 15-second limit, while other software used the whole processor.
 
-Before a future release, independently review the integrated tree. Verify each selected contract on the actual client under separate authorization. Then extend the existing qualification importer, release selector and shared Settings disclosures to expose only the approved configuration. Keep the single-attempt ID and immutable prompt unchanged. Never substitute a successful synthetic check or another account's history for installation-specific evidence.
+## Qualification and selection
+
+The local qualification operator accepts an optional session type after the candidate filename, for example `node src/native-qualification.ts prepare candidate.json owner`. Omit the session type for the original trial. The other choices are `coding` and `collaboration`. Use the same expiration for reviews of one current release. Each report binds its own selection ID to the mode and protocol. The trial ID and prompt are unchanged.
+
+An independent operator must supply a reference to the successful supervised exchange in `firstExchange` and evidence for each operation on the exact proposed setup. A reference is an operator attestation. Connector cannot authenticate the contents of an external report. A consumed attempt, local rehearsal or prior account's history does not prove success. Preserve mandatory cleanup of the disposable trial account. Never put credentials or conversation text in a report.
+
+The shipping `record` command refuses follow-up reports before they can populate the Registry. The desktop selector uses the same empty list in `src/native-releases.ts`. A separately authorized and reviewed change must enable each mode. No catalog, browser request or environment variable can do that. The offline tests supply their own list to remeasure synthetic candidates and record simulated reviews. Renewing the trial does not renew a mode. Decisions expire independently, and the catalog expiration must match the decision.
+
+The current Cursor login can resend a prompt on a dropped connection. Keep the trial message decision blocked under the zero-retry requirement. Neither a test report nor an owner acknowledgement of billing risk changes that requirement.
+
+In the offline preview, Settings → Agents shows a separate release choice for each permitted mode. Remove the previous selection, check the account, installation, model and workspace, then make a fresh trust decision. Collaboration requires a separate checkbox for potentially billable peer turns. Confirm startup separately. Closing ends consent. Before activation, verify each contract on the actual client under separate authorization and review the integrated tree.

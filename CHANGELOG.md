@@ -44,6 +44,8 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
     the tests accept only the test program, with the signer's name supplied by the test.
     The process launcher refuses a measurement made for another workspace.
 
+- [Grok Build session selection](experiments/grok-acp/after-first-exchange.md), offline only. Separate reviews and desktop permissions for owner conversations, agent collaboration and coding. All three remain disabled in the product.
+
 - **Grok sign-in through Cursor.** Unified Grok 2.0.15 signs in through Cursor. The supervised Grok trial
   now accepts that login in its exact measured form, and checks the sign-in before using its single
   attempt. Only a confirmed personal account is accepted. That login ignores the configured retry limit,
@@ -526,6 +528,11 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Changed
 
+- Added offline coverage for a disabled [one-message Desktop probe](docs/antigravity-desktop-probe.md).
+  It requires a fresh owner statement for the selected conversation. No live controls are enabled.
+- The Antigravity Desktop helper now refuses missing or changed executable paths and no longer
+  searches PATH for `agentapi.exe`. It reports a possible message identifier separately from
+  confirmed delivery. The installed route remains disabled pending [supervised qualification](docs/antigravity-desktop-probe.md).
 - Antigravity Desktop no longer advertises peer delivery or suggests installing a helper to enable replies.
   A successful helper command now counts as unconfirmed, including receipts from older helper copies.
 
@@ -586,6 +593,12 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 - Measured live Claude working-directory changes and project remapping using synthetic reads. The session registry stayed at the launch folder during a Bash round trip. [Workspace qualification](docs/stage-8a-live-workspace.md)
 
 ### Fixed
+
+- Native startup checks on Windows now share a cancellable drive check. Cancelling one
+  check leaves other callers running, and a cancelled result cannot qualify a drive.
+
+- The Grok process launcher refuses overlapping starts. Stop waits for an in-progress
+  start to finish cleaning up, and an unconfirmed cleanup can be retried.
 
 - The disabled Grok collaboration mode now recognizes how Unified 2.0.15 really calls Connector's messaging tools. Each call
   still needs its own approval. An [offline check](experiments/grok-acp/after-first-exchange.md#messages-to-other-agents) covers it.

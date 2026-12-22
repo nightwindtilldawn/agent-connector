@@ -32,10 +32,35 @@ no engine registration or settings switch. It rejects file-backed ledgers.
    in-memory state. Always check the native conversation before considering another send.
    There is no automatic replay or durable recovery. Both time limits need live measurement.
 
+## Installed peer under development
+
+The internal registration option defaults off. It needs an existing Desktop Provider Managed
+override and uses the shared Windows installation pins for both files. The ordinary engine never
+requests it. A fresh desktop-app request is scoped to one conversation and ends with its HTTP
+response. A replaced file, withdrawn authorization or unknown turn state blocks handoff.
+Only the scripted fixture requires an in-memory ledger. The installed adapter can use an engine
+ledger, but it cannot create an override. Registration pins an existing Desktop override at
+startup. After a change to that override, a new registration at restart is required even if
+the same terms are restored. Other providers' decisions do not supply this consent.
+
+The installed footer stays read-only. A future owner composer needs a separate readiness check
+for rendering. It must never cache the authority supplied to a send request.
+
+The revised helper writes local helper and server paths and a prompt receipt capability flag
+to the channel heartbeat when both paths are pinned. These paths stay in the local data directory.
+It does not search PATH. It accepts only a single ID-shaped stdout candidate and discards raw
+output. Empty, oversized (over 16 KiB per stream), ambiguous and unrecognized output cannot prove
+delivery. No helper receipt establishes terminal idle. The installed peer therefore refuses sends.
+There is no new language-server query, installer action or change to the Desktop billing policy.
+
 ## Before any installed trial
 
 Separate approval is required for real client execution, installation changes, access to real
 accounts or credentials, billing authorization and deployment. No live trial is ready.
+The [supervised probe procedure](antigravity-desktop-probe.md) describes the disabled exception.
+It accepts only the fixed request with the exact owner statement in one desktop request.
+Registration and consumption last only for one engine run. The owner statement can cover unknown
+idle for that request alone. It cannot override a busy signal or qualify any future send.
 
 - Establish how the installed build maps an exact `agentapi send-message` attempt to a native
   message UUID and reports conversation-specific busy and terminal state. The scripted peer supplies
@@ -48,7 +73,8 @@ accounts or credentials, billing authorization and deployment. No live trial is 
 - Verify the vendor review dialog and helper lifecycle before changing any installed copy.
   The current installer writes an enabled setting directly. A new helper protocol would require a
   separately approved update. A newer engine treats an old helper's successful exit as unconfirmed.
-  Review the fallback executable lookup and pin the actual running helper and server before live use.
+  Verify the actual running helper and server against the selected files and qualify the
+  command and its authority at dispatch before live use.
 - Verify support and data boundaries for the helper's language-server quota requests separately.
   Do not infer overage protection, funding, entitlement or permission from plan readings.
 - On Windows the shared compatibility watcher checks the Desktop language server image and staged
