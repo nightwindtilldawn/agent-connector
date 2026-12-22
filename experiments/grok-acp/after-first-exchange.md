@@ -8,7 +8,7 @@
 | --- | --- | --- |
 | Owner conversation | One authenticated ACP session, one active turn, subsequent manual messages only when idle. Stop, close, loss of eligibility and shutdown use the existing lifecycle. | Approve repeated potentially billable messages, independently verify the exact client, account, model and current release scope, and consent to Trusted Local access for this session. |
 | Collaboration | Adds Messenger discovery and delivery, private MCP relay, runtime identity checks and a limited tool list. A peer can start a turn. Only an active turn can use the relay. | Separately qualify and opt into collaboration. Verify the native MCP contract, project membership, contact policy, allowed recipients and both directions of billing. Approve the risk of peer-initiated charges. |
-| Coding | Owner prompts can request an edit of an existing workspace file. The Workbench displays an ACP plan and a one-time permission card. There is no peer route or shell tool. | Separately review the edit-capable configuration, actual native tool name and shape, effective tool restrictions and the file changes that the client performs. Accept the assignment and review each exact edit on desktop. |
+| Coding | Owner prompts can request reads of ordinary workspace files and an edit of an existing one. The Workbench displays an ACP plan and a one-time permission card. There is no peer route or shell tool. | Separately review the edit-capable configuration, actual native tool name and shape, effective tool restrictions and the file changes that the client performs. Accept the assignment and review each exact edit on desktop. |
 
 The three configurations have distinct Registry subjects for creation, messaging, cancellation, cleanup and billing. Collaboration also requires a positive collaboration decision. Recovery stays disabled. No trial evidence or permission transfers.
 
@@ -35,6 +35,46 @@ The [native job](../../src/grok-native-process.ts) runs the [compiled test respo
 
 The adapter checks the announced tool ID, bound turn, permission payload and current file identity before a one-time decision. It closes on tool progress without a grant, including updates without a status, while a card waits or after denial. At turn end or cancellation it rechecks the file identity, modification time and size of every announced edit without a grant. A mismatch closes the connection and discards the current claimed answer. Inspect the workspace and stop qualification on either failure.
 
-**Detection only.** Trusted Local gives the executable the Windows account's access. These checks cannot block or undo writes. They can miss unannounced files, changes before the first observation or after the last, and edits that preserve all measured metadata. An unrelated writer can also trigger the check. The synthetic edit format and the effect of [native tool flags](https://docs.grok.com/build/cli/reference) remain assumptions. Do not enable shell execution, persistent tool grants, recovery or combined peer-driven edits under these decisions.
+**Detection only.** Trusted Local gives the executable the Windows account's access. These checks cannot block or undo writes. They can miss unannounced files, changes before the first observation or after the last, and edits that preserve all measured metadata. An unrelated writer can also trigger the check. The edit messages now follow the real client, as described below. [Native tool flags](https://docs.grok.com/build/cli/reference) have no effect in Unified 2.0.15. Do not enable shell execution, persistent tool grants, recovery or combined peer-driven edits under these decisions.
+
+### What the real client does
+
+Measured offline on 22 December 2026 with Unified 2.0.15 (`7e3a8ac9…`), the [reviewed profile settings](supervised-native.md#one-attempt-on-the-reviewed-ledger), a scripted local model and generated files:
+
+```powershell
+node experiments/grok-acp/coding-check.mjs <absolute-path-to-grok.exe>
+```
+
+| Model asks to | Approval card | Session |
+| --- | --- | --- |
+| Read an ordinary workspace file, then replace one match | One, for the edit | Stays open |
+| Update the to-do list, then make an edit the owner declines | One, for the edit | Stays open. File unchanged |
+| Read a long or missing workspace file | No | Stays open |
+| Read a hidden file, or a file outside the workspace | No. Connector declines it | Turn ends, session stays open. Contents did not reach the model |
+| Replace every match, write a new file or run a shell command | No | Closed. No file changed |
+
+### Workspace reads
+
+The client asks before each read because of the reviewed settings, not because of `--tools Edit`, which has no effect. Connector answers without a card and never grants standing access:
+
+- **Allowed:** ordinary files up to 1 MB inside the workspace. A path that does not exist is left to the client to report.
+- **Declined:** links, folders, hidden files, names that look like secrets, other drives and network paths, and anything outside the workspace.
+- **Session ends:** a read that completes without permission, a changed or repeated report, or any tool other than a read, a to-do update or a single edit.
+
+Each request appears in the conversation and the audit log. The file's text is not stored. Declining ends the turn because the client treats it as a cancellation. An allowed file's text goes to the provider, like the rest of the conversation. If a future build stopped asking, Connector could only end the session after the read, so repeat both checks for every build and use an account that cannot reach sensitive files.
+
+Search, folder listings and shell commands still end the session.
+
+### Messages to other agents
+
+The earlier collaboration mode also expected a format this client does not send, so the first real reply would have closed the session. The client announces `use_tool`, then names the Connector tool, and reorders fields between messages. Connector now compares the content and still shows a card for each call. Looking up the available tools runs without a card.
+
+```powershell
+node experiments/grok-acp/peer-check.mjs <absolute-path-to-grok.exe>
+```
+
+With a stand-in messaging server, an allowed call ran once and a declined call did not run. A changed, unapproved or unknown call ends the session. If the client changes its report after an allowed call, the session ends but the message may already have been delivered. The client also reads resources from a messaging server without asking. Connector serves none; settle this before it does.
+
+These checks answer the cached login step themselves and use a custom local model. They do not qualify the signed-in client. Client startup is slow on a busy computer. Opening a session once took 17 seconds, beyond the 15-second limit, while other software used the whole processor.
 
 Before a future release, independently review the integrated tree. Verify each selected contract on the actual client under separate authorization. Then extend the existing qualification importer, release selector and shared Settings disclosures to expose only the approved configuration. Keep the single-attempt ID and immutable prompt unchanged. Never substitute a successful synthetic check or another account's history for installation-specific evidence.

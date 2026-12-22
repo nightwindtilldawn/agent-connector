@@ -25,6 +25,12 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   sandbox settings with the choice, so the dialog shows the actual ones first and refuses if they change.
   See [model selection](docs/model-selection.md).
 
+- **Grok sign-in through Cursor.** Unified Grok 2.0.15 signs in through Cursor. The supervised Grok trial
+  now accepts that login in its exact measured form, and checks the sign-in before using its single
+  attempt. Only a confirmed personal account is accepted. That login ignores the configured retry limit,
+  so Connector closes Grok at its first retry report. A dropped connection can still send the prompt
+  twice, which blocks the trial's message decision. Earlier qualification reviews no longer apply.
+
 - [Antigravity Desktop offline rehearsal](docs/antigravity-desktop.md) for owner replies, delivery confirmation and busy turns.
   Settings shows passive Windows image and staged-copy checks when the Desktop language server is found.
   Live sends remain disabled in every billing mode.
@@ -564,6 +570,16 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 - Opening Claude Code from New session could time out on a computer with many PowerShell modules. The launcher
   no longer uses a command that makes PowerShell search them.
+
+- The disabled Grok collaboration mode now recognizes how Unified 2.0.15 really calls Connector's messaging tools. Each call
+  still needs its own approval. An [offline check](experiments/grok-acp/after-first-exchange.md#messages-to-other-agents) covers it.
+
+- The disabled Grok coding mode can now [read ordinary workspace files](experiments/grok-acp/after-first-exchange.md#workspace-reads)
+  and show its to-do list. Other paths are declined before they are read. Every edit still needs its own approval.
+
+- The disabled Grok coding mode now recognizes the edit messages Unified 2.0.15 really sends and stays open after a
+  declined edit. An [offline check](experiments/grok-acp/after-first-exchange.md#what-the-real-client-does) runs it against
+  the real client. Nothing was enabled.
 
 - CI starts Windows PowerShell once before the tests. Its slow first start could fail an unrelated folder test.
 
