@@ -44,7 +44,12 @@ export function musePeer() {
   let turnId = "";
   let hostId = 0;
   let buffer = "";
-  const send = (fields: object) => output.write(JSON.stringify({ jsonrpc: "2.0", ...fields }) + "\n");
+  let packed: string[] | undefined;
+  const send = (fields: object) => {
+    const line = JSON.stringify({ jsonrpc: "2.0", ...fields }) + "\n";
+    if (packed) packed.push(line);
+    else output.write(line);
+  };
   const notify = (method: string, params: object) => send({ method, params, emittedAtMs: Date.now() });
   input.on("data", (chunk: Buffer) => {
     buffer += chunk.toString();
@@ -152,6 +157,17 @@ export function musePeer() {
     send,
     notify,
     finish,
+    /** Every frame the callback sends reaches the client in one write. */
+    pack(frames: () => void) {
+      packed = [];
+      try {
+        frames();
+      } finally {
+        const lines = packed;
+        packed = undefined;
+        if (lines.length) output.write(lines.join(""));
+      }
+    },
     sessionId: () => sessionId,
     turnId: () => turnId,
     startItem(kind: string, extra: object = {}, turn = turnId) {

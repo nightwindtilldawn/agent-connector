@@ -1121,3 +1121,160 @@ test("a held approval request is checked when it arrives and again at the acknow
   assert.equal(stale.requests.list().length, 0);
   assert.equal(stale.count("approval/decide"), 0);
 });
+
+// The same frames either arrive in one write or one event-loop turn apart. The verdict must not differ.
+async function emit(f: Awaited<ReturnType<typeof setup>>, packed: boolean, frames: (() => void)[]) {
+  if (packed)
+    f.peer.pack(() => {
+      for (const frame of frames) frame();
+    });
+  else
+    for (const frame of frames) {
+      frame();
+      await setImmediate();
+    }
+  await setImmediate();
+}
+const menu = [
+  { choiceId: "once", kind: "allowOnce" },
+  { choiceId: "no", kind: "deny" },
+];
+// A coding turn whose acknowledgement is still outstanding, with the host's own started notice already in.
+async function unconfirmed(t: TestContext) {
+  const f = await stalled(t, "coding", (s) => s.integration.replies!.send(s.id, "Change alpha to gamma in notes.txt"));
+  const file = join(f.workspace, "notes.txt");
+  writeFileSync(file, "alpha beta\n");
+  const edit = { path: file, oldText: "alpha", newText: "gamma" };
+  f.started();
+  await setImmediate();
+  const announce = (itemId: string) =>
+    f.peer.notify("item/started", { sessionId: f.sessionId, turnId: f.turnId, item: { itemId, kind: "fileChange", ...edit, status: "pending" } });
+  const ask = (itemId: string) =>
+    f.peer.approval({
+      turnId: f.turnId,
+      approvalId: "approval-1",
+      requirementId: { approvalId: "approval-1", sourceIndex: 0 },
+      itemId,
+      subject: { kind: "fileAccess", access: "write", ...edit },
+      choices: menu,
+    });
+  return { ...f, file, announce, ask };
+}
+
+for (const packed of [true, false]) {
+  const how = packed ? "in one write" : "one frame at a time";
+
+  test("an approval request that precedes its edit's announcement closes the session, " + how, async (t) => {
+    const early = await unconfirmed(t);
+    await emit(early, packed, [() => early.ask("edit-1"), () => early.announce("edit-1")]);
+    assert.equal(early.state(), "closed");
+    early.acknowledge();
+    assert.ok("error" in (await early.sending));
+    await setImmediate();
+    assert.equal(early.requests.list().length, 0);
+    assert.equal(early.count("approval/decide"), 0);
+
+    const f = await coding(t);
+    await emit(f, packed, [
+      () => f.ask("edit-1"),
+      () =>
+        f.peer.notify("item/started", {
+          sessionId: f.peer.sessionId(),
+          turnId: f.peer.turnId(),
+          item: { itemId: "edit-1", kind: "fileChange", ...f.edit, status: "pending" },
+        }),
+    ]);
+    await f.closedFor(/unqualified tool request/);
+    assert.equal(f.count("approval/decide"), 0);
+  });
+
+  test("an announced edit, its request and the end of the turn leave the session usable with no card, " + how, async (t) => {
+    const f = await coding(t);
+    let item = "";
+    await emit(f, packed, [
+      () => {
+        item = f.announce();
+      },
+      () => f.ask(item),
+      () => f.peer.finish(),
+    ]);
+    assert.equal(f.state(), "idle");
+    assert.equal(f.requests.list().length, 0);
+    assert.equal(f.count("approval/decide"), 0);
+    assert.equal(readFileSync(f.file, "utf8"), "alpha beta\n");
+    assert.ok("id" in (await f.integration.replies!.send(f.id, "again")));
+  });
+
+  test("a held request is withdrawn when its turn ends before the acknowledgement, and the exact acknowledgement is still required, " + how, async (t) => {
+    const f = await unconfirmed(t);
+    await emit(f, packed, [() => f.announce("edit-1"), () => f.ask("edit-1"), () => f.peer.finish("completed", f.turnId)]);
+    // The turn keeps its slot until the acknowledgement. Nothing was presented or decided.
+    assert.equal(f.state(), "running");
+    assert.equal(f.requests.list().length, 0);
+    f.acknowledge();
+    assert.ok("id" in (await f.sending));
+    await setImmediate();
+    assert.equal(f.state(), "idle");
+    assert.equal(f.requests.list().length, 0);
+    assert.equal(f.count("approval/decide"), 0);
+
+    const contradicted = await unconfirmed(t);
+    await emit(contradicted, packed, [
+      () => contradicted.announce("edit-1"),
+      () => contradicted.ask("edit-1"),
+      () => contradicted.peer.finish("completed", contradicted.turnId),
+    ]);
+    contradicted.acknowledge(contradiction);
+    assert.ok("error" in (await contradicted.sending));
+    assert.equal(contradicted.state(), "closed");
+
+    // A target that changed while the request was held is unapproved activity.
+    const changedDisk = await unconfirmed(t);
+    await emit(changedDisk, packed, [() => changedDisk.announce("edit-1"), () => changedDisk.ask("edit-1")]);
+    assert.equal(changedDisk.state(), "running");
+    writeFileSync(changedDisk.file, "gamma beta\n");
+    changedDisk.peer.finish("completed", changedDisk.turnId);
+    await setImmediate();
+    assert.equal(changedDisk.state(), "closed");
+    changedDisk.acknowledge();
+    assert.ok("error" in (await changedDisk.sending));
+    assert.equal(changedDisk.requests.list().length, 0);
+    assert.equal(changedDisk.count("approval/decide"), 0);
+  });
+
+  test("a held request becomes one card at the exact acknowledgement, " + how, async (t) => {
+    const f = await unconfirmed(t);
+    await emit(f, packed, [() => f.announce("edit-1"), () => f.ask("edit-1")]);
+    assert.equal(f.state(), "running");
+    assert.equal(f.requests.list().length, 0);
+    f.acknowledge();
+    assert.ok("id" in (await f.sending));
+    assert.equal(f.state(), "waiting");
+    assert.equal(f.requests.list().length, 1);
+    assert.equal(f.requests.decide(f.requests.list()[0].id, { kind: "allow" }), undefined);
+    await setImmediate();
+    assert.deepEqual(
+      f.peer.decisions.map((d) => d.choiceId),
+      ["once"],
+    );
+
+    // A second request for the reserved edit closes, whether or not the first was presented.
+    const twice = await unconfirmed(t);
+    await emit(twice, packed, [() => twice.announce("edit-1"), () => twice.ask("edit-1"), () => twice.ask("edit-1")]);
+    assert.equal(twice.state(), "closed");
+  });
+
+  test("nothing after a request the session refused is interpreted, " + how, async (t) => {
+    const f = await setup(t, "collaboration");
+    await journal(f);
+    f.peer.scenario.cancelCompletes = false;
+    await emit(f, packed, [
+      () => f.peer.request("userInput/request", { sessionId: f.peer.sessionId() }),
+      () => f.peer.say("late answer"),
+      () => f.peer.finish(),
+    ]);
+    assert.equal(f.state(), "closed");
+    assert.deepEqual(texts(f), ["peer text"]);
+    assert.equal(f.peer.answers[0].error.code, -32601);
+  });
+}

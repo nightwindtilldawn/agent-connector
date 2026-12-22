@@ -177,11 +177,20 @@ export async function scriptedMuseSession(options: MuseSessionOptions): Promise<
   }
   function expire(reason: string) {
     if (closing || !client.open) return;
-    closedReason = reason;
+    closedReason = condemned ?? reason;
     shut();
   }
+  // A host request is judged the moment it arrives, so the verdict cannot depend on how frames
+  // are grouped. Only the close waits, until the response to that request has been written.
+  let condemned: string | undefined;
+  function condemn(reason: string) {
+    if (closing || condemned || !client.open) return;
+    condemned = reason;
+    queueMicrotask(() => expire(reason));
+    changed();
+  }
   function authorized() {
-    if (closing || !client.open || options.signal.aborted) return false;
+    if (closing || condemned || !client.open || options.signal.aborted) return false;
     try {
       if (options.supervised(ready ? nativeId : undefined) === true) return true;
     } catch {
@@ -362,15 +371,15 @@ export async function scriptedMuseSession(options: MuseSessionOptions): Promise<
   client.onRequest = (method, params) => {
     // The response is only a presentation receipt. The decision is a separate command.
     if (method === "approval/request") {
-      queueMicrotask(() => onApproval(params));
+      onApproval(params);
       return {};
     }
     // User input, elicitation and every other host request are outside this session.
-    queueMicrotask(() => expire("The supervised session attempted an unsupported request."));
+    condemn("The supervised session attempted an unsupported request.");
     return undefined;
   };
-  function onApproval(params: MspObject) {
-    if (!live()) return;
+  // Everything a request must satisfy, against the session as it is right now.
+  function qualify(params: MspObject, state: "announced" | "requested") {
     const requests = options.requests;
     const subject = record(params.subject);
     const requirement = record(params.requirementId);
@@ -389,7 +398,6 @@ export async function scriptedMuseSession(options: MuseSessionOptions): Promise<
       !requests ||
       !active?.turnId ||
       active.done ||
-      active.approval ||
       permission ||
       stop?.status.state === "waiting" ||
       params.sessionId !== nativeId ||
@@ -402,18 +410,25 @@ export async function scriptedMuseSession(options: MuseSessionOptions): Promise<
       !deny ||
       subject?.kind !== "fileAccess" ||
       subject.access !== "write" ||
-      edit?.state !== "announced" ||
+      edit?.state !== state ||
       editShape(workspace as string, subject) !== edit.shape
     )
-      return expire("The supervised session attempted an unqualified tool request.");
-    // The request fits. Before the host confirms this exact command and turn only the card
-    // and the decision wait, and the whole request is checked again at the acknowledgement.
-    if (!active.acknowledged) {
-      active.approval = params;
       return;
-    }
-    edit.state = "requested";
-    const turn = active;
+    return { requests, turn: active, subject, edit, allow, deny, approvalId };
+  }
+  const UNQUALIFIED = "The supervised session attempted an unqualified tool request.";
+  // Runs as the request arrives, in order with every other frame. A request that fits reserves its edit at once.
+  function onApproval(params: MspObject) {
+    if (!live()) return;
+    const request = qualify(params, "announced");
+    if (!request) return condemn(UNQUALIFIED);
+    request.edit.state = "requested";
+    // Before the host confirms this exact command and turn only the card and the decision
+    // wait. The whole request is checked again at the acknowledgement.
+    if (request.turn.acknowledged) present(request);
+    else request.turn.approval = params;
+  }
+  function present({ requests, turn, subject, edit, allow, deny, approvalId }: NonNullable<ReturnType<typeof qualify>>) {
     const decisionUntil = Math.min(turn.until, Date.now() + (options.ownerDecisionMs ?? OWNER_DECISION_MS));
     const card = requests.add(
       MUSE_MANAGED,
@@ -522,7 +537,14 @@ export async function scriptedMuseSession(options: MuseSessionOptions): Promise<
       const held = turn.approval;
       turn.approval = undefined;
       if (turn.done) endTurn();
-      else if (held) onApproval(held);
+      else if (held) {
+        const request = qualify(held, "requested");
+        if (!request) {
+          expire(UNQUALIFIED);
+          return { state: "uncertain", reason: CLOSED };
+        }
+        present(request);
+      }
       return { state: "queued", receipt: message.id };
     } catch {
       if (!client.open || active !== turn) return { state: "uncertain", reason: CLOSED };
