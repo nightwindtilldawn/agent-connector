@@ -561,6 +561,9 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Fixed
 
+- Native startup checks on Windows now share a cancellable drive check. Cancelling one
+  check leaves other callers running, and a cancelled result cannot qualify a drive.
+
 - The Grok process launcher refuses overlapping starts. Stop waits for an in-progress
   start to finish cleaning up, and an unconfirmed cleanup can be retried.
 

@@ -82,7 +82,7 @@ export function processPipes({ executable, home, build, current: valid, kind, re
       }
       try {
         check();
-        scratch = await temporaryDirectory("ac-native-job-");
+        scratch = await temporaryDirectory("ac-native-job-", signal);
         const { path } = scratch;
         check();
         const env = privateEnvironment(home, path);
