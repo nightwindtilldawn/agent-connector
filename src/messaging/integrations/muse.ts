@@ -39,8 +39,8 @@ function time(value: unknown) {
   return Number.isSafeInteger(at) && at > 0 ? at : null;
 }
 
-/** Display rows for top-level sessions of one workspace whose log is inside the selected root. */
-function storedSession(value: unknown, root: string, workspace: string): SessionView | undefined {
+/** Display rows for top-level sessions of one workspace whose log is inside the selected root, with the log that identifies each. */
+function storedSession(value: unknown, root: string, workspace: string): { row: SessionView; log: string } | undefined {
   const s = record(value);
   if (!s || typeof s.sessionId !== "string" || !/^[\w-]{1,128}$/.test(s.sessionId)) return;
   if (canonicalPath(s.workspaceRoot) !== workspace) return;
@@ -49,7 +49,7 @@ function storedSession(value: unknown, root: string, workspace: string): Session
   // Ownership that is absent, unknown or subordinate is never shown as a top-level session.
   if (s.parentSessionId !== undefined || (s.kind !== undefined && s.kind !== "root")) return;
   const title = [s.name, s.title, s.generatedName].find((v) => typeof v === "string" && v.trim()) as string | undefined;
-  return {
+  const row: SessionView = {
     key: MUSE + ":" + s.sessionId,
     agent: MUSE,
     sessionId: s.sessionId,
@@ -64,6 +64,7 @@ function storedSession(value: unknown, root: string, workspace: string): Session
     model: typeof s.modelId === "string" ? s.modelId.slice(0, 100) : null,
     tokens: { input: 0, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 0, calls: 0 },
   };
+  return { row, log };
 }
 
 /** Committed owner and agent text only. Reasoning, tool input and unknown kinds are never kept. */
@@ -107,6 +108,9 @@ export async function museHistory(options: MuseHistoryOptions): Promise<MuseHist
   const timeout = options.timeoutMs ?? 15_000;
   const client = new MspClient(options.input, options.output, { signal: options.signal });
   let rows: SessionView[] = [];
+  // The log each listed session was identified by, and a count of listings.
+  let logs = new Map<string, string>();
+  let listing = 0;
   const conversations = new Map<string, ConversationItem[]>();
   const loading = new Set<string>();
   // History is one-directional. A host that asks for anything is disconnected.
@@ -124,7 +128,7 @@ export async function museHistory(options: MuseHistoryOptions): Promise<MuseHist
 
   async function refresh() {
     const next: SessionView[] = [];
-    const seen = new Set<string>();
+    const seen = new Map<string, string>();
     let cursor: string | null = null;
     for (let page = 0; page < MAX_SESSIONS / PAGE; page++) {
       const result: MspObject = await client.request("session/list", { workspaceRoot: workspace, limit: PAGE, ...(cursor && { cursor }) }, timeout);
@@ -134,30 +138,37 @@ export async function museHistory(options: MuseHistoryOptions): Promise<MuseHist
         throw Error("The MSP host returned an invalid session page.");
       }
       for (const raw of sessions) {
-        const row = storedSession(raw, root!, workspace!);
-        if (!row || seen.has(row.sessionId)) continue;
-        seen.add(row.sessionId);
-        next.push(row);
+        const stored = storedSession(raw, root!, workspace!);
+        if (!stored || seen.has(stored.row.sessionId)) continue;
+        seen.set(stored.row.sessionId, stored.log);
+        next.push(stored.row);
       }
       cursor = result.nextCursor as string | null;
       if (!cursor || cursor.length > 1024) break;
     }
     rows = next.sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
-    for (const id of conversations.keys()) if (!seen.has(id)) conversations.delete(id);
+    // Text read for an id belongs to the log it was listed with. A changed identity is another session.
+    for (const id of conversations.keys()) if (seen.get(id) !== logs.get(id)) conversations.delete(id);
+    logs = seen;
+    listing++;
     options.changed?.();
   }
 
   async function load(id: string) {
     loading.add(id);
+    const listed = listing;
     let items: ConversationItem[] = [];
     try {
       const result = await client.request("session/read", { sessionId: id, excludeItems: false }, timeout);
-      if (record(result.session)?.sessionId === id) items = museItems(result.items) ?? [];
+      // The read must name the listed session in full: id, workspace, top-level ownership and the same log inside the root.
+      const read = storedSession(result.session, root!, workspace!);
+      if (read?.row.sessionId === id && read.log === logs.get(id)) items = museItems(result.items) ?? [];
     } catch {
       // A refused or lost read leaves an empty view. It is not repeated.
     }
     loading.delete(id);
-    if (!rows.some((row) => row.sessionId === id)) return;
+    // A listing that was replaced meanwhile no longer vouches for this read.
+    if (listed !== listing || !logs.has(id)) return options.changed?.();
     conversations.set(id, items);
     if (conversations.size > MAX_CONVERSATIONS) conversations.delete(conversations.keys().next().value!);
     options.changed?.();

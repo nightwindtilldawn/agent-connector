@@ -290,3 +290,81 @@ test("the history integration is display only, and the engine registers nothing 
   assert.deepEqual(empty.workbench!.list!(5), []);
   assert.equal(empty.workbench!.conversation!("one", 5), null);
 });
+
+const answer = (text: string) => [{ itemId: "a", kind: "agentMessage", text }];
+const shown = (history: { conversation(id: string, limit: number): { text?: string }[] | null }, id = "one") =>
+  history.conversation(id, 10)?.map((i) => i.text);
+
+test("a read whose session is not the listed top-level session of this workspace and root shows nothing", async (t) => {
+  for (const what of ["another workspace", "a log outside the root", "another log inside the root", "a child session", "a subagent"]) {
+    const f = fixture(t);
+    const listed = f.stored("one");
+    f.peer.scenario.sessions = [listed];
+    f.peer.scenario.items = { one: answer("foreign text") };
+    const history = await f.open();
+    t.after(history.close);
+    const outside = join(f.elsewhere, "one.jsonl");
+    const moved = join(f.root, "sessions", "moved.jsonl");
+    for (const path of [outside, moved]) writeFileSync(path, "");
+    // The host answers the read with the same id and a different identity.
+    f.peer.scenario.sessions = [
+      {
+        ...listed,
+        ...(what === "another workspace" && { workspaceRoot: join(f.base, "other-project") }),
+        ...(what === "a log outside the root" && { path: outside }),
+        ...(what === "another log inside the root" && { path: moved }),
+        ...(what === "a child session" && { parentSessionId: "parent" }),
+        ...(what === "a subagent" && { kind: "subagent" }),
+      },
+    ];
+    assert.deepEqual(shown(history), [], what);
+    await setImmediate();
+    assert.deepEqual(shown(history), [], what);
+    assert.doesNotMatch(JSON.stringify(history.conversation("one", 10)), /foreign/, what);
+  }
+});
+
+test("a refresh drops cached text when the listed identity of a session changes", async (t) => {
+  const f = fixture(t);
+  const listed = f.stored("one");
+  f.peer.scenario.sessions = [listed, f.stored("two")];
+  f.peer.scenario.items = { one: answer("first log"), two: answer("unchanged") };
+  const history = await f.open();
+  t.after(history.close);
+  shown(history, "one");
+  shown(history, "two");
+  await setImmediate();
+  assert.deepEqual(shown(history, "one"), ["first log"]);
+  assert.deepEqual(shown(history, "two"), ["unchanged"]);
+  const moved = join(f.root, "sessions", "moved.jsonl");
+  writeFileSync(moved, "");
+  f.peer.scenario.sessions = [{ ...listed, path: moved }, f.peer.scenario.sessions[1]];
+  f.peer.scenario.items = { one: answer("second log"), two: answer("never read again") };
+  await history.refresh();
+  // The same id now names another log. Its old text is gone and is read again.
+  assert.deepEqual(shown(history, "one"), []);
+  assert.deepEqual(shown(history, "two"), ["unchanged"]);
+  await setImmediate();
+  assert.deepEqual(shown(history, "one"), ["second log"]);
+  assert.equal(f.peer.calls.filter((c) => c.method === "session/read").length, 3);
+});
+
+test("a read that completes after a refresh replaced the listing is rejected", async (t) => {
+  const f = fixture(t);
+  f.peer.scenario.sessions = [f.stored("one")];
+  const history = await f.open();
+  t.after(history.close);
+  f.peer.scenario.stall = "session/read";
+  assert.deepEqual(shown(history), []);
+  await setImmediate();
+  const read = f.peer.calls.at(-1)!;
+  assert.equal(read.method, "session/read");
+  f.peer.scenario.stall = undefined;
+  await history.refresh();
+  f.peer.send({ id: read.id, result: { session: f.peer.scenario.sessions[0], items: answer("late text") } });
+  await setImmediate();
+  f.peer.scenario.items = { one: answer("current text") };
+  assert.deepEqual(shown(history), []);
+  await setImmediate();
+  assert.deepEqual(shown(history), ["current text"]);
+});
