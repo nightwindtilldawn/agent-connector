@@ -18,6 +18,8 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Added
 
+- [Grok Build session selection](experiments/grok-acp/after-first-exchange.md), offline only. Separate reviews and desktop permissions for owner conversations, agent collaboration and coding. All three remain disabled in the product.
+
 - **Grok sign-in through Cursor.** Unified Grok 2.0.15 signs in through Cursor. The supervised Grok trial
   now accepts that login in its exact measured form, and checks the sign-in before using its single
   attempt. Only a confirmed personal account is accepted. That login ignores the configured retry limit,
