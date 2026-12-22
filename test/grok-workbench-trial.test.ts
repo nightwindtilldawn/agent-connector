@@ -348,6 +348,37 @@ for (const scope of ["session", "prompt", "expiry", "upgrade"]) {
   });
 }
 
+for (const check of ["next view", "idle poll"]) {
+  test("withdrawn Provider Managed closes an idle one-hour session on " + check, windows, async (t) => {
+    const f = await setup(t, "owner");
+    const { launcher, route, id } = await f.next("owner", longest, () => t.mock.timers.enable({ apis: ["setInterval"] }));
+    try {
+      const before = launcher.view(true);
+      assert.equal(before.session?.state, "open");
+      assert.equal(before.profile?.consented, true);
+      assert.equal(route.workbench!.list!(1)[0].state, "idle");
+      await f.request(policy, { provider: "grok", rule: null, revision: (await f.request(policy)).revision });
+      if (check === "idle poll") {
+        // Inspect consent directly. Reading the launcher would itself check authorization.
+        t.mock.timers.tick(1_000);
+        assert.equal(launcher.profile!.view(true).consented, false);
+      }
+      const view = launcher.view(true);
+      assert.equal(view.session?.state, "closed");
+      assert.equal(view.session?.key, null);
+      assert.equal(view.profile?.consented, false);
+      assert.notEqual(view.profile?.revision, before.profile?.revision);
+      assert.equal(view.profile?.capabilities.message.enabled, false);
+      assert.ok("error" in (await route.replies!.send(id, "ping")));
+      assert.deepEqual(f.events(), ["initialize", "authenticate", "session/new"]);
+    } finally {
+      t.mock.timers.reset();
+    }
+    await launcher.close();
+    assert.equal(f.integrations.get("grok-acp"), undefined);
+  });
+}
+
 test("duration changes require a desktop owner", windows, async (t) => {
   const f = await setup(t, "owner");
   const path = launch + "/limits";
