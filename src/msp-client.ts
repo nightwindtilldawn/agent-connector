@@ -27,6 +27,7 @@ export interface MspOptions {
 
 interface Pending {
   timer: ReturnType<typeof setTimeout>;
+  settled?: (result?: MspObject) => void;
   resolve: (result: MspObject) => void;
   reject: (error: Error) => void;
 }
@@ -78,14 +79,19 @@ export class MspClient {
     return this.pending.size;
   }
 
-  /** One request and exactly one response. A missing response closes the connection at the deadline. */
-  request(method: string, params: object, timeoutMs: number): Promise<MspObject> {
+  /**
+   * One request and exactly one response. A missing response closes the connection at the deadline.
+   * `settled` runs as the response frame is read, before any later frame of the same read and before
+   * the promise resumes: with the result, or with nothing for a typed refusal. It is not called when
+   * the connection closes instead.
+   */
+  request(method: string, params: object, timeoutMs: number, settled?: (result?: MspObject) => void): Promise<MspObject> {
     if (this.closed) return Promise.reject(Error(CLOSED));
     if (this.pending.size >= MAX_PENDING || !Number.isFinite(timeoutMs) || timeoutMs <= 0) return Promise.reject(Error("The MSP connection is unavailable."));
     return new Promise((resolve, reject) => {
       const id = ++this.nextId;
       const timer = setTimeout(() => this.close("timeout"), timeoutMs);
-      this.pending.set(id, { timer, resolve, reject });
+      this.pending.set(id, { timer, settled, resolve, reject });
       if (!this.write({ id, method, params }) && this.pending.delete(id)) {
         clearTimeout(timer);
         reject(Error("The MSP frame is too large."));
@@ -186,7 +192,11 @@ export class MspClient {
     if ("result" in message ? !result : !error || typeof error.code !== "number" || !Number.isSafeInteger(error.code)) return this.close("malformed");
     this.pending.delete(id as number);
     clearTimeout(pending.timer);
-    if (result) pending.resolve(result);
-    else pending.reject(new MspRefusal(error!.code as number));
+    try {
+      pending.settled?.(result);
+    } finally {
+      if (result) pending.resolve(result);
+      else pending.reject(new MspRefusal(error!.code as number));
+    }
   }
 }

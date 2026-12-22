@@ -222,3 +222,41 @@ test("a throwing handler closes the connection, and the pending set is bounded",
   full.client.close();
   for (const call of calls) await assert.rejects(call, /closed/);
 });
+
+test("a response's settled callback runs where its frame stands, before later frames and before the promise resumes", async (t) => {
+  const f = pair(t);
+  const order: string[] = [];
+  f.client.onNotification = (method) => order.push(method);
+  const accepted = f.client.request("turn/start", {}, 1000, (result) => order.push("settled:" + JSON.stringify(result)));
+  const refused = f.client.request("turn/cancel", {}, 1000, (result) => order.push("refused:" + String(result)));
+  void accepted.then(() => order.push("resumed"));
+  const refusal = refused.catch((error) => error);
+  // One write: a notice, the result, another notice, the refusal and a last notice.
+  f.raw(
+    [
+      { method: "before" },
+      { id: 1, result: { turnId: "t" } },
+      { method: "between" },
+      { id: 2, error: { code: -32602, message: "private detail" } },
+      { method: "after" },
+    ]
+      .map((fields) => JSON.stringify({ jsonrpc: "2.0", ...fields }) + "\n")
+      .join(""),
+  );
+  assert.deepEqual(order, ["before", 'settled:{"turnId":"t"}', "between", "refused:undefined", "after"]);
+  assert.deepEqual(await accepted, { turnId: "t" });
+  assert.ok((await refusal) instanceof MspRefusal);
+  assert.equal(order.at(-1), "resumed");
+
+  // A callback is not called for a connection that closes, and one that throws closes it and still settles the request.
+  let called = 0;
+  const lost = f.client.request("turn/start", {}, 1000, () => called++);
+  const thrown = f.client.request("turn/start", {}, 1000, () => {
+    throw Error("handler");
+  });
+  f.frame({ id: 4, result: {} });
+  assert.deepEqual(await thrown, {});
+  await assert.rejects(lost, /closed/);
+  assert.equal(called, 0);
+  assert.deepEqual(f.reasons, ["handler error"]);
+});
