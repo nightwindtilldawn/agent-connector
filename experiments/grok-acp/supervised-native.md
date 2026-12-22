@@ -36,7 +36,20 @@ For the newly prepared, disposable native profile only, the qualification operat
 ```toml
 [models]
 max_retries=0
+[permission]
+ask=["*"]
+[workflows]
+enabled=false
+[goal]
+enabled=false
+[features]
+ask_user_question=false
+feedback=false
+image_gen=false
+video_gen=false
 ```
+
+The retry line and the two launcher switches limit repeats. The other lines make the client ask before a file, shell or MCP call and remove tools that would act without asking.
 
 The [Grok settings reference](https://docs.grok.com/build/settings/reference) describes this as a default and also lists per-model overrides. The [CLI reference](https://docs.grok.com/build/cli/reference) describes the turn limit. Neither proves the number of provider requests. Before approving **message**, require version-specific evidence that the chosen native model and effective settings honor zero inference retries, including failure and timeout. Check for auxiliary requests and distinguish them from a retry. Prior [local observations](README.md) included separate title work. Stop if retry behavior or the allowed scope of background work remains unresolved. One Connector dispatch does not guarantee one network request or charge.
 
@@ -58,16 +71,19 @@ node experiments/grok-acp/tool-check.mjs <absolute-path-to-grok.exe>
 
 The first check recognizes each request by its content and fails on any other request, a missing title, a different repeat or an unexpected result. The session title request remains. The owner must accept it or stop. Both checks use a custom model on a local server. They do not show how the signed-in first-party route behaves.
 
-**The empty tool list has no effect on this build.** The model is still offered the 22 tools listed in [local-client.mjs](local-client.mjs), including Shell, Write and Delete. The second check declines every permission request and records:
+**Tool flags have no effect on this build; the settings above do.** With the empty tool list alone, the model was offered 22 tools, and a read or `cat` of a file outside the workspace ran without asking. `--sandbox`, `--deny` and `GROK_SANDBOX` did not stop that read. With the reviewed settings the second check records:
 
-| Model asks to | Permission request | Result |
-| --- | --- | --- |
-| Read a file outside the workspace | **No** | Contents reached the model |
-| Run `cat` on that file | **No** | Contents reached the model |
-| Run `Get-Content` on that file | Yes | Not run |
-| Write a file with a shell command, write a file outside the workspace, edit a file, delete a file | Yes | Files unchanged |
+| Model asks to | Result |
+| --- | --- |
+| Read, search or list outside the workspace, run a tested shell command, write, edit or delete a file, edit a notebook, call an MCP tool | One permission request for that exact call. After it was declined, the client reported a cancelled turn, no file content reached the model and no file changed |
+| Run a script, generate an image, start a goal | The tool no longer exists |
+| Look up MCP tools, list MCP resources, update the to-do list, wait, switch to plan mode | Runs without asking. No file changed |
+| Read a resource from a configured MCP server | **Runs without asking** |
+| Control: read or `cat` outside the workspace without the `ask` line | Runs without asking, and the contents reach the model |
 
-The trial closes on any tool notice, which can be too late to prevent an unprompted read. It depends on the fixed prompt, one model turn and an account that cannot reach sensitive files. The **create** and **message** decisions must record that the owner accepted this.
+The check covers each of the 15 remaining tools, compares files after the client has stopped and uses a [stand-in MCP server](stand-in-server.cjs). The trial itself configures no MCP server. Switching mode adds a planning tool, and Connector closes the session when the mode changes. Shell commands and paths other than those listed in the check remain unmeasured.
+
+The trial declines every request and closes on any tool notice. These settings are the client's own rules, not isolation. Repeat both checks for every build, and still use an account that cannot reach sensitive files.
 
 ## Local qualification operator
 
@@ -95,7 +111,7 @@ From the reviewed checkout in PowerShell with the project's Node runtime, run th
 node src/native-qualification.ts prepare .\candidate.json | Set-Content -Encoding utf8 .\draft.json
 ```
 
-An independent operator reviews the measured binding, source and installation-specific evidence. In a private copy named `reviewed.json`, leave `protocol` (`unified-acp/cached-token/2`), `release` and `id` intact. Older reviews cannot authorize this handshake. Fill in `reviewer`, `reviewedAt` (current Unix milliseconds) and each result's boolean `passed` and short nonsecret `evidence` reference. The [importer](../../src/native-qualification.ts) trusts the local operator's attribution and references. It cannot authenticate the reviewer or infer a pass. A user with ledger write access controls local evidence. Never accept submissions from an agent, an untrusted workspace or a paired device.
+An independent operator reviews the measured binding, source and installation-specific evidence. In a private copy named `reviewed.json`, leave `protocol` (`unified-acp/cached-token/3`), `release` and `id` intact. Older reviews cannot authorize this handshake. Fill in `reviewer`, `reviewedAt` (current Unix milliseconds) and each result's boolean `passed` and short nonsecret `evidence` reference. The [importer](../../src/native-qualification.ts) trusts the local operator's attribution and references. It cannot authenticate the reviewer or infer a pass. A user with ledger write access controls local evidence. Never accept submissions from an agent, an untrusted workspace or a paired device.
 
 | Result | Evidence required to authorize this supervised trial |
 | --- | --- |
