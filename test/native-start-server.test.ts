@@ -39,9 +39,13 @@ test("only the desktop owner lists models, and a session opens only with one tha
           reads++;
           return { models: [{ id: "deep-1", name: "Deep" }], current: () => true };
         },
-        async open(_root, name, recheck, model) {
+        async review(_root, _model, recheck) {
           recheck();
-          opened.push([name, model]);
+          return { rows: [{ label: "Files", value: "Read only" }], key: "private-key" };
+        },
+        async open(_root, name, recheck, model, retained) {
+          recheck();
+          opened.push([name, model, retained]);
           return "thread";
         },
       },
@@ -88,7 +92,8 @@ test("only the desktop owner lists models, and a session opens only with one tha
   assert.equal((await call({ revision: 0, provider: "synthetic", rule, acceptProviderBilling: true }, "/api/v1/billing")).status, 200);
   const preview = async (): Promise<string> => (await call({ action: "preview", project: root })).body.token;
   const list = (token: string, browser?: Record<string, string>) => call({ action: "models", token, id: "synthetic" }, path, browser);
-  const create = (token: string, model?: unknown) => call({ action: "create", token, id: "synthetic", name: "New", model });
+  const create = (token: string, model?: unknown, review?: unknown) => call({ action: "create", token, id: "synthetic", name: "New", model, review });
+  const review = (token: string, browser?: Record<string, string>) => call({ action: "review", token, id: "synthetic", model: "deep-1" }, path, browser);
 
   const bind = "a".repeat(64);
   const { code } = (await call({}, "/api/v1/workbench/pair-codes")).body;
@@ -102,7 +107,12 @@ test("only the desktop owner lists models, and a session opens only with one tha
 
   assert.deepEqual((await list(token)).body, { models: [{ id: "deep-1", name: "Deep" }] });
   assert.equal((await create(token, 7)).status, 400);
-  assert.equal((await create(token, "deep-1")).status, 200);
+  assert.equal((await create(token, "deep-1", 7)).status, 400);
+  assert.equal((await review(token, browser)).status, 403);
+  assert.equal((await review("missing")).status, 409);
+  const { status, body } = await review(token);
+  assert.deepEqual([status, body], [200, { id: body.id, rows: [{ label: "Files", value: "Read only" }] }]);
+  assert.equal((await create(token, "deep-1", body.id)).status, 200);
   assert.equal((await list(token)).status, 409);
   for (const model of ["deep-1", "other", ""]) {
     const refused = await create(await preview(), model);
@@ -110,8 +120,8 @@ test("only the desktop owner lists models, and a session opens only with one tha
   }
   assert.equal((await create(await preview())).status, 200);
   assert.deepEqual(opened, [
-    ["New", "deep-1"],
-    ["New", undefined],
+    ["New", "deep-1", "private-key"],
+    ["New", undefined, undefined],
   ]);
   assert.equal(reads, 1);
 });

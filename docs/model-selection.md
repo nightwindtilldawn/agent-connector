@@ -58,9 +58,36 @@ last two columns are what that turn used.
 | Blank thread with a model chosen here | full access | read-only |
 | Blank thread with the default model | read-only | full access |
 
-So Codex itself keeps a thread's settings once it has had a message. Choosing a model here does it at creation,
-which matters only if the configuration changes between creation and the first message. The dialog says this
-whenever a Codex model is chosen. Not checked: what Codex Desktop's own permission control does to such a thread.
+So the native Codex clients tested here also keep a thread's settings once it has had a message. **The two are not
+equivalent before the first message.** Choosing a model here fixes the settings at creation, while a Default thread
+follows the configuration until its first message. If full access is tightened in between, the first turn of the
+thread with a chosen model still runs with full access.
+
+### Accepted difference
+
+On 22 December 2026 the owner accepted this difference for personal local development: choosing a Codex model saves
+the approval and sandbox settings at thread creation, not after the first message. The conditions, and how each
+is met:
+
+| Condition | How |
+| --- | --- |
+| Default preserves native behaviour | No model, settings update or experimental method is used, and nothing is asked first |
+| The actual permissions are shown before confirmation | **Check settings** shows them. **Create session** is offered only after that, for that model |
+| Choosing a model never elevates permissions | Connector passes no approval or sandbox value. The check starts one temporary thread with the model and one without, and refuses the model if their settings differ |
+| Existing authorization checks stay enforced | Desktop owner, project identity, installation and Provider Managed billing are checked for the review and at each launch step |
+
+The settings come from what a started thread reports, not from the configuration. With Codex 0.179.0 in a fresh
+home on Windows, the configuration said `workspace-write` while the thread ran read-only. The temporary threads are
+ephemeral: Codex doesn't save them, and no turn runs. Checking does start Codex in the project, so it can load the
+project's configuration and integrations, as creating the session does.
+
+At launch the new thread must report the same approval policy, reviewer, sandbox and profile that were shown. If not,
+the launch is refused before the thread is named, so nothing is saved. After saving, the approval policy, the
+profile and whether a sandbox applies are compared again with what Codex wrote.
+
+Exact parity with native timing is not a goal. Reopen this only for a new material risk.
+
+Not checked: what Codex Desktop's own permission control does to such a thread.
 
 ## Not covered
 

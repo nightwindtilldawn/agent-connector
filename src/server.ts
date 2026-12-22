@@ -423,16 +423,24 @@ export function startServer({
                 return json(res, 409, { error: (error as Error).message });
               }
             }
+            if (b?.action === "review" && typeof b.token === "string" && typeof b.id === "string" && typeof b.model === "string") {
+              try {
+                return json(res, 200, await starts.review(b.token, b.id, b.model));
+              } catch (error) {
+                return json(res, 409, { error: (error as Error).message });
+              }
+            }
             if (
               b?.action !== "create" ||
               typeof b.token !== "string" ||
               typeof b.id !== "string" ||
               typeof b.name !== "string" ||
-              (b.model !== undefined && typeof b.model !== "string")
+              (b.model !== undefined && typeof b.model !== "string") ||
+              (b.review !== undefined && typeof b.review !== "string")
             )
               return json(res, 400, { error: "Select a project, provider and session name." });
             try {
-              const result = await starts.open(b.token, b.id, b.name, b.model);
+              const result = await starts.open(b.token, b.id, b.name, b.model, b.review);
               notify();
               return json(res, 200, result);
             } catch (error) {

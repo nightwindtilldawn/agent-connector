@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef } from "react";
 import { api, ApiWriteError } from "./api.ts";
-import { Actions, FieldMessage, Select, TextField } from "./ui/index.ts";
+import { Actions, FieldMessage, Notice, Select, StatusItem, StatusList, TextField } from "./ui/index.ts";
 
 type Project = { id: string; name: string };
 type Preview = Awaited<ReturnType<typeof api.nativeOptions>>;
@@ -67,6 +67,29 @@ export function NewSession({ projects, initial, open }: { projects: Project[]; i
       active = false;
     };
   }, [token, selected]);
+  // What the client says this session would keep. Any change to the choice asks again.
+  const [review, setReview] = useState<Awaited<ReturnType<typeof api.reviewNative>>>();
+  const [checking, setChecking] = useState(false);
+  const asked = useRef(0);
+  useEffect(() => {
+    asked.current++;
+    setReview(undefined);
+    setChecking(false);
+  }, [token, selected, model]);
+  const unseen = !!model && !!option?.review && !review;
+  async function check() {
+    if (!token || checking) return;
+    const turn = ++asked.current;
+    setChecking(true);
+    try {
+      const result = await api.reviewNative(token, selected, model);
+      if (mounted.current && asked.current === turn) setReview(result);
+    } catch (e) {
+      if (mounted.current && asked.current === turn) fail((e as Error).message);
+    } finally {
+      if (mounted.current && asked.current === turn) setChecking(false);
+    }
+  }
   const onReady = useRef(open);
   onReady.current = open;
   useEffect(() => {
@@ -102,10 +125,11 @@ export function NewSession({ projects, initial, open }: { projects: Project[]; i
   const ready = current && preview?.project === project && option && !option.disabled && name.trim() && !busy && !created && !error;
   async function submit() {
     if (!ready || !preview || submitted.current) return;
+    if (unseen) return check();
     submitted.current = true;
     setBusy(true);
     try {
-      const result = await api.createNative(preview.token, selected, name.trim(), model || undefined);
+      const result = await api.createNative(preview.token, selected, name.trim(), model || undefined, review?.id);
       if (mounted.current) setCreated(result);
     } catch (e) {
       if (!mounted.current) return;
@@ -205,6 +229,15 @@ export function NewSession({ projects, initial, open }: { projects: Project[]; i
               )}
               {model && option.modelNote && <FieldMessage tone="warning">{option.modelNote}</FieldMessage>}
               <TextField label="Session name" value={name} disabled={submitted.current} required maxLength={80} onChange={(e) => setName(e.target.value)} />
+              {review && (
+                <Notice tone={review.rows.some((r) => r.caution) ? "warning" : "info"} title={`This session will keep these ${option.name} settings`}>
+                  <StatusList>
+                    {review.rows.map((r) => (
+                      <StatusItem key={r.label} tone={r.caution ? "warning" : "neutral"} label={r.label} value={r.value} />
+                    ))}
+                  </StatusList>
+                </Notice>
+              )}
               <p>{option.note}</p>
               <small>Open only a trusted folder. Native plugins and hooks may run. No prompt is sent. Provider Managed charges can apply to messages.</small>
             </>
@@ -227,11 +260,16 @@ export function NewSession({ projects, initial, open }: { projects: Project[]; i
             Refresh options
           </button>
         )}
-        <button type="submit" className="wb-btn primary" disabled={!ready}>
-          {busy ? "Opening session…" : "Create session"}
+        <button type="submit" className="wb-btn primary" disabled={!ready || checking}>
+          {busy ? "Opening session…" : checking ? "Checking settings…" : unseen ? "Check settings" : "Create session"}
         </button>
       </Actions>
       {project && !preview && !error && <small role="status">Checking project and providers…</small>}
+      {unseen && !error && (
+        <small role="status">
+          {checking ? `Asking ${option?.name}…` : `Checking starts ${option?.name} in this project to read its settings. It creates no session.`}
+        </small>
+      )}
       {busy && <small role="status">Complete any native prompts. Closing this dialog will not cancel the launch.</small>}
     </form>
   );

@@ -9,11 +9,20 @@ import { Integrations } from "../src/messaging/integration.ts";
 import { listSessions, conversationView } from "../src/queries.ts";
 import { Engine } from "../src/engine.ts";
 import { EventEmitter } from "node:events";
-import { claudeCommandLine, claudeEnvironment, claudeStart, createCodexThread, nativeEnvironment, startInteractive } from "../src/agents/native-start.ts";
+import {
+  claudeCommandLine,
+  claudeEnvironment,
+  claudeStart,
+  createCodexThread,
+  reviewCodexThread,
+  nativeEnvironment,
+  startInteractive,
+} from "../src/agents/native-start.ts";
 import { codexIntegration } from "../src/messaging/integrations/codex.ts";
 import type { JsonProcess } from "../src/quotas.ts";
 import { claudeModelArguments, claudeModels, codexModels } from "../src/agents/native-models.ts";
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
+import { setTimeout as sleep } from "node:timers/promises";
 import { openDb } from "../src/db.ts";
 
 function fixture() {
@@ -622,18 +631,28 @@ test("Codex confirms a chosen model is saved with the blank thread before report
   const path = join(root, "sessions", "rollout-" + id + ".jsonl");
   const meta = JSON.stringify({ type: "session_meta", payload: { id, cwd: root, originator: "agent_connector" } });
   const thread = { id, path, ephemeral: false, turns: [], name: "Test", cwd: root };
-  const run = (started: string, saved: string, recheck = () => {}) => {
+  const kept = { approvalPolicy: "on-request", approvalsReviewer: "user", sandbox: { type: "readOnly", networkAccess: false }, activePermissionProfile: null };
+  const key = JSON.stringify(Object.values(kept));
+  const run = (started: string, saved: string, recheck = () => {}, now: object = kept, applied: object = {}) => {
     writeFileSync(path, meta);
     const server = scripted((m) => {
       if (!m.id) return;
       if (m.method === "thread/settings/update")
         writeFileSync(
           path,
-          meta + "\n" + JSON.stringify({ type: "event_msg", payload: { type: "thread_settings_applied", thread_settings: { model: saved } } }),
+          meta +
+            "\n" +
+            JSON.stringify({
+              type: "event_msg",
+              payload: {
+                type: "thread_settings_applied",
+                thread_settings: { model: saved, approval_policy: "on-request", permission_profile: { type: "managed" }, ...applied },
+              },
+            }),
         );
-      return { id: m.id, result: m.method === "thread/start" ? { thread, model: started } : { thread } };
+      return { id: m.id, result: m.method === "thread/start" ? { thread, model: started, ...now } : { thread } };
     });
-    return { server, result: createCodexThread(server.process, root, root, "Test", recheck, "chosen") };
+    return { server, result: createCodexThread(server.process, root, root, "Test", recheck, "chosen", key) };
   };
   const good = run("chosen", "chosen");
   assert.equal(await good.result, id);
@@ -651,6 +670,18 @@ test("Codex confirms a chosen model is saved with the blank thread before report
   await assert.rejects(rerouted.result, /confirm/);
   assert.equal(rerouted.server.sent.length, 3);
   await assert.rejects(run("chosen", "other").result, /confirm/);
+  // Settings that differ from the ones shown are refused before anything is saved, and safe to retry.
+  for (const now of [
+    { ...kept, approvalPolicy: "never" },
+    { ...kept, sandbox: { type: "dangerFullAccess" } },
+  ]) {
+    const moved = run("chosen", "chosen", () => {}, now);
+    await assert.rejects(moved.result, (e) => e instanceof LaunchRefusal && /Nothing was created/.test(e.message));
+    assert.equal(moved.server.sent.at(-1).method, "thread/start");
+  }
+  // Codex saving something else than it reported is never confirmed.
+  for (const applied of [{ approval_policy: "never" }, { permission_profile: { type: "disabled" } }, { active_permission_profile: { id: ":other" } }])
+    await assert.rejects(run("chosen", "chosen", () => {}, kept, applied).result, (e) => !(e instanceof LaunchRefusal) && /confirm/.test((e as Error).message));
   // Permission withdrawn once the thread exists: no settings are written, and it isn't reported as safe to retry.
   let checks = 0;
   const withdrawn = run("chosen", "chosen", () => {
@@ -678,4 +709,131 @@ test("the Claude command line carries --model only when one was chosen, and list
     if (process.platform === "win32") assert.deepEqual(JSON.parse(seen.stdout), ["--session-id", id, "--name", "Two words", ...extra]);
   }
   assert.deepEqual(JSON.parse(claudeModelArguments[claudeModelArguments.indexOf("--settings") + 1]), { disableAllHooks: true });
+});
+
+test("two Claude terminals started together each get their own arguments", { skip: process.platform !== "win32" }, async (t) => {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), "ac-args-")));
+  t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 10 }));
+  const source = join(root, "args.cs");
+  // A windowless program that records its arguments and stays open briefly, as a terminal would.
+  writeFileSync(
+    source,
+    'class P{static void Main(string[] a){var d=System.AppDomain.CurrentDomain.BaseDirectory;System.IO.File.WriteAllLines(d+a[1]+".tmp",a);System.IO.File.Move(d+a[1]+".tmp",d+a[1]);System.Threading.Thread.Sleep(500);}}',
+  );
+  const exe = join(root, "args.exe");
+  execFileSync(join(process.env.SystemRoot!, "Microsoft.NET", "Framework64", "v4.0.30319", "csc.exe"), ["/nologo", "/target:winexe", "/out:" + exe, source]);
+  const launch = async (model?: string) => {
+    const id = randomUUID();
+    const child = await startInteractive(root, exe, nativeEnvironment(), id, "Two words", () => {}, model);
+    const exited = new Promise((done) => child.once("exit", done));
+    let written: string | undefined;
+    for (const until = Date.now() + 10000; written === undefined && Date.now() < until; await sleep(50)) {
+      try {
+        written = readFileSync(join(root, id), "utf8");
+      } catch {}
+    }
+    assert.deepEqual(written?.trim().split(/\r?\n/), ["--session-id", id, "--name", "Two words", ...(model ? ["--model", model] : [])]);
+    await exited;
+  };
+  await Promise.all([launch(), launch("deep[1m]")]);
+});
+
+test("reviewing a Codex model reads what a thread really keeps, saves nothing and refuses a model that changes it", {
+  skip: process.platform !== "win32",
+}, async () => {
+  const root = realpathSync.native(tmpdir());
+  const plain = { approvalPolicy: "on-request", approvalsReviewer: "user", sandbox: { type: "readOnly", networkAccess: false }, activePermissionProfile: null };
+  const run = (usual: object, chosen: object = usual, recheck = () => {}) => {
+    const server = scripted((m) => {
+      if (!m.id) return;
+      const thread = { ephemeral: true, cwd: root };
+      return { id: m.id, result: m.method === "thread/start" ? { thread, model: m.params.model ?? "usual", ...(m.params.model ? chosen : usual) } : {} };
+    });
+    return { server, result: reviewCodexThread(server.process, root, "chosen", recheck) };
+  };
+  const safe = run(plain);
+  assert.deepEqual((await safe.result).rows, [
+    { label: "Approvals", value: "Codex asks when it needs more access (on-request)" },
+    { label: "Files", value: "Read only (readOnly)" },
+    { label: "Network", value: "Off" },
+  ]);
+  assert.deepEqual(
+    safe.server.sent.map((m) => [m.method, m.params?.ephemeral]),
+    [
+      ["initialize", undefined],
+      ["initialized", undefined],
+      ["thread/start", true],
+      ["thread/start", true],
+    ],
+  );
+  const full = { ...plain, approvalPolicy: "never", sandbox: { type: "dangerFullAccess" } };
+  assert.deepEqual((await run(full).result).rows, [
+    { label: "Approvals", value: "Codex never asks (never)", caution: true },
+    { label: "Files", value: "Full access to this computer, with no sandbox (dangerFullAccess)", caution: true },
+    { label: "Network", value: "Allowed", caution: true },
+  ]);
+  await assert.rejects(run(plain, full).result, /different approval or sandbox/);
+  await assert.rejects(run({ ...plain, sandbox: undefined }).result, /didn't report/);
+  const refused = run(plain, plain, () => {
+    throw new LaunchRefusal("withdrawn");
+  });
+  await assert.rejects(refused.result, /withdrawn/);
+  assert.ok(!refused.server.sent.some((m) => m.method === "thread/start"));
+});
+
+test("a client that keeps settings opens only after the owner saw them for that model", async () => {
+  const opened: unknown[][] = [];
+  const flags = { allowed: true, key: "first" };
+  const integrations = new Integrations().register({
+    id: "sample",
+    replies: { send: () => ({ error: "no prompt" }), status: () => undefined },
+    workbench: {
+      nativeStart: {
+        note: "Native",
+        unavailable: () => undefined,
+        models: async () => ({ models: ["one", "two"].map((id) => ({ id, name: id })), current: () => true }),
+        review: async (_root, model, recheck) => {
+          recheck();
+          return { rows: [{ label: "Files", value: model }], key: flags.key };
+        },
+        async open(...args) {
+          args[2]();
+          opened.push(args.slice(3));
+          return "thread";
+        },
+      },
+    },
+  });
+  const service = new NativeStarts(integrations, { providerReady: () => flags.allowed }, () => "root");
+  const { options } = service.preview("project");
+  assert.equal(options?.[0].review, true);
+  const prepare = async () => {
+    const token = service.preview("project").token!;
+    await service.models(token, "sample");
+    return token;
+  };
+  const refused = (e: unknown) => e instanceof LaunchRefusal && /Check the settings/.test(e.message);
+  await assert.rejects(service.open(await prepare(), "sample", "New", "one"), refused);
+  await assert.rejects(service.open(await prepare(), "sample", "New", "one", "guess"), refused);
+  await assert.rejects(service.review(await prepare(), "sample", "other"), /wasn't offered/);
+  // Shown for another model, or replaced by a later check.
+  const other = await prepare();
+  const shown = await service.review(other, "sample", "one");
+  assert.deepEqual(shown.rows, [{ label: "Files", value: "one" }]);
+  await assert.rejects(service.open(other, "sample", "New", "two", shown.id), refused);
+  const twice = await prepare();
+  const old = await service.review(twice, "sample", "one");
+  await service.review(twice, "sample", "one");
+  await assert.rejects(service.open(twice, "sample", "New", "one", old.id), refused);
+  const denied = await prepare();
+  flags.allowed = false;
+  await assert.rejects(service.review(denied, "sample", "one"), /Provider Managed/);
+  flags.allowed = true;
+  assert.deepEqual(opened, []);
+  const good = await prepare();
+  const { id } = await service.review(good, "sample", "two");
+  await service.open(good, "sample", "New", "two", id);
+  // Default is asked nothing and told nothing.
+  await service.open(service.preview("project").token!, "sample", "New");
+  assert.deepEqual(opened, [["two", "first"], []]);
 });

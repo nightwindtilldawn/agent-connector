@@ -1,7 +1,7 @@
 // Native conversations stay with the provider. The desktop owner chooses a verified
 // project and starts one blank conversation. This is separate from managed processes.
 import { randomUUID } from "node:crypto";
-import type { NativeModel } from "./api-types.ts";
+import type { NativeModel, NativeRetained } from "./api-types.ts";
 import type { Billing } from "./billing.ts";
 import type { Integrations, AgentIntegration } from "./messaging/integration.ts";
 import type { Projects } from "./messaging/projects.ts";
@@ -18,6 +18,11 @@ export interface NativeStart {
   models?(): Promise<NativeModels>;
   /** What else choosing a model changes, shown beside the choice. */
   modelNote?: string;
+  /**
+   * For a client that keeps settings with a chosen model: what a session opened now would really keep, read from
+   * the client without saving anything. The owner must be shown it first. `key` stands for the exact settings.
+   */
+  review?(root: string, model: string, recheck: () => void): Promise<{ rows: NativeRetained[]; key: string }>;
   unavailable(): string | undefined;
   /** Only verified interactive sessions that have not yet written their first transcript. */
   restore?(dataDir: string): void;
@@ -25,8 +30,11 @@ export interface NativeStart {
   beforeLog?(): { sessionId: string; cwd: string; title: string; at: number }[];
   indexed?(id: string): void;
   ready?(id: string, root: string): Promise<boolean>;
-  /** `model` is passed only when the owner picked one from `models()`. */
-  open(root: string, name: string, recheck: () => void, model?: string): Promise<string>;
+  /**
+   * `model` is passed only when the owner picked one from `models()`. `retained` is the reviewed key: refuse to
+   * open unless the session would keep exactly those settings.
+   */
+  open(root: string, name: string, recheck: () => void, model?: string, retained?: string): Promise<string>;
 }
 
 export function nativeRoot(projects: Projects, project: string): string | null {
@@ -63,10 +71,19 @@ interface Offer {
   list: Promise<NativeModels>;
 }
 
+interface Pending {
+  project: string;
+  identity: string;
+  until: number;
+  offers: Map<string, Offer>;
+  /** The settings last shown to the owner, for one adapter and one model. */
+  review?: { id: string; start: NativeStart; model: string; key: string };
+}
+
 export class LaunchRefusal extends Error {}
 const changed = "The project or launch options changed. Reopen New session to check them again.";
 export class NativeStarts {
-  private pending = new Map<string, { project: string; identity: string; until: number; offers: Map<string, Offer> }>();
+  private pending = new Map<string, Pending>();
   private busy = new Set<string>();
   private integrations: Integrations;
   private billing: Pick<Billing, "providerReady">;
@@ -90,7 +107,15 @@ export class NativeStarts {
     const options = this.integrations.all().flatMap((i) => {
       const start = i.workbench?.nativeStart;
       return start
-        ? [{ id: i.id, name: i.name ?? i.id, note: start.note, disabled: this.reason(i), ...(start.models && { models: true, modelNote: start.modelNote }) }]
+        ? [
+            {
+              id: i.id,
+              name: i.name ?? i.id,
+              note: start.note,
+              disabled: this.reason(i),
+              ...(start.models && { models: true, modelNote: start.modelNote, ...(start.review && { review: true }) }),
+            },
+          ]
         : [];
     });
     const token = randomUUID();
@@ -126,7 +151,42 @@ export class NativeStarts {
     return models;
   }
 
-  async open(token: string, id: string, name: string, model?: string) {
+  /** Everything a launch needs, checked again right before each step that reaches the client. */
+  private gate(p: Pending, id: string, provider: AgentIntegration, start: NativeStart, chosen?: NativeModels) {
+    return () => {
+      if (p.until <= Date.now() || this.verify(p.project) !== p.identity || this.integrations.get(id)?.workbench?.nativeStart !== start)
+        throw new LaunchRefusal(changed);
+      if (chosen && !chosen.current()) throw new LaunchRefusal(changed);
+      const reason = this.reason(provider);
+      if (reason) throw new LaunchRefusal(reason);
+    };
+  }
+
+  /** Clients can accept an unknown model and fail only on the first message. */
+  private async chosen(p: Pending, id: string, start: NativeStart, model: string) {
+    const offer = p.offers.get(id);
+    const list = offer?.start === start ? await offer.list.catch(() => undefined) : undefined;
+    if (!list?.models.some((m) => m.id === model)) throw Error("That model wasn't offered. Reopen New session to read the list again.");
+    return list;
+  }
+
+  /** What a session with this model would keep. Creating it then needs the returned id. */
+  async review(token: string, id: string, model: string): Promise<{ id: string; rows: NativeRetained[] }> {
+    const p = this.pending.get(token);
+    const provider = this.integrations.get(id);
+    const start = provider?.workbench?.nativeStart;
+    if (!p || !provider || !start?.review) throw Error(changed);
+    p.review = undefined;
+    const check = this.gate(p, id, provider, start, await this.chosen(p, id, start, model));
+    check();
+    const { rows, key } = await start.review(p.project, model, check);
+    check();
+    const review = { id: randomUUID(), start, model, key };
+    p.review = review;
+    return { id: review.id, rows };
+  }
+
+  async open(token: string, id: string, name: string, model?: string, reviewed?: string) {
     // Once dispatched, only a definite pre-launch refusal is safe to retry.
     let dispatched = false;
     try {
@@ -145,24 +205,18 @@ export class NativeStarts {
         /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(name)
       )
         throw Error("Use a short name without double quotes, control characters, a leading dash or a trailing backslash.");
-      // Clients can accept an unknown model and fail only on the first message.
-      const offer = p.offers.get(id);
-      const chosen = model === undefined || offer?.start !== start ? undefined : await offer.list.catch(() => undefined);
-      if (model !== undefined && !chosen?.models.some((m) => m.id === model))
-        throw Error("That model wasn't offered. Reopen New session to read the list again.");
-      const check = () => {
-        if (p.until <= Date.now() || this.verify(p.project) !== p.identity || this.integrations.get(id)?.workbench?.nativeStart !== start)
-          throw new LaunchRefusal(changed);
-        if (chosen && !chosen.current()) throw new LaunchRefusal(changed);
-        const reason = this.reason(provider);
-        if (reason) throw new LaunchRefusal(reason);
-      };
+      const check = this.gate(p, id, provider, start, model === undefined ? undefined : await this.chosen(p, id, start, model));
+      const review = p.review;
+      const shown = !!review && review.id === reviewed && review.start === start && review.model === model;
+      if (model !== undefined && start.review && !shown) throw Error("Check the settings this session would keep before creating it.");
       if (this.busy.has(id)) throw Error("Another session is opening. Check your sidebar before trying again.");
       this.busy.add(id);
       try {
         check();
         dispatched = true;
-        const key = await (model === undefined ? start.open(p.project, name, check) : start.open(p.project, name, check, model));
+        const key = await (model === undefined
+          ? start.open(p.project, name, check)
+          : start.open(p.project, name, check, model, ...(start.review ? [review!.key] : [])));
         return { key: id + ":" + key, project: p.project };
       } finally {
         this.busy.delete(id);

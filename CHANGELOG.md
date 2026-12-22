@@ -21,7 +21,8 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 - **Choose a model for a new session.** New session has a **Model** list with what the installed Codex or
   Claude Code offers for your account. **Default** keeps today's behaviour. Reading the list runs no model
   turn. The engine refuses a model that dialog wasn't offered. For Codex, the choice is saved
-  with the blank thread, so it still applies when Codex Desktop opens it.
+  with the blank thread, so it still applies when a new Codex process opens it. Codex saves its approval and
+  sandbox settings with the choice, so the dialog shows the actual ones first and refuses if they change.
   See [model selection](docs/model-selection.md).
 
 - **Native session duration.** Disabled follow-up launchers can use desktop owner settings for session
