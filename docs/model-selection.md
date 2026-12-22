@@ -89,7 +89,8 @@ their own line, and long paths wrap.
 At launch the new thread must report the same approval policy, reviewer, sandbox and profile that were shown. If not,
 the launch is refused before the thread is named, so nothing is saved. After saving, what Codex wrote must
 match too: approval policy, reviewer, profile, network access and the exact set of writable places. Anything missing,
-unknown or different is reported as a launch to check.
+unknown or different there is reported as a launch to check. Read-only exceptions inside a writable folder, such as
+`.git`, are not compared, because a started thread doesn't report them.
 
 Exact parity with native timing is not a goal. Reopen this only for a new material risk.
 

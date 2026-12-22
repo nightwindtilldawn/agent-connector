@@ -80,6 +80,8 @@ test("a saved thread is confirmed only when Codex wrote exactly what it reported
     "whole disk writable": saved([...usual, special("root", "write")]),
     "unknown place": saved([...usual, special("somewhere", "write")]),
     "unknown access": saved([...usual, at(extra, "all")]),
+    "unknown handling of a missing path": saved([...usual, { ...at(root + "\\.codex", "read"), missing_path_behavior: "unknown" }]),
+    "a profile based on another": saved(usual, "restricted", { active_permission_profile: { id: ":workspace", extends: "other" } }),
     "no entries": saved([]),
     "unknown network": saved(usual, "some"),
     "no profile": saved([], "", { permission_profile: undefined }),

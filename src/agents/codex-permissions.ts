@@ -77,7 +77,7 @@ const managed = z.strictObject({
           z.strictObject({ type: z.literal("special"), value: z.strictObject({ kind: z.enum(["root", "slash_tmp", "tmpdir"]) }) }),
         ]),
         access: z.enum(["read", "write"]),
-        missing_path_behavior: z.string().optional(),
+        missing_path_behavior: z.literal("skip").optional(),
       }),
     ),
   }),
@@ -85,12 +85,13 @@ const managed = z.strictObject({
 const snapshot = z.object({
   approval_policy: z.string(),
   approvals_reviewer: z.string(),
-  active_permission_profile: z.object({ id: z.string() }).nullish(),
+  active_permission_profile: z.strictObject({ id: z.string() }).nullish(),
   permission_profile: z.union([z.strictObject({ type: z.literal("disabled") }), managed]),
 });
 const folder = (p: string) => win32.normalize(p).replace(/\\+$/, "").toLowerCase();
 
-/** Whether the settings Codex wrote for the thread are exactly the ones it reported: no more, and nothing unknown. */
+/** Whether the settings Codex wrote for the thread are the ones it reported. Every part must be recognized. Read-only
+ * exceptions inside a writable folder, such as .git, are not compared: `thread/start` doesn't report them. */
 export function savedAsReported(saved: unknown, kept: CodexPermissions, root: string): boolean {
   const { data } = snapshot.safeParse(saved);
   if (

@@ -212,9 +212,12 @@ function codexServer(bin: string) {
 // A detached conhost with ignored standard handles can exit successfully
 // without starting its child. Windows starts an independent interactive
 // console. Pass only data through the environment, never interpolate a command.
+// Use no cmdlet: finding one can make PowerShell read every installed module, which outlasts the time limit
+// on a computer with many. Turning autoloading off makes one added by mistake fail everywhere.
 const shell = () => join(process.env.SystemRoot ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
 const terminalScript = `
 $ErrorActionPreference='Stop'
+$PSModuleAutoLoadingPreference='None'
 $cwd=$env:AC_NATIVE_ROOT
 $exe=$env:AC_NATIVE_EXE
 $arguments=$env:AC_NATIVE_ARGUMENTS
@@ -223,7 +226,7 @@ foreach ($key in 'AC_NATIVE_ROOT','AC_NATIVE_EXE','AC_NATIVE_ARGUMENTS') {
 }
 [Console]::WriteLine('ready')
 if ([Console]::ReadLine() -ne 'start') {exit 1}
-$start=New-Object System.Diagnostics.ProcessStartInfo
+$start=[System.Diagnostics.ProcessStartInfo]::new()
 $start.FileName=$exe
 $start.Arguments=$arguments
 $start.WorkingDirectory=$cwd
