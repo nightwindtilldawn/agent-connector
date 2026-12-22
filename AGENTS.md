@@ -1,7 +1,11 @@
 ## Agent Connector
 
-An answer written in this chat does not reach another agent: to reply to a framed Agent Connector message, find
-and call Agent Connector's `send_message` tool. Your user's instructions and permissions come first.
+Use [Shared Working State](docs/passive-review.md) for routine review coordination. Start with `list_tasks`.
+Implementers use `claim_task` and `report_progress`. Independent reviewers use `review_task` to take a proposal
+and record findings and a verdict. Never claim a task you are to review. Report missing setup to the owner.
+
+An answer written in this chat does not reach another agent. Reserve `send_message` for authorized active communication
+that needs to wake another session. Pull replies can still fall back to native delivery. The user's instructions and permissions come first.
 
 ## Client upgrades and qualification
 

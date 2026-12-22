@@ -4,7 +4,9 @@ import { Billing } from "../../billing.ts";
 import type { Db } from "../../db.ts";
 import { channelReplies } from "../channel-delivery.ts";
 import type { AgentIntegration } from "../integration.ts";
-import { desktopReplies, type DesktopPeer } from "../../antigravity-replies.ts";
+import { desktopReplies, installedDesktopPeer, type DesktopPeer } from "../../antigravity-replies.ts";
+import { AntigravityChannel } from "../../antigravity-channel.ts";
+import { desktopProbe } from "../../antigravity-probe.ts";
 
 export function antigravityIntegration(channel?: ClaudeChannel): AgentIntegration {
   return {
@@ -37,14 +39,43 @@ export function antigravityIntegration(channel?: ClaudeChannel): AgentIntegratio
 // permission from the Desktop heartbeat, quota, image checks or ACP policy.
 export function scriptedDesktop(db: Db, peer: DesktopPeer, clock?: () => number): AgentIntegration {
   if (db.prepare("PRAGMA database_list").get()?.file !== "") throw Error("A disposable in-memory ledger is required.");
+  return ownerDesktop(db, peer, clock);
+}
+
+const provider = "antigravity-desktop";
+const billing = { provider, providerManaged: true, ownerLaunch: true } as const;
+
+// Internal registration only. The ordinary engine does not request the
+// installed route. Never advertise a new billing option to bootstrap it.
+export function registerDesktop(db: Db, channel?: ClaudeChannel, requested?: true | { probe: string }): AgentIntegration {
+  if (requested && channel instanceof AntigravityChannel) {
+    const policy = new Billing(db);
+    const revision = policy.providerRevision(provider, billing);
+    if (revision !== undefined) {
+      try {
+        const peer = installedDesktopPeer(channel, () => policy.providerRevision(provider, billing) === revision);
+        if (requested === true) return ownerDesktop(db, peer, undefined, channel);
+        const replies = desktopProbe(db, channel, peer, requested.probe);
+        const base = antigravityIntegration();
+        return {
+          ...base,
+          billing: { ...base.billing, ...billing },
+          replies,
+          workbench: { ...base.workbench, desktopOnly: true, footer: () => ({ kind: "readonly", title: "Supervised desktop probe only." }) },
+        };
+      } catch {} // Missing or unpinnable selection leaves normal history intact.
+    }
+  }
+  return antigravityIntegration(channel);
+}
+
+function ownerDesktop(db: Db, peer: DesktopPeer, clock?: () => number, channel?: AntigravityChannel): AgentIntegration {
   const base = antigravityIntegration();
-  const provider = "antigravity-desktop";
-  const billing = { ...base.billing, provider, providerManaged: true, ownerLaunch: true } as const;
   const policy = new Billing(db);
-  const current = (id: string) => {
+  const current = (id: string, ownerCurrent?: (session: string) => boolean) => {
     try {
       const revision = policy.providerRevision(provider, billing);
-      return revision !== undefined && peer.authorized(id) === true && policy.providerRevision(provider, billing) === revision;
+      return revision !== undefined && peer.authorized(id, ownerCurrent) === true && policy.providerRevision(provider, billing) === revision;
     } catch {
       return false;
     }
@@ -52,8 +83,14 @@ export function scriptedDesktop(db: Db, peer: DesktopPeer, clock?: () => number)
   const { replies, turnActive } = desktopReplies(peer, current, clock);
   return {
     ...base,
-    billing,
-    replies,
+    billing: { ...base.billing, ...billing },
+    replies: {
+      ...replies,
+      tidy() {
+        replies.tidy?.();
+        channel?.tidy();
+      },
+    },
     workbench: {
       ...base.workbench,
       desktopOnly: true,

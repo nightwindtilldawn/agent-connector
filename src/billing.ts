@@ -571,11 +571,11 @@ export class Billing {
       ...(replies && {
         replies: {
           ...replies,
-          send: (session, text) =>
+          send: (session, text, _billingId, ownerCurrent) =>
             run<{ id: string } | { error: string }>(
               session,
               "reply",
-              (id) => replies.send(session, text, id),
+              (id) => replies.send(session, text, id, workbench?.desktopOnly ? ownerCurrent : undefined),
               (error) => ({ error }),
             ),
         },

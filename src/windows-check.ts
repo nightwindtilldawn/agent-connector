@@ -8,7 +8,7 @@ import { pipeline } from "node:stream/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { temporaryDirectory, directoryPin, installationFileIdentity } from "./windows-installation.ts";
+import { temporaryDirectory, diagnosticPin, installationFileIdentity } from "./windows-installation.ts";
 import { fileSha256 } from "./knowledge/qualified-builds.ts";
 
 const exec = promisify(execFile);
@@ -47,8 +47,8 @@ export async function withWindowsImage<T>(exe: string, use: (image: WindowsImage
   signal?.throwIfAborted();
   const identity = installationFileIdentity(exe);
   if (!identity || realpathSync.native(exe) !== exe) throw Error("Missing or redirected installation.");
-  const parent = directoryPin(dirname(exe));
-  const root = await temporaryDirectory("ac-measure-");
+  const parent = await diagnosticPin(dirname(exe), signal);
+  const root = await temporaryDirectory("ac-measure-", signal);
   try {
     const helper = await compile(root.path, "measure", [source("./windows-identity.cs")], signal);
     signal?.throwIfAborted();
@@ -126,7 +126,7 @@ async function stage(image: WindowsImage, path: string, signal?: AbortSignal) {
   if ((await fileSha256(path, signal)) !== image.sha256 || !image.current()) throw Error("Installation changed.");
 }
 export async function checkStaging(image: WindowsImage, signal?: AbortSignal) {
-  const root = await temporaryDirectory("ac-stage-");
+  const root = await temporaryDirectory("ac-stage-", signal);
   try {
     await stage(image, join(root.path, "client.bin"), signal);
     return true;
@@ -142,7 +142,7 @@ export async function isolatedCheck(
   signal?: AbortSignal,
   beforeLaunch?: () => Promise<void>,
 ): Promise<CheckResult> {
-  const root = await temporaryDirectory("ac-check-");
+  const root = await temporaryDirectory("ac-check-", signal);
   let safe = true;
   try {
     const bin = join(root.path, "bin"),

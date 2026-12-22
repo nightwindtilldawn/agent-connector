@@ -8,6 +8,8 @@ import { Engine } from "../src/engine.ts";
 import { conversationView } from "../src/queries.ts";
 import { claude } from "../src/agents/claude.ts";
 import { codex } from "../src/agents/codex.ts";
+import { viewTool } from "../web/src/toolView.ts";
+import { peerPlan } from "./fixtures/peer-plan.ts";
 
 test("older source navigation returns a bounded window and the next ordinary refresh reads the tail", () => {
   const dir = mkdtempSync(join(tmpdir(), "ac-plan-"));
@@ -33,6 +35,52 @@ test("older source navigation returns a bounded window and the next ordinary ref
     db.close();
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("a relayed Claude objective keeps each parallel task linked to its own tool call beyond the transcript tail", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "ac-peer-plan-"));
+  const db = openDb(":memory:");
+  t.after(() => {
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const file = join(dir, "s.jsonl");
+  const records = peerPlan();
+  writeFileSync(file, records.join("\n") + "\n");
+  db.prepare("INSERT INTO sessions(key,agent,session_id,file) VALUES(?,?,?,?)").run("claude:s", "claude", "s", file);
+  const engine = new Engine(db, [claude]);
+  const view = (source?: string) => conversationView(db, engine, "claude:s", 300, true, source)!;
+  const { plan, items } = view();
+  assert.equal(plan?.id, "peer");
+  assert.equal(plan.peerObjective, true);
+  assert.equal(plan.objective, "Check the sample");
+  const steps = plan.revisions.at(-1)!.steps;
+  assert.deepEqual(
+    steps.map((s) => [s.id, s.text, s.source]),
+    [
+      ["3", "Check totals", "calls:2"],
+      ["4", "Read sample", "calls:0"],
+    ],
+  );
+  for (const step of steps) {
+    assert.ok(!items.some((item) => item.id === step.source));
+    const excerpt = view(step.source);
+    const call = excerpt.items.find((item) => item.id === step.source);
+    assert.equal(call?.tool?.name, "TaskCreate");
+    assert.ok(call.tool.input);
+    assert.equal(JSON.parse(call.tool.input).subject, step.text);
+    assert.equal(viewTool(call.tool.name, call.tool.input).target, step.text);
+    assert.equal(excerpt.items.find((item) => item.id === "peer")?.text, plan.objective);
+    assert.equal(view().items.at(-1)?.id, "tail739");
+  }
+});
+
+test("task sources show the subject or task number without claiming that the call succeeded", () => {
+  assert.equal(viewTool("TaskCreate", '{"subject":"Check totals","description":"cut off').target, "Check totals");
+  assert.equal(viewTool("TaskCreate", '{"subject":"cut off').target, undefined);
+  assert.equal(viewTool("TaskUpdate", '{"taskId":"3","status":"completed"}').target, "#3");
+  assert.equal(viewTool("TaskUpdate", '{"taskId":"3","subject":"Verify totals"}').target, "#3 Verify totals");
+  assert.equal(viewTool("mcp__example__TaskCreate", '{"subject":"Unrelated"}').category, "mcp");
 });
 
 test("Codex requires a matched native result and keeps revisions against the current run", () => {

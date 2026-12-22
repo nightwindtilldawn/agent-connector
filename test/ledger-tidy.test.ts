@@ -46,10 +46,18 @@ test("between tidies, the log stays near 1 MB however much is written", () => {
   const add = db.prepare("INSERT INTO turn_changes (session, turn_at, end_at, status, files) VALUES ('claude:s', 0, 0, 'complete', ?)");
   const row = "x".repeat(3000);
   let largest = 0;
+  // Keep the first and final bursts at the original sync setting. During the middle bursts
+  // sync at checkpoints. All 1,800 writes still commit individually to the real on-disk WAL.
+  const original = db.prepare("PRAGMA synchronous").get()!.synchronous;
   for (let burst = 0; burst < 6; burst++) {
+    if (burst === 1) db.exec("PRAGMA synchronous = NORMAL");
+    if (burst === 5) db.exec(`PRAGMA synchronous = ${original}`);
     for (let n = 0; n < 300; n++) add.run(row); // about 1 MB each burst, 6 MB in all
     largest = Math.max(largest, statSync(`${file}-wal`).size);
   }
+  assert.equal(db.prepare("PRAGMA synchronous").get()!.synchronous, original);
+  assert.equal(db.prepare("SELECT count(*) AS n FROM turn_changes").get()?.n, 1800);
+  assert.ok(largest > 0);
   assert.ok(largest <= 1.1 * 1024 * 1024, `the log reached ${largest} bytes`);
   db.close();
 });

@@ -22,6 +22,7 @@ import { WORKBENCH_CLAUDE_READ_PROFILE } from "../src/knowledge/claude-task-laun
 import { KnowledgeEnrollment } from "../src/knowledge/enrollment.ts";
 import { ClaudeTaskReads } from "../src/knowledge/task-reads.ts";
 import { Projects } from "../src/messaging/projects.ts";
+import { engineEnvironment } from "./fixtures/engine-environment.ts";
 
 const projectDir = resolve(import.meta.dirname, "..");
 const root = mkdtempSync(join(tmpdir(), "agent-connector-app-"));
@@ -31,7 +32,7 @@ after(() => {
   rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 });
 const homes = join(root, "homes");
-for (const d of ["claude", "codex", "grok", "dsh", "grok-bot"]) mkdirSync(join(homes, d), { recursive: true });
+const isolated = engineEnvironment(homes);
 
 async function freePort(): Promise<number> {
   const s = createServer();
@@ -43,18 +44,20 @@ async function freePort(): Promise<number> {
 
 function envFor(dataDir: string, port: number) {
   return {
-    ...process.env,
+    ...isolated,
     AGENT_CONNECTOR_DATA: dataDir,
     AGENT_CONNECTOR_PORT: String(port),
-    AGENT_CONNECTOR_LOG: "0",
-    CLAUDE_CONFIG_DIR: join(homes, "claude"),
-    CODEX_HOME: join(homes, "codex"),
-    GROK_HOME: join(homes, "grok"),
-    DSH_HOME: join(homes, "dsh"),
-    GROK_BOT_DIR: join(homes, "grok-bot"),
   };
 }
 const node = process.execPath;
+
+test("test engines exclude automatic provider launches and the user's executable search path", () => {
+  const env = envFor(join(root, "synthetic"), 1234);
+  assert.equal(env.PATH, join(homes, "bin"));
+  assert.equal(env.USERPROFILE, homes);
+  for (const name of ["AGENT_CONNECTOR_GROK_ACP_EXE", "AGENT_CONNECTOR_GROK_ACP_WORKSPACE", "NODE_OPTIONS", "ANTHROPIC_API_KEY", "OPENAI_API_KEY"])
+    assert.equal(Object.hasOwn(env, name), false);
+});
 
 test("desktop starts the ordinary engine with a scoped deployment and leaves trust with the owner", { skip: process.platform !== "win32" }, async () => {
   const dataDir = join(root, "pinned-engine"),
@@ -85,12 +88,6 @@ test("desktop starts the ordinary engine with a scoped deployment and leaves tru
   const env = {
     ...envFor(dataDir, await freePort()),
     AGENT_CONNECTOR_RELAY_PORT: String(await freePort()),
-    AGENT_CONNECTOR_NO_CODEX_TRUST: "1",
-    HOME: homes,
-    USERPROFILE: homes,
-    APPDATA: homes,
-    LOCALAPPDATA: homes,
-    ANTIGRAVITY_HOME: homes,
   };
   const engine = await startEngine({ projectDir, node, env });
   started.push(engine);
@@ -131,12 +128,6 @@ test("billing upgrade can be deferred before migration, then installs only Subsc
   const env = {
     ...envFor(dataDir, await freePort()),
     AGENT_CONNECTOR_RELAY_PORT: String(await freePort()),
-    AGENT_CONNECTOR_NO_CODEX_TRUST: "1",
-    HOME: homes,
-    USERPROFILE: homes,
-    APPDATA: homes,
-    LOCALAPPDATA: homes,
-    ANTIGRAVITY_HOME: homes,
   };
   const options = { projectDir, node, env };
   assert.equal(needsBillingUpgrade(file), true);

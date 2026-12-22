@@ -28,7 +28,9 @@ const parse = (input?: string): any => {
   } catch {
     if (!input.trimStart().startsWith("{")) return undefined;
     const out: Record<string, string> = {};
-    for (const m of input.matchAll(/"(file_path|notebook_path|path|target_file|command|cmd|description|pattern|query|url)"\s*:\s*("(?:[^"\\]|\\.)*")/g)) {
+    for (const m of input.matchAll(
+      /"(file_path|notebook_path|path|target_file|command|cmd|description|pattern|query|url|subject|taskId)"\s*:\s*("(?:[^"\\]|\\.)*")/g,
+    )) {
       try {
         out[m[1]] ??= JSON.parse(m[2]);
       } catch {} // a cut-off value: left out
@@ -230,6 +232,13 @@ export function viewTool(name: string, input?: string): ToolView {
     };
   if (WAIT.has(t)) return { category: "wait", label: t === "sleep" ? "Wait" : "Wait for output" };
   if (t === "toolsearch") return { category: "other", label: "Load tools" };
+  // Parallel task calls would otherwise have identical names when the Plan panel moves focus here.
+  if (t === "taskcreate" || t === "taskupdate") {
+    const subject = str(value?.subject);
+    const id = t === "taskupdate" && str(value?.taskId);
+    const target = [id && "#" + id, subject && firstLine(subject)].filter(Boolean).join(" ");
+    return { category: "other", label: t === "taskcreate" ? "Create task" : "Update task", target: target || undefined };
+  }
   if (t === "todowrite" || t === "update_plan") return { category: "other", label: "Update the plan" };
   return { category: "other", label: human(tool) };
 }

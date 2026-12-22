@@ -57,6 +57,7 @@ const SETTINGS = [
   "RegistrySettings.tsx",
   "MessagingSettings.tsx",
   "MessagingPermissions.tsx",
+  "MessagingReadiness.tsx",
   "KnowledgeSettings.tsx",
   "SessionMemory.tsx",
   "ProjectTrust.tsx",

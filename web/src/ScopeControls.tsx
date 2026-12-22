@@ -41,7 +41,11 @@ export function ScopeControls({
   const delegated = data.tasks.filter((x) => x.scope === effective);
   const options = streams.filter((x) => x.project === project && x.state === "active");
   const enabled = board.projects.some((p) => p.project === project && p.mode !== "off");
-  const label = (key: string, title: string | null, agent: string) => (title || identity(key)) + " · " + agent + " · " + key;
+  // `identity` gives a session's Workbench name with its key, or only the key when the Workbench doesn't list it.
+  const label = (key: string, title: string | null, agent: string) => {
+    const known = identity(key);
+    return (known !== key ? known : title ? title + " · " + key : key) + " · " + agent;
+  };
   const history = data.ended.filter((d) => d.project === project && d.scope === scope);
   const unavailable = delegated.filter((x) => x.suspended || !x.verified);
   const stale = (e: unknown) => say(e instanceof Error ? e.message : "Check the current scope before trying again.");

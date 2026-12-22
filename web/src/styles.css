@@ -404,8 +404,6 @@ body { margin: 0; background: var(--bg); color: var(--text); }
 .run-plan.previous .run-step { color:var(--color-fg-secondary); }
 .run-plan.previous .run-step.in_progress { background:none; }
 .run-plan.previous .run-mark { color:var(--color-fg-muted); }
-.plan-source-notice { display:flex; gap:8px; align-items:center; padding:6px 12px; border-bottom:1px solid var(--color-border-subtle); }
-.plan-source-notice button { color:var(--color-accent-fg); background:transparent; border:0; text-decoration:underline; cursor:pointer; }
 
 dl { margin: 0; }
 .kv { display: flex; justify-content: space-between; gap: 12px; padding: 4px 0; font-size: 13px; }

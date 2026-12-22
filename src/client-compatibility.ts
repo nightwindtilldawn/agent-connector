@@ -5,7 +5,7 @@ import { open } from "node:fs/promises";
 import { basename, dirname } from "node:path/win32";
 import type { Db } from "./db.ts";
 import { DiagnosticLifecycle, installationQuery, numericVersion, watchDiagnostics } from "./diagnostics.ts";
-import { directoryPin, installationFileIdentity } from "./windows-installation.ts";
+import { diagnosticPin, installationFileIdentity } from "./windows-installation.ts";
 import { checkStaging, isolatedCheck, withWindowsImage, type WindowsImage } from "./windows-check.ts";
 
 export interface ClientAdapter {
@@ -59,7 +59,7 @@ export async function x64Image(image: WindowsImage) {
   }
 }
 
-const standard = { measure: withWindowsImage, layout: x64Image, stage: checkStaging, probe: isolatedCheck, parent: directoryPin };
+const standard = { measure: withWindowsImage, layout: x64Image, stage: checkStaging, probe: isolatedCheck, parent: diagnosticPin };
 export type OfflineChecks = typeof standard;
 export interface CompatibilityReport {
   provider: string;
@@ -94,7 +94,8 @@ export async function inspectClient(
     const path = await adapter.locate(signal);
     if (!path || !/^[a-z]:\\/i.test(path) || basename(path).toLowerCase() !== adapter.binary) throw Error("Native installation unavailable.");
     signal.throwIfAborted();
-    const parent = checks.parent(dirname(path));
+    const parent = await checks.parent(dirname(path), signal);
+    signal.throwIfAborted();
     return await checks.measure(
       path,
       async (image) => {

@@ -4,7 +4,7 @@
 // status is paired only with the matching revision's text, from the task or its saved history. If the text is
 // unavailable, the card names criteria by position within the report's revision. Nothing here adds to a report or checks what it says. A value that isn't a report this version
 // reads, whatever it is typed as, gets no view at all: the card then shows no report, and never fails on one.
-import type { BoardTask, CompletionReport, ProgressReport, TaskEvidence, ReviewView, ProposalView } from "../../src/api-types.ts";
+import type { BoardTask, CompletionReport, NoteView, ProgressReport, TaskEvidence, ReviewView, ProposalView } from "../../src/api-types.ts";
 import { isCompletionReport, isProgressReport } from "../../src/working-reports.ts";
 
 /** What the card needs of the task a report is shown on: a revision and its own acceptance list. */
@@ -25,6 +25,9 @@ export function reportTarget(task: BoardTask, revision: number): ReportedTask {
   // ReportView names criteria by position when the requested revision differs from the task.
   return acceptance ? { revision, acceptance } : { revision: task.revision, acceptance: [] };
 }
+
+/** Notes with something to read. A completion proposal sent without a note is stored as a note with nothing in it. */
+export const readableNotes = (notes: readonly NoteView[]) => notes.filter((n) => n.text || n.progress || n.report);
 
 export function matchesProposal(task: BoardTask, p: Pick<ProposalView, "id" | "claim" | "revision">, r: ReviewView) {
   return task.id === r.task && p.id === r.proposal && p.claim === r.claim && p.revision === r.revision;
