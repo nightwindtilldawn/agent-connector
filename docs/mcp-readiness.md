@@ -55,7 +55,15 @@ guard.
 
 The value a client puts in the relay's environment to name its session can be private (a launch nonce). It is
 handed to the resolver and not kept: the table holds only a digest, to notice that it changed, and no view, tool
-answer or log shows it.
+answer or log shows it. Two things a resolver returns could carry it, so readiness keeps neither as given:
+
+- **The anchor.** A resolver may copy the value into the anchor its recheck uses (Claude Code's does). Readiness
+  keeps the anchor with that value taken out, at any depth, and puts it back from the next report's own copy only
+  for that report's recheck.
+- **The grant context key.** Readiness keeps only its digest, per report and per relay.
+
+The resolver contract (`IdentityResolver`, `src/messaging/integration.ts`) says the rest: an anchor holds only
+what the recheck needs, and holds a private environment value only as a whole string, never inside a longer one.
 
 ### Which check stands
 
@@ -65,8 +73,12 @@ checks **succeeded**, counted by the engine (`nextIdentityCheck`, `src/messaging
 reading, and never the time a grant was presented:
 
 - A check counts when the resolver confirms a session: a bind, a call's own recheck, or a report's lookup or
-  recheck. A call that presents a grant and is then refused, or can't be checked right now, confirms nothing and
-  changes nothing.
+  recheck. A call that presents a grant and whose identity check then fails, or can't be made right now, confirms
+  nothing and changes nothing.
+- The identity check is one step of a call, and it is the only step that counts here. A call whose identity check
+  succeeds and which is then refused for another reason (the tool needs a higher identity level, the session is no
+  longer eligible, the tool is not this agent's) still established which session the relay serves, so it does
+  move attribution. It shows nothing as working: `observedWorking` needs a call that ran to its end.
 - When a report's check ties a relay to a session, that relay's grants for other sessions are marked superseded.
   The mark stays for the rest of each grant's life, whatever happens to the report afterwards (closed, expired,
   swept, reset). Such a grant is evidence again only when a later call under it passes its own identity check.
@@ -74,10 +86,16 @@ reading, and never the time a grant was presented:
 - When a call's check names a session other than the one a report named, the report's attribution is dropped at
   that moment and established again at the next report.
 
-Each report's lookup is tied to what the relay's record was about when the lookup began. A report with another
-environment value, a client that started over, a revocation or a contradicting call moves the record on, and an
-answer that arrives for the earlier state is discarded. Two reports that overlap can therefore complete in either
-order: only the lookup made for the relay's latest state names its session.
+Each report's lookup takes a number of its own, and its answer is applied only if nothing has happened to the
+relay since it was asked:
+
+- A later lookup began for the same relay. The one that **began** last is the one that counts, whichever finishes
+  first, and whether or not the environment value changed (after `/clear` it does not).
+- A bind or a call's identity check succeeded on the relay. A lookup asked before it never overrides it, even when
+  the relay had not been tied to any session yet.
+- Anything was revoked or reset. A lookup may be about the very session that was revoked while its record names
+  none yet, so every lookup still running is discarded. The relay's next report asks afresh.
+- The relay started over, reported another environment value, or was found to be shared.
 
 Identity lookups for reports have their own rate limit, with the same numbers as binding. Reports can't run more
 lookups than binding allows, and they can't use up what a real bind needs.

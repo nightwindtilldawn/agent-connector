@@ -15,7 +15,7 @@
 import { createHash } from "node:crypto";
 import type { ReadinessLevel, ReadinessView, SessionReadiness } from "../api-types.ts";
 import type { AccessSubject, AgentAccess } from "./access.ts";
-import { BindLimiter, nextIdentityCheck, type Grants } from "./grants.ts";
+import { BindLimiter, GRANT_LIFETIME_MS, nextIdentityCheck, type Grants } from "./grants.ts";
 import { type AgentIntegration, type CallContext, type Integrations, isUnavailable, toolAllowed } from "./integration.ts";
 import { meetsTrust, sessionKey, type AgentSessionPrincipal, type TrustLevel } from "./principal.ts";
 
@@ -32,7 +32,7 @@ export const READINESS = {
   maxTools: 128,
   /** Relay ids whose grant contexts are remembered, and for how long after one was last seen (a grant's lifetime). */
   maxServed: 2048,
-  servedMs: 8 * 60 * 60_000,
+  servedMs: GRANT_LIFETIME_MS,
 } as const;
 
 export const RELAY_PHASES = ["started", "initialized", "listed"] as const;
@@ -74,11 +74,16 @@ interface RelayRecord extends Omit<RelayReport, "envSessionId"> {
   reportedAt: number;
   attribution: Attribution;
   /**
-   * Moves whenever what this record is about changes (another environment value, a client that started over, a
-   * revocation, a call that named another session). An identity lookup that began before the move is discarded.
+   * Moves whenever an identity lookup for this record begins, and whenever what the record is about changes
+   * (another environment value, a client that started over, a call's identity check on this relay). A lookup's
+   * answer is applied only while this is still the number the lookup took: an earlier lookup never overwrites a
+   * later one, and never outlives a bind or a call that succeeded meanwhile, whatever order they finish in.
    */
   generation: number;
-  /** The resolver's grant context for a report: the one context a handshake can speak for. Null: it gave none. */
+  /**
+   * A digest of the resolver's grant context for a report: the one context a handshake can speak for. Null: it
+   * gave none. A digest, because a resolver may build the key from a private value.
+   */
   contextKey: string | null;
   /** Copied from what is remembered about the relay (Readiness.served): see there. */
   shared: boolean;
@@ -91,10 +96,34 @@ interface RelayRecord extends Omit<RelayReport, "envSessionId"> {
  * it happens, not when readiness is read.
  */
 interface Served {
+  /** Digests of the grant context keys seen. */
   contexts: string[];
   shared: boolean;
   at: number;
 }
+
+const digest = (value: string) => createHash("sha256").update(value).digest("hex");
+
+/** Stands in an anchor for the environment session value, which is not kept (see `withoutEnv`). */
+const ENV_VALUE = Object.freeze({ environmentSessionValue: true });
+
+/** A copy of an anchor with every string equal to `from` replaced by `to`, at any depth. */
+function swapped(value: unknown, from: unknown, to: unknown): unknown {
+  if (value === from) return to;
+  if (Array.isArray(value)) return value.map((v) => swapped(v, from, to));
+  if (value && typeof value === "object" && value !== ENV_VALUE) return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, swapped(v, from, to)]));
+  return value;
+}
+
+/**
+ * A resolver's anchor as readiness keeps it between reports: with the environment session value taken out, since
+ * for some agents that value is private and a resolver may copy it into its anchor. Each report carries the value
+ * again, so it is put back (`withEnv`) only for the moment of that report's own recheck.
+ */
+const withoutEnv = (anchor: Record<string, unknown> | undefined, env: string | undefined) =>
+  (anchor && env ? swapped(anchor, env, ENV_VALUE) : anchor) as Record<string, unknown> | undefined;
+const withEnv = (anchor: Record<string, unknown> | undefined, env: string | undefined) =>
+  (anchor ? swapped(anchor, ENV_VALUE, env ?? null) : anchor) as Record<string, unknown> | undefined;
 
 const sessionOf = (r: RelayRecord) => (r.attribution.kind === "session" && !r.shared ? r.attribution : undefined);
 
@@ -152,6 +181,8 @@ export class Readiness {
   private readonly served = new Map<string, Served>();
   private readonly limiter: BindLimiter;
   private readonly clock: () => number;
+  /** Moves at every revocation and reset: an identity lookup that began before one confirms nothing after it. */
+  private epoch = 0;
 
   /**
    * Identity lookups for reports are bounded as binds are, from a budget of their own: reports can neither run
@@ -162,7 +193,7 @@ export class Readiness {
     this.clock = clock;
   }
 
-  /** Notes a grant context seen for a relay, from a report or a call; says whether the relay is shared. */
+  /** Notes a grant context (as its digest) seen for a relay, from a report or a call; says whether the relay is shared. */
   private see(id: string, contextKey: string | null, now: number): boolean {
     let memory = this.served.get(id);
     if (!memory) {
@@ -186,9 +217,10 @@ export class Readiness {
    * Records a relay's report, with the resolver's grant context for it. False when the table is full of relays that
    * are all still reporting.
    */
-  report(input: RelayReport, contextKey: string | null = null, now = this.clock()): RelayRecord | false {
+  report(input: RelayReport, grantContextKey: string | null = null, now = this.clock()): RelayRecord | false {
     const { envSessionId, ...kept } = input;
-    const env = envSessionId === null ? null : createHash("sha256").update(envSessionId).digest("hex");
+    const env = envSessionId === null ? null : digest(envSessionId);
+    const contextKey = grantContextKey === null ? null : digest(grantContextKey);
     const id = key(input.integration, input.relayId);
     const known = this.relays.get(id);
     if (known) {
@@ -224,25 +256,31 @@ export class Readiness {
 
   /**
    * A call's identity check just succeeded (a bind, or a call's own recheck): the engine itself established which
-   * session this relay serves. Recorded when it happens, whoever reads readiness and whenever. If the relay is
-   * thereby seen under a second grant context it is shared from now on. If a report had tied the relay to another
-   * session, this later check stands: that attribution is set aside, and a lookup still running for it is
-   * discarded. An observation written by the call path, which reads nothing here.
+   * session this relay serves. Recorded when it happens, whoever reads readiness and whenever. Every report lookup
+   * still running for the relay is discarded, whatever it would have said: it began before this check. If the
+   * relay is thereby seen under a second grant context it is shared from now on. If a report had tied the relay to
+   * another session, that attribution is set aside. An observation written by the call path, which reads nothing
+   * here.
    */
   called(grant: { integration: string; relayId: string; contextKey: string; principal: AgentSessionPrincipal }, now = this.clock()): void {
     const id = key(grant.integration, grant.relayId);
-    const shared = this.see(id, grant.contextKey, now);
+    const shared = this.see(id, digest(grant.contextKey), now);
     const record = this.relays.get(id);
     if (!record) return;
     record.shared = shared;
-    if (record.attribution.kind === "session" && sessionKey(record.attribution.principal) !== sessionKey(grant.principal)) this.reset(record);
+    record.generation++;
+    if (record.attribution.kind === "session" && sessionKey(record.attribution.principal) !== sessionKey(grant.principal))
+      record.attribution = { kind: "pending" };
   }
 
   /**
    * Asks the integration's identity resolver whether a relay belongs to one session, from its report's own
    * connection and environment (never from a call's `_meta`: a report has none). A relay already tied to a session
-   * is rechecked with the resolver's per-call check, which is the cheap one. The answer is applied only if the
-   * record is still about what it was about when the lookup began: reports that overlap never mix their answers.
+   * is rechecked with the resolver's per-call check, which is the cheap one.
+   *
+   * Each lookup takes a number of its own. Its answer is applied only if no later lookup began for the relay, no
+   * call's identity check succeeded on it, nothing was revoked or reset, and the record is still the one stored:
+   * reports that overlap never mix their answers, and a lookup never confirms what happened after it was asked.
    * `named` is told each time a check ties the relay to a session, with that check's number.
    */
   async attribute(record: RelayRecord, integration: AgentIntegration, context: CallContext, named: (session: string, seq: number) => void): Promise<void> {
@@ -250,18 +288,21 @@ export class Readiness {
     // No grant context for a report means the resolver can't say what a report stands for: nothing is tied to it.
     if (!identity || record.shared || record.contextKey === null) return;
     const id = key(record.integration, record.relayId);
-    const generation = record.generation;
-    const current = (expected: Attribution) =>
-      this.relays.get(id) === record && record.generation === generation && record.attribution === expected && !record.shared;
     const held = record.attribution;
+    if (held.kind === "none" && this.clock() - held.at < READINESS.retryAttributionMs) return;
+    const mayResolve = () => this.limiter.take(record.integration, record.relayId, this.clock()).ok;
+    if (held.kind !== "session" && !mayResolve()) return;
+    const lookup = ++record.generation;
+    const epoch = this.epoch;
+    const current = () => this.relays.get(id) === record && record.generation === lookup && this.epoch === epoch && !record.shared;
     if (held.kind === "session") {
       let match: Awaited<ReturnType<typeof identity.stillMatches>>;
       try {
-        match = await identity.stillMatches(held.principal, held.anchor, context);
+        match = await identity.stillMatches(held.principal, withEnv(held.anchor, context.envSessionId), context);
       } catch {
         return; // couldn't tell now: the evidence ages until it is stale
       }
-      if (!current(held)) return;
+      if (!current()) return;
       if (match === true) {
         held.verifiedAt = this.clock();
         held.seq = nextIdentityCheck();
@@ -270,23 +311,28 @@ export class Readiness {
       }
       if (isUnavailable(match)) return;
       record.attribution = { kind: "pending" };
-    } else if (held.kind === "none" && this.clock() - held.at < READINESS.retryAttributionMs) return;
-    if (!this.limiter.take(record.integration, record.relayId, this.clock()).ok) return;
-    const asked = record.attribution;
+      if (!mayResolve()) return;
+    }
     let resolved: Awaited<ReturnType<typeof identity.resolve>>;
     try {
       resolved = await identity.resolve(context);
     } catch {
       return;
     }
-    if (!current(asked)) return;
+    if (!current()) return;
     if (isUnavailable(resolved)) return; // no verdict: try again at the next report
     if (!resolved.ok) {
       record.attribution = { kind: "none", at: this.clock() };
       return;
     }
     const seq = nextIdentityCheck();
-    record.attribution = { kind: "session", principal: resolved.principal, anchor: resolved.anchor, verifiedAt: this.clock(), seq };
+    record.attribution = {
+      kind: "session",
+      principal: resolved.principal,
+      anchor: withoutEnv(resolved.anchor, context.envSessionId),
+      verifiedAt: this.clock(),
+      seq,
+    };
     named(sessionKey(resolved.principal), seq);
   }
 
@@ -319,6 +365,9 @@ export class Readiness {
    * (What the session may do is read from the access record whenever readiness is asked, whatever is kept here.)
    */
   revoke(subject: AccessSubject): void {
+    // A lookup still running may be about the very session that was revoked, though its record names none yet:
+    // none of them confirms anything now. The relay's next report asks afresh.
+    this.epoch++;
     for (const [id, r] of this.relays) {
       if (subject.kind === "integration") {
         if (r.integration === subject.integration || (r.attribution.kind === "session" && r.attribution.principal.agent === subject.integration))
@@ -329,6 +378,7 @@ export class Readiness {
 
   /** "Reset agent access": every relay must report again, with the new key. Whether a relay is shared is not forgotten. */
   clear(): void {
+    this.epoch++;
     this.relays.clear();
   }
 

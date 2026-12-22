@@ -750,6 +750,146 @@ test("reports that overlap for one relay never mix their answers, in either orde
   assert.equal((await e.of("alpha", "a")).sessionVerified.state, "unknown", "the check that began before the revocation confirmed nothing");
 });
 
+/**
+ * Makes a fixture's full identity lookup answer from what was true when it was asked, and lets a test hold that
+ * answer back: each `hold()` applies to the next lookup, and says when the lookup was asked.
+ */
+function gated(fixture: Fixture) {
+  const identity = fixture.integration.identity as IdentityResolver;
+  const resolve = identity.resolve;
+  const gates: Array<{ asked: () => void; released: Promise<void> }> = [];
+  identity.resolve = async (ctx) => {
+    const answer = resolve(ctx); // read now: the resolver's evidence as it stands at this moment
+    const gate = gates.shift();
+    gate?.asked();
+    await gate?.released;
+    return answer;
+  };
+  return () => {
+    let release = () => {};
+    let asked = () => {};
+    const gate = { asked: () => asked(), released: new Promise<void>((r) => (release = r)) };
+    const wasAsked = new Promise<void>((r) => (asked = r));
+    gates.push(gate);
+    return { asked: wasAsked, release: () => release() };
+  };
+}
+
+test("a report's lookup asked before a bind never overrides it, though the relay was tied to no session yet", async (t) => {
+  const alpha = soloAgent("alpha", { open: ["a", "b"], trust: "corroborated" });
+  const hold = gated(alpha);
+  const e = await engine([alpha]);
+  t.after(e.close);
+  const relay = { integration: "alpha", relayId: "one-relay", envSessionId: "a" };
+  // The relay's first report: its lookup reads "a" and has not answered yet.
+  const first = hold();
+  const reporting = e.post("/api/v1/agent/ready", { ...relay, phase: "initialized" });
+  await first.asked;
+  // The client moves to "b" (as /clear does: the environment still says "a"), and binds.
+  alpha.current.set("a", "b");
+  assert.equal((await e.post("/api/v1/agent/bind", relay)).status, 200);
+  assert.deepEqual([(await e.of("alpha", "b")).sessionVerified.state, (await e.of("alpha", "b")).sessionVerified.by], [true, "call"]);
+  // The old lookup answers now. It was asked before the bind: it names nothing and supersedes nothing.
+  first.release();
+  assert.equal((await reporting).status, 200);
+  assert.deepEqual([(await e.of("alpha", "b")).sessionVerified.state, (await e.of("alpha", "b")).sessionVerified.by], [true, "call"]);
+  assert.deepEqual(evidence(await e.of("alpha", "a")), UNKNOWN_EVIDENCE);
+  // The next report asks afresh and agrees with the bind.
+  assert.equal((await e.post("/api/v1/agent/ready", { ...relay, phase: "initialized" })).status, 200);
+  const b = await e.of("alpha", "b");
+  assert.deepEqual([b.connected.state, b.sessionVerified.state, b.sessionVerified.by], [true, true, "handshake"]);
+  assert.deepEqual(evidence(await e.of("alpha", "a")), UNKNOWN_EVIDENCE);
+});
+
+test("of two lookups for one relay with the same environment value, the one asked last counts, in either order of completion", async (t) => {
+  for (const order of [
+    [0, 1],
+    [1, 0],
+  ]) {
+    const alpha = soloAgent("alpha", { open: ["a", "b"], trust: "corroborated" });
+    const hold = gated(alpha);
+    const e = await engine([alpha]);
+    t.after(e.close);
+    const report = () => e.post("/api/v1/agent/ready", { integration: "alpha", relayId: "one-relay", phase: "initialized", envSessionId: "a" });
+    const held = [hold(), hold()];
+    const first = report();
+    await held[0].asked; // read "a"
+    alpha.current.set("a", "b");
+    const second = report();
+    await held[1].asked; // read "b"
+    for (const i of order) {
+      held[i].release();
+      await [first, second][i];
+    }
+    const b = await e.of("alpha", "b");
+    assert.deepEqual([b.connected.state, b.sessionVerified.state, b.sessionVerified.by], [true, true, "handshake"], `released ${order.join(" then ")}`);
+    assert.deepEqual(evidence(await e.of("alpha", "a")), UNKNOWN_EVIDENCE, `released ${order.join(" then ")}`);
+  }
+});
+
+test("a lookup that was running when access was revoked confirms nothing; a later report asks afresh", async (t) => {
+  for (const subject of [
+    { kind: "session", agent: "alpha", sessionId: "a" },
+    { kind: "session", agent: "alpha", sessionId: "someone-else" },
+  ] as const) {
+    const alpha = soloAgent("alpha", { open: ["a"], trust: "corroborated" });
+    const hold = gated(alpha);
+    const e = await engine([alpha]);
+    t.after(e.close);
+    const report = () => e.post("/api/v1/agent/ready", { integration: "alpha", relayId: "one-relay", phase: "initialized", envSessionId: "a" });
+    const first = hold();
+    const reporting = report();
+    await first.asked;
+    // The record names no session yet, so the revocation can't find it by name: every running lookup is discarded.
+    e.revoke(subject);
+    first.release();
+    assert.equal((await reporting).status, 200);
+    const after = await e.of("alpha", "a");
+    assert.deepEqual([after.connected.state, after.sessionVerified.state], ["unknown", "unknown"], subject.sessionId);
+    assert.equal(after.authorized.state, subject.sessionId !== "a", "authorization is read from the access record, as ever");
+    // A report made after the revocation is a fresh question. What it finds still authorizes nothing.
+    assert.equal((await report()).status, 200);
+    const fresh = await e.of("alpha", "a");
+    assert.deepEqual([fresh.connected.state, fresh.sessionVerified.by], [true, "handshake"]);
+    assert.equal(fresh.authorized.state, subject.sessionId !== "a");
+  }
+  // "Reset agent access" discards a running lookup as well.
+  const alpha = soloAgent("alpha", { open: ["a"] });
+  const hold = gated(alpha);
+  const e = await engine([alpha]);
+  t.after(e.close);
+  const first = hold();
+  const reporting = e.post("/api/v1/agent/ready", { integration: "alpha", relayId: "one-relay", phase: "initialized", envSessionId: "a" });
+  await first.asked;
+  e.state.readiness.clear();
+  first.release();
+  await reporting;
+  assert.equal(e.state.readiness.size, 0);
+  assert.equal((await e.of("alpha", "a")).connected.state, "unknown");
+});
+
+test("a call whose identity check succeeds moves attribution even when the call is then refused for its tool's trust", async (t) => {
+  const alpha = soloAgent("alpha", { open: ["a", "b"], tools: ["whoami", "list_sessions", "guarded_tool"] });
+  const tools = new AgentTools().register(whoamiTool).register(stub("list_sessions")).register(stub("guarded_tool", "corroborated"));
+  const e = await engine([alpha], { tools });
+  t.after(e.close);
+  const c = await client(e, "alpha", "a");
+  t.after(c.close);
+  assert.ok((await c.call("whoami")).ok);
+  alpha.current.set("a", "b");
+  await c.beat();
+  assert.equal((await e.of("alpha", "b")).sessionVerified.by, "handshake");
+  // Back in "a": the identity check passes, then the tool refuses a routing identity.
+  alpha.current.delete("a");
+  const refused = await c.call("guarded_tool");
+  assert.equal(refused.ok, false);
+  const a = await e.of("alpha", "a");
+  assert.deepEqual([a.sessionVerified.state, a.sessionVerified.by], [true, "call"], "which session the relay serves was established");
+  assert.equal((await e.of("alpha", "b")).sessionVerified.state, "unknown");
+  // What it did not establish: that the refused tool works.
+  assert.equal(a.observedWorking.state === true ? a.observedWorking.tool : null, "whoami");
+});
+
 test("a closing relay leaves within one short deadline, even with a report in flight to an engine that never answers", async (t) => {
   const alpha = soloAgent("alpha", { open: ["a"] });
   const e = await engine([alpha]);
@@ -1539,4 +1679,73 @@ test("a relay's environment session value is used to identify it and never kept,
   // A changed value is still noticed: the relay is asked about again.
   await e.post("/api/v1/agent/ready", { integration: "guarded", relayId: c.relayId, phase: "listed", envSessionId: `${NONCE}-next` });
   assert.deepEqual(seen.slice(1), [`${NONCE}-next`]);
+});
+
+test("a resolver that succeeds may copy the environment value into its anchor or its context key: readiness keeps neither", async (t) => {
+  const NONCE = "launch-nonce-0d9e1c7b44a2f6e3";
+  // "copying" ties the relay to a session, anchors the grant to the raw value (nested, too) and keys by it.
+  const copying = soloAgent("copying", { open: ["c1"], trust: "corroborated" });
+  copying.current.set(NONCE, "c1");
+  const identity = copying.integration.identity as IdentityResolver;
+  const resolve = identity.resolve;
+  const anchors: unknown[] = [];
+  identity.resolve = async (ctx) => {
+    const r = await resolve(ctx);
+    return r.ok ? { ...r, anchor: { env: ctx.envSessionId, nested: { again: [ctx.envSessionId, 7] }, pid: 42 } } : r;
+  };
+  const stillMatches = identity.stillMatches;
+  identity.stillMatches = async (p, anchor, ctx) => {
+    anchors.push(structuredClone(anchor));
+    return stillMatches(p, anchor, ctx);
+  };
+  identity.grantContextKey = (ctx) => `copying:${ctx.envSessionId}`;
+  const e = await engine([copying]);
+  t.after(e.close);
+  const c = await client(e, "copying", NONCE);
+  t.after(c.close);
+  const c1 = await e.of("copying", "c1");
+  assert.deepEqual([c1.connected.state, c1.sessionVerified.state, c1.sessionVerified.by], [true, true, "handshake"]);
+  const everything = () =>
+    JSON.stringify([e.state.readiness.fresh(), [...(e.state.readiness as unknown as { served: Map<string, unknown> }).served], c1, e.state.grants.live()]);
+  assert.ok(!everything().includes(NONCE), "after a successful attribution");
+  assert.ok(everything().includes("42"), "what the recheck needs besides is kept");
+  // The recheck is given the anchor whole, the value put back from this report's own copy, and it still matches.
+  const lookups = copying.resolved;
+  anchors.length = 0;
+  await c.beat();
+  assert.deepEqual(anchors, [{ env: NONCE, nested: { again: [NONCE, 7] }, pid: 42 }]);
+  assert.equal(copying.resolved, lookups, "the cheap recheck sufficed: no second full lookup");
+  assert.equal((await e.of("copying", "c1")).sessionVerified.by, "handshake");
+  assert.ok(!everything().includes(NONCE), "and after the recheck");
+});
+
+test("Claude Code's own resolver copies the environment value into its anchor: the kept attribution does not hold it", async (t) => {
+  const MARKER = "marker-7c1e55f0a9d34b28";
+  const sessions = new Map([["s-one", { pid: 9136, sessionId: "s-one", status: "idle" as const, cwd: "C:\\proj" }]]);
+  const identity = claudeIdentity({
+    owner: () => 40420,
+    table: () => parseProcessTable("40420 2504 node.exe\n2504 9136 bash.exe\n9136 1 claude.exe"),
+    sessions: () => sessions,
+  });
+  // The resolver does put it there: this is what readiness must not keep.
+  const direct = await identity.resolve({ integration: "claude", envSessionId: MARKER, connection: { clientPort: 1, serverPort: 2, destroyed: false } });
+  assert.ok(direct.ok && JSON.stringify(direct.anchor).includes(MARKER));
+  const claude = {
+    id: "claude",
+    name: "Claude Code",
+    tools: ["whoami", "list_sessions"],
+    identity,
+    sessions: claudeSessions(() => sessions),
+  } as AgentIntegration;
+  const e = await engine([{ integration: claude } as Fixture]);
+  t.after(e.close);
+  const c = await client(e, "claude", MARKER);
+  t.after(c.close);
+  const one = await e.of("claude", "s-one");
+  assert.deepEqual([one.sessionVerified.state, one.sessionVerified.by, one.sessionVerified.trust], [true, "handshake", "corroborated"]);
+  assert.ok(!JSON.stringify(e.state.readiness.fresh()).includes(MARKER));
+  assert.ok(JSON.stringify(e.state.readiness.fresh()).includes("9136"), "the process the recheck needs is kept");
+  await c.beat();
+  assert.equal((await e.of("claude", "s-one")).sessionVerified.by, "handshake");
+  assert.ok(!JSON.stringify([e.state.readiness.fresh(), await readinessView(e.deps)]).includes(MARKER));
 });
