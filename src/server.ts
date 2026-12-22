@@ -461,9 +461,9 @@ export function startServer({
             }
           }
           if (method === "POST" && path === "/api/v1/workbench/launchers/limits") {
-            if (!desktopOwner) return json(res, 403, { error: "Change review limits in the desktop app." });
+            if (!desktopOwner) return json(res, 403, { error: "Change session limits in the desktop app." });
             const { id, limits } = await readBody(req);
-            const launcher = launchers.find((l) => l.info.id === id);
+            const launcher = availableLaunchers().find((l) => l.info.id === id);
             if (!launcher) return json(res, 404, { error: "Unknown launcher." });
             const error = launcher.setLimits(limits);
             if (error) return json(res, 400, { error });

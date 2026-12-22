@@ -17,7 +17,7 @@ import { RegistrySettings } from "./RegistrySettings.tsx";
 import { BillingSettings } from "./BillingSettings.tsx";
 import { KnowledgeSettings } from "./KnowledgeSettings.tsx";
 import { PageRefresh, SettingsHeaderSlot } from "./settingsParts.tsx";
-import type { LauncherView, NativeReleaseView, SessionLimits } from "../../src/api-types.ts";
+import type { LauncherView, NativeReleaseView, SessionDuration, SessionLimits } from "../../src/api-types.ts";
 import { coreCapabilities, optionalCapabilities, type ProfileDecision, type ExecutionProfileView } from "../../src/execution-profile-types.ts";
 import { api, messaging, type HookStatus, type Hooks, type Integrations } from "./api.ts";
 import { prettyShortcut, shortcutFromKey, type ShortcutStatus } from "./shortcut.ts";
@@ -974,17 +974,26 @@ function NativeReleasePicker({
   );
 }
 
-/** A launcher's review limits: what they are at a glance, the editor and how they work on request. */
-function ReviewLimits({ launcher, onChanged }: { launcher: LauncherView; onChanged: () => void }) {
-  const { bounds, values, editable, defaults } = launcher.limits!;
-  const [draft, setDraft] = useState(values);
-  const [saving, setSaving] = useState(false);
-  const [notice, setNotice] = useState("");
-  const { modelTurns, turnMs, approvalMs, windowMs } = values;
-  // A new saved value replaces the draft; a refresh that brings the same values leaves what's being typed.
-  useEffect(() => {
-    setDraft({ modelTurns, turnMs, approvalMs, windowMs });
-  }, [modelTurns, turnMs, approvalMs, windowMs]);
+/** Both launcher types use one editor. A trial exposes neither control. */
+function LauncherLimits({ launcher, onChanged }: { launcher: LauncherView; onChanged: () => void }) {
+  if (launcher.duration) {
+    const { values } = launcher.duration;
+    return (
+      <Disclosure section summary="Session duration" meta={`${values.sessionMs / 1000} s total · ${values.windowMs / 1000} s per prompt`}>
+        <p>Applies to the next session of this type. Startup and approval waits count. Access can expire sooner. Time limits do not cap spending.</p>
+        <LimitForm<SessionDuration>
+          {...launcher.duration}
+          launcher={launcher}
+          onChanged={onChanged}
+          fields={[
+            ["sessionMs", "Session from startup", "seconds"],
+            ["windowMs", "Each prompt, including approvals", "seconds"],
+          ]}
+        />
+      </Disclosure>
+    );
+  }
+  const { values } = launcher.limits!;
   const fields: [keyof SessionLimits, string, string][] = [
     ["modelTurns", "Model turns", "turns"],
     ["turnMs", "Working time per message", "min"],
@@ -1001,69 +1010,100 @@ function ReviewLimits({ launcher, onChanged }: { launcher: LauncherView; onChang
         </p>
         <p>A model turn is one response. If the last allowed response requests tools, Connector cancels the session. Calls may already be in flight.</p>
       </Disclosure>
-      <form
-        className="ui-stack"
-        onSubmit={async (event) => {
-          event.preventDefault();
-          if (saving || !editable) return;
-          setSaving(true);
-          try {
-            await api.saveLauncherLimits(launcher.id, draft);
-            setNotice("Saved for the next session.");
-            onChanged();
-          } catch (e) {
-            setNotice((e as Error).message);
-          } finally {
-            setSaving(false);
-          }
-        }}
-      >
-        <div className="ui-form-grid">
-          {fields.map(([key, label, unit]) => {
-            const scale = key === "modelTurns" ? 1 : 60000;
-            const [min, max] = bounds[key].map((n) => n / scale);
-            return (
-              <NumberField
-                key={key}
-                label={label}
-                unit={unit}
-                min={min}
-                max={max}
-                step={1}
-                required
-                disabled={saving || !editable}
-                value={draft[key] ? draft[key] / scale : ""}
-                onChange={(e) => {
-                  setNotice("");
-                  setDraft({ ...draft, [key]: Number(e.target.value) * scale });
-                }}
-              />
-            );
-          })}
-        </div>
-        {editable ? (
-          <Actions>
-            <Button type="submit" variant="primary" busy={saving}>
-              Save limits
-            </Button>
-            <Button
-              disabled={saving}
-              onClick={() => {
-                setDraft(defaults);
-                setNotice("Save to apply defaults.");
-              }}
-            >
-              Use defaults
-            </Button>
-          </Actions>
-        ) : (
-          <FieldMessage tone="info">{launcher.session ? "Close the session to edit limits." : "Use the desktop app to change limits."}</FieldMessage>
-        )}
-        <span role="status" className="ui-field-help">
-          {notice}
-        </span>
-      </form>
+      <LimitForm<SessionLimits> {...launcher.limits!} launcher={launcher} onChanged={onChanged} fields={fields} />
     </Disclosure>
+  );
+}
+
+function LimitForm<T extends SessionLimits | SessionDuration>({
+  launcher,
+  onChanged,
+  values,
+  bounds,
+  editable,
+  defaults,
+  fields,
+}: {
+  launcher: LauncherView;
+  onChanged: () => void;
+  values: T;
+  defaults: T;
+  editable: boolean;
+  bounds: { [K in keyof T]: readonly [number, number] };
+  fields: [keyof T & string, string, string][];
+}) {
+  const [draft, setDraft] = useState(values);
+  const [saving, setSaving] = useState(false);
+  const [notice, setNotice] = useState("");
+  // A refresh with the same saved limits must preserve the owner's draft.
+  const [saved, setSaved] = useState(values);
+  if (fields.some(([key]) => saved[key] !== values[key])) {
+    setSaved(values);
+    setDraft(values);
+  }
+  return (
+    <form
+      className="ui-stack"
+      onSubmit={async (event) => {
+        event.preventDefault();
+        if (saving || !editable) return;
+        setSaving(true);
+        try {
+          await api.saveLauncherLimits(launcher.id, draft);
+          setNotice("Saved for the next session.");
+          onChanged();
+        } catch (e) {
+          setNotice((e as Error).message);
+        } finally {
+          setSaving(false);
+        }
+      }}
+    >
+      <div className="ui-form-grid">
+        {fields.map(([key, label, unit]) => {
+          const scale = unit === "seconds" ? 1000 : key === "modelTurns" ? 1 : 60000;
+          const [min, max] = bounds[key].map((n) => n / scale);
+          return (
+            <NumberField
+              key={key}
+              label={label}
+              unit={unit}
+              min={min}
+              max={max}
+              step={1}
+              required
+              disabled={saving || !editable}
+              value={draft[key] ? Number(draft[key]) / scale : ""}
+              onChange={(e) => {
+                setNotice("");
+                setDraft({ ...draft, [key]: Number(e.target.value) * scale });
+              }}
+            />
+          );
+        })}
+      </div>
+      {editable ? (
+        <Actions>
+          <Button type="submit" variant="primary" busy={saving}>
+            Save limits
+          </Button>
+          <Button
+            disabled={saving}
+            onClick={() => {
+              setDraft(defaults);
+              setNotice("Save to apply defaults.");
+            }}
+          >
+            Use defaults
+          </Button>
+        </Actions>
+      ) : (
+        <FieldMessage tone="info">{launcher.session ? "Close the session to edit limits." : "Use the desktop app to change limits."}</FieldMessage>
+      )}
+      <span role="status" className="ui-field-help">
+        {notice}
+      </span>
+    </form>
   );
 }
 
@@ -1435,9 +1475,9 @@ function LauncherCard({
         </form>
         {error && <Notice tone="danger">{error}</Notice>}
       </CardSection>
-      {launcher.limits && (
+      {(launcher.limits || launcher.duration) && (
         <CardSection>
-          <ReviewLimits key={String(launcher.limits.editable)} launcher={launcher} onChanged={() => void onChanged(false)} />
+          <LauncherLimits key={String((launcher.duration ?? launcher.limits)?.editable)} launcher={launcher} onChanged={() => void onChanged(false)} />
         </CardSection>
       )}
     </Card>

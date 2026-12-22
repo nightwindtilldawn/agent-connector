@@ -132,6 +132,21 @@ app
             await wait(`${save}.disabled`, "clearing consent disables Save");
           }
           if (page === "agents") {
+            const duration = "[...document.querySelectorAll('#settings-panel summary')].find(el => el.textContent.includes('Session duration'))";
+            if (await run("!!" + duration)) {
+              await run(duration + ".focus()");
+              w.webContents.sendInputEvent({ type: "keyDown", keyCode: "Space" });
+              w.webContents.sendInputEvent({ type: "keyUp", keyCode: "Space" });
+              const editor = duration + ".parentElement";
+              await wait(editor + ".open", "session duration by keyboard");
+              await run(editor + ".scrollIntoView({block:'center'}); void 0");
+              w.webContents.sendInputEvent({ type: "keyDown", keyCode: "Tab" });
+              w.webContents.sendInputEvent({ type: "keyUp", keyCode: "Tab" });
+              await wait(editor + ".querySelector('input') === document.activeElement", "session duration field focus");
+              if (await run(editor + ".scrollWidth > " + editor + ".clientWidth + 1")) failures.push(theme + " " + size + " duration overflow");
+              await shot(`${LABEL}-${theme}-${size}-duration`);
+              await run(editor + ".open = false; void 0");
+            }
             const picker = "document.querySelector('#settings-panel [aria-label=\"Grok Build · Trusted Local setup\"]')";
             if(await run(picker+" !== null")){
               const select = picker+".querySelector('select')";

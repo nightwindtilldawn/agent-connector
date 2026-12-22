@@ -3,10 +3,10 @@
 // agent. A launcher holds at most one session: opening it again in the same workspace returns that session, and a
 // session that ended (its process exited, its turn failed) is cleared away by the next open, so no engine restart
 // is needed to get another.
-import type { LauncherInfo, LauncherView } from "./api-types.ts";
+import type { LauncherInfo, LauncherView, SessionDuration } from "./api-types.ts";
 import type { ExecutionProfile } from "./execution-profile.ts";
 import type { BillingCapability } from "./billing.ts";
-import { DEFAULT_LIMITS, LIMIT_BOUNDS, type LimitStore, type SessionLimits } from "./session-limits.ts";
+import { DEFAULT_DURATION, DURATION_BOUNDS, DEFAULT_LIMITS, LIMIT_BOUNDS, type LimitStore, type SessionLimits } from "./session-limits.ts";
 import { canonicalPath } from "./messaging/projects.ts";
 
 /** One launched session, as its integration's launch function hands it over. */
@@ -23,8 +23,14 @@ export interface OwnedSession {
   key(): string | undefined;
 }
 
-type Held = { workspace: string; session: OwnedSession; clearing?: Promise<void>; cancelled?: boolean };
-type Start = (workspace: string, limits: SessionLimits, recoveryToken: string | undefined, authorized: () => boolean) => OwnedSession;
+type Held = { workspace: string; session: OwnedSession; duration?: SessionDuration; clearing?: Promise<void>; cancelled?: boolean };
+type Start = (
+  workspace: string,
+  limits: SessionLimits,
+  recoveryToken: string | undefined,
+  authorized: () => boolean,
+  duration?: SessionDuration,
+) => OwnedSession;
 interface Recovery {
   candidate(): LauncherView["recovery"];
   forget(): void;
@@ -45,6 +51,7 @@ export class LaunchSlot {
 
 export class SessionLauncher {
   private readonly store?: LimitStore;
+  private readonly durationStore?: LimitStore;
   readonly info: LauncherInfo;
   private readonly start: Start;
   private current?: Held;
@@ -59,13 +66,20 @@ export class SessionLauncher {
     start: Start,
     store?: LimitStore,
     recovery?: Recovery,
-    controls?: { profile?: ExecutionProfile; slot?: LaunchSlot; billing?: BillingCapability & { provider: string; providerManaged: true; ownerLaunch: true } },
+    controls?: {
+      durationStore?: LimitStore;
+      profile?: ExecutionProfile;
+      slot?: LaunchSlot;
+      billing?: BillingCapability & { provider: string; providerManaged: true; ownerLaunch: true };
+    },
   ) {
     this.billing = controls?.billing;
     this.profile = controls?.profile;
     this.slot = controls?.slot;
     this.recovery = recovery;
     this.store = store;
+    this.durationStore = controls?.durationStore;
+    if (store && this.durationStore) throw Error("Choose one set of launcher limits.");
     this.info = info;
     this.start = start;
   }
@@ -149,7 +163,12 @@ export class SessionLauncher {
     if (!this.current) {
       this.slot?.acquire(this);
       try {
-        this.current = { workspace, session: this.start(workspace, this.store?.get(this.info.id) ?? { ...DEFAULT_LIMITS }, token, authorized) };
+        const duration = this.durationStore && Object.freeze(this.durationStore.duration(this.info.id));
+        this.current = {
+          workspace,
+          duration,
+          session: this.start(workspace, this.store?.get(this.info.id) ?? { ...DEFAULT_LIMITS }, token, authorized, duration),
+        };
       } catch (error) {
         this.slot?.release(this);
         throw error;
@@ -190,15 +209,22 @@ export class SessionLauncher {
   }
 
   setLimits(raw: unknown) {
-    if (!this.store) return "This launcher has no configurable limits.";
+    if (!this.store && !this.durationStore) return "This launcher has no configurable limits.";
     if (this.current) return "Close this session before changing its limits.";
-    return this.store.set(this.info.id, raw);
+    return this.durationStore ? this.durationStore.setDuration(this.info.id, raw) : this.store!.set(this.info.id, raw);
   }
 
   view(owner = false): LauncherView {
-    const info: LauncherInfo & Pick<LauncherView, "limits" | "profile"> = { ...this.info };
+    const info: LauncherInfo & Pick<LauncherView, "limits" | "profile" | "duration"> = { ...this.info };
     if (this.profile) info.profile = this.profile.view(owner);
     if (this.store) info.limits = { values: this.store.get(info.id), defaults: DEFAULT_LIMITS, bounds: LIMIT_BOUNDS, editable: owner && !this.current };
+    if (this.durationStore && owner)
+      info.duration = {
+        values: this.current?.duration ?? this.durationStore.duration(info.id),
+        defaults: DEFAULT_DURATION,
+        bounds: DURATION_BOUNDS,
+        editable: !this.current,
+      };
     const held = this.current;
     if (!held) {
       const recovery = owner && this.recovery?.candidate();

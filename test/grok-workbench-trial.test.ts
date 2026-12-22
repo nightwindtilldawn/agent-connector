@@ -14,6 +14,7 @@ import { installedGrokLauncher } from "../src/grok-installed.ts";
 import { profileQuery } from "../src/execution-profile.ts";
 import type { NativeConversation } from "../src/native-session.ts";
 import { LaunchSlot, type SessionLauncher } from "../src/session-launcher.ts";
+import { LimitStore } from "../src/session-limits.ts";
 import { DEFAULT_POLICY } from "../src/messaging/policy.ts";
 import { sendMessageTool } from "../src/messaging/messaging-tools.ts";
 import { SessionView } from "../src/messaging/session-view.ts";
@@ -104,6 +105,8 @@ async function setup(t: TestContext, mode: string) {
     sendMessageTool({ messenger, integrations, view: new SessionView(integrations, projects, access), policy: messagingPolicy }),
   );
   let extra: SessionLauncher | undefined;
+  let settingsPreview: SessionLauncher | undefined;
+  const store = new LimitStore(join(dataDir, "session-limits.json"));
   const { isolated, local, releases } = await grokLaunchers(
     { db, access, executable: installation, integrations, requests, dataDir, changed: () => engine.emit("change") },
     registry,
@@ -121,7 +124,7 @@ async function setup(t: TestContext, mode: string) {
     port,
     dataDir,
     webDir: join(root, "empty-web"),
-    nativeReleases: releases,
+    nativeReleases: { ...releases, active: () => settingsPreview ?? releases.active() },
     launchers: [isolated, local],
     instance: WORKBENCH_INSTANCE,
     workbenchKey: WORKBENCH_KEY,
@@ -193,7 +196,7 @@ async function setup(t: TestContext, mode: string) {
   }
   // Only this fixture supplies a follow-up binding. The production release
   // catalog, startup parameters and desktop selector stay trial-only.
-  async function next(kind: NativeConversation) {
+  async function next(kind: NativeConversation, duration = { sessionMs: 90_000, windowMs: 45_000 }, beforeOpen?: () => void) {
     await request(launch + "/release", { revision: (await request(launch)).releases.revision, id: null });
     await request(launch + "/release", { revision: (await request(launch)).releases.revision, id: candidate.id, conversation: kind }, 409);
     const release = candidate.release;
@@ -220,6 +223,15 @@ async function setup(t: TestContext, mode: string) {
     const { launcher } = await prepare();
     extra = launcher;
     await request(launch, { id: launcher.info.id, action: "open", workspace, confirmHostedStart: true }, 404);
+    // Temporarily expose only the synthetic launcher to the desktop settings route.
+    settingsPreview = launcher;
+    const settings = { id: launcher.info.id, limits: duration };
+    const path = launch + "/limits";
+    assert.equal(launcher.view(false).duration, undefined);
+    assert.deepEqual(launcher.view(true).duration?.values, { sessionMs: 60_000, windowMs: 30_000 });
+    await request(path, settings);
+    assert.deepEqual(launcher.view(true).duration?.values, duration);
+    settingsPreview = undefined;
     const revision = () => launcher.view(true).profile!.revision!;
     const consent = (peers: boolean, recovery = false) =>
       launcher.decide({ revision: revision(), accept: true, options: { collaboration: peers, gracefulRecovery: recovery, crashRecovery: false } });
@@ -227,7 +239,10 @@ async function setup(t: TestContext, mode: string) {
     await assert.rejects(consent(!collaboration));
     await assert.rejects(consent(collaboration, true));
     await consent(collaboration);
+    beforeOpen?.();
     const key = await launcher.open(workspace, revision());
+    assert.equal(launcher.view(true).duration?.editable, false);
+    assert.ok(launcher.setLimits(duration));
     const id = key.slice(key.indexOf(":") + 1);
     const session = "/api/sessions/" + encodeURIComponent(key);
     const send = (text: string, status = 200) => request(session + "/reply", { text }, status);
@@ -248,7 +263,23 @@ async function setup(t: TestContext, mode: string) {
     return (path: string, body?: object) =>
       fetch(origin + path, { headers: { ...headers, cookie, "x-workbench-bind": bind }, ...(body && { method: "POST", body: JSON.stringify(body) }) });
   }
-  return { request, start, events, close, next, db, integrations, workspace, messenger, projects, pairedBrowser };
+  return {
+    request,
+    start,
+    events,
+    close,
+    next,
+    db,
+    integrations,
+    workspace,
+    messenger,
+    projects,
+    pairedBrowser,
+    store,
+    trial: releases.active()!,
+    installation,
+    origin,
+  };
 }
 
 async function eventually(ready: () => boolean | Promise<boolean>) {
@@ -258,6 +289,79 @@ async function eventually(ready: () => boolean | Promise<boolean>) {
     await delay(30);
   }
 }
+
+const longest = { sessionMs: 3_600_000, windowMs: 600_000 };
+for (const scope of ["session", "prompt"]) {
+  test("installed trial ignores follow-up settings and retains its exact " + scope + " deadline", windows, async (t) => {
+    const f = await setup(t, "pause");
+    const id = f.trial.info.id;
+    assert.equal(f.trial.view(true).duration, undefined);
+    assert.equal(f.store.setDuration(id, longest), undefined);
+    await f.request(launch + "/limits", { id, limits: longest }, 400);
+    for (const key of ["AGENT_CONNECTOR_SESSION_MS", "AGENT_CONNECTOR_PROMPT_WINDOW_MS"]) {
+      const old = process.env[key];
+      process.env[key] = "3600000";
+      t.after(() => {
+        if (old === undefined) delete process.env[key];
+        else process.env[key] = old;
+      });
+    }
+    t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.now() });
+    try {
+      const revision = f.trial.view(true).profile!.revision;
+      assert.ok(revision);
+      const key = await f.trial.open(f.workspace, revision);
+      if (scope === "prompt") {
+        const send = () => f.integrations.get("grok-acp")!.replies!.send(key.slice(key.indexOf(":") + 1), trialPrompt);
+        assert.ok("id" in (await send()));
+        assert.ok("error" in (await send()));
+      }
+      t.mock.timers.tick((scope === "prompt" ? 30_000 : 60_000) - 1);
+      assert.equal(f.trial.view(true).session?.state, "open");
+      t.mock.timers.tick(1);
+      assert.equal(f.trial.view(true).session?.state, "closed");
+    } finally {
+      t.mock.timers.reset();
+    }
+    await f.close();
+  });
+}
+
+for (const scope of ["session", "prompt", "expiry", "upgrade"]) {
+  test("follow-up captures both clocks at launch and respects " + scope, windows, async (t) => {
+    const f = await setup(t, "owner");
+    try {
+      const duration = scope === "expiry" || scope === "upgrade" ? longest : { sessionMs: 90_000, windowMs: 45_000 };
+      const { launcher, route, id } = await f.next("owner", duration, () => t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.now() }));
+      assert.equal(f.store.setDuration(launcher.info.id, { sessionMs: 60_000, windowMs: 30_000 }), undefined);
+      assert.deepEqual(launcher.view(true).duration?.values, duration);
+      if (scope === "prompt") assert.ok("id" in (await route.replies!.send(id, "pause")));
+      const ms = scope === "prompt" ? 45_000 : scope === "session" ? 90_000 : 65_000;
+      t.mock.timers.tick(ms - 1);
+      assert.equal(launcher.view(true).session?.state, "open");
+      if (scope === "upgrade") writeFileSync(f.installation, "synthetic upgrade");
+      t.mock.timers.tick(scope === "expiry" ? 60_000 : 1);
+      assert.equal(launcher.view(true).session?.state, "closed");
+    } finally {
+      t.mock.timers.reset();
+    }
+  });
+}
+
+test("duration changes require a desktop owner", windows, async (t) => {
+  const f = await setup(t, "owner");
+  const path = launch + "/limits";
+  const body = { id: "grok-native-owner", limits: longest };
+  const browser = await f.pairedBrowser();
+  assert.equal((await browser(path, body)).status, 403);
+  const agent = await fetch(f.origin + path, {
+    method: "POST",
+    headers: { origin: f.origin, "content-type": "application/json", "x-agent-key": "a".repeat(48) },
+    body: JSON.stringify(body),
+  });
+  assert.equal(agent.status, 401);
+  assert.deepEqual(f.store.duration(body.id), { sessionMs: 60_000, windowMs: 30_000 });
+});
 
 test("offline follow-up uses one authenticated process across serial owner turns, cancellation and revocation", windows, async (t) => {
   const f = await setup(t, "owner");
