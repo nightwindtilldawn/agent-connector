@@ -118,7 +118,10 @@ test("Antigravity sidecar delivers a workbench reply with literal arguments", { 
   const reply = channel.leave("test-session", prompt, journalId);
   assert.ok("id" in reply);
   assert.equal(reply.id, journalId);
-  await until(() => channel.status("test-session", reply.id)?.state === "started");
+  await until(() => channel.status("test-session", reply.id)?.state === "refused");
+  assert.match(channel.status("test-session", reply.id)!.reason!, /unconfirmed/);
+  writeFileSync(join(dir, "prompts", "test-session", "legacy.json"), JSON.stringify({ id: "legacy", startedAt: Date.now() }));
+  assert.equal(channel.status("test-session", "legacy")?.state, "refused");
   await delay(600); // another scan must not send the settled prompt again
   const deliveries = readFileSync(join(dir, "delivery.log"), "utf8")
     .trim()

@@ -199,6 +199,8 @@ export interface WorkbenchSessionSource {
   state?(id: string, file: string | null, updatedAt: number, live: Map<string, ClaudeProcess>, client?: string | null): LiveState | undefined;
   list?(limit: number, id?: string): SessionView[];
   conversation?(sessionId: string, limit: number): import("../agents/types.ts").ConversationItem[] | null;
+  /** A history reader without native or published Run Plan records. */
+  supportsPlan?: false;
   ledgerUsage?: boolean;
   footer?(session: SessionView): ReplyFooter | undefined;
 }

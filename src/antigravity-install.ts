@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { copyFileSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
+import { antigravityDesktopServer } from "./agents/native-locations.ts";
 import { config } from "./config.ts";
 
 const id = "agent-connector-replies";
@@ -42,11 +43,7 @@ if (enable) {
   writeJson(join(folder, "sidecar.json"), {
     display_name: "Agent Connector replies",
     command: process.execPath,
-    args: [
-      worker,
-      resolve(config.dataDir, "antigravity-channel"),
-      join(process.env.LOCALAPPDATA ?? join(homedir(), "AppData", "Local"), "Programs", "Antigravity", "resources", "bin", "language_server.exe"),
-    ],
+    args: [worker, resolve(config.dataDir, "antigravity-channel"), antigravityDesktopServer()],
     restart_policy: "on-failure",
   });
 }
