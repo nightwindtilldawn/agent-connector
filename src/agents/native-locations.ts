@@ -6,7 +6,7 @@ import { installationFileIdentity } from "../windows-installation.ts";
 export function onPath(binary: string, path = process.env.PATH ?? "") {
   return path
     .split(delimiter)
-    .filter((dir) => /^[a-z]:\\/i.test(dir))
+    .filter((dir) => /^[a-z]:[\\/]/i.test(dir))
     .map((dir) => join(dir, binary))
     .find(existsSync);
 }
@@ -18,8 +18,8 @@ export const interactiveClaude = () => onPath("claude.exe");
 // probing a network path. Missing (undefined) is a different result.
 function standaloneSource() {
   if (process.env.AGENT_CONNECTOR_GROK_EXE) return process.env.AGENT_CONNECTOR_GROK_EXE;
-  for (const dir of (process.env.PATH ?? "").replaceAll("/", "\\").split(delimiter)) {
-    if (dir.startsWith("\\")) return null;
+  for (const dir of (process.env.PATH ?? "").split(delimiter)) {
+    if (/^[\\/]/.test(dir)) return null;
     const hit = onPath("grok.exe", dir);
     if (hit) return hit;
   }
@@ -37,7 +37,10 @@ export const overlaps = (other: () => string | null | undefined) => (path: strin
 export const conflictsWithStandalone = overlaps(standaloneSource);
 export const codexAppLocation = "(Get-AppxPackage -Name 'OpenAI.Codex' | Sort-Object Version -Descending | Select-Object -First 1).InstallLocation";
 export const packageShell = () => join(process.env.SystemRoot!, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
-export const nativeCodexPath = (path = onPath("codex.exe")) => (path && !/\\WindowsApps\\/i.test(path) ? path : undefined);
+export function nativeCodexPath(path = onPath("codex.exe")) {
+  const native = path?.replaceAll("/", "\\");
+  return native && /^[a-z]:\\/i.test(native) && !/\\WindowsApps\\/i.test(native) ? native : undefined;
+}
 export function packagedCodex(folder: string) {
   if (!folder) return;
   const path = join(folder, "app", "resources", "codex.exe");
