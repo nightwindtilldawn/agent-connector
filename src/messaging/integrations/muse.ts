@@ -113,11 +113,15 @@ export async function museHistory(options: MuseHistoryOptions): Promise<MuseHist
   let listing = 0;
   const conversations = new Map<string, ConversationItem[]>();
   const loading = new Set<string>();
-  // History is one-directional. A host that asks for anything is disconnected.
+  // History is one-directional. A host that asks for anything is disconnected once its request is answered,
+  // and no response whose frame follows the request is used.
+  let refused = false;
   client.onRequest = () => {
+    refused = true;
     queueMicrotask(() => client.close("unexpected request"));
     return undefined;
   };
+  const CLOSED = "The MSP connection closed before a valid response.";
   try {
     const initialized = await museHandshake(client, timeout);
     if (canonicalPath(initialized.museHome) !== root) throw Error("The MSP host serves a different profile.");
@@ -131,7 +135,11 @@ export async function museHistory(options: MuseHistoryOptions): Promise<MuseHist
     const seen = new Map<string, string>();
     let cursor: string | null = null;
     for (let page = 0; page < MAX_SESSIONS / PAGE; page++) {
-      const result: MspObject = await client.request("session/list", { workspaceRoot: workspace, limit: PAGE, ...(cursor && { cursor }) }, timeout);
+      let valid = false;
+      const result: MspObject = await client.request("session/list", { workspaceRoot: workspace, limit: PAGE, ...(cursor && { cursor }) }, timeout, () => {
+        valid = !refused;
+      });
+      if (!valid) throw Error(CLOSED);
       const sessions = result.sessions;
       if (!Array.isArray(sessions) || sessions.length > PAGE || (result.nextCursor !== null && typeof result.nextCursor !== "string")) {
         client.close("malformed");
@@ -159,10 +167,13 @@ export async function museHistory(options: MuseHistoryOptions): Promise<MuseHist
     const listed = listing;
     let items: ConversationItem[] = [];
     try {
-      const result = await client.request("session/read", { sessionId: id, excludeItems: false }, timeout);
+      let valid = false;
+      const result = await client.request("session/read", { sessionId: id, excludeItems: false }, timeout, () => {
+        valid = !refused;
+      });
       // The read must name the listed session in full: id, workspace, top-level ownership and the same log inside the root.
       const read = storedSession(result.session, root!, workspace!);
-      if (read?.row.sessionId === id && read.log === logs.get(id)) items = museItems(result.items) ?? [];
+      if (valid && read?.row.sessionId === id && read.log === logs.get(id)) items = museItems(result.items) ?? [];
     } catch {
       // A refused or lost read leaves an empty view. It is not repeated.
     }

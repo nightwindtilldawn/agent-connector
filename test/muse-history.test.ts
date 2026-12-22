@@ -368,3 +368,62 @@ test("a read that completes after a refresh replaced the listing is rejected", a
   await setImmediate();
   assert.deepEqual(shown(history), ["current text"]);
 });
+
+for (const packed of [true, false]) {
+  const how = packed ? "in one write" : "one frame at a time";
+  const emit = async (peer: ReturnType<typeof musePeer>, frames: (() => void)[]) => {
+    if (packed)
+      peer.pack(() => {
+        for (const frame of frames) frame();
+      });
+    else
+      for (const frame of frames) {
+        frame();
+        await setImmediate();
+      }
+    await setImmediate();
+  };
+
+  test("a list that follows a host request is never shown, and one that precedes it is, " + how, async (t) => {
+    for (const requestFirst of [true, false]) {
+      const f = fixture(t);
+      f.peer.scenario.sessions = [f.stored("one")];
+      const history = await f.open();
+      t.after(history.close);
+      f.peer.scenario.stall = "session/list";
+      const refreshing = history.refresh().then(
+        () => "listed",
+        () => "rejected",
+      );
+      await setImmediate();
+      const list = f.peer.calls.at(-1)!;
+      assert.equal(list.method, "session/list");
+      const result = () => f.peer.send({ id: list.id, result: { sessions: [f.stored("two")], nextCursor: null } });
+      const request = () => f.peer.request("approval/request", { approvalId: "a" });
+      await emit(f.peer, requestFirst ? [request, result] : [result, request]);
+      assert.equal(await refreshing, requestFirst ? "rejected" : "listed");
+      assert.deepEqual(
+        history.list(10).map((row) => row.sessionId),
+        [requestFirst ? "one" : "two"],
+      );
+      await assert.rejects(history.refresh(), /closed/);
+    }
+  });
+
+  test("text that follows a host request is never shown, " + how, async (t) => {
+    const f = fixture(t);
+    f.peer.scenario.sessions = [f.stored("one")];
+    const history = await f.open();
+    t.after(history.close);
+    f.peer.scenario.stall = "session/read";
+    assert.deepEqual(shown(history), []);
+    await setImmediate();
+    const read = f.peer.calls.at(-1)!;
+    assert.equal(read.method, "session/read");
+    await emit(f.peer, [
+      () => f.peer.request("approval/request", { approvalId: "a" }),
+      () => f.peer.send({ id: read.id, result: { session: f.peer.scenario.sessions[0], items: answer("text after a request") } }),
+    ]);
+    assert.deepEqual(shown(history), []);
+  });
+}
