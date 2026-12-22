@@ -70,7 +70,8 @@ type EditState = "announced" | "requested" | "granted" | "denied" | "done";
 
 /** Whether a client report about an edit fits the exact edit it announced and the owner's decision so far. */
 function editReport(update: Record<string, unknown>, edit: SingleEdit, state: EditState) {
-  const { status, rawInput, rawOutput, content } = update;
+  const { status, rawInput, rawOutput, content, locations } = update;
+  if (locations !== undefined && (!Array.isArray(locations) || locations.length !== 1 || object(locations[0])?.path !== edit.file_path)) return false;
   if (rawInput !== undefined && JSON.stringify(singleEdit(rawInput)) !== JSON.stringify(edit)) return false;
   const item = Array.isArray(content) && content.length === 1 ? object(content[0]) : undefined;
   const diff = item?.type === "diff" && item.path === edit.file_path && item.oldText === edit.old_string && item.newText === edit.new_string;
@@ -433,12 +434,14 @@ async function connect(options: GrokOptions, offline: boolean): Promise<{ integr
   let historyMessage: string | undefined;
   let clippedReplay = false;
   const announced = new Map<string, { shape: string; rawInput: unknown; state: EditState }>();
-  function unapprovedTool() {
-    // Trusted Local cannot prevent a native side effect. Do not retain a
-    // claimed success or return this connection to the idle pool.
-    if (active && transcript.at(-1)?.id === "answer:" + active.promptId) transcript.pop();
-    expire("Native tool activity without approval. Inspect the workspace before continuing.");
+  function rejectTool(reason: string) {
+    // Trusted Local cannot prevent a native side effect. Do not retain a claimed success, whether
+    // it came before or after the report, or return this connection to the idle pool.
+    const claimed = active && "answer:" + active.promptId;
+    for (let i = transcript.length - 1; claimed && i >= 0; i--) if (transcript[i].id === claimed) transcript.splice(i, 1);
+    expire(reason);
   }
+  const unapprovedTool = () => rejectTool("Native tool activity without approval. Inspect the workspace before continuing.");
   pipe.onNotice = (method, raw) => {
     if (!authorized()) return;
     const params = object(raw);
@@ -470,10 +473,10 @@ async function connect(options: GrokOptions, offline: boolean): Promise<{ integr
           typeof id !== "string" ||
           !id
         )
-          return expire("Unexpected native tool.");
+          return rejectTool("Unexpected native tool.");
         if (update.sessionUpdate === "tool_call") {
           const shape = approvedShape(conversation, workspace, update);
-          if (!shape || announced.has(id) || announced.size >= 16) return expire("Unqualified native tool.");
+          if (!shape || announced.has(id) || announced.size >= 16) return rejectTool("Unqualified native tool.");
           if (update.status !== undefined && update.status !== "pending") return unapprovedTool();
           announced.set(id, { shape, rawInput: update.rawInput, state: "announced" });
         } else {
@@ -485,16 +488,16 @@ async function connect(options: GrokOptions, offline: boolean): Promise<{ integr
               if (update.status === "completed" || update.status === "failed") tool.state = tool.state === "denied" ? "denied" : "done";
               return;
             }
-            if (decided || update.rawInput !== undefined || update.content !== undefined) return expire("Unknown or changed native tool.");
+            if (decided || update.rawInput !== undefined || update.content !== undefined) return rejectTool("Unknown or changed native tool.");
             return unapprovedTool();
           }
-          if (!tool || update.rawInput !== undefined) return expire("Unknown or changed native tool.");
+          if (!tool || update.rawInput !== undefined) return rejectTool("Unknown or changed native tool.");
           if (tool.state !== "granted") return unapprovedTool();
         }
         return;
       }
       if (update?.sessionUpdate === "config_option_update" || update?.sessionUpdate === "current_mode_update") {
-        return expire("The supervised configuration changed or attempted tool use.");
+        return rejectTool("The supervised configuration changed or attempted tool use.");
       }
     }
     // Replay is display-only. It cannot acknowledge a message, create a plan, grant a read or count usage.
