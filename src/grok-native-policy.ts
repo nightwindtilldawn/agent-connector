@@ -30,6 +30,12 @@ feedback=false
 image_gen=false
 video_gen=false
 `;
+// The owner's amendment of 22 December 2026 covers the first supervised trial only: the
+// client may send the prompt again after a connection failure, and those requests and the
+// session title request can be charged. Connector still sends the prompt once. No session
+// type that continues a conversation carries this text or that acceptance.
+export const trialDisclosure =
+  "Only the synthetic prompt may be sent to the signed-in Cursor or Grok account. Connector sends it once. Grok Build also makes one session title request, and after a connection failure it can send the prompt again. Each of those requests can be charged. This grants one attempt, even if startup fails.";
 // The settings when attempts were first recorded. Never update this with trialConfig.
 const attemptConfig = "[models]\nmax_retries=0\n";
 // The attempt record lives in the audit log. No valid trial can outlast
@@ -117,7 +123,7 @@ export function releaseProfile(r: InstalledGrokSelection, conversation?: NativeC
             : conversation === "coding"
               ? "The client can request an edit to an existing workspace file. Review every edit. Each prompt can use multiple model steps."
               : "Only desktop owner text is enabled.")
-        : "Only the synthetic prompt may be sent to the signed-in Cursor or Grok account. If the connection drops, the client can send it twice. This grants one attempt, even if startup fails."),
+        : trialDisclosure),
   });
   return { identity, base, descriptor: nativeDescriptor(base, identity, "grok", "grok-acp", "installed", true, conversation) };
 }

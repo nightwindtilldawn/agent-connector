@@ -51,7 +51,7 @@ video_gen=false
 
 The retry line and the two launcher switches limit repeats. The other lines make the client ask before a file, shell or MCP call and remove tools that would act without asking.
 
-The [Grok settings reference](https://docs.grok.com/build/settings/reference) describes this as a default and also lists per-model overrides. The [CLI reference](https://docs.grok.com/build/cli/reference) describes the turn limit. Neither proves the number of provider requests. Before approving **message**, require version-specific evidence that the chosen native model and effective settings honor zero inference retries, including failure and timeout. Check for auxiliary requests and distinguish them from a retry. Prior [local observations](README.md) included separate title work. Stop if retry behavior or the allowed scope of background work remains unresolved. One Connector dispatch does not guarantee one network request or charge.
+The [Grok settings reference](https://docs.grok.com/build/settings/reference) describes this as a default and also lists per-model overrides. The [CLI reference](https://docs.grok.com/build/cli/reference) describes the turn limit. Neither proves the number of provider requests. Before approving **message**, require version-specific evidence of how many requests the chosen build and effective settings make, including on failure and timeout, and compare it with the counts measured below. Check for auxiliary requests and distinguish them from a resend. Prior [local observations](README.md) included separate title work. Stop if the client makes a request the tables below do not record, or if the allowed scope of background work remains unresolved. One Connector dispatch does not guarantee one network request or charge. See [what the message decision requires](#what-the-message-decision-requires).
 
 **Measured offline on 22 December 2026 with Unified 2.0.15** (`7e3a8ac9…`). `max_retries=0` alone does not stop repeats. After a server error, a dropped connection or a cut-off stream the client sent the identical turn request three times. The launcher now also sets two switches. Neither the settings reference nor the CLI reference mentions them, so repeat both checks for every build. Close heavy programs first. Each takes about a minute.
 
@@ -87,8 +87,6 @@ The launcher cases run the installed trial's own consent, sign-in check, adapter
 
 **This route ignores `max_retries=0` and `GROK_TURN_TRANSIENT_RETRY=0`.** After a server error, an unavailable service or an empty reply, the client reports a retry and, as observed, waits more than two seconds before resending. Nothing guarantees that wait on the hosted service. The adapter closes the session at that report, and the client had ended 15 to 40 ms later. When the owner stops a turn, the client closes the model request within about 30 ms. After a dropped connection the client resends at once, so closing it is too late.
 
-**This blocks the message decision.** It requires zero effective inference retries, and a dropped connection is a measured exception on this route. Record **message** as not passed. The consent text discloses the second request, but neither disclosure nor accepting the risk meets the requirement. Only the owner can change the requirement, and that decision must come before the review.
-
 The ask rule does apply. File, shell, MCP and X search calls asked first and nothing ran after a refusal. Without the rule, a file outside the workspace reached the model. For a Cursor login the client must confirm a personal, unrestricted account when it signs in. A team login, a restricted account or an empty answer ends the attempt, which is spent by then. The provider can change features remotely, so this does not prove hosted behavior, the served model or who pays.
 
 **Tool flags have no effect on this build; the settings above do.** With the empty tool list alone, the model was offered 22 tools, and a read or `cat` of a file outside the workspace ran without asking. `--sandbox`, `--deny` and `GROK_SANDBOX` did not stop that read. With the reviewed settings the second check records:
@@ -104,6 +102,27 @@ The ask rule does apply. File, shell, MCP and X search calls asked first and not
 The check covers each of the 15 remaining tools, compares files after the client has stopped and uses a [stand-in MCP server](stand-in-server.cjs). The trial itself configures no MCP server. Switching mode adds a planning tool, and Connector closes the session when the mode changes. Shell commands and paths other than those listed in the check remain unmeasured.
 
 The trial declines every request and closes on any tool notice. These settings are the client's own rules, not isolation. Repeat both checks for every build, and still use an account that cannot reach sensitive files.
+
+## What the message decision requires
+
+**Amended by the owner on 22 December 2026, for the first supervised Grok trial only.** The decision used to require zero effective inference retries. This route cannot meet that: after a dropped connection the client resends before Connector can close it. The owner accepted that the client may send the synthetic prompt again after a connection failure, and that those requests and the session title request can be charged.
+
+| Still required | How it is established |
+| --- | --- |
+| Connector dispatches the prompt once and never sends it again, whatever the outcome | [native-session.test.ts](../../test/native-session.test.ts), and the launcher cases of `signed-in-check.mjs` |
+| Only the exact synthetic text can start the turn | The same tests |
+| Connector closes the client at its first retry report | The same tests and check |
+| On the reviewed build, the client makes no request beyond the measured ones: one turn and one title request, and one more turn request after a dropped connection | `request-check.mjs` and `signed-in-check.mjs`, repeated for the exact build |
+| The consent text states the title request and the possible resend | [grok-native-policy.ts](../../src/grok-native-policy.ts) |
+
+| Accepted by the owner | Limit of the acceptance |
+| --- | --- |
+| The client resends the synthetic prompt after a connection failure | Measured as one resend against a local stand-in. Nothing bounds what the hosted service causes |
+| Charges for a resent prompt and for the session title request | No ceiling is guaranteed, and a cancelled turn is not refunded |
+
+The amendment covers one attempt: the first supervised trial with the synthetic prompt. It does not cover a second trial, the owner, coding or collaboration session types, another build's unmeasured behavior or another provider. Each of those keeps the zero-retry requirement until the owner decides for it.
+
+Record **message** as passed only if every row of the first table holds for the exact build, and cite this amendment in the evidence reference. Never record it as zero retries. A reviewer who finds a request outside the measured ones records **message** as not passed.
 
 ## Local qualification operator
 
@@ -136,7 +155,7 @@ An independent operator reviews the measured binding, source and installation-sp
 | Result | Evidence required to authorize this supervised trial |
 | --- | --- |
 | create | Exact binary and flags, isolated test data, supported native login, known workspace and ACP session creation |
-| message | Approved model and destination, private ACP correlation, streaming, exact synthetic text, zero effective inference retries and owner-only routing |
+| message | Approved model and destination, private ACP correlation, streaming, exact synthetic text, one Connector dispatch, client requests within the measured counts under [the owner's amendment](#what-the-message-decision-requires) and owner-only routing |
 | cancel | Independent cancellation path for an active turn, including a bounded timeout |
 | cleanup | Confirmed shutdown of the job, descendants and pipes, including failed startup |
 | billing | Native account and tenant match, Provider Managed admission and revocation verified before effects |

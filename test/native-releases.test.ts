@@ -8,7 +8,7 @@ import { Billing } from "../src/billing.ts";
 import { openDb } from "../src/db.ts";
 import { profileQuery } from "../src/execution-profile.ts";
 import { installedGrokLauncher, separateGrokFolders } from "../src/grok-installed.ts";
-import { fingerprint, operations, releaseId, releaseProfile, releaseQualified, trialConfig } from "../src/grok-native-policy.ts";
+import { fingerprint, operations, releaseId, releaseProfile, releaseQualified, trialConfig, trialDisclosure } from "../src/grok-native-policy.ts";
 import { nativeDescriptor, trialUnused } from "../src/native-session.ts";
 import { AuditLog } from "../src/messaging/audit.ts";
 import { fileSha256 } from "../src/knowledge/qualified-builds.ts";
@@ -177,6 +177,22 @@ test("a changed launch contract invalidates all prior capability evidence withou
   const f = await setup(t);
   const { release } = f.preview;
   const { identity, base, descriptor } = releaseProfile(release);
+  // The first trial's consent names what the owner accepted on 22 December 2026, and what stays fixed.
+  assert.ok(base.disclosure.endsWith(trialDisclosure));
+  for (const stated of [
+    "Connector sends it once.",
+    "one session title request",
+    "after a connection failure it can send the prompt again",
+    "Each of those requests can be charged.",
+    "one attempt",
+  ])
+    assert.ok(trialDisclosure.includes(stated), stated);
+  // That acceptance belongs to the trial alone. No session type that continues a conversation states it.
+  for (const mode of ["owner", "coding", "collaboration"] as const) {
+    const text = releaseProfile(release, mode).base.disclosure;
+    assert.equal(text.includes("send the prompt again"), false, mode);
+    assert.equal(text.includes(trialDisclosure), false, mode);
+  }
   assert.equal(operations.length, 5);
   // Before cached login, before repeated prompts and summaries were off, then
   // before the client had to ask for file, shell and MCP tools.
