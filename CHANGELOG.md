@@ -18,6 +18,10 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Added
 
+- [Antigravity Desktop offline rehearsal](docs/antigravity-desktop.md) for owner replies, delivery confirmation and busy turns.
+  Settings shows passive Windows image and staged-copy checks when the Desktop language server is found.
+  Live sends remain disabled in every billing mode.
+
 - **Native session duration.** Disabled follow-up launchers can use desktop owner settings for session
   and prompt deadlines. The one-shot Grok qualification keeps its fixed 60-second session and
   30-second prompt. Time limits do not cap charges. If a session closes during an authorization
@@ -490,6 +494,9 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Changed
 
+- Antigravity Desktop no longer advertises peer delivery or suggests installing a helper to enable replies.
+  A successful helper command now counts as unconfirmed, including receipts from older helper copies.
+
 - **Supervised Grok Build exchange.** The installed Trusted Local trial now authenticates with the
   existing native login before creating a session. The Workbench footer distinguishes a complete
   reply from cancellation or ambiguous output. The Grok billing note distinguishes ordinary
@@ -551,6 +558,8 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 - The disabled Grok coding mode now recognizes the edit messages Unified 2.0.15 really sends and stays open after a
   declined edit. An [offline check](experiments/grok-acp/after-first-exchange.md#what-the-real-client-does) runs it against
   the real client. Nothing was enabled.
+
+- CI starts Windows PowerShell once before the tests. Its slow first start could fail an unrelated folder test.
 
 - The dedicated Grok profile now has to make the client ask before file, shell and MCP calls, and has to switch off scripts,
   goals, feedback and media generation. Tool flags have no effect in Unified 2.0.15. Earlier reviews no longer qualify,
