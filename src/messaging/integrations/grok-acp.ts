@@ -428,6 +428,9 @@ async function connect(options: GrokOptions, offline: boolean): Promise<{ integr
         }
         return;
       }
+      // With a Cursor login, build 2.0.15 ignores every configured retry limit.
+      // It reports a retry before sending it, so close at the first report.
+      if (update?.sessionUpdate === "retry_state") return expire("The request failed. Connector closed Grok before it could keep resending the prompt.");
       if (update?.sessionUpdate === "config_option_update" || update?.sessionUpdate === "current_mode_update") {
         return expire("The supervised configuration changed or attempted tool use.");
       }

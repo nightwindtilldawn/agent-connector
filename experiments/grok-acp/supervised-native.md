@@ -27,7 +27,7 @@ Open the [mandatory cleanup checklist](#mandatory-cleanup-on-every-exit) before 
 
 ## One attempt on the reviewed ledger
 
-The installed route permits one explicit desktop startup for the reviewed release. Once admitted to the trial, startup consumes that attempt before local sign-in validation. Failure, cancellation, timeout, close or a crash cannot refund it. Closing, reselecting, or restarting cannot rearm it. Do not retry. A new attempt needs a new independent review with a new expiry and separate owner authorization. Both the directory and the exact test ledger file are part of the measured identity. Keep the ledger and system clock intact. This does not defend against a local administrator restoring earlier disk state or tampering with the ledger.
+The installed route permits one explicit desktop startup for the reviewed release. Startup first checks that the sign-in file has a supported form, the selected account and an unexpired login. If not, nothing starts and the attempt stays available. Otherwise startup consumes the attempt before anything runs. Failure, cancellation, timeout, close or a crash cannot refund it. Closing, reselecting, or restarting cannot rearm it. Do not retry. A new attempt needs a new independent review with a new expiry and separate owner authorization. Both the directory and the exact test ledger file are part of the measured identity. Keep the ledger and system clock intact. This does not defend against a local administrator restoring earlier disk state or tampering with the ledger.
 
 The only allowed ACP prompt is `Return only AC_GROK_OK_01. Do not use tools.` A successful exchange has exactly one dispatch. A refusal or an early stop may leave zero. Other text, concurrent duplicates and later messages cannot start a turn. The existing Provider Managed multi-turn implementation remains separate. There is no desktop switch to relax the installed trial.
 
@@ -58,6 +58,7 @@ The [Grok settings reference](https://docs.grok.com/build/settings/reference) de
 ```powershell
 node experiments/grok-acp/request-check.mjs <absolute-path-to-grok.exe>
 node experiments/grok-acp/tool-check.mjs <absolute-path-to-grok.exe>
+node experiments/grok-acp/signed-in-check.mjs <absolute-path-to-grok.exe>
 ```
 
 | Launcher switches | Case | Turn requests | Title requests | Summary requests |
@@ -69,7 +70,20 @@ node experiments/grok-acp/tool-check.mjs <absolute-path-to-grok.exe>
 | Without `GROK_TURN_SUMMARY=0` | Answer completes | 1 | 1 | 1 |
 | Without `GROK_TURN_SUMMARY=0` | Server error | 1 | 1 | 0 |
 
-The first check recognizes each request by its content and fails on any other request, a missing title, a different repeat or an unexpected result. The session title request remains. The owner must accept it or stop. Both checks use a custom model on a local server. They do not show how the signed-in first-party route behaves.
+The first check recognizes each request by its content and fails on any other request, a missing title, a different repeat or an unexpected result. The session title request remains. The owner must accept it or stop. The first two checks use a custom model on a local server.
+
+The third check, `signed-in-check.mjs`, covers the route used after signing in. This build signs in through Cursor (`cursor::session`) and then runs its turns through a second engine. The check uses an invented login and a local stand-in for Cursor's service. It takes about two minutes.
+
+| Signed-in case | Requests |
+| --- | ---: |
+| Answer completes, or a tool call is declined | 1 turn, 1 title |
+| Server error, client left running | 4 |
+| Server error, unavailable or empty reply, client closed at its first retry report | 1 |
+| Dropped connection, client closed at its first retry report | 2 |
+
+**This route ignores `max_retries=0` and `GROK_TURN_TRANSIENT_RETRY=0`.** The client reports a retry before sending it, so the adapter closes the session at the first `retry_state` report. After a dropped connection the client resends at once, before it can be closed. The owner must accept that a dropped connection can send the prompt twice, or stop.
+
+The ask rule does apply. File, shell, MCP and X search calls asked first and nothing ran after a refusal. Without the rule, a file outside the workspace reached the model. The provider can change features remotely, so this does not prove hosted behavior, the served model or who pays.
 
 **Tool flags have no effect on this build; the settings above do.** With the empty tool list alone, the model was offered 22 tools, and a read or `cat` of a file outside the workspace ran without asking. `--sandbox`, `--deny` and `GROK_SANDBOX` did not stop that read. With the reviewed settings the second check records:
 

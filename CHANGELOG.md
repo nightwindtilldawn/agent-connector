@@ -18,6 +18,12 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Added
 
+- **Grok sign-in through Cursor.** Unified Grok 2.0.15 signs in through Cursor. The supervised Grok trial
+  now accepts that login in its exact measured form, and checks the sign-in before using its single
+  attempt. That login ignores the configured retry limit, so Connector closes Grok at its first retry
+  report. A dropped connection can still send the prompt twice. Earlier qualification reviews no longer
+  apply.
+
 - **Native session duration.** Disabled follow-up launchers can use desktop owner settings for session
   and prompt deadlines. The one-shot Grok qualification keeps its fixed 60-second session and
   30-second prompt. Time limits do not cap charges. If a session closes during an authorization

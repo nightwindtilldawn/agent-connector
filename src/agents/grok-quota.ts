@@ -75,10 +75,14 @@ export function grokNativePrincipal(auth: unknown, tenant: string) {
   if (!login?.expires || !Number.isSafeInteger(login.expires) || login.expires <= Date.now()) return;
   const entry = Object.values(auth)[0];
   const user = entry.user_id;
+  // Build 2.0.15 signs in through Cursor and keeps that login under one fixed
+  // name. Its account ID carries the identity provider, such as "auth0|user".
+  const linked = login.name === "cursor::session" && entry.auth_mode === "oidc" && entry.oidc_issuer === "https://cursor.com";
   if (
     typeof user !== "string" ||
-    !/^[a-zA-Z0-9_-]{1,128}$/.test(user) ||
-    login.name !== "https://auth.x.ai::" + user ||
+    user.length > 128 ||
+    !(linked ? /^[a-zA-Z0-9_-]+\|[a-zA-Z0-9_-]+$/ : /^[a-zA-Z0-9_-]+$/).test(user) ||
+    (!linked && login.name !== "https://auth.x.ai::" + user) ||
     !text(entry.refresh_token) ||
     entry.api_key !== undefined ||
     entry.apiKey !== undefined ||

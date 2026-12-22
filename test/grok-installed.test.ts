@@ -113,6 +113,62 @@ test("native login is a single unexpired first-party principal without key or te
     assert.equal(grokNativePrincipal(invalid, "one"), undefined);
 });
 
+test("a Cursor login is accepted only in its measured form", () => {
+  const user = "auth0|user_SYNTHETIC";
+  const linked = { ...entry, auth_mode: "oidc", user_id: user, email: null, coding_data_retention_opt_out: true, oidc_issuer: "https://cursor.com" };
+  const principal = (patch = {}, name = "cursor::session") => grokNativePrincipal({ [name]: { ...linked, ...patch } }, "one");
+  assert.deepEqual(principal(), { account: user, expires: entry.expires_at });
+  for (const patch of [
+    { oidc_issuer: "https://cursor.com.example" },
+    { oidc_issuer: undefined },
+    { auth_mode: "api_key" },
+    { user_id: "user_SYNTHETIC" },
+    { user_id: "auth0|" },
+    { user_id: "a|b|c" },
+    { user_id: "auth0|" + "u".repeat(128) },
+    { refresh_token: undefined },
+    { api_key: "other" },
+    { expires_at: 0 },
+    { team_id: "other" },
+  ])
+    assert.equal(principal(patch), undefined, JSON.stringify(patch));
+  for (const name of ["cursor::other", "cursor::session::xai-subscription", "https://auth.x.ai::" + user]) assert.equal(principal({}, name), undefined, name);
+  assert.equal(grokNativePrincipal({ "cursor::session": linked, ...login }, "one"), undefined);
+});
+
+test("the sign-in check needs the selected account and an unexpired selection, and fails closed", () => {
+  const ready = (readLogin: () => unknown, patch = {}, current = () => true) =>
+    installedAccount({ ...selection, ...patch }, identity, current, readLogin).ready!();
+  assert.equal(
+    ready(() => login),
+    true,
+  );
+  assert.equal(
+    ready(() => ({ "cursor::session": entry })),
+    false,
+  );
+  assert.equal(
+    ready(() => assert.fail("unreadable")),
+    false,
+  );
+  assert.equal(
+    ready(() => login, { account: "other" }),
+    false,
+  );
+  assert.equal(
+    ready(() => login, { expires: 0 }),
+    false,
+  );
+  assert.equal(
+    ready(
+      () => login,
+      {},
+      () => false,
+    ),
+    false,
+  );
+});
+
 test("installed account checks the qualified generation, operation and native session without retaining login contents", () => {
   let current = true,
     reads = 0;

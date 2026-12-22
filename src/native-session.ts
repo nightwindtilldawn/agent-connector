@@ -48,6 +48,9 @@ export interface SubscriptionEvidence extends NativeEvidence {
 }
 export interface NativeAdapter {
   transport: "scripted" | "windows-fixture" | "installed";
+  // Whether the existing sign-in is one this adapter supports. It must not
+  // start anything, and it never grants admission.
+  ready?(): boolean;
   // Trusted local adapter observations, never supplied by an API request.
   read(key: IncludedOperation): NativeEvidence | SubscriptionEvidence | undefined;
   connect(options: {
@@ -63,6 +66,7 @@ export interface NativeAdapter {
 }
 const fields = ["account", "tenant", "signIn", "workspace", "model", "installationIdentity", "build", "configuration", "destination"] as const;
 const denied = "This supervised exchange is unavailable.";
+const unusableSignIn = "This sign-in has expired or isn't supported. Nothing started and the attempt wasn't used.";
 
 function matchesScope(identity: NativeIdentity, evidence: NativeEvidence) {
   return (
@@ -117,8 +121,9 @@ export function trialUnused(db: Db, id: string) {
   }
 }
 
-// Reserve before credential inspection or process startup. Never refund a
-// failed, cancelled or ambiguous launch. The engine owns this ledger.
+// Reserve before admission or process startup. Only an unusable sign-in is
+// refused earlier, because nothing has run yet. Never refund a failed,
+// cancelled or ambiguous launch. The engine owns this ledger.
 function reserveTrial(db: Db, id: string) {
   db.exec("BEGIN IMMEDIATE");
   try {
@@ -207,6 +212,8 @@ export function nativeSessionLauncher(options: NativeOptions) {
     if (!revision || workspace !== identity.workspace || !authorized()) throw Error(denied);
     const policy = managed && billing.providerRevision(provider, managed);
     if (managed && policy === undefined) throw Error(unavailable);
+    // Before anything opens, so a wrong sign-in cannot spend the only attempt.
+    if (trial && adapter.ready && !adapter.ready()) throw Error(unusableSignIn);
     const key = Object.freeze({ provider, operation: randomUUID(), scope });
     const lifetime = new AbortController();
     let current = true;

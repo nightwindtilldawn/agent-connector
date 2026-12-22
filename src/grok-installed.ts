@@ -102,7 +102,18 @@ export function installedAccount(
   let operation: IncludedOperation | undefined;
   let remoteId: string | undefined;
   let expiry = 0;
+  function principal() {
+    const login = grokNativePrincipal(readLogin(), selection.tenant);
+    return login?.account === selection.account ? login : undefined;
+  }
   return {
+    ready() {
+      try {
+        return selection.expires > Date.now() && current() && !!principal() && current();
+      } catch {
+        return false;
+      }
+    },
     read(key) {
       if (
         key.provider !== "grok" ||
@@ -115,8 +126,8 @@ export function installedAccount(
       )
         return;
       if (operation !== key) {
-        const login = grokNativePrincipal(readLogin(), selection.tenant);
-        if (!login || login.account !== selection.account || !current()) return;
+        const login = principal();
+        if (!login || !current()) return;
         expiry = Math.min(selection.expires, login.expires);
         operation = key;
         remoteId = undefined;

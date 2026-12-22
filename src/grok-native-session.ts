@@ -18,7 +18,7 @@ import { nativeSessionLauncher, type NativeAdapter, type NativeOptions } from ".
 import { GROK_LAUNCH } from "./grok-managed.ts";
 
 export type GrokSessionOptions = Pick<NativeOptions, "db" | "registry" | "slot" | "integrations" | "identity" | "changed" | "funding" | "trial">;
-export interface NativeAccount extends Pick<NativeAdapter, "read" | "receipt"> {
+export interface NativeAccount extends Pick<NativeAdapter, "ready" | "read" | "receipt"> {
   authenticated(key: IncludedOperation, sessionId: string): boolean;
 }
 interface Script extends NativeAccount {
@@ -87,6 +87,7 @@ export function grokPipeSession(options: GrokSessionOptions, account: NativeAcco
     throw Error("Hosted Grok is disabled.");
   const adapter: NativeAdapter = {
     transport: installed ? "installed" : processBacked ? "windows-fixture" : "scripted",
+    ready: account.ready?.bind(account),
     read: (key) => account.read(key),
     receipt: account.receipt?.bind(account),
     stop: () => pipes.stop(),
