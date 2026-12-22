@@ -550,6 +550,10 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 - CI starts Windows PowerShell once before the tests. Its slow first start could fail an unrelated folder test.
 
+- The dedicated Grok profile now has to make the client ask before file, shell and MCP calls, and has to switch off scripts,
+  goals, feedback and media generation. Tool flags have no effect in Unified 2.0.15. Earlier reviews no longer qualify,
+  and a used attempt stays used.
+
 - The supervised Grok launcher turns off a second repeat loop and the turn summary. With `max_retries=0` alone,
   Unified 2.0.15 sent one prompt three times after a server error or lost connection. Earlier trial reviews no longer
   apply, and a used attempt stays used. The [offline check](experiments/grok-acp/supervised-native.md#one-attempt-on-the-reviewed-ledger)
