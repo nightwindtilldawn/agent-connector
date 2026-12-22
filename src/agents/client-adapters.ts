@@ -1,16 +1,19 @@
 // Provider-specific origins, discovery and strictly local command contracts.
 // No release lists, quota readers, shell wrappers or launch configuration.
 import { execFile } from "node:child_process";
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import type { ClientAdapter } from "../client-compatibility.ts";
 import { claudeSlot, watchClaudeDiagnostics } from "./claude-diagnostics.ts";
 import {
+  antigravityDesktopServer,
   codexAppLocation,
   nativeCodexPath,
   packagedCodex,
   packageShell,
   interactiveClaude,
+  museCode,
   standaloneGrok,
   unifiedGrok,
   overlaps,
@@ -104,5 +107,24 @@ export const clientAdapters: readonly ClientAdapter[] = [
     publisher: "Anthropic, PBC",
     product: "Claude Code",
     locate: async () => interactiveClaude(),
+  },
+  {
+    provider: "Antigravity Desktop",
+    channel: "antigravity-desktop",
+    binary: "language_server.exe",
+    publisher: "Google LLC",
+    locate: async () => {
+      const server = antigravityDesktopServer();
+      return /^[a-z]:\\/i.test(server) && existsSync(server) ? server : undefined;
+    },
+  },
+  {
+    provider: "Muse Code",
+    channel: "muse-native",
+    binary: "muse.exe",
+    publisher: "Meta Platforms, Inc.",
+    // Passive file checks only. No version contract, so no route here can
+    // start the client. The MSP host needs its own reviewed qualification.
+    locate: async () => museCode(),
   },
 ];

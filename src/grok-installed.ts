@@ -9,9 +9,9 @@ import type { IncludedOperation } from "./billing.ts";
 import { config } from "./config.ts";
 import { within } from "./messaging/projects.ts";
 import { conflictsWithStandalone } from "./agents/native-locations.ts";
-import { fingerprint, releaseInput, releaseProfile, trialConfig, trialMaxAge, type InstalledGrokSelection } from "./grok-native-policy.ts";
+import { fingerprint, releaseInput, releaseProfile, releaseQualified, trialConfig, trialMaxAge, type InstalledGrokSelection } from "./grok-native-policy.ts";
 import { directoryPin, processPipes } from "./grok-native-process.ts";
-import { grokPipeSession, type GrokSessionOptions, type NativeAccount } from "./grok-native-session.ts";
+import { grokPipeSession, type GrokSessionOptions, type GrokConversation, type NativeAccount } from "./grok-native-session.ts";
 import { grokFileIdentity } from "./grok-process.ts";
 import { fileSha256 } from "./knowledge/qualified-builds.ts";
 import type { NativeIdentity } from "./native-session.ts";
@@ -61,7 +61,7 @@ export function separateGrokFolders(profile: string, workspace: string, monitore
 
 // The initial profile does not support custom model destinations, plugins
 // or configuration layered over the reviewed launch. The dedicated test
-// profile must contain exactly the reviewed retry policy. Never edit it.
+// profile must contain exactly the reviewed settings. Never edit it.
 export function plainGrokProfile(profile: string, workspace: string) {
   const file = join(profile, "config.toml");
   try {
@@ -102,7 +102,19 @@ export function installedAccount(
   let operation: IncludedOperation | undefined;
   let remoteId: string | undefined;
   let expiry = 0;
+  let route: "cursor" | "xai" | undefined;
+  function principal() {
+    const login = grokNativePrincipal(readLogin(), selection.tenant);
+    return login?.account === selection.account ? login : undefined;
+  }
   return {
+    ready() {
+      try {
+        return selection.expires > Date.now() && current() && !!principal() && current();
+      } catch {
+        return false;
+      }
+    },
     read(key) {
       if (
         key.provider !== "grok" ||
@@ -115,15 +127,17 @@ export function installedAccount(
       )
         return;
       if (operation !== key) {
-        const login = grokNativePrincipal(readLogin(), selection.tenant);
-        if (!login || login.account !== selection.account || !current()) return;
+        const login = principal();
+        if (!login || !current()) return;
         expiry = Math.min(selection.expires, login.expires);
+        route = login.route;
         operation = key;
         remoteId = undefined;
       }
       if (expiry <= Date.now()) return;
       return { ...identity, authentication: "native", alternateCredentials: false, expires: expiry, at: Date.now() };
     },
+    route: (key) => (key === operation && expiry > Date.now() && current() ? route : undefined),
     authenticated(key, id) {
       if (key !== operation || expiry <= Date.now() || !current() || !grokSessionId.test(id)) return false;
       remoteId ??= id;
@@ -178,15 +192,21 @@ export async function measureGrokRelease(raw: unknown, dataDir = config.dataDir)
 }
 
 type Options = Omit<GrokSessionOptions, "identity" | "funding">;
-export async function installedGrokLauncher(options: Options, selection: InstalledGrokSelection, selected: () => boolean) {
+// The shipping selector permits only the trial. A separately enabled
+// conversation must qualify again under its own Registry subject.
+export async function installedGrokLauncher(options: Options, selection: InstalledGrokSelection, selected: () => boolean, followup?: GrokConversation) {
+  const conversation = followup && Object.freeze({ ...followup });
+  const mode = conversation?.mode;
+  if (conversation && (conversation.dataDir !== config.dataDir || !mode || !releaseQualified(options.registry, selection, mode)))
+    throw Error("Conversation not qualified.");
   if (!selected()) throw Error("Select a qualified release first.");
   const { file, signIn, directories, ...candidate } = selection;
   const measured = await measureGrokRelease(candidate);
   if (measured.selection.file !== file || measured.selection.signIn !== signIn || measured.selection.directories !== directories || !selected())
     throw Error("Installation or sign-in changed. Requalify this release.");
   const { home, workspace, installation, model, build } = selection;
-  const { identity, base } = releaseProfile(selection);
-  const current = () => selected() && measured.valid();
+  const { identity, base } = releaseProfile(selection, mode);
+  const current = () => selected() && measured.valid() && (!mode || releaseQualified(options.registry, selection, mode));
   const login = join(home, ".grok", "auth.json");
   const accountSource = installedAccount(selection, identity, current, () => {
     if (!current()) return;
@@ -194,9 +214,10 @@ export async function installedGrokLauncher(options: Options, selection: Install
     if (!stat.isFile() || stat.nlink !== 1 || stat.size > 1024 * 1024) return;
     return JSON.parse(readFileSync(login, "utf8"));
   });
-  const pipes = processPipes({ executable: installation, build, home, current, kind: "installed", release: selection }, workspace, model);
+  const pipes = processPipes({ executable: installation, build, home, current, kind: "installed", release: selection, conversation: mode }, workspace, model);
   const { launcher } = grokPipeSession({ ...options, identity, funding: "provider" }, accountSource, {
     ...pipes,
+    conversation,
     release: selection,
     installation,
     harness: base.harness,

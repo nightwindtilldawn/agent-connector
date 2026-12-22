@@ -13,6 +13,10 @@ export function onPath(binary: string, path = process.env.PATH ?? "") {
 
 export const dedicatedClaude = () => join(homedir(), ".local", "bin", "claude.exe");
 export const interactiveClaude = () => onPath("claude.exe");
+export const antigravityConfigDir = () => process.env.ANTIGRAVITY_CONFIG_DIR ?? join(homedir(), ".gemini", "config");
+export const antigravityHelper = () => join(antigravityConfigDir(), "sidecars", "agent-connector-replies", "replies.mjs");
+export const antigravityDesktopServer = () =>
+  join(process.env.LOCALAPPDATA ?? join(homedir(), "AppData", "Local"), "Programs", "Antigravity", "resources", "bin", "language_server.exe");
 // Match the ordinary launcher's drive-path precedence. A rooted or
 // namespaced entry can shadow a later hit. Refuse ambiguity (null) without
 // probing a network path. Missing (undefined) is a different result.
@@ -26,6 +30,8 @@ function standaloneSource() {
 }
 export const standaloneGrok = () => standaloneSource() ?? undefined;
 export const unifiedGrok = () => process.env.AGENT_CONNECTOR_GROK_ACP_EXE || undefined;
+// An operator override or a drive-path PATH entry. Discovery never installs, starts or signs in to the client.
+export const museCode = () => process.env.AGENT_CONNECTOR_MUSE_EXE || onPath("muse.exe");
 // A configured channel is an operator claim. Reject aliases of the
 // other channel at discovery and when rechecking the installed trial.
 export const overlaps = (other: () => string | null | undefined) => (path: string, file: string) => {

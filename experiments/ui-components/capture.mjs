@@ -32,7 +32,7 @@ if (!args.out) throw Error("--out <folder> is required");
 mkdirSync(args.out, { recursive: true });
 
 const dir = mkdtempSync(join(tmpdir(), "ac-ui-preview-"));
-for (const variable of ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "AGENT_CONNECTOR_DATA", "GROK_HOME", "DSH_HOME", "GROK_BOT_DIR"]) {
+for (const variable of ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "AGENT_CONNECTOR_DATA", "GROK_HOME", "DSH_HOME", "GROK_BOT_DIR", "ANTIGRAVITY_HOME"]) {
   process.env[variable] = join(dir, variable);
   mkdirSync(process.env[variable]);
 }
@@ -116,12 +116,23 @@ for(const op of operations) registry.observe({...profileQuery(descriptor,op), va
 const selectedPreview=new SessionLauncher({id:descriptor.id,name:"Grok Build · Trusted Local · Owner session",integration:"grok-acp",help:"One attempt, including failed startup. Copy the exact prompt before starting. The session closes within 60 seconds."},
   ()=>{throw Error("No preview startup.");},undefined,undefined,
   {profile:new ExecutionProfile(descriptor, registry,new AuditLog(db),undefined,"supervised")});
+// Synthetic, in-memory owner decisions only. The product exposes no follow-up modes.
+const followups = new Map(["owner","collaboration","coding"].map(mode => {
+  const {descriptor} = releaseProfile(candidate, mode);
+  for(const op of [...operations,...(mode==="collaboration"?["collaboration"]:[])]) {
+    registry.observe({...profileQuery(descriptor,op), value:true,source:{kind:"qualification",id:"native-review/1"},validUntil:candidate.expires});
+  }
+  const profile = new ExecutionProfile(descriptor,registry,new AuditLog(db),undefined,mode==="collaboration"?"supervised-collaboration":"supervised");
+  return [mode,new SessionLauncher({id:descriptor.id,name:"Preview",integration:"grok-acp",help:"One supervised session."},
+    ()=>{throw Error("No preview startup.");},undefined,undefined,{profile})];
+}));
 let selected=null;
 const nativeReleases={
-  view:()=>({provider:"Grok Build",revision:"preview",selected,choices:[{...candidate,id:"sample",qualified:true}]}),
-  active:()=> selected ? selectedPreview : undefined,
-  status:()=>({...candidate,current:true,billingReady:false,trialPrompt}),
-  async change(input){selected=input.id==="sample"?"sample":null;},
+  view:()=>({provider:"Grok Build",revision:"preview",selected,choices:[{...candidate,id:"sample",qualified:true},
+    ...Array.from(followups.keys(),mode=>({...candidate,id:mode,mode,qualified:true}))]}),
+  active:()=> selected==="sample" ? selectedPreview : followups.get(selected),
+  status:()=>({...candidate,current:true,billingReady:false,...(selected==="sample"?{trialPrompt}:{mode:selected})}),
+  async change(input){selected=input.id==="sample"||followups.has(input.id)?input.id:null;},
 };
 const inertCheck = () => ({ ready: Promise.resolve(), key: () => undefined, ended: () => false, async stop() {}, release() {} });
 const offline = new SessionLauncher(
@@ -130,6 +141,12 @@ const offline = new SessionLauncher(
   new LimitStore(join(dir, "session-limits.json")),
   undefined,
   { profile: new ExecutionProfile(sample, registry, new AuditLog(db), inertCheck) },
+);
+// An inert follow-up card exercises the shared time controls without selecting a native release.
+const durationPreview = new SessionLauncher(
+  { id: "duration-preview", name: "Native conversation preview", help: "One supervised session. No automatic recovery." },
+  () => { throw Error("No preview startup."); },
+  undefined, undefined, { durationStore: new LimitStore(join(dir, "session-limits.json")) },
 );
 const engine = new Engine(db, []);
 const port = await freePort();
@@ -173,7 +190,7 @@ const server = startServer({
   engine,
   requests: new Requests(),
   webDir: resolve(args.web),
-  launchers: [launcher, offline, ownerPreview],
+  launchers: [launcher, offline, ownerPreview, durationPreview],
   nativeReleases,
   // Two synthetic integrations, so Project Trusted has providers to show. Nothing connects as either.
   sessionMemory: new SessionMemory(db, () => engine.emit("change"), () => [

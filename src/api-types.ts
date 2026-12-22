@@ -104,6 +104,12 @@ export interface SessionLimits {
   windowMs: number;
 }
 
+/** Wall-clock limits for a follow-up conversation, independent of model and tool permissions. */
+export interface SessionDuration {
+  sessionMs: number;
+  windowMs: number;
+}
+
 /** A kind of session the engine can start and own for the owner (src/session-launcher.ts). */
 export interface LauncherInfo {
   /** Unique launcher id. Several profiles can target the same integration. */
@@ -114,12 +120,14 @@ export interface LauncherInfo {
   help: string;
 }
 
+export type NativeConversationMode = "owner" | "collaboration" | "coding";
 export interface NativeReleaseView {
   provider: string;
   revision: string;
   selected: string | null;
   choices: Array<{
     id: string;
+    mode?: NativeConversationMode;
     version: string;
     model: string;
     installation: string;
@@ -143,10 +151,12 @@ export interface LauncherView extends LauncherInfo {
     billingReady: boolean;
     current: boolean;
     trialPrompt?: string;
+    mode?: NativeConversationMode;
   };
   profile?: import("./execution-profile-types.ts").ExecutionProfileView;
   recovery?: { workspace: string; token: string; kind?: "gracefulRecovery" | "crashRecovery" };
   limits?: { values: SessionLimits; defaults: SessionLimits; bounds: { [K in keyof SessionLimits]: readonly [number, number] }; editable: boolean };
+  duration?: { values: SessionDuration; defaults: SessionDuration; bounds: { [K in keyof SessionDuration]: readonly [number, number] }; editable: boolean };
   session: { workspace: string; key: string | null; state: "starting" | "open" | "closed" } | null;
 }
 

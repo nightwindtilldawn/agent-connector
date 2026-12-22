@@ -1038,7 +1038,8 @@ test("send_message denies DeepSeek and Antigravity even with an available workbe
     const integration = shipped.get(agent)!;
     t.integrations.register(integration);
     assert.ok(integration.replies?.checkedIn?.().has("open"));
-    assert.deepEqual(integration.delivery?.availability("open"), { ok: true, needsWake: false });
+    if (agent === "antigravity") assert.equal(integration.delivery, undefined);
+    else assert.deepEqual(integration.delivery?.availability("open"), { ok: true, needsWake: false });
     const to = agent + ":open";
     assert.ok(!(await call(list, A1)).sessions.some((s: { id: string }) => s.id === to));
     const result = await call(send, A1, { to, text: "hello" });

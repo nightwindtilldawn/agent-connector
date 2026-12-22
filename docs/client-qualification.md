@@ -21,6 +21,7 @@ The engine watches the adapter defaults every minute and repeats full measuremen
 | `codex-native` | Native PATH entry or the active Windows package. Requery the package for launches even if an older copy survives. Availability hints are display only. |
 | `grok-standalone` | Ordinary CLI override or PATH. The previous public name `grok-native` is retired. Keep its internal ledger key to retain the conservative version floor. The changed fingerprint requires fresh file checks. |
 | `grok-unified` | Explicit ACP executable or named path only. No PATH fallback. Passive only pending independent distribution evidence and a demonstrated command contract. The installed release catalog still takes its own exact absolute path and digest. |
+| `muse-native` | `AGENT_CONNECTOR_MUSE_EXE` or a drive-path `muse.exe` on PATH, signed by Meta Platforms, Inc. Passive file checks only. No version contract, so no route can execute it. The [scripted MSP work](muse.md) uses no installation and takes no evidence from this channel. |
 
 If the configured Grok routes alias one file, withhold attribution. Distinct copies, filenames and a common signer cannot prove product lineage. Confirm distribution provenance independently. Do not set ACP environment variables on a running engine to perform a check. The older rehearsal uses separate enablement and its own exact build.
 

@@ -166,7 +166,15 @@ export interface AgentIntegration {
 
 /** The authenticated user's raw replies. A check-in also counts as live presence; a wakeable queue doesn't. */
 export interface WorkbenchReplies {
-  send(sessionId: string, text: string, billingId?: string): { id: string } | { error: string } | Promise<{ id: string } | { error: string }>;
+  /** Exact, explicit statement required on the same desktop-only request. */
+  ownerStatement?: string;
+  /** The optional owner check expires with this desktop-only request. */
+  send(
+    sessionId: string,
+    text: string,
+    billingId?: string,
+    ownerCurrent?: ((sessionId: string) => boolean) & { readonly attestation?: string },
+  ): { id: string } | { error: string } | Promise<{ id: string } | { error: string }>;
   status(sessionId: string, id: string): ReplyStatus | undefined;
   checkedIn?(): Set<string>;
   canQueue?(): boolean;
@@ -186,6 +194,8 @@ export interface WorkbenchSessionSource {
   state?(id: string, file: string | null, updatedAt: number, live: Map<string, ClaudeProcess>, client?: string | null): LiveState | undefined;
   list?(limit: number, id?: string): SessionView[];
   conversation?(sessionId: string, limit: number): import("../agents/types.ts").ConversationItem[] | null;
+  /** A history reader without native or published Run Plan records. */
+  supportsPlan?: false;
   ledgerUsage?: boolean;
   footer?(session: SessionView): ReplyFooter | undefined;
 }

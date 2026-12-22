@@ -13,7 +13,7 @@ import type {
   WorkstreamsSnapshot,
 } from "../../src/api-types.ts";
 import { DEFAULT_GROUP, groupKey } from "../../src/browser-grouping.ts";
-import { matchesProposal } from "./report-view.ts";
+import { matchesProposal, readableNotes } from "./report-view.ts";
 import { projectName } from "./api.ts";
 import { workingRows } from "./activity.ts";
 import { waitingRows } from "./waiting.ts";
@@ -344,16 +344,15 @@ export function activityOf(tasks: Task[], reviews: Review[]) {
     const base = { task: t.id, kind: "Tasks" as const };
     for (const c of [...t.endedClaims, ...(t.claim ? [{ ...t.claim, notes: t.notes }] : [])]) {
       rows.push({ ...base, id: c.id, actor: c.holder, at: c.acquiredAt, text: "Claimed task" });
-      for (const n of c.notes)
-        if (n.text || n.progress || n.report)
-          rows.push({
-            ...base,
-            id: c.id + "-" + n.seq,
-            actor: c.holder,
-            at: n.at,
-            text: n.text || n.progress || "Progress report",
-            revision: n.report?.revision,
-          });
+      for (const n of readableNotes(c.notes))
+        rows.push({
+          ...base,
+          id: c.id + "-" + n.seq,
+          actor: c.holder,
+          at: n.at,
+          text: n.text || n.progress || "Progress report",
+          revision: n.report?.revision,
+        });
     }
     for (const o of [...t.offers, ...t.endedOffers])
       rows.push({

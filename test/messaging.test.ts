@@ -1083,7 +1083,8 @@ test("shipped declarations keep tool permissions independent of reply channels",
     const registry = workbenchIntegrations(db, { deepseek: channel, antigravity: channel });
     for (const id of ["antigravity", "deepseek"]) {
       const integration = registry.get(id)!;
-      assert.ok(integration.delivery && integration.replies);
+      assert.ok(integration.replies);
+      assert.equal(!!integration.delivery, id !== "antigravity");
       assert.equal(integration.identity, undefined);
       assert.equal(integration.sessions, undefined);
       for (const tool of [...messaging, "publish_plan", ...work, ...memory]) assert.equal(toolAllowed(integration, tool), false);

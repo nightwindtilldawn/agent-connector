@@ -8,58 +8,76 @@ import { config } from "./config.ts";
 import type { Db } from "./db.ts";
 import { profileQuery } from "./execution-profile.ts";
 import { measureGrokRelease } from "./grok-installed.ts";
-import { operations, releaseCatalog, releaseId, releaseSubject, releaseProfile, releaseSchema, trialMaxAge, trialProtocol } from "./grok-native-policy.ts";
+import { operations, releaseCatalog, releaseSubject, releaseProfile, releaseSchema, trialMaxAge, trialProtocol } from "./grok-native-policy.ts";
 import { writeJsonFile } from "./json-file.ts";
-import { catalogAt, catalogPath } from "./native-releases.ts";
+import { catalogAt, catalogPath, enabledConversations, selectionId } from "./native-releases.ts";
 import { Registry } from "./registry/registry.ts";
 
 const reference = z.string().trim().min(1).max(200);
-const report = z.strictObject({
+const modeSchema = z.enum(["owner", "collaboration", "coding"]);
+const collaborationOps = [...operations, "collaboration"] as const;
+const decision = z.strictObject({ passed: z.boolean(), evidence: reference });
+const trialReport = z.strictObject({
   protocol: z.literal(trialProtocol),
   release: releaseSchema,
   id: z.string().regex(/^[0-9a-f]{64}$/),
   reviewedAt: z.number().int().positive(),
   reviewer: reference,
-  results: z.record(z.enum(operations), z.strictObject({ passed: z.boolean(), evidence: reference })),
+  results: z.record(z.enum(operations), decision),
 });
+const report = z.union([
+  trialReport,
+  trialReport.extend({ mode: z.enum(["owner", "coding"]), firstExchange: reference }),
+  trialReport.extend({ mode: z.literal("collaboration"), firstExchange: reference, results: z.record(z.enum(collaborationOps), decision) }),
+]);
 
-export async function prepareRelease(input: unknown) {
+export async function prepareRelease(input: unknown, requested?: unknown) {
+  const mode = modeSchema.optional().parse(requested);
   const { selection } = await measureGrokRelease(input);
   return {
     protocol: trialProtocol,
     release: selection,
-    id: releaseId(selection),
+    id: selectionId(selection, mode),
+    ...(mode && { mode, firstExchange: "" }),
     reviewedAt: null,
     reviewer: "",
-    results: Object.fromEntries(operations.map((k) => [k, { passed: null, evidence: "" }])),
+    results: Object.fromEntries((mode === "collaboration" ? collaborationOps : operations).map((k) => [k, { passed: null, evidence: "" }])),
   };
 }
 
-export async function recordRelease(db: Db, dataDir: string, raw: unknown) {
-  const { release, id, results, reviewedAt, reviewer } = report.parse(raw);
-  if (releaseId(release) !== id || reviewedAt > Date.now() || release.expires <= Date.now() || release.expires - reviewedAt >= trialMaxAge)
+export async function recordRelease(db: Db, dataDir: string, raw: unknown, enabled = enabledConversations) {
+  const parsed = report.parse(raw);
+  const { release, id, results, reviewedAt, reviewer } = parsed;
+  const mode = "mode" in parsed ? parsed.mode : undefined;
+  if (mode && !enabled.includes(mode)) throw Error("Recording this session type is disabled.");
+  if (selectionId(release, mode) !== id || reviewedAt > Date.now() || release.expires <= Date.now() || release.expires - reviewedAt >= trialMaxAge)
     throw Error("Stale or mismatched evidence.");
   const { file, signIn, directories, ...input } = release;
   const { selection, valid } = await measureGrokRelease(input, dataDir);
-  if (!valid() || releaseId(selection) !== id) throw Error("Re-measure the changed installation.");
+  if (!valid() || selectionId(selection, mode) !== id) throw Error("Re-measure the changed installation.");
   const path = catalogPath(dataDir);
   const subject = releaseSubject(release);
-  const entries = catalogAt(path).filter((r) => r.expires > Date.now() && releaseSubject(r) !== subject);
+  const existing = catalogAt(path).filter((r) => r.expires > Date.now());
+  // A follow-up review must not swap the expiry on an existing trial or
+  // revive stale evidence for another mode in the same catalog.
+  const keepCatalog = mode && existing.some((r) => releaseSubject(r) === subject && r.expires !== release.expires);
+  if (keepCatalog && Object.values(results).every((result) => result.passed)) throw Error("Use the existing release expiration while the review is current.");
+  const entries = existing.filter((r) => releaseSubject(r) !== subject);
   const catalog = releaseCatalog.parse({ schema: "native-releases/1", releases: [...entries, release] });
   const registry = new Registry(db);
-  const { descriptor } = releaseProfile(release);
+  const { descriptor } = releaseProfile(release, mode);
   db.exec("BEGIN IMMEDIATE");
   try {
-    for (const op of operations) {
-      const query = profileQuery(descriptor, op);
+    for (const [op, result] of Object.entries(results)) {
+      const query = profileQuery(descriptor, op as (typeof collaborationOps)[number]);
       if (registry.history(query).some((row) => row.confirmedAt >= reviewedAt)) throw Error("A newer or identical review already exists.");
       registry.observe({
         ...query,
-        value: results[op].passed,
+        value: result.passed,
         source: { kind: "qualification", id: "native-review/1", locator: reviewer },
         fetchedAt: reviewedAt,
         validUntil: release.expires,
-        evidence: results[op].evidence,
+        evidence: "firstExchange" in parsed ? JSON.stringify([parsed.firstExchange, result.evidence]) : result.evidence,
       });
     }
     db.exec("COMMIT");
@@ -68,15 +86,15 @@ export async function recordRelease(db: Db, dataDir: string, raw: unknown) {
     throw error;
   }
   // A missing file never activates an entry. Selection is still required.
-  writeJsonFile(path, catalog);
+  if (!keepCatalog) writeJsonFile(path, catalog);
 }
 
 if (import.meta.main) {
   try {
-    const [action, file, ...extra] = process.argv.slice(2);
-    if (!file || extra.length || !["prepare", "record"].includes(action)) throw Error();
+    const [action, file, mode, ...extra] = process.argv.slice(2);
+    if (!file || extra.length || !["prepare", "record"].includes(action) || (action === "record" && mode !== undefined)) throw Error();
     const input = JSON.parse(readFileSync(file, "utf8").replace(/^\uFEFF/, ""));
-    if (action === "prepare") console.log(JSON.stringify(await prepareRelease(input), null, 2));
+    if (action === "prepare") console.log(JSON.stringify(await prepareRelease(input, mode), null, 2));
     else {
       const ledger = join(config.dataDir, "ledger.db");
       if (!existsSync(ledger)) throw Error();

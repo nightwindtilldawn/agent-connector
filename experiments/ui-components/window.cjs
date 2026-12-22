@@ -132,6 +132,21 @@ app
             await wait(`${save}.disabled`, "clearing consent disables Save");
           }
           if (page === "agents") {
+            const duration = "[...document.querySelectorAll('#settings-panel summary')].find(el => el.textContent.includes('Session duration'))";
+            if (await run("!!" + duration)) {
+              await run(duration + ".focus()");
+              w.webContents.sendInputEvent({ type: "keyDown", keyCode: "Space" });
+              w.webContents.sendInputEvent({ type: "keyUp", keyCode: "Space" });
+              const editor = duration + ".parentElement";
+              await wait(editor + ".open", "session duration by keyboard");
+              await run(editor + ".scrollIntoView({block:'center'}); void 0");
+              w.webContents.sendInputEvent({ type: "keyDown", keyCode: "Tab" });
+              w.webContents.sendInputEvent({ type: "keyUp", keyCode: "Tab" });
+              await wait(editor + ".querySelector('input') === document.activeElement", "session duration field focus");
+              if (await run(editor + ".scrollWidth > " + editor + ".clientWidth + 1")) failures.push(theme + " " + size + " duration overflow");
+              await shot(`${LABEL}-${theme}-${size}-duration`);
+              await run(editor + ".open = false; void 0");
+            }
             const picker = "document.querySelector('#settings-panel [aria-label=\"Grok Build · Trusted Local setup\"]')";
             if(await run(picker+" !== null")){
               const select = picker+".querySelector('select')";
@@ -153,6 +168,27 @@ app
               await wait(picker+".querySelector('.ui-confirm button')","remove confirmation");
               await run(`[...${picker}.querySelectorAll('button')].find(b=>/Confirm|Remove selection/.test(b.textContent)).click();void 0`);
               await wait(select);
+              if (await run(select + ".querySelector('option[value=collaboration]') !== null")) {
+                await run(`${select}.value='collaboration'; ${select}.dispatchEvent(new Event('change',{bubbles:true}));void 0`);
+                await wait(`!${button("Select release")}.disabled`);
+                await run(button("Select release")+".click();void 0");
+                const card = "document.querySelector('#profile-grok-native-collaboration-risk')?.closest('[aria-label]')";
+                await wait(card);
+                const trustButton = `[...${card}.querySelectorAll('button')].find(b=>b.textContent.includes('Trust this installation'))`;
+                const choices = card + ".querySelectorAll('input[type=checkbox]:not(:disabled)')";
+                await wait(choices+".length === 2", "separate collaboration approval");
+                if (await run("!" + trustButton + ".disabled || document.querySelector('#settings-panel').innerText.includes('AC_GROK_OK_01')")) failures.push("collaboration inherits trial");
+                await run(card+".scrollIntoView({block:'center'});void 0");
+                await shot(`${LABEL}-${theme}-${size}-collaboration`);
+                await run(choices+"[0].click();void 0");
+                if (await run("!" + trustButton + ".disabled")) failures.push("filesystem approval alone permits collaboration");
+                await run(choices+"[1].click();void 0");
+                await wait("!" + trustButton + ".disabled","both approvals required");
+                await run(button("Remove selection")+".click();void 0");
+                await wait(picker+".querySelector('.ui-confirm button')");
+                await run(`[...${picker}.querySelectorAll('button')].find(b=>/Confirm|Remove selection/.test(b.textContent)).click();void 0`);
+                await wait(select);
+              }
             }
             const profileCard = "document.querySelector('#settings-panel [aria-label=\"Grok Build · Trusted Local\"]')";
             if (await run(profileCard + " !== null")) {
