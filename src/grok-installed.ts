@@ -178,8 +178,8 @@ export async function measureGrokRelease(raw: unknown, dataDir = config.dataDir)
 }
 
 type Options = Omit<GrokSessionOptions, "identity" | "funding">;
-// The shipping catalog passes no fourth argument and can only select a
-// trial. Only the offline fixture composes a follow-up conversation.
+// The shipping selector permits only the trial. A separately enabled
+// conversation must qualify again under its own Registry subject.
 export async function installedGrokLauncher(options: Options, selection: InstalledGrokSelection, selected: () => boolean, followup?: GrokConversation) {
   const conversation = followup && Object.freeze({ ...followup });
   const mode = conversation?.mode;

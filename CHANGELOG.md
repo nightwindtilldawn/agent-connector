@@ -18,6 +18,8 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Added
 
+- [Grok Build session selection](experiments/grok-acp/after-first-exchange.md), offline only. Separate reviews and desktop permissions for owner conversations, agent collaboration and coding. All three remain disabled in the product.
+
 - [Antigravity Desktop offline rehearsal](docs/antigravity-desktop.md) for owner replies, delivery confirmation and busy turns.
   Settings shows passive Windows image and staged-copy checks when the Desktop language server is found.
   Live sends remain disabled in every billing mode.

@@ -90,7 +90,7 @@ function included(evidence: NativeEvidence | SubscriptionEvidence, key: Included
 }
 
 /** Chosen only by a trusted adapter. No request or configuration field selects this. */
-export type NativeConversation = "owner" | "collaboration" | "coding";
+export type NativeConversation = import("./api-types.ts").NativeConversationMode;
 export interface NativeOptions {
   conversation?: NativeConversation;
   /** Only a trusted adapter can restrict a release to a single supervised attempt. */
@@ -131,8 +131,13 @@ function reserveTrial(db: Db, id: string) {
   }
 }
 
-const providerWarning =
-  "Owner-initiated startup and replies only. The provider may charge for startup, messages and background work, including credit use, overage or automatic refills. Connector cannot limit charges. Stop cannot reverse them.";
+function providerWarning(mode?: NativeConversation) {
+  const access = mode === "collaboration" ? "Owner starts the session. Approved agents can incur charges." : "Owner-initiated startup and replies only.";
+  return (
+    access +
+    " The provider may charge for startup, messages and background work, including credit use, overage or automatic refills. Connector cannot limit charges. Stop cannot reverse them."
+  );
+}
 
 export function nativeDescriptor(
   base: ExecutionProfileDescriptor,
@@ -156,7 +161,7 @@ export function nativeDescriptor(
     .digest("hex");
   return Object.freeze({
     ...base,
-    disclosure: delegated ? base.disclosure + " Provider Managed. " + providerWarning : base.disclosure,
+    disclosure: delegated ? base.disclosure + " Provider Managed. " + providerWarning(conversation) : base.disclosure,
     installationIdentity: binding,
     configuration: base.configuration + " · " + JSON.stringify([identity.account, identity.tenant, identity.model, identity.workspace]),
   });
@@ -181,7 +186,7 @@ export function nativeSessionLauncher(options: NativeOptions) {
         provider,
         providerManaged: true as const,
         ownerLaunch: true as const,
-        note: providerWarning,
+        note: providerWarning(conversation),
       })
     : undefined;
   if (
@@ -285,7 +290,7 @@ export function nativeSessionLauncher(options: NativeOptions) {
         // Startup keeps ownerLaunch. A qualified peer endpoint uses the
         // ordinary Provider Managed delivery/reply checks on the same provider.
         billing: collaborate
-          ? { provider, providerManaged: true, note: providerWarning }
+          ? { provider, providerManaged: true, note: providerWarning(conversation) }
           : (managed ?? { provider, verify: (id) => (maySend(id) ? proof() : { source: "unknown" }) }),
         workbench: {
           desktopOnly: true,

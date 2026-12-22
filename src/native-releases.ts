@@ -9,9 +9,18 @@ import { Billing } from "./billing.ts";
 import type { Db } from "./db.ts";
 import { AuditLog } from "./messaging/audit.ts";
 import type { SessionLauncher } from "./session-launcher.ts";
-import { releaseCatalog, releaseId, releaseQualified, trialPrompt, type InstalledGrokSelection } from "./grok-native-policy.ts";
+import {
+  fingerprint,
+  releaseCatalog,
+  releaseId,
+  releaseProfile,
+  releaseQualified,
+  trialPrompt,
+  trialProtocol,
+  type InstalledGrokSelection,
+} from "./grok-native-policy.ts";
 import type { Registry } from "./registry/registry.ts";
-import { trialUnused } from "./native-session.ts";
+import { trialUnused, type NativeConversation } from "./native-session.ts";
 
 export interface NativeReleases {
   view(): NativeReleaseView;
@@ -29,25 +38,36 @@ export function catalogAt(file: string) {
 }
 const change = z.strictObject({ revision: z.string(), id: z.string().nullable() });
 type Prepared = { launcher: SessionLauncher; valid(): boolean };
+export function selectionId(release: InstalledGrokSelection, mode?: NativeConversation) {
+  const id = releaseId(release);
+  return mode ? fingerprint([trialProtocol, id, mode]) : id;
+}
+type Choice = { release: InstalledGrokSelection; mode?: NativeConversation };
 export function nativeReleases(
   db: Db,
   registry: Registry,
   dataDir: string,
-  prepare: (release: InstalledGrokSelection, current: () => boolean) => Promise<Prepared>,
+  prepare: (release: InstalledGrokSelection, current: () => boolean, mode?: NativeConversation) => Promise<Prepared>,
+  enabled: readonly NativeConversation[] = [],
 ): NativeReleases {
   const file = catalogPath(dataDir);
   const billing = new Billing(db),
     audit = new AuditLog(db);
-  const choices = new Map<string, InstalledGrokSelection>();
+  const choices = new Map<string, Choice>();
+  const catalog: string[] = [];
   let revision = randomUUID(),
     busy = false;
   let error: string | undefined;
-  let active: (Prepared & { id: string; release: InstalledGrokSelection; current(): boolean; revoke(): void }) | undefined;
+  let active: (Prepared & Choice & { id: string; current(): boolean; revoke(): void }) | undefined;
   try {
     for (const entry of catalogAt(file)) {
-      const id = releaseId(entry);
-      if (choices.has(id)) throw Error();
-      choices.set(id, Object.freeze(entry));
+      const release = Object.freeze(entry);
+      catalog.push(releaseId(release));
+      for (const mode of [undefined, ...enabled]) {
+        const id = selectionId(release, mode);
+        if (choices.has(id)) throw Error();
+        choices.set(id, { release, mode });
+      }
     }
   } catch {
     choices.clear();
@@ -55,7 +75,7 @@ export function nativeReleases(
   }
   const snapshot = () => {
     try {
-      return catalogAt(file).map(releaseId).join(",") === Array.from(choices.keys()).join(",");
+      return catalogAt(file).map(releaseId).join(",") === catalog.join(",");
     } catch {
       return false;
     }
@@ -71,7 +91,7 @@ export function nativeReleases(
         account,
         tenant,
         expires,
-        trialPrompt,
+        ...(active.mode ? { mode: active.mode } : { trialPrompt }),
         current: active.current(),
         billingReady: billing.providerReady("grok", active.launcher.billing),
       };
@@ -83,10 +103,11 @@ export function nativeReleases(
         revision,
         selected: active?.id ?? null,
         error: error ?? (!same ? "Release configuration changed. Restart the engine to load the new qualifications." : undefined),
-        choices: Array.from(choices, ([id, r]) => {
+        choices: Array.from(choices, ([id, { release: r, mode }]) => {
           const { version, model, installation, build, workspace, account, tenant, expires } = r;
           return {
             id,
+            ...(mode && { mode }),
             version,
             model,
             installation,
@@ -95,7 +116,7 @@ export function nativeReleases(
             account,
             tenant,
             expires,
-            qualified: same && (active?.id === id ? active.current() : trialUnused(db, id) && releaseQualified(registry, r)),
+            qualified: same && (active?.id === id ? active.current() : (!!mode || trialUnused(db, id)) && releaseQualified(registry, r, mode)),
           };
         }),
       };
@@ -122,21 +143,23 @@ export function nativeReleases(
           audit.record({ kind: "user" }, "native-release", previous, "removed");
           return;
         }
-        const release = choices.get(id);
-        if (active || !release || !snapshot() || !trialUnused(db, id) || !releaseQualified(registry, release))
+        const choice = choices.get(id);
+        if (active || !choice || !snapshot() || (!choice.mode && !trialUnused(db, id)) || !releaseQualified(registry, choice.release, choice.mode))
           throw Error("Choose a qualified release after removing any current selection.");
+        const { release, mode } = choice;
         let valid = true,
           prepared: Prepared | undefined;
-        const current = () => (valid &&= snapshot() && releaseQualified(registry, release) && (!prepared || prepared.valid()));
+        const current = () => (valid &&= snapshot() && releaseQualified(registry, release, mode) && (!prepared || prepared.valid()));
         try {
-          prepared = await prepare(release, current);
-          if (!current()) throw Error();
+          prepared = await prepare(release, current, mode);
+          if (!current() || prepared.launcher.info.id !== releaseProfile(release, mode).base.id) throw Error();
           audit.record({ kind: "user" }, "native-release", id, "selected");
           active = {
             ...prepared,
             id,
             release,
-            current: () => current() && (trialUnused(db, id) || !!prepared?.launcher.view(true).session),
+            mode,
+            current: () => current() && (!!mode || trialUnused(db, id) || !!prepared?.launcher.view(true).session),
             revoke() {
               valid = false;
             },

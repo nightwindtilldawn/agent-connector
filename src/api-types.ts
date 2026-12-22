@@ -120,12 +120,14 @@ export interface LauncherInfo {
   help: string;
 }
 
+export type NativeConversationMode = "owner" | "collaboration" | "coding";
 export interface NativeReleaseView {
   provider: string;
   revision: string;
   selected: string | null;
   choices: Array<{
     id: string;
+    mode?: NativeConversationMode;
     version: string;
     model: string;
     installation: string;
@@ -149,6 +151,7 @@ export interface LauncherView extends LauncherInfo {
     billingReady: boolean;
     current: boolean;
     trialPrompt?: string;
+    mode?: NativeConversationMode;
   };
   profile?: import("./execution-profile-types.ts").ExecutionProfileView;
   recovery?: { workspace: string; token: string; kind?: "gracefulRecovery" | "crashRecovery" };

@@ -14,7 +14,8 @@ import { AuditLog } from "../src/messaging/audit.ts";
 import { fileSha256 } from "../src/knowledge/qualified-builds.ts";
 import { Integrations } from "../src/messaging/integration.ts";
 import { prepareRelease, recordRelease } from "../src/native-qualification.ts";
-import { catalogPath, nativeReleases } from "../src/native-releases.ts";
+import { catalogPath, nativeReleases, selectionId } from "../src/native-releases.ts";
+import { Requests } from "../src/requests.ts";
 import { Registry } from "../src/registry/registry.ts";
 import { LaunchSlot } from "../src/session-launcher.ts";
 
@@ -65,8 +66,91 @@ async function setup(t: TestContext) {
   return { input, preview, report, record, load, registry, login, path, db, options };
 }
 
+const modes = ["owner", "collaboration", "coding"] as const;
+for (const mode of modes) {
+  test(`${mode} needs an independent review, an enabled selector and separate desktop consent`, windows, async (t) => {
+    const f = await setup(t);
+    await f.record();
+    const preview = await prepareRelease(f.input, mode);
+    const { id, release } = preview;
+    assert.notEqual(id, f.report.id);
+    assert.equal(preview.mode, mode);
+    const results = Object.fromEntries(Object.keys(preview.results).map((op) => [op, { passed: true, evidence: "offline-" + op }]));
+    const report = { ...preview, results, firstExchange: "synthetic reference", reviewer: "independent", reviewedAt: Date.now() - 100 };
+    await assert.rejects(f.record({ ...report, firstExchange: " " }));
+    await assert.rejects(f.record({ ...report, id: f.report.id }));
+    await assert.rejects(f.record({ ...report, mode: mode === "owner" ? "coding" : "owner" }));
+    await assert.rejects(f.record({ ...report, results: { ...results, cleanup: undefined } }));
+    if (mode === "collaboration") await assert.rejects(f.record({ ...report, results: f.report.results }));
+    const dataDir = config.dataDir;
+    f.options.integrations = new Integrations({ billing: new Billing(f.db), ownerOf: () => undefined });
+    const controller = nativeReleases(
+      f.db,
+      f.registry,
+      dataDir,
+      (r, current, selected) => installedGrokLauncher(f.options, r, current, selected && { mode: selected, dataDir, requests: new Requests() }),
+      modes,
+    );
+    const select = (choice: string | null) => controller.change({ revision: controller.view().revision, id: choice });
+    await assert.rejects(select(id));
+    assert.equal(controller.view().choices.filter((c) => c.qualified).length, 1);
+    new AuditLog(f.db).record({ kind: "user" }, "native-trial", f.report.id, "consumed");
+    await f.record(report);
+    assert.deepEqual(
+      controller
+        .view()
+        .choices.filter((c) => c.qualified)
+        .map((c) => c.id),
+      [id],
+    );
+    const shipping = f.load();
+    assert.deepEqual(
+      shipping.view().choices.map((c) => c.id),
+      [f.report.id],
+    );
+    await assert.rejects(shipping.change({ revision: shipping.view().revision, id }));
+    await assert.rejects(shipping.change({ revision: shipping.view().revision, id: f.report.id, mode }));
+    const wrong = nativeReleases(f.db, f.registry, dataDir, (r, current) => installedGrokLauncher(f.options, r, current), modes);
+    await assert.rejects(wrong.change({ revision: wrong.view().revision, id }));
+    await select(id);
+    assert.equal(controller.status()?.mode, mode);
+    assert.equal(controller.status()?.trialPrompt, undefined);
+    assert.equal(controller.status()?.billingReady, false);
+    const launcher = controller.active()!;
+    const profile = launcher.view(true).profile!;
+    assert.equal(profile.consented, false);
+    assert.equal(profile.disclosure.includes("Owner-initiated startup and replies only"), mode !== "collaboration");
+    assert.equal(profile.disclosure.includes("Approved agents can incur charges"), mode === "collaboration");
+    assert.equal(profile.id, releaseProfile(release, mode).descriptor.id);
+    const consent = (collaboration: boolean) =>
+      launcher.decide({
+        revision: launcher.view(true).profile!.revision!,
+        accept: true,
+        options: { collaboration, gracefulRecovery: false, crashRecovery: false },
+      });
+    await assert.rejects(consent(mode !== "collaboration"));
+    await consent(mode === "collaboration");
+    assert.equal(controller.status()?.current, true);
+    await select(null);
+    assert.equal(launcher.view(true).profile?.consented, false);
+    await select(id);
+    assert.equal(controller.active()!.view(true).profile?.consented, false);
+    const renewed = { ...release, expires: release.expires + 5000 };
+    const changed = { ...report, release: renewed, reviewedAt: Date.now(), id: selectionId(renewed, mode) };
+    await assert.rejects(f.record(changed));
+    await f.record({ ...changed, results: { ...results, cancel: { passed: false, evidence: "withdrawn" } } });
+    assert.equal(controller.status()?.current, false);
+    await select(null);
+    await assert.rejects(select(id));
+    assert.equal(trialUnused(f.db, f.report.id), false);
+    assert.equal(releaseQualified(f.registry, release), true);
+    assert.equal(f.load().view().choices[0].id, f.report.id);
+  });
+}
+
 test("preparation grants nothing and a catalog cannot self-certify an installation", windows, async (t) => {
   const f = await setup(t);
+  await assert.rejects(prepareRelease(f.input, "unknown"));
   assert.deepEqual(f.load().view().choices, []);
   await assert.rejects(f.record(f.preview));
   await assert.rejects(f.record({ ...f.report, protocol: undefined }));
