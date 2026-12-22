@@ -561,6 +561,10 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Fixed
 
+- The disabled Grok coding mode now recognizes the edit messages Unified 2.0.15 really sends and stays open after a
+  declined edit. An [offline check](experiments/grok-acp/after-first-exchange.md#what-the-real-client-does) runs it against
+  the real client. Nothing was enabled.
+
 - CI starts Windows PowerShell once before the tests. Its slow first start could fail an unrelated folder test.
 
 - The dedicated Grok profile now has to make the client ask before file, shell and MCP calls, and has to switch off scripts,

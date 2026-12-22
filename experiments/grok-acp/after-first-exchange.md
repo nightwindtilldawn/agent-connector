@@ -35,6 +35,28 @@ The [native job](../../src/grok-native-process.ts) runs the [compiled test respo
 
 The adapter checks the announced tool ID, bound turn, permission payload and current file identity before a one-time decision. It closes on tool progress without a grant, including updates without a status, while a card waits or after denial. At turn end or cancellation it rechecks the file identity, modification time and size of every announced edit without a grant. A mismatch closes the connection and discards the current claimed answer. Inspect the workspace and stop qualification on either failure.
 
-**Detection only.** Trusted Local gives the executable the Windows account's access. These checks cannot block or undo writes. They can miss unannounced files, changes before the first observation or after the last, and edits that preserve all measured metadata. An unrelated writer can also trigger the check. The synthetic edit format and the effect of [native tool flags](https://docs.grok.com/build/cli/reference) remain assumptions. Do not enable shell execution, persistent tool grants, recovery or combined peer-driven edits under these decisions.
+**Detection only.** Trusted Local gives the executable the Windows account's access. These checks cannot block or undo writes. They can miss unannounced files, changes before the first observation or after the last, and edits that preserve all measured metadata. An unrelated writer can also trigger the check. The edit messages now follow the real client, as described below. [Native tool flags](https://docs.grok.com/build/cli/reference) have no effect in Unified 2.0.15. Do not enable shell execution, persistent tool grants, recovery or combined peer-driven edits under these decisions.
+
+### What the real client does
+
+Measured offline on 22 December 2026 with Unified 2.0.15 (`7e3a8ac9…`), a scripted local model and generated files:
+
+```powershell
+node experiments/grok-acp/coding-check.mjs <absolute-path-to-grok.exe>
+```
+
+| Model asks to | Approval card | Session | File |
+| --- | --- | --- | --- |
+| Replace one match, owner allows | Yes | Stays open | Changed once |
+| Replace one match, owner declines | Yes | Stays open | Unchanged |
+| Replace every match | No | Closed | Unchanged |
+| Write a new file | No | Closed | Unchanged |
+| Read a workspace file | No | Closed | Unchanged |
+
+The earlier adapter expected a format that this client never sends, so the first real edit would have closed the session. The client also ignores `--tools Edit` and offers the model 22 tools. It asks before a write, edit or delete. It does **not** ask before reading a file outside the workspace, or before some read-only shell commands such as `cat` and `whoami`. The adapter closes the session when it sees either, which can be too late to prevent it.
+
+Models normally read a file before editing it and may update a to-do list. Both still end the session. Deciding whether to permit workspace reads is an owner decision before coding mode is useful. The same measurement has not been made for collaboration messages.
+
+This check answers the cached login step itself and uses a custom local model. It does not qualify the signed-in client. Client startup is slow on a busy computer. Opening a session once took 17 seconds, beyond the 15-second limit, while other software used the whole processor.
 
 Before a future release, independently review the integrated tree. Verify each selected contract on the actual client under separate authorization. Then extend the existing qualification importer, release selector and shared Settings disclosures to expose only the approved configuration. Keep the single-attempt ID and immutable prompt unchanged. Never substitute a successful synthetic check or another account's history for installation-specific evidence.
