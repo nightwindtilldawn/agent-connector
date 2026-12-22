@@ -561,6 +561,9 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Fixed
 
+- The disabled Grok coding mode can now [read ordinary workspace files](experiments/grok-acp/after-first-exchange.md#workspace-reads)
+  and show its to-do list. Other paths are declined before they are read. Every edit still needs its own approval.
+
 - The disabled Grok coding mode now recognizes the edit messages Unified 2.0.15 really sends and stays open after a
   declined edit. An [offline check](experiments/grok-acp/after-first-exchange.md#what-the-real-client-does) runs it against
   the real client. Nothing was enabled.

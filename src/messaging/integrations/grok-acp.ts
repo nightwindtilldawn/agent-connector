@@ -16,7 +16,7 @@ import type { AgentIntegration, Delivery, Eligibility, SessionInfo } from "../in
 import { canonicalPath } from "../projects.ts";
 import { addPlanReport, PLAN_LIMITS, planArguments } from "../../plan-reports.ts";
 
-import { readPath, readIdentity } from "./grok-read.ts";
+import { nativeRead, readPath, readIdentity, workspaceRead } from "./grok-read.ts";
 import { AuditLog } from "../audit.ts";
 import { Journal } from "../journal.ts";
 import type { Principal } from "../principal.ts";
@@ -26,6 +26,9 @@ export const HOSTED_BLOCK = "Offline connection check only. Hosted billing canno
 const AGENT = "grok-acp";
 const peerTools = ["whoami", "list_sessions", "send_message", "get_replies", "publish_plan"] as const;
 const FRAME_LIMIT = 256 * 1024;
+/** A coding read repeats the file about four times in one message. */
+const CODING_FRAME_LIMIT = 8 * 1024 * 1024;
+const MAX_READS = 64;
 const RECENT_RECEIPTS = 128;
 const CLOSED = "The managed Grok session is closed.";
 const BUSY = "The managed Grok session is in a turn.";
@@ -89,6 +92,22 @@ function editReport(update: Record<string, unknown>, edit: SingleEdit, state: Ed
   if (rawOutput === undefined) return true;
   const applied = object(object(rawOutput)?.EditsApplied);
   return applied?.old_string === edit.old_string && applied.new_string === edit.new_string && applied.absolute_path === edit.file_path;
+}
+
+/** The client's to-do list. It never asks, touches no file and arrives separately as a plan. */
+function planUpdate(update: Record<string, unknown>) {
+  const tool = object(object(update._meta)?.["x.ai/tool"]);
+  const { merge: _merge, todos, variant = "TodoWrite", ...rest } = object(update.rawInput) ?? {};
+  return (
+    tool?.version === 1 &&
+    tool.namespace === "grok_build" &&
+    tool.name === "todo_write" &&
+    tool.kind === "plan" &&
+    (update.title === "todo_write" || update.title === "Updating plan") &&
+    variant === "TodoWrite" &&
+    Array.isArray(todos) &&
+    !Object.keys(rest).length
+  );
 }
 
 // Compare the announced call, private permission request and final owner
@@ -160,14 +179,14 @@ class AcpPipe {
   onClosed?: () => void;
   private readonly input: Writable;
 
-  constructor(input: Writable, output: Readable) {
+  constructor(input: Writable, output: Readable, frameLimit = FRAME_LIMIT) {
     this.input = input;
     output.on("data", (chunk: Buffer) => {
       if (this.closed) return;
       for (let start = 0; start < chunk.length && !this.closed; ) {
         const newline = chunk.indexOf(10, start);
         const part = chunk.subarray(start, newline < 0 ? chunk.length : newline);
-        if (this.frame.length + part.length > FRAME_LIMIT) {
+        if (this.frame.length + part.length > frameLimit) {
           this.close();
           return;
         }
@@ -364,7 +383,7 @@ async function connect(options: GrokOptions, offline: boolean): Promise<{ integr
   const saved = options.recover;
   if (saved && saved.workspace !== workspace) throw Error("The saved Grok workspace changed.");
   const family = saved?.family ?? randomUUID();
-  const pipe = new AcpPipe(options.input, options.output);
+  const pipe = new AcpPipe(options.input, options.output, conversation === "coding" ? CODING_FRAME_LIMIT : FRAME_LIMIT);
   let remoteId: string | undefined;
   let initializedOnly = false;
   let loading = false;
@@ -457,11 +476,35 @@ async function connect(options: GrokOptions, offline: boolean): Promise<{ integr
   let historyMessage: string | undefined;
   let clippedReplay = false;
   const announced = new Map<string, { shape: string; rawInput: unknown; state: EditState }>();
+  // Reads need no card, but the client must ask and Connector must have allowed the file first.
+  const fileReads = new Map<string, { shape: string; state: "announced" | "granted" | "denied" | "done" }>();
+  const planUpdates = new Set<string>();
+  const known = (id: string) => announced.has(id) || fileReads.has(id) || planUpdates.has(id);
+  let answerPart = 0;
+  const answerId = () => "answer:" + active?.promptId + (answerPart ? ":" + answerPart : "");
+  function forgetTools() {
+    announced.clear();
+    fileReads.clear();
+    planUpdates.clear();
+    answerPart = 0;
+  }
+  /** False when the client's report does not follow from what Connector allowed. */
+  function readReport(read: { shape: string; state: string }, update: Record<string, unknown>) {
+    if (nativeRead(update)?.shape !== read.shape) return false;
+    if (update.status === undefined) return read.state === "announced" && update.rawOutput === undefined && update.content === undefined;
+    if (update.status === "in_progress") return read.state === "granted" && update.rawOutput === undefined;
+    // A failed read without output disclosed nothing, whether or not it was allowed.
+    if (update.status === "failed" ? update.rawOutput !== undefined || read.state === "done" : update.status !== "completed" || read.state !== "granted")
+      return false;
+    read.state = "done";
+    return true;
+  }
   function rejectTool(reason: string) {
     // Trusted Local cannot prevent a native side effect. Do not retain a claimed success, whether
     // it came before or after the report, or return this connection to the idle pool.
     const claimed = active && "answer:" + active.promptId;
-    for (let i = transcript.length - 1; claimed && i >= 0; i--) if (transcript[i].id === claimed) transcript.splice(i, 1);
+    for (let i = transcript.length - 1; claimed && i >= 0; i--)
+      if (transcript[i].id === claimed || transcript[i].id.startsWith(claimed + ":")) transcript.splice(i, 1);
     expire(reason);
   }
   const unapprovedTool = () => rejectTool("Native tool activity without approval. Inspect the workspace before continuing.");
@@ -497,9 +540,29 @@ async function connect(options: GrokOptions, offline: boolean): Promise<{ integr
           !id
         )
           return rejectTool("Unexpected native tool.");
+        if (conversation === "coding") {
+          const isNew = update.sessionUpdate === "tool_call";
+          if (planUpdates.has(id) || (isNew && !known(id) && planUpdates.size < MAX_READS && planUpdate(update))) {
+            if (!planUpdate(update)) return rejectTool("Unknown or changed native tool.");
+            planUpdates.add(id);
+            return;
+          }
+          const read = fileReads.get(id);
+          if (read) {
+            if (isNew || !readReport(read, update))
+              return rejectTool("Grok read a file without permission or changed a read. Its contents may already have been sent.");
+            return;
+          }
+          const started = isNew && !known(id) ? nativeRead(update) : undefined;
+          if (started) {
+            if (fileReads.size >= MAX_READS || update.status !== undefined || update.rawOutput !== undefined) return rejectTool("Unqualified native tool.");
+            fileReads.set(id, { shape: started.shape, state: "announced" });
+            return;
+          }
+        }
         if (update.sessionUpdate === "tool_call") {
           const shape = approvedShape(conversation, workspace, update);
-          if (!shape || announced.has(id) || announced.size >= 16) return rejectTool("Unqualified native tool.");
+          if (!shape || known(id) || announced.size >= 16) return rejectTool("Unqualified native tool.");
           if (update.status !== undefined && update.status !== "pending") return unapprovedTool();
           announced.set(id, { shape, rawInput: update.rawInput, state: "announced" });
         } else {
@@ -616,7 +679,7 @@ async function connect(options: GrokOptions, offline: boolean): Promise<{ integr
         if (options.installedTrial) ambiguousOutput = true;
         return;
       }
-      const id = "answer:" + active.promptId;
+      const id = answerId();
       const last = transcript.at(-1);
       // Never accept a prefix if the retained transcript clipped a suffix.
       if (options.installedTrial && (last?.id === id ? (last.text?.length ?? 0) : 0) + content.text.length > 32000) ambiguousOutput = true;
@@ -669,7 +732,7 @@ async function connect(options: GrokOptions, offline: boolean): Promise<{ integr
     clearTimeout(windowTimer);
     grants.clear();
     reads.clear();
-    announced.clear();
+    forgetTools();
     abortCheck?.();
     withdraw();
     if (stop?.status.state === "waiting") stop.status = { state: "refused", reason: CLOSED };
@@ -680,13 +743,14 @@ async function connect(options: GrokOptions, offline: boolean): Promise<{ integr
     if (!live() || !remoteId) return false;
     const params = object(raw);
     const call = object(params?.toolCall);
+    const read = conversation === "coding" && typeof call?.toolCallId === "string" ? fileReads.get(call.toolCallId) : undefined;
     if (
       !active ||
       expired() ||
       stop?.status.state === "waiting" ||
       !pipe.waiting ||
       !options.requests ||
-      permission ||
+      (permission && !read) ||
       !params ||
       params.sessionId !== remoteId ||
       (object(params._meta)?.promptId !== undefined && object(params._meta)?.promptId !== active.promptId) ||
@@ -700,6 +764,24 @@ async function connect(options: GrokOptions, offline: boolean): Promise<{ integr
     if (once.length !== 1 || typeof once[0]?.optionId !== "string" || choices.filter((v) => v?.optionId === once[0]?.optionId).length !== 1) return false;
     const optionId = once[0].optionId;
     if (!optionId.trim()) return false;
+    if (read) {
+      const asked = nativeRead(call);
+      if (!asked || asked.shape !== read.shape || read.state !== "announced" || object(call._meta)?.["x.ai/requestingSessionId"] !== remoteId) return false;
+      const allowed = workspaceRead(workspace, asked.file);
+      read.state = allowed ? "granted" : "denied";
+      audit.record({ kind: "system", component: "grok-acp" }, "session-read", info.sessionId, allowed ? "allowed-once" : "declined");
+      append({ id: "read:" + randomUUID(), role: "tool", at: Date.now(), tool: { name: "Read", input: JSON.stringify({ path: asked.file }) } });
+      if (!allowed)
+        append({
+          id: "read:" + randomUUID(),
+          role: "tool",
+          at: Date.now(),
+          text: "Declined. Grok may read ordinary files up to 1 MB in this workspace. Links, hidden files and files that look like secrets are excluded.",
+        });
+      answerPart++;
+      answer(allowed ? { outcome: { outcome: "selected", optionId } } : { outcome: { outcome: "cancelled" } });
+      return true;
+    }
     const promptId = active.promptId;
     if (call.rawInput === undefined && call.content === undefined) return false;
     const detail = JSON.stringify(call.rawInput ?? call.content ?? {});
@@ -841,7 +923,7 @@ async function connect(options: GrokOptions, offline: boolean): Promise<{ integr
       if (active) return { state: "refused", reason: BUSY };
       if (conversation && (!message.text.trim() || message.text.length > 32000 || /^\s*[/@!]/.test(message.text) || message.text.includes("\0")))
         return { state: "refused", reason: "Unsupported native input." };
-      announced.clear();
+      forgetTools();
       active = { messageId: message.id, promptId: randomUUID(), responses: 0, until: Date.now() + (options.windowMs ?? 30 * 60_000) };
       reads.clear();
       armWindow(active.until);
@@ -914,7 +996,7 @@ async function connect(options: GrokOptions, offline: boolean): Promise<{ integr
                 const expected = options.installedTrial.expectedReply;
                 const matches = answer?.text?.startsWith(expected) && !/[^ \t\r\n]/.test(answer.text.slice(expected.length));
                 trialOutcome =
-                  !ambiguousOutput && !cancelling && answer?.id === "answer:" + active?.promptId && matches
+                  !ambiguousOutput && !cancelling && answer?.id === answerId() && matches
                     ? "Grok returned the expected text and ended the turn. Close the session and verify cleanup."
                     : "Grok response incomplete or unexpected. Do not retry. Close the session and verify cleanup.";
               }
@@ -931,7 +1013,7 @@ async function connect(options: GrokOptions, offline: boolean): Promise<{ integr
         )
         .finally(() => {
           clearTimeout(windowTimer);
-          announced.clear();
+          forgetTools();
           withdraw();
           if (stop?.status.state === "waiting") stop.status = { state: "refused", reason: "The turn finished before cancellation." };
           active = undefined;

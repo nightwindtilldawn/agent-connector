@@ -101,6 +101,52 @@ static class NativeAcp {
         Update(prompt,new {sessionUpdate="tool_call_update",toolCallId="call1",status="failed",_meta=new {toolNotRun="cancelled"}});
         return false;
     }
+    static Map ReadTool(string path) {
+        var tool=new Map {{"version",1},{"name","read_file"},{"kind","read"},{"namespace","grok_build"},{"label","Read"},{"read_only",true}};
+        if (path!=null) tool["input"]=new {path};
+        return new Map {{"x.ai/tool",tool},{"x.ai/requestingSessionId",Session}};
+    }
+    // mode: ask, unasked, ignore-refusal, other-path, foreign or twice.
+    static bool Read(object prompt, string mode, string path) {
+        Update(prompt,new {sessionUpdate="tool_call",toolCallId="read1",title="read_file",rawInput=new {target_file=path},_meta=ReadTool(null)});
+        string title="Read `"+path+"`";
+        Update(prompt,new {sessionUpdate="tool_call_update",toolCallId="read1",kind="read",title,locations=new[] {new {path}},
+            rawInput=new {variant="ReadFile",target_file=path},_meta=ReadTool(path)});
+        bool allowed=mode=="unasked";
+        if (!allowed) {
+            string asked=mode=="other-path"?"other.txt":path;
+            var meta=ReadTool(asked);
+            if (mode=="foreign") meta["x.ai/requestingSessionId"]="22345678-1234-4234-8234-123456789abc";
+            Write(new {jsonrpc="2.0",method="session/request_permission",id="read",@params=new {sessionId=Session,
+                toolCall=new {toolCallId="read1",kind="read",title="Read `"+asked+"`",rawInput=new {variant="ReadFile",target_file=asked},_meta=meta},
+                options=new[] {new {kind="allow_always",optionId="always-allow"},new {kind="allow_once",optionId="allow-once"},
+                    new {kind="reject_once",optionId="reject-once"}}}});
+            var outcome=(Map)((Map)((Map)Json.DeserializeObject(Console.ReadLine()))["result"])["outcome"];
+            allowed=(string)outcome["outcome"]=="selected";
+            if (allowed && (string)outcome["optionId"]!="allow-once") throw new Exception("standing grant");
+            if (mode=="ignore-refusal") allowed=true;
+        }
+        var update=new Map {{"sessionUpdate","tool_call_update"},{"toolCallId","read1"},{"kind","read"},{"title",title},
+            {"rawInput",new {target_file=path}},{"_meta",ReadTool(null)}};
+        string full=Path.Combine(Environment.CurrentDirectory,path);
+        if (allowed && (File.Exists(full) || mode!="ask")) {
+            string text=mode=="ask"?File.ReadAllText(full):"synthetic";
+            update["status"]="completed";
+            update["content"]=new[] {new {type="content",content=new {type="text",text}}};
+            update["rawOutput"]=new {type="ReadFile",FileContent=new {content=text,content_concise=text,absolute_path=full,raw_output=text}};
+        } else update["status"]="failed";
+        Update(prompt,update);
+        if (mode=="twice") Update(prompt,update);
+        return allowed;
+    }
+    static void Todo(object prompt, string shown) {
+        var todos=new[] {new {id="1",content="Read the file",status="in_progress"}};
+        var meta=new Map {{"x.ai/tool",new {version=1,name="todo_write",kind="plan",@namespace="grok_build",label="Plan",read_only=false}}};
+        Update(prompt,new {sessionUpdate="tool_call",toolCallId="todo1",title="todo_write",rawInput=new {merge=false,todos},_meta=meta});
+        Update(prompt,new {sessionUpdate="tool_call_update",toolCallId="todo1",kind="think",title=shown,rawInput=new {variant="TodoWrite",merge=false,todos},_meta=meta});
+        Update(prompt,new {sessionUpdate="tool_call_update",toolCallId="todo1",status="completed",title=shown,rawInput=new {merge=false,todos},_meta=meta});
+        Update(prompt,new {sessionUpdate="plan",entries=new[] {new {content="Read the file",priority="medium",status="in_progress"}}});
+    }
     static int Main(string[] args) {
         try {
             Console.OutputEncoding = new UTF8Encoding(false);
@@ -196,10 +242,26 @@ static class NativeAcp {
                         Reply(id,new {stopReason="end_turn"});
                         continue;
                     }
+                    var read=((string)part["text"]).Split('|');
+                    if (coding && read[0]=="read") {
+                        Chunk(promptId,"looking");
+                        if (!Read(promptId,read[1],read[2])) {
+                            Reply(id,new {stopReason="cancelled"});
+                            continue;
+                        }
+                        Chunk(promptId,"read done");
+                        Reply(id,new {stopReason="end_turn"});
+                        continue;
+                    }
                     // "early:" sends the claimed success before the contradictory report.
                     bool early=((string)part["text"]).StartsWith("early:");
                     string request=early?((string)part["text"]).Substring(6):(string)part["text"];
                     switch (request) {
+                        case "todo": case "todo-changed":
+                            if (!coding) return 18;
+                            Todo(promptId,(string)part["text"]=="todo"?"Updating plan":"Shell");
+                            Chunk(promptId,"planned");
+                            break;
                         case "outside":
                             if (!coding) return 18;
                             var outside=Path.Combine(Environment.CurrentDirectory,"..","other.js");
