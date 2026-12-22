@@ -128,6 +128,27 @@ function approvedShape(mode: NativeConversation, workspace: string, call: Record
   return editShape(workspace, edit);
 }
 
+/**
+ * The client's answer to a cached sign-in. An xAI login gets an empty one. A
+ * Cursor login must be confirmed as a personal account, because a team's login
+ * or a gated account could change who pays: an empty answer says nothing about
+ * that. The answer includes an email address and is not kept.
+ */
+function signedIn(result: unknown, route: "cursor" | "xai") {
+  const answer = result === null ? {} : object(result);
+  if (!answer) return false;
+  if (route === "xai") return Object.keys(answer).length === 0;
+  const facts = object(answer._meta);
+  return (
+    Object.keys(answer).length === 1 &&
+    facts?.auth_mode === "Oidc" &&
+    facts.is_team_principal === false &&
+    facts.is_organization_principal === false &&
+    facts.team_id === null &&
+    facts.gate === null
+  );
+}
+
 interface Pending {
   id: number;
   timer: ReturnType<typeof setTimeout>;
@@ -303,6 +324,8 @@ interface GrokOptions {
   supervised?: (nativeId?: string) => boolean;
   /** The installed one-shot profile alone uses the native cached login. */
   installedTrial?: { expectedReply: string };
+  /** Whose cached login the adapter admitted. Absent: xAI's, which is answered with nothing. */
+  signIn?: "cursor" | "xai";
   conversation?: NativeConversation;
 }
 
@@ -553,6 +576,9 @@ async function connect(options: GrokOptions, offline: boolean): Promise<{ integr
         }
         return;
       }
+      // With a Cursor login, build 2.0.15 ignores every configured retry limit.
+      // It reports a retry before sending it, so close at the first report.
+      if (update?.sessionUpdate === "retry_state") return expire("The request failed. Connector closed Grok before it could keep resending the prompt.");
       if (update?.sessionUpdate === "config_option_update" || update?.sessionUpdate === "current_mode_update") {
         return rejectTool("The supervised configuration changed or attempted tool use.");
       }
@@ -1093,11 +1119,9 @@ async function connect(options: GrokOptions, offline: boolean): Promise<{ integr
       const methods = initialized.authMethods;
       if (!Array.isArray(methods) || methods.filter((m) => object(m)?.id === "cached_token").length !== 1 || !authorized())
         throw Error("Native login unavailable.");
-      // Only void success (null or an empty object) is supported. The pipe
-      // rejects RPC errors and missing results before returning here.
+      // The pipe rejects RPC errors and missing results before returning here.
       const result = await pipe.call("authenticate", { methodId: "cached_token", _meta: { headless: true } }, 15000);
-      const auth = result === null ? {} : object(result);
-      if (!auth || Object.keys(auth).length || !authorized()) throw Error("Native authentication unconfirmed.");
+      if (!signedIn(result, options.signIn ?? "xai") || !authorized()) throw Error("Native authentication unconfirmed.");
     }
     const params = { cwd: workspace, mcpServers: relay ? [relay.server] : [] };
     loading = !!saved;
