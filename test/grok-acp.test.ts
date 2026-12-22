@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { test, type TestContext } from "node:test";
 import { setImmediate } from "node:timers/promises";
-import { managedGrokSession, scriptedGrokSession } from "../src/messaging/integrations/grok-acp.ts";
+import { managedGrokSession, scriptedGrokSession, supervisedGrokSession } from "../src/messaging/integrations/grok-acp.ts";
 import { claimPrepaidConfirmation, PREPAID_REASON, type PremiumCheck } from "../src/grok-prepaid.ts";
 import { Requests } from "../src/requests.ts";
 import { once } from "node:events";
@@ -23,6 +23,42 @@ import { Projects } from "../src/messaging/projects.ts";
 import { planReports } from "../src/plan-reports.ts";
 
 const REMOTE = "vendor-session";
+
+test("withdrawing authority during cached authentication prevents session creation even on a successful response", async (t) => {
+  const db = openDb(":memory:");
+  t.after(() => db.close());
+  const input = new PassThrough(),
+    output = new PassThrough();
+  const sent: string[] = [];
+  let authorized = true;
+  input.on("data", (chunk) => {
+    const { method, id } = JSON.parse(chunk.toString());
+    sent.push(method);
+    const reply = (result: object) => output.write(JSON.stringify({ jsonrpc: "2.0", id, result }) + "\n");
+    if (method === "initialize") reply({ protocolVersion: 1, authMethods: [{ id: "cached_token" }] });
+    else if (method === "authenticate") {
+      queueMicrotask(() => {
+        authorized = false;
+        reply({});
+      });
+    } else reply({});
+  });
+  await assert.rejects(
+    supervisedGrokSession({
+      db,
+      input,
+      output,
+      workspace: process.cwd(),
+      expectedModel: "grok-4.7",
+      installedTrial: { expectedReply: "AC_GROK_OK_01" },
+      signal: new AbortController().signal,
+      disconnected: () => {},
+      supervised: () => authorized,
+    }),
+    /authentication unconfirmed/,
+  );
+  assert.deepEqual(sent, ["initialize", "authenticate"]);
+});
 
 test("Workbench sends only initialize, even without the billing wrapper and with a permissive preflight", async (t) => {
   const db = openDb(":memory:");

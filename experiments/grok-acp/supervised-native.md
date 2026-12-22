@@ -86,7 +86,7 @@ The operator writes five observations to the existing Registry and a candidate t
 
 ## Desktop owner
 
-Success requires the exact assistant text `AC_GROK_OK_01` in the new session **and** the footer confirming the expected text and completed turn. Missing or unrelated chunks, a cancellation, a partial response or an unconfirmed completion leave the exchange unverified. No success message establishes cleanup or final cost.
+Success requires a single assistant answer `AC_GROK_OK_01` in the new session **and** the footer confirming the expected text and completed turn. Only trailing ASCII spaces, tabs, CR and LF are ignored for comparison. The transcript retains them. Clipping, missing output, chunks from another prompt or session, cancellation or an unconfirmed completion leave the exchange unverified. No success message establishes cleanup or final cost.
 
 1. Start the test engine. In **Settings → Agents → Grok Build · Trusted Local setup**, verify version, digest, location, model, account, tenant, workspace and expiry. **Select release** rechecks the files. It cannot start the client. Do not use the AppContainer or offline diagnostic card.
 2. With separate owner approval only, in **Usage & Billing** open Grok, disable inheritance, choose **Provider Managed**, acknowledge possible additional charges and save the Grok override. Verify its saved state. Claude Code and Codex permissions do not count.
@@ -97,6 +97,8 @@ Success requires the exact assistant text `AC_GROK_OK_01` in the new session **a
 For another model, upgraded binary, replaced directory, refreshed login or new account, remove the selection and repeat measurement and independent qualification. A changed expiry requires a fresh review too. A later denial for the same binding supersedes the old evidence. Compatible releases need no source change. A changed login format, incompatible ACP or unsupported model syntax needs review before support can be extended.
 
 ## Mandatory cleanup on every exit
+
+Before login, have the owner record a private baseline of the dashboard's active sessions. The [Grok sessions guide](https://docs.grok.com/build/agents-window/security/sessions) documents revocation of an individual row. It does not establish how this login will appear or independently prove refresh access has ended. Match the new session against the baseline before startup. Revoke only that row on exit and verify the result. Never use account-wide sign-out. Unresolved targeting or refresh revocation keeps cleanup incomplete.
 
 **Qualification remains incomplete until cleanup is verified.** Start this checklist at the first preparation step, even for an offline run. Use it on success, refusal, failed sign-in, cancellation, timeout, crash and abandonment. If interrupted, resume cleanup before doing anything else. Never retry a prompt or start a new session to verify revocation.
 

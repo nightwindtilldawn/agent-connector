@@ -377,7 +377,17 @@ async function connect(options: GrokOptions, offline: boolean): Promise<{ integr
       }
       return;
     }
-    if (!active || !pipe.waiting || !params || params.sessionId !== remoteId) return;
+    if (!active || !pipe.waiting || !params) return;
+    // No other session or prompt may contribute an answer on the private
+    // trial pipe. Reject mixed output even when the bound answer looks right.
+    if (
+      options.installedTrial &&
+      method === "session/update" &&
+      object(params.update)?.sessionUpdate === "agent_message_chunk" &&
+      (params.sessionId !== remoteId || object(params._meta)?.promptId !== active.promptId)
+    )
+      ambiguousOutput = true;
+    if (params.sessionId !== remoteId) return;
     if (expired()) return expire();
     // Build 2.0.15 emits these for intermediate responses without a prompt id.
     // Exactly one prompt may run on this private session at a time.
@@ -420,12 +430,8 @@ async function connect(options: GrokOptions, offline: boolean): Promise<{ integr
       remember(active.messageId);
       return;
     }
-    if (method !== "session/update") return;
+    if (method !== "session/update" || object(params._meta)?.promptId !== active.promptId) return;
     const update = object(params.update);
-    if (object(params._meta)?.promptId !== active.promptId) {
-      if (options.installedTrial && update?.sessionUpdate === "agent_message_chunk") ambiguousOutput = true;
-      return;
-    }
     if (options.supervised && update?.sessionUpdate !== "agent_message_chunk") return;
     if (update?.sessionUpdate === "tool_call" && typeof update.toolCallId === "string") {
       const file = readPath(update);
@@ -440,6 +446,8 @@ async function connect(options: GrokOptions, offline: boolean): Promise<{ integr
       }
       const id = "answer:" + active.promptId;
       const last = transcript.at(-1);
+      // Never accept a prefix if the retained transcript clipped a suffix.
+      if (options.installedTrial && (last?.id === id ? (last.text?.length ?? 0) : 0) + content.text.length > 32000) ambiguousOutput = true;
       if (last?.id !== id) append({ id, role: "assistant", at: Date.now(), text: content.text.slice(0, 32000) });
       else if ((last.text?.length ?? 0) < 32000) {
         last.text = (last.text + content.text).slice(0, 32000);
@@ -711,8 +719,10 @@ async function connect(options: GrokOptions, offline: boolean): Promise<{ integr
             if (result?.stopReason === "end_turn") {
               if (options.installedTrial) {
                 const answer = transcript.at(-1);
+                const expected = options.installedTrial.expectedReply;
+                const matches = answer?.text?.startsWith(expected) && !/[^ \t\r\n]/.test(answer.text.slice(expected.length));
                 trialOutcome =
-                  !ambiguousOutput && !cancelling && answer?.id === "answer:" + active?.promptId && answer?.text === options.installedTrial.expectedReply
+                  !ambiguousOutput && !cancelling && answer?.id === "answer:" + active?.promptId && matches
                     ? "Grok returned the expected text and ended the turn. Close the session and verify cleanup."
                     : "Grok response incomplete or unexpected. Do not retry. Close the session and verify cleanup.";
               }
@@ -840,7 +850,10 @@ async function connect(options: GrokOptions, offline: boolean): Promise<{ integr
       const methods = initialized.authMethods;
       if (!Array.isArray(methods) || methods.filter((m) => object(m)?.id === "cached_token").length !== 1 || !authorized())
         throw Error("Native login unavailable.");
-      const auth = object(await pipe.call("authenticate", { methodId: "cached_token", _meta: { headless: true } }, 15000));
+      // Only void success (null or an empty object) is supported. The pipe
+      // rejects RPC errors and missing results before returning here.
+      const result = await pipe.call("authenticate", { methodId: "cached_token", _meta: { headless: true } }, 15000);
+      const auth = result === null ? {} : object(result);
       if (!auth || Object.keys(auth).length || !authorized()) throw Error("Native authentication unconfirmed.");
     }
     const params = { cwd: workspace, mcpServers: relay ? [relay.server] : [] };

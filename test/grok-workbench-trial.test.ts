@@ -175,10 +175,11 @@ async function setup(t: TestContext, mode: string) {
   return { request, start, events, close };
 }
 
-for (const mode of ["no-cache", "reject", "conflict", "text", "pause", "empty", "ambiguous"]) {
+const refused = ["no-cache", "reject", "fields", "conflict"];
+for (const mode of [...refused, "text", "pause", "empty", "ambiguous", "foreign", "newline", "suffix", "clipped"]) {
   test("installed Workbench trial with synthetic cached login — " + mode, windows, async (t) => {
     const { request, start, events, close } = await setup(t, mode);
-    if (mode === "no-cache" || mode === "reject" || mode === "conflict") {
+    if (refused.includes(mode)) {
       await start(409);
       await close();
       assert.deepEqual(events(), mode === "no-cache" ? ["initialize"] : ["initialize", "authenticate", ...(mode === "conflict" ? ["session/new"] : [])]);
@@ -206,11 +207,19 @@ for (const mode of ["no-cache", "reject", "conflict", "text", "pause", "empty", 
     await until(async () => (await request(session)).state === "idle");
     const footer = (await request(session)).reply;
     assert.equal(footer.kind, "readonly");
-    assert.match(footer.title, mode === "text" ? /expected text and ended/ : mode === "pause" ? /cancelled/ : /incomplete/);
+    assert.match(footer.title, mode === "text" || mode === "newline" ? /expected text and ended/ : mode === "pause" ? /cancelled/ : /incomplete/);
     const items = await request(session + "/conversation");
+    const answer = "AC_GROK_OK_01";
+    const replies: Record<string, string[]> = {
+      empty: [],
+      pause: ["AC_GROK_"],
+      newline: [answer + " \t\r\n"],
+      suffix: [answer + "\u00a0"],
+      clipped: [answer.padEnd(32000)],
+    };
     assert.deepEqual(
       items.map((item: { text: string }) => item.text),
-      [trialPrompt, ...(mode === "empty" ? [] : [mode === "pause" ? "AC_GROK_" : "AC_GROK_OK_01"])],
+      [trialPrompt, ...(replies[mode] ?? [answer])],
     );
     await close();
     assert.deepEqual(events(), ["initialize", "authenticate", "session/new", "session/prompt", ...(mode === "pause" ? ["session/cancel"] : [])]);

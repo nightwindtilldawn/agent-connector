@@ -14,9 +14,9 @@ static class NativeAcp {
     static readonly JavaScriptSerializer Json = new JavaScriptSerializer();
     static void Write(object frame) { Console.WriteLine(Json.Serialize(frame)); }
     static void Reply(object id, object result) { Write(new { jsonrpc = "2.0", id, result }); }
-    static void Chunk(object promptId, string text) {
+    static void Chunk(object promptId, string text, string session = null) {
         Write(new { jsonrpc = "2.0", method = "session/update", @params = new {
-            sessionId = Session, _meta = new { promptId },
+            sessionId = session ?? Session, _meta = new { promptId },
             update = new { sessionUpdate = "agent_message_chunk", content = new { type = "text", text } }
         }});
     }
@@ -78,7 +78,9 @@ static class NativeAcp {
                         ((Map)p["_meta"]).Count!=1 || !(bool)((Map)p["_meta"])["headless"]) return 11;
                     if (mode=="reject") {Write(new {jsonrpc="2.0",id,error=new {code=-32000,message="denied"}});continue;}
                     authenticated=true;
-                    Reply(id,new {});
+                    if (mode=="fields") Reply(id,new {unexpected=true});
+                    else if (mode=="newline") Reply(id,null);
+                    else Reply(id,new {});
                 }
                 else if (method == "session/new") {
                     if ((string)p["cwd"] != Environment.CurrentDirectory || ((object[])p["mcpServers"]).Length != 0) return 5;
@@ -99,9 +101,13 @@ static class NativeAcp {
                             if (!trial || !authenticated) return 13;
                             if (mode=="empty") break;
                             if (mode=="ambiguous") Chunk("unrelated","other");
+                            if (mode=="foreign") Chunk(promptId,"other","22345678-1234-4234-8234-123456789abc");
                             Chunk(promptId,"AC_GROK_");
                             if (mode=="pause") {waiting=id;continue;}
                             Chunk(promptId,"OK_01");
+                            if (mode=="newline") Chunk(promptId," \t\r\n");
+                            if (mode=="suffix") Chunk(promptId,"\u00a0");
+                            if (mode=="clipped") Chunk(promptId,new String(' ',32000)+"other");
                             break;
                         case "ping": Chunk(promptId, "first "); Chunk(promptId, "second"); break;
                         case "pause": waiting = id; Chunk(promptId, "waiting"); continue;
