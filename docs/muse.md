@@ -31,7 +31,7 @@ No included-use proof exists for Muse, so there is no subscription route. Nothin
 - **collaboration**: inbound peer delivery, plus outbound replies only with a test-injected principal and tools. It adds `sessions` and `delivery`, so peers can start turns through Messenger. Edits still close the session.
 - **coding**: one announced edit to an existing workspace file for each turn. The owner decides on a permission card. A standing grant is never offered. Whole-list plans are reported to the Run Plan in this mode and in collaboration.
 
-Only the owner mode is reachable through the native launcher. The other two are connected directly to the scripted host in tests. Exposing them through the launcher needs the conversation option that another change is adding to `native-session.ts`. Peer messaging and the reviewed edit stay scripted until an installed transport with identity, sessions, delivery and non-empty tools is separately qualified.
+Only the owner mode is reachable through the native launcher. The other two are connected directly to the scripted host in tests. Exposing them through the launcher needs the `conversation` option of `native-session.ts`, which is on `main` and not yet under this branch. Peer messaging and the reviewed edit stay scripted until an installed transport with identity, sessions, delivery and non-empty tools is separately qualified.
 
 ## What is assumed about MSP
 
@@ -44,7 +44,7 @@ Read-only sources: the public SDK documentation for the 1.5 series at <https://m
 | 3 | Client request ids may be integers. Host request ids are positive integers. A result is always an object. Exactly one of `result` and `error`. | Documented |
 | 4 | Notifications may carry a top-level `emittedAtMs`. It is ignored. | Documented |
 | 5 | `initialize` takes `clientInfo` and is followed by the `initialized` notification. Until then the host rejects other requests. | Documented |
-| 6 | The `initialize` result has `schema.fingerprint` as `sha256:` and 64 hex characters, and `museHome` as the data folder. | Assumed from the research fixtures |
+| 6 | The `initialize` result has `schema.fingerprint` as `sha256:` and 64 hex characters, and `museHome` as the data folder. | `museHome` and `schema` are documented as required fields. The fingerprint's format is assumed |
 | 7 | `session/list` takes `workspaceRoot`, `limit` and `cursor` and returns `sessions` and `nextCursor`. A session has `sessionId`, `workspaceRoot`, `path`, `modelId`, `createdAt`, `updatedAt`, and optional `name`, `title`, `generatedName`, `kind`, `parentSessionId`. | Documented |
 | 8 | `session/read` with `excludeItems: false` returns `session` and an `items` array, takes no lease and starts no work. Items have `itemId`, `kind` and `text`, with kinds `userMessage` and `agentMessage` for display. | Assumed |
 | 9 | `session/start` accepts a client-minted `sessionId`, `commandId`, `workspaceRoot` and `modelId`, and returns `session` with `activeTurnId: null` and `forkedFrom: null` for a new root. A `session/started` notification may arrive first. | Parameters documented. Result shape assumed |
@@ -57,9 +57,9 @@ Read-only sources: the public SDK documentation for the 1.5 series at <https://m
 | 16 | `turn/completed` carries `sessionId`, `turnId` and `terminal` as `completed`, `failed` or `cancelled`. | Documented |
 | 17 | `turn/cancel` takes `commandId`, `sessionId` and `turnId`. Its acknowledgement is not terminal evidence. | Parameters documented |
 | 18 | Every notification carries `sessionId` or a `session` object, and both must name this session when both are present. A private pipe carries one session. | Assumed |
-| 19 | The notifications `session/started`, `approval/requested`, `approval/resolved`, `usage/changed` and `turn/modelAttemptStarted` can be ignored. Any other unrecognized notification closes the session, because the names of model, mode and configuration notices are not known. | Assumed. A real host will very likely send notices this rule closes on |
+| 19 | The notifications `session/started`, `approval/requested`, `approval/resolved`, `usage/changed` and `turn/modelAttemptStarted` can be ignored. Any other unrecognized notification closes the session. | Assumed. The 1.5 reference lists 85 notifications, among them `session/statusChanged`, `session/tokenUsage` and `session/contextUsage`. A real host will send notices this rule closes on, so the rule must become an explicit list before a first exchange |
 | 20 | `approval/request` is a host request whose response is a receipt. The decision is the separate command `approval/decide` with `sessionId`, `commandId`, `approvalId`, `requirementId` as `{ approvalId, sourceIndex }` and `choiceId`. Its acknowledgement has `status: "accepted"` and `approvalId`. Approvals never expire on the host. | Documented |
-| 21 | The request carries `turnId`, `itemId`, a `subject` of `{ kind: "fileAccess", access: "write", path, oldText, newText }` and `choices` of `{ choiceId, kind }` with kinds `allowOnce` and `deny`. | Assumed. Only the five subject kinds and the server-minted menu are documented |
+| 21 | The request carries `turnId`, `itemId`, a `subject` of `{ kind: "fileAccess", access: "write", path, oldText, newText }` and `choices` of `{ choiceId, kind }` with kinds `allowOnce` and `deny`. | Assumed, and partly contradicted. The 1.5 reference names the menu `availableChoices` and the target `currentRequirementId`, adds `toolCallId`, `toolName`, `rawArgs` and `subagentOrigin`, lists seven subject kinds, and shows no `oldText` or `newText`. The coding mode would close on a real approval request. The owner mode closes on any approval request, so it is unaffected |
 | 22 | An edit is announced as an item of kind `fileChange` with `path`, `oldText`, `newText` and `status: "pending"`, later `completed` or `declined`. | Assumed |
 | 23 | `session/todoListChanged` replaces the whole list with `items` of `{ content, status }` and statuses `pending`, `inProgress`, `completed`. | Notification documented in the research. Field names assumed |
 | 24 | The default approval mode asks before an edit. Connector sets no approval mode. | Assumed |
@@ -86,26 +86,70 @@ The fixture kind starts only a file named `fixture.exe` and refuses any approval
 
 File checks, a version result, a signed-out control, evidence for another route and another provider's billing override do not open a launch. The launcher asks the shared execution profile for `create`, `message`, `cancel`, `cleanup` and `billing` evidence on the exact descriptor, and the passive `muse-native` checks are different operations on a different descriptor.
 
-### What still stands between this and an installed client
+### What a first real exchange needs
 
-An installed Muse Code cannot be started by this code as it stands. Three parts are missing, and each needs the owner's authorization before it is written or used:
+An installed Muse Code cannot be started by this code as it stands, and no single switch opens it. The parts below are missing. Each is the smallest change that would supply it, so each can be approved or rejected separately. None is made here. References to shared files are to `main` at f1b8b5d, after #240.
 
-1. **An account reader.** The shared launcher needs evidence of the signed-in account, its billing workspace and the sign-in generation on every step. Nothing here knows where an installed client keeps that, and nothing may look until the owner authorizes it.
-2. **Engine registration.** No launcher is constructed by the engine, and both factories refuse a ledger that is not in memory. Registering an installed launcher changes shared engine files and the shared launcher's rule that an installed transport is a single supervised attempt.
-3. **A reviewed approval for the exact installation.** The Registry evidence for the five operations, recorded by a local operator for one measured image, home and workspace, as the [shared lifecycle](client-qualification.md) requires.
+**1. An installed destination in the Muse launcher.**
+- *File:* [muse-native-session.ts](../src/muse-native-session.ts), a Muse file.
+- *Change:* `musePipeSession` accepts two destinations and maps them to the `scripted` and `windows-fixture` transports. A third destination would map to `installed`, pass a `trial`, and take its pipes from `museProcessPipes` with the `installed` kind and an approval.
+- *Why:* nothing can describe an installed client to the shared launcher today.
+
+**2. The in-memory ledger rule.**
+- *File:* the same check at `muse-native-session.ts` line 67 and [muse-session.ts](../src/messaging/integrations/muse-session.ts) line 112.
+- *Change:* allow a file-backed ledger for the installed destination only. Both scripted paths and the test program keep the refusal.
+- *Why:* the engine's ledger is a file, so no Muse session can exist in a running engine while the rule stands. The rule is what guarantees today that scripted work never writes to the real ledger. Changing it is a safety decision for the owner.
+
+**3. The single-attempt rule. No change.**
+- *File:* [native-session.ts](../src/native-session.ts), shared.
+- *Change:* none. A first real exchange fits the rule as it stands: an `installed` transport with a `trial` is one exact prompt and one attempt, including a failed start, and closes within 60 seconds.
+- *Why it matters later:* everyday use is more than one prompt. On `main` the shared launcher also accepts an `installed` transport with `conversation: "owner"`, Provider Managed only, with durations the owner sets. That needs no rule change either, only this branch brought onto `main`.
+
+**4. A measurement of the installation.**
+- *File:* a new Muse file.
+- *Change:* from the path the `muse-native` adapter locates, verify the signed image and return the executable, its SHA-256 and a `current()` that fails when the file, its folder, the profile or the workspace changes. `withWindowsImage` and `pinInstallation` do the work. The installed Grok route's equivalent is `discoverInstalledGrok`.
+- *Why:* `museProcessPipes` takes these three values and nothing produces them for a real file. Nothing is executed.
+
+**5. Account evidence.**
+- *File:* the same Muse file, and one request in `muse-session.ts`.
+- *Change:* the owner states the account when the installation is reviewed. The adapter's `read` returns that recorded identity, and the session compares it with the host's `account/read` after `initialize` and before `session/start`, and stops the host on a difference or on any `account/changed`. [The research note](muse-identity.md#account-state) gives the documented fields and the three limits that remain.
+- *Why:* the shared launcher requires the account, the billing workspace and the sign-in generation on every step. Muse Code documents no file that holds them. Reading them from a host means starting the installed binary with a real sign-in present, which is an owner authorization.
+
+**6. An operator command that records a review.**
+- *File:* a new Muse file. [native-qualification.ts](../src/native-qualification.ts) cannot be reused as it is.
+- *Change:* the two steps are the right ones. `prepare` measures an installation and prints an empty report. `record` measures again, refuses a stale, mismatched or superseded report, and writes one Registry observation for each of `create`, `message`, `cancel`, `cleanup` and `billing` in one transaction, with the engine stopped. It is local only, on no HTTP or agent route. But the existing file imports Grok's measurement, release schema, release id, trial protocol and catalogue, and writes `native-releases.json`, which only the Grok selection reads. Muse needs its own descriptor, because the launcher asks for evidence on the exact descriptor that `nativeDescriptor` derives from the Muse identity, provider and integration. What the two would share is the recording loop of about twenty lines. Extracting it changes a shared file. A Muse copy is about sixty lines plus the measurement in part 4.
+- *Why:* the Registry evidence is the approval. Nothing writes it for Muse. It is not built because it is not a straight reuse, and a recorded review means something only after a real run that someone reviewed.
+
+**7. Registration in the engine.**
+- *Files:* [main.ts](../src/main.ts) and, for the second shape, [server.ts](../src/server.ts), [api-types.ts](../src/api-types.ts) and [Settings.tsx](../web/src/Settings.tsx). All shared.
+- *Shape A, one launcher in the list:* in `main.ts`, build the Muse launcher when a recorded review exists and add it to `launchers`, about ten lines. Nothing else changes. Settings would then show it with the wording it uses for offline launchers: "Hosted billing: Blocked", "This check cannot send a hosted request" and "Open offline session", with no separate confirmation of a hosted start and no display of the account, workspace, expiry or exact prompt. Those belong to the release selection, which only the Grok route has. Not recommended, because the page would describe a hosted start as offline.
+- *Shape B, a second release selection:* the `NativeReleases` interface is already provider-neutral, but `startServer` takes one and compares against it in five places, and the launcher list returns one `releases` view. Taking a list in those places, and rendering one picker for each in Settings, lets Muse supply its own selection from a Muse file and get the hosted-start confirmation and the display that Grok has. It is a change to shared server, API and page code, and the page change needs the screenshot review in [ui-components.md](ui-components.md).
+- *Why:* a launcher the engine does not construct cannot be opened by the owner.
+
+**8. An explicit notification list.**
+- *File:* `muse-session.ts`.
+- *Change:* replace rule 19 with a list taken from the 1.5 reference: which notices are ignored in the owner mode and which close the session.
+- *Why:* a real host sends status and usage notices that the rule closes on. This is offline work and needs no installed client, only a decision for each name.
+
+**9. Contributor mode and web access for each launch.**
+- *File:* `museEnvironment` in [muse-native-process.ts](../src/muse-native-process.ts).
+- *Change:* add the documented per-run controls `MUSE_CONTRIBUTOR_MODE=0` and `MUSE_ENABLE_WEB_TOOLS=0` to the allowlist.
+- *Why:* subscriptions default to Contributor mode, and the documentation does not say whether `muse serve` honours either variable. The values are the owner's decision, and the effective settings still have to be read from a real host before any turn.
+
+Once parts 1 to 7 exist, the Registry record for one measured installation is the single approval that opens that installation. The owner's trust decision and the `muse` Provider Managed override then open each session, as they do today.
 
 ### Assumptions about the installed client
 
 | # | Assumption | Basis |
 |---|---|---|
 | 26 | `muse serve` with no further arguments speaks MSP on its standard input and output. | Documented for the 1.4 series in the research. No flag for a data folder, model or privacy setting is assumed for `serve` |
-| 27 | `MUSE_HOME` selects the data folder, and `initialize` reports that folder as `museHome`. | Assumed. If the client ignores the variable, the start is refused |
+| 27 | `MUSE_HOME` selects the data folder, and `initialize` reports that folder as `museHome`. | `museHome` is documented. The variable is not: only `XDG_CONFIG_HOME` is documented as moving a folder, and it moves the settings file. If the client ignores `MUSE_HOME` and reports another folder, the start is refused |
 | 28 | The client is one self-contained image that runs from a copy in another folder. | Assumed. If it needs files beside it, the start fails closed and staging must be redesigned |
 | 29 | A key in the environment takes precedence over a stored sign-in, so nothing from the engine's environment may be inherited. | Documented in the research (`META_API_KEY`) |
 
 ## Known gaps
 
-- **No outbound identity.** No relay binds a tool call to the session, and the research found no trustworthy per-call attribution. The session declares no `identity` and no `tools`. The reply-exchange tests present the session's principal themselves.
+- **No outbound identity.** No relay binds a tool call to the session. The session declares no `identity` and no `tools`. The reply-exchange tests present the session's principal themselves. [The research note](muse-identity.md) compares what Muse Code documents against the requirement and recommends one mechanism. It is a judgment call that needs three observations from a real host, so nothing is built.
 - **The process launcher has only run a test program.** See [Process launcher](#process-launcher) for what it does and what still stands between it and an installed client.
 - **A turn without a known id is not cancelled over MSP.** If the session closes before the host names the turn, only tearing down the host ends it. A targetless cancel is never sent.
 - **No recovery, resume, queue, steer or replace.** No subagent display. No usage or quota reading.
@@ -125,4 +169,4 @@ Each item needs the owner's authorization and its own review. None is implied by
 4. Enumerate every notification a real host sends, then replace rule 19 with an explicit list.
 5. Establish whether `session/list` and `session/read` are free of side effects on a real profile before pointing history at one. Until then history has no source.
 6. Qualify a billing route for the exact account, and verify the effective Contributor Mode, before any turn. A working sign-in or handshake settles neither.
-7. Review the [process launcher](#process-launcher) against the installed client's real command line, environment and data folder, and complete the three missing parts listed there.
+7. Review the [process launcher](#process-launcher) against the installed client's real command line, environment and data folder, and decide each part under [What a first real exchange needs](#what-a-first-real-exchange-needs).
