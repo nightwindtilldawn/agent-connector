@@ -17,36 +17,29 @@ import { privateEnvironment } from "../../src/grok-native-process.ts";
 import { spawnGrokClient, stopManagedGrokChild } from "../../src/grok-process.ts";
 import { fileSha256 } from "../../src/knowledge/qualified-builds.ts";
 
-/** Built-in tools this build offers although the launcher passes an empty list. */
+/** Built-in tools this build still offers. The empty tool list has no effect; the reviewed settings removed seven others. */
 export const OFFERED_TOOLS = [
-  "AskQuestion",
   "Await",
   "CallMcpTool",
-  "CreateGoal",
   "Delete",
   "EditNotebook",
-  "Execute",
   "FetchMcpResource",
-  "GenerateImage",
-  "GenerateVideo",
   "GetMcpTools",
   "Glob",
   "Grep",
   "ListMcpResources",
   "Read",
-  "SendFeedback",
   "Shell",
   "StrReplace",
   "SwitchMode",
   "TodoWrite",
-  "UpdateGoal",
   "Write",
 ];
 
 const text = (content) => (typeof content === "string" ? content : Array.isArray(content) ? content.map((c) => c?.text ?? "").join("\n") : "");
 
 /** Name one model request by its content. Anything unfamiliar is an error, never a guess. */
-export function classify(body, prompt) {
+export function classify(body, prompt, alsoOffered = []) {
   assert.equal(body.model, LOCAL_MODEL, "Unexpected model");
   assert.ok(Array.isArray(body.messages) && body.messages.length, "Request without messages");
   const tools = (body.tools ?? []).map((t) => t.function?.name).sort();
@@ -54,7 +47,11 @@ export function classify(body, prompt) {
   const mentions = body.messages.some((m) => m.role === "user" && text(m.content).includes(prompt));
   if (tools.length === 1 && tools[0] === "session_title" && system.startsWith("You are tasked with generating the session title.")) return "title";
   if (!tools.length && system.startsWith("Write an ultra-short dashboard line")) return "summary";
-  assert.deepEqual(tools, OFFERED_TOOLS, "The offered tools changed");
+  assert.deepEqual(
+    tools.filter((name) => !alsoOffered.includes(name)),
+    OFFERED_TOOLS,
+    "The offered tools changed",
+  );
   assert.ok(mentions && system.startsWith("You are an AI coding assistant, powered by Grok."), "Unrecognized turn request");
   return "turn";
 }
@@ -82,9 +79,9 @@ export async function qualifiedExecutable(path) {
 
 /**
  * Start one client and one session, send one prompt and stop everything.
- * `model` answers each classified request. `notice` sees ACP frames and may answer a permission request.
+ * `inspect` looks at the files after the client has stopped. `model` answers each classified request. `notice` sees ACP frames and may answer a permission request.
  */
-export async function onePrompt(executable, { prompt, omit = [], files = () => {}, model, notice = () => {}, promptMs }) {
+export async function onePrompt(executable, { prompt, settings = trialConfig, servers = () => [], alsoOffered, omit = [], inspect = () => {}, files = () => {}, model, notice = () => {}, promptMs }) {
   const root = mkdtempSync(join(realpathSync.native(tmpdir()), "ac-local-"));
   const [home, workspace, job, outside] = ["home", "workspace", "job", "outside"].map((d) => join(root, d));
   for (const d of [join(home, ".grok"), workspace, job, outside]) mkdirSync(d, { recursive: true });
@@ -101,7 +98,7 @@ export async function onePrompt(executable, { prompt, omit = [], files = () => {
         return res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ object: "list", data: [{ id: LOCAL_MODEL, object: "model" }] }));
       assert.equal(req.method + " " + req.url, "POST /v1/chat/completions", "Unexpected request");
       const body = JSON.parse(raw);
-      model({ kind: classify(body, prompt), body, raw, req, res, folders });
+      model({ kind: classify(body, prompt, alsoOffered), body, raw, req, res, folders });
     } catch (error) {
       // Aborted uploads end here too. Any of them fails the run.
       errors.push(error);
@@ -113,10 +110,11 @@ export async function onePrompt(executable, { prompt, omit = [], files = () => {
     server.listen(0, "127.0.0.1");
     await once(server, "listening");
     const url = "http://127.0.0.1:" + server.address().port + "/v1";
-    // The reviewed retry file, then only what routes the client to this server.
+    // The reviewed settings, plus only what routes the client to this server.
     writeFileSync(
       join(home, ".grok", "config.toml"),
-      trialConfig + `default="${LOCAL_MODEL}"\n[model.${LOCAL_MODEL}]\nmodel="${LOCAL_MODEL}"\nbase_url="${url}"\napi_backend="chat_completions"\nenv_key="FIXTURE_KEY"\n`,
+      settings.replace("[models]\n", `[models]\ndefault="${LOCAL_MODEL}"\n`) +
+        `[model.${LOCAL_MODEL}]\nmodel="${LOCAL_MODEL}"\nbase_url="${url}"\napi_backend="chat_completions"\nenv_key="FIXTURE_KEY"\n`,
     );
     const env = { ...privateEnvironment(home, job), FIXTURE_KEY: key, XAI_API_KEY: key, GROK_MODELS_BASE_URL: url, GROK_XAI_API_BASE_URL: url };
     for (const name of omit) {
@@ -146,7 +144,7 @@ export async function onePrompt(executable, { prompt, omit = [], files = () => {
     };
     const started = await call(1, "initialize", { protocolVersion: 1, clientInfo: { name: "local-check", version: "1" }, clientCapabilities: {} }, 40_000);
     assert.equal(started?.result?.protocolVersion, 1, "The client did not initialize. Close other heavy programs and repeat.");
-    const opened = await call(2, "session/new", { cwd: workspace, mcpServers: [] }, 40_000);
+    const opened = await call(2, "session/new", { cwd: workspace, mcpServers: servers(folders) }, 40_000);
     const sessionId = opened?.result?.sessionId;
     assert.ok(sessionId, "The client did not open a session. Close other heavy programs and repeat.");
     const done = await call(3, "session/prompt", { sessionId, prompt: [{ type: "text", text: prompt }], _meta: { promptId: randomUUID() } }, promptMs);
@@ -158,6 +156,7 @@ export async function onePrompt(executable, { prompt, omit = [], files = () => {
     server.close();
     // A failed stop throws and leaves the folder for inspection.
     if (child) await stopManagedGrokChild(child);
+    inspect(folders);
     rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   }
 }
