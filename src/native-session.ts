@@ -79,7 +79,10 @@ function included(evidence: NativeEvidence | SubscriptionEvidence, key: Included
   );
 }
 
+/** Chosen only by a trusted adapter. No request or configuration field selects this. */
+export type NativeConversation = "owner" | "collaboration" | "coding";
 export interface NativeOptions {
+  conversation?: NativeConversation;
   /** Only a trusted adapter can restrict a release to a single supervised attempt. */
   trial?: Readonly<{ id: string; prompt: string }>;
   funding?: "subscription" | "provider";
@@ -128,9 +131,18 @@ export function nativeDescriptor(
   integration: string,
   transport: NativeAdapter["transport"],
   delegated: boolean,
+  conversation?: NativeConversation,
 ) {
   const binding = createHash("sha256")
-    .update(JSON.stringify([transport + (delegated ? "-provider/1" : "-subscription/1"), provider, integration, ...fields.map((k) => identity[k])]))
+    .update(
+      JSON.stringify([
+        transport + (delegated ? "-provider/1" : "-subscription/1"),
+        provider,
+        integration,
+        ...fields.map((k) => identity[k]),
+        ...(conversation ? ["conversation/1", conversation] : []),
+      ]),
+    )
     .digest("hex");
   return Object.freeze({
     ...base,
@@ -146,7 +158,12 @@ export function nativeSessionLauncher(options: NativeOptions) {
   const base = options.descriptor;
   const delegated = options.funding === "provider";
   const trial = options.trial && Object.freeze({ ...options.trial });
-  if (adapter.transport === "installed" && !trial) throw Error(denied);
+  const conversation = options.conversation;
+  if (conversation !== undefined && (trial || adapter.transport !== "installed" || !delegated || !["owner", "collaboration", "coding"].includes(conversation)))
+    throw Error(denied);
+  if (adapter.transport === "installed" && !trial && !conversation) throw Error(denied);
+  const collaborate = conversation === "collaboration";
+  if (collaborate && !integrations.checksOwnership) throw Error(denied);
   if (trial && (!delegated || !/^[0-9a-f]{64}$/.test(trial.id) || !trial.prompt)) throw Error(denied);
   const unavailable = delegated ? "Provider Managed billing or native identity is unconfirmed." : "Native subscription eligibility is unconfirmed.";
   const managed = delegated
@@ -169,9 +186,9 @@ export function nativeSessionLauncher(options: NativeOptions) {
     identity.configuration !== base.configuration
   )
     throw Error(unavailable);
-  const descriptor = nativeDescriptor(base, identity, provider, integration, adapter.transport, delegated);
+  const descriptor = nativeDescriptor(base, identity, provider, integration, adapter.transport, delegated, conversation);
   const billing = new Billing(db);
-  const profile = new ExecutionProfile(descriptor, registry, new AuditLog(db), undefined, "supervised");
+  const profile = new ExecutionProfile(descriptor, registry, new AuditLog(db), undefined, collaborate ? "supervised-collaboration" : "supervised");
   const scope = profileQuery(descriptor, "billing").subject;
   function start(workspace: string, authorized: () => boolean): OwnedSession {
     const revision = profile.view(true).revision;
@@ -192,6 +209,7 @@ export function nativeSessionLauncher(options: NativeOptions) {
     function eligible() {
       if (!current || lifetime.signal.aborted) return false;
       try {
+        if (conversation && (Date.now() >= until || (collaborate && !profile.allows("collaboration")))) throw Error(denied);
         if (!admitted && (!authorized() || !profile.allows("billing") || (managed && billing.providerRevision(provider, managed) !== policy)))
           throw Error(denied);
         const evidence = adapter.read(key);
@@ -245,11 +263,18 @@ export function nativeSessionLauncher(options: NativeOptions) {
         throw Error(denied);
       sessionId = rows[0].sessionId;
       const maySend = (id: string) => id === sessionId && !sent && eligible() && (!managed || workbench.list!(1, id)[0]?.state === "idle");
-      // Explicit allowlist. No delivery, tools, relay, tasks, checkpoints or peer sessions.
+      // Only a separately qualified, explicitly consented session can expose
+      // the existing managed delivery route. Keep billing and hierarchy guards.
+      if (collaborate && (!source.identity || !source.sessions || !source.delivery || !source.tools?.length)) throw Error(denied);
       unregister = integrations.enroll({
         id: integration,
+        ...(collaborate && { identity: source.identity, sessions: source.sessions, delivery: source.delivery, tools: source.tools }),
         name: descriptor.provider + (adapter.transport === "installed" ? " (Trusted Local)" : " (scripted native check)"),
-        billing: managed ?? { provider, verify: (id) => (maySend(id) ? proof() : { source: "unknown" }) },
+        // Startup keeps ownerLaunch. A qualified peer endpoint uses the
+        // ordinary Provider Managed delivery/reply checks on the same provider.
+        billing: collaborate
+          ? { provider, providerManaged: true, note: providerWarning }
+          : (managed ?? { provider, verify: (id) => (maySend(id) ? proof() : { source: "unknown" }) }),
         workbench: {
           desktopOnly: true,
           list: workbench.list,
@@ -345,7 +370,9 @@ export function nativeSessionLauncher(options: NativeOptions) {
       name: adapter.transport === "installed" ? descriptor.provider + " · " + descriptor.executionEnvironment + " · Owner session" : descriptor.provider,
       help:
         adapter.transport === "installed"
-          ? "One attempt, including failed startup. Copy the exact prompt before starting. The session closes within 60 seconds."
+          ? conversation
+            ? "One supervised session, limited to 60 seconds. No automatic recovery."
+            : "One attempt, including failed startup. Copy the exact prompt before starting. The session closes within 60 seconds."
           : managed
             ? "Offline owner messaging with Provider Managed billing simulated. No hosted requests."
             : "Offline Subscription Only check with synthetic evidence. No hosted requests.",

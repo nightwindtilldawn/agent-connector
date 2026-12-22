@@ -1,5 +1,7 @@
 // Native ACP capabilities for one owner-launched Grok Build session.
 import { randomUUID } from "node:crypto";
+import { lstatSync } from "node:fs";
+import type { NativeConversation } from "../../native-session.ts";
 import { isAbsolute } from "node:path";
 import type { Readable, Writable } from "node:stream";
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
@@ -22,6 +24,7 @@ import { type PremiumCheck, PREPAID_REASON } from "../../grok-prepaid.ts";
 
 export const HOSTED_BLOCK = "Offline connection check only. Hosted billing cannot be verified, so turns and recovery are blocked in every billing mode.";
 const AGENT = "grok-acp";
+const peerTools = ["whoami", "list_sessions", "send_message", "get_replies", "publish_plan"] as const;
 const FRAME_LIMIT = 256 * 1024;
 const RECENT_RECEIPTS = 128;
 const CLOSED = "The managed Grok session is closed.";
@@ -31,6 +34,42 @@ const OWNER_DECISION_MS = 10 * 60_000;
 
 function object(value: unknown): Record<string, unknown> | undefined {
   return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined;
+}
+
+// Compare the announced call, private permission request and final owner
+// decision. Unknown contracts never get a card or a standing grant.
+function approvedShape(mode: NativeConversation, workspace: string, call: Record<string, unknown>) {
+  const raw = object(call.rawInput);
+  if (!raw || call.content !== undefined || typeof call.title !== "string" || JSON.stringify(raw).length > 8000) return;
+  if (
+    mode === "collaboration" &&
+    raw.variant === "MCPTool" &&
+    raw.tool_name === call.title &&
+    object(raw.tool_input) &&
+    Object.keys(raw).length === 3 &&
+    peerTools.some((name) => call.title === "agent_connector__" + name)
+  )
+    return JSON.stringify(raw);
+  if (
+    mode !== "coding" ||
+    call.title !== "Edit" ||
+    raw.variant !== "Edit" ||
+    Object.keys(raw).length !== 4 ||
+    typeof raw.old_string !== "string" ||
+    !raw.old_string ||
+    typeof raw.new_string !== "string" ||
+    raw.new_string === raw.old_string
+  )
+    return;
+  const file = readIdentity(workspace, raw.file_path);
+  if (file && typeof raw.file_path === "string") {
+    try {
+      const stat = lstatSync(raw.file_path, { bigint: true });
+      return JSON.stringify([file, String(stat.mtimeNs), String(stat.size), raw]);
+    } catch {
+      return;
+    }
+  }
 }
 
 interface Pending {
@@ -208,6 +247,7 @@ interface GrokOptions {
   supervised?: (nativeId?: string) => boolean;
   /** The installed one-shot profile alone uses the native cached login. */
   installedTrial?: { expectedReply: string };
+  conversation?: NativeConversation;
 }
 
 /** Workbench has no configuration switch for enabling native sessions. */
@@ -227,13 +267,17 @@ export function scriptedGrokSession(options: GrokOptions) {
 }
 
 async function connect(options: GrokOptions, offline: boolean): Promise<{ integration: AgentIntegration; close: () => void }> {
-  if (options.installedTrial && (!options.supervised || !options.disconnected || !options.signal)) throw Error(HOSTED_BLOCK);
+  const conversation = options.conversation;
+  const cached = !!(options.installedTrial || conversation);
+  const peers = conversation === "collaboration";
+  const interactive = peers || conversation === "coding";
+  if (cached && (!options.supervised || !options.disconnected || !options.signal || (options.installedTrial && conversation))) throw Error(HOSTED_BLOCK);
   if (
     options.supervised &&
     (offline ||
       options.localCheck ||
-      options.relay ||
-      options.requests ||
+      !!options.relay !== peers ||
+      !!options.requests !== interactive ||
       options.beforeTurn ||
       options.recover ||
       options.checkpoint ||
@@ -282,12 +326,19 @@ async function connect(options: GrokOptions, offline: boolean): Promise<{ integr
   }
   const connected = () => initializedOnly || remoteId !== undefined;
   const live = () => connected() && authorized();
-  const relay = options.relay && managedRelay(options.relay.child, options.relay.dataDir, info, live);
   const receipts = new Set<string>();
   let active: { messageId: string; promptId: string; ownerWaitUntil?: number; until: number; responses: number } | undefined;
   let windowTimer: ReturnType<typeof setTimeout> | undefined;
   let abortCheck: (() => void) | undefined;
   let cancelling: string | undefined;
+  const relay =
+    options.relay &&
+    managedRelay(
+      options.relay.child,
+      options.relay.dataDir,
+      info,
+      () => live() && (!peers || (!!active && pipe.waiting && active.promptId !== cancelling && Date.now() < active.until)),
+    );
   const cancel = () => {
     if (active && remoteId && cancelling !== active.promptId) {
       cancelling = active.promptId;
@@ -335,6 +386,7 @@ async function connect(options: GrokOptions, offline: boolean): Promise<{ integr
 
   let historyMessage: string | undefined;
   let clippedReplay = false;
+  const announced = new Map<string, string>();
   pipe.onNotice = (method, raw) => {
     if (!authorized()) return;
     const params = object(raw);
@@ -345,12 +397,27 @@ async function connect(options: GrokOptions, offline: boolean): Promise<{ integr
         (typeof update.model_id !== "string" || update.model_id !== options.expectedModel || (remoteId !== undefined && params?.sessionId !== remoteId))
       )
         return expire("The supervised model could not be verified.");
-      if (
-        update?.sessionUpdate === "config_option_update" ||
-        update?.sessionUpdate === "current_mode_update" ||
-        update?.sessionUpdate === "tool_call" ||
-        update?.sessionUpdate === "tool_call_update"
-      ) {
+      if (update?.sessionUpdate === "tool_call" || update?.sessionUpdate === "tool_call_update") {
+        const id = update.toolCallId;
+        if (
+          !interactive ||
+          !active ||
+          !pipe.waiting ||
+          method !== "session/update" ||
+          params?.sessionId !== remoteId ||
+          object(params?._meta)?.promptId !== active.promptId ||
+          typeof id !== "string" ||
+          !id
+        )
+          return expire("Unexpected native tool.");
+        if (update.sessionUpdate === "tool_call") {
+          const shape = approvedShape(conversation, workspace, update);
+          if (!shape || announced.has(id) || announced.size >= 16) return expire("Unqualified native tool.");
+          announced.set(id, shape);
+        } else if (!announced.has(id) || update.rawInput !== undefined) return expire("Unknown or changed native tool.");
+        return;
+      }
+      if (update?.sessionUpdate === "config_option_update" || update?.sessionUpdate === "current_mode_update") {
         return expire("The supervised configuration changed or attempted tool use.");
       }
     }
@@ -432,7 +499,7 @@ async function connect(options: GrokOptions, offline: boolean): Promise<{ integr
     }
     if (method !== "session/update" || object(params._meta)?.promptId !== active.promptId) return;
     const update = object(params.update);
-    if (options.supervised && update?.sessionUpdate !== "agent_message_chunk") return;
+    if (options.supervised && update?.sessionUpdate !== "agent_message_chunk" && !(conversation && update?.sessionUpdate === "plan")) return;
     if (update?.sessionUpdate === "tool_call" && typeof update.toolCallId === "string") {
       const file = readPath(update);
       reads.delete(update.toolCallId);
@@ -533,6 +600,11 @@ async function connect(options: GrokOptions, offline: boolean): Promise<{ integr
     if (detail.length > 8000 || call.title.length > 256) return false;
     const file = readPath(call, remoteId);
     const toolId = typeof call.toolCallId === "string" ? call.toolCallId : "";
+    const announcedShape = announced.get(toolId);
+    if (conversation) {
+      if (!announcedShape || approvedShape(conversation, workspace, call) !== announcedShape) return false;
+      announced.set(toolId, "");
+    }
     const grant = !active.ownerWaitUntil && file && reads.get(toolId) === file ? readIdentity(workspace, file) : undefined;
     reads.delete(toolId);
     const selected = { outcome: { outcome: "selected", optionId } };
@@ -576,6 +648,7 @@ async function connect(options: GrokOptions, offline: boolean): Promise<{ integr
       (_request, decision) => {
         if (decision.kind === "deny") return { outcome: { outcome: "cancelled" } };
         if (!live() || expired() || Date.now() >= decisionUntil || stop?.status.state === "waiting") return;
+        if (conversation && (decision.kind !== "allow" || approvedShape(conversation, workspace, call) !== announcedShape)) return;
         if (decision.kind === "allow") return selected;
         if (decision.kind === "always" && grant && grant === readIdentity(workspace, file)) {
           audit.record({ kind: "user" }, "session-read", info.sessionId, "granted");
@@ -658,6 +731,9 @@ async function connect(options: GrokOptions, offline: boolean): Promise<{ integr
       if (offline) return { state: "refused", reason: HOSTED_BLOCK };
       if (!matches(id)) return { state: "refused", reason: CLOSED };
       if (active) return { state: "refused", reason: BUSY };
+      if (conversation && (!message.text.trim() || message.text.length > 32000 || /^\s*[/@!]/.test(message.text) || message.text.includes("\0")))
+        return { state: "refused", reason: "Unsupported native input." };
+      announced.clear();
       active = { messageId: message.id, promptId: randomUUID(), responses: 0, until: Date.now() + (options.windowMs ?? 30 * 60_000) };
       reads.clear();
       armWindow(active.until);
@@ -760,7 +836,7 @@ async function connect(options: GrokOptions, offline: boolean): Promise<{ integr
   const integration: AgentIntegration = {
     id: AGENT,
     name: "Managed Grok",
-    ...(relay ? { identity: relay.identity, tools: GROK_MANAGED_TOOLS } : {}),
+    ...(relay ? { identity: relay.identity, tools: peers ? peerTools : GROK_MANAGED_TOOLS } : {}),
     sessions: {
       eligibility: (id): Eligibility => (matches(id) ? { ok: true, session: { ...info } } : { ok: false, reason: CLOSED }),
       list: () => (live() ? [{ ...info }] : []),
@@ -844,7 +920,7 @@ async function connect(options: GrokOptions, offline: boolean): Promise<{ integr
       initializedOnly = true;
       return { integration, close: closePipe };
     }
-    if (options.installedTrial) {
+    if (cached) {
       // The native client owns its credential. Never send tokens, select the
       // API-key method, open an interactive login, or retry on failure.
       const methods = initialized.authMethods;
@@ -867,7 +943,7 @@ async function connect(options: GrokOptions, offline: boolean): Promise<{ integr
     const nativeId = saved ? meta?.sessionId : opened?.sessionId;
     if (
       options.supervised &&
-      (canonicalPath(opened?.cwd === undefined && options.installedTrial ? (detail?.cwd ?? meta?.currentWorkingDirectory) : opened?.cwd) !== workspace ||
+      (canonicalPath(opened?.cwd === undefined && cached ? (detail?.cwd ?? meta?.currentWorkingDirectory) : opened?.cwd) !== workspace ||
         (opened?._meta !== undefined && !meta) ||
         (meta?.["x.ai/sessionDetail"] !== undefined && !detail) ||
         (meta?.sessionId !== undefined && meta.sessionId !== nativeId) ||
@@ -907,10 +983,10 @@ async function connect(options: GrokOptions, offline: boolean): Promise<{ integr
         (Array.isArray(opened.configOptions)
           ? opened.configOptions.map(object).find((v) => v?.id === "model" || v?.category === "model")?.currentValue
           : undefined) ??
-        (options.installedTrial ? detail?.currentModelId : undefined);
+        (cached ? detail?.currentModelId : undefined);
       if (
         options.supervised &&
-        ((options.installedTrial && opened.models !== undefined && object(opened.models)?.currentModelId !== model) ||
+        ((cached && opened.models !== undefined && object(opened.models)?.currentModelId !== model) ||
           (detail?.currentModelId !== undefined && detail.currentModelId !== model) ||
           (opened.configOptions !== undefined &&
             (!Array.isArray(opened.configOptions) ||
