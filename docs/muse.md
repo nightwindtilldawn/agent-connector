@@ -2,7 +2,7 @@
 
 22 December 2026 · Windows · scripted only
 
-Nothing here installs, locates for execution, starts, signs in to or sends a request to Muse Code. No test reads a real profile, credential or session history. Every protocol exchange runs against [a scripted in-memory host](../test/fixtures/muse-peer.ts) that encodes this project's reading of MSP. A passing test shows that Connector handles that reading safely. It shows nothing about a real client.
+Nothing here installs, locates for execution, starts, signs in to or sends a request to Muse Code. No test reads a real profile, credential or session history. Every protocol exchange runs against [a scripted in-memory host](../test/fixtures/muse-peer.ts), or against [a local test program](../test/fixtures/native-msp.cs) started as a process, and both encode this project's reading of MSP. A passing test shows that Connector handles that reading safely. It shows nothing about a real client.
 
 The earlier research on `origin/codex/muse-m1a-preservation` pinned release 1.4.28. Those pins are stale and are not used. No release, digest, size or version range is a prerequisite for anything below.
 
@@ -14,7 +14,8 @@ The earlier research on `origin/codex/muse-m1a-preservation` pinned release 1.4.
 | MSP client | [msp-client.ts](../src/msp-client.ts) | Newline-delimited JSON-RPC 2.0 over two streams. Bounded lines, id correlation, notifications, host requests, one close path. | No |
 | History | [muse.ts](../src/messaging/integrations/muse.ts) | `museHistory` lists stored sessions and reads committed text through MSP from a supplied host and a required root. `museIntegration` exposes `workbench.list` and `workbench.conversation` only. | No. `workbenchIntegrations` registers it only when given a source, and the engine gives none |
 | Session | [muse-session.ts](../src/messaging/integrations/muse-session.ts) | `scriptedMuseSession`. One supervised session in `owner`, `collaboration` or `coding` mode. | No |
-| Launcher | [muse-native-session.ts](../src/muse-native-session.ts) | `scriptedMuseSessionLauncher`. The `owner` mode behind the existing `nativeSessionLauncher`. | No |
+| Launcher | [muse-native-session.ts](../src/muse-native-session.ts) | `musePipeSession` puts the `owner` mode behind the existing `nativeSessionLauncher`, over in-memory pipes (`scriptedMuseSessionLauncher`) or a process. One start timeout covers staging, the process, the handshake and the new session. | No |
+| Process | [muse-native-process.ts](../src/muse-native-process.ts) | `museProcessPipes` starts one host in a kill-on-close Windows job with an allowlisted environment and a private data folder. See [Process launcher](#process-launcher). | No |
 
 Both enabling factories refuse a ledger that is not in memory. A [source test](../test/muse-session.test.ts) fails if any engine file imports them.
 
@@ -64,10 +65,48 @@ Read-only sources: the public SDK documentation for the 1.5 series at <https://m
 | 24 | The default approval mode asks before an edit. Connector sets no approval mode. | Assumed |
 | 25 | The Windows binary is `muse.exe`, signed by Meta Platforms, Inc. | Assumed from the research |
 
+## Process launcher
+
+[muse-native-process.ts](../src/muse-native-process.ts) turns the scripted session into one that runs against a started process. It has been run only with [a test program](../test/fixtures/native-msp.cs) that the tests compile, named `fixture.exe`. It reuses the Grok native transport's pieces unchanged: the kill-on-close job helper ([grok-process.ts](../src/grok-process.ts), [grok-loopback.ts](../src/grok-loopback.ts)) and the pinned launch folder ([windows-installation.ts](../src/windows-installation.ts)).
+
+| Concern | What happens |
+|---|---|
+| Command line | `serve` and nothing else. No model, prompt, flag or path is appended. |
+| Environment | Fourteen variables, none inherited: `SystemRoot`, `WINDIR`, `PATH` (System32 only), the home variables (`HOME`, `USERPROFILE`, `HOMEDRIVE`, `HOMEPATH`, `APPDATA`, `LOCALAPPDATA`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME`) pointing at the private home, `MUSE_HOME`, and `TEMP` and `TMP` pointing at the launch folder. No API key, endpoint, proxy or billing variable can reach the host. |
+| Data folder | `.muse` inside the private home, passed as `MUSE_HOME`. The session refuses a host whose `initialize` result reports any other `museHome`. This selects a profile. It is not filesystem isolation: the process runs as the Windows user. |
+| Staging | A fresh launch folder outside the profile and the workspace. The image is copied there, the copy is hashed, and a copy that differs from the measured build is never started. |
+| Start | One clock of 20 seconds from the first step to an open session. A host that exits, stays silent, writes a malformed frame or reports another data folder never becomes a session. |
+| Exit | Any exit that the owner's Close did not cause closes the session, retires the consent and offers no recovery. |
+| Shutdown | Close ends the job, which ends every descendant, and waits for the pipes to close. The launch folder is then removed. If either cannot be confirmed, Close reports that cleanup is unconfirmed and can be retried. |
+| Authority | The installation's file identity, the pinned folders, the sign-in marker, the execution profile's evidence, the owner's consent and the `muse` billing override are checked before each step of the start and before each owner message. Losing any of them stops the host. |
+
+### What can start
+
+The fixture kind starts only a file named `fixture.exe` and refuses any approval. The installed kind starts only a file named `muse.exe`, and only with an approval that names the same image path, private home, workspace and build and has not expired. Nothing in the repository creates an approval, calls the installed kind outside [one test](../test/muse-native-process.test.ts) that uses a copy of the test program, or registers either kind in the engine.
+
+File checks, a version result, a signed-out control, evidence for another route and another provider's billing override do not open a launch. The launcher asks the shared execution profile for `create`, `message`, `cancel`, `cleanup` and `billing` evidence on the exact descriptor, and the passive `muse-native` checks are different operations on a different descriptor.
+
+### What still stands between this and an installed client
+
+An installed Muse Code cannot be started by this code as it stands. Three parts are missing, and each needs the owner's authorization before it is written or used:
+
+1. **An account reader.** The shared launcher needs evidence of the signed-in account, its billing workspace and the sign-in generation on every step. Nothing here knows where an installed client keeps that, and nothing may look until the owner authorizes it.
+2. **Engine registration.** No launcher is constructed by the engine, and both factories refuse a ledger that is not in memory. Registering an installed launcher changes shared engine files and the shared launcher's rule that an installed transport is a single supervised attempt.
+3. **A reviewed approval for the exact installation.** The Registry evidence for the five operations, recorded by a local operator for one measured image, home and workspace, as the [shared lifecycle](client-qualification.md) requires.
+
+### Assumptions about the installed client
+
+| # | Assumption | Basis |
+|---|---|---|
+| 26 | `muse serve` with no further arguments speaks MSP on its standard input and output. | Documented for the 1.4 series in the research. No flag for a data folder, model or privacy setting is assumed for `serve` |
+| 27 | `MUSE_HOME` selects the data folder, and `initialize` reports that folder as `museHome`. | Assumed. If the client ignores the variable, the start is refused |
+| 28 | The client is one self-contained image that runs from a copy in another folder. | Assumed. If it needs files beside it, the start fails closed and staging must be redesigned |
+| 29 | A key in the environment takes precedence over a stored sign-in, so nothing from the engine's environment may be inherited. | Documented in the research (`META_API_KEY`) |
+
 ## Known gaps
 
 - **No outbound identity.** No relay binds a tool call to the session, and the research found no trustworthy per-call attribution. The session declares no `identity` and no `tools`. The reply-exchange tests present the session's principal themselves.
-- **No process.** There is no launcher for `muse serve`, no environment allowlist, no private data folder, no shutdown or descendant cleanup.
+- **The process launcher has only run a test program.** See [Process launcher](#process-launcher) for what it does and what still stands between it and an installed client.
 - **A turn without a known id is not cancelled over MSP.** If the session closes before the host names the turn, only tearing down the host ends it. A targetless cancel is never sent.
 - **No recovery, resume, queue, steer or replace.** No subagent display. No usage or quota reading.
 - **Contributor Mode, telemetry and web access are not handled.** They decide what leaves the computer and must be settled before any real turn.
@@ -86,4 +125,4 @@ Each item needs the owner's authorization and its own review. None is implied by
 4. Enumerate every notification a real host sends, then replace rule 19 with an explicit list.
 5. Establish whether `session/list` and `session/read` are free of side effects on a real profile before pointing history at one. Until then history has no source.
 6. Qualify a billing route for the exact account, and verify the effective Contributor Mode, before any turn. A working sign-in or handshake settles neither.
-7. Design and review process ownership, the environment, the data folder and cleanup before adding an installed transport.
+7. Review the [process launcher](#process-launcher) against the installed client's real command line, environment and data folder, and complete the three missing parts listed there.

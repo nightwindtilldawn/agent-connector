@@ -768,6 +768,8 @@ test("nothing in the engine reaches the scripted Muse session", () => {
       .map((n) => n.replaceAll("\\", "/"))
       .sort();
   assert.deepEqual(importers("muse-native-session"), []);
+  // The process transport has no importer in the engine either. Only tests construct it.
+  assert.deepEqual(importers("muse-native-process"), []);
   assert.deepEqual(importers("muse-session"), ["muse-native-session.ts"]);
   assert.deepEqual(importers("msp-client"), ["messaging/integrations/muse-session.ts", "messaging/integrations/muse.ts"]);
   assert.deepEqual(importers("muse"), ["messaging/integrations/index.ts", "messaging/integrations/muse-session.ts", "muse-native-session.ts"]);

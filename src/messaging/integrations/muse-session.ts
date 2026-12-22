@@ -64,6 +64,8 @@ export interface MuseSessionOptions {
   workspace: string;
   db: Db;
   expectedModel: string;
+  /** The data folder a started host was given. The host must report exactly this folder. */
+  home?: string;
   mode?: MuseMode;
   /** Owner cards. Required for coding and refused in every other mode. */
   requests?: Requests;
@@ -655,7 +657,10 @@ export async function scriptedMuseSession(options: MuseSessionOptions): Promise<
 
   try {
     if (!authorized()) throw Error(CLOSED);
-    await museHandshake(client);
+    const host = await museHandshake(client);
+    // A host that ignored its private data folder may be serving another profile.
+    if (options.home !== undefined && (canonicalPath(options.home) !== options.home || canonicalPath(host.museHome) !== options.home))
+      throw Error("The MSP host serves a different profile.");
     if (!authorized()) throw Error(CLOSED);
     // A new root session under an id this client mints. It never selects an existing one.
     // The session opens where the host's answer stands, so frames after it in the same read meet an open session.

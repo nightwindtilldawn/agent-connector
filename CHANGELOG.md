@@ -22,7 +22,9 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   and no version contract. An MSP wire client. A read-only history source and a scripted owner session behind the
   existing native session launcher with its own Provider Managed billing row, plus session-level peer delivery and one
   reviewed file edit. Everything runs against a scripted in-memory host. The engine registers none of it beyond the
-  passive file check, and nothing installs, starts or signs in to Muse Code.
+  passive file check, and nothing installs, starts or signs in to Muse Code. A process launcher for the MSP host
+  (allowlisted environment, private data folder, kill-on-close job, start timeout, fail-closed exit) runs only a test
+  program and is not registered in the engine.
 
 - An optional desktop-only [Trusted Local offline rehearsal](experiments/grok-acp/offline-product.md) for unified Grok Build.
   Each engine run requires separate owner consent. Scripted exchanges support Stop and cleanup. Hosted calls,
