@@ -73,7 +73,7 @@ export function processPipes({ executable, home, build, current: valid, kind, re
         if (!valid() || !current() || (scratch && !scratch.current())) throw Error("Native launch authority changed.");
       }
       check();
-      scratch = await temporaryDirectory("ac-native-job-");
+      scratch = await temporaryDirectory("ac-native-job-", signal);
       const { path } = scratch;
       check();
       const env = privateEnvironment(home, path);
