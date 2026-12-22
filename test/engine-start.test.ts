@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import { DatabaseSync } from "node:sqlite";
 import { join, resolve } from "node:path";
 import { publishServerFile, readServerFile, removeServerFile, runningEngine, serverFilePath } from "../src/server-file.ts";
+import { engineEnvironment } from "./fixtures/engine-environment.ts";
 
 const root = mkdtempSync(join(tmpdir(), "agent-connector-start-"));
 const children = new Set<ChildProcess>();
@@ -66,22 +67,16 @@ async function freePort(): Promise<number> {
 }
 
 const homes = join(root, "homes");
-for (const d of ["claude", "codex", "grok", "dsh", "grok-bot"]) mkdirSync(join(homes, d), { recursive: true });
+const isolated = engineEnvironment(homes);
 
 function engine(dataDir: string, port: number, script = join("src", "main.ts"), extra: Record<string, string> = {}) {
   const child = spawn(process.execPath, [resolve(import.meta.dirname, "..", script)], {
     env: {
-      ...process.env,
+      ...isolated,
       AGENT_CONNECTOR_DATA: dataDir,
       AGENT_CONNECTOR_PORT: String(port),
       CHILD_DATA: dataDir,
       CHILD_PORT: String(port),
-      CLAUDE_CONFIG_DIR: join(homes, "claude"),
-      CODEX_HOME: join(homes, "codex"),
-      GROK_HOME: join(homes, "grok"),
-      DSH_HOME: join(homes, "dsh"),
-      GROK_BOT_DIR: join(homes, "grok-bot"),
-      AGENT_CONNECTOR_LOG: "0",
       ...extra,
     },
     stdio: ["ignore", "pipe", "pipe"],
@@ -120,7 +115,7 @@ test("a second engine leaves the running one's server.json alone and reads nothi
 
   // The hook must still find the running engine. A deleted server.json makes it say the engine is stopped.
   const hook = spawn(process.execPath, [resolve(import.meta.dirname, "..", "hooks", "claude-hook.mjs"), "--permission-hook", "claude"], {
-    env: { ...process.env, AGENT_CONNECTOR_DATA: dataDir },
+    env: { ...isolated, AGENT_CONNECTOR_DATA: dataDir },
   });
   children.add(hook);
   const hookExited = new Promise<number | null>((r) =>
@@ -281,7 +276,7 @@ test("the hook sends only the hook key: an old engine's server.json without one 
   // What an engine from before Stage 7 milestone 2 published: its old token, no hook key.
   writeFileSync(join(dataDir, "server.json"), JSON.stringify({ port, pid: process.pid, token: "old-token" }));
   const hook = spawn(process.execPath, [resolve(import.meta.dirname, "..", "hooks", "claude-hook.mjs"), "--permission-hook", "claude"], {
-    env: { ...process.env, AGENT_CONNECTOR_DATA: dataDir },
+    env: { ...isolated, AGENT_CONNECTOR_DATA: dataDir },
   });
   children.add(hook);
   hook.stdin.end("{}");

@@ -31,7 +31,7 @@ export function sample(t: TestContext) {
     version: { revision: "sample/1", environment: (home) => ({ HOME: home }), parse: (s) => /^sample (\d+\.\d+\.\d+)$/.exec(s)?.[1] },
   };
   const checks: OfflineChecks = {
-    parent: () => ({ id: machine.parent, current: () => machine.current }),
+    parent: async () => ({ id: machine.parent, current: () => machine.current }),
     measure: async (exe, use) =>
       use({
         exe,
