@@ -13,7 +13,7 @@ import { scriptedGrokSessionLauncher } from "../src/grok-native-session.ts";
 import { trialPrompt } from "../src/grok-native-policy.ts";
 import { AuditLog } from "../src/messaging/audit.ts";
 import { Integrations } from "../src/messaging/integration.ts";
-import type { SubscriptionEvidence } from "../src/native-session.ts";
+import { trialUnused, type SubscriptionEvidence } from "../src/native-session.ts";
 import { Registry } from "../src/registry/registry.ts";
 import { LaunchSlot } from "../src/session-launcher.ts";
 import { freePort, WORKBENCH_INSTANCE, WORKBENCH_KEY, wb } from "./workbench-client.ts";
@@ -54,6 +54,7 @@ function setup(t: TestContext, funding?: "provider" | "subscription", trial?: { 
   const prompts: string[] = [];
   const evidence: Partial<SubscriptionEvidence> = {};
   const scenario = {
+    ready: true,
     stall: false,
     model,
     workspace,
@@ -73,6 +74,7 @@ function setup(t: TestContext, funding?: "provider" | "subscription", trial?: { 
     { identity, integrations, registry, db, slot, funding, trial, changed() {} },
     {
       transport: "scripted",
+      ready: () => scenario.ready,
       read(op) {
         if (readFileSync(profile, "utf8") !== credential) return;
         if (funding === "provider")
@@ -360,6 +362,32 @@ test("a failed native trial start burns its attempt, even if the next session wo
   await assert.rejects(f.open());
   assert.deepEqual(f.methods, ["initialize", "session/new"]);
   assert.deepEqual(f.prompts, []);
+});
+
+test("an unsupported sign-in is refused before the single attempt is used", async (t) => {
+  const f = setup(t, "provider", { id: "d".repeat(64), prompt: trialPrompt });
+  f.edit();
+  f.scenario.ready = false;
+  await assert.rejects(f.start(), /attempt wasn't used/);
+  assert.deepEqual(f.methods, []);
+  assert.equal(trialUnused(f.db, "d".repeat(64)), true);
+  f.scenario.ready = true;
+  await f.consent();
+  await f.open();
+  assert.equal(trialUnused(f.db, "d".repeat(64)), false);
+});
+
+test("the first retry report closes the client and nothing is sent again", async (t) => {
+  const f = setup(t);
+  const { send } = await f.start();
+  assert.ok("id" in (await send("first")));
+  f.update("retry_state");
+  for (let i = 0; i < 20 && !f.scenario.stops; i++) await setImmediate();
+  // The client stops on its own. Nobody pressed Stop or Close.
+  assert.equal(f.scenario.stops, 1);
+  assert.equal(f.methods.filter((m) => m === "session/cancel").length, 1);
+  assert.ok("error" in (await send("later")));
+  assert.deepEqual(f.prompts, ["first"]);
 });
 
 test("Provider Managed admits successive owner messages without inclusion evidence, receipts or paid reservations", async (t) => {

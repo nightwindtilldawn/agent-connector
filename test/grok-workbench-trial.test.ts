@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { copyFileSync, mkdirSync, readFileSync, writeFileSync, existsSync } from "node:fs";
+import { copyFileSync, existsSync, linkSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
@@ -426,6 +426,7 @@ test("coding accepts a single reviewed workspace edit and publishes a Run Plan w
     await eventually(async () => (await f.request("/api/requests")).length === 1);
     const [card] = await f.request("/api/requests");
     assert.equal(card.toolName, "Edit");
+    assert.equal(card.summary, "Edit `" + file + "`");
     assert.equal(JSON.parse(card.detail).file_path, file);
     assert.equal(readFileSync(file, "utf8"), before);
     const url = "/api/requests/" + card.id + "/decision";
@@ -435,7 +436,8 @@ test("coding accepts a single reviewed workspace edit and publishes a Run Plan w
     await f.request(url, { kind: decision });
     await f.request(url, { kind: "allow" }, 409);
     await eventually(async () => (await f.request(session)).state === "idle");
-    assert.equal((await history()).at(-1), decision === "allow" ? "applied" : "declined");
+    // The client ends a declined turn itself. The session stays usable.
+    assert.equal((await history()).at(-1), decision === "allow" ? "applied" : "edit");
   }
   assert.equal(readFileSync(file, "utf8"), before.replace("a-b", "a+b"));
   assert.match(JSON.stringify(await f.request(session + "/conversation?plan=1")), /Fix addition/);
@@ -449,8 +451,24 @@ test("coding accepts a single reviewed workspace edit and publishes a Run Plan w
   assert.deepEqual(await f.request("/api/requests"), []);
 });
 
-for (const scenario of ["completed", "in_progress", "missing-status", "silent", "replaced", "after-denial", "pending"]) {
+for (const scenario of [
+  "completed",
+  "in_progress",
+  "missing-status",
+  "silent",
+  "replaced",
+  "after-denial",
+  "pending",
+  "other-preview",
+  "replace-all",
+  "unlabelled",
+]) {
   test("unapproved edit closes the coding session and discards claimed success: " + scenario, windows, async (t) => {
+    const reasons: Record<string, RegExp> = {
+      "replace-all": /Unqualified native tool/,
+      "other-preview": /changed native tool/,
+      unlabelled: /Unexpected native tool/,
+    };
     const f = await setup(t, "coding");
     const file = join(f.workspace, "sum.js");
     writeFileSync(file, "synthetic before", { flag: "wx" });
@@ -466,11 +484,144 @@ for (const scenario of ["completed", "in_progress", "missing-status", "silent", 
     assert.equal(row().state, "closed");
     const footer = route.workbench!.footer!(row());
     assert.ok(footer?.kind === "offline");
-    assert.match(footer.title, /without approval/);
+    assert.match(footer.title, reasons[scenario] ?? /without approval/);
     assert.ok(!route.workbench!.conversation!(id, 10)?.some((item) => item.text === "claimed success"));
     assert.deepEqual(await f.request("/api/requests"), []);
     assert.ok("error" in (await route.replies!.send(id, "ping")));
     assert.equal(readFileSync(file, "utf8"), scenario === "silent" ? "after" : scenario === "replaced" ? "synthetic change" : "synthetic before");
+    await launcher.close();
+  });
+}
+
+test("coding reads ordinary workspace files without a card and declines every other path before it is read", windows, async (t) => {
+  const f = await setup(t, "coding");
+  const outside = join(f.workspace, "..", "other.txt");
+  writeFileSync(outside, "synthetic outside", { flag: "wx" });
+  mkdirSync(join(f.workspace, "src"));
+  writeFileSync(join(f.workspace, "src", "a.txt"), "synthetic inside");
+  writeFileSync(join(f.workspace, ".env"), "synthetic hidden");
+  writeFileSync(join(f.workspace, "secrets.txt"), "synthetic secret");
+  writeFileSync(join(f.workspace, "large.txt"), Buffer.alloc(1024 * 1024 + 1, 97));
+  linkSync(outside, join(f.workspace, "hard.txt"));
+  symlinkSync(join(f.workspace, ".."), join(f.workspace, "up"), "junction");
+  const { send, session, launcher, route, id } = await f.next("coding");
+  const items = () => route.workbench!.conversation!(id, 100)!;
+  const cases: [string, boolean][] = [
+    ["src\\a.txt", true],
+    ["src/a.txt", true],
+    ["SRC\\A.TXT", true],
+    [join(f.workspace, "src", "a.txt"), true],
+    [outside, false],
+    ["..\\other.txt", false],
+    ["up\\other.txt", false],
+    ["hard.txt", false],
+    [".env", false],
+    ["secrets.txt", false],
+    ["large.txt", false],
+    ["src", false],
+    ["~\\a.txt", false],
+    ["\\\\localhost\\c$\\a.txt", false],
+    ["src\\a.txt:stream", false],
+  ];
+  for (const [path, allowed] of cases) {
+    const before = items().length;
+    await send("read|ask|" + path);
+    await eventually(async () => (await f.request(session)).state === "idle");
+    const added = items().slice(before);
+    assert.deepEqual(
+      added.map((i) => i.tool?.name ?? i.text?.split(".")[0]),
+      ["read|ask|" + path.split(".")[0], "looking", "Read", allowed ? "read done" : "Declined"],
+      path,
+    );
+    assert.equal(new Set(items().map((i) => i.id)).size, items().length);
+    assert.deepEqual(await f.request("/api/requests"), []);
+  }
+  // File text never enters Connector's own records.
+  assert.doesNotMatch(JSON.stringify(items()), /synthetic/);
+  // A path that does not exist is left to the client to report. Nothing was read.
+  await send("read|ask|missing.txt");
+  await eventually(async () => (await f.request(session)).state === "idle");
+  assert.equal(items().at(-1)?.text, "read done");
+  // An edit still needs its own decision after a read.
+  const file = join(f.workspace, "sum.js");
+  const before = "export const sum = (a,b) => a-b;";
+  writeFileSync(file, before);
+  await send("read|ask|sum.js");
+  await eventually(async () => (await f.request(session)).state === "idle");
+  await send("edit");
+  await eventually(async () => (await f.request("/api/requests")).length === 1);
+  assert.equal(readFileSync(file, "utf8"), before);
+  await launcher.close();
+});
+
+for (const mode of ["unasked", "ignore-refusal", "other-path", "foreign", "twice"]) {
+  test("a read that does not follow from a permission closes the coding session: " + mode, windows, async (t) => {
+    const f = await setup(t, "coding");
+    const path = mode === "ignore-refusal" ? ".env" : "a.txt";
+    writeFileSync(join(f.workspace, path), "synthetic");
+    const { send, route, launcher, id } = await f.next("coding");
+    await send("read|" + mode + "|" + path);
+    const row = () => route.workbench!.list!(1)[0];
+    if (mode === "other-path" || mode === "foreign") {
+      // The mismatched request is refused, so nothing is read and the session stays usable.
+      await eventually(() => row().state === "idle" || row().state === "closed");
+      assert.equal(row().state, "idle");
+      assert.ok(!route.workbench!.conversation!(id, 10)?.some((i) => i.text === "read done"));
+      return launcher.close();
+    }
+    await eventually(() => row().state === "closed" || row().state === "idle");
+    assert.equal(row().state, "closed");
+    const footer = route.workbench!.footer!(row());
+    assert.ok(footer?.kind === "offline");
+    assert.match(footer.title, /read a file without permission/);
+    assert.deepEqual(await f.request("/api/requests"), []);
+    await launcher.close();
+  });
+}
+
+test("a to-do update shows a plan, and one that turns into another tool closes the session", windows, async (t) => {
+  const f = await setup(t, "coding");
+  const { send, session, launcher, route } = await f.next("coding");
+  await send("todo");
+  await eventually(async () => (await f.request(session)).state === "idle");
+  assert.match(JSON.stringify(await f.request(session + "/conversation?plan=1")), /Read the file/);
+  await send("todo-changed");
+  await eventually(() => route.workbench!.list!(1)[0].state === "closed");
+  await launcher.close();
+});
+
+for (const scenario of [
+  "altered-after-approval",
+  "unlabelled-after-approval",
+  "not-run-after-approval",
+  "other-output",
+  "again-after-done",
+  "changed-after-denial",
+  "unexplained-after-denial",
+  "progress-elsewhere",
+  "completed-elsewhere",
+  "elsewhere-after-denial",
+].flatMap((name) => [name, "early:" + name])) {
+  test("a report that contradicts the reviewed edit or its decision closes the coding session: " + scenario, windows, async (t) => {
+    const f = await setup(t, "coding");
+    const file = join(f.workspace, "sum.js");
+    writeFileSync(file, "synthetic before", { flag: "wx" });
+    const { send, route, launcher, id } = await f.next("coding");
+    await send(scenario);
+    await eventually(async () => (await f.request("/api/requests")).length === 1);
+    const [card] = await f.request("/api/requests");
+    await f.request("/api/requests/" + card.id + "/decision", { kind: scenario.endsWith("denial") ? "deny" : "allow" });
+    const row = () => route.workbench!.list!(1)[0];
+    await eventually(() => row().state === "closed" || row().state === "idle");
+    assert.equal(row().state, "closed");
+    const footer = route.workbench!.footer!(row());
+    assert.ok(footer?.kind === "offline");
+    assert.match(footer.title, /native tool/i);
+    assert.deepEqual(
+      route.workbench!.conversation!(id, 10)?.map((item) => item.text),
+      [scenario],
+    );
+    assert.equal(readFileSync(file, "utf8"), "synthetic before");
     await launcher.close();
   });
 }
@@ -503,7 +654,7 @@ test("revoking Provider Managed while an edit waits withdraws the request and pr
   assert.equal(readFileSync(file, "utf8"), before);
 });
 
-test("a qualified peer round trip uses Messenger, owner approval, the real MCP relay and a synthetic recipient", windows, async (t) => {
+async function peerSession(t: TestContext, text: string) {
   const f = await setup(t, "collaboration");
   assert.ok(f.projects.register(f.workspace).ok);
   const peer = { agent: "fixture", sessionId: "sender", workspace: f.workspace, title: "Fixture" };
@@ -522,18 +673,25 @@ test("a qualified peer round trip uses Messenger, owner approval, the real MCP r
       observe: () => "observed",
     },
   });
-  const { route, id, launcher, history, qualify } = await f.next("collaboration");
-  assert.equal(route.tools?.includes("claim_task"), false);
-  assert.equal((await route.sessions!.list!())[0].sessionId, id);
+  const opened = await f.next("collaboration");
+  const { route, id } = opened;
   const send = (idempotencyKey = "ask") =>
     f.messenger.send({
       from: { ...peer, kind: "agent-session", trust: "corroborated", evidence: [] },
       to: { agent: route.id, sessionId: id },
-      text: "Return a fixture reply",
+      text,
       requireReply: true,
       presenter: "fixture:sender",
       idempotencyKey,
     });
+  return { ...f, ...opened, peer, received, send };
+}
+
+test("a qualified peer round trip uses Messenger, owner approval, the real MCP relay and a synthetic recipient", windows, async (t) => {
+  const f = await peerSession(t, "Return a fixture reply");
+  const { route, id, launcher, history, qualify, peer, received, send } = f;
+  assert.equal(route.tools?.includes("claim_task"), false);
+  assert.equal((await route.sessions!.list!())[0].sessionId, id);
   assert.equal((await send("before-peer-consent")).state, "denied");
   await f.request(policy, {
     provider: peer.agent,
@@ -567,6 +725,33 @@ test("a qualified peer round trip uses Messenger, owner approval, the real MCP r
   await launcher.close();
   assert.equal(f.integrations.get(route.id), undefined);
 });
+
+for (const scenario of ["declined", "unasked", "other-tool", "changed-report"]) {
+  test("a peer call that was not approved exactly as shown sends nothing: " + scenario, windows, async (t) => {
+    const f = await peerSession(t, "Return a reply. fixture:" + scenario);
+    const { peer, received, route, launcher, history } = f;
+    await f.request(policy, {
+      provider: peer.agent,
+      revision: (await f.request(policy)).revision,
+      acceptProviderBilling: true,
+      rule: { mode: "provider", monthlyCents: 0, taskCents: 0, stopPercent: 80, sources: [] },
+    });
+    const held = await f.send();
+    assert.equal((await f.messenger.approve(held.id!)).state, "queued");
+    if (scenario === "declined" || scenario === "changed-report") {
+      await eventually(async () => (await f.request("/api/requests")).length === 1);
+      const [card] = await f.request("/api/requests");
+      await f.request("/api/requests/" + card.id + "/decision", { kind: scenario === "declined" ? "deny" : "allow" });
+    }
+    const state = () => route.workbench!.list!(1)[0].state;
+    await eventually(() => state() === "idle" || state() === "closed");
+    assert.equal(state(), scenario === "declined" ? "idle" : "closed");
+    if (scenario === "declined") assert.notEqual((await history()).at(-1), "replied");
+    assert.deepEqual(await f.request("/api/requests"), []);
+    assert.deepEqual(received, []);
+    await launcher.close();
+  });
+}
 
 const refused = ["no-cache", "reject", "fields", "conflict"];
 for (const mode of [...refused, "text", "pause", "empty", "ambiguous", "foreign", "newline", "suffix", "clipped"]) {
