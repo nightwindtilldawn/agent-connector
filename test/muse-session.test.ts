@@ -783,3 +783,47 @@ test("nothing in the engine reaches the scripted Muse session", () => {
   ])
     assert.doesNotMatch(readFileSync(join(src, shared), "utf8"), /muse|msp/i, shared);
 });
+
+for (const layout of ["before the session/start result", "in one write with the session/start result", "one frame after the session/start result"]) {
+  test("an approval request around the opening closes the session before any prompt: " + layout, async (t) => {
+    const f = setup(t);
+    assert.equal(f.edit(), undefined);
+    const ask = (sessionId: string) =>
+      f.peer().approval({
+        sessionId,
+        approvalId: "a",
+        requirementId: { approvalId: "a", sourceIndex: 0 },
+        choices: [
+          { choiceId: "y", kind: "allowOnce" },
+          { choiceId: "n", kind: "deny" },
+        ],
+      });
+    if (layout.startsWith("before"))
+      f.host.onMethod = (method, params) => {
+        if (method === "session/start") ask(params.sessionId);
+      };
+    else {
+      f.host.afterStart = () => ask(f.peer().sessionId());
+      f.host.afterStartPacked = layout.startsWith("in one write");
+    }
+    const started = await f.start().catch(() => undefined);
+    await setImmediate();
+    await setImmediate();
+    // Either the opening failed, or the session opened and closed. No layout leaves a usable session.
+    if (started) {
+      assert.notEqual(started.state(), "idle");
+      assert.notEqual(started.state(), "running");
+      assert.ok("error" in (await started.send("owner text")));
+    }
+    const route = f.integrations.get("muse-managed");
+    if (route)
+      assert.equal(
+        route.workbench!.list!(5).some((row) => row.reachable),
+        false,
+      );
+    await setImmediate();
+    assert.equal(f.count("turn/start"), 0);
+    assert.equal(f.count("approval/decide"), 0);
+    assert.deepEqual(f.peer().prompts, []);
+  });
+}

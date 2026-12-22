@@ -37,6 +37,9 @@ export function musePeer() {
     noticeFirst: false,
     cancelCompletes: true,
     decideAck: {} as Json,
+    /** Host frames sent right after the session/start result: in the same write, or one event-loop turn later. */
+    afterStart: undefined as (() => void) | undefined,
+    afterStartPacked: true,
     onMethod: undefined as ((method: string, params: Json) => void) | undefined,
   };
   let initialized = false;
@@ -51,6 +54,17 @@ export function musePeer() {
     else output.write(line);
   };
   const notify = (method: string, params: object) => send({ method, params, emittedAtMs: Date.now() });
+  /** Every frame the callback sends reaches the client in one write. */
+  function pack(frames: () => void) {
+    packed = [];
+    try {
+      frames();
+    } finally {
+      const lines = packed;
+      packed = undefined;
+      if (lines.length) output.write(lines.join(""));
+    }
+  }
   input.on("data", (chunk: Buffer) => {
     buffer += chunk.toString();
     for (let at = buffer.indexOf("\n"); at >= 0; at = buffer.indexOf("\n")) {
@@ -116,7 +130,16 @@ export function musePeer() {
           ...scenario.session,
         };
         notify("session/started", { session });
-        return reply({ session });
+        const after = scenario.afterStart;
+        if (!after) return reply({ session });
+        if (scenario.afterStartPacked)
+          return pack(() => {
+            reply({ session });
+            after();
+          });
+        reply({ session });
+        setImmediate(after);
+        return;
       }
       case "turn/start": {
         assert.deepEqual(Object.keys(p).sort(), ["commandId", "input", "sessionId"]);
@@ -157,17 +180,7 @@ export function musePeer() {
     send,
     notify,
     finish,
-    /** Every frame the callback sends reaches the client in one write. */
-    pack(frames: () => void) {
-      packed = [];
-      try {
-        frames();
-      } finally {
-        const lines = packed;
-        packed = undefined;
-        if (lines.length) output.write(lines.join(""));
-      }
-    },
+    pack,
     sessionId: () => sessionId,
     turnId: () => turnId,
     startItem(kind: string, extra: object = {}, turn = turnId) {

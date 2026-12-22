@@ -1140,12 +1140,12 @@ const menu = [
   { choiceId: "no", kind: "deny" },
 ];
 // A coding turn whose acknowledgement is still outstanding, with the host's own started notice already in.
-async function unconfirmed(t: TestContext) {
+async function unconfirmed(t: TestContext, notice = true) {
   const f = await stalled(t, "coding", (s) => s.integration.replies!.send(s.id, "Change alpha to gamma in notes.txt"));
   const file = join(f.workspace, "notes.txt");
   writeFileSync(file, "alpha beta\n");
   const edit = { path: file, oldText: "alpha", newText: "gamma" };
-  f.started();
+  if (notice) f.started();
   await setImmediate();
   const announce = (itemId: string) =>
     f.peer.notify("item/started", { sessionId: f.sessionId, turnId: f.turnId, item: { itemId, kind: "fileChange", ...edit, status: "pending" } });
@@ -1347,3 +1347,77 @@ test("the session closes at its item id capacity instead of forgetting an id", a
   assert.match((f.integration.workbench!.footer!(row) as { title: string }).title, /item limit/);
   assert.ok("error" in (await f.integration.replies!.send(f.id, "later")));
 });
+
+// A response takes effect where its frame stands among the others, not when its promise resumes.
+for (const packed of [true, false]) {
+  const how = packed ? "in one write" : "one frame at a time";
+
+  test("an acknowledgement, the edit and its request need no started notice and give one card, " + how, async (t) => {
+    const f = await unconfirmed(t, false);
+    await emit(f, packed, [() => f.acknowledge(), () => f.announce("edit-1"), () => f.ask("edit-1")]);
+    assert.ok("id" in (await f.sending));
+    assert.equal(f.state(), "waiting");
+    assert.equal(f.requests.list().length, 1);
+    assert.equal(f.requests.decide(f.requests.list()[0].id, { kind: "allow" }), undefined);
+    await setImmediate();
+    assert.deepEqual(
+      f.peer.decisions.map((d) => d.choiceId),
+      ["once"],
+    );
+  });
+
+  test("an item before both the acknowledgement and the started notice still closes the session, " + how, async (t) => {
+    const f = await unconfirmed(t, false);
+    await emit(f, packed, [() => f.announce("edit-1"), () => f.acknowledge(), () => f.ask("edit-1")]);
+    assert.ok("error" in (await f.sending));
+    assert.equal(f.state(), "closed");
+    assert.equal(f.requests.list().length, 0);
+    assert.equal(f.count("approval/decide"), 0);
+  });
+
+  test("a refused turn followed by a started notice is a refusal and then a closed session, " + how, async (t) => {
+    const f = await stalled(t, "collaboration", journal);
+    await emit(f, packed, [() => f.peer.send({ id: f.call.id, error: { code: -32602, message: "private host detail" } }), () => f.started()]);
+    assert.equal((await f.sending).state, "refused");
+    assert.equal(f.state(), "closed");
+    assert.equal(observed(f), "unknown");
+    assert.deepEqual(texts(f), []);
+  });
+
+  test("nothing after an unconfirmed decision is interpreted, " + how, async (t) => {
+    const f = await coding(t);
+    const item = f.announce();
+    f.ask(item);
+    await setImmediate();
+    f.peer.scenario.stall = "approval/decide";
+    assert.equal(f.requests.decide(f.requests.list()[0].id, { kind: "allow" }), undefined);
+    await setImmediate();
+    const decide = f.peer.calls.at(-1)!;
+    assert.equal(decide.method, "approval/decide");
+    await emit(f, packed, [
+      () => f.peer.send({ id: decide.id, result: { commandId: decide.params.commandId, status: "rejected", approvalId: "approval-1" } }),
+      () => f.peer.completeItem(item, "fileChange", { ...f.edit, status: "completed" }),
+      () => f.peer.say("Changed alpha to gamma."),
+      () => f.peer.finish(),
+    ]);
+    await f.closedFor(/not confirmed/);
+    assert.deepEqual(
+      f.transcript().map((i) => i.role),
+      ["user"],
+    );
+  });
+
+  test("a refused cancellation followed by a cancelled turn reports the refusal, " + how, async (t) => {
+    const f = await setup(t, "collaboration");
+    await journal(f);
+    f.peer.scenario.stall = "turn/cancel";
+    const stop = await f.integration.interrupt!.request(f.id);
+    assert.ok("id" in stop);
+    await setImmediate();
+    const cancel = f.peer.calls.at(-1)!;
+    assert.equal(cancel.method, "turn/cancel");
+    await emit(f, packed, [() => f.peer.send({ id: cancel.id, error: { code: -32602, message: "private host detail" } }), () => f.peer.finish("cancelled")]);
+    assert.deepEqual(f.integration.interrupt!.status(f.id, stop.id), { state: "refused", reason: "Muse Code refused the cancellation." });
+    assert.equal(f.state(), "idle");
+  });
+}

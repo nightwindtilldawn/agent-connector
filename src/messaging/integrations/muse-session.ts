@@ -160,10 +160,13 @@ export async function scriptedMuseSession(options: MuseSessionOptions): Promise<
     const turn = active;
     if (!turn?.turnId || turn.cancelling || !client.open) return;
     turn.cancelling = true;
-    client.request("turn/cancel", { commandId: uuidv7(), sessionId: nativeId, turnId: turn.turnId }, 15_000).catch(() => {
+    // The refusal counts where its frame stands, so a later completion in the same read cannot overtake it.
+    const settle = () => {
+      if (turn.cancelRefused) return;
       turn.cancelRefused = true;
       refused?.();
-    });
+    };
+    client.request("turn/cancel", { commandId: uuidv7(), sessionId: nativeId, turnId: turn.turnId }, 15_000, (ack) => ack || settle()).catch(settle);
   }
   // An in-memory host can answer the cancellation before the pipe closes. Nothing it says after the decision to close counts.
   let closing = false;
@@ -369,7 +372,9 @@ export async function scriptedMuseSession(options: MuseSessionOptions): Promise<
   client.onRequest = (method, params) => {
     // The response is only a presentation receipt. The decision is a separate command.
     if (method === "approval/request") {
-      onApproval(params);
+      // Nothing can be asked of a session that has not opened.
+      if (ready) onApproval(params);
+      else condemn(UNQUALIFIED);
       return {};
     }
     // User input, elicitation and every other host request are outside this session.
@@ -453,13 +458,12 @@ export async function scriptedMuseSession(options: MuseSessionOptions): Promise<
             "approval/decide",
             { sessionId: nativeId, commandId: uuidv7(), approvalId, requirementId: { approvalId, sourceIndex: 0 }, choiceId: granted ? allow : deny },
             15_000,
-          )
-          .then(
+            // Judged where the answer stands, before any progress the host reports after it.
             (ack) => {
-              if (ack.status !== "accepted" || ack.approvalId !== approvalId) expire("The approval decision was not confirmed.");
+              if (ack?.status !== "accepted" || ack.approvalId !== approvalId) expire("The approval decision was not confirmed.");
             },
-            () => expire("The approval decision was not confirmed."),
-          );
+          )
+          .catch(() => expire("The approval decision was not confirmed."));
         changed();
       },
       (_request, decision) => {
@@ -514,10 +518,22 @@ export async function scriptedMuseSession(options: MuseSessionOptions): Promise<
     active = turn;
     show({ id: commandId, role: "user", at: Date.now(), text });
     changed();
-    try {
-      // No queue, steer or replace disposition, no attachments, no shell action.
-      const ack = await client.request("turn/start", { sessionId: nativeId, commandId, input: [{ type: "text", text }] }, 15_000);
-      if (active !== turn || !live()) return { state: "uncertain", reason: CLOSED };
+    // The host's answer takes effect where its frame stands among the others, so frames that follow it
+    // in the same read are judged against the acknowledged or refused turn. Anything it leaves undecided is uncertain.
+    let outcome: DispatchResult | undefined;
+    const settled = (ack?: MspObject) => {
+      if (outcome || active !== turn || !live()) return;
+      if (!ack) {
+        // An error for a turn the host already reported as started contradicts it.
+        if (turn.turnId !== undefined || turn.evidence || turn.done || turn.approval || turn.items.size || announced.size)
+          return expire("The Muse Code host did not start exactly this turn.");
+        // A typed refusal started nothing.
+        const at = transcript.findIndex((row) => row.id === commandId);
+        if (at >= 0) transcript.splice(at, 1);
+        endTurn(true);
+        outcome = { state: "refused", reason: "Muse Code refused the turn." };
+        return;
+      }
       if (
         ack.commandId !== commandId ||
         typeof ack.turnId !== "string" ||
@@ -526,8 +542,7 @@ export async function scriptedMuseSession(options: MuseSessionOptions): Promise<
         (turn.turnId !== undefined && turn.turnId !== ack.turnId)
       ) {
         turn.turnId ??= typeof ack.turnId === "string" ? ack.turnId : undefined;
-        expire("The Muse Code host did not start exactly this turn.");
-        return { state: "uncertain", reason: CLOSED };
+        return expire("The Muse Code host did not start exactly this turn.");
       }
       turn.turnId = ack.turnId;
       turn.acknowledged = true;
@@ -537,26 +552,19 @@ export async function scriptedMuseSession(options: MuseSessionOptions): Promise<
       if (turn.done) endTurn();
       else if (held) {
         const request = qualify(held, "requested");
-        if (!request) {
-          expire(UNQUALIFIED);
-          return { state: "uncertain", reason: CLOSED };
-        }
+        if (!request) return expire(UNQUALIFIED);
         present(request);
       }
-      return { state: "queued", receipt: message.id };
+      outcome = { state: "queued", receipt: message.id };
+    };
+    try {
+      // No queue, steer or replace disposition, no attachments, no shell action.
+      await client.request("turn/start", { sessionId: nativeId, commandId, input: [{ type: "text", text }] }, 15_000, settled);
     } catch {
-      if (!client.open || active !== turn) return { state: "uncertain", reason: CLOSED };
-      // An error for a turn the host already reported as started contradicts it.
-      if (turn.turnId !== undefined || turn.evidence || turn.done || turn.approval || turn.items.size || announced.size) {
-        expire("The Muse Code host did not start exactly this turn.");
-        return { state: "uncertain", reason: CLOSED };
-      }
-      // A typed refusal started nothing.
-      const at = transcript.findIndex((row) => row.id === commandId);
-      if (at >= 0) transcript.splice(at, 1);
-      endTurn(true);
-      return { state: "refused", reason: "Muse Code refused the turn." };
+      // A request that was never sent started nothing. A typed refusal was already settled above.
+      if (client.open) settled();
     }
+    return outcome ?? { state: "uncertain", reason: CLOSED };
   }
 
   const delivery: Delivery = {
@@ -650,25 +658,34 @@ export async function scriptedMuseSession(options: MuseSessionOptions): Promise<
     await museHandshake(client);
     if (!authorized()) throw Error(CLOSED);
     // A new root session under an id this client mints. It never selects an existing one.
-    const opened = await client.request(
+    // The session opens where the host's answer stands, so frames after it in the same read meet an open session.
+    let confirmed = false;
+    await client.request(
       "session/start",
       { commandId: uuidv7(), sessionId: nativeId, workspaceRoot: workspace, modelId: options.expectedModel },
       15_000,
+      (opened) => {
+        const session = record(opened?.session);
+        confirmed =
+          session?.sessionId === nativeId &&
+          canonicalPath(session.workspaceRoot) === workspace &&
+          session.modelId === options.expectedModel &&
+          session.activeTurnId === null &&
+          session.forkedFrom === null &&
+          session.parentSessionId === undefined &&
+          (session.kind === undefined || session.kind === "root");
+        try {
+          ready = confirmed && options.supervised(nativeId) === true;
+        } catch {
+          // Fail closed when authority cannot be checked.
+        }
+      },
     );
-    const session = record(opened.session);
-    if (
-      session?.sessionId !== nativeId ||
-      canonicalPath(session.workspaceRoot) !== workspace ||
-      session.modelId !== options.expectedModel ||
-      session.activeTurnId !== null ||
-      session.forkedFrom !== null ||
-      session.parentSessionId !== undefined ||
-      (session.kind !== undefined && session.kind !== "root")
-    )
-      throw Error("The session did not confirm the approved identity, model and workspace.");
-    if (!client.open || options.supervised(nativeId) !== true) throw Error("Native session identity unavailable.");
-    ready = true;
+    if (!confirmed) throw Error("The session did not confirm the approved identity, model and workspace.");
+    // A frame that followed the answer may already have condemned the session. It is never handed out.
+    if (!ready || condemned || closing || !client.open) throw Error("Native session identity unavailable.");
   } catch (error) {
+    ready = false;
     client.close();
     throw error;
   }
