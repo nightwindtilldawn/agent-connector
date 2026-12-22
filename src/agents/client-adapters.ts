@@ -1,11 +1,13 @@
 // Provider-specific origins, discovery and strictly local command contracts.
 // No release lists, quota readers, shell wrappers or launch configuration.
 import { execFile } from "node:child_process";
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import type { ClientAdapter } from "../client-compatibility.ts";
 import { claudeSlot, watchClaudeDiagnostics } from "./claude-diagnostics.ts";
 import {
+  antigravityDesktopServer,
   codexAppLocation,
   nativeCodexPath,
   packagedCodex,
@@ -104,5 +106,15 @@ export const clientAdapters: readonly ClientAdapter[] = [
     publisher: "Anthropic, PBC",
     product: "Claude Code",
     locate: async () => interactiveClaude(),
+  },
+  {
+    provider: "Antigravity Desktop",
+    channel: "antigravity-desktop",
+    binary: "language_server.exe",
+    publisher: "Google LLC",
+    locate: async () => {
+      const server = antigravityDesktopServer();
+      return /^[a-z]:\\/i.test(server) && existsSync(server) ? server : undefined;
+    },
   },
 ];

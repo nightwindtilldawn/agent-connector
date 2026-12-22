@@ -18,6 +18,10 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Added
 
+- [Antigravity Desktop offline rehearsal](docs/antigravity-desktop.md) for owner replies, delivery confirmation and busy turns.
+  Settings shows passive Windows image and staged-copy checks when the Desktop language server is found.
+  Live sends remain disabled in every billing mode.
+
 - **Native session duration.** Disabled follow-up launchers can use desktop owner settings for session
   and prompt deadlines. The one-shot Grok qualification keeps its fixed 60-second session and
   30-second prompt. Time limits do not cap charges. If a session closes during an authorization
@@ -489,6 +493,9 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 - `experiments/run-plan-survey/survey.ts` counts what the Plan panel would show for the owner's recent Claude Code and Codex sessions. It prints numbers only.
 
 ### Changed
+
+- Antigravity Desktop no longer advertises peer delivery or suggests installing a helper to enable replies.
+  A successful helper command now counts as unconfirmed, including receipts from older helper copies.
 
 - **Supervised Grok Build exchange.** The installed Trusted Local trial now authenticates with the
   existing native login before creating a session. The Workbench footer distinguishes a complete
