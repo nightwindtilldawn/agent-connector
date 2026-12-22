@@ -20,6 +20,8 @@ import { GROK_LAUNCH } from "./grok-managed.ts";
 export type GrokSessionOptions = Pick<NativeOptions, "db" | "registry" | "slot" | "integrations" | "identity" | "changed" | "funding" | "trial">;
 export interface NativeAccount extends Pick<NativeAdapter, "ready" | "read" | "receipt"> {
   authenticated(key: IncludedOperation, sessionId: string): boolean;
+  /** Which service the admitted sign-in belongs to. It decides what the client must answer when it signs in. */
+  route?(key: IncludedOperation): "cursor" | "xai" | undefined;
 }
 interface Script extends NativeAccount {
   transport: "scripted";
@@ -95,7 +97,11 @@ export function grokPipeSession(options: GrokSessionOptions, account: NativeAcco
       const { key, signal, current, disconnected } = context;
       const { input, output, child } = await pipes.open(context);
       if (signal.aborted || !current()) throw Error("Native startup cancelled.");
+      // An installed client must say whose sign-in it uses. Test responders keep xAI's empty answer.
+      const signIn = account.route?.(key) ?? (installed ? undefined : "xai");
+      if (!signIn) throw Error("Native login unavailable.");
       const session = await supervisedGrokSession({
+        signIn,
         input,
         output,
         workspace: identity.workspace,

@@ -20,9 +20,9 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 - **Grok sign-in through Cursor.** Unified Grok 2.0.15 signs in through Cursor. The supervised Grok trial
   now accepts that login in its exact measured form, and checks the sign-in before using its single
-  attempt. That login ignores the configured retry limit, so Connector closes Grok at its first retry
-  report. A dropped connection can still send the prompt twice. Team logins are refused. Earlier
-  qualification reviews no longer apply.
+  attempt. Only a confirmed personal account is accepted. That login ignores the configured retry limit,
+  so Connector closes Grok at its first retry report. A dropped connection can still send the prompt
+  twice, which blocks the trial's message decision. Earlier qualification reviews no longer apply.
 
 - [Antigravity Desktop offline rehearsal](docs/antigravity-desktop.md) for owner replies, delivery confirmation and busy turns.
   Settings shows passive Windows image and staged-copy checks when the Desktop language server is found.

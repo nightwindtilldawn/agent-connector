@@ -93,7 +93,7 @@ export function grokNativePrincipal(auth: unknown, tenant: string) {
   // Either clock can shorten admission. A longer JWT lifetime must not
   // mask a stale or unparseable expiry on the selected local login.
   const expires = entry.expires_at === undefined ? login.expires : Math.min(login.expires, listedExpiry(entry.expires_at));
-  if (Number.isSafeInteger(expires) && expires > Date.now()) return { account: user, expires };
+  if (Number.isSafeInteger(expires) && expires > Date.now()) return { account: user, expires, route: linked ? ("cursor" as const) : ("xai" as const) };
 }
 
 /** xAI's product names in the billing answer, as people know them. */

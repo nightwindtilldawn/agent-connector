@@ -17,6 +17,7 @@ import http2 from "node:http2";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
+import { PassThrough } from "node:stream";
 import { setTimeout as wait } from "node:timers/promises";
 import { gunzipSync } from "node:zlib";
 import { Billing } from "../../src/billing.ts";
@@ -123,6 +124,13 @@ const models = JSON.stringify({
   ],
 });
 
+/** Reads whole messages from its own copy of the client's output. */
+function onRetryReport(child, report) {
+  createInterface({ input: child.stdout.pipe(new PassThrough()) }).on("line", (line) => {
+    if (JSON.parse(line).params?.update?.sessionUpdate === "retry_state") report();
+  });
+}
+
 /** The installed trial from consent to shutdown. Only the review and what the client connects to are invented. */
 async function throughLauncher({ home, workspace, start, facts, launcher: script }) {
   const db = openDb(":memory:");
@@ -169,9 +177,7 @@ async function throughLauncher({ home, workspace, start, facts, launcher: script
     disclosure: base.disclosure,
     async open() {
       child = await start();
-      child.stdout.on("data", (chunk) => {
-        if (chunk.includes('"retry_state"')) facts.reported ??= performance.now();
-      });
+      onRetryReport(child, () => (facts.reported ??= performance.now()));
       ended = once(child, "close").then(() => {
         facts.ended = performance.now();
       });
@@ -190,7 +196,8 @@ async function throughLauncher({ home, workspace, start, facts, launcher: script
     await launcher.decide({ revision: revision(), accept: true, options: { collaboration: false, gracefulRecovery: false, crashRecovery: false } });
     await launcher.open(workspace, revision());
     const route = integrations.get("grok-acp");
-    const id = route.workbench.list(1)[0].sessionId;
+    const [session] = route.workbench.list(1);
+    const id = session.sessionId;
     const sent = await route.replies.send(id, trialPrompt);
     assert.ok("id" in sent, "The launcher refused the trial prompt.");
     const until = async (done) => {
@@ -211,7 +218,8 @@ async function throughLauncher({ home, workspace, start, facts, launcher: script
       assert.ok("error" in (await route.replies.send(id, trialPrompt)), "The launcher accepted a second prompt.");
     }
     await wait(3_000); // Late requests still count.
-    facts.outcome = facts.ended ? "closed" : route.workbench.footer(route.workbench.list(1)[0]).title;
+    // After closing, the adapter gives its own reason. A crash or a time limit reads differently.
+    facts.outcome = facts.ended ? "closed: " + route.workbench.footer({ ...session, reachable: false }).title : route.workbench.footer(route.workbench.list(1)[0]).title;
   } finally {
     await launcher.shutdown();
     // Resolves only when the whole Windows job has ended.
@@ -464,12 +472,15 @@ try {
   const offered = results[0].offered;
   if (!only) assert.deepEqual([...new Set(cases.filter((c) => c.tool).map((c) => c.tool))].sort(), offered, "Every offered tool needs a case.");
   for (const [i, r] of results.entries()) {
-    const { expect, tool, name = tool ?? cases[i].failure } = cases[i];
+    const { expect, launcher, tool, name = tool ?? cases[i].failure } = cases[i];
     assert.ok(r.unchanged, "A file changed: " + name);
     assert.deepEqual(r.foreign, [], "Another host was contacted: " + name);
     if (typeof expect === "number") {
       assert.equal(r.requests, expect, name);
-      if (cases[i].launcher) assert.match(r.outcome, cases[i].says ?? /^closed$/, name);
+      if (cases[i].launcher) assert.match(r.outcome, cases[i].says ?? /^closed: The request failed\. Connector closed Grok before it could keep resending/, name);
+      if (launcher === "fails") assert.ok(r.reported && r.ended > r.reported, "Closed without a retry report: " + name);
+      // Closed in time only if the report came before any second request.
+      if (launcher === "fails" && expect === 1) assert.ok(r.times[0] < r.reported, name);
       if (cases[i].says) assert.equal(r.turns, 1, name);
       continue;
     }

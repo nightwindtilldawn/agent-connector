@@ -102,6 +102,7 @@ export function installedAccount(
   let operation: IncludedOperation | undefined;
   let remoteId: string | undefined;
   let expiry = 0;
+  let route: "cursor" | "xai" | undefined;
   function principal() {
     const login = grokNativePrincipal(readLogin(), selection.tenant);
     return login?.account === selection.account ? login : undefined;
@@ -129,12 +130,14 @@ export function installedAccount(
         const login = principal();
         if (!login || !current()) return;
         expiry = Math.min(selection.expires, login.expires);
+        route = login.route;
         operation = key;
         remoteId = undefined;
       }
       if (expiry <= Date.now()) return;
       return { ...identity, authentication: "native", alternateCredentials: false, expires: expiry, at: Date.now() };
     },
+    route: (key) => (key === operation && expiry > Date.now() && current() ? route : undefined),
     authenticated(key, id) {
       if (key !== operation || expiry <= Date.now() || !current() || !grokSessionId.test(id)) return false;
       remoteId ??= id;

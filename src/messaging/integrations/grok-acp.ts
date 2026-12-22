@@ -120,17 +120,18 @@ function approvedShape(mode: NativeConversation, workspace: string, call: Record
 }
 
 /**
- * The client's answer to a cached sign-in: nothing, or for a Cursor login the
- * account's facts, which include an email address and are not kept. A team's
- * login or a gated account could change who pays, so neither is accepted.
+ * The client's answer to a cached sign-in. An xAI login gets an empty one. A
+ * Cursor login must be confirmed as a personal account, because a team's login
+ * or a gated account could change who pays: an empty answer says nothing about
+ * that. The answer includes an email address and is not kept.
  */
-function personalLogin(result: unknown) {
-  if (result === null) return true;
-  const { _meta, ...rest } = object(result) ?? { missing: true };
-  if (Object.keys(rest).length) return false;
-  if (_meta === undefined) return true;
-  const facts = object(_meta);
+function signedIn(result: unknown, route: "cursor" | "xai") {
+  const answer = result === null ? {} : object(result);
+  if (!answer) return false;
+  if (route === "xai") return Object.keys(answer).length === 0;
+  const facts = object(answer._meta);
   return (
+    Object.keys(answer).length === 1 &&
     facts?.auth_mode === "Oidc" &&
     facts.is_team_principal === false &&
     facts.is_organization_principal === false &&
@@ -314,6 +315,8 @@ interface GrokOptions {
   supervised?: (nativeId?: string) => boolean;
   /** The installed one-shot profile alone uses the native cached login. */
   installedTrial?: { expectedReply: string };
+  /** Whose cached login the adapter admitted. Absent: xAI's, which is answered with nothing. */
+  signIn?: "cursor" | "xai";
   conversation?: NativeConversation;
 }
 
@@ -1042,7 +1045,7 @@ async function connect(options: GrokOptions, offline: boolean): Promise<{ integr
         throw Error("Native login unavailable.");
       // The pipe rejects RPC errors and missing results before returning here.
       const result = await pipe.call("authenticate", { methodId: "cached_token", _meta: { headless: true } }, 15000);
-      if (!personalLogin(result) || !authorized()) throw Error("Native authentication unconfirmed.");
+      if (!signedIn(result, options.signIn ?? "xai") || !authorized()) throw Error("Native authentication unconfirmed.");
     }
     const params = { cwd: workspace, mcpServers: relay ? [relay.server] : [] };
     loading = !!saved;

@@ -60,7 +60,7 @@ test("withdrawing authority during cached authentication prevents session creati
   assert.deepEqual(sent, ["initialize", "authenticate"]);
 });
 
-test("cached authentication accepts an empty answer or a personal Cursor account, and nothing else", async (t) => {
+test("a cached sign-in needs the answer its own service gives: empty for xAI, a confirmed personal account for Cursor", async (t) => {
   const db = openDb(":memory:");
   t.after(() => db.close());
   // Recorded from build 2.0.15 with an invented login.
@@ -82,7 +82,7 @@ test("cached authentication accepts an empty answer or a personal Cursor account
     feedback_trace_offer: false,
     backend_billed: true,
   };
-  async function started(result: unknown) {
+  async function started(signIn: "cursor" | "xai" | undefined, result: unknown) {
     const input = new PassThrough(),
       output = new PassThrough();
     const sent: string[] = [];
@@ -101,6 +101,7 @@ test("cached authentication accepts an empty answer or a personal Cursor account
         workspace: process.cwd(),
         expectedModel: "grok-4.7",
         installedTrial: { expectedReply: "AC_GROK_OK_01" },
+        signIn,
         signal: new AbortController().signal,
         disconnected: () => {},
         supervised: () => true,
@@ -108,9 +109,16 @@ test("cached authentication accepts an empty answer or a personal Cursor account
     );
     return sent.includes("session/new");
   }
-  for (const accepted of [null, {}, { _meta: personal }, { _meta: { ...personal, email: "person@example.test", subscription_tier: "fixture" } }])
-    assert.equal(await started(accepted), true, JSON.stringify(accepted));
+  for (const route of ["xai", undefined] as const) {
+    for (const accepted of [null, {}]) assert.equal(await started(route, accepted), true, JSON.stringify(accepted));
+    for (const refused of [{ _meta: personal }, { _meta: {} }, { unexpected: true }, [], "ok"])
+      assert.equal(await started(route, refused), false, JSON.stringify(refused));
+  }
+  for (const accepted of [{ _meta: personal }, { _meta: { ...personal, email: "person@example.test", subscription_tier: "fixture" } }])
+    assert.equal(await started("cursor", accepted), true, JSON.stringify(accepted));
   for (const refused of [
+    null,
+    {},
     { unexpected: true },
     { _meta: personal, unexpected: true },
     { _meta: null },
@@ -123,7 +131,7 @@ test("cached authentication accepts an empty answer or a personal Cursor account
     [],
     "ok",
   ])
-    assert.equal(await started(refused), false, JSON.stringify(refused));
+    assert.equal(await started("cursor", refused), false, JSON.stringify(refused));
 });
 
 test("Workbench sends only initialize, even without the billing wrapper and with a permissive preflight", async (t) => {
