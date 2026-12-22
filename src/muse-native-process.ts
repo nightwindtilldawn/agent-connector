@@ -58,17 +58,36 @@ interface Installation {
 
 const DISABLED = "Installed Muse Code execution is disabled.";
 
+interface Launch {
+  /** Set by stop. The start ends at its next check and never spawns. */
+  cancelled: boolean;
+  /** Settles when the start has returned or thrown. Nothing of this launch is created after it. */
+  settled: Promise<void>;
+  scratch?: { path: string; current(): boolean };
+  child?: ChildProcessWithoutNullStreams;
+}
+
+/**
+ * One launch at a time. `open` takes ownership before its first await, so a second open is
+ * refused while one is opening, running or stopping. `stop` cancels a start that is still
+ * pending, waits for it to end, then removes everything the launch created.
+ */
 export function museProcessPipes({ executable, home, build, current: valid, kind, approval }: Installation, workspace: string) {
   const installed = kind === "installed";
-  let child: ChildProcessWithoutNullStreams | undefined;
-  let scratch: { path: string; current(): boolean } | undefined;
+  let owned: Launch | undefined;
+  let stopping: Promise<void> | undefined;
   return {
     home: museData(home),
     async open({ signal, current, disconnected }: Parameters<NativeAdapter["connect"]>[0]) {
+      if (owned || stopping) throw Error("Native launch already started.");
+      let settle = () => {};
+      const launch: Launch = { cancelled: false, settled: new Promise<void>((resolve) => (settle = resolve)) };
+      owned = launch;
       function check() {
+        if (launch.cancelled) throw Error("Native startup cancelled.");
         signal.throwIfAborted();
         // The fixture kind starts only a test program. The installed kind starts only the exact
-        // image, folders and build of an approval that has not expired.
+        // image, folders and build of the launch check its caller supplied, before that expires.
         if (
           installed
             ? !approval ||
@@ -82,35 +101,54 @@ export function museProcessPipes({ executable, home, build, current: valid, kind
             : kind !== "windows-fixture" || !!approval || basename(executable) !== "fixture.exe"
         )
           throw Error(DISABLED);
-        if (!valid() || !current() || (scratch && !scratch.current())) throw Error("Native launch authority changed.");
+        if (!valid() || !current() || (launch.scratch && !launch.scratch.current())) throw Error("Native launch authority changed.");
       }
-      if (child || scratch) throw Error("Native launch already started.");
-      check();
-      scratch = await temporaryDirectory("ac-muse-job-");
-      const { path } = scratch;
-      check();
-      const env = museEnvironment(home, path);
-      const helper = await prepareLoopbackJob(path, env);
-      check();
-      const staged = join(path, installed ? "muse.exe" : "client.exe");
-      await copyFile(executable, staged, constants.COPYFILE_EXCL);
-      if ((await fileSha256(staged)) !== build) throw Error("Native build changed.");
-      check();
-      child = spawnGrokClient(helper, staged, [...MUSE_SERVE], { cwd: workspace, env });
-      // Any exit is unexpected: the owner's Close goes through stop(). The session fails closed.
-      child.once("error", disconnected);
-      child.once("exit", disconnected);
-      return { input: child.stdin, output: child.stdout };
+      try {
+        check();
+        launch.scratch = await temporaryDirectory("ac-muse-job-");
+        const { path } = launch.scratch;
+        check();
+        const env = museEnvironment(home, path);
+        const helper = await prepareLoopbackJob(path, env);
+        check();
+        const staged = join(path, installed ? "muse.exe" : "client.exe");
+        await copyFile(executable, staged, constants.COPYFILE_EXCL);
+        if ((await fileSha256(staged)) !== build) throw Error("Native build changed.");
+        // No await between this check and the spawn: a stop that arrived first is always seen.
+        check();
+        const child = spawnGrokClient(helper, staged, [...MUSE_SERVE], { cwd: workspace, env });
+        launch.child = child;
+        // Any exit is unexpected: the owner's Close goes through stop(). The session fails closed.
+        child.once("error", disconnected);
+        child.once("exit", disconnected);
+        return { input: child.stdin, output: child.stdout };
+      } catch (error) {
+        // A start that created nothing holds nothing. Anything else stays owned until stop removes it.
+        if (owned === launch && !stopping && !launch.scratch) owned = undefined;
+        throw error;
+      } finally {
+        settle();
+      }
     },
-    /** Resolves only once the whole job has closed and the launch folder is gone. */
-    async stop() {
-      if (child) await stopManagedGrokChild(child);
-      child = undefined;
-      if (scratch) {
-        if (!scratch.current()) throw Error("Native launch directory changed.");
-        await rm(scratch.path, { recursive: true, maxRetries: 5, retryDelay: 100 });
-        scratch = undefined;
-      }
+    /** Resolves only once the start has ended, the whole job has closed and the launch folder is gone. A failure can be retried. */
+    stop() {
+      stopping ??= (async () => {
+        const launch = owned;
+        if (!launch) return;
+        launch.cancelled = true;
+        await launch.settled;
+        if (launch.child) await stopManagedGrokChild(launch.child);
+        launch.child = undefined;
+        if (launch.scratch) {
+          if (!launch.scratch.current()) throw Error("Native launch directory changed.");
+          await rm(launch.scratch.path, { recursive: true, maxRetries: 5, retryDelay: 100 });
+          launch.scratch = undefined;
+        }
+        owned = undefined;
+      })().finally(() => {
+        stopping = undefined;
+      });
+      return stopping;
     },
   };
 }

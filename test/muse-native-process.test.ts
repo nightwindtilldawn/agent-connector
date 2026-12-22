@@ -380,3 +380,165 @@ test("only a test program starts without an approval, and an approval opens only
   await pipes.stop();
   assert.ok(!existsSync(f.jobs[0]));
 });
+
+// One pipes object owns one launch at a time. These call it directly, without the shared launcher
+// above it, with the host set to exit at once and every launch folder created in a private folder.
+async function direct(t: TestContext) {
+  const f = await setup(t);
+  await f.mode("exit");
+  const launches = join(f.root, "launches");
+  mkdirSync(launches);
+  const previous = { TEMP: process.env.TEMP, TMP: process.env.TMP };
+  process.env.TEMP = process.env.TMP = launches;
+  const pipes = museProcessPipes(
+    { executable: f.executable, home: f.home, build: f.identity.build, current: f.current, kind: "windows-fixture" },
+    f.identity.workspace,
+  );
+  const lifetime = new AbortController();
+  let exited = 0;
+  const context = {
+    key: {} as never,
+    signal: lifetime.signal,
+    current: () => true,
+    disconnected() {
+      exited++;
+    },
+  };
+  return {
+    ...f,
+    pipes,
+    context,
+    lifetime,
+    exited: () => exited,
+    open: () => pipes.open(context),
+    folders: () => readdirSync(launches),
+    /** Give a launch that should not exist the time a job helper takes to compile and start. */
+    quiet: () => delay(2500),
+    async release() {
+      Object.assign(process.env, previous);
+      await pipes.stop().catch(() => {});
+    },
+  };
+}
+const outcome = (results: PromiseSettledResult<unknown>[]) => results.map((r) => (r.status === "fulfilled" ? "opened" : String(r.reason.message))).sort();
+
+test("two simultaneous opens are one launch and one refusal, and stop removes the only launch folder", windows, async (t) => {
+  const f = await direct(t);
+  try {
+    assert.deepEqual(outcome(await Promise.allSettled([f.open(), f.open()])), ["Native launch already started.", "opened"]);
+    await until(() => f.jobs.length === 1);
+    assert.equal(f.folders().length, 1);
+    await f.pipes.stop();
+    assert.deepEqual(f.folders(), []);
+    await f.quiet();
+    assert.equal(f.jobs.length, 1);
+    assert.deepEqual(f.folders(), []);
+  } finally {
+    await f.release();
+  }
+});
+
+test("simultaneous opens that are aborted at once start no host and leave no launch folder", windows, async (t) => {
+  const f = await direct(t);
+  try {
+    const both = [f.open(), f.open()];
+    f.lifetime.abort();
+    assert.deepEqual(new Set((await Promise.allSettled(both)).map((r) => r.status)), new Set(["rejected"]));
+    await f.pipes.stop();
+    assert.deepEqual(f.folders(), []);
+    await f.quiet();
+    assert.equal(f.jobs.length, 0);
+    assert.deepEqual(f.folders(), []);
+  } finally {
+    await f.release();
+  }
+});
+
+test("a stop that follows an open at once ends the start before it returns, and nothing is started afterwards", windows, async (t) => {
+  const f = await direct(t);
+  try {
+    let settled: string | undefined;
+    const pending = f.open().then(
+      () => (settled = "opened"),
+      (error) => (settled = String(error.message)),
+    );
+    await f.pipes.stop();
+    // The start has ended by the time stop reports success. It cannot spawn a host later.
+    assert.equal(settled, "Native startup cancelled.");
+    assert.equal(f.jobs.length, 0);
+    assert.deepEqual(f.folders(), []);
+    await pending;
+    await f.quiet();
+    assert.equal(f.jobs.length, 0);
+    assert.deepEqual(f.folders(), []);
+  } finally {
+    await f.release();
+  }
+});
+
+test("a stop during staging waits for it, starts no host and removes the launch folder", windows, async (t) => {
+  const f = await direct(t);
+  try {
+    let settled: string | undefined;
+    let stopping: Promise<void> | undefined;
+    let settledAtStop: string | undefined;
+    // The helper's compile has begun: the launch folder exists and the image is not staged yet.
+    f.hooks.staging = () => {
+      stopping ??= f.pipes.stop().then(() => {
+        settledAtStop = settled ?? "still starting";
+      });
+    };
+    await f.open().then(
+      () => (settled = "opened"),
+      (error) => (settled = String(error.message)),
+    );
+    assert.ok(stopping);
+    await stopping;
+    assert.equal(settled, "Native startup cancelled.");
+    assert.equal(settledAtStop, "Native startup cancelled.");
+    assert.equal(f.preparing.length, 1);
+    assert.equal(f.jobs.length, 0);
+    assert.deepEqual(f.folders(), []);
+    await f.quiet();
+    assert.equal(f.jobs.length, 0);
+    assert.deepEqual(f.folders(), []);
+  } finally {
+    await f.release();
+  }
+});
+
+test("a second open is refused while stopping, a failed cleanup can be retried, and a clean stop allows a new launch", windows, async (t) => {
+  const f = await direct(t);
+  try {
+    await f.open();
+    await until(() => f.exited() > 0);
+    const [folder] = f.jobs;
+    const moved = folder + ".moved";
+    // The host has exited. Take the launch folder away so cleanup cannot be confirmed.
+    await until(() => {
+      try {
+        renameSync(folder, moved);
+        return true;
+      } catch {
+        return false;
+      }
+    });
+    await assert.rejects(f.pipes.stop());
+    await assert.rejects(f.open(), /already started/);
+    assert.equal(f.jobs.length, 1);
+    renameSync(moved, folder);
+    // A stop in progress still owns the launch.
+    const stopping = f.pipes.stop();
+    await assert.rejects(f.open(), /already started/);
+    await stopping;
+    assert.deepEqual(f.folders(), []);
+    // After a clean stop the same object starts a new launch in a new folder.
+    await f.open();
+    await until(() => f.jobs.length === 2);
+    assert.notEqual(f.jobs[1], folder);
+    await f.pipes.stop();
+    assert.deepEqual(f.folders(), []);
+  } finally {
+    await f.release();
+  }
+});
