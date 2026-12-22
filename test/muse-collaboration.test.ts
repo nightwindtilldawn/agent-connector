@@ -997,3 +997,43 @@ test("an item or delta that arrives before the host named the turn is bound to n
     assert.equal(observed(f), "unknown");
   }
 });
+
+const afterEdit: Record<string, (f: Coding, item: string, status: string) => unknown> = {
+  "further progress": (f, item) => f.peer.updateItem(item, "fileChange", { status: "inProgress" }),
+  "a second completion": (f, item, status) => f.peer.completeItem(item, "fileChange", { status }),
+  "the same id reopened as an agent message": (f, item) => {
+    f.peer.notify("item/started", { sessionId: f.peer.sessionId(), turnId: f.peer.turnId(), item: { itemId: item, kind: "agentMessage" } });
+    f.peer.delta(item, "text under an edit id");
+  },
+  "the same id continued as an agent message": (f, item) => f.peer.completeItem(item, "agentMessage", { text: "text under an edit id" }),
+  "the same id announced again in the next turn": async (f, item) => {
+    f.peer.finish();
+    await setImmediate();
+    assert.ok("id" in (await f.integration.replies!.send(f.id, "Change beta to delta in notes.txt")));
+    f.peer.notify("item/started", {
+      sessionId: f.peer.sessionId(),
+      turnId: f.peer.turnId(),
+      item: { itemId: item, kind: "fileChange", path: f.file, oldText: "beta", newText: "delta", status: "pending" },
+    });
+  },
+};
+for (const [name, act] of Object.entries(afterEdit)) {
+  for (const decision of ["allow", "deny"] as const) {
+    test("a committed edit id accepts nothing more: " + name + " after " + decision, async (t) => {
+      const f = await coding(t);
+      const item = f.announce();
+      f.ask(item);
+      await setImmediate();
+      assert.equal(f.requests.decide(f.requests.list()[0].id, { kind: decision }), undefined);
+      await setImmediate();
+      const status = decision === "allow" ? "completed" : "declined";
+      if (decision === "allow") writeFileSync(f.file, "gamma beta\n");
+      f.peer.completeItem(item, "fileChange", { ...f.edit, status });
+      await setImmediate();
+      assert.equal(f.state(), "running");
+      await act(f, item, status);
+      await f.closedFor(/native/i);
+      assert.doesNotMatch(JSON.stringify(f.transcript()), /text under an edit id/);
+    });
+  }
+}

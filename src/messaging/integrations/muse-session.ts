@@ -265,10 +265,15 @@ export async function scriptedMuseSession(options: MuseSessionOptions): Promise<
       if (!shape || announced.size >= 1 || opened.has(id)) return expire("Unqualified native tool.");
       if (item.status !== "pending") return unapprovedTool();
       announced.set(id, { shape, path: item.path as string, oldText: item.oldText as string, newText: item.newText as string, state: "announced" });
+      // An edit id is an item id like any other. It is never reopened, as an edit or as text.
+      open(id);
       return;
     }
     const edit = announced.get(id);
     if (!edit) return expire("Unknown native tool.");
+    // A committed edit takes no further progress and no second result.
+    if (active.completed.has(id)) return expire("Changed native tool.");
+    if (method === "item/completed") active.completed.add(id);
     // After approval the file itself changes, so compare the announced request and not the disk.
     const fields = ["path", "oldText", "newText"] as const;
     if (fields.some((key) => item[key] !== undefined) && fields.some((key) => item[key] !== edit[key])) return expire("Changed native tool.");
