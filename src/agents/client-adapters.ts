@@ -13,6 +13,7 @@ import {
   packagedCodex,
   packageShell,
   interactiveClaude,
+  museCode,
   standaloneGrok,
   unifiedGrok,
   overlaps,
@@ -116,5 +117,14 @@ export const clientAdapters: readonly ClientAdapter[] = [
       const server = antigravityDesktopServer();
       return /^[a-z]:\\/i.test(server) && existsSync(server) ? server : undefined;
     },
+  },
+  {
+    provider: "Muse Code",
+    channel: "muse-native",
+    binary: "muse.exe",
+    publisher: "Meta Platforms, Inc.",
+    // Passive file checks only. No version contract, so no route here can
+    // start the client. The MSP host needs its own reviewed qualification.
+    locate: async () => museCode(),
   },
 ];
