@@ -726,7 +726,7 @@ test("a qualified peer round trip uses Messenger, owner approval, the real MCP r
   assert.equal(f.integrations.get(route.id), undefined);
 });
 
-for (const scenario of ["declined", "unasked", "other-tool", "changed-report"]) {
+for (const scenario of ["declined", "unasked", "other-tool", "changed-report", "list-resources", "read-resource"]) {
   test("a peer call that was not approved exactly as shown sends nothing: " + scenario, windows, async (t) => {
     const f = await peerSession(t, "Return a reply. fixture:" + scenario);
     const { peer, received, route, launcher, history } = f;
