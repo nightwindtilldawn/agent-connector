@@ -556,8 +556,9 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   decision on 22 December 2026, for the first trial only. It no longer requires zero provider retries:
   Grok Build may send the synthetic prompt again after a connection failure, and those requests and the
   session title request can be charged. Connector still sends the prompt once, and the consent text
-  now says all of this. Follow-up session types keep the old requirement. See the
-  [trial guide](experiments/grok-acp/supervised-native.md#what-the-message-decision-requires).
+  now says all of this. Follow-up session types keep the old requirement. The guide lists what each
+  offline case observed, and the signed-in check gained two cases where the service never finishes.
+  See the [trial guide](experiments/grok-acp/supervised-native.md#what-the-message-decision-requires).
 
 - Added offline coverage for a disabled [one-message Desktop probe](docs/antigravity-desktop-probe.md).
   It requires a fresh owner statement for the selected conversation. No live controls are enabled.

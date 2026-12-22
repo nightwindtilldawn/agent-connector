@@ -1,7 +1,7 @@
 // Runs a real Unified client that believes it is signed in through Cursor.
 // The login has invented tokens and every connection ends at a local stand-in,
 // so nothing reaches Cursor or xAI. Checks which tools ask first on this route,
-// and how many requests one prompt causes when the service fails. The failure
+// and how many requests one prompt causes when the service fails or stalls. The failure
 // cases marked "launcher" run the installed trial's own launcher, adapter and
 // shutdown with a throwaway ledger and an invented review.
 // The message layouts below were read from build 2.0.15. Hosted behavior,
@@ -109,6 +109,8 @@ const FAILURES = {
     res.writeHead(200, { "content-type": "application/connect+proto" }).end(envelope(Buffer.from('{"error":{"code":"unavailable","message":"fixture"}}'), 2)),
   "empty reply": (res) => res.writeHead(200, { "content-type": "application/connect+proto" }).end(envelope(Buffer.from("{}"), 2)),
   "dropped connection": (res) => res.stream.close(http2.constants.NGHTTP2_INTERNAL_ERROR),
+  // The service accepts the request and never answers.
+  silence: () => {},
 };
 
 // The only model the stand-in lists. Without a list the client opens on Auto.
@@ -200,11 +202,13 @@ async function throughLauncher({ home, workspace, start, facts, launcher: script
     const id = session.sessionId;
     const sent = await route.replies.send(id, trialPrompt);
     assert.ok("id" in sent, "The launcher refused the trial prompt.");
+    facts.sent = performance.now();
     const until = async (done) => {
       for (const limit = Date.now() + 20_000; !done(); await wait(20)) assert.ok(Date.now() < limit, "Timed out: " + script);
     };
     // For a failure nothing here stops the client. The adapter has to.
-    if (script === "fails") await Promise.race([ended, wait(20_000, undefined, { ref: false })]);
+    // A stalled turn is left alone as well. Only the trial's 30-second turn limit ends it.
+    if (script === "fails" || script === "stalls") await Promise.race([ended, wait(script === "stalls" ? 50_000 : 20_000, undefined, { ref: false })]);
     else {
       if (script === "cancels") {
         await until(() => route.workbench.conversation(id, 5).some((item) => item.text?.includes("Partial")));
@@ -285,7 +289,7 @@ async function attempt({ tool, args, failure, launcher, until = Infinity, settin
         facts.called = true;
         part(message([2, message([1, "call_1"], [2, tool], [3, JSON.stringify(args({ workspace, outside }))], [4, 1])]));
       } else part(message([1, message([1, launcher === "cancels" ? "Partial" : launcher ? trialReply : "Finished."])]));
-      if (turn && launcher === "cancels") return; // Never finishes on its own.
+      if (turn && (launcher === "cancels" || launcher === "stalls")) return; // Never finishes on its own.
       part(message([7, message([1, id])]));
       part(message([3, message([1, 10], [2, 2], [3, 12])]));
       part(message([4, message([1, id], [2, MODEL])]));
@@ -444,6 +448,10 @@ const cases = [
   { name: "launcher: expected answer", launcher: "answers", expect: 2, says: /returned the expected text/ },
   { name: "launcher: cancel a running turn", launcher: "cancels", expect: 2, says: /cancelled the turn/ },
   { name: "launcher: dropped connection", failure: "dropped connection", launcher: "fails", expect: 2 },
+  // Nothing stops these two. Connector's own time limit has to, and no request may follow.
+  { name: "launcher: partial answer, then nothing until the time limit", launcher: "stalls", expect: 2, says: /^closed: Managed Grok reached its overall time limit/ },
+  // The stand-in never reads this request, so it recognizes no turn.
+  { name: "launcher: silent service until the time limit", failure: "silence", launcher: "stalls", expect: 1, turns: 0, says: /^closed: Managed Grok reached its overall time limit/ },
 ];
 
 if (only) cases.splice(0, cases.length, ...cases.filter((c) => (c.name ?? c.tool).includes(only)));
@@ -467,6 +475,8 @@ try {
       resendMs: r.reported && r.times[1] ? Math.round(r.times[1] - r.reported) : undefined,
       cancelMs: r.cancelMs,
       closeMs: r.reported && r.ended ? Math.round(r.ended - r.reported) : undefined,
+      // From the prompt to the client's end, where only a time limit ended it.
+      limitMs: cases[i].launcher === "stalls" && r.ended ? Math.round(r.ended - r.sent) : undefined,
     })),
   );
   const offered = results[0].offered;
@@ -481,7 +491,9 @@ try {
       if (launcher === "fails") assert.ok(r.reported && r.ended > r.reported, "Closed without a retry report: " + name);
       // Closed in time only if the report came before any second request.
       if (launcher === "fails" && expect === 1) assert.ok(r.times[0] < r.reported, name);
-      if (cases[i].says) assert.equal(r.turns, 1, name);
+      if (cases[i].says) assert.equal(r.turns, cases[i].turns ?? 1, name);
+      // A stalled request is not a failure the client reports, and the limit is the trial's 30 seconds.
+      if (launcher === "stalls") assert.ok(r.reported === undefined && r.ended - r.sent > 25_000 && r.ended - r.sent < 40_000, "Not closed by the turn limit: " + name);
       continue;
     }
     assert.equal(r.called, !!tool, "The tool was never requested: " + name);

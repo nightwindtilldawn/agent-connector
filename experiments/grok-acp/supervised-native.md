@@ -72,7 +72,7 @@ node experiments/grok-acp/signed-in-check.mjs <absolute-path-to-grok.exe>
 
 The first check recognizes each request by its content and fails on any other request, a missing title, a different repeat or an unexpected result. The session title request remains. The owner must accept it or stop. The first two checks use a custom model on a local server.
 
-The third check, `signed-in-check.mjs`, covers the route used after signing in. This build signs in through Cursor (`cursor::session`) and then runs its turns through a second engine. The check uses an invented login and a local stand-in for Cursor's service. It takes about two minutes. Add `launcher` as a second argument to run only the launcher cases.
+The third check, `signed-in-check.mjs`, covers the route used after signing in. This build signs in through Cursor (`cursor::session`) and then runs its turns through a second engine. The check uses an invented login and a local stand-in for Cursor's service. It takes about three minutes. Add `launcher` as a second argument to run only the launcher cases.
 
 | Signed-in case | Requests |
 | --- | ---: |
@@ -82,10 +82,12 @@ The third check, `signed-in-check.mjs`, covers the route used after signing in. 
 | Server error, client left running | 4 |
 | Server error, unavailable or empty reply, through the launcher | 1 |
 | Dropped connection, through the launcher | 2 |
+| Partial answer and then nothing until the 30-second turn limit, through the launcher | 2 |
+| Silent service until the 30-second turn limit, through the launcher | 1 |
 
 The launcher cases run the installed trial's own consent, sign-in check, adapter and shutdown. Only the review, the login and the service are invented.
 
-**This route ignores `max_retries=0` and `GROK_TURN_TRANSIENT_RETRY=0`.** After a server error, an unavailable service or an empty reply, the client reports a retry and, as observed, waits more than two seconds before resending. Nothing guarantees that wait on the hosted service. The adapter closes the session at that report, and the client had ended 15 to 40 ms later. When the owner stops a turn, the client closes the model request within about 30 ms. After a dropped connection the client resends at once, so closing it is too late.
+**This route ignores `max_retries=0` and `GROK_TURN_TRANSIENT_RETRY=0`.** After a server error, an unavailable service or an empty reply, the client reports a retry and, as observed, waits more than two seconds before resending. Nothing guarantees that wait on the hosted service. The adapter closes the session at that report, and the client had ended 15 to 40 ms later. When the owner stops a turn, the client closes the model request within about 30 ms. After a dropped connection a second model request was opened at once, before the adapter could close the client. The check did not read that request, so it may be a repeat of the prompt.
 
 The ask rule does apply. File, shell, MCP and X search calls asked first and nothing ran after a refusal. Without the rule, a file outside the workspace reached the model. For a Cursor login the client must confirm a personal, unrestricted account when it signs in. A team login, a restricted account or an empty answer ends the attempt, which is spent by then. The provider can change features remotely, so this does not prove hosted behavior, the served model or who pays.
 
@@ -105,24 +107,39 @@ The trial declines every request and closes on any tool notice. These settings a
 
 ## What the message decision requires
 
-**Amended by the owner on 22 December 2026, for the first supervised Grok trial only.** The decision used to require zero effective inference retries. This route cannot meet that: after a dropped connection the client resends before Connector can close it. The owner accepted that the client may send the synthetic prompt again after a connection failure, and that those requests and the session title request can be charged.
+**Amended by the owner on 22 December 2026, for the first supervised Grok trial only.** The decision used to require zero effective inference retries. This route cannot meet that: after a dropped connection the client opens a second model request before Connector can close it. The owner accepted that the client may send the synthetic prompt again after a connection failure, and that those requests and the session title request can be charged.
 
 | Still required | How it is established |
 | --- | --- |
 | Connector dispatches the prompt once and never sends it again, whatever the outcome | [native-session.test.ts](../../test/native-session.test.ts), and the launcher cases of `signed-in-check.mjs` |
 | Only the exact synthetic text can start the turn | The same tests |
 | Connector closes the client at its first retry report | The same tests and check |
-| On the reviewed build, the client makes no request beyond the measured ones: one turn and one title request, and one more turn request after a dropped connection | `request-check.mjs` and `signed-in-check.mjs`, repeated for the exact build |
+| On the reviewed build, the client opens no more model requests than [the launcher cases observed](#what-the-launcher-cases-observed) | The launcher cases of `signed-in-check.mjs`, repeated for the exact build |
 | The consent text states the title request and the possible resend | [grok-native-policy.ts](../../src/grok-native-policy.ts) |
 
 | Accepted by the owner | Limit of the acceptance |
 | --- | --- |
-| The client resends the synthetic prompt after a connection failure | Measured as one resend against a local stand-in. Nothing bounds what the hosted service causes |
-| Charges for a resent prompt and for the session title request | No ceiling is guaranteed, and a cancelled turn is not refunded |
+| The client may send the synthetic prompt again after a connection failure | Observed offline: two model requests in total after a dropped connection, the second unread. Nothing bounds what the hosted service causes |
+| Charges for a resent prompt and for the session title request | No ceiling is guaranteed, and cancelling does not guarantee a refund |
 
 The amendment covers one attempt: the first supervised trial with the synthetic prompt. It does not cover a second trial, the owner, coding or collaboration session types, another build's unmeasured behavior or another provider. Each of those keeps the zero-retry requirement until the owner decides for it.
 
-Record **message** as passed only if every row of the first table holds for the exact build, and cite this amendment in the evidence reference. Never record it as zero retries. A reviewer who finds a request outside the measured ones records **message** as not passed.
+### What the launcher cases observed
+
+These are the cases of `signed-in-check.mjs` that run the installed trial's own launcher against a local stand-in for the signed-in route. The stand-in recognizes a turn request by its tool list, and only when it answers the request. It takes the other answered request to be the session title. A request it fails or leaves unanswered is counted when it opens and is not read.
+
+| Case | Model requests opened | What that does not establish |
+| --- | --- | --- |
+| Expected answer | 2: one recognized turn and one taken to be the title | Hosted behavior |
+| The owner stops a running turn | 2: one recognized turn and one taken to be the title. The client closed the turn's request within about 30 ms | Hosted behavior |
+| Server error, unavailable service or empty reply | 1, unread. The retry report and the close followed | Whether it was the turn or the title, and whether a second would follow on the hosted service |
+| Dropped connection | 2, both unread | That the second repeats the prompt, that it is charged, or that no third follows on the hosted service |
+| The service starts an answer, then sends nothing | 2: one recognized turn and one taken to be the title. No retry report. Connector closed the client at the 30-second turn limit, and no request followed in the next 3 seconds | Hosted behavior |
+| The service accepts the request and never answers | 1, unread. No retry report. Connector closed the client at the 30-second turn limit, and no request followed in the next 3 seconds | Whether it was the turn or the title, and hosted behavior |
+
+No case shows three requests. No case verifies the content of a repeated prompt. A resend after any failure other than a dropped connection is unmeasured, and so is every hosted outcome. `request-check.mjs` uses a custom model on another route and cannot establish what this route sends.
+
+Record **message** as passed only if every row of the first table holds for the exact build, and cite this amendment in the evidence reference. Never record it as zero retries, and never record an unmeasured outcome as observed. A reviewer who finds more requests than the table above records **message** as not passed.
 
 ## Local qualification operator
 
