@@ -75,12 +75,13 @@ The first check recognizes each request by its content and fails on any other re
 
 | Model asks to | Result |
 | --- | --- |
-| Read, search or list outside the workspace, run any tested shell command, write, edit or delete a file, call an MCP tool | One permission request. After it was declined, the client reported a cancelled turn, no file content reached the model and no file changed |
+| Read, search or list outside the workspace, run a tested shell command, write, edit or delete a file, edit a notebook, call an MCP tool | One permission request for that exact call. After it was declined, the client reported a cancelled turn, no file content reached the model and no file changed |
 | Run a script, generate an image, start a goal | The tool no longer exists |
-| Update the to-do list | Runs without asking. Affects only the session |
+| Look up MCP tools, list MCP resources, update the to-do list, wait, switch to plan mode | Runs without asking. No file changed |
+| Read a resource from a configured MCP server | **Runs without asking** |
 | Control: read or `cat` outside the workspace without the `ask` line | Runs without asking, and the contents reach the model |
 
-The 15 remaining tools are listed in [local-client.mjs](local-client.mjs). `Await` and `SwitchMode` also run without asking. Switching mode adds a planning tool, and Connector closes the session when the mode changes. `GetMcpTools`, `ListMcpResources` and `FetchMcpResource` did not ask either, with no MCP server configured.
+The check covers each of the 15 remaining tools, compares files after the client has stopped and uses a [stand-in MCP server](stand-in-server.cjs). The trial itself configures no MCP server. Switching mode adds a planning tool, and Connector closes the session when the mode changes. Shell commands and paths other than those listed in the check remain unmeasured.
 
 The trial declines every request and closes on any tool notice. These settings are the client's own rules, not isolation. Repeat both checks for every build, and still use an account that cannot reach sensitive files.
 
@@ -110,7 +111,7 @@ From the reviewed checkout in PowerShell with the project's Node runtime, run th
 node src/native-qualification.ts prepare .\candidate.json | Set-Content -Encoding utf8 .\draft.json
 ```
 
-An independent operator reviews the measured binding, source and installation-specific evidence. In a private copy named `reviewed.json`, leave `protocol` (`unified-acp/cached-token/2`), `release` and `id` intact. Older reviews cannot authorize this handshake. Fill in `reviewer`, `reviewedAt` (current Unix milliseconds) and each result's boolean `passed` and short nonsecret `evidence` reference. The [importer](../../src/native-qualification.ts) trusts the local operator's attribution and references. It cannot authenticate the reviewer or infer a pass. A user with ledger write access controls local evidence. Never accept submissions from an agent, an untrusted workspace or a paired device.
+An independent operator reviews the measured binding, source and installation-specific evidence. In a private copy named `reviewed.json`, leave `protocol` (`unified-acp/cached-token/3`), `release` and `id` intact. Older reviews cannot authorize this handshake. Fill in `reviewer`, `reviewedAt` (current Unix milliseconds) and each result's boolean `passed` and short nonsecret `evidence` reference. The [importer](../../src/native-qualification.ts) trusts the local operator's attribution and references. It cannot authenticate the reviewer or infer a pass. A user with ledger write access controls local evidence. Never accept submissions from an agent, an untrusted workspace or a paired device.
 
 | Result | Evidence required to authorize this supervised trial |
 | --- | --- |
