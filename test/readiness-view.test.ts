@@ -126,7 +126,7 @@ test("an agent's recorded startup reads as the furthest point reached, and says 
   assert.equal(recordedRow({ status: "resolved", phase: "started", at: NOW }, NOW).tone, "warning");
   const stale = recordedRow({ status: "stale", lastPhase: "listed", at: NOW - 3 * 3_600_000 }, NOW);
   assert.deepEqual([stale.tone, stale.value], ["neutral", "Out of date"]);
-  assert.match(stale.note ?? "", /Last recorded: tools listed · 3 h ago/);
+  assert.equal(stale.note, "Last recorded: tools listed · 3 h ago. No newer confirmation is recorded.");
   assert.deepEqual(recordedRow({ status: "unknown" }, NOW).value, "Nothing recorded");
   assert.equal(recordedRow({ status: "disputed" }, NOW).value, "Unknown");
 });

@@ -126,8 +126,9 @@ about the account.
 
 One operational field is not a dimension and answers none of them: `toolStartup`, the furthest point any client of
 a harness reached lately in starting Agent Connector's MCP tools, as its relays reported it to this engine
-([MCP readiness](mcp-readiness.md)). Its scope is the harness, only the readiness reader may write it, the owner
-cannot pin it and it is unusable ten minutes after the last report. It is a summary for display and diagnosis. It
+([MCP readiness](mcp-readiness.md)). Its scope is the harness, only a reader source may write it, the owner
+cannot pin it and it is unusable ten minutes after its last recorded confirmation. One feed writes it; a row from
+any other reader or with any other value is displayed as unknown. It is a summary for display and diagnosis. It
 is not an installation fact, it names no session, and it is never read to decide what a session may do.
 
 **Authorization is not a dimension.** All five confirmed still authorizes nothing. The owner's decision is

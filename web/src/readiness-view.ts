@@ -87,10 +87,10 @@ export function recordedRow(startup: ReadinessView["recorded"][number]["startup"
     return {
       tone: "neutral",
       value: "Out of date",
-      note: `Last recorded: ${PHASE_WORDS[startup.lastPhase].toLowerCase()}${when}. No client has reported since.`,
+      note: `Last recorded: ${PHASE_WORDS[startup.lastPhase].toLowerCase()}${when}. No newer confirmation is recorded.`,
     };
   if (startup.status === "disputed") return { tone: "neutral", value: "Unknown", note: "The recorded values disagree." };
-  return { tone: "neutral", value: "Nothing recorded", note: "No client of this agent has reported a startup." };
+  return { tone: "neutral", value: "Nothing recorded", note: "No startup is recorded for this agent." };
 }
 
 /**

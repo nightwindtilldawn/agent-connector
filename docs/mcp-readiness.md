@@ -199,7 +199,7 @@ in three places, and none stands in for another:
 | What | Where | Lives |
 |---|---|---|
 | Whether a client is installed and what was checked about it | Registry: `installation`, `qualification`, `compatibility` | Until read again |
-| How far any client of an agent got with its MCP startup lately | Registry: `toolStartup` | Stale 10 minutes after the last report |
+| How far any client of an agent got with its MCP startup lately | Registry: `toolStartup` | Stale 10 minutes after the last recorded confirmation |
 | What is known about one session's tools | The readiness table and the grants, in memory | 90 seconds; gone at restart |
 | What a session may do | The access record, the session sources, the tool declarations | Read at every call |
 
@@ -207,12 +207,20 @@ in three places, and none stands in for another:
 its relays reports now. The engine writes it as reports arrive (`toolStartupFeed`, `src/registry/feed.ts`):
 
 - It writes when the phase changes and otherwise confirms the same row every three minutes, so steady heartbeats
-  add no rows.
+  add no rows. The ten minutes therefore run from the last confirmation that was recorded, which can be up to
+  three minutes older than the last report. "Out of date" means no newer confirmation is recorded; it does not
+  mean no client is running.
+- The write happens in the request that carried the report. If it fails, the report still succeeds, the failure
+  is logged once and that agent's summary is not tried again for a minute. A live client can therefore be missing
+  from the summary. Nothing promises that a slow ledger cannot slow a report.
 - It never writes a "no". When no relay reports, nothing is written and the fact goes stale by itself. After an
   engine restart the row is still on the ledger and is shown as what was last recorded, for the agent only.
 - It holds an agent and a phase. No session, relay id, client name or environment value is stored.
-- Only the readiness reader may write it. It is not a verification dimension, the owner cannot pin it, and no
-  document, qualification or catalogue source may speak to it.
+- Only reader sources may write it. It is not a verification dimension, the owner cannot pin it, and no
+  document, qualification or catalogue source may speak to it. The Registry itself does not know the three
+  words or which reader is the right one: the feed is the only code that writes the field, and the function
+  that reads it back shows a row from any other reader, with any other word, or with a locator or evidence
+  attached, as unknown.
 
 Nothing reads it back into readiness. A session with no relay of its own is unknown whatever its agent's summary
 says, and an installation fact in the Registry is likewise not evidence that a session's tools are loaded. Nothing

@@ -20,7 +20,7 @@ export const isDimension = (field: string): field is Dimension => (DIMENSIONS as
 
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
-/** Past this age a harness's recorded tool startup no longer counts: no relay of it has reported since. */
+/** Past this age a harness's recorded tool startup no longer counts: no newer confirmation was recorded. */
 export const TOOL_STARTUP_MAX_AGE_MS = 10 * 60_000;
 
 export interface FieldDef {

@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 import { openDb } from "../src/db.ts";
-import { recordedToolStartup, TOOL_STARTUP_CONFIRM_MS, toolStartupFeed } from "../src/registry/feed.ts";
+import { recordedToolStartup, TOOL_STARTUP_CONFIRM_MS, TOOL_STARTUP_RETRY_MS, toolStartupFeed } from "../src/registry/feed.ts";
 import { FIELDS, isDimension, RegistryError, TOOL_STARTUP_MAX_AGE_MS } from "../src/registry/fields.ts";
 import { Registry } from "../src/registry/registry.ts";
 import { registryView } from "../src/registry/view.ts";
@@ -128,4 +128,67 @@ test("a startup summary is not an installation, a qualification or an entitlemen
       },
     ],
   );
+});
+
+test("a row the feed did not write is shown as unknown: another reader, another word, a locator or evidence", (t) => {
+  const others = [
+    { value: "listed", source: { kind: "reader" as const, id: "someone-else/1" } },
+    { value: "ready", source: { kind: "reader" as const, id: "mcp-readiness/1" } },
+    { value: "listed", source: { kind: "reader" as const, id: "mcp-readiness/1", locator: "session-a" } },
+    { value: "listed", source: { kind: "reader" as const, id: "mcp-readiness/1" }, evidence: "relay r1 of session-a" },
+  ];
+  for (const other of others) {
+    const f = fixture(t);
+    // The Registry's own rules accept it: only this file's contract does not.
+    f.registry.observe({ ...query("alpha"), ...other });
+    assert.deepEqual(recordedToolStartup(f.registry, "alpha"), { status: "unknown" }, JSON.stringify(other));
+    f.clock.now += TOOL_STARTUP_MAX_AGE_MS + 1;
+    assert.deepEqual(recordedToolStartup(f.registry, "alpha"), { status: "unknown" }, "and when stale: " + JSON.stringify(other));
+  }
+  refused(() => fixture(t).registry.observe({ ...query("alpha"), value: "", source: { kind: "reader", id: "mcp-readiness/1" } }), /toolStartup/);
+  // Two readers that disagree leave it disputed, and it is never shown as the other reader's value.
+  const f = fixture(t);
+  f.feed.note("alpha", "started");
+  f.registry.observe({ ...query("alpha"), value: "listed", source: { kind: "reader", id: "someone-else/1" } });
+  assert.equal(recordedToolStartup(f.registry, "alpha").phase, undefined);
+});
+
+test("a failing write throws once, then that agent is left alone for a minute and others are not", (t) => {
+  const f = fixture(t);
+  const observe = f.registry.observe.bind(f.registry);
+  let attempts = 0;
+  let failing = true;
+  f.registry.observe = (o) => {
+    attempts++;
+    if (failing && o.subject === "alpha") throw Error("ledger busy");
+    return observe(o);
+  };
+  assert.throws(() => f.feed.note("alpha", "listed"), /ledger busy/);
+  // Five more reports at the same moment, and heartbeats for a minute: no further attempt, nothing thrown.
+  for (let i = 0; i < 5; i++) assert.equal(f.feed.note("alpha", "listed"), false);
+  f.clock.now += TOOL_STARTUP_RETRY_MS - 1;
+  assert.equal(f.feed.note("alpha", "initialized"), false);
+  assert.equal(attempts, 1);
+  assert.equal(f.feed.note("beta", "listed"), true, "another agent is unaffected");
+  assert.deepEqual(recordedToolStartup(f.registry, "alpha"), { status: "unknown" });
+  // After the pause it tries again, and a success clears the pause.
+  f.clock.now += 1;
+  assert.throws(() => f.feed.note("alpha", "listed"), /ledger busy/);
+  failing = false;
+  f.clock.now += TOOL_STARTUP_RETRY_MS;
+  assert.equal(f.feed.note("alpha", "listed"), true);
+  assert.equal(f.feed.note("alpha", "initialized"), true);
+  assert.equal(recordedToolStartup(f.registry, "alpha").phase, "initialized");
+});
+
+test("the ten minutes run from the last recorded confirmation, not from the last report", (t) => {
+  const f = fixture(t);
+  f.feed.note("alpha", "listed");
+  // Reports every 30 seconds up to 150 s: none is recorded, because the phase did not change within three minutes.
+  for (let s = 30; s <= 150; s += 30) {
+    f.clock.now = T0 + s * 1000;
+    assert.equal(f.feed.note("alpha", "listed"), false);
+  }
+  f.clock.now = T0 + TOOL_STARTUP_MAX_AGE_MS + 1;
+  assert.deepEqual(recordedToolStartup(f.registry, "alpha"), { status: "stale", lastPhase: "listed", at: T0 });
 });
