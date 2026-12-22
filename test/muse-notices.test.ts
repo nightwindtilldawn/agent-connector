@@ -106,6 +106,7 @@ async function setup(t: TestContext, mode: MuseMode = "owner") {
     workspace,
     db,
     expectedModel: model,
+    account: "example",
     mode,
     requests: mode === "coding" ? requests : undefined,
     signal: new AbortController().signal,
@@ -266,7 +267,7 @@ test("the six status and usage notices change nothing an owner, a peer or the ho
   for (const key of ["delivery", "sessions", "tools", "identity", "projectTrust"]) assert.equal(Reflect.get(f.integration, key), undefined);
   assert.deepEqual(
     f.peer.methods.filter((m) => m !== "initialized"),
-    ["initialize", "session/start", "turn/start"],
+    ["initialize", "account/read", "session/start", "turn/start"],
   );
   assert.deepEqual(f.peer.answers, []);
 });

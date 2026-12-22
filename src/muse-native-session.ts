@@ -118,6 +118,7 @@ export function museAdapter(options: Pick<MuseSessionOptions, "db" | "identity" 
           output,
           workspace: identity.workspace,
           expectedModel: identity.model,
+          account: identity.account,
           home: pipes.home,
           db: options.db,
           signal: limited,

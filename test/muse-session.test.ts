@@ -149,8 +149,8 @@ test("a scripted owner session is created, takes owner text, streams a correlate
   assert.equal(f.edit(), undefined);
   const { route, id, send, transcript, state } = await f.start();
   const peer = f.peer();
-  assert.deepEqual(peer.methods, ["initialize", "initialized", "session/start"]);
-  const opened = peer.calls[2].params;
+  assert.deepEqual(peer.methods, ["initialize", "initialized", "account/read", "session/start"]);
+  const opened = peer.calls[3].params;
   assert.deepEqual(Object.keys(opened).sort(), ["commandId", "modelId", "sessionId", "workspaceRoot"]);
   assert.match(opened.sessionId, v7);
   assert.match(opened.commandId, v7);
@@ -231,7 +231,7 @@ test("a scripted owner session is created, takes owner text, streams a correlate
   assert.deepEqual(peer.prompts, ["hello owner", "second message"]);
   assert.deepEqual(
     peer.methods.filter((m) => m !== "initialized"),
-    ["initialize", "session/start", "turn/start", "turn/start", "turn/cancel"],
+    ["initialize", "account/read", "session/start", "turn/start", "turn/start", "turn/cancel"],
   );
   const events = new AuditLog(f.db).recent();
   assert.ok(events.some((e) => e.action === "billing-start" && e.subject === "muse" && e.outcome === "admitted" && e.reason?.includes("provider-controlled")));
@@ -518,6 +518,105 @@ for (const [name, patch] of Object.entries(handshake)) {
   });
 }
 
+// What the host's account reading could say in place of the owner-stated sign-in.
+const accounts: Record<string, Partial<MusePeer["scenario"]>> = {
+  "another account": { account: { state: "accountLogin", label: "someone-else", credentialRequired: true } },
+  "a signed-out host": { account: { state: "loggedOut", credentialRequired: true } },
+  "a stored key in effect": { account: { state: "apiKey", label: "example", credentialRequired: true } },
+  "an environment key in effect": { account: { state: "envKey", label: "example", credentialRequired: true } },
+  "no label": { account: { state: "accountLogin", credentialRequired: true } },
+  "an endpoint that needs no credential": { account: { state: "accountLogin", label: "example", credentialRequired: false } },
+  "an empty answer": { account: {} },
+  "a refused reading": { refuse: "account/read" },
+};
+for (const [name, patch] of Object.entries(accounts)) {
+  test("no session is created and the host is stopped when the account reading shows " + name, async (t) => {
+    const f = setup(t);
+    assert.equal(f.edit(), undefined);
+    Object.assign(f.host, patch);
+    await assert.rejects(f.start(), /unconfirmed/);
+    assert.deepEqual(f.peer().methods, ["initialize", "initialized", "account/read"]);
+    assert.equal(f.hooks.stops, 1);
+    assert.equal(f.integrations.get("muse-managed"), undefined);
+    assert.equal(f.launcher.view(true).profile?.consented, false);
+    assert.equal(f.pending(), 0);
+    // The reading is not kept: no audit record names what the host reported.
+    assert.doesNotMatch(JSON.stringify(new AuditLog(f.db).recent()), /someone-else|loggedOut|apiKey|envKey/);
+  });
+}
+
+for (const moment of ["idle", "during a turn"]) {
+  test("an account change after the session opened stops the host, even when it reports the same account: " + moment, async (t) => {
+    const f = setup(t);
+    assert.equal(f.edit(), undefined);
+    const { send, route, id, transcript } = await f.start();
+    const peer = f.peer();
+    peer.scenario.cancelCompletes = false;
+    let answer: string | undefined;
+    if (moment === "during a turn") {
+      assert.ok("id" in (await send("first")));
+      answer = peer.startItem("agentMessage");
+      peer.delta(answer, "partial");
+    }
+    // The documented notice carries the account state and names no session.
+    peer.notify("account/changed", { state: "accountLogin", label: "example", credentialRequired: true });
+    await setImmediate();
+    assert.notEqual(route.workbench!.list!(1, id)[0]?.state, "idle");
+    assert.notEqual(route.workbench!.list!(1, id)[0]?.state, "running");
+    if (answer) peer.delta(answer, " late");
+    peer.say("late answer");
+    for (let i = 0; i < 20 && !f.hooks.stops; i++) await setImmediate();
+    assert.equal(f.hooks.stops, 1);
+    assert.deepEqual(transcript() ?? [], moment === "idle" ? [] : ["first", "partial"]);
+    assert.ok("error" in (await send("later")));
+    assert.deepEqual(peer.prompts, moment === "idle" ? [] : ["first"]);
+    assert.equal(f.count("turn/cancel"), moment === "idle" ? 0 : 1);
+    assert.equal(f.launcher.view(true).profile?.consented, false);
+    await f.launcher.close();
+    assert.equal(f.integrations.get("muse-managed"), undefined);
+    await assert.rejects(f.open(), /Review/);
+  });
+}
+
+test("a matching account grants nothing by itself: every other decision is still required and still checked", async (t) => {
+  // No billing override: refused before any frame, so the account is never even read.
+  const unpaid = setup(t);
+  unpaid.qualify();
+  await unpaid.consent();
+  await assert.rejects(unpaid.open(), /Provider Managed/);
+  assert.deepEqual(unpaid.peer().methods, []);
+
+  // No qualification: trust cannot be given.
+  const unqualified = setup(t);
+  assert.equal(unqualified.edit(), undefined);
+  await assert.rejects(unqualified.consent(), /qualified/);
+  await assert.rejects(unqualified.open());
+  assert.deepEqual(unqualified.peer().methods, []);
+
+  // The engine's own evidence changes while the host answers with the right account.
+  for (const loss of ["sign-in generation", "sign out", "override removal"]) {
+    const f = setup(t);
+    assert.equal(f.edit(), undefined);
+    f.host.onMethod = (method) => {
+      if (method !== "account/read") return;
+      if (loss === "sign-in generation") f.evidence.signIn = randomUUID();
+      if (loss === "sign out") f.signOut();
+      if (loss === "override removal") assert.equal(f.edit(false), undefined);
+    };
+    await assert.rejects(f.start(), /unconfirmed/, loss);
+    assert.deepEqual(f.peer().methods, ["initialize", "initialized", "account/read"], loss);
+    assert.equal(f.integrations.get("muse-managed"), undefined, loss);
+  }
+
+  // An open session with the right account still loses its authority like any other.
+  const open = setup(t);
+  assert.equal(open.edit(), undefined);
+  const { send } = await open.start();
+  assert.equal(open.edit(false), undefined);
+  assert.ok("error" in (await send()));
+  assert.deepEqual(open.peer().prompts, []);
+});
+
 test("an identity switch or a withdrawal during the handshake prevents the session", async (t) => {
   const switched = setup(t);
   switched.edit();
@@ -709,6 +808,7 @@ test("the enabling factories refuse a file-backed ledger, another destination an
       output: new PassThrough(),
       workspace: dir,
       expectedModel: model,
+      account: "example",
       signal: new AbortController().signal,
       disconnected() {},
       supervised: () => true,

@@ -72,6 +72,10 @@ static class NativeMsp {
                         platformOs = "windows",
                         grantedCapabilities = new object[0]
                     });
+                } else if (method == "account/read") {
+                    // The synthetic sign-in of test/fixtures/native-muse.ts.
+                    if (mode == "signed-out") Reply(id, new { state = "loggedOut", credentialRequired = true });
+                    else Reply(id, new { state = "accountLogin", label = mode == "other-account" ? "someone-else" : "offline-example", credentialRequired = true });
                 } else if (method == "session/start") {
                     if ((string)p["workspaceRoot"] != Environment.CurrentDirectory || Session != "") return 4;
                     Session = (string)p["sessionId"];
@@ -101,6 +105,11 @@ static class NativeMsp {
                         case "cwd": Say(turnId, Environment.CurrentDirectory); break;
                         case "image": Say(turnId, Path.GetFileName(Process.GetCurrentProcess().MainModule.FileName)); break;
                         case "crash": return 6;
+                        // The sign-in changes while the turn is running. The turn is left open.
+                        case "account":
+                            Notify("account/changed", new { state = "accountLogin", label = "offline-example", credentialRequired = true });
+                            waiting = turnId;
+                            continue;
                         case "child":
                             var start = new ProcessStartInfo(Process.GetCurrentProcess().MainModule.FileName, "hold") {
                                 UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true

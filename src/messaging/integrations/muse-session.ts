@@ -108,6 +108,8 @@ export interface MuseSessionOptions {
   workspace: string;
   db: Db;
   expectedModel: string;
+  /** The account the owner stated. No session is created unless the host reports exactly this sign-in. */
+  account: string;
   /** The data folder a started host was given. The host must report exactly this folder. */
   home?: string;
   mode?: MuseMode;
@@ -157,6 +159,7 @@ export async function scriptedMuseSession(options: MuseSessionOptions): Promise<
   const mode = options.mode ?? "owner";
   if (!["owner", "collaboration", "coding"].includes(mode) || !options.supervised || !options.signal || !options.disconnected || !options.expectedModel)
     throw Error("Invalid supervised session capabilities.");
+  if (typeof options.account !== "string" || !options.account.trim()) throw Error("Invalid supervised session capabilities.");
   if (!!options.requests !== (mode === "coding")) throw Error("Invalid supervised session capabilities.");
   const workspace = isAbsolute(options.workspace) && canonicalPath(options.workspace);
   if (!workspace) throw Error("A Muse Code session needs an existing absolute workspace.");
@@ -709,6 +712,16 @@ export async function scriptedMuseSession(options: MuseSessionOptions): Promise<
     // A host that ignored its private data folder may be serving another profile.
     if (options.home !== undefined && (canonicalPath(options.home) !== options.home || canonicalPath(host.museHome) !== options.home))
       throw Error("The MSP host serves a different profile.");
+    if (!authorized()) throw Error(CLOSED);
+    // The sign-in in effect must be the owner-stated account, through a stored login and not a key.
+    // Judged where the answer stands. Only the verdict is kept, never the answer.
+    let same = false;
+    await client
+      .request("account/read", {}, 15_000, (answer) => {
+        same = answer?.state === "accountLogin" && answer.credentialRequired === true && answer.label === options.account;
+      })
+      .catch(() => {});
+    if (!same) throw Error("The MSP host did not confirm the approved account.");
     if (!authorized()) throw Error(CLOSED);
     // A new root session under an id this client mints. It never selects an existing one.
     // The session opens where the host's answer stands, so frames after it in the same read meet an open session.

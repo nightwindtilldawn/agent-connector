@@ -204,7 +204,7 @@ test("the host gets fourteen explicit variables and four the process launcher fi
   assert.equal(f.jobs[0].startsWith(f.root), false);
 });
 
-for (const mode of ["other-home", "exit", "garbage", "silent"]) {
+for (const mode of ["other-home", "exit", "garbage", "silent", "other-account", "signed-out"]) {
   test("a host that fails its start never becomes a session and leaves nothing running: " + mode, windows, async (t) => {
     const f = await setup(t, mode === "silent" ? 4000 : undefined);
     await f.mode(mode);
@@ -221,6 +221,23 @@ for (const mode of ["other-home", "exit", "garbage", "silent"]) {
     await assert.rejects(f.open(), /Review/);
   });
 }
+
+test("an account change during a turn stops the host process, removes the launch folder and retires consent", windows, async (t) => {
+  const f = await setup(t);
+  await f.ready();
+  const { ask, send, route, id } = await f.open();
+  assert.equal(await ask("ping"), "first second");
+  assert.ok("id" in (await send("account")));
+  await until(() => !existsSync(f.jobs[0]));
+  assert.equal(f.jobs.length, 1);
+  assert.notEqual(route.workbench!.list!(1, id)[0]?.state, "running");
+  assert.ok("error" in (await send("ping")));
+  assert.equal(f.launcher.view(true).session?.state, "closed");
+  assert.equal(f.launcher.view(true).recovery, undefined);
+  assert.equal(f.launcher.view(true).profile?.consented, false);
+  await assert.rejects(f.open(), /Review/);
+  await f.launcher.close();
+});
 
 test("an unexpected exit closes the session, ends a descendant, retires consent and offers no recovery", windows, async (t) => {
   const f = await setup(t);

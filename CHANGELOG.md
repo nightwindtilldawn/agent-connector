@@ -35,6 +35,9 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
     ignored. Account, approval, permission, tool, plugin and session notices close the session with their own reason,
     and so does any name that is not listed. The owner and collaboration modes now also close on the host's approval
     notices, which were ignored before.
+  - A Muse session is created only when the host's `account/read` reports the owner-stated account through a stored
+    sign-in. A different, partial, malformed, refused or missing answer creates no session, and any later
+    `account/changed` closes it. The answer is compared and not kept. A matching account opens nothing by itself.
 
 - [Antigravity Desktop offline rehearsal](docs/antigravity-desktop.md) for owner replies, delivery confirmation and busy turns.
   Settings shows passive Windows image and staged-copy checks when the Desktop language server is found.
