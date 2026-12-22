@@ -1,4 +1,10 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import type { DesktopPeer } from "../src/antigravity-replies.ts";
 import { test, type TestContext } from "node:test";
 import { clientAdapters } from "../src/agents/client-adapters.ts";
 import { Billing } from "../src/billing.ts";
@@ -41,17 +47,66 @@ function fixture(t: TestContext) {
   const policy = new Billing(db);
   const sent: string[] = [];
   const scope = { current: (id: string): boolean => id === "one" };
-  const integration = scriptedDesktop(
-    db,
-    {
-      send(id, text) {
-        sent.push(text);
-        return { id };
-      },
-      status: () => undefined,
-    },
-    (id) => scope.current(id),
+  const dir = mkdtempSync(join(tmpdir(), "desktop-owner-"));
+  const index = join(dir, "conversation_summaries.db");
+  const history = new DatabaseSync(index);
+  t.after(() => {
+    history.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  history.exec(
+    "CREATE TABLE conversation_summaries(conversation_id, title, preview, workspace_uris, last_modified_time); INSERT INTO conversation_summaries VALUES ('one','Example','','[]',NULL),('two','Other','','[]',NULL); CREATE VIRTUAL TABLE conversations_fts USING fts5(conversation_id,chunk_index,user_body,agent_body,user_step_byte_offsets,agent_step_byte_offsets);",
   );
+  const root = (session: string) => join(dir, "brain", session, ".system_generated");
+  for (const id of ["one", "two"]) {
+    mkdirSync(join(root(id), "messages"), { recursive: true });
+    mkdirSync(join(root(id), "logs"));
+    writeFileSync(join(root(id), "logs", "transcript.jsonl"), "");
+  }
+  const now = { ms: 0 };
+  const ack = { session: "one", prompt: "", message: randomUUID() as string, finished: false };
+  const peer: DesktopPeer = {
+    index,
+    authorized: (id) => scope.current(id),
+    turnActive: () => false,
+    submit(_id, prompt, text) {
+      sent.push(text);
+      ack.prompt = prompt;
+    },
+    receipt: () => ack,
+  };
+  function evidence({
+    session = "one",
+    message = ack.message,
+    step = 1,
+    text = "hello",
+    timestamp = new Date().toISOString(),
+    log = true,
+    file = true,
+    recipient = "",
+  } = {}) {
+    if (file)
+      writeFileSync(
+        join(root(session), "messages", message + ".json"),
+        JSON.stringify({
+          recipient: recipient || session,
+          content: text,
+          timestamp,
+          sourceMetadata: { sidecar: { sidecarId: "agent-connector-replies" } },
+        }),
+      );
+    if (log)
+      appendFileSync(
+        join(root(session), "logs", "transcript.jsonl"),
+        JSON.stringify({
+          source: "SYSTEM",
+          type: "SYSTEM_MESSAGE",
+          step_index: step,
+          content: "<SYSTEM_MESSAGE>\n[Message] timestamp=" + timestamp + " sender=system priority=HIGH content=" + text + "\n</SYSTEM_MESSAGE>",
+        }) + "\n",
+      );
+  }
+  const integration = scriptedDesktop(db, peer, () => now.ms);
   const acp = { id: "antigravity-acp", billing: { provider: "antigravity", providerManaged: true, ownerLaunch: true } } as const;
   const integrations = new Integrations({ billing: policy }).register(integration).register(acp);
   const all = integrations.all();
@@ -71,7 +126,7 @@ function fixture(t: TestContext) {
     );
   const route = integrations.get("antigravity")!;
   const send = (id = "one") => route.replies!.send(id, "hello");
-  return { db, policy, route, acp, integrations, scope, change, send, sent };
+  return { db, policy, route, acp, integrations, scope, change, send, sent, peer, dir, history, evidence, ack, now };
 }
 
 test("Desktop is owner reply only and the ordinary engine has no opt-in", async (t) => {
@@ -119,6 +174,9 @@ test("Desktop and ACP require independent overrides, fresh authorization and an 
   f.change(desktop, true);
   assert.equal(acpReady(), false);
   assert.ok("id" in (await f.send()));
+  f.evidence();
+  f.ack.finished = true;
+  assert.equal(f.route.replies!.status("one", f.ack.prompt)?.state, "started");
   f.scope.current = () => false;
   assert.ok("error" in (await f.send()));
   f.scope.current = () => {
@@ -129,3 +187,121 @@ test("Desktop and ACP require independent overrides, fresh authorization and an 
   assert.ok("error" in (await f.send()));
   assert.deepEqual(f.sent, ["hello"]);
 });
+
+test("Desktop waits for a fresh step, matching receipt and terminal idle before another reply", async (t) => {
+  const f = fixture(t);
+  f.change(desktop, true);
+  const replies = f.route.replies!;
+  for (const text of ["", " /clear", "a\0b", "x".repeat(8001)]) assert.ok("error" in (await replies.send("one", text)));
+  for (const state of [true, "unknown"] as const) {
+    f.peer.turnActive = () => state;
+    assert.ok("error" in (await f.send()));
+  }
+  f.peer.turnActive = () => false;
+  const sent = await f.send();
+  assert.ok("id" in sent);
+  const status = () => replies.status("one", sent.id)!.state;
+  assert.equal(replies.status("two", sent.id), undefined);
+  assert.equal(status(), "taken");
+  assert.ok("error" in (await f.send()));
+  f.evidence();
+  assert.equal(status(), "started");
+  assert.ok("error" in (await f.send()));
+  f.peer.turnActive = () => true;
+  f.ack.finished = true;
+  assert.ok("error" in (await f.send()));
+  f.peer.turnActive = () => false;
+  assert.ok("id" in (await f.send()));
+  assert.equal(status(), "started");
+  assert.deepEqual(f.sent, ["hello", "hello"]);
+});
+
+for (const failure of [
+  "heartbeat",
+  "no log",
+  "no file",
+  "wrong session",
+  "recipient",
+  "prompt",
+  "message",
+  "text",
+  "old",
+  "old log",
+  "preexisting",
+  "duplicate text",
+  "duplicate step",
+  "submission threw",
+]) {
+  test("Desktop never confirms or replays uncertain delivery: " + failure, async (t) => {
+    const f = fixture(t);
+    f.change(desktop, true);
+    if (failure === "preexisting") f.evidence();
+    if (failure === "old log") f.evidence({ file: false });
+    if (failure === "submission threw")
+      f.peer.submit = (_id, prompt, text) => {
+        f.sent.push(text);
+        f.ack.prompt = prompt;
+        throw Error("ambiguous");
+      };
+    const sent = await f.send();
+    assert.ok("id" in sent);
+    const replies = f.route.replies!;
+    const status = () => replies.status("one", sent.id)!;
+    const timestamp = new Date().toISOString();
+    switch (failure) {
+      case "wrong session":
+        f.evidence({ session: "two" });
+        break;
+      case "recipient":
+        f.evidence({ recipient: "two" });
+        break;
+      case "prompt":
+        f.evidence();
+        f.ack.prompt = randomUUID();
+        break;
+      case "message":
+        f.evidence();
+        f.ack.message = randomUUID();
+        break;
+      case "text":
+        f.evidence({ text: "other" });
+        break;
+      case "old":
+        f.evidence({ timestamp: "2024-01-01T00:00:00Z" });
+        break;
+      case "old log":
+        f.evidence({ log: false });
+        break;
+      case "preexisting":
+        f.evidence({ step: 2 });
+        break;
+      case "no log":
+        f.evidence({ log: false });
+        break;
+      case "no file":
+        f.evidence({ file: false });
+        break;
+      case "duplicate text":
+        f.evidence({ timestamp });
+        f.evidence({ timestamp, message: randomUUID(), log: false });
+        break;
+      case "duplicate step":
+        f.evidence({ timestamp });
+        f.evidence({ timestamp, file: false, step: 2 });
+        break;
+    }
+    f.ack.finished = true;
+    assert.equal(status().state, "taken");
+    f.now.ms = 15000;
+    assert.equal(status().state, "refused");
+    assert.match(status().reason!, /unconfirmed/);
+    f.evidence({ step: 3 });
+    assert.equal(status().state, "refused");
+    assert.ok("error" in (await f.send()));
+    f.now.ms += 600000;
+    replies.tidy!();
+    assert.equal(replies.status("one", sent.id), undefined);
+    assert.ok("error" in (await f.send()));
+    assert.deepEqual(f.sent, ["hello"]);
+  });
+}
