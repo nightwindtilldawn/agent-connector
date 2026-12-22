@@ -27,10 +27,10 @@ No included-use proof exists for Muse, so there is no subscription route. Nothin
 ## Modes
 
 - **owner**: desktop owner text, streamed agent text, Stop and Close. Any tool item, approval request or other host request closes the session.
-- **collaboration**: adds `sessions` and `delivery`, so peers can start turns through Messenger and a correlated reply can return natively or by pull. Edits still close the session.
+- **collaboration**: inbound peer delivery, plus outbound replies only with a test-injected principal and tools. It adds `sessions` and `delivery`, so peers can start turns through Messenger. Edits still close the session.
 - **coding**: one announced edit to an existing workspace file for each turn. The owner decides on a permission card. A standing grant is never offered. Whole-list plans are reported to the Run Plan in this mode and in collaboration.
 
-Only the owner mode is reachable through the native launcher. The other two are connected directly to the scripted host in tests. Exposing them through the launcher needs the conversation option that another change is adding to `native-session.ts`.
+Only the owner mode is reachable through the native launcher. The other two are connected directly to the scripted host in tests. Exposing them through the launcher needs the conversation option that another change is adding to `native-session.ts`. Peer messaging and the reviewed edit stay scripted until an installed transport with identity, sessions, delivery and non-empty tools is separately qualified.
 
 ## What is assumed about MSP
 
@@ -50,12 +50,12 @@ Read-only sources: the public SDK documentation for the 1.5 series at <https://m
 | 10 | Command and session ids are UUIDv7. | Documented for `commandId`. Assumed for `sessionId` |
 | 11 | `turn/start` takes `sessionId`, `commandId` and `input` as `[{ type: "text", text }]`. | Field names documented. The text part shape is assumed |
 | 12 | The `turn/start` result has `commandId`, `turnId` and `disposition: "started"` for a fresh turn. Any other disposition closes the session. | Assumed. The result fields are not documented in what was read |
-| 13 | `turn/started` carries `sessionId` and `turnId`, and may precede the acknowledgement. It is taken as evidence that the message reached the conversation. | Assumed |
-| 14 | `item/started`, `item/updated` and `item/completed` carry `sessionId`, `turnId` and `item` with `itemId` and `kind`. `item/delta` carries `sessionId`, `itemId`, `delta` and an optional `field`, where an absent field means text. Committed `item.text` replaces the streamed text. | `item/delta` documented. The others assumed |
+| 13 | `turn/started` carries `sessionId` and `turnId`, and may precede the acknowledgement. It is evidence that the message reached the conversation only once the acknowledgement names the same command and turn as started. Until then the turn keeps its slot, an early approval request is held without a card, and a contradicting acknowledgement or a typed error closes the session. | Assumed |
+| 14 | `item/started`, `item/updated` and `item/completed` carry `sessionId`, `turnId` and `item` with `itemId` and `kind`. `item/delta` carries `sessionId`, `itemId`, `delta` and an optional `field`, where an absent field means text. Committed `item.text` replaces the streamed text. An item id belongs to the turn that opened it, a `turnId` supplied on a delta must name that turn, and nothing more is accepted for a committed item. | `item/delta` documented. The others assumed |
 | 15 | Kinds `agentMessage`, `userMessage` and `reasoning` are not tool activity. Every other kind is. | Assumed |
 | 16 | `turn/completed` carries `sessionId`, `turnId` and `terminal` as `completed`, `failed` or `cancelled`. | Documented |
 | 17 | `turn/cancel` takes `commandId`, `sessionId` and `turnId`. Its acknowledgement is not terminal evidence. | Parameters documented |
-| 18 | Every notification carries `sessionId` or a `session` object. A private pipe carries one session. | Assumed |
+| 18 | Every notification carries `sessionId` or a `session` object, and both must name this session when both are present. A private pipe carries one session. | Assumed |
 | 19 | The notifications `session/started`, `approval/requested`, `approval/resolved`, `usage/changed` and `turn/modelAttemptStarted` can be ignored. Any other unrecognized notification closes the session, because the names of model, mode and configuration notices are not known. | Assumed. A real host will very likely send notices this rule closes on |
 | 20 | `approval/request` is a host request whose response is a receipt. The decision is the separate command `approval/decide` with `sessionId`, `commandId`, `approvalId`, `requirementId` as `{ approvalId, sourceIndex }` and `choiceId`. Its acknowledgement has `status: "accepted"` and `approvalId`. Approvals never expire on the host. | Documented |
 | 21 | The request carries `turnId`, `itemId`, a `subject` of `{ kind: "fileAccess", access: "write", path, oldText, newText }` and `choices` of `{ choiceId, kind }` with kinds `allowOnce` and `deny`. | Assumed. Only the five subject kinds and the server-minted menu are documented |
@@ -71,7 +71,8 @@ Read-only sources: the public SDK documentation for the 1.5 series at <https://m
 - **A turn without a known id is not cancelled over MSP.** If the session closes before the host names the turn, only tearing down the host ends it. A targetless cancel is never sent.
 - **No recovery, resume, queue, steer or replace.** No subagent display. No usage or quota reading.
 - **Contributor Mode, telemetry and web access are not handled.** They decide what leaves the computer and must be settled before any real turn.
-- **History is a cache.** Rows are stored records, always shown closed and unreachable. A conversation is one read and is not refreshed until the list is.
+- **History is a cache.** Rows are stored records, always shown closed and unreachable. A conversation is one read, kept until the session leaves the list or its listed log changes. A read must name the listed session in full, and one that completes after a newer listing is rejected.
+- **`readIdentity` stays in `grok-read.ts`.** The session imports the existing workspace-file check from there. Moving it to a shared place is to be coordinated later.
 
 ## Before any live use
 
