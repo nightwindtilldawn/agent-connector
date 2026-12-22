@@ -144,7 +144,7 @@ test("the Windows host process requires both decisions, streams owner replies, c
   assert.ok(existsSync(f.login));
 });
 
-test("the host inherits nothing from the engine's environment and works only in its private folders", windows, async (t) => {
+test("the host gets fourteen explicit variables and four the process launcher fills in, never a provider or engine variable", windows, async (t) => {
   const home = "C:\\private\\home";
   assert.deepEqual(Object.keys(museEnvironment(home, "C:\\scratch")).sort(), [
     "APPDATA",
@@ -164,8 +164,14 @@ test("the host inherits nothing from the engine's environment and works only in 
   ]);
   assert.equal(museEnvironment(home, "C:\\scratch").MUSE_HOME, museData(home));
   assert.equal(museEnvironment(home, "C:\\scratch").PATH, join(process.env.SystemRoot!, "System32"));
-  // Synthetic values that must never reach the host: a key, an endpoint, a proxy and a profile override.
-  const planted = { META_API_KEY: "synthetic", MUSE_API_BASE_URL: "http://127.0.0.1:9", HTTPS_PROXY: "http://127.0.0.1:9", MUSE_CONFIG: "C:\\other" };
+  // Synthetic values that must never reach the host: a key, an endpoint, a proxy, a profile override and an engine variable.
+  const planted = {
+    META_API_KEY: "synthetic",
+    MUSE_API_BASE_URL: "http://127.0.0.1:9",
+    HTTPS_PROXY: "http://127.0.0.1:9",
+    MUSE_CONFIG: "C:\\other",
+    AGENT_CONNECTOR_SYNTHETIC: "synthetic",
+  };
   for (const [name, value] of Object.entries(planted)) process.env[name] = value;
   t.after(() => {
     for (const name of Object.keys(planted)) delete process.env[name];
@@ -175,11 +181,21 @@ test("the host inherits nothing from the engine's environment and works only in 
   const { ask } = await f.open();
   const names = ((await ask("env")) ?? "").split("|");
   for (const name of Object.keys(planted)) assert.equal(names.includes(name), false, name);
-  assert.ok(names.includes("MUSE_HOME"));
-  const windowsOwn = ["LOGONSERVER", "USERDOMAIN", "SYSTEMDRIVE", "USERNAME"];
-  const allowed = new Set([...Object.keys(museEnvironment(home, "C:\\scratch")).map((n) => n.toUpperCase()), ...windowsOwn]);
+  // Every explicit entry arrives. Node's Windows process launcher copies these four from the engine's
+  // own environment when a map leaves them out. Any other name fails here.
+  const explicit = Object.keys(museEnvironment(home, "C:\\scratch")).map((n) => n.toUpperCase());
+  const filledIn = ["LOGONSERVER", "SYSTEMDRIVE", "USERDOMAIN", "USERNAME"];
+  assert.equal(explicit.length, 14);
   assert.deepEqual(
-    names.filter((name) => !allowed.has(name)),
+    explicit.filter((name) => !names.includes(name)),
+    [],
+  );
+  assert.deepEqual(
+    names.filter((name) => !explicit.includes(name) && !filledIn.includes(name)),
+    [],
+  );
+  assert.deepEqual(
+    names.filter((name) => /^(META|AGENT_CONNECTOR)_|KEY|TOKEN|PROXY|^MUSE_(?!HOME$)/.test(name)),
     [],
   );
   // Nothing was written beside the synthetic sign-in, and the launch folder is not inside the profile or the workspace.

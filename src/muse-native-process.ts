@@ -19,9 +19,11 @@ export const MUSE_SERVE = Object.freeze(["serve"]);
 export const museData = (home: string) => join(home, ".muse");
 
 /**
- * Everything the host inherits. Nothing is copied from the engine's environment,
- * so no API key, endpoint, proxy or billing override can reach it. Home selection
- * is not filesystem isolation: the process still runs as the Windows user.
+ * The fourteen variables the host is started with. Only the system root is read from the engine's
+ * environment. Node's Windows process launcher also copies LOGONSERVER, SYSTEMDRIVE, USERDOMAIN and
+ * USERNAME from the engine when a map leaves them out, so the host sees eighteen names. No API key,
+ * endpoint, proxy, profile or billing override set for the engine is passed on. This selects a
+ * home. It is not isolation: the process runs as the same Windows user and can read what that user can.
  */
 export function museEnvironment(home: string, scratch: string): NodeJS.ProcessEnv {
   const system = process.env.SystemRoot!;
@@ -43,7 +45,10 @@ export function museEnvironment(home: string, scratch: string): NodeJS.ProcessEn
   };
 }
 
-/** The owner's approval to start one exact installed client. Nothing in this repository creates one. */
+/**
+ * A launch check the caller supplies for one exact installed client. It is compared at each step of
+ * the start. It is not a grant: it holds no authority of its own and nothing in this repository creates one.
+ */
 export type MuseApproval = Readonly<{ installation: string; home: string; workspace: string; build: string; expires: number }>;
 
 interface Installation {

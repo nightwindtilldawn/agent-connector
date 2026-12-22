@@ -72,7 +72,7 @@ Read-only sources: the public SDK documentation for the 1.5 series at <https://m
 | Concern | What happens |
 |---|---|
 | Command line | `serve` and nothing else. No model, prompt, flag or path is appended. |
-| Environment | Fourteen variables, none inherited: `SystemRoot`, `WINDIR`, `PATH` (System32 only), the home variables (`HOME`, `USERPROFILE`, `HOMEDRIVE`, `HOMEPATH`, `APPDATA`, `LOCALAPPDATA`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME`) pointing at the private home, `MUSE_HOME`, and `TEMP` and `TMP` pointing at the launch folder. No API key, endpoint, proxy or billing variable can reach the host. |
+| Environment | Fourteen explicit variables: `SystemRoot`, `WINDIR`, `PATH` (System32 only), the home variables (`HOME`, `USERPROFILE`, `HOMEDRIVE`, `HOMEPATH`, `APPDATA`, `LOCALAPPDATA`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME`) pointing at the private home, `MUSE_HOME`, and `TEMP` and `TMP` pointing at the launch folder. The system root is read from the engine's environment. The test program saw eighteen names: Node's Windows process launcher also copies `LOGONSERVER`, `SYSTEMDRIVE`, `USERDOMAIN` and `USERNAME` from the engine when a map leaves them out. Synthetic key, endpoint, proxy, profile and engine variables planted in the engine's environment did not arrive. The process runs as the same Windows user, so this limits what is passed, not what can be read. |
 | Data folder | `.muse` inside the private home, passed as `MUSE_HOME`. The session refuses a host whose `initialize` result reports any other `museHome`. This selects a profile. It is not filesystem isolation: the process runs as the Windows user. |
 | Staging | A fresh launch folder outside the profile and the workspace. The image is copied there, the copy is hashed, and a copy that differs from the measured build is never started. |
 | Start | One clock of 20 seconds from the first step to an open session. A host that exits, stays silent, writes a malformed frame or reports another data folder never becomes a session. |
@@ -83,7 +83,7 @@ Read-only sources: the public SDK documentation for the 1.5 series at <https://m
 
 ### What can start
 
-The fixture kind starts only a file named `fixture.exe` and refuses any approval. The installed kind starts only a file named `muse.exe`, and only with an approval that names the same image path, private home, workspace and build and has not expired. Nothing in the repository creates an approval, calls the installed kind outside [one test](../test/muse-native-process.test.ts) that uses a copy of the test program, or registers either kind in the engine.
+The fixture kind starts only a file named `fixture.exe` and refuses any approval. The installed kind starts only a file named `muse.exe`, and only with an approval that names the same image path, private home, workspace and build and has not expired. The approval is a launch check that the caller supplies and the launcher compares at each step. It is not a live grant: it carries no authority, and the Registry evidence, the owner's trust and the billing override are checked separately by the shared launcher. Nothing in the repository creates an approval, calls the installed kind outside [one test](../test/muse-native-process.test.ts) that uses a copy of the test program, or registers either kind in the engine.
 
 File checks, a version result, a signed-out control, evidence for another route and another provider's billing override do not open a launch. The launcher asks the shared execution profile for `create`, `message`, `cancel`, `cleanup` and `billing` evidence on the exact descriptor, and the passive `muse-native` checks are different operations on a different descriptor.
 
@@ -146,7 +146,7 @@ Once parts 1 to 7 exist, the Registry record for one measured installation is th
 | 26 | `muse serve` with no further arguments speaks MSP on its standard input and output. | Documented for the 1.4 series in the research. No flag for a data folder, model or privacy setting is assumed for `serve` |
 | 27 | `MUSE_HOME` selects the data folder, and `initialize` reports that folder as `museHome`. | `museHome` is documented. The variable is not: only `XDG_CONFIG_HOME` is documented as moving a folder, and it moves the settings file. If the client ignores `MUSE_HOME` and reports another folder, the start is refused |
 | 28 | The client is one self-contained image that runs from a copy in another folder. | Assumed. If it needs files beside it, the start fails closed and staging must be redesigned |
-| 29 | A key in the environment takes precedence over a stored sign-in, so nothing from the engine's environment may be inherited. | Documented in the research (`META_API_KEY`) |
+| 29 | A key in the environment takes precedence over a stored sign-in, so no provider variable from the engine's environment may be passed on. | Documented (`META_API_KEY`) |
 
 ## Installation
 
