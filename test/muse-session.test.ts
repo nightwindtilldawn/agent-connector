@@ -20,7 +20,7 @@ import { Messenger } from "../src/messaging/messenger.ts";
 import { Projects } from "../src/messaging/projects.ts";
 import { Integrations } from "../src/messaging/integration.ts";
 import { scriptedMuseSession } from "../src/messaging/integrations/muse-session.ts";
-import { museDestination, scriptedMuseSessionLauncher } from "../src/muse-native-session.ts";
+import { museDestination, scriptedMusePipes, scriptedMuseSessionLauncher } from "../src/muse-native-session.ts";
 import type { NativeEvidence } from "../src/native-session.ts";
 import { Registry } from "../src/registry/registry.ts";
 import { Requests } from "../src/requests.ts";
@@ -757,6 +757,31 @@ test("qualification for another profile, operation or provider cannot supply thi
   await assert.rejects(f.launcher.open(tmpdir(), f.revision()));
   await assert.rejects(f.launcher.recover("forged"));
   assert.deepEqual(f.peer().methods, []);
+});
+
+test("the scripted pipes are one pair at a time: a second open is refused while one is held or being stopped", async () => {
+  const attached: Array<{ destroyed: boolean }[]> = [];
+  const releases: Array<() => void> = [];
+  const pipes = scriptedMusePipes({
+    attach: (_key, requests, responses) => void attached.push([requests, responses]),
+    stop: () => new Promise<void>((resolve) => releases.push(resolve)),
+  });
+  const context = { key: {} as never, signal: new AbortController().signal, current: () => true, disconnected() {} };
+  const both = await Promise.allSettled([pipes.open(context), pipes.open(context)]);
+  assert.deepEqual(both.map((r) => (r.status === "fulfilled" ? "opened" : String(r.reason.message))).sort(), ["Native launch already started.", "opened"]);
+  assert.equal(attached.length, 1);
+  // The host's own stop is still running. The pair is closed, and no new pair can be attached under it.
+  const stopping = pipes.stop();
+  assert.ok(attached[0].every((pipe) => pipe.destroyed));
+  await assert.rejects(pipes.open(context), /already started/);
+  assert.equal(attached.length, 1);
+  assert.equal(releases.length, 1);
+  releases[0]();
+  await stopping;
+  // After a clean stop the same object opens a new pair.
+  await pipes.open(context);
+  assert.equal(attached.length, 2);
+  assert.ok(attached[1].every((pipe) => !pipe.destroyed));
 });
 
 test("nothing in the engine reaches the scripted Muse session", () => {

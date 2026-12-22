@@ -78,6 +78,7 @@ Read-only sources: the public SDK documentation for the 1.5 series at <https://m
 | Start | One clock of 20 seconds from the first step to an open session. A host that exits, stays silent, writes a malformed frame or reports another data folder never becomes a session. |
 | Exit | Any exit that the owner's Close did not cause closes the session, retires the consent and offers no recovery. |
 | Shutdown | Close ends the job, which ends every descendant, and waits for the pipes to close. The launch folder is then removed. If either cannot be confirmed, Close reports that cleanup is unconfirmed and can be retried. |
+| Ownership | One launch at a time for each launcher object, taken before the first step of the start. A second start is refused while one is starting, running or being stopped. A stop cancels a start that is still pending, waits for it to end, and only then ends the job and removes the folder, so no host starts after a stop has returned. A cleanup that cannot be confirmed keeps the launch owned until a retry succeeds. The in-memory pipes follow the same rule. |
 | Authority | The installation's file identity, the pinned folders, the sign-in marker, the execution profile's evidence, the owner's consent and the `muse` billing override are checked before each step of the start and before each owner message. Losing any of them stops the host. |
 
 ### What can start

@@ -30,24 +30,39 @@ export interface MuseScript extends MuseAccount {
  */
 export function scriptedMuseSessionLauncher(options: MuseSessionOptions, script: MuseScript) {
   if (script.transport !== "scripted" || options.identity.destination !== museDestination) throw Error("Hosted Muse Code is disabled.");
-  let pipes: PassThrough[] = [];
   return musePipeSession(options, script, {
     installation: "Synthetic native profile",
     harness: "Muse Code scripted MSP",
     disclosure: "This check sends your text only to an in-memory responder using a synthetic sign-in.",
+    ...scriptedMusePipes(script),
+  });
+}
+
+/** One in-memory pair at a time, owned from open until the script's own stop has finished. */
+export function scriptedMusePipes(script: Pick<MuseScript, "attach" | "stop">): Pick<MusePipes, "open" | "stop"> {
+  let held: PassThrough[] | undefined;
+  let stopping: Promise<void> | undefined;
+  return {
     async open({ key }) {
+      if (held || stopping) throw Error("Native launch already started.");
       const input = new PassThrough(),
         output = new PassThrough();
-      pipes = [input, output];
+      held = [input, output];
       script.attach(key, input, output);
       return { input, output };
     },
-    async stop() {
-      for (const pipe of pipes) pipe.destroy();
-      pipes = [];
-      await script.stop();
+    stop() {
+      stopping ??= (async () => {
+        for (const pipe of held ?? []) pipe.destroy();
+        // A failed stop keeps the pair owned, so it can be retried and nothing opens under it.
+        await script.stop();
+        held = undefined;
+      })().finally(() => {
+        stopping = undefined;
+      });
+      return stopping;
     },
-  });
+  };
 }
 
 export interface MusePipes {
