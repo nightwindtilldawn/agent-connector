@@ -27,7 +27,7 @@ Open the [mandatory cleanup checklist](#mandatory-cleanup-on-every-exit) before 
 
 ## One attempt on the reviewed ledger
 
-The installed route permits one explicit desktop startup for the reviewed release. Once admitted to the trial, startup consumes that attempt before local sign-in validation. Failure, cancellation, timeout, close or a crash cannot refund it. Closing, reselecting, or restarting cannot rearm it. Do not retry. A new attempt needs a new independent review with a new expiry and separate owner authorization. Both the directory and the exact test ledger file are part of the measured identity. Keep the ledger and system clock intact. This does not defend against a local administrator restoring earlier disk state or tampering with the ledger.
+The installed route permits one explicit desktop startup for the reviewed release. Startup first checks that the sign-in file has a supported form, the selected account and an unexpired login. If not, nothing starts and the attempt stays available. Otherwise startup consumes the attempt before anything runs. Failure, cancellation, timeout, close or a crash cannot refund it. Closing, reselecting, or restarting cannot rearm it. Do not retry. A new attempt needs a new independent review with a new expiry and separate owner authorization. Both the directory and the exact test ledger file are part of the measured identity. Keep the ledger and system clock intact. This does not defend against a local administrator restoring earlier disk state or tampering with the ledger.
 
 The only allowed ACP prompt is `Return only AC_GROK_OK_01. Do not use tools.` A successful exchange has exactly one dispatch. A refusal or an early stop may leave zero. Other text, concurrent duplicates and later messages cannot start a turn. The existing Provider Managed multi-turn implementation remains separate. There is no desktop switch to relax the installed trial.
 
@@ -58,6 +58,7 @@ The [Grok settings reference](https://docs.grok.com/build/settings/reference) de
 ```powershell
 node experiments/grok-acp/request-check.mjs <absolute-path-to-grok.exe>
 node experiments/grok-acp/tool-check.mjs <absolute-path-to-grok.exe>
+node experiments/grok-acp/signed-in-check.mjs <absolute-path-to-grok.exe>
 ```
 
 | Launcher switches | Case | Turn requests | Title requests | Summary requests |
@@ -69,7 +70,26 @@ node experiments/grok-acp/tool-check.mjs <absolute-path-to-grok.exe>
 | Without `GROK_TURN_SUMMARY=0` | Answer completes | 1 | 1 | 1 |
 | Without `GROK_TURN_SUMMARY=0` | Server error | 1 | 1 | 0 |
 
-The first check recognizes each request by its content and fails on any other request, a missing title, a different repeat or an unexpected result. The session title request remains. The owner must accept it or stop. Both checks use a custom model on a local server. They do not show how the signed-in first-party route behaves.
+The first check recognizes each request by its content and fails on any other request, a missing title, a different repeat or an unexpected result. The session title request remains. The owner must accept it or stop. The first two checks use a custom model on a local server.
+
+The third check, `signed-in-check.mjs`, covers the route used after signing in. This build signs in through Cursor (`cursor::session`) and then runs its turns through a second engine. The check uses an invented login and a local stand-in for Cursor's service. It takes about two minutes. Add `launcher` as a second argument to run only the launcher cases.
+
+| Signed-in case | Requests |
+| --- | ---: |
+| Answer completes, or a tool call is declined | 1 turn, 1 title |
+| Trial prompt through the launcher, expected answer | 1 turn, 1 title |
+| Trial prompt through the launcher, owner stops the turn | 1 turn, 1 title |
+| Server error, client left running | 4 |
+| Server error, unavailable or empty reply, through the launcher | 1 |
+| Dropped connection, through the launcher | 2 |
+
+The launcher cases run the installed trial's own consent, sign-in check, adapter and shutdown. Only the review, the login and the service are invented.
+
+**This route ignores `max_retries=0` and `GROK_TURN_TRANSIENT_RETRY=0`.** After a server error, an unavailable service or an empty reply, the client reports a retry and, as observed, waits more than two seconds before resending. Nothing guarantees that wait on the hosted service. The adapter closes the session at that report, and the client had ended 15 to 40 ms later. When the owner stops a turn, the client closes the model request within about 30 ms. After a dropped connection the client resends at once, so closing it is too late.
+
+**This blocks the message decision.** It requires zero effective inference retries, and a dropped connection is a measured exception on this route. Record **message** as not passed. The consent text discloses the second request, but neither disclosure nor accepting the risk meets the requirement. Only the owner can change the requirement, and that decision must come before the review.
+
+The ask rule does apply. File, shell, MCP and X search calls asked first and nothing ran after a refusal. Without the rule, a file outside the workspace reached the model. For a Cursor login the client must confirm a personal, unrestricted account when it signs in. A team login, a restricted account or an empty answer ends the attempt, which is spent by then. The provider can change features remotely, so this does not prove hosted behavior, the served model or who pays.
 
 **Tool flags have no effect on this build; the settings above do.** With the empty tool list alone, the model was offered 22 tools, and a read or `cat` of a file outside the workspace ran without asking. `--sandbox`, `--deny` and `GROK_SANDBOX` did not stop that read. With the reviewed settings the second check records:
 
@@ -111,7 +131,7 @@ From the reviewed checkout in PowerShell with the project's Node runtime, run th
 node src/native-qualification.ts prepare .\candidate.json | Set-Content -Encoding utf8 .\draft.json
 ```
 
-An independent operator reviews the measured binding, source and installation-specific evidence. In a private copy named `reviewed.json`, leave `protocol` (`unified-acp/cached-token/3`), `release` and `id` intact. Older reviews cannot authorize this handshake. Fill in `reviewer`, `reviewedAt` (current Unix milliseconds) and each result's boolean `passed` and short nonsecret `evidence` reference. The [importer](../../src/native-qualification.ts) trusts the local operator's attribution and references. It cannot authenticate the reviewer or infer a pass. A user with ledger write access controls local evidence. Never accept submissions from an agent, an untrusted workspace or a paired device.
+An independent operator reviews the measured binding, source and installation-specific evidence. In a private copy named `reviewed.json`, leave `protocol` (`unified-acp/cached-token/4`), `release` and `id` intact. Older reviews cannot authorize this handshake. Fill in `reviewer`, `reviewedAt` (current Unix milliseconds) and each result's boolean `passed` and short nonsecret `evidence` reference. The [importer](../../src/native-qualification.ts) trusts the local operator's attribution and references. It cannot authenticate the reviewer or infer a pass. A user with ledger write access controls local evidence. Never accept submissions from an agent, an untrusted workspace or a paired device.
 
 | Result | Evidence required to authorize this supervised trial |
 | --- | --- |

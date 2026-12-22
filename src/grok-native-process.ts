@@ -54,9 +54,17 @@ export function processPipes({ executable, home, build, current: valid, kind, re
   const installed = kind === "installed";
   let child: ChildProcessWithoutNullStreams | undefined;
   let scratch: { path: string; current(): boolean } | undefined;
+  let opening: Promise<void> | undefined;
+  let stopping: Promise<void> | undefined;
   return {
     async open({ signal, current, disconnected }: Parameters<NativeAdapter["connect"]>[0]) {
+      // Claim the pipes before creating anything. Keep partial launches owned
+      // until Stop confirms cleanup, even when the original open rejected.
+      if (opening || stopping || child || scratch) throw Error("Native launch already started.");
+      const ready = Promise.withResolvers<void>();
+      opening = ready.promise;
       function check() {
+        if (stopping) throw Error("Native startup cancelled.");
         signal.throwIfAborted();
         if (
           installed
@@ -72,32 +80,47 @@ export function processPipes({ executable, home, build, current: valid, kind, re
           throw Error("Installed Grok execution is disabled.");
         if (!valid() || !current() || (scratch && !scratch.current())) throw Error("Native launch authority changed.");
       }
-      check();
-      scratch = await temporaryDirectory("ac-native-job-", signal);
-      const { path } = scratch;
-      check();
-      const env = privateEnvironment(home, path);
-      const helper = await prepareLoopbackJob(path, env);
-      check();
-      const staged = join(path, installed ? "grok.exe" : "client.exe");
-      await copyFile(executable, staged, constants.COPYFILE_EXCL);
-      if ((await fileSha256(staged)) !== build) throw Error("Native build changed.");
-      check();
-      const args = grokStdioArguments(model, conversation && conversation !== "owner" ? 3 : 1, path);
-      if (installed) args.unshift("--tools", conversation === "coding" ? "Edit" : "");
-      child = spawnGrokClient(helper, staged, args, { cwd: workspace, env });
-      child.once("error", disconnected);
-      child.once("exit", disconnected);
-      return { input: child.stdin, output: child.stdout, ...(conversation === "collaboration" && { child }) };
-    },
-    async stop() {
-      if (child) await stopManagedGrokChild(child);
-      child = undefined;
-      if (scratch) {
-        if (!scratch.current()) throw Error("Native launch directory changed.");
-        await rm(scratch.path, { recursive: true, maxRetries: 5, retryDelay: 100 });
-        scratch = undefined;
+      try {
+        check();
+        scratch = await temporaryDirectory("ac-native-job-", signal);
+        const { path } = scratch;
+        check();
+        const env = privateEnvironment(home, path);
+        const helper = await prepareLoopbackJob(path, env);
+        check();
+        const staged = join(path, installed ? "grok.exe" : "client.exe");
+        await copyFile(executable, staged, constants.COPYFILE_EXCL);
+        if ((await fileSha256(staged)) !== build) throw Error("Native build changed.");
+        const args = grokStdioArguments(model, conversation && conversation !== "owner" ? 3 : 1, path);
+        if (installed) args.unshift("--tools", conversation === "coding" ? "Edit" : "");
+        check();
+        // An authority check can itself withdraw the session.
+        signal.throwIfAborted();
+        if (stopping) throw Error("Native startup cancelled.");
+        child = spawnGrokClient(helper, staged, args, { cwd: workspace, env });
+        child.once("error", disconnected);
+        child.once("exit", disconnected);
+        return { input: child.stdin, output: child.stdout, ...(conversation === "collaboration" && { child }) };
+      } finally {
+        opening = undefined;
+        ready.resolve();
       }
+    },
+    stop() {
+      // The shared promise also cancels a pending start at its next check.
+      stopping ??= (async () => {
+        await opening;
+        if (child) await stopManagedGrokChild(child);
+        child = undefined;
+        if (scratch) {
+          if (!scratch.current()) throw Error("Native launch directory changed.");
+          await rm(scratch.path, { recursive: true, maxRetries: 5, retryDelay: 100 });
+          scratch = undefined;
+        }
+      })().finally(() => {
+        stopping = undefined;
+      });
+      return stopping;
     },
   };
 }
