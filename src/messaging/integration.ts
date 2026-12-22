@@ -53,14 +53,27 @@ export type Resolution =
 export type MatchResult = boolean | Unavailable;
 
 export interface IdentityResolver {
-  /** Establishes who is calling, gathering runtime evidence where the client allows it. */
+  /**
+   * Establishes who is calling, gathering runtime evidence where the client allows it.
+   *
+   * The anchor it returns holds only what `stillMatches` needs. It is kept in memory for as long as a grant, and by
+   * readiness between a relay's reports (src/messaging/readiness.ts). If the context's `envSessionId` is private
+   * for this agent (a launch nonce), the anchor may hold it only as a whole string value, which readiness takes
+   * out before keeping the anchor and puts back for a recheck: never as part of a longer string, and never in a
+   * form it could be recovered from.
+   */
   resolve(context: CallContext): Promise<Resolution>;
   /**
    * Whether a call's context still belongs to the session a grant was issued for (run on every call). `false` is a
    * mismatch (the grant is revoked); Unavailable means it couldn't be told now (nothing is revoked).
    */
   stillMatches(principal: AgentSessionPrincipal, anchor: Record<string, unknown> | undefined, context: CallContext): MatchResult | Promise<MatchResult>;
-  /** The key under which a relay keeps one grant per session (multi-session clients key by the call's own session). */
+  /**
+   * The key under which a relay keeps one grant per session (multi-session clients key by the call's own session).
+   * It is given back to the relay and kept with the grant, so it names a session or a constant, never a private
+   * value. For a context with no call `_meta` (a relay's own report) it is the key of the one session that relay
+   * could serve, or a key no call has.
+   */
   grantContextKey(context: CallContext): string;
   /** Opt in to pairing a specific live grant with the owner. Additional identity check after stillMatches. */
   acceptsSessionBinding?(principal: AgentSessionPrincipal, context: CallContext, anchor?: Record<string, unknown>): boolean | Promise<boolean>;

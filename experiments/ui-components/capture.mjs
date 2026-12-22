@@ -142,6 +142,68 @@ const offline = new SessionLauncher(
   undefined,
   { profile: new ExecutionProfile(sample, registry, new AuditLog(db), inertCheck) },
 );
+/** Tool readiness as the engine would report it (src/messaging/readiness.ts), made up for the pictures. */
+function readinessPreview(at) {
+  const unknown = (reason) => ({ state: "unknown", reason });
+  const names = ["whoami", "list_sessions", "send_message", "get_replies", "list_tasks", "claim_task", "report_progress"];
+  const loaded = {
+    supported: { state: true },
+    connected: { state: true, at: at - 12_000 },
+    advertised: { state: true, at: at - 12_000, tools: names },
+    sessionVerified: { state: true, by: "handshake", trust: "corroborated", at: at - 12_000 },
+    authorized: { state: true, tools: names },
+    observedWorking: unknown("No tool call from this session has completed under a live grant."),
+    unattributedRelays: 0,
+  };
+  const none = {
+    ...loaded,
+    connected: unknown("No relay has reported for this session."),
+    advertised: unknown("No relay tied to this session has reported a tool list."),
+    sessionVerified: unknown("No current evidence ties a relay to this session."),
+    authorized: { state: true, tools: names.slice(0, 5), reason: "Listed for the lowest identity level: this session's identity has not been checked recently." },
+  };
+  const session = (agent, agentName, n, title, tools) => ({ id: `${agent}:preview-${n}`, agent, agentName, sessionId: `preview-${n}`, title, tools });
+  return {
+    at,
+    ttlMs: 90_000,
+    heartbeatMs: 30_000,
+    sessions: [
+      session("claude", "Claude Code", 1, "Refactor the billing ledger", { ...loaded, observedWorking: { state: true, at: at - 4 * 60_000, tool: "send_message" } }),
+      session("claude", "Claude Code", 2, "Review the capability registry change", loaded),
+      session("claude", "Claude Code", 3, "A session whose client is still starting", { ...loaded, advertised: { state: false, reason: "The client has not listed the tools yet.", at: at - 3_000 } }),
+      session("claude", "Claude Code", 4, "A session whose client stopped while connecting, with a long title that has to wrap or be cut short in a narrow window", {
+        ...loaded,
+        connected: { state: false, reason: "The relay started, but its client has not completed MCP initialization.", at: at - 40_000 },
+        advertised: unknown("No relay tied to this session has reported a tool list."),
+      }),
+      session("codex", "Codex", 5, "Implement the Grok managed adapter", {
+        ...loaded,
+        sessionVerified: { state: true, by: "call", trust: "routing", at: at - 9 * 60_000 },
+        authorized: { state: true, tools: names.slice(0, 5) },
+        observedWorking: { state: true, at: at - 9 * 60_000, tool: "list_sessions" },
+      }),
+      session("codex", "Codex", 6, "A thread that has not used a tool", {
+        ...none,
+        connected: unknown("1 connected relay of this agent is tied to no session yet."),
+        unattributedRelays: 1,
+      }),
+      session("claude", "Claude Code", 7, "A session without the plugin", none),
+      session("claude", "Claude Code", 8, "A session after its tools changed", { ...loaded, advertised: unknown("The tool list changed after it was advertised.") }),
+      session("grok", "Grok", 9, null, { ...none, authorized: { state: false, reason: "You revoked this agent's access." } }),
+    ],
+    relays: [
+      { agent: "claude", agentName: "Claude Code", connected: 4, unattributed: 0 },
+      { agent: "codex", agentName: "Codex", connected: 1, unattributed: 1 },
+    ],
+    recorded: [
+      { agent: "claude", agentName: "Claude Code", startup: { status: "resolved", phase: "listed", at: at - 40_000 } },
+      { agent: "codex", agentName: "Codex", startup: { status: "resolved", phase: "initialized", at: at - 95_000 } },
+      { agent: "grok", agentName: "Grok", startup: { status: "stale", lastPhase: "listed", at: at - 3 * 3_600_000 } },
+      { agent: "antigravity", agentName: "Antigravity", startup: { status: "unknown" } },
+    ],
+    unread: [],
+  };
+}
 // An inert follow-up card exercises the shared time controls without selecting a native release.
 const durationPreview = new SessionLauncher(
   { id: "duration-preview", name: "Native conversation preview", help: "One supervised session. No automatic recovery." },
@@ -209,6 +271,8 @@ const server = startServer({
     policy,
     messenger: new Messenger(db, integrations, { projects, access, policy: () => policy.get() }),
     agentKey: () => agentKey,
+    // Settings → Messaging → Agent tools: one synthetic session in each state the page can show. No relay runs.
+    readinessView: async () => readinessPreview(Date.now()),
   },
 });
 await new Promise((r) => server.once("listening", r));

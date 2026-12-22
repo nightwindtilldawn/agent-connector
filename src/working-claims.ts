@@ -1543,6 +1543,32 @@ export class WorkClaims {
     return this.readDesignation(caller, project, designationId, action);
   }
 
+  /**
+   * Whether the caller could use `action` now under any of its own live designations in the project it is placed
+   * in: the designated write's own checks (readDesignation), made for each. For deciding what a session is shown.
+   * It is a plain read: no sighting is recorded, nothing is settled, and it authorizes nothing, since a designated
+   * write names its designation and is checked again in its own transaction.
+   */
+  couldAct(caller: AgentCaller, action: string): boolean {
+    if (caller.current && !caller.current()) return false;
+    const project = this.deps.projectOf(caller.principal.workspace);
+    if (!project) return false;
+    const live = this.rows<{ id: string }>(
+      "SELECT id FROM work_designations WHERE project = ? AND session = ? AND state = 'live'",
+      project,
+      sessionKey(caller.principal),
+    );
+    return live.some(({ id }) => {
+      try {
+        this.readDesignation(caller, project, id, action);
+        return true;
+      } catch (error) {
+        if (error instanceof ClaimError) return false;
+        throw error;
+      }
+    });
+  }
+
   // The same checks protect preflight lookups. A preflight result never authorizes the write.
   private readDesignation(caller: AgentCaller, project: string | null, designationId: unknown, action: string): DesignationGrant {
     const allowed = this.deps.access.check(caller.principal, caller.integration);

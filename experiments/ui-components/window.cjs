@@ -212,6 +212,36 @@ app
             await run("document.querySelector('#preview-full')?.remove(); for (const d of document.querySelectorAll('#settings-panel details')) d.open = false; void 0");
             await sleep(300);
           }
+          if (page === "messaging") {
+            // Agent tools (docs/mcp-readiness.md): the subpage with capture.mjs's synthetic sessions, the first
+            // few rows' details open, as one picture; then back to the overview.
+            await wait("document.querySelector('#ms-open-tools')", "the Agent tools row");
+            await run("document.querySelector('#ms-open-tools').click()");
+            await wait("document.querySelector('[aria-labelledby=ms-tools] .ms-list')", "the Agent tools page");
+            await run(`(() => {
+              [...document.querySelectorAll('[aria-labelledby=ms-tools] details')].forEach((d, i) => { d.open = [0, 3, 4, 5].includes(i); });
+              const s = document.createElement('style'); s.id = 'preview-full';
+              s.textContent = '.modal-backdrop{position:static!important;padding:16px!important}.modal.settings{height:auto!important;max-height:none!important}.settings-panel{overflow:visible!important}';
+              document.head.append(s);
+            })()`);
+            await sleep(300);
+            const full = await run("Math.ceil(document.querySelector('.modal.settings').getBoundingClientRect().height) + 40");
+            w.setSize(width, Math.max(height, full));
+            await sleep(500);
+            await shot(`${LABEL}-${theme}-${size}-messaging-tools`);
+            const wide = await run(`(() => {
+              const panel = document.querySelector('#settings-panel');
+              const edge = panel.getBoundingClientRect().right + 1;
+              return [...panel.querySelectorAll('*')].filter((el) => el.getClientRects().length && el.getBoundingClientRect().right > edge && getComputedStyle(el).position !== 'fixed')
+                .slice(0, 3).map((el) => el.tagName.toLowerCase() + '.' + [...el.classList].join('.'));
+            })()`);
+            if (wide.length) failures.push(`${theme} ${size} messaging-tools: wider than the panel: ${wide.join(", ")}`);
+            w.setSize(width, height);
+            await run("document.querySelector('#preview-full')?.remove(); void 0");
+            await run("document.querySelector('.settings-head [aria-label^=\"Back to\"]').click()");
+            await wait("document.querySelector('#ms-open-tools')", "the Messaging overview again");
+            await sleep(300);
+          }
           if (page === "knowledge") {
             // The project is enrolled by capture.mjs: show Shared Memory with Project Trusted's editor open.
             await wait("document.querySelector('.memory-policy input[value=project]')", "the policy editor");

@@ -20,7 +20,7 @@ import { TRANSCRIPT_AGENTS } from "./agents/index.ts";
 import { Registry } from "./registry/registry.ts";
 import { watchClients } from "./client-compatibility.ts";
 import { clientAdapters } from "./agents/client-adapters.ts";
-import { observeReading, seedAgents } from "./registry/feed.ts";
+import { observeReading, recordedToolStartup, seedAgents, toolStartupFeed } from "./registry/feed.ts";
 import { superviseRelay } from "./relay/supervisor.ts";
 import { AntigravityChannel } from "./antigravity-channel.ts";
 import { importAntigravityUsage } from "./agents/antigravity-usage.ts";
@@ -38,19 +38,21 @@ import { grokQuota } from "./agents/grok-quota.ts";
 import { grokBotQuota } from "./agents/grok-bot.ts";
 import { deepseekQuota } from "./agents/deepseek-quota.ts";
 import { workbenchIntegrations } from "./messaging/integrations/index.ts";
-import { isUnavailable, toolAllowed } from "./messaging/integration.ts";
+import { isUnavailable, toolAllowed, type AgentIntegration } from "./messaging/integration.ts";
+import { listedTools } from "./messaging/agent-api.ts";
+import { Readiness, readinessOf, readinessView, type ReadinessDeps, type ReadinessSubject } from "./messaging/readiness.ts";
 import { BindLimiter, GRANT_SWEEP_MS, Grants } from "./messaging/grants.ts";
 import { AgentAccess, type AccessSubject } from "./messaging/access.ts";
 import { PolicyStore } from "./messaging/policy.ts";
 import { nativeRoot } from "./native-start.ts";
 import { Projects } from "./messaging/projects.ts";
 import { directoryId } from "./messaging/project-consent.ts";
-import { AgentTools, PROJECT_MEMORY_TOOLS, whoamiTool } from "./messaging/agent-tools.ts";
+import { AgentTools, PROJECT_MEMORY_TOOLS, whoamiTool, type AgentTool, type ToolCall } from "./messaging/agent-tools.ts";
 import { getRepliesTool, listSessionsTool, sendMessageTool } from "./messaging/messaging-tools.ts";
 import { prunePlanReports, publishPlanTool } from "./plan-reports.ts";
 import { Contact } from "./messaging/contact.ts";
 import { WorkClaims } from "./working-claims.ts";
-import { workingStateTools } from "./working-claims-tools.ts";
+import { callerOf, workingStateTools } from "./working-claims-tools.ts";
 import { WorkGuidelines } from "./working-guidelines.ts";
 import { guidelinesTool } from "./working-guidelines-tools.ts";
 import { ledgerOwners } from "./session-hierarchy.ts";
@@ -134,7 +136,36 @@ const access = new AgentAccess(db);
 const projects = new Projects(db);
 const policy = new PolicyStore(config.dataDir);
 const messenger = new Messenger(db, integrations, { projects, access, policy: () => policy.get() });
-const toolDeps = { messenger, view: new SessionView(integrations, projects, access), integrations, policy: () => policy.get() };
+// Tool readiness (src/messaging/readiness.ts): what relays report at startup, joined when asked with the declared
+// tools, the live grants and the access record. It is shown to the owner, to a session about itself and to a
+// session the owner designated to offer work. Nothing reads it to allow or refuse a call.
+const readiness = new Readiness();
+const readinessDeps: ReadinessDeps = {
+  integrations,
+  get grants() {
+    return grants;
+  },
+  access,
+  readiness,
+  // The registry is opened further down; this runs only when the owner's view is read.
+  recorded: (integration) => recordedToolStartup(registry, integration),
+  catalog: (integration) =>
+    // The server adds the private memory transport to this same object once it starts: its tools stay out of every other list.
+    listedTools(tools, integrations, integration, (messaging as { memoryIntegration?: AgentIntegration }).memoryIntegration).map((t) => ({
+      ...t,
+      requiredTrust: (tools.get(t.name) as AgentTool).requiredTrust,
+    })),
+};
+const toolDeps = {
+  messenger,
+  view: new SessionView(integrations, projects, access),
+  integrations,
+  policy: () => policy.get(),
+  readiness: (sessions: ReadinessSubject[]) => readinessOf(readinessDeps, sessions),
+  // A session that could offer a task now: the designated write's own checks, read for this very call. A plain
+  // read: listing sessions records no sighting of the Leader and settles nothing.
+  seesPeerReadiness: (call: ToolCall) => workClaims.couldAct(callerOf(call), "offer"),
+};
 const tools = new AgentTools()
   .register(whoamiTool)
   .register(listSessionsTool(toolDeps))
@@ -222,6 +253,7 @@ let reads: ReturnType<typeof createWorkbenchClaudeReads> | undefined;
 // Expired grants and empty rate windows go on a timer, not only when presented again.
 setInterval(() => {
   grants.sweep();
+  readiness.sweep();
   bindLimiter.sweep();
   workClaims.sweep();
   workGuidelines.sweep();
@@ -231,6 +263,11 @@ setInterval(() => {
 let agentKey = ensureAgentKey(config.dataDir);
 const messaging = {
   policy,
+  readiness,
+  // Each agent's furthest startup phase, summarised in the Capability Registry. Information only: nothing that
+  // decides a bind or a call reads it, and no session is named there.
+  readinessReported: (integration: string) => toolStartups.note(integration, readiness.furthest(integration)),
+  readinessView: () => readinessView(readinessDeps),
   grants,
   access,
   bindLimiter,
@@ -242,10 +279,12 @@ const messaging = {
   resetAgentKey: () => {
     agentKey = rotateAgentKey(config.dataDir);
     grants.revokeAll();
+    readiness.clear();
     reads?.admission.reset();
     reads?.claudeReadPilot.close();
   },
   onAccessRevoked: (subject: AccessSubject) => {
+    readiness.revoke(subject);
     reads?.admission.revokeSubject(subject);
     reads?.claudeReadPilot.revokeSubject(subject);
     // The revocation ended the subject's task claims in storage; the board shows it.
@@ -264,6 +303,7 @@ try {
 } catch (error) {
   console.error("[registry]", error);
 }
+const toolStartups = toolStartupFeed(registry);
 quotas.on("reading", (reading: QuotaReading) => {
   try {
     observeReading(registry, reading);

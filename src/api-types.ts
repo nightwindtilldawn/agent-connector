@@ -215,6 +215,69 @@ export interface SessionView {
   role?: { task: string | null; nickname: string | null };
 }
 
+/** A readiness answer: yes, no, or no current evidence either way. Missing or stale evidence is always "unknown". */
+export type ReadinessState = boolean | "unknown";
+
+export interface ReadinessLevel {
+  state: ReadinessState;
+  /** Why, when the answer isn't a plain yes. */
+  reason?: string;
+  /** When the evidence behind a yes or a no was last observed. */
+  at?: number;
+}
+
+/**
+ * What is known now about one session's Agent Connector tools (src/messaging/readiness.ts). Six separate
+ * questions, each answered from its own evidence. None of them authorizes anything: every tool call is still
+ * decided when it is made.
+ */
+export interface SessionReadiness {
+  /** The session's agent declares an identity check, a session source and at least one tool. */
+  supported: ReadinessLevel;
+  /** A relay tied to this session reported that its client completed MCP initialization. */
+  connected: ReadinessLevel;
+  /** That relay answered tools/list, and the list it gave is still the current one. */
+  advertised: ReadinessLevel & { tools?: string[] };
+  /** The engine's own identity check tied a relay to this session: at startup, or on a call. */
+  sessionVerified: ReadinessLevel & { trust?: "routing" | "corroborated" | "verified"; by?: "handshake" | "call" };
+  /** The session's access, eligibility and declared tools as they stand now, at the trust it has shown. */
+  authorized: ReadinessLevel & { tools?: string[] };
+  /** A tool call from this session completed under a grant that is still live. */
+  observedWorking: ReadinessLevel & { tool?: string };
+  /** Connected relays of the same agent that are tied to no session. They may or may not serve this one. */
+  unattributedRelays: number;
+}
+
+/** The owner's view of tool readiness: GET /api/v1/messaging/readiness. */
+/** How far a client's MCP startup got, least first: the values of the registry's `toolStartup` field. */
+export type ToolStartupPhase = "started" | "initialized" | "listed";
+/** One agent's tool startup as the Capability Registry resolves it now (src/registry/feed.ts). */
+export interface RecordedToolStartup {
+  /** "stale": nothing has reported for too long, so the last phase no longer counts. */
+  status: "resolved" | "unknown" | "stale" | "disputed";
+  phase?: ToolStartupPhase;
+  /** What was last recorded, when it is too old to count. */
+  lastPhase?: ToolStartupPhase;
+  at?: number;
+}
+
+export interface ReadinessView {
+  at: number;
+  /** How long a report counts, and how often relays are asked to repeat it. */
+  ttlMs: number;
+  heartbeatMs: number;
+  sessions: Array<{ id: string; agent: string; agentName: string; sessionId: string; title: string | null; tools: SessionReadiness }>;
+  /** Per agent: relays whose client is connected, and how many of those are tied to no session. */
+  relays: Array<{ agent: string; agentName: string; connected: number; unattributed: number }>;
+  /**
+   * Per agent that declares tools: the furthest point any of its clients' startups reached lately, as recorded in
+   * the Capability Registry. A summary for the agent on this computer. It says nothing about any one session.
+   */
+  recorded: Array<{ agent: string; agentName: string; startup: RecordedToolStartup }>;
+  /** Agents whose session list could not be read now: their sessions are missing from `sessions`, not "not ready". */
+  unread: string[];
+}
+
 export type RequestKind = "permission" | "question" | "plan";
 
 export interface Question {

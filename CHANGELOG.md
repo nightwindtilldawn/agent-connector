@@ -18,6 +18,23 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Added
 
+- **MCP readiness at session startup.** The relay now tells the engine, unasked, how far its client's MCP startup
+  got (started, initialized, tools listed, closed) and repeats it every 30 seconds. No agent is prompted and no
+  tool is called. The engine ties a report to a session only through that agent's own identity check, so a
+  connection shared by several Codex threads is tied to none until a thread calls a tool. For each session six
+  separate answers are read when asked (supported, connected, advertised, session verified, authorized, observed
+  working), each yes, no or unknown. Where a report and a call name different sessions, the identity check that
+  succeeded last stands; presenting a grant is not a check. Evidence ends with a disconnect, a restart, a
+  revocation or a changed tool list, which the client is told about (`tools/list_changed`). `list_sessions` shows a session its own readiness
+  and shows a designated Leader the answers for the sessions it can see. **Settings → Messaging → Agent tools**
+  shows every open session. It is evidence only: no grant is issued and no call depends on it.
+  [MCP readiness](docs/mcp-readiness.md).
+- **A per-agent startup summary in the Capability Registry.** The Registry gains one field, `toolStartup`: the
+  furthest point any client of an agent reached lately in loading Connector's tools. It is written from the same
+  relay reports, goes stale ten minutes after its last recorded confirmation and names no session. Installation facts, session
+  readiness and authorization stay separate: the summary is evidence for no session and nothing that decides a
+  call reads it. The Agent tools page shows it under "Recent startups by agent".
+
 - **Muse Code, offline only** ([docs/muse.md](docs/muse.md)). A passive `muse-native` client adapter with signed-file checks
   and no version contract. An MSP wire client. A read-only history source and a scripted owner session behind the
   existing native session launcher with its own Provider Managed billing row, plus session-level peer delivery and one

@@ -306,6 +306,8 @@ textarea.ui-input { height: auto; min-height: 5em; padding: var(--space-1-5) var
 .ui-status { display: flex; align-items: center; gap: var(--space-2); min-width: 0; font-size: var(--font-size-md); }
 .ui-status-label { color: var(--color-fg-secondary); }
 .ui-status-value { margin-left: auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: right; color: var(--color-fg-primary); }
+.ui-status--noted { display: grid; grid-template-columns: auto minmax(0, auto) minmax(0, 1fr); column-gap: var(--space-2); row-gap: var(--space-0-5); }
+.ui-status-note { grid-column: 2 / -1; font-size: var(--font-size-sm); line-height: var(--line-height-normal); color: var(--color-fg-secondary); overflow-wrap: anywhere; }
 .ui-dot { flex: none; display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--color-fg-muted); }
 .ui-dot--success { background: var(--color-success-fg); }
 .ui-dot--warning { background: var(--color-warning-fg); }
