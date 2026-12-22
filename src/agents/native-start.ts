@@ -14,6 +14,8 @@ import { channelConfigured, pluginInstalledAsync } from "../plugin-install.ts";
 import { claudeSessionsVerified } from "../live.ts";
 import type { ClaudeChannel } from "../claude-channel.ts";
 import { LaunchRefusal, type NativeStart } from "../native-start.ts";
+import { codexPermissions, permissionKey, permissionRows, savedAsReported } from "./codex-permissions.ts";
+import { claudeModelArguments, claudeModelOptions, claudeModels, codexModels } from "./native-models.ts";
 
 // Pass Windows profile paths, never the engine's provider overrides or Connector environment.
 export function nativeEnvironment(source: NodeJS.ProcessEnv = process.env): Record<string, string> {
@@ -35,9 +37,42 @@ const codexBin = () => !process.env.AGENT_CONNECTOR_NO_CODEX_TRUST && executable
 const uuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
 const uncertain = "Could not confirm the new Codex session. Check recent sessions before creating another.";
 
+/** The settings a thread started now would keep, from threads Codex never saves. No name, turn or settings change. */
+export async function reviewCodexThread(server: JsonProcess, root: string, model: string, recheck: () => void) {
+  const failed = "Codex didn't report the settings this session would keep. Default doesn't need them.";
+  let id = 0;
+  const request = async (method: string, params: unknown) => {
+    server.send({ method, id: ++id, params });
+    const answer = await server.next((m) => m?.id === id, Date.now() + 20000);
+    if (!answer?.result || answer.error) throw Error(failed);
+    return answer.result;
+  };
+  try {
+    await request("initialize", { clientInfo: { name: "agent_connector", title: "Agent Connector", version: "0.1.0" } });
+    server.send({ method: "initialized" });
+    // Each start opens the project in Codex, so each needs permission of its own.
+    const start = async (params: { model?: string }) => {
+      recheck();
+      const started = await request("thread/start", { cwd: root, ephemeral: true, ...params });
+      if (started.thread?.ephemeral !== true || canonicalPath(started.thread.cwd) !== root || (params.model && started.model !== params.model))
+        throw Error(failed);
+      const permissions = codexPermissions(started);
+      if (!permissions) throw Error("Codex reported approval or sandbox settings that can't be shown in full here. Choose Default, or set the model in Codex.");
+      return permissions;
+    };
+    const usual = await start({});
+    const chosen = await start({ model });
+    if (permissionKey(usual) !== permissionKey(chosen))
+      throw Error("Codex gives this model different approval or sandbox settings. Choose Default or another model.");
+    return { rows: permissionRows(chosen), key: permissionKey(chosen) };
+  } finally {
+    server.close();
+  }
+}
+
 // Starting alone is lazy. Naming the empty thread asks Codex to save it. Never
 // start a turn or enqueue a placeholder. Leave all native approval settings intact.
-export async function createCodexThread(server: JsonProcess, home: string, root: string, name: string, recheck: () => void) {
+export async function createCodexThread(server: JsonProcess, home: string, root: string, name: string, recheck: () => void, model?: string, retained?: string) {
   let refusal: unknown;
   function allowed() {
     try {
@@ -55,11 +90,23 @@ export async function createCodexThread(server: JsonProcess, home: string, root:
     return answer.result;
   };
   try {
-    await request("initialize", { clientInfo: { name: "agent_connector", title: "Agent Connector", version: "0.1.0" } });
+    await request("initialize", {
+      clientInfo: { name: "agent_connector", title: "Agent Connector", version: "0.1.0" },
+      // thread/settings/update is one of Codex's experimental methods.
+      ...(model && { capabilities: { experimentalApi: true } }),
+    });
     server.send({ method: "initialized" });
     allowed();
-    const { thread } = await request("thread/start", { cwd: root });
+    const started = await request("thread/start", { cwd: root, ...(model && { model }) });
+    const { thread } = started;
+    // Nothing is saved until the thread is named, so this refusal leaves no thread behind.
+    const kept = model ? codexPermissions(started) : undefined;
+    if (model && (!kept || permissionKey(kept) !== retained)) {
+      refusal = new LaunchRefusal("Codex's approval or sandbox settings changed since you checked them. Nothing was created. Check them again.");
+      throw refusal;
+    }
     if (
+      (model && started.model !== model) ||
       typeof thread?.id !== "string" ||
       !uuid.test(thread.id) ||
       thread.ephemeral !== false ||
@@ -70,6 +117,13 @@ export async function createCodexThread(server: JsonProcess, home: string, root:
     const threadId = thread.id;
     allowed();
     await request("thread/name/set", { threadId, name });
+    // Codex doesn't save the model a blank thread started with: reopened, it would use the default. Settings
+    // changed once the thread is saved are written to it, and any later Codex process resumes with them.
+    if (model) {
+      // Not allowed(): the thread exists by now, so a refusal here is no longer one that is safe to retry.
+      recheck();
+      await request("thread/settings/update", { threadId, model });
+    }
     const { thread: saved } = await request("thread/read", { threadId });
     if (saved?.id !== threadId || saved.name !== name || saved.turns?.length !== 0 || saved.path !== thread.path || canonicalPath(saved.cwd) !== root)
       throw Error(uncertain);
@@ -81,7 +135,16 @@ export async function createCodexThread(server: JsonProcess, home: string, root:
       statSync(path).size > 1024 * 1024
     )
       throw Error(uncertain);
-    if (blankThread(path, threadId) !== root) throw Error(uncertain);
+    if (blankThread(path, threadId)?.cwd !== root) throw Error(uncertain);
+    for (const until = Date.now() + 5000; model; ) {
+      const saved = blankThread(path, threadId)?.settings;
+      if (saved) {
+        if (saved.model !== model || !kept || !savedAsReported(saved, kept, root)) throw Error(uncertain);
+        break;
+      }
+      if (Date.now() >= until) throw Error(uncertain);
+      await new Promise((done) => setTimeout(done, 50));
+    }
     return threadId;
   } catch {
     if (refusal) throw refusal;
@@ -95,11 +158,14 @@ function blankThread(path: string, id: string) {
   const [header, ...extra] = readFileSync(path, "utf8").trim().split("\n");
   const record = JSON.parse(header);
   if (record.type !== "session_meta" || record.payload?.id !== id || record.payload.originator !== "agent_connector") return null;
+  let settings: any;
   for (const line of extra) {
     const event = JSON.parse(line);
-    if (event.type !== "event_msg" || event.payload?.type !== "thread_name_updated") return null;
+    if (event.type !== "event_msg") return null;
+    if (event.payload?.type === "thread_settings_applied") settings = event.payload.thread_settings ?? {};
+    else if (event.payload?.type !== "thread_name_updated") return null;
   }
-  return canonicalPath(record.payload.cwd);
+  return { cwd: canonicalPath(record.payload.cwd), settings };
 }
 const blankFiles = new Map<string, { stamp: string; empty: boolean }>();
 export function blankCodexRollout(path: string, id: string) {
@@ -109,7 +175,7 @@ export function blankCodexRollout(path: string, id: string) {
     const stamp = id + ":" + stat.size + ":" + stat.mtimeMs;
     const last = blankFiles.get(path);
     if (last?.stamp === stamp) return last.empty;
-    const empty = !!blankThread(path, id);
+    const empty = !!blankThread(path, id)?.cwd;
     if (blankFiles.size >= 512) blankFiles.delete(blankFiles.keys().next().value!);
     blankFiles.set(path, { stamp, empty });
     return empty;
@@ -120,33 +186,47 @@ export function blankCodexRollout(path: string, id: string) {
 export const codexStart: NativeStart = {
   note: "Creates an empty native thread. Codex can load project configuration and integrations. Sending a message later may wake Codex Desktop.",
   unavailable: () => (!process.env.AGENT_CONNECTOR_NO_CODEX_TRUST && codexAvailable() ? undefined : "The native Codex executable is unavailable."),
-  open(root, name, recheck) {
+  // Codex saves the whole settings snapshot with the model (docs/model-selection.md).
+  modelNote:
+    "This thread keeps Codex's current approval and sandbox settings from now on. If you tighten them in Codex's configuration later, even before the first message, it keeps the old ones. A Default thread follows the configuration until its first message.",
+  review(root, model, recheck) {
+    return reviewCodexThread(codexServer(pinInstallation(() => codexBin() || null).exe), root, model, recheck);
+  },
+  async models() {
+    const { exe, current } = pinInstallation(() => codexBin() || null);
+    return { models: await codexModels(codexServer(exe)), current };
+  },
+  open(root, name, recheck, model, retained) {
     const { exe: bin, current } = pinInstallation(() => codexBin() || null);
     recheck();
     if (!current()) throw new LaunchRefusal("Codex installation changed.");
-    const env = { ...nativeEnvironment(), CODEX_HOME: config.codexHome };
-    const unset = Object.keys(process.env).filter((k) => !Object.hasOwn(env, k));
-    return createCodexThread(startJsonProcess([bin], ["app-server"], { env, unset }), config.codexHome, root, name, recheck);
+    return createCodexThread(codexServer(bin), config.codexHome, root, name, recheck, model, retained);
   },
 };
+function codexServer(bin: string) {
+  const env = { ...nativeEnvironment(), CODEX_HOME: config.codexHome };
+  const unset = Object.keys(process.env).filter((k) => !Object.hasOwn(env, k));
+  return startJsonProcess([bin], ["app-server"], { env, unset });
+}
 
 // A detached conhost with ignored standard handles can exit successfully
 // without starting its child. Windows starts an independent interactive
 // console. Pass only data through the environment, never interpolate a command.
+// Use no cmdlet: finding one can make PowerShell read every installed module, which outlasts the time limit
+// on a computer with many. Turning autoloading off makes one added by mistake fail everywhere.
 const shell = () => join(process.env.SystemRoot ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
 const terminalScript = `
 $ErrorActionPreference='Stop'
+$PSModuleAutoLoadingPreference='None'
 $cwd=$env:AC_NATIVE_ROOT
 $exe=$env:AC_NATIVE_EXE
-$id=$env:AC_NATIVE_ID
-$name=$env:AC_NATIVE_NAME
-foreach ($key in 'AC_NATIVE_ROOT','AC_NATIVE_EXE','AC_NATIVE_ID','AC_NATIVE_NAME') {
+$arguments=$env:AC_NATIVE_ARGUMENTS
+foreach ($key in 'AC_NATIVE_ROOT','AC_NATIVE_EXE','AC_NATIVE_ARGUMENTS') {
   [Environment]::SetEnvironmentVariable($key,$null,'Process')
 }
-$arguments='--session-id '+$id+' --name '+[char]34+$name+[char]34
 [Console]::WriteLine('ready')
 if ([Console]::ReadLine() -ne 'start') {exit 1}
-$start=New-Object System.Diagnostics.ProcessStartInfo
+$start=[System.Diagnostics.ProcessStartInfo]::new()
 $start.FileName=$exe
 $start.Arguments=$arguments
 $start.WorkingDirectory=$cwd
@@ -156,7 +236,9 @@ if ($p.HasExited) {exit 1}
 [Console]::WriteLine('started')
 $p.WaitForExit()
 `;
-export function startInteractive(root: string, bin: string, env: Record<string, string>, id: string, name: string, recheck: () => void) {
+/** The command line as Windows takes it. Neither value can hold a quote or end in a backslash (src/native-start.ts). */
+export const claudeCommandLine = (id: string, name: string, model?: string) => `--session-id ${id} --name "${name}"` + (model ? ` --model "${model}"` : "");
+export function startInteractive(root: string, bin: string, env: Record<string, string>, id: string, name: string, recheck: () => void, model?: string) {
   return new Promise<ReturnType<typeof spawn>>((resolve, reject) => {
     const child = spawn(shell(), ["-NoProfile", "-NonInteractive", "-Command", terminalScript], {
       // Avoid opening the project before the last admission check or
@@ -164,7 +246,7 @@ export function startInteractive(root: string, bin: string, env: Record<string, 
       cwd: dirname(shell()),
       windowsHide: true,
       stdio: ["pipe", "pipe", "ignore"],
-      env: { ...env, AC_NATIVE_ROOT: root, AC_NATIVE_EXE: bin, AC_NATIVE_ID: id, AC_NATIVE_NAME: name },
+      env: { ...env, AC_NATIVE_ROOT: root, AC_NATIVE_EXE: bin, AC_NATIVE_ARGUMENTS: claudeCommandLine(id, name, model) },
     });
     let released = false;
     let finished = false;
@@ -218,7 +300,7 @@ export function claudeEnvironment(source: NodeJS.ProcessEnv = process.env) {
 }
 
 const claudeBin = interactiveClaude;
-async function interactiveTerminal(root: string, id: string, name: string, recheck: () => void) {
+async function interactiveTerminal(root: string, id: string, name: string, recheck: () => void, model?: string) {
   let pinned: ReturnType<typeof pinInstallation>;
   try {
     pinned = pinInstallation(claudeBin);
@@ -229,10 +311,11 @@ async function interactiveTerminal(root: string, id: string, name: string, reche
   const { exe: bin, current } = pinned;
   const env = claudeEnvironment();
   if (!(await pluginInstalledAsync({ bin, env }))) throw new LaunchRefusal("Could not verify the Claude Code plugin. Check Settings → Agents.");
-  return startInteractive(root, bin, env, id, name, () => {
+  const check = () => {
     recheck();
     if (!current()) throw new LaunchRefusal("Claude installation changed.");
-  });
+  };
+  return startInteractive(root, bin, env, id, name, check, model);
 }
 // A private, bounded display hint for an empty terminal. Never replay a launch
 // or authorize a reply from it. Only an id, a root digest and a time survive.
@@ -243,7 +326,13 @@ type Pending = { sessionId: string; root: string; at: number; title?: string; cw
 
 export function claudeStart(
   channel: Pick<ClaudeChannel, "canReach">,
-  launch: (root: string, id: string, name: string, recheck: () => void) => Promise<Pick<import("node:events").EventEmitter, "once">> = interactiveTerminal,
+  launch: (
+    root: string,
+    id: string,
+    name: string,
+    recheck: () => void,
+    model?: string,
+  ) => Promise<Pick<import("node:events").EventEmitter, "once">> = interactiveTerminal,
   verified: () => Promise<ReadonlyMap<string, { cwd?: string; name?: string }>> = async () => (await claudeSessionsVerified()).live,
 ): NativeStart {
   const launched = new Map<string, Pending>();
@@ -320,7 +409,11 @@ export function claudeStart(
     async reconnect(id) {
       await reconnect(id);
     },
-    async open(root, name, recheck) {
+    async models() {
+      const { exe, current } = pinInstallation(claudeBin);
+      return { models: await claudeModels(startJsonProcess([exe], claudeModelArguments, claudeModelOptions(claudeEnvironment()))), current };
+    },
+    async open(root, name, recheck, model) {
       const hash = digest(root);
       for (const s of launched.values()) {
         if (!fresh(s.at)) forget(s.sessionId);
@@ -336,7 +429,7 @@ export function claudeStart(
         throw new LaunchRefusal("Could not save the session launch record. Check the local data folder.");
       }
       try {
-        const child = await launch(root, id, name, recheck);
+        const child = await launch(root, id, name, recheck, model);
         child.once("exit", () => forget(id));
       } catch (error) {
         // Only a definite refusal permits another attempt. A lost startup

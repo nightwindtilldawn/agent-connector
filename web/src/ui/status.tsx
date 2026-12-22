@@ -28,8 +28,8 @@ export function StatusDot({ tone }: { tone: DotTone }) {
 }
 
 /** A list of status lines. */
-export function StatusList({ children }: { children: ReactNode }) {
-  return <ul className="ui-status-list">{children}</ul>;
+export function StatusList({ children, wrap }: { children: ReactNode; wrap?: boolean }) {
+  return <ul className={wrap ? "ui-status-list ui-status-list--wrap" : "ui-status-list"}>{children}</ul>;
 }
 
 /**

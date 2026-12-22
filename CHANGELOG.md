@@ -63,6 +63,13 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 - [Grok Build session selection](experiments/grok-acp/after-first-exchange.md), offline only. Separate reviews and desktop permissions for owner conversations, agent collaboration and coding. All three remain disabled in the product.
 
+- **Choose a model for a new session.** New session has a **Model** list with what the installed Codex or
+  Claude Code offers for your account. **Default** keeps today's behaviour. Reading the list runs no model
+  turn. The engine refuses a model that dialog wasn't offered. For Codex, the choice is saved
+  with the blank thread, so it still applies when a new Codex process opens it. Codex saves its approval and
+  sandbox settings with the choice, so the dialog shows the actual ones first and refuses if they change.
+  See [model selection](docs/model-selection.md).
+
 - **Grok sign-in through Cursor.** Unified Grok 2.0.15 signs in through Cursor. The supervised Grok trial
   now accepts that login in its exact measured form, and checks the sign-in before using its single
   attempt. Only a confirmed personal account is accepted. That login ignores the configured retry limit,
@@ -610,6 +617,9 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 - Measured live Claude working-directory changes and project remapping using synthetic reads. The session registry stayed at the launch folder during a Bash round trip. [Workspace qualification](docs/stage-8a-live-workspace.md)
 
 ### Fixed
+
+- Opening Claude Code from New session could time out on a computer with many PowerShell modules. The launcher
+  no longer uses a command that makes PowerShell search them.
 
 - Task cards no longer list an empty line, or count a note, for a completion proposed without one. The role
   pickers name a session as the rest of the Workbench does (#141).

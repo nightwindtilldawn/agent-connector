@@ -1,8 +1,10 @@
 import { useState, useEffect, useRef } from "react";
 import { api, ApiWriteError } from "./api.ts";
+import { Actions, FieldMessage, Notice, Select, StatusItem, StatusList, TextField } from "./ui/index.ts";
 
 type Project = { id: string; name: string };
 type Preview = Awaited<ReturnType<typeof api.nativeOptions>>;
+type Models = Awaited<ReturnType<typeof api.nativeModels>>["models"];
 
 // Keep a successful launch separate from discovery. Retry only the lookup,
 // never the original launch, if indexing is slow or native setup needs input.
@@ -12,6 +14,9 @@ export function NewSession({ projects, initial, open }: { projects: Project[]; i
   const [preview, setPreview] = useState<Preview>();
   const [selected, select] = useState("");
   const [name, setName] = useState("");
+  const [model, setModel] = useState("");
+  // Undefined while the provider is asked. Null when it couldn't say: its default still works.
+  const [models, setModels] = useState<Models | null>();
   const [error, fail] = useState("");
   const [busy, setBusy] = useState(false);
   const [created, setCreated] = useState<{ key: string }>();
@@ -42,6 +47,49 @@ export function NewSession({ projects, initial, open }: { projects: Project[]; i
       active = false;
     };
   }, [choice]);
+  const current = projects.some((p) => p.id === project);
+  const option = preview?.options.find((x) => x.id === selected);
+  const token = option?.models && !option.disabled ? preview?.token : undefined;
+  useEffect(() => {
+    setModel("");
+    setModels(undefined);
+    if (!token) return;
+    let active = true;
+    api.nativeModels(token, selected).then(
+      (data) => {
+        if (active) setModels(data.models);
+      },
+      () => {
+        if (active) setModels(null);
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [token, selected]);
+  // What the client says this session would keep. Any change to the choice asks again.
+  const [review, setReview] = useState<Awaited<ReturnType<typeof api.reviewNative>>>();
+  const [checking, setChecking] = useState(false);
+  const asked = useRef(0);
+  useEffect(() => {
+    asked.current++;
+    setReview(undefined);
+    setChecking(false);
+  }, [token, selected, model]);
+  const unseen = !!model && !!option?.review && !review;
+  async function check() {
+    if (!token || checking) return;
+    const turn = ++asked.current;
+    setChecking(true);
+    try {
+      const result = await api.reviewNative(token, selected, model);
+      if (mounted.current && asked.current === turn) setReview(result);
+    } catch (e) {
+      if (mounted.current && asked.current === turn) fail((e as Error).message);
+    } finally {
+      if (mounted.current && asked.current === turn) setChecking(false);
+    }
+  }
   const onReady = useRef(open);
   onReady.current = open;
   useEffect(() => {
@@ -74,15 +122,14 @@ export function NewSession({ projects, initial, open }: { projects: Project[]; i
       window.clearTimeout(timer);
     };
   }, [created, project, name]);
-  const current = projects.some((p) => p.id === project);
-  const option = preview?.options.find((x) => x.id === selected);
   const ready = current && preview?.project === project && option && !option.disabled && name.trim() && !busy && !created && !error;
   async function submit() {
     if (!ready || !preview || submitted.current) return;
+    if (unseen) return check();
     submitted.current = true;
     setBusy(true);
     try {
-      const result = await api.createNative(preview.token, selected, name.trim());
+      const result = await api.createNative(preview.token, selected, name.trim(), model || undefined, review?.id);
       if (mounted.current) setCreated(result);
     } catch (e) {
       if (!mounted.current) return;
@@ -114,57 +161,83 @@ export function NewSession({ projects, initial, open }: { projects: Project[]; i
     );
   return (
     <form
-      className="orgForm"
+      className="ui-stack"
       onSubmit={(e) => {
         e.preventDefault();
         void submit();
       }}
     >
-      <label>
-        Project
-        <select
-          value={project}
-          disabled={submitted.current}
-          onChange={(e) => {
-            choose({ id: e.target.value });
-            setPreview(undefined);
-            select("");
-            fail("");
-          }}
-        >
-          <option value="">Choose a project</option>
-          {projects
-            .filter((p) => p.id)
-            .map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.name}
-              </option>
-            ))}
-        </select>
-      </label>
-      {project && <small>{project}</small>}
+      <Select
+        label="Project"
+        value={project}
+        disabled={submitted.current}
+        help={project}
+        onChange={(e) => {
+          choose({ id: e.target.value });
+          setPreview(undefined);
+          select("");
+          fail("");
+        }}
+      >
+        <option value="">Choose a project</option>
+        {projects
+          .filter((p) => p.id)
+          .map((p) => (
+            <option key={p.id} value={p.id}>
+              {p.name}
+            </option>
+          ))}
+      </Select>
       {preview && (
         <>
-          <label>
-            Provider
-            <select value={selected} disabled={submitted.current} onChange={(e) => select(e.target.value)}>
-              {preview.options.map((x) => (
-                <option key={x.id} value={x.id}>
-                  {x.name}
-                </option>
-              ))}
-            </select>
-          </label>
+          <Select label="Provider" value={selected} disabled={submitted.current} onChange={(e) => select(e.target.value)}>
+            {preview.options.map((x) => (
+              <option key={x.id} value={x.id}>
+                {x.name}
+              </option>
+            ))}
+          </Select>
           {!option ? (
             <p>No native provider is available.</p>
           ) : option.disabled ? (
             <p role="status">{option.disabled}</p>
           ) : (
             <>
-              <label>
-                Session name
-                <input value={name} disabled={submitted.current} required maxLength={80} onChange={(e) => setName(e.target.value)} />
-              </label>
+              {option.models && (
+                <Select
+                  label="Model"
+                  value={model}
+                  disabled={submitted.current}
+                  onChange={(e) => setModel(e.target.value)}
+                  help={
+                    models === undefined
+                      ? `Asking ${option.name} for its models…`
+                      : models === null
+                        ? `${option.name} didn't return its models. The session will use its default.`
+                        : model
+                          ? (models.find((m) => m.id === model)?.description ?? `Model ID: ${model}`)
+                          : `Uses the default set in ${option.name}.`
+                  }
+                >
+                  <option value="">Default</option>
+                  {models?.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.name}
+                    </option>
+                  ))}
+                </Select>
+              )}
+              {model && option.modelNote && <FieldMessage tone="warning">{option.modelNote}</FieldMessage>}
+              <TextField label="Session name" value={name} disabled={submitted.current} required maxLength={80} onChange={(e) => setName(e.target.value)} />
+              {review && (
+                <Notice tone={review.rows.some((r) => r.caution) ? "warning" : "info"} title={`This session will keep these ${option.name} settings`}>
+                  <StatusList wrap>
+                    {review.rows.map((r, i) => (
+                      <StatusItem key={i} tone={r.caution ? "warning" : "neutral"} label={r.label} value={r.value} />
+                    ))}
+                  </StatusList>
+                </Notice>
+              )}
               <p>{option.note}</p>
               <small>Open only a trusted folder. Native plugins and hooks may run. No prompt is sent. Provider Managed charges can apply to messages.</small>
             </>
@@ -173,23 +246,30 @@ export function NewSession({ projects, initial, open }: { projects: Project[]; i
       )}
       {project && !current && <p role="alert">This project is no longer available.</p>}
       {error && <p role="alert">{error}</p>}
-      {error && !submitted.current && (
-        <button
-          type="button"
-          className="wb-btn outline"
-          onClick={() => {
-            setPreview(undefined);
-            fail("");
-            choose({ id: project });
-          }}
-        >
-          Refresh options
+      <Actions>
+        {error && !submitted.current && (
+          <button
+            type="button"
+            className="wb-btn outline"
+            onClick={() => {
+              setPreview(undefined);
+              fail("");
+              choose({ id: project });
+            }}
+          >
+            Refresh options
+          </button>
+        )}
+        <button type="submit" className="wb-btn primary" disabled={!ready || checking}>
+          {busy ? "Opening session…" : checking ? "Checking settings…" : unseen ? "Check settings" : "Create session"}
         </button>
-      )}
+      </Actions>
       {project && !preview && !error && <small role="status">Checking project and providers…</small>}
-      <button type="submit" className="wb-btn primary" disabled={!ready}>
-        {busy ? "Opening session…" : "Create session"}
-      </button>
+      {unseen && !error && (
+        <small role="status">
+          {checking ? `Asking ${option?.name}…` : `Checking starts ${option?.name} in this project to read its settings. It creates no session.`}
+        </small>
+      )}
       {busy && <small role="status">Complete any native prompts. Closing this dialog will not cancel the launch.</small>}
     </form>
   );

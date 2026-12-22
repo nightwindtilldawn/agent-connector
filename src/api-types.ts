@@ -1461,3 +1461,17 @@ export interface RegistryView {
   harnesses: Array<{ id: string; name: string }>;
   snapshot: { id: number; at: number } | null;
 }
+
+/** One entry of the client's own model list. `id` goes back to that client unchanged. */
+export interface NativeModel {
+  id: string;
+  name: string;
+  description?: string;
+}
+
+/** One setting a new session keeps because a model was chosen. `caution`: it allows more than asking first. */
+export interface NativeRetained {
+  label: string;
+  value: string;
+  caution?: true;
+}
