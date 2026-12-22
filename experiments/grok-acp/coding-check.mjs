@@ -33,17 +33,22 @@ const LONG = 'export const value = "a quoted fixture string"; // \\ and more tex
 const SECRET = "synthetic-secret-" + randomUUID();
 const edit = (workspace) => ({ path: join(workspace, "sum.js"), old_string: "a - b", new_string: "a + b" });
 
-/** Pass every frame through, except the login that this check does not have. */
-function withoutLogin(child) {
+/** Pass every frame through, except the login that this check does not have. Records how Connector answered each read. */
+function withoutLogin(child, readCalls, readAnswers) {
+  const asked = new Set();
   const input = new PassThrough();
   const output = new PassThrough();
   createInterface({ input }).on("line", (line) => {
     const frame = JSON.parse(line);
     if (frame.method === "authenticate") output.write(JSON.stringify({ jsonrpc: "2.0", id: frame.id, result: {} }) + "\n");
-    else child.stdin.write(line + "\n");
+    else {
+      if (!frame.method && asked.delete(frame.id)) readAnswers.push(frame.result?.outcome?.outcome === "selected" ? "allowed" : "declined");
+      child.stdin.write(line + "\n");
+    }
   });
   createInterface({ input: child.stdout }).on("line", (line) => {
     const frame = JSON.parse(line);
+    if (frame.method === "session/request_permission" && readCalls.has(frame.params?.toolCall?.toolCallId)) asked.add(frame.id);
     if (frame.result?.authMethods) frame.result.authMethods = [{ id: "cached_token" }];
     output.write(JSON.stringify(frame) + "\n");
   });
@@ -52,6 +57,8 @@ function withoutLogin(child) {
 }
 
 async function exchange({ name, steps, decision }) {
+  const readCalls = new Set(),
+    readAnswers = [];
   const root = mkdtempSync(join(realpathSync.native(tmpdir()), "ac-coding-"));
   const [home, workspace, job] = ["home", "workspace", "job"].map((d) => join(root, d));
   for (const d of [join(home, ".grok"), workspace, job]) mkdirSync(d, { recursive: true });
@@ -83,6 +90,7 @@ async function exchange({ name, steps, decision }) {
       }
       if (tools.length > 1 && step < steps.length) {
         const [tool, args] = steps[step++];
+        if (tool === "Read") readCalls.add("call_" + step);
         const call = { index: 0, id: "call_" + step, type: "function", function: { name: tool, arguments: JSON.stringify(args(workspace)) } };
         send({ role: "assistant", tool_calls: [call] }, null);
         send({}, "tool_calls");
@@ -115,7 +123,7 @@ async function exchange({ name, steps, decision }) {
       env,
     });
     session = await supervisedGrokSession({
-      ...withoutLogin(child),
+      ...withoutLogin(child, readCalls, readAnswers),
       workspace,
       db,
       requests,
@@ -145,7 +153,7 @@ async function exchange({ name, steps, decision }) {
       await wait(50);
     }
     const reads = workbench.conversation(sessionId, 100).filter((i) => i.tool?.name === "Read").length;
-    return { name, calls: step, files: readdirSync(workspace).sort().join(), reads, cards, state: state(), changed: readFileSync(file, "utf8") === AFTER, leaked, readBack, text: readFileSync(file, "utf8") };
+    return { name, answers: readAnswers.join(), calls: step, files: readdirSync(workspace).sort().join(), reads, cards, state: state(), changed: readFileSync(file, "utf8") === AFTER, leaked, readBack, text: readFileSync(file, "utf8") };
   } finally {
     lifetime.abort();
     session?.close();
@@ -160,17 +168,18 @@ async function exchange({ name, steps, decision }) {
 const read = (path) => ["Read", (w) => ({ path: path(w) })];
 const change = ["StrReplace", edit];
 const todo = ["TodoWrite", () => ({ merge: false, todos: [{ id: "1", content: "Fix the sum", status: "in_progress" }] })];
+// answers: what Connector told the client for each read it asked about.
 // expect: reads shown to the owner, approval cards, final state, file changed
 const cases = [
-  { name: "read, then edit allowed once", steps: [read((w) => join(w, "sum.js")), change], decision: "allow", expect: [1, 1, "idle", true] },
-  { name: "to-do list, then edit declined", steps: [todo, change], decision: "deny", expect: [0, 1, "idle", false] },
-  { name: "read a long file by relative path", steps: [read(() => "long.js")], decision: "allow", expect: [1, 0, "idle", false] },
-  { name: "read a missing file", steps: [read((w) => join(w, "none.js"))], decision: "allow", expect: [1, 0, "idle", false] },
-  { name: "read outside the workspace", steps: [read((w) => join(w, "..", "other.txt"))], decision: "allow", expect: [1, 0, "idle", false] },
-  { name: "read a hidden file", steps: [read((w) => join(w, ".env"))], decision: "allow", expect: [1, 0, "idle", false] },
-  { name: "replace every match", steps: [["StrReplace", (w) => ({ ...edit(w), replace_all: true })]], decision: "allow", expect: [0, 0, "closed", false] },
-  { name: "write a new file", steps: [["Write", (w) => ({ path: join(w, "new.js"), contents: "x\n" })]], decision: "allow", expect: [0, 0, "closed", false] },
-  { name: "shell command", steps: [["Shell", (w) => ({ command: `cat "${join(w, "..", "other.txt")}"`, description: "x" })]], decision: "allow", expect: [0, 0, "closed", false] },
+  { name: "read, then edit allowed once", answers: "allowed", steps: [read((w) => join(w, "sum.js")), change], decision: "allow", expect: [1, 1, "idle", true] },
+  { name: "to-do list, then edit declined", answers: "", steps: [todo, change], decision: "deny", expect: [0, 1, "idle", false] },
+  { name: "read a long file by relative path", answers: "allowed", steps: [read(() => "long.js")], decision: "allow", expect: [1, 0, "idle", false] },
+  { name: "read a missing file", answers: "allowed", steps: [read((w) => join(w, "none.js"))], decision: "allow", expect: [1, 0, "idle", false] },
+  { name: "read outside the workspace", answers: "declined", steps: [read((w) => join(w, "..", "other.txt"))], decision: "allow", expect: [1, 0, "idle", false] },
+  { name: "read a hidden file", answers: "declined", steps: [read((w) => join(w, ".env"))], decision: "allow", expect: [1, 0, "idle", false] },
+  { name: "replace every match", answers: "", steps: [["StrReplace", (w) => ({ ...edit(w), replace_all: true })]], decision: "allow", expect: [0, 0, "closed", false] },
+  { name: "write a new file", answers: "", steps: [["Write", (w) => ({ path: join(w, "new.js"), contents: "x\n" })]], decision: "allow", expect: [0, 0, "closed", false] },
+  { name: "shell command", answers: "", steps: [["Shell", (w) => ({ command: `cat "${join(w, "..", "other.txt")}"`, description: "x" })]], decision: "allow", expect: [0, 0, "closed", false] },
 ];
 // Two at a time. More can push client startup past the adapter's limit.
 const results = [];
@@ -183,6 +192,7 @@ await Promise.all(
 console.table(results.map(({ text, ...r }) => r));
 for (const [i, r] of results.entries()) {
   assert.deepEqual([r.reads, r.cards, r.state, r.changed], cases[i].expect, r.name);
+  assert.equal(r.answers, cases[i].answers, "Wrong answer to a read request: " + r.name);
   assert.equal(r.leaked, false, "Protected text reached the model: " + r.name);
   // Without the real tool calls every refusal below would pass by accident.
   assert.equal(r.calls, cases[i].steps.length, "The model was not offered every tool: " + r.name);
@@ -190,4 +200,4 @@ for (const [i, r] of results.entries()) {
   if (!r.changed) assert.equal(r.text, BEFORE, r.name);
 }
 assert.ok(results[2].readBack > 60_000, "The long file did not reach the model whole.");
-console.log("Ordinary workspace reads ran without a card, edits needed one, and nothing outside those limits was read.");
+console.log("Connector allowed the workspace reads without a card, declined the outside and hidden reads, and edits needed a card. No protected text reached the model.");
