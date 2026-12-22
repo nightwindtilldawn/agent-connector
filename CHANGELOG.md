@@ -563,6 +563,12 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Fixed
 
+- Native startup checks on Windows now share a cancellable drive check. Cancelling one
+  check leaves other callers running, and a cancelled result cannot qualify a drive.
+
+- The Grok process launcher refuses overlapping starts. Stop waits for an in-progress
+  start to finish cleaning up, and an unconfirmed cleanup can be retried.
+
 - The disabled Grok collaboration mode now recognizes how Unified 2.0.15 really calls Connector's messaging tools. Each call
   still needs its own approval. An [offline check](experiments/grok-acp/after-first-exchange.md#messages-to-other-agents) covers it.
 
