@@ -45,29 +45,40 @@ static class NativeAcp {
             return !result.ContainsKey("isError") || !(bool)result["isError"];
         }
     }
-    static void Announce(object prompt, string title, object raw) {
-        Write(new {jsonrpc="2.0",method="session/update",@params=new {sessionId=Session,_meta=new {promptId=prompt},
-            update=new {sessionUpdate="tool_call",toolCallId="call1",title,rawInput=raw}}});
-    }
     static void Progress(object prompt, string status) {
         var update=new Map {{"sessionUpdate","tool_call_update"},{"toolCallId","call1"}};
         if (status!=null) update["status"]=status;
         Write(new {jsonrpc="2.0",method="session/update",@params=new {sessionId=Session,_meta=new {promptId=prompt},update}});
     }
-    static void Request(object prompt, string title, object raw) {
-        Announce(prompt,title,raw);
-        Write(new {jsonrpc="2.0",method="session/request_permission",id="permission",@params=new {sessionId=Session,_meta=new {promptId=prompt},
-            toolCall=new {toolCallId="call1",title,rawInput=raw},options=new[]{new {kind="allow_once",optionId="once"}}}});
-    }
-    static bool Permit(object prompt, string title, object raw) {
-        Request(prompt,title,raw);
-        var response=(Map)Json.DeserializeObject(Console.ReadLine());
-        var outcome=(Map)((Map)response["result"])["outcome"];
-        return (string)outcome["outcome"]=="selected" && (string)outcome["optionId"]=="once";
-    }
     // Frames recorded from Unified 2.0.15 against a scripted local model.
     static void Update(object prompt, object update) {
         Write(new {jsonrpc="2.0",method="session/update",@params=new {sessionId=Session,_meta=new {promptId=prompt},update}});
+    }
+    static Map PeerTool(string name) {
+        return new Map {{"x.ai/tool",new {version=1,name,kind=name,@namespace="grok_build",label="Use Tool",read_only=false}},{"x.ai/requestingSessionId",Session}};
+    }
+    static void Catalog(object prompt) {
+        Update(prompt,new {sessionUpdate="tool_call",toolCallId="find1",title="search_tool",rawInput=new {query="*"},_meta=PeerTool("search_tool")});
+        Update(prompt,new {sessionUpdate="tool_call_update",toolCallId="find1",kind="other",title="Search tools *",rawInput=new {variant="SearchTool",query="*"},_meta=PeerTool("search_tool")});
+        Update(prompt,new {sessionUpdate="tool_call_update",toolCallId="find1",kind="other",status="completed",title="Search tools *",
+            rawInput=new {variant="SearchTool",query="*"},rawOutput=new {type="SearchTool",result_count=1,content="{}"},_meta=PeerTool("search_tool")});
+    }
+    static void PeerStatus(object prompt, string title, object raw, string status, bool ran) {
+        var update=new Map {{"sessionUpdate","tool_call_update"},{"toolCallId","call1"},{"kind","other"},{"status",status},{"title",title},{"rawInput",raw}};
+        if (ran) {
+            update["rawOutput"]=new {type="MCP",tool_name="send_message",server_name="agent_connector",output=new {OkayOutput="queued"}};
+            update["_meta"]=PeerTool("use_tool");
+        } else update["_meta"]=new {toolNotRun="cancelled"};
+        Update(prompt,update);
+    }
+    static bool AskPeer(object prompt, string title, object raw, object shown) {
+        Update(prompt,new {sessionUpdate="tool_call",toolCallId="call1",title="use_tool",rawInput=raw,_meta=PeerTool("use_tool")});
+        Update(prompt,new {sessionUpdate="tool_call_update",toolCallId="call1",kind="other",title,locations=new object[0],rawInput=shown,_meta=PeerTool("use_tool")});
+        Write(new {jsonrpc="2.0",method="session/request_permission",id="permission",@params=new {sessionId=Session,
+            toolCall=new {toolCallId="call1",kind="other",title,rawInput=shown,_meta=PeerTool("use_tool")},
+            options=new[] {new {kind="allow_always",optionId="always-allow"},new {kind="allow_once",optionId="allow-once"},new {kind="reject_once",optionId="reject-once"}}}});
+        var outcome=(Map)((Map)((Map)Json.DeserializeObject(Console.ReadLine()))["result"])["outcome"];
+        return (string)outcome["outcome"]=="selected" && (string)outcome["optionId"]=="allow-once";
     }
     static Map EditTool() {
         return new Map {{"x.ai/tool",new {version=1,name="search_replace",kind="edit",@namespace="grok_build",label="Edit",read_only=false}}};
@@ -236,8 +247,40 @@ static class NativeAcp {
                         if(!match.Success) return 16;
                         Write(new {jsonrpc="2.0",method="_x.ai/queue/changed",@params=new {sessionId=Session,runningKind="prompt",runningPromptId=promptId}});
                         var input=new {reply_to=match.Value,text="synthetic reply"};
-                        if (!Permit(promptId,"agent_connector__send_message",new {variant="MCPTool",tool_name="agent_connector__send_message",tool_input=input}) ||
-                             !ReplyToPeer(relay,input)) return 17;
+                        const string tool="agent_connector__send_message";
+                        string scenario=Regex.Match((string)part["text"],"fixture:([a-z-]+)").Groups[1].Value;
+                        object raw=new {tool_name=tool,tool_input=input};
+                        // The real client reorders the fields between messages.
+                        object shown=new {tool_input=new {text=input.text,reply_to=input.reply_to},variant="MCPTool",tool_name=tool};
+                        Catalog(promptId);
+                        if (scenario=="other-tool") {
+                            Update(promptId,new {sessionUpdate="tool_call",toolCallId="call1",title="use_tool",_meta=PeerTool("use_tool"),
+                                rawInput=new {tool_name="agent_connector__mcp_auth",tool_input=new {}}});
+                            Chunk(promptId,"replied");
+                            Reply(id,new {stopReason="end_turn"});
+                            continue;
+                        }
+                        if (scenario=="unasked") {
+                            Update(promptId,new {sessionUpdate="tool_call",toolCallId="call1",title="use_tool",rawInput=raw,_meta=PeerTool("use_tool")});
+                            PeerStatus(promptId,tool,shown,"completed",true);
+                            Chunk(promptId,"replied");
+                            Reply(id,new {stopReason="end_turn"});
+                            continue;
+                        }
+                        bool agreed=AskPeer(promptId,tool,raw,shown);
+                        if (!agreed) {
+                            PeerStatus(promptId,tool,shown,"failed",false);
+                            Reply(id,new {stopReason="cancelled"});
+                            continue;
+                        }
+                        if (scenario=="changed-report") {
+                            PeerStatus(promptId,tool,new {variant="MCPTool",tool_name=tool,tool_input=new {reply_to=input.reply_to,text="other"}},"completed",true);
+                            Chunk(promptId,"replied");
+                            Reply(id,new {stopReason="end_turn"});
+                            continue;
+                        }
+                        if (!ReplyToPeer(relay,input)) return 17;
+                        PeerStatus(promptId,tool,shown,"completed",true);
                         Chunk(promptId,"replied");
                         Reply(id,new {stopReason="end_turn"});
                         continue;

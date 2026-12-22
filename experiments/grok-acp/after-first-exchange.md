@@ -63,7 +63,17 @@ The client asks before each read because of the reviewed settings, not because o
 
 Each request appears in the conversation and the audit log. The file's text is not stored. Declining ends the turn because the client treats it as a cancellation. An allowed file's text goes to the provider, like the rest of the conversation. If a future build stopped asking, Connector could only end the session after the read, so repeat both checks for every build and use an account that cannot reach sensitive files.
 
-Search, folder listings and shell commands still end the session. The same measurement has not been made for collaboration messages.
+Search, folder listings and shell commands still end the session.
+
+### Messages to other agents
+
+The earlier collaboration mode also expected a format this client does not send, so the first real reply would have closed the session. The client announces `use_tool`, then names the Connector tool, and reorders fields between messages. Connector now compares the content and still shows a card for each call. Looking up the available tools runs without a card.
+
+```powershell
+node experiments/grok-acp/peer-check.mjs <absolute-path-to-grok.exe>
+```
+
+With a stand-in messaging server, an allowed call ran once and a declined call did not run. A changed, unapproved or unknown call ends the session. If the client changes its report after an allowed call, the session ends but the message may already have been delivered. The client also reads resources from a messaging server without asking. Connector serves none; settle this before it does.
 
 These checks answer the cached login step themselves and use a custom local model. They do not qualify the signed-in client. Client startup is slow on a busy computer. Opening a session once took 17 seconds, beyond the 15-second limit, while other software used the whole processor.
 
