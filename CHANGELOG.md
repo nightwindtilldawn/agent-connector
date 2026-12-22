@@ -28,6 +28,10 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   installation through the shared lifecycle. A [research note](docs/muse-identity.md) compares what Muse Code documents
   with the per-call attribution requirement and records what an account reader could read. Nothing is built from it.
 
+- **Muse Code offline follow-up** ([docs/muse.md](docs/muse.md)). Still scripted only, and still not registered in the engine.
+  - A Muse turn now ends at the prompt window the shared launcher passes, in place of a fixed 30 seconds. A window
+    that is not a whole number of milliseconds above zero and at most ten minutes is refused before anything opens.
+
 - [Antigravity Desktop offline rehearsal](docs/antigravity-desktop.md) for owner replies, delivery confirmation and busy turns.
   Settings shows passive Windows image and staged-copy checks when the Desktop language server is found.
   Live sends remain disabled in every billing mode.

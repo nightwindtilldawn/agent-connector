@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { test, type TestContext } from "node:test";
-import { setImmediate } from "node:timers/promises";
+import { setImmediate, setTimeout as delay } from "node:timers/promises";
 import { Billing, type IncludedOperation } from "../src/billing.ts";
 import { openDb } from "../src/db.ts";
 import { Engine } from "../src/engine.ts";
@@ -20,7 +20,7 @@ import { Messenger } from "../src/messaging/messenger.ts";
 import { Projects } from "../src/messaging/projects.ts";
 import { Integrations } from "../src/messaging/integration.ts";
 import { scriptedMuseSession } from "../src/messaging/integrations/muse-session.ts";
-import { museDestination, scriptedMusePipes, scriptedMuseSessionLauncher } from "../src/muse-native-session.ts";
+import { museAdapter, museDestination, MUSE_TURN_LIMIT_MS, scriptedMusePipes, scriptedMuseSessionLauncher } from "../src/muse-native-session.ts";
 import type { NativeEvidence } from "../src/native-session.ts";
 import { Registry } from "../src/registry/registry.ts";
 import { Requests } from "../src/requests.ts";
@@ -782,6 +782,90 @@ test("the scripted pipes are one pair at a time: a second open is refused while 
   await pipes.open(context);
   assert.equal(attached.length, 2);
   assert.ok(attached[1].every((pipe) => !pipe.destroyed));
+});
+
+// The adapter itself, without the shared launcher, which passes one fixed window today.
+function adapterSetup(t: TestContext) {
+  const workspace = realpathSync.native(mkdtempSync(join(tmpdir(), "ac-muse-window-")));
+  const db = openDb(":memory:");
+  const peer = musePeer();
+  let attached = 0;
+  let closed = 0;
+  const identity = {
+    workspace,
+    model,
+    account: "example",
+    tenant: "personal",
+    signIn: "synthetic",
+    installationIdentity: "synthetic-host",
+    build: "synthetic-binary",
+    configuration: "text only",
+    destination: museDestination,
+  };
+  const pipes = scriptedMusePipes({
+    attach(_key, requests, responses) {
+      attached++;
+      requests.pipe(peer.input);
+      peer.output.pipe(responses);
+    },
+    async stop() {},
+  });
+  const adapter = museAdapter(
+    { db, identity, changed() {} },
+    { read: () => undefined, authenticated: (_key, id) => id === peer.sessionId() },
+    { installation: "Synthetic native profile", harness: "Muse Code scripted MSP", disclosure: "In-memory responder.", ...pipes },
+  );
+  const lifetime = new AbortController();
+  t.after(async () => {
+    lifetime.abort();
+    await adapter.stop();
+    db.close();
+    rmSync(workspace, { recursive: true, force: true });
+  });
+  const connect = (promptWindowMs: number) =>
+    adapter.connect({ key: {} as never, signal: lifetime.signal, promptWindowMs, current: () => true, disconnected: () => void closed++ });
+  return { peer, connect, attached: () => attached, closed: () => closed };
+}
+
+for (const [windowMs, stillRunningAt] of [
+  [400, 150],
+  [1500, 900],
+]) {
+  test("a turn ends at the prompt window the launcher passes: " + windowMs + " ms", async (t) => {
+    const f = adapterSetup(t);
+    const route = await f.connect(windowMs);
+    const row = () => route.workbench!.list!(1)[0];
+    const id = row().sessionId;
+    // The host starts the turn and never finishes it.
+    const began = Date.now();
+    assert.ok("id" in (await route.replies!.send(id, "owner text")));
+    await delay(stillRunningAt);
+    assert.equal(row().state, "running");
+    while (row().state === "running" && Date.now() - began < windowMs + 5000) await delay(10);
+    const elapsed = Date.now() - began;
+    assert.equal(row().state, "closed");
+    assert.deepEqual(route.workbench!.footer!(row()), { kind: "offline", title: "Muse Code reached its time limit." });
+    // Timers may fire a millisecond early. Neither window is anywhere near the earlier fixed 30 seconds.
+    assert.ok(elapsed >= windowMs - 5 && elapsed < windowMs + 2500, String(elapsed));
+    await setImmediate();
+    assert.equal(f.peer.methods.filter((m) => m === "turn/cancel").length, 1);
+    assert.equal(f.closed(), 1);
+    assert.ok("error" in (await route.replies!.send(id, "later")));
+    assert.deepEqual(f.peer.prompts, ["owner text"]);
+  });
+}
+
+test("a prompt window that is not a whole number inside the owner's range is refused before anything is opened", async (t) => {
+  const f = adapterSetup(t);
+  for (const value of [0, -1, 0.5, 1500.5, NaN, Infinity, -Infinity, MUSE_TURN_LIMIT_MS + 1, Number.MAX_SAFE_INTEGER, 2 ** 53, "30000", null, undefined, {}])
+    await assert.rejects(f.connect(value as number), /Invalid native prompt window/, String(value));
+  assert.equal(f.attached(), 0);
+  assert.deepEqual(f.peer.methods, []);
+  assert.equal(MUSE_TURN_LIMIT_MS, 600_000);
+  // The largest window the owner can set is accepted.
+  const route = await f.connect(MUSE_TURN_LIMIT_MS);
+  assert.equal(route.workbench!.list!(1)[0].state, "idle");
+  assert.equal(f.attached(), 1);
 });
 
 test("nothing in the engine reaches the scripted Muse session", () => {

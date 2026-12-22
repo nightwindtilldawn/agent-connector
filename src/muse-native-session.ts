@@ -7,11 +7,14 @@ import type { IncludedOperation } from "./billing.ts";
 import { MUSE_PROVIDER } from "./messaging/integrations/muse.ts";
 import { MUSE_MANAGED, scriptedMuseSession } from "./messaging/integrations/muse-session.ts";
 import { nativeSessionLauncher, type NativeAdapter, type NativeOptions } from "./native-session.ts";
+import { DURATION_BOUNDS } from "./session-limits.ts";
 
 export const museDestination = "In-memory MSP responder";
 export const museFixtureDestination = "Windows MSP fixture";
 /** From the first frame sent to an open session. A host that takes longer is stopped. */
 export const MUSE_START_TIMEOUT_MS = 20_000;
+/** The longest turn: the top of the prompt window the owner can set for a native session. */
+export const MUSE_TURN_LIMIT_MS = DURATION_BOUNDS.windowMs[1];
 export type MuseSessionOptions = Pick<NativeOptions, "db" | "registry" | "slot" | "integrations" | "identity" | "changed">;
 export interface MuseAccount extends Pick<NativeAdapter, "read"> {
   /** Whether the synthetic sign-in still owns this exact session. */
@@ -77,8 +80,11 @@ export interface MusePipes {
   stop(): Promise<void>;
 }
 
-/** One owner session over the pipes the caller opens. In-memory pipes or the Windows test program only. */
-export function musePipeSession(options: MuseSessionOptions, account: MuseAccount, pipes: MusePipes) {
+/**
+ * The adapter the shared launcher drives. Exported so a test can call it with a prompt window
+ * the shared launcher does not pass today. In-memory pipes or the Windows test program only.
+ */
+export function museAdapter(options: Pick<MuseSessionOptions, "db" | "identity" | "changed">, account: MuseAccount, pipes: MusePipes): NativeAdapter {
   if (options.db.prepare("PRAGMA database_list").get()?.file !== "") throw Error("A disposable in-memory ledger is required.");
   const identity = Object.freeze({ ...options.identity });
   const processBacked = identity.destination === museFixtureDestination;
@@ -91,12 +97,15 @@ export function musePipeSession(options: MuseSessionOptions, account: MuseAccoun
     start > 60_000
   )
     throw Error("Hosted Muse Code is disabled.");
-  const adapter: NativeAdapter = {
+  return {
     transport: processBacked ? "windows-fixture" : "scripted",
     read: (key) => account.read(key),
     stop: () => pipes.stop(),
     async connect(context) {
       const { key, signal, current, disconnected } = context;
+      // The launcher's prompt window is the turn limit. A value outside the owner's range is refused before anything starts.
+      const turn = context.promptWindowMs;
+      if (!Number.isSafeInteger(turn) || turn <= 0 || turn > MUSE_TURN_LIMIT_MS) throw Error("Invalid native prompt window.");
       // One clock for the whole start: staging, the process, the handshake and the new session.
       const starting = new AbortController();
       const timer = setTimeout(() => starting.abort(), start);
@@ -112,7 +121,7 @@ export function musePipeSession(options: MuseSessionOptions, account: MuseAccoun
           home: pipes.home,
           db: options.db,
           signal: limited,
-          turnTimeoutMs: 30_000,
+          turnTimeoutMs: turn,
           changed: options.changed,
           disconnected,
           supervised: (id) => current() && (id === undefined || account.authenticated(key, id) === true),
@@ -124,6 +133,13 @@ export function musePipeSession(options: MuseSessionOptions, account: MuseAccoun
       }
     },
   };
+}
+
+/** One owner session over the pipes the caller opens. In-memory pipes or the Windows test program only. */
+export function musePipeSession(options: MuseSessionOptions, account: MuseAccount, pipes: MusePipes) {
+  const adapter = museAdapter(options, account, pipes);
+  const identity = Object.freeze({ ...options.identity });
+  const processBacked = adapter.transport === "windows-fixture";
   return nativeSessionLauncher({
     ...options,
     funding: "provider",

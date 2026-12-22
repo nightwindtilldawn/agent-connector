@@ -14,7 +14,7 @@ The earlier research on `origin/codex/muse-m1a-preservation` pinned release 1.4.
 | MSP client | [msp-client.ts](../src/msp-client.ts) | Newline-delimited JSON-RPC 2.0 over two streams. Bounded lines, id correlation, notifications, host requests, one close path. | No |
 | History | [muse.ts](../src/messaging/integrations/muse.ts) | `museHistory` lists stored sessions and reads committed text through MSP from a supplied host and a required root. `museIntegration` exposes `workbench.list` and `workbench.conversation` only. | No. `workbenchIntegrations` registers it only when given a source, and the engine gives none |
 | Session | [muse-session.ts](../src/messaging/integrations/muse-session.ts) | `scriptedMuseSession`. One supervised session in `owner`, `collaboration` or `coding` mode. | No |
-| Launcher | [muse-native-session.ts](../src/muse-native-session.ts) | `musePipeSession` puts the `owner` mode behind the existing `nativeSessionLauncher`, over in-memory pipes (`scriptedMuseSessionLauncher`) or a process. One start timeout covers staging, the process, the handshake and the new session. | No |
+| Launcher | [muse-native-session.ts](../src/muse-native-session.ts) | `musePipeSession` puts the `owner` mode behind the existing `nativeSessionLauncher`, over in-memory pipes (`scriptedMuseSessionLauncher`) or a process. `museAdapter` is the adapter it hands to that launcher. One start timeout covers staging, the process, the handshake and the new session, and the launcher's prompt window is the turn limit. | No |
 | Process | [muse-native-process.ts](../src/muse-native-process.ts) | `museProcessPipes` starts one host in a kill-on-close Windows job with an allowlisted environment and a private data folder. See [Process launcher](#process-launcher). | No |
 
 Both enabling factories refuse a ledger that is not in memory. A [source test](../test/muse-session.test.ts) fails if any engine file imports them.
@@ -76,6 +76,7 @@ Read-only sources: the public SDK documentation for the 1.5 series at <https://m
 | Data folder | `.muse` inside the private home, passed as `MUSE_HOME`. The session refuses a host whose `initialize` result reports any other `museHome`. This selects a profile. It is not filesystem isolation: the process runs as the Windows user. |
 | Staging | A fresh launch folder outside the profile and the workspace. The image is copied there, the copy is hashed, and a copy that differs from the measured build is never started. |
 | Start | One clock of 20 seconds from the first step to an open session. A host that exits, stays silent, writes a malformed frame or reports another data folder never becomes a session. |
+| Turn limit | The prompt window the shared launcher passes to the adapter, for the in-memory pipes and the process alike. A turn that runs longer is cancelled once and the session closes. The adapter refuses a window that is not a whole number of milliseconds above zero and at most ten minutes, the top of the range the owner can set, before it opens anything. The shared launcher passes 30 seconds to every Muse transport today, so [the tests](../test/muse-session.test.ts) call the adapter directly with 400 and 1,500 milliseconds. |
 | Exit | Any exit that the owner's Close did not cause closes the session, retires the consent and offers no recovery. |
 | Shutdown | Close ends the job, which ends every descendant, and waits for the pipes to close. The launch folder is then removed. If either cannot be confirmed, Close reports that cleanup is unconfirmed and can be retried. |
 | Ownership | One launch at a time for each launcher object, taken before the first step of the start. A second start is refused while one is starting, running or being stopped. A stop cancels a start that is still pending, waits for it to end, and only then ends the job and removes the folder, so no host starts after a stop has returned. A cleanup that cannot be confirmed keeps the launch owned until a retry succeeds. The in-memory pipes follow the same rule. |
@@ -97,7 +98,7 @@ An installed Muse Code cannot be started by this code as it stands, and no singl
 - *Why:* nothing can describe an installed client to the shared launcher today.
 
 **2. The in-memory ledger rule.**
-- *File:* the same check at `muse-native-session.ts` line 67 and [muse-session.ts](../src/messaging/integrations/muse-session.ts) line 112.
+- *File:* the same check at the top of `museAdapter` in `muse-native-session.ts` and of `scriptedMuseSession` in [muse-session.ts](../src/messaging/integrations/muse-session.ts).
 - *Change:* allow a file-backed ledger for the installed destination only. Both scripted paths and the test program keep the refusal.
 - *Why:* the engine's ledger is a file, so no Muse session can exist in a running engine while the rule stands. The rule is what guarantees today that scripted work never writes to the real ledger. Changing it is a safety decision for the owner.
 
@@ -177,7 +178,6 @@ Two things Settings does not show, both by the shared design. A client that was 
 
 - **No outbound identity.** No relay binds a tool call to the session. The session declares no `identity` and no `tools`. The reply-exchange tests present the session's principal themselves. [The research note](muse-identity.md) compares what Muse Code documents against the requirement and recommends one mechanism. It is a judgment call that needs three observations from a real host, so nothing is built.
 - **The process launcher has only run a test program.** See [Process launcher](#process-launcher) for what it does and what still stands between it and an installed client.
-- **A turn has a fixed limit of 30 seconds through the launcher.** `musePipeSession` sets it, and a turn that runs longer closes the session. On `main` the shared launcher passes the owner's prompt window to the adapter. The Muse launcher does not use it yet, so the two can disagree once this branch is on `main`.
 - **A turn without a known id is not cancelled over MSP.** If the session closes before the host names the turn, only tearing down the host ends it. A targetless cancel is never sent.
 - **No recovery, resume, queue, steer or replace.** No subagent display. No usage or quota reading.
 - **Contributor Mode, telemetry and web access are not handled.** They decide what leaves the computer and must be settled before any real turn.
