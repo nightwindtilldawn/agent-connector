@@ -412,7 +412,7 @@ export const api = {
   selectRelease: (revision: string, id: string | null) => post<{ ok: true }>("/api/v1/workbench/launchers/release", { revision, id }),
   changeLauncherProfile: (id: string, decision: import("../../src/execution-profile-types.ts").ProfileDecision) =>
     post<{ ok: true }>("/api/v1/workbench/launchers/profile", { id, decision }),
-  saveLauncherLimits: (id: string, limits: import("../../src/api-types.ts").SessionLimits) =>
+  saveLauncherLimits: (id: string, limits: import("../../src/api-types.ts").SessionLimits | import("../../src/api-types.ts").SessionDuration) =>
     post<object>("/api/v1/workbench/launchers/limits", { id, limits }),
   openLaunched: (id: string, workspace: string, revision?: string | null, confirmHostedStart?: true) =>
     post<{ key: string }>("/api/v1/workbench/launchers", { id, action: "open", workspace, revision, confirmHostedStart }),

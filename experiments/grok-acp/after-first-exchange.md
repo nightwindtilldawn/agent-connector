@@ -12,7 +12,20 @@
 
 The three configurations have distinct Registry subjects for creation, messaging, cancellation, cleanup and billing. Collaboration also requires a positive collaboration decision. Recovery stays disabled. No trial evidence or permission transfers.
 
-Before enabling any follow-up, the owner must decide how long it may run. The session currently lasts at most 60 seconds from startup, less if evidence expires sooner. Each prompt has a 30-second window including permission decisions. This is short for a conversation or a code review. Owner text requests one model turn per prompt. Coding and collaboration request `--max-turns 3`, allowing up to three model turns **per prompt**. Neither limit caps spending.
+## Time limits
+
+The first supervised trial always has a **60-second session**, **30-second prompt**, one exact prompt and no tools. It never loads configurable durations. No release selection, environment variable or saved duration can extend it.
+
+Only a separately enabled follow-up launcher exposes **Settings → Agents → Session duration**. The desktop owner can save whole seconds while the session is closed. Each launcher has its own entry in the existing `session-limits.json`. Missing or invalid entries use the defaults. The running product exposes no follow-up launcher yet.
+
+| Limit | Default | Allowed | Clock starts |
+| --- | ---: | ---: | --- |
+| Session | 60 s | 60–3,600 s | At startup, including authentication |
+| Prompt | 30 s | 30–600 s | Each dispatch, including permission waits |
+
+A prompt may never exceed the session. Both limits are fixed at launch. The first deadline to expire ends the session. Loss of billing authorization, expired qualification or sign-in evidence, or an installation change still ends access earlier. Increasing duration does not refresh evidence or enable new operations.
+
+Owner text requests one model turn per prompt. Coding and collaboration request `--max-turns 3`, allowing up to three model turns **per prompt**. Neither time nor turn limits cap spending.
 
 Subscription Only remains the default. The Grok Provider Managed override applies across the provider. Startup requires `ownerLaunch` in all three modes. Only collaboration enrolls the running endpoint as Provider Managed without `ownerLaunch`, so an eligible peer can initiate a potentially billable turn without another owner send. The receiving agent's own billing checks apply separately to replies. Approve that exposure before enabling collaboration.
 

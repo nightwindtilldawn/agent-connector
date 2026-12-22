@@ -1,5 +1,9 @@
 // Supervised desktop-owner messaging. The adapter owns native authentication.
 import { createHash, randomUUID } from "node:crypto";
+import { join } from "node:path";
+import type { SessionDuration } from "./api-types.ts";
+import { config } from "./config.ts";
+import { LimitStore } from "./session-limits.ts";
 import type { BillingProof, IncludedOperation, IncludedReceipt, Settlement } from "./billing.ts";
 import { Billing } from "./billing.ts";
 import { fresh } from "./billing-meter.ts";
@@ -46,7 +50,13 @@ export interface NativeAdapter {
   transport: "scripted" | "windows-fixture" | "installed";
   // Trusted local adapter observations, never supplied by an API request.
   read(key: IncludedOperation): NativeEvidence | SubscriptionEvidence | undefined;
-  connect(options: { key: IncludedOperation; signal: AbortSignal; current(): boolean; disconnected(): void }): Promise<AgentIntegration>;
+  connect(options: {
+    key: IncludedOperation;
+    signal: AbortSignal;
+    promptWindowMs: number;
+    current(): boolean;
+    disconnected(): void;
+  }): Promise<AgentIntegration>;
   // Own any partial setup too. Only resolve after all work has stopped.
   stop(): Promise<void>;
   receipt?(key: Settlement): IncludedReceipt | undefined;
@@ -190,7 +200,9 @@ export function nativeSessionLauncher(options: NativeOptions) {
   const billing = new Billing(db);
   const profile = new ExecutionProfile(descriptor, registry, new AuditLog(db), undefined, collaborate ? "supervised-collaboration" : "supervised");
   const scope = profileQuery(descriptor, "billing").subject;
-  function start(workspace: string, authorized: () => boolean): OwnedSession {
+  function start(workspace: string, authorized: () => boolean, duration?: SessionDuration): OwnedSession {
+    // Qualification is independent of configurable defaults and all stored limits.
+    const { sessionMs, windowMs: promptWindowMs } = conversation && duration ? duration : { sessionMs: 60_000, windowMs: 30_000 };
     const revision = profile.view(true).revision;
     if (!revision || workspace !== identity.workspace || !authorized()) throw Error(denied);
     const policy = managed && billing.providerRevision(provider, managed);
@@ -205,7 +217,7 @@ export function nativeSessionLauncher(options: NativeOptions) {
     let stopped = false;
     let sent = false;
     let deadline: NodeJS.Timeout | undefined;
-    let until = Date.now() + 60_000;
+    let until = Date.now() + sessionMs;
     function eligible() {
       if (!current || lifetime.signal.aborted) return false;
       try {
@@ -246,7 +258,7 @@ export function nativeSessionLauncher(options: NativeOptions) {
       } else if (billing.beginIncluded(key, proof())) throw Error(unavailable);
       admitted = true;
       if (!eligible()) throw Error(unavailable);
-      const source = await adapter.connect({ key, signal: lifetime.signal, current: eligible, disconnected: disconnect });
+      const source = await adapter.connect({ key, signal: lifetime.signal, promptWindowMs, current: eligible, disconnected: disconnect });
       if (!eligible() || source.id !== integration || !source.replies || !source.interrupt || !source.workbench?.list || !source.workbench.conversation)
         throw Error(denied);
       const { workbench, replies, interrupt } = source;
@@ -347,7 +359,7 @@ export function nativeSessionLauncher(options: NativeOptions) {
     }
     // Defer until stop owns the startup promise, including synchronous denials.
     const startup = Promise.resolve().then(open);
-    deadline = setTimeout(disconnect, 60_000);
+    deadline = setTimeout(disconnect, sessionMs);
     return {
       ready: startup.catch(() => {
         throw Error(unavailable);
@@ -371,19 +383,19 @@ export function nativeSessionLauncher(options: NativeOptions) {
       help:
         adapter.transport === "installed"
           ? conversation
-            ? "One supervised session, limited to 60 seconds. No automatic recovery."
+            ? "One supervised session. Set time limits before opening. No automatic recovery."
             : "One attempt, including failed startup. Copy the exact prompt before starting. The session closes within 60 seconds."
           : managed
             ? "Offline owner messaging with Provider Managed billing simulated. No hosted requests."
             : "Offline Subscription Only check with synthetic evidence. No hosted requests.",
     },
-    (workspace, _limits, recovery, authorized) => {
+    (workspace, _limits, recovery, authorized, duration) => {
       if (recovery !== undefined) throw Error(denied);
-      return start(workspace, authorized);
+      return start(workspace, authorized, duration);
     },
     undefined,
     undefined,
-    { slot, profile, billing: managed },
+    { slot, profile, billing: managed, durationStore: conversation ? new LimitStore(join(config.dataDir, "session-limits.json")) : undefined },
   );
   return { launcher, descriptor };
 }

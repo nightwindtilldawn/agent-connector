@@ -18,6 +18,10 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Added
 
+- **Native session duration.** Disabled follow-up launchers can use desktop owner settings for session
+  and prompt deadlines. The one-shot Grok qualification keeps its fixed 60-second session and
+  30-second prompt. Time limits do not cap charges.
+
 - **Offline Grok Build follow-up.** The existing native adapter can exercise multiple owner turns,
   separately approved agent messaging and a supervised single-file edit with Run Plan reporting.
   The session closes on unapproved tool progress or a detected change to an unapproved edit target.

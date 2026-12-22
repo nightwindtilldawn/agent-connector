@@ -2,7 +2,7 @@
 // workspace, replaced once it has ended, and never forgotten while its processes can't be confirmed gone.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { LimitStore, DEFAULT_LIMITS } from "../src/session-limits.ts";
@@ -122,6 +122,39 @@ test("an enrolled integration leaves the registry by its own registration only",
   assert.ok(registry.get("launched"));
   removeNext();
   assert.equal(registry.get("launched"), undefined);
+});
+
+test("native durations are bounded, per launcher, and never interpreted as review limits", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "ac-launcher-duration-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const file = join(root, "limits.json");
+  const store = new LimitStore(file);
+  const short = { sessionMs: 60_000, windowMs: 30_000 };
+  const long = { sessionMs: 3_600_000, windowMs: 600_000 };
+  for (const invalid of [
+    null,
+    {},
+    DEFAULT_LIMITS,
+    { ...short, modelTurns: 3 },
+    { ...short, sessionMs: 59_000 },
+    { ...long, sessionMs: 3_601_000 },
+    { ...short, windowMs: 29_000 },
+    { ...short, windowMs: 30_001 },
+    { ...long, windowMs: 601_000 },
+    { ...short, windowMs: 61_000 },
+    { ...short, sessionMs: "90000" },
+  ]) {
+    assert.ok(store.setDuration("owner", invalid));
+    writeFileSync(file, JSON.stringify({ schema: "session-limits/1", launchers: { owner: invalid } }));
+    assert.deepEqual(store.duration("owner"), short);
+  }
+  assert.equal(store.setDuration("owner", long), undefined);
+  assert.equal(store.set("review", DEFAULT_LIMITS), undefined);
+  assert.deepEqual(new LimitStore(file).duration("owner"), long);
+  assert.deepEqual(store.get("owner"), DEFAULT_LIMITS);
+  assert.deepEqual(store.duration("review"), short);
+  assert.deepEqual(store.duration("coding"), short);
+  assert.ok(store.set("owner", long));
 });
 
 test("owner limits are bounded, durable, and captured only on opening a new session", async (t) => {
