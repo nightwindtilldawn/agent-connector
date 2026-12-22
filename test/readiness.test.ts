@@ -34,7 +34,6 @@ import { handleMessagingWorkbench } from "../src/messaging/workbench-api.ts";
 import { RelayClient, serveRelay } from "../src/relay/relay.ts";
 import { WorkClaims } from "../src/working-claims.ts";
 import { callerOf } from "../src/working-claims-tools.ts";
-import { canOfferNow } from "../src/working-roles.ts";
 import { WorkingState } from "../src/working-state.ts";
 
 const root = mkdtempSync(join(tmpdir(), "ac-readiness-"));
@@ -564,6 +563,233 @@ test("a client that moves to a new session takes its relay's evidence with it", 
   assert.equal((await e.of("alpha", "new")).sessionVerified.state, "unknown");
 });
 
+const UNKNOWN_EVIDENCE = { connected: "unknown", advertised: "unknown", sessionVerified: "unknown", observedWorking: "unknown" };
+const evidence = (r: SessionReadiness) => ({
+  connected: r.connected.state,
+  advertised: r.advertised.state,
+  sessionVerified: r.sessionVerified.state,
+  observedWorking: r.observedWorking.state,
+});
+
+test("a refused call proves nothing: presenting a grant never moves a relay's evidence back to its old session", async (t) => {
+  const alpha = soloAgent("alpha", { open: ["old", "new"], trust: "corroborated" });
+  const e = await engine([alpha]);
+  t.after(e.close);
+  const c = await client(e, "alpha", "old");
+  t.after(c.close);
+  assert.ok((await c.call("whoami")).ok);
+  await new Promise((r) => setTimeout(r, 5));
+  alpha.current.set("old", "new");
+  await c.beat();
+  assert.equal((await e.of("alpha", "new")).sessionVerified.by, "handshake");
+  await new Promise((r) => setTimeout(r, 5));
+  // The old session's grant is presented again, later than every check so far, and the call is refused: the
+  // resolver could not tell. Nothing was verified, so nothing changes hands.
+  alpha.down = true;
+  const refused = await c.call("whoami");
+  assert.equal(refused.ok, false);
+  assert.deepEqual(evidence(await e.of("alpha", "old")), UNKNOWN_EVIDENCE);
+  const still = await e.of("alpha", "new");
+  assert.deepEqual([still.connected.state, still.advertised.state, still.sessionVerified.state, still.sessionVerified.by], [true, true, true, "handshake"]);
+  // The same holds for a call that is refused outright because the session is no longer the grant's.
+  alpha.down = false;
+  alpha.current.set("old", "third");
+  alpha.open.add("third");
+  assert.ok((await c.call("whoami")).ok, "the relay binds again, to the session its client runs now");
+  assert.deepEqual(evidence(await e.of("alpha", "old")), UNKNOWN_EVIDENCE);
+  assert.equal((await e.of("alpha", "third")).sessionVerified.by, "call");
+  assert.equal((await e.of("alpha", "new")).sessionVerified.state, "unknown", "the call was the later check");
+});
+
+test("superseded evidence stays set aside for the grant's whole life: a closed, stale or silent relay brings nothing back", async (t) => {
+  const supersededThen = async (ending: (c: Awaited<ReturnType<typeof client>>, e: Engine) => Promise<number | undefined>) => {
+    const alpha = soloAgent("alpha", { open: ["one", "two"], trust: "corroborated" });
+    const e = await engine([alpha]);
+    t.after(e.close);
+    const c = await client(e, "alpha", "one");
+    assert.ok((await c.call("whoami")).ok);
+    alpha.current.set("one", "two");
+    await c.beat();
+    assert.deepEqual(evidence(await e.of("alpha", "one")), UNKNOWN_EVIDENCE);
+    assert.equal(e.state.grants.size, 1, "the grant itself is untouched: what it allows is decided at its next call");
+    const now = await ending(c, e);
+    assert.deepEqual(evidence(await e.of("alpha", "one", now)), UNKNOWN_EVIDENCE);
+    // Nothing reported for it now, so the new session shows no connection either.
+    assert.equal((await e.of("alpha", "two", now)).connected.state, "unknown");
+    if (now === undefined) return;
+    await c.close();
+  };
+  // The relay says its client left.
+  await supersededThen(async (c) => {
+    await c.close();
+    return undefined;
+  });
+  // The relay goes silent and its report expires.
+  await supersededThen(async () => Date.now() + READINESS.ttlMs + 1_000);
+  // The expired report is swept away altogether.
+  await supersededThen(async (_c, e) => {
+    const later = Date.now() + READINESS.ttlMs + 1_000;
+    assert.equal(e.state.readiness.sweep(later), 1);
+    return later;
+  });
+  // Readiness is "reset" (the agent key was replaced) while the grant table is asked afterwards on its own.
+  await supersededThen(async (_c, e) => {
+    e.state.readiness.clear();
+    return Date.now() + 1;
+  });
+});
+
+test("a superseded grant counts again only when a later call's own identity check succeeds for it", async (t) => {
+  const alpha = soloAgent("alpha", { open: ["one", "two"], trust: "corroborated" });
+  const e = await engine([alpha]);
+  t.after(e.close);
+  const c = await client(e, "alpha", "one");
+  t.after(c.close);
+  assert.ok((await c.call("whoami")).ok);
+  alpha.current.set("one", "two");
+  await c.beat();
+  assert.deepEqual(evidence(await e.of("alpha", "one")), UNKNOWN_EVIDENCE);
+  // The client is back in the first session, and a call under the old grant passes its recheck.
+  alpha.current.delete("one");
+  assert.ok((await c.call("whoami")).ok);
+  const back = await e.of("alpha", "one");
+  assert.deepEqual([back.sessionVerified.state, back.sessionVerified.by, back.observedWorking.state], [true, "call", true]);
+  assert.equal((await e.of("alpha", "two")).sessionVerified.state, "unknown", "and the report that named the other session is set aside");
+});
+
+test("a relay becomes shared when the second context is seen, with nobody reading readiness in between", async (t) => {
+  const mixed = sharedAgent("mixed", ["env", "t1"]);
+  const identity = mixed.integration.identity as IdentityResolver;
+  const resolve = identity.resolve;
+  identity.resolve = async (ctx) => (ctx.meta?.threadId || !ctx.envSessionId ? resolve(ctx) : { ok: true, principal: principal("mixed", ctx.envSessionId) });
+  identity.stillMatches = async (p, _a, ctx) => (ctx.meta?.threadId ?? ctx.envSessionId) === p.sessionId;
+  const e = await engine([mixed]);
+  t.after(e.close);
+  const c = await client(e, "mixed", "env");
+  // No readiness is read from here until the end: the call, the loss of its grant and the next report all happen unseen.
+  assert.ok((await c.call("whoami", { threadId: "t1" })).ok);
+  assert.equal(e.state.grants.revokeSession("mixed:t1"), 1);
+  await c.beat();
+  assert.deepEqual(evidence(await e.of("mixed", "env")), UNKNOWN_EVIDENCE);
+  assert.equal((await e.of("mixed", "env")).unattributedRelays, 1);
+  // It is remembered for the relay, not for a report: a client that leaves and reports again is still shared, and so
+  // is one whose reports were all dropped by a reset.
+  await c.close();
+  const again = new RelayClient({ client: "mixed", sessionEnv: "SYNTHETIC_SESSION" }, { AGENT_CONNECTOR_DATA: e.dataDir, SYNTHETIC_SESSION: "env" });
+  const known = await e.post("/api/v1/agent/ready", { integration: "mixed", relayId: c.relayId, phase: "initialized", envSessionId: "env" });
+  assert.equal(known.status, 200);
+  assert.deepEqual(evidence(await e.of("mixed", "env")), UNKNOWN_EVIDENCE);
+  e.state.readiness.clear();
+  await e.post("/api/v1/agent/ready", { integration: "mixed", relayId: c.relayId, phase: "initialized", envSessionId: "env" });
+  assert.deepEqual(evidence(await e.of("mixed", "env")), UNKNOWN_EVIDENCE);
+  // Another relay of the same agent, never seen under a second context, is still attributed by its own handshake.
+  await e.post("/api/v1/agent/ready", { integration: "mixed", relayId: again.relayId, phase: "initialized", envSessionId: "env" });
+  assert.equal((await e.of("mixed", "env")).sessionVerified.by, "handshake");
+});
+
+test("reports that overlap for one relay never mix their answers, in either order of completion", async (t) => {
+  for (const order of [
+    ["a", "b"],
+    ["b", "a"],
+  ]) {
+    const alpha = soloAgent("alpha", { open: ["a", "b"], trust: "corroborated" });
+    const identity = alpha.integration.identity as IdentityResolver;
+    const resolve = identity.resolve;
+    const held = new Map<string, () => void>();
+    const asked = new Map<string, () => void>();
+    const reached = (env: string) => new Promise<void>((r) => asked.set(env, r));
+    identity.resolve = async (ctx) => {
+      const env = ctx.envSessionId as string;
+      const release = new Promise<void>((r) => held.set(env, r));
+      asked.get(env)?.();
+      await release;
+      return resolve(ctx);
+    };
+    const e = await engine([alpha]);
+    t.after(e.close);
+    const report = (env: string) => e.post("/api/v1/agent/ready", { integration: "alpha", relayId: "same-relay", phase: "initialized", envSessionId: env });
+    const atA = reached("a");
+    const first = report("a");
+    await atA;
+    const atB = reached("b");
+    const second = report("b");
+    await atB;
+    for (const env of order) {
+      (held.get(env) as () => void)();
+      await (env === "a" ? first : second);
+    }
+    assert.equal((await first).status, 200);
+    assert.equal((await second).status, 200);
+    // The relay's last report said "b": only the lookup made for that report may name its session.
+    const b = await e.of("alpha", "b");
+    assert.deepEqual([b.connected.state, b.sessionVerified.state, b.sessionVerified.by], [true, true, "handshake"], `released ${order.join(" then ")}`);
+    assert.deepEqual(evidence(await e.of("alpha", "a")), UNKNOWN_EVIDENCE, `released ${order.join(" then ")}`);
+  }
+  // A revocation while a lookup is running discards that lookup's answer too.
+  const alpha = soloAgent("alpha", { open: ["a"], trust: "corroborated" });
+  const identity = alpha.integration.identity as IdentityResolver;
+  const e = await engine([alpha]);
+  t.after(e.close);
+  const c = await client(e, "alpha", "a");
+  t.after(c.close);
+  let release = () => {};
+  let entered = () => {};
+  const inCheck = new Promise<void>((r) => (entered = r));
+  const stillMatches = identity.stillMatches;
+  identity.stillMatches = async (...args) => {
+    entered();
+    await new Promise<void>((r) => (release = r));
+    return stillMatches(...args);
+  };
+  const beating = c.beat();
+  await inCheck;
+  e.revoke({ kind: "session", agent: "alpha", sessionId: "a" });
+  release();
+  await beating;
+  identity.stillMatches = stillMatches;
+  assert.equal((await e.of("alpha", "a")).sessionVerified.state, "unknown", "the check that began before the revocation confirmed nothing");
+});
+
+test("a closing relay leaves within one short deadline, even with a report in flight to an engine that never answers", async (t) => {
+  const alpha = soloAgent("alpha", { open: ["a"] });
+  const e = await engine([alpha]);
+  t.after(e.close);
+  // An engine that accepts every request and answers none.
+  const asked: string[] = [];
+  const silent = createServer((req) => {
+    let body = "";
+    req.on("data", (c) => (body += c));
+    req.on("end", () => asked.push(`${req.url} ${body ? JSON.parse(body).phase : ""}`.trim()));
+  });
+  await new Promise<void>((r) => silent.listen(0, "127.0.0.1", () => r()));
+  t.after(() => {
+    silent.closeAllConnections();
+    silent.close();
+  });
+  const dataDir = join(root, `silent-${++folders}`);
+  mkdirSync(dataDir, { recursive: true });
+  writeFileSync(join(dataDir, "agent-key"), e.key);
+  writeFileSync(join(dataDir, "server.json"), JSON.stringify({ port: (silent.address() as { port: number }).port, hookKey: "k", pid: process.pid }));
+  const relay = new RelayClient({ client: "alpha", sessionEnv: "SYNTHETIC_SESSION" }, { AGENT_CONNECTOR_DATA: dataDir, SYNTHETIC_SESSION: "a" });
+  const [, far] = InMemoryTransport.createLinkedPair();
+  const { readiness } = await serveRelay(relay, far);
+  const began = Date.now();
+  const beating = readiness.beat();
+  await new Promise((r) => setTimeout(r, 50));
+  await readiness.close();
+  await beating;
+  const took = Date.now() - began;
+  assert.ok(took < 2_500, `closing took ${took} ms`);
+  // One report was abandoned when the relay closed, and the last one was tried once: nothing was sent again.
+  assert.deepEqual(
+    asked.filter((a) => a.startsWith("/api/v1/agent/ready")),
+    ["/api/v1/agent/ready started", "/api/v1/agent/ready closed"],
+  );
+  // And no heartbeat is left behind to keep the process alive or report again.
+  await readiness.beat();
+  assert.ok(Date.now() - began < 3_500);
+});
+
 test("revoked permissions: authorization is read when asked, and the handshake earns nothing back", async (t) => {
   const alpha = soloAgent("alpha", { open: ["a", "b"] });
   const e = await engine([alpha]);
@@ -641,9 +867,12 @@ test("evidence goes stale: missed heartbeats, a closed client, an engine restart
   assert.deepEqual([stale.connected.state, stale.advertised.state, stale.sessionVerified.by], ["unknown", "unknown", "call"]);
   assert.equal(stale.observedWorking.state, true, "the grant has its own, longer lifetime");
   // A heartbeat renews the report. It does not renew the grant.
-  const used = e.state.grants.live()[0].usedAt;
+  const lifetime = () => e.state.grants.sweep(Date.now() + 10 * 60_000 - 2_000);
+  assert.equal(lifetime(), 0, "the grant is not yet idle past its limit");
+  const verified = e.state.grants.live()[0].verifiedAt;
+  await new Promise((r) => setTimeout(r, 15));
   await c.beat();
-  assert.equal(e.state.grants.live()[0].usedAt, used);
+  assert.equal(e.state.grants.live()[0].verifiedAt, verified, "a report is not an identity check of the grant");
   // Past the grant's idle limit nothing is left of the call either.
   const idle = await e.of("alpha", "a", Date.now() + 11 * 60_000);
   assert.deepEqual([idle.sessionVerified.state, idle.observedWorking.state], ["unknown", "unknown"]);
@@ -779,6 +1008,7 @@ test("a report is a claim by a key holder: it can't raise trust, add tools, name
   const parsed = parseReport({ integration: "loose", relayId: "r", phase: "initialized", client: { name: `evil\n\u0000${"x".repeat(200)}`, version: 7 } });
   assert.ok(
     typeof parsed === "object" &&
+      !("closed" in parsed) &&
       parsed.client?.name.length === 64 &&
       !parsed.client.name.includes("\n") &&
       !parsed.client.name.includes("\u0000") &&
@@ -786,7 +1016,17 @@ test("a report is a claim by a key holder: it can't raise trust, add tools, name
   );
   // A list reported before the relay says it listed is not kept.
   const early = parseReport({ integration: "loose", relayId: "r", phase: "initialized", tools: ["whoami"], catalog: current });
-  assert.ok(typeof early === "object" && early.tools === null && early.catalog === null);
+  assert.ok(typeof early === "object" && !("closed" in early) && early.tools === null && early.catalog === null);
+  // Every field must be the type it is read as: a list that turns into a relay's name when joined names nothing.
+  const standing = await client(e, "loose", "a");
+  t.after(standing.close);
+  for (const relayId of [[standing.relayId], { toString: standing.relayId }, 7, null]) {
+    assert.equal(typeof parseReport({ integration: "loose", relayId, phase: "closed" }), "string");
+    assert.equal((await e.post("/api/v1/agent/ready", { integration: "loose", relayId, phase: "closed" })).status, 400);
+  }
+  assert.equal(typeof parseReport({ integration: ["loose"], relayId: "r", phase: "closed" }), "string");
+  assert.equal(typeof parseReport({ integration: "loose", relayId: "r", phase: ["listed"] }), "string");
+  assert.equal((await e.of("loose", "a")).connected.state, true, "the relay those reports tried to close still stands");
 });
 
 test("reports are bounded: identity lookups, table size, and an engine that takes none", async (t) => {
@@ -851,11 +1091,11 @@ test("reports are bounded: identity lookups, table size, and an engine that take
     catalog: null,
     envSessionId: null,
   });
-  for (let i = 0; i < READINESS.maxPerIntegration; i++) assert.ok(table.report(report(i), 1000));
-  assert.equal(table.report(report(9999), 1000), false);
-  assert.ok(table.report(report(0), 2000), "a known relay still reports");
-  assert.ok(table.report(report(1, "beta"), 2000), "another agent has its own share");
-  assert.ok(table.report(report(9999), 1000 + READINESS.ttlMs), "stale reports make room");
+  for (let i = 0; i < READINESS.maxPerIntegration; i++) assert.ok(table.report(report(i), null, 1000));
+  assert.equal(table.report(report(9999), null, 1000), false);
+  assert.ok(table.report(report(0), null, 2000), "a known relay still reports");
+  assert.ok(table.report(report(1, "beta"), null, 2000), "another agent has its own share");
+  assert.ok(table.report(report(9999), null, 1000 + READINESS.ttlMs), "stale reports make room");
 
   // An engine that takes no reports (an older one): the relay works as before and asks again only rarely.
   const delta = soloAgent("delta", { open: ["d"] });
@@ -1169,11 +1409,9 @@ test("who sees peers' readiness is the working state's own answer: a live Leader
     sessionNow: async (p) => ({ workspace: p.sessionId === "lead2" ? "ws2" : "ws" }),
     sessionsListed: async () => [],
   });
-  const sees = (sessionId: string, trust: TrustLevel, workspace = "ws") =>
-    canOfferNow(
-      claims.view(callerOf({ principal: principal("alpha", sessionId, trust, workspace), integration: "alpha", idempotencyKey: "k", args: {} } as ToolCall))
-        .designations,
-    );
+  const caller = (sessionId: string, trust: TrustLevel, workspace = "ws") =>
+    callerOf({ principal: principal("alpha", sessionId, trust, workspace), integration: "alpha", idempotencyKey: "k", args: {} } as ToolCall);
+  const sees = (sessionId: string, trust: TrustLevel, workspace = "ws") => claims.couldAct(caller(sessionId, trust, workspace), "offer");
   assert.equal(sees("lead", "corroborated"), false, "nobody is designated yet");
   claims.setSettings(P, { mode: "ask" });
   await claims.designate(P, "alpha:lead", "leader");
@@ -1192,18 +1430,35 @@ test("who sees peers' readiness is the working state's own answer: a live Leader
   assert.equal(sees("lead2", "corroborated", "ws2"), true);
   claims.setSettings("project-two", { mode: "off" });
   assert.equal(sees("lead2", "corroborated", "ws2"), false);
-  assert.equal(canOfferNow([]), false);
-  assert.equal(
-    canOfferNow([
-      {
-        actions: [
-          { action: "offer", usable: false },
-          { action: "review", usable: true },
-        ],
-      },
-    ]),
-    false,
-  );
+  assert.equal(claims.couldAct(caller("lead2", "corroborated", "ws2"), "no-such-action"), false);
+});
+
+test("asking whether a session may see peers' readiness records nothing: no sighting of the Leader, no change to any row", async (t) => {
+  const P = "project-one";
+  const db = openDb(":memory:");
+  t.after(() => db.close());
+  const claims = new WorkClaims(db, new WorkingState(db), {
+    access: new AgentAccess(db),
+    projectOf: (workspace) => (workspace === "ws" ? P : null),
+    sessionNow: async () => ({ workspace: "ws" }),
+    sessionsListed: async () => [],
+  });
+  claims.setSettings(P, { mode: "ask" });
+  await claims.designate(P, "alpha:lead", "leader");
+  const lead = callerOf({ principal: principal("alpha", "lead", "corroborated", "ws"), integration: "alpha", idempotencyKey: "k", args: {} } as ToolCall);
+  const rows = () => JSON.stringify(db.prepare("SELECT * FROM work_designations ORDER BY id").all());
+  const before = rows();
+  assert.match(before, /"seen_at":null/);
+  const changes = () => (db.prepare("SELECT total_changes() AS n").get() as { n: number }).n;
+  const written = changes();
+  for (let i = 0; i < 3; i++) assert.equal(claims.couldAct(lead, "offer"), true);
+  assert.equal(rows(), before, "the designation is as it was: never seen by a task listing");
+  assert.equal(changes(), written, "the check wrote nothing at all");
+  // A call whose transport is no longer current sees nothing, as its task listing would.
+  assert.equal(claims.couldAct({ ...lead, current: () => false }, "offer"), false);
+  // The task listing is what records a sighting, and still does.
+  claims.view(lead);
+  assert.match(rows(), /"seen_trust":"corroborated"/);
 });
 
 test("a client that listed while the engine was away is told to list again once it is back", async (t) => {

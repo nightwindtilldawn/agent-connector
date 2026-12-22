@@ -75,3 +75,16 @@ export function readinessRows(tools: SessionReadiness, now: number): ReadinessRo
 export function unattributedNote(unattributed: number): string {
   return `${count(unattributed, "connected client")} not tied to a session`;
 }
+
+/**
+ * Whether a reading is too old to stand as the current state: older than the engine keeps a report for. Ages on
+ * the page ("just now") are measured at the reading, so a reading that is kept on screen has to say when it was
+ * taken and, past this point, that it is out of date.
+ */
+export const readingStale = (readAt: number, now: number, ttlMs: number): boolean => now - readAt >= ttlMs;
+
+/** The summary as shown: a reading that is out of date keeps its words and loses its colour. */
+export function shownSummary(tools: SessionReadiness, stale: boolean): { tone: BadgeTone; label: string } {
+  const summary = readinessSummary(tools);
+  return stale ? { tone: "neutral", label: summary.label } : summary;
+}

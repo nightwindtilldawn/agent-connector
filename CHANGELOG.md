@@ -23,8 +23,9 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   tool is called. The engine ties a report to a session only through that agent's own identity check, so a
   connection shared by several Codex threads is tied to none until a thread calls a tool. For each session six
   separate answers are read when asked (supported, connected, advertised, session verified, authorized, observed
-  working), each yes, no or unknown. Evidence ends with a disconnect, a restart, a revocation or a changed tool
-  list, which the client is told about (`tools/list_changed`). `list_sessions` shows a session its own readiness
+  working), each yes, no or unknown. Where a report and a call name different sessions, the identity check that
+  succeeded last stands; presenting a grant is not a check. Evidence ends with a disconnect, a restart, a
+  revocation or a changed tool list, which the client is told about (`tools/list_changed`). `list_sessions` shows a session its own readiness
   and shows a designated Leader the answers for the sessions it can see. **Settings → Messaging → Agent tools**
   shows every open session. It is evidence only: no grant is issued and no call depends on it.
   [MCP readiness](docs/mcp-readiness.md).

@@ -53,7 +53,6 @@ import { prunePlanReports, publishPlanTool } from "./plan-reports.ts";
 import { Contact } from "./messaging/contact.ts";
 import { WorkClaims } from "./working-claims.ts";
 import { callerOf, workingStateTools } from "./working-claims-tools.ts";
-import { canOfferNow } from "./working-roles.ts";
 import { WorkGuidelines } from "./working-guidelines.ts";
 import { guidelinesTool } from "./working-guidelines-tools.ts";
 import { ledgerOwners } from "./session-hierarchy.ts";
@@ -161,9 +160,9 @@ const toolDeps = {
   integrations,
   policy: () => policy.get(),
   readiness: (sessions: ReadinessSubject[]) => readinessOf(readinessDeps, sessions),
-  // A session that could offer a task now, as the working state reads its designations for this very call (the
-  // same read list_tasks makes, with the same record that the session was seen).
-  seesPeerReadiness: (call: ToolCall) => canOfferNow(workClaims.view(callerOf(call)).designations),
+  // A session that could offer a task now: the designated write's own checks, read for this very call. A plain
+  // read: listing sessions records no sighting of the Leader and settles nothing.
+  seesPeerReadiness: (call: ToolCall) => workClaims.couldAct(callerOf(call), "offer"),
 };
 const tools = new AgentTools()
   .register(whoamiTool)

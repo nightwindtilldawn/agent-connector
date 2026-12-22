@@ -15,7 +15,7 @@
 import { createHash } from "node:crypto";
 import type { ReadinessLevel, ReadinessView, SessionReadiness } from "../api-types.ts";
 import type { AccessSubject, AgentAccess } from "./access.ts";
-import { BindLimiter, type Grants } from "./grants.ts";
+import { BindLimiter, nextIdentityCheck, type Grants } from "./grants.ts";
 import { type AgentIntegration, type CallContext, type Integrations, isUnavailable, toolAllowed } from "./integration.ts";
 import { meetsTrust, sessionKey, type AgentSessionPrincipal, type TrustLevel } from "./principal.ts";
 
@@ -30,6 +30,9 @@ export const READINESS = {
   maxRelays: 512,
   maxPerIntegration: 128,
   maxTools: 128,
+  /** Relay ids whose grant contexts are remembered, and for how long after one was last seen (a grant's lifetime). */
+  maxServed: 2048,
+  servedMs: 8 * 60 * 60_000,
 } as const;
 
 export const RELAY_PHASES = ["started", "initialized", "listed"] as const;
@@ -56,8 +59,11 @@ export interface RelayReport {
 type Attribution =
   /** Not asked yet, or dropped and due again at the next report. */
   | { kind: "pending" }
-  /** The resolver tied this relay to one session. `verifiedAt` moves only when a check confirms it again. */
-  | { kind: "session"; principal: AgentSessionPrincipal; anchor?: Record<string, unknown>; verifiedAt: number }
+  /**
+   * The resolver tied this relay to one session. `verifiedAt` and `seq` (the check's place in the order of identity
+   * checks, src/messaging/grants.ts) move only when a check confirms it again.
+   */
+  | { kind: "session"; principal: AgentSessionPrincipal; anchor?: Record<string, unknown>; verifiedAt: number; seq: number }
   /** The resolver could not: no verdict on any session. */
   | { kind: "none"; at: number };
 
@@ -67,13 +73,27 @@ interface RelayRecord extends Omit<RelayReport, "envSessionId"> {
   firstAt: number;
   reportedAt: number;
   attribution: Attribution;
-  /** The resolver's grant context for a report: the one context a handshake can speak for. */
-  contextKey: string | null;
   /**
-   * A grant on this relay was keyed to another context, so the relay serves more than the session a handshake
-   * could name. It is never attributed by handshake again: only a call says which session a shared relay serves.
+   * Moves whenever what this record is about changes (another environment value, a client that started over, a
+   * revocation, a call that named another session). An identity lookup that began before the move is discarded.
    */
+  generation: number;
+  /** The resolver's grant context for a report: the one context a handshake can speak for. Null: it gave none. */
+  contextKey: string | null;
+  /** Copied from what is remembered about the relay (Readiness.served): see there. */
   shared: boolean;
+}
+
+/**
+ * What is remembered about a relay id beyond any one report: the distinct grant contexts seen for it, from its own
+ * reports and from calls. A relay seen under more than one serves sessions a handshake cannot tell apart, so it is
+ * shared: never tied to a session by a report again, whatever becomes of its grants or its reports. Recorded when
+ * it happens, not when readiness is read.
+ */
+interface Served {
+  contexts: string[];
+  shared: boolean;
+  at: number;
 }
 
 const sessionOf = (r: RelayRecord) => (r.attribution.kind === "session" && !r.shared ? r.attribution : undefined);
@@ -88,16 +108,20 @@ const text = (v: unknown) =>
         .slice(0, 64)
     : "";
 
-/** A report from a request body, or what is wrong with it. Unknown fields are ignored; nothing is trusted. */
-export function parseReport(body: any): RelayReport | "closed" | string {
-  if (!NAME.test(body?.integration ?? "")) return "Name the integration.";
-  if (!NAME.test(body?.relayId ?? "")) return "Name the relay.";
-  if (body.phase === "closed") return "closed";
-  if (!RELAY_PHASES.includes(body.phase)) return "Unknown phase.";
+const isName = (v: unknown): v is string => typeof v === "string" && NAME.test(v);
+
+/**
+ * A report from a request body; `closed` for a relay saying its client went away; or what is wrong with it, in
+ * words. Unknown fields are ignored and nothing is trusted: every value is checked to be the type it must be.
+ */
+export function parseReport(body: any): RelayReport | { closed: true; integration: string; relayId: string } | string {
+  if (!isName(body?.integration)) return "Name the integration.";
+  if (!isName(body.relayId)) return "Name the relay.";
+  if (body.phase === "closed") return { closed: true, integration: body.integration, relayId: body.relayId };
+  if (typeof body.phase !== "string" || !(RELAY_PHASES as readonly string[]).includes(body.phase)) return "Unknown phase.";
   let tools: string[] | null = null;
   if (body.tools !== undefined && body.tools !== null) {
-    if (!Array.isArray(body.tools) || body.tools.length > READINESS.maxTools || !body.tools.every((t: unknown) => typeof t === "string" && NAME.test(t)))
-      return "Expected a short list of tool names.";
+    if (!Array.isArray(body.tools) || body.tools.length > READINESS.maxTools || !body.tools.every(isName)) return "Expected a short list of tool names.";
     tools = [...new Set<string>(body.tools)].sort();
   }
   const catalog = typeof body.catalog === "string" && DIGEST.test(body.catalog) ? body.catalog : null;
@@ -106,7 +130,7 @@ export function parseReport(body: any): RelayReport | "closed" | string {
   return {
     integration: body.integration,
     relayId: body.relayId,
-    phase: body.phase,
+    phase: body.phase as RelayPhase,
     client: name ? { name, version: text(body.client?.version) } : null,
     // A list means something only with the catalog it was read from, and only once the relay says it listed.
     tools: body.phase === "listed" && catalog ? tools : null,
@@ -125,61 +149,168 @@ const key = (integration: string, relayId: string) => `${integration}\n${relayId
 
 export class Readiness {
   private readonly relays = new Map<string, RelayRecord>();
+  private readonly served = new Map<string, Served>();
   private readonly limiter: BindLimiter;
+  private readonly clock: () => number;
 
   /**
    * Identity lookups for reports are bounded as binds are, from a budget of their own: reports can neither run
    * more lookups than binding allows nor use up what a real bind needs.
    */
-  constructor(limiter = new BindLimiter()) {
+  constructor(limiter = new BindLimiter(), clock: () => number = Date.now) {
     this.limiter = limiter;
+    this.clock = clock;
   }
 
-  /** Whether one more identity lookup may run for this relay's reports now. */
-  mayResolve(integration: string, relayId: string, now = Date.now()): boolean {
-    return this.limiter.take(integration, relayId, now).ok;
+  /** Notes a grant context seen for a relay, from a report or a call; says whether the relay is shared. */
+  private see(id: string, contextKey: string | null, now: number): boolean {
+    let memory = this.served.get(id);
+    if (!memory) {
+      if (this.served.size >= READINESS.maxServed) {
+        // Make room from what was seen longest ago; a relay known to be shared is forgotten last.
+        const oldest = [...this.served].sort(([, x], [, y]) => Number(x.shared) - Number(y.shared) || x.at - y.at)[0];
+        if (oldest) this.served.delete(oldest[0]);
+      }
+      memory = { contexts: [], shared: false, at: now };
+      this.served.set(id, memory);
+    }
+    memory.at = now;
+    if (contextKey !== null && !memory.shared && !memory.contexts.includes(contextKey)) {
+      memory.contexts.push(contextKey);
+      if (memory.contexts.length > 1) memory.shared = true;
+    }
+    return memory.shared;
   }
 
-  /** Records a relay's report. False when the table is full of relays that are all still reporting. */
-  report(input: RelayReport, now = Date.now()): RelayRecord | false {
+  /**
+   * Records a relay's report, with the resolver's grant context for it. False when the table is full of relays that
+   * are all still reporting.
+   */
+  report(input: RelayReport, contextKey: string | null = null, now = this.clock()): RelayRecord | false {
     const { envSessionId, ...kept } = input;
     const env = envSessionId === null ? null : createHash("sha256").update(envSessionId).digest("hex");
     const id = key(input.integration, input.relayId);
     const known = this.relays.get(id);
     if (known) {
-      // A different asserted session, or a client that initialized again, is a different subject: ask again.
+      // A different asserted session, or a client that started over, is a different subject: whatever was being
+      // established for the earlier one is discarded, and the question is asked again.
       const moved = known.env !== env || RELAY_PHASES.indexOf(input.phase) < RELAY_PHASES.indexOf(known.phase);
-      Object.assign(known, kept, { env, reportedAt: now });
-      if (moved && known.attribution.kind !== "pending") known.attribution = { kind: "pending" };
+      Object.assign(known, kept, { env, reportedAt: now, contextKey, shared: this.see(id, contextKey, now) });
+      if (moved) this.reset(known);
       return known;
     }
     this.sweep(now);
     const peers = [...this.relays.values()].filter((r) => r.integration === input.integration).length;
     if (this.relays.size >= READINESS.maxRelays || peers >= READINESS.maxPerIntegration) return false;
-    const record: RelayRecord = { ...kept, env, firstAt: now, reportedAt: now, attribution: { kind: "pending" }, contextKey: null, shared: false };
+    const record: RelayRecord = {
+      ...kept,
+      env,
+      firstAt: now,
+      reportedAt: now,
+      attribution: { kind: "pending" },
+      generation: 0,
+      contextKey,
+      shared: this.see(id, contextKey, now),
+    };
     this.relays.set(id, record);
     return record;
   }
 
-  /** The relay says its client went away. */
+  /** Sets aside what was established for a record, and discards any lookup still running for it. */
+  private reset(record: RelayRecord) {
+    record.generation++;
+    record.attribution = { kind: "pending" };
+  }
+
+  /**
+   * A call's identity check just succeeded (a bind, or a call's own recheck): the engine itself established which
+   * session this relay serves. Recorded when it happens, whoever reads readiness and whenever. If the relay is
+   * thereby seen under a second grant context it is shared from now on. If a report had tied the relay to another
+   * session, this later check stands: that attribution is set aside, and a lookup still running for it is
+   * discarded. An observation written by the call path, which reads nothing here.
+   */
+  called(grant: { integration: string; relayId: string; contextKey: string; principal: AgentSessionPrincipal }, now = this.clock()): void {
+    const id = key(grant.integration, grant.relayId);
+    const shared = this.see(id, grant.contextKey, now);
+    const record = this.relays.get(id);
+    if (!record) return;
+    record.shared = shared;
+    if (record.attribution.kind === "session" && sessionKey(record.attribution.principal) !== sessionKey(grant.principal)) this.reset(record);
+  }
+
+  /**
+   * Asks the integration's identity resolver whether a relay belongs to one session, from its report's own
+   * connection and environment (never from a call's `_meta`: a report has none). A relay already tied to a session
+   * is rechecked with the resolver's per-call check, which is the cheap one. The answer is applied only if the
+   * record is still about what it was about when the lookup began: reports that overlap never mix their answers.
+   * `named` is told each time a check ties the relay to a session, with that check's number.
+   */
+  async attribute(record: RelayRecord, integration: AgentIntegration, context: CallContext, named: (session: string, seq: number) => void): Promise<void> {
+    const identity = integration.identity;
+    // No grant context for a report means the resolver can't say what a report stands for: nothing is tied to it.
+    if (!identity || record.shared || record.contextKey === null) return;
+    const id = key(record.integration, record.relayId);
+    const generation = record.generation;
+    const current = (expected: Attribution) =>
+      this.relays.get(id) === record && record.generation === generation && record.attribution === expected && !record.shared;
+    const held = record.attribution;
+    if (held.kind === "session") {
+      let match: Awaited<ReturnType<typeof identity.stillMatches>>;
+      try {
+        match = await identity.stillMatches(held.principal, held.anchor, context);
+      } catch {
+        return; // couldn't tell now: the evidence ages until it is stale
+      }
+      if (!current(held)) return;
+      if (match === true) {
+        held.verifiedAt = this.clock();
+        held.seq = nextIdentityCheck();
+        named(sessionKey(held.principal), held.seq);
+        return;
+      }
+      if (isUnavailable(match)) return;
+      record.attribution = { kind: "pending" };
+    } else if (held.kind === "none" && this.clock() - held.at < READINESS.retryAttributionMs) return;
+    if (!this.limiter.take(record.integration, record.relayId, this.clock()).ok) return;
+    const asked = record.attribution;
+    let resolved: Awaited<ReturnType<typeof identity.resolve>>;
+    try {
+      resolved = await identity.resolve(context);
+    } catch {
+      return;
+    }
+    if (!current(asked)) return;
+    if (isUnavailable(resolved)) return; // no verdict: try again at the next report
+    if (!resolved.ok) {
+      record.attribution = { kind: "none", at: this.clock() };
+      return;
+    }
+    const seq = nextIdentityCheck();
+    record.attribution = { kind: "session", principal: resolved.principal, anchor: resolved.anchor, verifiedAt: this.clock(), seq };
+    named(sessionKey(resolved.principal), seq);
+  }
+
+  /** The relay says its client went away. What is remembered about the relay id stays. */
   close(integration: string, relayId: string): void {
     this.relays.delete(key(integration, relayId));
   }
 
   /** Removes every report past its lifetime; returns how many. Run with the grant sweep. */
-  sweep(now = Date.now()): number {
+  sweep(now = this.clock()): number {
     let n = 0;
     for (const [id, r] of this.relays)
       if (now - r.reportedAt >= READINESS.ttlMs) {
         this.relays.delete(id);
         n++;
       }
+    // A relay id unseen for as long as any grant could live is a relay that is gone.
+    for (const [id, memory] of this.served) if (now - memory.at >= READINESS.servedMs && !this.relays.has(id)) this.served.delete(id);
     this.limiter.sweep(now);
     return n;
   }
 
   /** The reports still within their lifetime. */
-  fresh(now = Date.now()): RelayRecord[] {
+  fresh(now = this.clock()): RelayRecord[] {
     return [...this.relays.values()].filter((r) => now - r.reportedAt < READINESS.ttlMs);
   }
 
@@ -192,11 +323,11 @@ export class Readiness {
       if (subject.kind === "integration") {
         if (r.integration === subject.integration || (r.attribution.kind === "session" && r.attribution.principal.agent === subject.integration))
           this.relays.delete(id);
-      } else if (r.attribution.kind === "session" && sessionKey(r.attribution.principal) === sessionKey(subject)) r.attribution = { kind: "pending" };
+      } else if (r.attribution.kind === "session" && sessionKey(r.attribution.principal) === sessionKey(subject)) this.reset(r);
     }
   }
 
-  /** "Reset agent access": every relay must report again, with the new key. */
+  /** "Reset agent access": every relay must report again, with the new key. Whether a relay is shared is not forgotten. */
   clear(): void {
     this.relays.clear();
   }
@@ -204,56 +335,6 @@ export class Readiness {
   get size(): number {
     return this.relays.size;
   }
-}
-
-/**
- * Asks the integration's identity resolver whether this relay belongs to one session, from the report's own
- * connection and environment (never from a call's `_meta`: a report has none). A relay already tied to a session
- * is rechecked with the resolver's per-call check, which is the cheap one. `mayResolve` bounds the full lookups
- * (Readiness.mayResolve).
- */
-export async function attribute(
-  record: RelayRecord,
-  integration: AgentIntegration,
-  context: CallContext,
-  mayResolve: () => boolean,
-  now = Date.now(),
-): Promise<void> {
-  const identity = integration.identity;
-  if (!identity) return;
-  try {
-    record.contextKey = identity.grantContextKey(context);
-  } catch {
-    record.contextKey = null;
-  }
-  if (record.shared) return;
-  const held = record.attribution;
-  if (held.kind === "session") {
-    let match: Awaited<ReturnType<typeof identity.stillMatches>>;
-    try {
-      match = await identity.stillMatches(held.principal, held.anchor, context);
-    } catch {
-      return; // couldn't tell now: the evidence ages until it is stale
-    }
-    if (record.attribution !== held) return; // revoked or replaced meanwhile
-    if (match === true) {
-      held.verifiedAt = now;
-      return;
-    }
-    if (isUnavailable(match)) return;
-    record.attribution = { kind: "pending" };
-  } else if (held.kind === "none" && now - held.at < READINESS.retryAttributionMs) return;
-  if (!mayResolve()) return;
-  const asked = record.attribution;
-  let resolved: Awaited<ReturnType<typeof identity.resolve>>;
-  try {
-    resolved = await identity.resolve(context);
-  } catch {
-    return;
-  }
-  if (record.attribution !== asked) return;
-  if (isUnavailable(resolved)) return; // no verdict: try again at the next report
-  record.attribution = resolved.ok ? { kind: "session", principal: resolved.principal, anchor: resolved.anchor, verifiedAt: now } : { kind: "none", at: now };
 }
 
 export interface ReadinessDeps {
@@ -283,24 +364,13 @@ const RANK: TrustLevel[] = ["routing", "corroborated", "verified"];
 export async function readinessOf(deps: ReadinessDeps, sessions: ReadinessSubject[], now = Date.now()): Promise<Map<string, SessionReadiness>> {
   const relays = deps.readiness.fresh(now);
   const grants = deps.grants.live(now);
-  // The resolver keys a grant by the context of its call. A relay with a grant under any context other than the
-  // one its own reports have serves sessions a handshake cannot tell apart: it is shared, now and from here on.
-  for (const r of relays) {
-    const contexts = new Set(grants.filter((g) => g.relayId === r.relayId && g.integration === r.integration).map((g) => g.contextKey));
-    if (contexts.size > 1 || [...contexts].some((c) => c !== r.contextKey)) r.shared = true;
-  }
-  // One client can move from one session to the next on the same relay. A handshake and a call are both the
-  // resolver's own check, so where they name different sessions the later check stands and the earlier is set
-  // aside: the old session shows no evidence, though its grant lasts until its next call or its expiry.
+  // Nothing is reconciled here. Whether a relay is shared, and which of a report and a call was the later check, were
+  // recorded when they happened (Readiness.called, Readiness.attribute, Grants.supersede): a grant that a later
+  // check superseded is not among `grants`, and an attribution a later call contradicted is no longer held.
   const namedBy = new Map<RelayRecord, Extract<Attribution, { kind: "session" }>>();
-  const superseded = new Set<(typeof grants)[number]>();
   for (const r of relays) {
     const named = sessionOf(r);
-    if (!named || now - named.verifiedAt >= READINESS.ttlMs) continue;
-    const others = grants.filter((g) => g.relayId === r.relayId && g.integration === r.integration && sessionKey(g.principal) !== sessionKey(named.principal));
-    if (others.some((g) => g.usedAt > named.verifiedAt)) continue;
-    namedBy.set(r, named);
-    for (const g of others) superseded.add(g);
+    if (named && now - named.verifiedAt < READINESS.ttlMs) namedBy.set(r, named);
   }
   const catalogs = new Map<string, { names: Set<string>; digest: string; tools: ReturnType<ReadinessDeps["catalog"]> }>();
   const catalogOf = (i: AgentIntegration) => {
@@ -322,7 +392,7 @@ export async function readinessOf(deps: ReadinessDeps, sessions: ReadinessSubjec
       const named = namedBy.get(r);
       return !!named && sessionKey(named.principal) === id;
     });
-    const mine = grants.filter((g) => sessionKey(g.principal) === id && !superseded.has(g));
+    const mine = grants.filter((g) => sessionKey(g.principal) === id);
     const byCall = relays.filter((r) => !byHandshake.includes(r) && mine.some((g) => g.relayId === r.relayId && g.integration === r.integration));
     const tied = [...byHandshake, ...byCall];
     const unattributedRelays = relays.filter((r) => r.integration === s.agent && r.phase !== "started" && !tied.includes(r) && !namedBy.get(r)).length;
@@ -354,7 +424,7 @@ export async function readinessOf(deps: ReadinessDeps, sessions: ReadinessSubjec
     const sessionVerified: SessionReadiness["sessionVerified"] = byHandshake.length
       ? { state: true, by: "handshake", trust, at: Math.max(...named.map((a) => a.verifiedAt)) }
       : mine.length
-        ? { state: true, by: "call", trust, at: Math.max(...mine.map((g) => g.usedAt)) }
+        ? { state: true, by: "call", trust, at: Math.max(...mine.map((g) => g.verifiedAt)) }
         : unknown("No current evidence ties a relay to this session.");
 
     out.set(id, {

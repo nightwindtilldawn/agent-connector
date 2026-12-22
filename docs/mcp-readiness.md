@@ -21,8 +21,11 @@ engine how far that client's startup got:
 
 Each report carries the whole current state, so a lost one is corrected by the next. The relay repeats its report
 every 30 seconds (the engine names the interval). A report is one request with a 5 second limit, sent beside the
-client's own requests and never ahead of them. The last one, `closed`, has 1.5 seconds. An engine that is down, or
-older and without the route, changes nothing for the client.
+client's own requests and never ahead of them. An engine that is down, or older and without the route, changes
+nothing for the client.
+
+A relay that is closing leaves within one short deadline. Its heartbeat stops, a report still in flight is
+abandoned at once and not tried again, and the last report, `closed`, is one attempt with 1.5 seconds.
 
 Reports go to `POST /api/v1/agent/ready` with the agent key. The answer holds only `ok`, the heartbeat interval and
 the digest of the current tool list: no grant, no identity, no session.
@@ -39,9 +42,12 @@ because a report has none.
 - **One relay for several sessions** (Codex threads): the resolver names a thread only from a call's `_meta`, so it
   refuses a report. The relay stays **unattributed**. It says nothing about any thread. A thread shows evidence
   only once it calls a tool itself, through its own grant.
-- **A relay seen serving another context**: if a grant on a relay is keyed to a context other than the one its
-  reports have (the resolver's `grantContextKey`), the relay is shared. It is never tied to a session by a report
-  again, even after that grant ends.
+- **A relay seen serving another context**: the engine remembers, per relay, the grant contexts it has seen for it
+  (the resolver's `grantContextKey`), from its reports and from its calls. The moment a second one is seen, the
+  relay is shared. This is recorded when the bind or call happens, whether or not anyone reads readiness, and it is
+  kept apart from reports and grants: the relay is never tied to a session by a report again, after that grant
+  ends, after its reports expire and after "Reset agent access". It is forgotten when the engine restarts, or eight
+  hours (a grant's longest life) after the relay was last heard from.
 
 A resolver may also decline to name a session from a report (one that identifies a session only during an active
 turn, for example). Its relay then stays unattributed at startup and while idle. Readiness never relaxes such a
@@ -51,8 +57,27 @@ The value a client puts in the relay's environment to name its session can be pr
 handed to the resolver and not kept: the table holds only a digest, to notice that it changed, and no view, tool
 answer or log shows it.
 
-When a report and a call name different sessions on the same relay (a client that moved to a new session, as after
-`/clear`), the later check stands and the earlier one stops counting.
+### Which check stands
+
+A report and a call can name different sessions on the same relay (a client that moved to a new session, as after
+`/clear`). The later check stands and the earlier one stops counting. "Later" means the order in which identity
+checks **succeeded**, counted by the engine (`nextIdentityCheck`, `src/messaging/grants.ts`). It is never a clock
+reading, and never the time a grant was presented:
+
+- A check counts when the resolver confirms a session: a bind, a call's own recheck, or a report's lookup or
+  recheck. A call that presents a grant and is then refused, or can't be checked right now, confirms nothing and
+  changes nothing.
+- When a report's check ties a relay to a session, that relay's grants for other sessions are marked superseded.
+  The mark stays for the rest of each grant's life, whatever happens to the report afterwards (closed, expired,
+  swept, reset). Such a grant is evidence again only when a later call under it passes its own identity check.
+  The mark is read by readiness alone. The grant is not ended, and its next call is decided exactly as before.
+- When a call's check names a session other than the one a report named, the report's attribution is dropped at
+  that moment and established again at the next report.
+
+Each report's lookup is tied to what the relay's record was about when the lookup began. A report with another
+environment value, a client that started over, a revocation or a contradicting call moves the record on, and an
+answer that arrives for the earlier state is discarded. Two reports that overlap can therefore complete in either
+order: only the lookup made for the relay's latest state names its session.
 
 Identity lookups for reports have their own rate limit, with the same numbers as binding. Reports can't run more
 lookups than binding allows, and they can't use up what a real bind needs.
@@ -95,7 +120,9 @@ evidence for any answer.
 | The tool list changes | `advertised` is unknown until the client lists again. The relay's next report learns the new digest and sends MCP `notifications/tools/list_changed` once. |
 | The client listed while the engine was away | It was given no tools. The relay's first report after the engine returns sends `list_changed` once, so the client asks again. |
 | The session ends or is hidden | `authorized` is no at the next read. |
-| The client moves to another session | The next report moves the evidence. The old session shows none. |
+| The client moves to another session | The next report moves the evidence. The old session shows none for the rest of its grant's life, unless a later call under that grant passes its identity check. |
+| A call is refused, or can't be checked now | Nothing moves. Presenting a grant is not evidence. |
+| A second grant context is seen on a relay | The relay is shared from that moment and is never tied to a session by a report again. |
 | A grant goes idle or expires | `observedWorking` and call-based identity end with it. |
 
 A heartbeat renews a report. It never renews or uses a grant.
@@ -104,12 +131,16 @@ A heartbeat renews a report. It never renews or uses a grant.
 
 - **`list_sessions`.** Each caller sees its own session's readiness in full, under `tools`. A session sees other
   sessions' readiness only when the working state says it could offer a task on this very call: a live Leader
-  designation in a project where agents are on, at the trust offering needs (`canOfferNow`,
-  `src/working-roles.ts`). It then sees the six answers alone for each session it could already see. Readiness
-  never changes which sessions are listed or whether one can receive a message.
+  designation in a project where agents are on, at the trust offering needs (`WorkClaims.couldAct`,
+  `src/working-claims.ts`, which makes the designated write's own checks). That question is a plain read. It
+  records no sighting of the Leader, settles nothing and computes no board: `list_sessions` still changes nothing.
+  The session then sees the six answers alone for each session it could already see. Readiness never changes
+  which sessions are listed or whether one can receive a message.
 - **Workbench.** Settings → Messaging → Agent tools lists every open session with one state and the six answers,
   and names agents whose clients serve several sessions. It reads `GET /api/v1/messaging/readiness`, a Workbench
-  route: no agent, hook or relay credential reaches it.
+  route: no agent, hook or relay credential reaches it. The page shows one reading and says when it was taken.
+  Ages such as "just now" are measured at that reading. Once the reading is older than a report's life (90
+  seconds) the page says it is out of date and drops the colour from each state until it is refreshed.
 
 ## What it never does
 
@@ -131,11 +162,13 @@ A heartbeat renews a report. It never renews or uses a grant.
 | Which tools | `AgentIntegration.tools`, `toolAllowed` and the tool list route's own filter (`listedTools`) |
 | Authorized | `AgentAccess.check`, `SessionSource.eligibility`, `meetsTrust` |
 | Observed working | `Grants`: a live grant's last completed call |
-| Who may see peers | Shared Working State designations (`WorkClaims.view`) |
+| Who may see peers | Shared Working State designations (`WorkClaims.couldAct`: the designated write's checks, as a read) |
 | Discovery | `SessionView` and `list_sessions`; the Workbench messaging routes |
 
 One thing is new: a bounded in-memory table of relay reports (`Readiness`), kept beside `Grants` and swept with
-them. It holds at most 512 relays, 128 per agent.
+them. It holds at most 512 relays, 128 per agent, and remembers the grant contexts of at most 2,048 relay ids. A
+grant also carries two notes for readiness: when its identity was last confirmed, and whether a later check
+superseded it. Neither is read by anything that decides a call.
 
 The Provider Capability Registry is not written to. It is a persistent, append-only record of provider facts such
 as plans and installations. Readiness is per session, lasts seconds and must be forgotten on restart, so storing it
@@ -153,6 +186,8 @@ relay of its own reports through `RelayClient.ready` or `reportReadiness`. No ru
   that knew one could report under it. The worst result is a wrong display for a session until its relay's next
   report or its next call: no grant, tool or permission changes.
 - A client that is killed without closing its relay's input shows as connected for up to 90 seconds.
+- Whether a relay is shared is remembered for 2,048 relay ids. Past that, the one heard from longest ago is
+  forgotten first, and relays known to be shared last.
 - Grok's HTTP relay is stateless and sends no reports. Its sessions show evidence only from calls.
 - Threads behind a shared relay are unknown until each calls a tool. That is deliberate: a report can't say which
   thread it is for.

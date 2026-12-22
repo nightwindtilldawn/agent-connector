@@ -115,7 +115,7 @@ export class RelayClient {
 
   private async request(
     path: string,
-    init: { method: string; body?: unknown; grants?: boolean; timeoutMs?: number; memory?: boolean },
+    init: { method: string; body?: unknown; grants?: boolean; timeoutMs?: number; memory?: boolean; signal?: AbortSignal; once?: boolean },
     retried = false,
   ): Promise<{ status: number; body: any }> {
     let engine: Engine;
@@ -136,7 +136,7 @@ export class RelayClient {
           ...(init.grants ? { "x-agent-grants": [...this.grants.values()].reverse().join(",") } : {}),
         },
         body: init.body === undefined ? undefined : JSON.stringify(init.body),
-        signal: AbortSignal.timeout(init.timeoutMs ?? 60_000),
+        signal: init.signal ? AbortSignal.any([init.signal, AbortSignal.timeout(init.timeoutMs ?? 60_000)]) : AbortSignal.timeout(init.timeoutMs ?? 60_000),
       });
       // A connection lost while the body is read throws to the same-key retry below; only a malformed body reads as {}.
       const text = await res.text();
@@ -147,10 +147,11 @@ export class RelayClient {
         body = {};
       }
       // A restarted engine has a new key or address: look again once.
-      if (res.status === 403 && /agent key/.test(String(body?.error)) && !retried) return this.request(path, init, true);
+      if (res.status === 403 && /agent key/.test(String(body?.error)) && !retried && !init.once) return this.request(path, init, true);
       return { status: res.status, body };
     } catch (error) {
-      if (!retried) return this.request(path, init, true);
+      // Not after the caller gave up (a relay that is closing), and not for a request that gets one attempt.
+      if (!retried && !init.once && !init.signal?.aborted) return this.request(path, init, true);
       return { status: 503, body: { error: `Agent Connector can't be reached: ${(error as Error).message}` } };
     }
   }
@@ -169,7 +170,11 @@ export class RelayClient {
    * doesn't take reports, changes nothing for the client. Returns when to report next, and whether the engine's
    * tool list is no longer the one this relay advertised.
    */
-  async ready(phase: RelayPhase | "closed", client?: { name?: string; version?: string }): Promise<{ nextMs: number | null; listChanged: boolean }> {
+  async ready(
+    phase: RelayPhase | "closed",
+    client?: { name?: string; version?: string },
+    signal?: AbortSignal,
+  ): Promise<{ nextMs: number | null; listChanged: boolean }> {
     const body = {
       integration: this.options.client,
       relayId: this.relayId,
@@ -178,7 +183,12 @@ export class RelayClient {
       ...(client?.name && { client: { name: client.name, version: client.version ?? "" } }),
       ...(phase === "listed" && this.advertised && { tools: this.advertised.names, catalog: this.advertised.catalog }),
     };
-    const r = await this.request("/api/v1/agent/ready", { method: "POST", body, timeoutMs: phase === "closed" ? CLOSED_REPORT_MS : REPORT_MS });
+    // The last report is one attempt with a short limit: it is all that stands between a closed client and the
+    // relay's exit. The others may look for a restarted engine once, and stop at once when the relay closes.
+    const r = await this.request(
+      "/api/v1/agent/ready",
+      phase === "closed" ? { method: "POST", body, timeoutMs: CLOSED_REPORT_MS, once: true } : { method: "POST", body, timeoutMs: REPORT_MS, signal },
+    );
     if (r.status === 200) {
       const asked = Number(r.body?.heartbeatMs);
       const nextMs = Number.isFinite(asked) && asked > 0 ? Math.min(HEARTBEAT_MS.max, Math.max(HEARTBEAT_MS.min, asked)) : HEARTBEAT_MS.default;
@@ -271,11 +281,13 @@ export function reportReadiness(client: RelayClient, server: Pick<Server, "getCl
   /** Whether the client was already told that the list it last asked for is out of date. */
   let told = false;
   let closing: Promise<void> | undefined;
+  /** Ends whatever report is in flight when the relay closes. */
+  const leaving = new AbortController();
   async function send() {
     let nextMs: number | null = null;
     do {
       dirty = false;
-      const result = await client.ready(phase, server.getClientVersion());
+      const result = await client.ready(phase, server.getClientVersion(), leaving.signal);
       if (closed) return;
       nextMs = result.nextMs;
       if (result.listChanged && !told) {
@@ -311,11 +323,15 @@ export function reportReadiness(client: RelayClient, server: Pick<Server, "getCl
       if (next === "listed") told = false; // the client just asked: what it holds is a new listing
       return report();
     },
-    /** Says the client went away; a second call waits for the first. */
+    /**
+     * Says the client went away, within one short deadline: the heartbeat stops, a report in flight is abandoned
+     * rather than waited for, and the last report is tried once. A second call waits for the first.
+     */
     close() {
       closing ??= (async () => {
         closed = true;
         clearTimeout(timer);
+        leaving.abort();
         await running;
         await client.ready("closed");
       })();

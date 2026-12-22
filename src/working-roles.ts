@@ -47,14 +47,6 @@ const ROLES: readonly RoleTemplate[] = [
 ];
 
 /**
- * Whether any of a caller's designations lets it offer work now, read from the working state's own answer for that
- * call (WorkClaims.view): the project's mode, the session's access, the designation's scope and the trust "offer"
- * needs are all in `usable` already. Used to decide what a session is shown, never what it may do.
- */
-export const canOfferNow = (designations: ReadonlyArray<{ actions: ReadonlyArray<{ action: string; usable: boolean }> }>): boolean =>
-  designations.some((d) => d.actions.some((a) => a.action === "offer" && a.usable));
-
-/**
  * Whether an action has one holder in a project belongs to the action, not to a role's name: every role that grants
  * an action, in this registry and among those a ledger ever recorded, carries the same exclusive flag as every other
  * role that grants it. So "one leader" means one session that may offer, whatever its role is called, and a role can't

@@ -3,14 +3,19 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ReadinessView } from "../../src/api-types.ts";
 import { messaging } from "./api.ts";
-import { readinessRows, readinessSummary, unattributedNote } from "./readiness-view.ts";
+import { readinessRows, readingStale, shownSummary, unattributedNote } from "./readiness-view.ts";
 import { providerName } from "./settingsParts.tsx";
 import { Badge, Button, Disclosure, EmptyState, Identity, Notice, SettingsGroup, StatusItem, StatusList } from "./ui/index.ts";
+
+const clock = (at: number | null) => (at === null ? "" : new Date(at).toLocaleTimeString());
 
 export function ReadinessPage() {
   const [view, setView] = useState<ReadinessView | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // When this page took the reading it shows, by this window's clock, and whether that is now too long ago.
+  const [readAt, setReadAt] = useState<number | null>(null);
+  const [stale, setStale] = useState(false);
   // Reads are numbered: an older answer never replaces a newer one.
   const latest = useRef(0);
   const load = useCallback(async () => {
@@ -20,6 +25,8 @@ export function ReadinessPage() {
       const next = await messaging.get<ReadinessView>("readiness");
       if (mine !== latest.current) return;
       setView(next);
+      setReadAt(Date.now());
+      setStale(false);
       setFailed(null);
     } catch (e) {
       if (mine === latest.current) setFailed((e as Error).message);
@@ -30,6 +37,17 @@ export function ReadinessPage() {
   useEffect(() => {
     void load();
   }, [load]);
+  // A reading left on screen goes out of date: say so once the engine itself would no longer count its reports.
+  useEffect(() => {
+    if (!view || readAt === null) return;
+    const left = readAt + view.ttlMs - Date.now();
+    if (readingStale(readAt, Date.now(), view.ttlMs)) {
+      setStale(true);
+      return;
+    }
+    const timer = window.setTimeout(() => setStale(true), left);
+    return () => clearTimeout(timer);
+  }, [view, readAt]);
 
   const refresh = (
     <Button size="sm" busy={busy} onClick={() => void load()}>
@@ -44,6 +62,11 @@ export function ReadinessPage() {
           {failed}
         </Notice>
       )}
+      {view && stale && (
+        <Notice tone="info" title="This reading is out of date">
+          It was taken at {clock(readAt)} and no longer shows the current state. Refresh tool status to read it again.
+        </Notice>
+      )}
       {view && view.unread.length > 0 && (
         <Notice tone="warning" live={false}>
           {view.unread.map(providerName).join(", ")}: the session list couldn't be read now, so its sessions aren't shown.
@@ -52,7 +75,12 @@ export function ReadinessPage() {
       <SettingsGroup
         id="ms-tools"
         title="Agent Connector tools"
-        help="What each open session's client reported when it started, without asking the agent. This shows what is known; it gives no access and takes none away."
+        help={
+          <>
+            What each open session's client reported when it started, without asking the agent. This shows what is known; it gives no access and takes none
+            away.{readAt !== null && ` As read at ${clock(readAt)}.`}
+          </>
+        }
         actions={refresh}
       >
         {!view && !failed && (
@@ -64,7 +92,7 @@ export function ReadinessPage() {
         {view && view.sessions.length > 0 && (
           <ul className="ms-list">
             {view.sessions.map((s) => {
-              const summary = readinessSummary(s.tools);
+              const summary = shownSummary(s.tools, stale);
               return (
                 <li key={s.id} className="ms-item ms-item-block">
                   <div className="ms-item-row">

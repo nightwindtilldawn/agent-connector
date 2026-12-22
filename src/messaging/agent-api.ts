@@ -41,7 +41,7 @@ import {
 import { keyMatches } from "./agent-key.ts";
 import type { Messenger } from "./messenger.ts";
 import { meetsTrust, sessionKey, type AgentSessionPrincipal } from "./principal.ts";
-import { attribute, catalogDigest, parseReport, READINESS, type Readiness } from "./readiness.ts";
+import { catalogDigest, parseReport, READINESS, type Readiness } from "./readiness.ts";
 
 export interface AgentApiDeps {
   integrations: Integrations;
@@ -203,6 +203,8 @@ async function bindOnce(
   if (!issued.ok && issued.kind === "reset")
     return unavailableAnswer({ ok: false, unavailable: true, reason: issued.reason, retryAfterMs: issued.retryAfterMs });
   if (!issued.ok) return { status: 429, body: { error: issued.reason, capacity: true, retryAfterMs: issued.retryAfterMs }, retryAfterMs: issued.retryAfterMs };
+  // The identity check a bind makes just succeeded: noted for readiness (an observation; nothing reads it to allow a call).
+  deps.readiness?.called(issued.grant);
   console.log(`[agent] bound a ${integration.id} relay to ${sessionKey(principal).slice(0, 20)} (${principal.trust})`);
   // contextKey lets the relay hold one grant per context, replacing the one this replaced.
   return { status: 200, body: { grant: issued.grant.token, contextKey, principal } };
@@ -246,24 +248,31 @@ export async function handleAgentApi(req: IncomingMessage, res: ServerResponse, 
         json(res, 404, { error: "Readiness reports aren't taken here." });
         return true;
       }
-      const body = await deps.readBody(req);
-      const report = parseReport(body);
-      // Only the integrations that take part in messaging: the private memory transport reports nothing.
-      const integration = typeof body?.integration === "string" ? integrations.get(body.integration) : undefined;
-      if (typeof report === "string" && report !== "closed") {
+      const report = parseReport(await deps.readBody(req));
+      if (typeof report === "string") {
         json(res, 400, { error: report });
         return true;
       }
-      if (!integration?.identity) {
+      // Only the integrations that take part in messaging: the private memory transport reports nothing.
+      const integration = integrations.get(report.integration);
+      const identity = integration?.identity;
+      if (!integration || !identity) {
         json(res, 400, { error: "No readiness is kept for this integration." });
         return true;
       }
-      if (report === "closed") {
-        readiness.close(body.integration, body.relayId);
+      if ("closed" in report) {
+        readiness.close(report.integration, report.relayId);
         json(res, 200, { ok: true });
         return true;
       }
-      const record = readiness.report(report);
+      // A report carries no `_meta`: only the relay's own connection and environment can name a session. The same
+      // resolver a bind uses decides, under a rate limit of the reports' own. It issues nothing and admits nothing.
+      const context = contextOf(req, { integration: report.integration, envSessionId: report.envSessionId ?? undefined });
+      let contextKey: string | null = null;
+      try {
+        if (typeof context !== "string") contextKey = identity.grantContextKey(context);
+      } catch {}
+      const record = readiness.report(report, contextKey);
       if (!record) {
         send(res, json, {
           status: 429,
@@ -272,10 +281,10 @@ export async function handleAgentApi(req: IncomingMessage, res: ServerResponse, 
         });
         return true;
       }
-      // A report carries no `_meta`: only the relay's own connection and environment can name a session. The same
-      // resolver a bind uses decides, under a rate limit of the reports' own. It issues nothing and admits nothing.
-      const context = contextOf(req, { integration: report.integration, envSessionId: report.envSessionId ?? undefined });
-      if (typeof context !== "string") await attribute(record, integration, context, () => readiness.mayResolve(integration.id, report.relayId));
+      // A check that ties the relay to a session is later than any grant the relay holds for another session:
+      // those grants stop counting as evidence (they still allow whatever they allowed).
+      if (typeof context !== "string")
+        await readiness.attribute(record, integration, context, (session, seq) => grants.supersede(integration.id, report.relayId, session, seq));
       // The current list's digest lets the relay tell its client when the list it advertised is no longer current.
       json(res, 200, { ok: true, heartbeatMs: READINESS.heartbeatMs, catalog: catalogDigest(listedTools(tools, integrations, integration, privateMemory)) });
       return true;
@@ -408,6 +417,9 @@ export async function handleAgentApi(req: IncomingMessage, res: ServerResponse, 
         json(res, 401, { error: "bind", reason: "This call doesn't belong to the session its grant was issued for." });
         return true;
       }
+      // This call's identity check succeeded: noted for readiness, which orders evidence by checks that succeeded,
+      // never by when a grant was presented. An observation: what follows decides the call exactly as before.
+      if (grants.observeVerified(grant) !== undefined) deps.readiness?.called(grant);
       if (sessionBinding && !(await identity.acceptsSessionBinding?.(grant.principal, context, grant.anchor))) {
         tool.unverifiedBinding?.(sessionBinding);
         json(res, 403, { error: "Project memory requires an unambiguous session binding." });

@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { SessionReadiness } from "../src/api-types.ts";
-import { ago, readinessRows, readinessSummary, unattributedNote } from "../web/src/readiness-view.ts";
+import { ago, readinessRows, readinessSummary, readingStale, shownSummary, unattributedNote } from "../web/src/readiness-view.ts";
 
 const NOW = 1_800_000_000_000;
 const unknown = (reason: string) => ({ state: "unknown" as const, reason });
@@ -105,4 +105,14 @@ test("ages and shared connections read plainly", () => {
   assert.equal(ago(NOW - 3 * 3_600_000, NOW), "3 h ago");
   assert.equal(unattributedNote(1), "1 connected client not tied to a session");
   assert.equal(unattributedNote(3), "3 connected clients not tied to a session");
+});
+
+test("a reading left on screen goes out of date and stops claiming a current state", () => {
+  assert.equal(readingStale(NOW, NOW + 89_999, 90_000), false);
+  assert.equal(readingStale(NOW, NOW + 90_000, 90_000), true);
+  const working = { ...loaded(), observedWorking: { state: true as const, at: NOW, tool: "whoami" } };
+  assert.deepEqual(shownSummary(working, false), { tone: "success", label: "Working" });
+  // The words stay, so the page still says what was read; the colour that says "this is so now" goes.
+  assert.deepEqual(shownSummary(working, true), { tone: "neutral", label: "Working" });
+  assert.deepEqual(shownSummary({ ...loaded(), connected: { state: false } }, true), { tone: "neutral", label: "Not connected" });
 });
