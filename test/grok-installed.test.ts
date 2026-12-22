@@ -82,7 +82,7 @@ test("no environment or legacy launcher selection enables installed discovery, b
       selection.workspace,
       identity.model,
     );
-    await assert.rejects(pipes.open({ key, signal: new AbortController().signal, current: fail, disconnected: fail }), /disabled/);
+    await assert.rejects(pipes.open({ key, signal: new AbortController().signal, promptWindowMs: 30_000, current: fail, disconnected: fail }), /disabled/);
     await pipes.stop();
   }
 });

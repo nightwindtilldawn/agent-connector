@@ -9,7 +9,15 @@ import { config } from "../src/config.ts";
 import { openDb } from "../src/db.ts";
 import { Engine } from "../src/engine.ts";
 import { grokLaunchers } from "../src/grok-profiles.ts";
-import { operations, trialPrompt, trialConfig } from "../src/grok-native-policy.ts";
+import { operations, trialPrompt, trialConfig, releaseProfile, releaseQualified } from "../src/grok-native-policy.ts";
+import { installedGrokLauncher } from "../src/grok-installed.ts";
+import { profileQuery } from "../src/execution-profile.ts";
+import type { NativeConversation } from "../src/native-session.ts";
+import { LaunchSlot, type SessionLauncher } from "../src/session-launcher.ts";
+import { LimitStore } from "../src/session-limits.ts";
+import { DEFAULT_POLICY } from "../src/messaging/policy.ts";
+import { sendMessageTool } from "../src/messaging/messaging-tools.ts";
+import { SessionView } from "../src/messaging/session-view.ts";
 import { AgentAccess } from "../src/messaging/access.ts";
 import { AgentTools } from "../src/messaging/agent-tools.ts";
 import { BindLimiter, Grants } from "../src/messaging/grants.ts";
@@ -85,16 +93,29 @@ async function setup(t: TestContext, mode: string) {
     reviewer: "fixture",
     results: Object.fromEntries(operations.map((op) => [op, { passed: true, evidence: "fixture-" + op }])),
   });
-  const integrations = new Integrations({ billing: new Billing(db) }).register(grokIntegration(() => undefined, config.grokHome)),
+  const integrations = new Integrations({ billing: new Billing(db), ownerOf: () => undefined }).register(grokIntegration(() => undefined, config.grokHome)),
     requests = new Requests(),
     engine = new Engine(db, []);
   const projects = new Projects(db),
     access = new AgentAccess(db);
+  const registry = new Registry(db);
+  const messagingPolicy = () => ({ ...DEFAULT_POLICY, enabled: true, firstContactApproval: true });
+  const messenger = new Messenger(db, integrations, { projects, access, policy: messagingPolicy });
+  const tools = new AgentTools().register(
+    sendMessageTool({ messenger, integrations, view: new SessionView(integrations, projects, access), policy: messagingPolicy }),
+  );
+  let extra: SessionLauncher | undefined;
+  let settingsPreview: SessionLauncher | undefined;
+  const store = new LimitStore(join(dataDir, "session-limits.json"));
   const { isolated, local, releases } = await grokLaunchers(
     { db, access, executable: installation, integrations, requests, dataDir, changed: () => engine.emit("change") },
-    new Registry(db),
+    registry,
   );
   const port = await freePort();
+  if (mode === "collaboration") {
+    writeFileSync(join(dataDir, "server.json"), JSON.stringify({ pid: process.pid, port }));
+    writeFileSync(join(dataDir, "agent-key"), "a".repeat(48));
+  }
   const server = startServer({
     db,
     engine,
@@ -103,21 +124,22 @@ async function setup(t: TestContext, mode: string) {
     port,
     dataDir,
     webDir: join(root, "empty-web"),
-    nativeReleases: releases,
+    nativeReleases: { ...releases, active: () => settingsPreview ?? releases.active() },
     launchers: [isolated, local],
     instance: WORKBENCH_INSTANCE,
     workbenchKey: WORKBENCH_KEY,
     messaging: {
       agentKey: () => "a".repeat(48),
-      tools: new AgentTools(),
+      tools,
       projects,
       access,
       grants: new Grants(),
       bindLimiter: new BindLimiter(),
-      messenger: new Messenger(db, integrations, { projects, access }),
+      messenger,
     },
   });
   shutdown = async () => {
+    await extra?.shutdown();
     server.closeAllConnections();
     await new Promise<void>((resolve) => server.close(() => resolve()));
     await releases.active()?.shutdown();
@@ -172,8 +194,379 @@ async function setup(t: TestContext, mode: string) {
     await request(launch + "/release", { id: null, revision: releases.revision });
     assert.equal((await request(launch)).releases.choices[0].qualified, false);
   }
-  return { request, start, events, close };
+  // Only this fixture supplies a follow-up binding. The production release
+  // catalog, startup parameters and desktop selector stay trial-only.
+  async function next(kind: NativeConversation, duration = { sessionMs: 90_000, windowMs: 45_000 }, beforeOpen?: () => void) {
+    await request(launch + "/release", { revision: (await request(launch)).releases.revision, id: null });
+    await request(launch + "/release", { revision: (await request(launch)).releases.revision, id: candidate.id, conversation: kind }, 409);
+    const release = candidate.release;
+    const context = { mode: kind, requests, dataDir };
+    const prepare = () =>
+      installedGrokLauncher({ db, registry, integrations, slot: new LaunchSlot(), changed: () => engine.emit("change") }, release, () => true, context);
+    await assert.rejects(prepare(), /not qualified/);
+    const { descriptor } = releaseProfile(release, kind);
+    const qualify = (op: (typeof operations)[number] | "collaboration", value = true) =>
+      registry.observe({
+        ...profileQuery(descriptor, op),
+        value,
+        source: { kind: "qualification", id: "native-review/1", locator: "offline" },
+        validUntil: release.expires,
+        evidence: "fixture-" + op,
+      });
+    for (const op of operations) qualify(op);
+    const collaboration = kind === "collaboration";
+    if (collaboration) {
+      await assert.rejects(prepare(), /not qualified/);
+      qualify("collaboration");
+    }
+    assert.equal(releaseQualified(registry, release, kind === "owner" ? "coding" : "owner"), false);
+    const { launcher } = await prepare();
+    extra = launcher;
+    await request(launch, { id: launcher.info.id, action: "open", workspace, confirmHostedStart: true }, 404);
+    // Temporarily expose only the synthetic launcher to the desktop settings route.
+    settingsPreview = launcher;
+    const settings = { id: launcher.info.id, limits: duration };
+    const path = launch + "/limits";
+    assert.equal(launcher.view(false).duration, undefined);
+    assert.deepEqual(launcher.view(true).duration?.values, { sessionMs: 60_000, windowMs: 30_000 });
+    await request(path, settings);
+    assert.deepEqual(launcher.view(true).duration?.values, duration);
+    settingsPreview = undefined;
+    const revision = () => launcher.view(true).profile!.revision!;
+    const consent = (peers: boolean, recovery = false) =>
+      launcher.decide({ revision: revision(), accept: true, options: { collaboration: peers, gracefulRecovery: recovery, crashRecovery: false } });
+    await assert.rejects(launcher.open(workspace, revision()));
+    await assert.rejects(consent(!collaboration));
+    await assert.rejects(consent(collaboration, true));
+    await consent(collaboration);
+    beforeOpen?.();
+    const key = await launcher.open(workspace, revision());
+    assert.equal(launcher.view(true).duration?.editable, false);
+    assert.ok(launcher.setLimits(duration));
+    const id = key.slice(key.indexOf(":") + 1);
+    const session = "/api/sessions/" + encodeURIComponent(key);
+    const send = (text: string, status = 200) => request(session + "/reply", { text }, status);
+    const history = async () => (await request(session + "/conversation")).map((m: { text: string }) => m.text);
+    const route = integrations.get("grok-acp")!;
+    assert.equal(!!route.delivery, collaboration);
+    assert.equal(!!route.identity, collaboration);
+    assert.equal(!!route.sessions, collaboration);
+    return { launcher, revision, route, send, history, session, id, key, qualify };
+  }
+  async function pairedBrowser() {
+    const { code } = await request("/api/v1/workbench/pair-codes", {});
+    const bind = "b".repeat(64);
+    const headers = { origin, "content-type": "application/json" };
+    const pair = await fetch(origin + "/api/v1/workbench/pair", { method: "POST", headers, body: JSON.stringify({ code, bind }) });
+    assert.equal(pair.status, 200);
+    const cookie = pair.headers.get("set-cookie")!.split(";")[0];
+    return (path: string, body?: object) =>
+      fetch(origin + path, { headers: { ...headers, cookie, "x-workbench-bind": bind }, ...(body && { method: "POST", body: JSON.stringify(body) }) });
+  }
+  return {
+    request,
+    start,
+    events,
+    close,
+    next,
+    db,
+    integrations,
+    workspace,
+    messenger,
+    projects,
+    pairedBrowser,
+    store,
+    trial: releases.active()!,
+    installation,
+    origin,
+  };
 }
+
+async function eventually(ready: () => boolean | Promise<boolean>) {
+  const until = Date.now() + 15000;
+  while (!(await ready())) {
+    assert.ok(Date.now() < until, "Timed out waiting for the synthetic native client");
+    await delay(30);
+  }
+}
+
+const longest = { sessionMs: 3_600_000, windowMs: 600_000 };
+for (const scope of ["session", "prompt"]) {
+  test("installed trial ignores follow-up settings and retains its exact " + scope + " deadline", windows, async (t) => {
+    const f = await setup(t, "pause");
+    const id = f.trial.info.id;
+    assert.equal(f.trial.view(true).duration, undefined);
+    assert.equal(f.store.setDuration(id, longest), undefined);
+    await f.request(launch + "/limits", { id, limits: longest }, 400);
+    for (const key of ["AGENT_CONNECTOR_SESSION_MS", "AGENT_CONNECTOR_PROMPT_WINDOW_MS"]) {
+      const old = process.env[key];
+      process.env[key] = "3600000";
+      t.after(() => {
+        if (old === undefined) delete process.env[key];
+        else process.env[key] = old;
+      });
+    }
+    t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.now() });
+    try {
+      const revision = f.trial.view(true).profile!.revision;
+      assert.ok(revision);
+      const key = await f.trial.open(f.workspace, revision);
+      if (scope === "prompt") {
+        const send = () => f.integrations.get("grok-acp")!.replies!.send(key.slice(key.indexOf(":") + 1), trialPrompt);
+        assert.ok("id" in (await send()));
+        assert.ok("error" in (await send()));
+      }
+      t.mock.timers.tick((scope === "prompt" ? 30_000 : 60_000) - 1);
+      assert.equal(f.trial.view(true).session?.state, "open");
+      t.mock.timers.tick(1);
+      assert.equal(f.trial.view(true).session?.state, "closed");
+    } finally {
+      t.mock.timers.reset();
+    }
+    await f.close();
+  });
+}
+
+for (const scope of ["session", "prompt", "expiry", "upgrade"]) {
+  test("follow-up captures both clocks at launch and respects " + scope, windows, async (t) => {
+    const f = await setup(t, "owner");
+    try {
+      const duration = scope === "expiry" || scope === "upgrade" ? longest : { sessionMs: 90_000, windowMs: 45_000 };
+      const { launcher, route, id } = await f.next("owner", duration, () => t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.now() }));
+      assert.equal(f.store.setDuration(launcher.info.id, { sessionMs: 60_000, windowMs: 30_000 }), undefined);
+      assert.deepEqual(launcher.view(true).duration?.values, duration);
+      if (scope === "prompt") assert.ok("id" in (await route.replies!.send(id, "pause")));
+      const ms = scope === "prompt" ? 45_000 : scope === "session" ? 90_000 : 65_000;
+      t.mock.timers.tick(ms - 1);
+      assert.equal(launcher.view(true).session?.state, "open");
+      if (scope === "upgrade") writeFileSync(f.installation, "synthetic upgrade");
+      t.mock.timers.tick(scope === "expiry" ? 60_000 : 1);
+      assert.equal(launcher.view(true).session?.state, "closed");
+    } finally {
+      t.mock.timers.reset();
+    }
+  });
+}
+
+for (const check of ["next view", "idle poll"]) {
+  test("withdrawn Provider Managed closes an idle one-hour session on " + check, windows, async (t) => {
+    const f = await setup(t, "owner");
+    const { launcher, route, id } = await f.next("owner", longest, () => t.mock.timers.enable({ apis: ["setInterval"] }));
+    try {
+      const before = launcher.view(true);
+      assert.equal(before.session?.state, "open");
+      assert.equal(before.profile?.consented, true);
+      assert.equal(route.workbench!.list!(1)[0].state, "idle");
+      await f.request(policy, { provider: "grok", rule: null, revision: (await f.request(policy)).revision });
+      if (check === "idle poll") {
+        // Inspect consent directly. Reading the launcher would itself check authorization.
+        t.mock.timers.tick(1_000);
+        assert.equal(launcher.profile!.view(true).consented, false);
+      }
+      const view = launcher.view(true);
+      assert.equal(view.session?.state, "closed");
+      assert.equal(view.session?.key, null);
+      assert.equal(view.profile?.consented, false);
+      assert.notEqual(view.profile?.revision, before.profile?.revision);
+      assert.equal(view.profile?.capabilities.message.enabled, false);
+      assert.ok("error" in (await route.replies!.send(id, "ping")));
+      assert.deepEqual(f.events(), ["initialize", "authenticate", "session/new"]);
+    } finally {
+      t.mock.timers.reset();
+    }
+    await launcher.close();
+    assert.equal(f.integrations.get("grok-acp"), undefined);
+  });
+}
+
+test("duration changes require a desktop owner", windows, async (t) => {
+  const f = await setup(t, "owner");
+  const path = launch + "/limits";
+  const body = { id: "grok-native-owner", limits: longest };
+  const browser = await f.pairedBrowser();
+  assert.equal((await browser(path, body)).status, 403);
+  const agent = await fetch(f.origin + path, {
+    method: "POST",
+    headers: { origin: f.origin, "content-type": "application/json", "x-agent-key": "a".repeat(48) },
+    body: JSON.stringify(body),
+  });
+  assert.equal(agent.status, 401);
+  assert.deepEqual(f.store.duration(body.id), { sessionMs: 60_000, windowMs: 30_000 });
+});
+
+test("offline follow-up uses one authenticated process across serial owner turns, cancellation and revocation", windows, async (t) => {
+  const f = await setup(t, "owner");
+  const { send, session, history, launcher, qualify, route, id } = await f.next("owner");
+  await send("ping");
+  await eventually(async () => (await history()).at(-1) === "first second" && (await f.request(session)).state === "idle");
+  await send("pause");
+  await eventually(async () => (await history()).at(-1) === "waiting");
+  await send("ping", 409);
+  await route.interrupt!.request(id);
+  await eventually(async () => (await f.request(session)).state === "idle");
+  await send("ping");
+  await eventually(async () => (await history()).length === 6);
+  assert.deepEqual(await history(), ["ping", "first second", "pause", "waiting", "ping", "first second"]);
+  qualify("message", false);
+  assert.ok("error" in (await route.replies!.send(id, "ping")));
+  await launcher.close();
+  assert.equal(f.integrations.get("grok-acp"), undefined);
+  assert.deepEqual(f.events(), ["initialize", "authenticate", "session/new", "session/prompt", "session/prompt", "session/cancel", "session/prompt"]);
+});
+
+test("coding accepts a single reviewed workspace edit and publishes a Run Plan without enabling peers", windows, async (t) => {
+  const f = await setup(t, "coding");
+  const file = join(f.workspace, "sum.js");
+  const before = "export const sum = (a,b) => a-b;";
+  writeFileSync(file, before, { flag: "wx" });
+  const { send, session, history, launcher } = await f.next("coding");
+  const browser = await f.pairedBrowser();
+  for (const decision of ["deny", "allow"]) {
+    await send("edit");
+    await eventually(async () => (await f.request("/api/requests")).length === 1);
+    const [card] = await f.request("/api/requests");
+    assert.equal(card.toolName, "Edit");
+    assert.equal(JSON.parse(card.detail).file_path, file);
+    assert.equal(readFileSync(file, "utf8"), before);
+    const url = "/api/requests/" + card.id + "/decision";
+    assert.deepEqual(await (await browser("/api/requests")).json(), []);
+    assert.equal((await browser(url, { kind: "allow" })).status, 403);
+    await f.request(url, { kind: "always" }, 409);
+    await f.request(url, { kind: decision });
+    await f.request(url, { kind: "allow" }, 409);
+    await eventually(async () => (await f.request(session)).state === "idle");
+    assert.equal((await history()).at(-1), decision === "allow" ? "applied" : "declined");
+  }
+  assert.equal(readFileSync(file, "utf8"), before.replace("a-b", "a+b"));
+  assert.match(JSON.stringify(await f.request(session + "/conversation?plan=1")), /Fix addition/);
+  await send("edit");
+  await eventually(async () => (await f.request("/api/requests")).length === 1);
+  const [changed] = await f.request("/api/requests");
+  writeFileSync(file, before + " // other change");
+  await f.request("/api/requests/" + changed.id + "/decision", { kind: "allow" }, 409);
+  await launcher.close();
+  assert.equal(readFileSync(file, "utf8"), before + " // other change");
+  assert.deepEqual(await f.request("/api/requests"), []);
+});
+
+for (const scenario of ["completed", "in_progress", "missing-status", "silent", "replaced", "after-denial", "pending"]) {
+  test("unapproved edit closes the coding session and discards claimed success: " + scenario, windows, async (t) => {
+    const f = await setup(t, "coding");
+    const file = join(f.workspace, "sum.js");
+    writeFileSync(file, "synthetic before", { flag: "wx" });
+    const { send, route, launcher, id } = await f.next("coding");
+    await send(scenario);
+    if (scenario === "after-denial") {
+      await eventually(async () => (await f.request("/api/requests")).length === 1);
+      const [card] = await f.request("/api/requests");
+      await f.request("/api/requests/" + card.id + "/decision", { kind: "deny" });
+    }
+    const row = () => route.workbench!.list!(1)[0];
+    await eventually(() => row().state === "closed" || row().state === "idle");
+    assert.equal(row().state, "closed");
+    const footer = route.workbench!.footer!(row());
+    assert.ok(footer?.kind === "offline");
+    assert.match(footer.title, /without approval/);
+    assert.ok(!route.workbench!.conversation!(id, 10)?.some((item) => item.text === "claimed success"));
+    assert.deepEqual(await f.request("/api/requests"), []);
+    assert.ok("error" in (await route.replies!.send(id, "ping")));
+    assert.equal(readFileSync(file, "utf8"), scenario === "silent" ? "after" : scenario === "replaced" ? "synthetic change" : "synthetic before");
+    await launcher.close();
+  });
+}
+
+test("an edit outside the coding workspace closes the session before it can offer a permission", windows, async (t) => {
+  const f = await setup(t, "coding");
+  const { send, launcher } = await f.next("coding");
+  await send("outside");
+  await eventually(async () => {
+    assert.deepEqual(await f.request("/api/requests"), []);
+    return launcher.view(true).session?.state !== "open";
+  });
+  await launcher.close();
+  assert.equal(f.integrations.get("grok-acp"), undefined);
+});
+
+test("revoking Provider Managed while an edit waits withdraws the request and prevents a late approval", windows, async (t) => {
+  const f = await setup(t, "coding");
+  const file = join(f.workspace, "sum.js");
+  const before = "export const sum = (a,b) => a-b;";
+  writeFileSync(file, before, { flag: "wx" });
+  const { send, launcher } = await f.next("coding");
+  await send("edit");
+  await eventually(async () => (await f.request("/api/requests")).length === 1);
+  const [card] = await f.request("/api/requests");
+  await f.request(policy, { provider: "grok", rule: null, revision: (await f.request(policy)).revision });
+  await f.request("/api/requests/" + card.id + "/decision", { kind: "allow" }, 409);
+  await eventually(async () => (await f.request("/api/requests")).length === 0);
+  await launcher.close();
+  assert.equal(readFileSync(file, "utf8"), before);
+});
+
+test("a qualified peer round trip uses Messenger, owner approval, the real MCP relay and a synthetic recipient", windows, async (t) => {
+  const f = await setup(t, "collaboration");
+  assert.ok(f.projects.register(f.workspace).ok);
+  const peer = { agent: "fixture", sessionId: "sender", workspace: f.workspace, title: "Fixture" };
+  const received: string[] = [];
+  f.integrations.register({
+    id: peer.agent,
+    tools: ["send_message"],
+    billing: { providerManaged: true },
+    sessions: { eligibility: () => ({ ok: true, session: peer }), list: () => [peer] },
+    delivery: {
+      availability: () => ({ ok: true, needsWake: false }),
+      async dispatch(_, msg) {
+        received.push(msg.text);
+        return { state: "queued", receipt: msg.id };
+      },
+      observe: () => "observed",
+    },
+  });
+  const { route, id, launcher, history, qualify } = await f.next("collaboration");
+  assert.equal(route.tools?.includes("claim_task"), false);
+  assert.equal((await route.sessions!.list!())[0].sessionId, id);
+  const send = (idempotencyKey = "ask") =>
+    f.messenger.send({
+      from: { ...peer, kind: "agent-session", trust: "corroborated", evidence: [] },
+      to: { agent: route.id, sessionId: id },
+      text: "Return a fixture reply",
+      requireReply: true,
+      presenter: "fixture:sender",
+      idempotencyKey,
+    });
+  assert.equal((await send("before-peer-consent")).state, "denied");
+  await f.request(policy, {
+    provider: peer.agent,
+    revision: (await f.request(policy)).revision,
+    acceptProviderBilling: true,
+    rule: { mode: "provider", monthlyCents: 0, taskCents: 0, stopPercent: 80, sources: [] },
+  });
+  const held = await send();
+  assert.equal(held.state, "held", held.reason);
+  assert.equal((await f.messenger.approve(held.id!)).state, "queued");
+  await eventually(async () => (await f.request("/api/requests")).length === 1);
+  const [card] = await f.request("/api/requests");
+  assert.equal(card.toolName, "agent_connector__send_message");
+  assert.equal(JSON.parse(card.detail).tool_input.reply_to, held.id);
+  f.messenger.follow();
+  assert.equal(f.messenger.journal.get(held.id!)?.state, "observed");
+  await f.request("/api/requests/" + card.id + "/decision", { kind: "allow" });
+  await eventually(async () => {
+    assert.ok(launcher.view(true).session?.state === "open", "Peer disconnected before reply");
+    return (await history()).at(-1) === "replied";
+  });
+  assert.equal(received.length, 1);
+  f.messenger.follow();
+  const reply = f.db.prepare("SELECT from_session,reply_to,state FROM agent_messages WHERE from_agent='grok-acp'").get();
+  assert.deepEqual({ ...reply }, { from_session: id, reply_to: held.id, state: "observed" });
+  assert.match(received[0], /synthetic reply/);
+  assert.equal((await send()).id, held.id);
+  assert.equal(f.events().filter((method) => method === "session/prompt").length, 1);
+  qualify("collaboration", false);
+  assert.equal(route.delivery!.availability(id).ok, false);
+  await launcher.close();
+  assert.equal(f.integrations.get(route.id), undefined);
+});
 
 const refused = ["no-cache", "reject", "fields", "conflict"];
 for (const mode of [...refused, "text", "pause", "empty", "ambiguous", "foreign", "newline", "suffix", "clipped"]) {

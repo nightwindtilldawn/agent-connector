@@ -1,5 +1,9 @@
 // Supervised desktop-owner messaging. The adapter owns native authentication.
 import { createHash, randomUUID } from "node:crypto";
+import { join } from "node:path";
+import type { SessionDuration } from "./api-types.ts";
+import { config } from "./config.ts";
+import { LimitStore } from "./session-limits.ts";
 import type { BillingProof, IncludedOperation, IncludedReceipt, Settlement } from "./billing.ts";
 import { Billing } from "./billing.ts";
 import { fresh } from "./billing-meter.ts";
@@ -46,7 +50,13 @@ export interface NativeAdapter {
   transport: "scripted" | "windows-fixture" | "installed";
   // Trusted local adapter observations, never supplied by an API request.
   read(key: IncludedOperation): NativeEvidence | SubscriptionEvidence | undefined;
-  connect(options: { key: IncludedOperation; signal: AbortSignal; current(): boolean; disconnected(): void }): Promise<AgentIntegration>;
+  connect(options: {
+    key: IncludedOperation;
+    signal: AbortSignal;
+    promptWindowMs: number;
+    current(): boolean;
+    disconnected(): void;
+  }): Promise<AgentIntegration>;
   // Own any partial setup too. Only resolve after all work has stopped.
   stop(): Promise<void>;
   receipt?(key: Settlement): IncludedReceipt | undefined;
@@ -79,7 +89,10 @@ function included(evidence: NativeEvidence | SubscriptionEvidence, key: Included
   );
 }
 
+/** Chosen only by a trusted adapter. No request or configuration field selects this. */
+export type NativeConversation = "owner" | "collaboration" | "coding";
 export interface NativeOptions {
+  conversation?: NativeConversation;
   /** Only a trusted adapter can restrict a release to a single supervised attempt. */
   trial?: Readonly<{ id: string; prompt: string }>;
   funding?: "subscription" | "provider";
@@ -128,9 +141,18 @@ export function nativeDescriptor(
   integration: string,
   transport: NativeAdapter["transport"],
   delegated: boolean,
+  conversation?: NativeConversation,
 ) {
   const binding = createHash("sha256")
-    .update(JSON.stringify([transport + (delegated ? "-provider/1" : "-subscription/1"), provider, integration, ...fields.map((k) => identity[k])]))
+    .update(
+      JSON.stringify([
+        transport + (delegated ? "-provider/1" : "-subscription/1"),
+        provider,
+        integration,
+        ...fields.map((k) => identity[k]),
+        ...(conversation ? ["conversation/1", conversation] : []),
+      ]),
+    )
     .digest("hex");
   return Object.freeze({
     ...base,
@@ -146,7 +168,12 @@ export function nativeSessionLauncher(options: NativeOptions) {
   const base = options.descriptor;
   const delegated = options.funding === "provider";
   const trial = options.trial && Object.freeze({ ...options.trial });
-  if (adapter.transport === "installed" && !trial) throw Error(denied);
+  const conversation = options.conversation;
+  if (conversation !== undefined && (trial || adapter.transport !== "installed" || !delegated || !["owner", "collaboration", "coding"].includes(conversation)))
+    throw Error(denied);
+  if (adapter.transport === "installed" && !trial && !conversation) throw Error(denied);
+  const collaborate = conversation === "collaboration";
+  if (collaborate && !integrations.checksOwnership) throw Error(denied);
   if (trial && (!delegated || !/^[0-9a-f]{64}$/.test(trial.id) || !trial.prompt)) throw Error(denied);
   const unavailable = delegated ? "Provider Managed billing or native identity is unconfirmed." : "Native subscription eligibility is unconfirmed.";
   const managed = delegated
@@ -169,11 +196,13 @@ export function nativeSessionLauncher(options: NativeOptions) {
     identity.configuration !== base.configuration
   )
     throw Error(unavailable);
-  const descriptor = nativeDescriptor(base, identity, provider, integration, adapter.transport, delegated);
+  const descriptor = nativeDescriptor(base, identity, provider, integration, adapter.transport, delegated, conversation);
   const billing = new Billing(db);
-  const profile = new ExecutionProfile(descriptor, registry, new AuditLog(db), undefined, "supervised");
+  const profile = new ExecutionProfile(descriptor, registry, new AuditLog(db), undefined, collaborate ? "supervised-collaboration" : "supervised");
   const scope = profileQuery(descriptor, "billing").subject;
-  function start(workspace: string, authorized: () => boolean): OwnedSession {
+  function start(workspace: string, authorized: () => boolean, duration?: SessionDuration): OwnedSession {
+    // Qualification is independent of configurable defaults and all stored limits.
+    const { sessionMs, windowMs: promptWindowMs } = conversation && duration ? duration : { sessionMs: 60_000, windowMs: 30_000 };
     const revision = profile.view(true).revision;
     if (!revision || workspace !== identity.workspace || !authorized()) throw Error(denied);
     const policy = managed && billing.providerRevision(provider, managed);
@@ -188,10 +217,11 @@ export function nativeSessionLauncher(options: NativeOptions) {
     let stopped = false;
     let sent = false;
     let deadline: NodeJS.Timeout | undefined;
-    let until = Date.now() + 60_000;
+    let until = Date.now() + sessionMs;
     function eligible() {
       if (!current || lifetime.signal.aborted) return false;
       try {
+        if (conversation && (Date.now() >= until || (collaborate && !profile.allows("collaboration")))) throw Error(denied);
         if (!admitted && (!authorized() || !profile.allows("billing") || (managed && billing.providerRevision(provider, managed) !== policy)))
           throw Error(denied);
         const evidence = adapter.read(key);
@@ -228,7 +258,7 @@ export function nativeSessionLauncher(options: NativeOptions) {
       } else if (billing.beginIncluded(key, proof())) throw Error(unavailable);
       admitted = true;
       if (!eligible()) throw Error(unavailable);
-      const source = await adapter.connect({ key, signal: lifetime.signal, current: eligible, disconnected: disconnect });
+      const source = await adapter.connect({ key, signal: lifetime.signal, promptWindowMs, current: eligible, disconnected: disconnect });
       if (!eligible() || source.id !== integration || !source.replies || !source.interrupt || !source.workbench?.list || !source.workbench.conversation)
         throw Error(denied);
       const { workbench, replies, interrupt } = source;
@@ -245,20 +275,27 @@ export function nativeSessionLauncher(options: NativeOptions) {
         throw Error(denied);
       sessionId = rows[0].sessionId;
       const maySend = (id: string) => id === sessionId && !sent && eligible() && (!managed || workbench.list!(1, id)[0]?.state === "idle");
-      // Explicit allowlist. No delivery, tools, relay, tasks, checkpoints or peer sessions.
+      // Only a separately qualified, explicitly consented session can expose
+      // the existing managed delivery route. Keep billing and hierarchy guards.
+      if (collaborate && (!source.identity || !source.sessions || !source.delivery || !source.tools?.length)) throw Error(denied);
       unregister = integrations.enroll({
         id: integration,
+        ...(collaborate && { identity: source.identity, sessions: source.sessions, delivery: source.delivery, tools: source.tools }),
         name: descriptor.provider + (adapter.transport === "installed" ? " (Trusted Local)" : " (scripted native check)"),
-        billing: managed ?? { provider, verify: (id) => (maySend(id) ? proof() : { source: "unknown" }) },
+        // Startup keeps ownerLaunch. A qualified peer endpoint uses the
+        // ordinary Provider Managed delivery/reply checks on the same provider.
+        billing: collaborate
+          ? { provider, providerManaged: true, note: providerWarning }
+          : (managed ?? { provider, verify: (id) => (maySend(id) ? proof() : { source: "unknown" }) }),
         workbench: {
           desktopOnly: true,
           list: workbench.list,
           conversation: workbench.conversation,
           footer: (row) => {
             if (row.state !== "running" && !maySend(row.sessionId)) {
-              if (trial && sent && adapter.transport === "installed") {
+              if ((conversation || (trial && sent)) && adapter.transport === "installed") {
                 const status = workbench.footer?.(row);
-                if (status?.kind === "readonly" || status?.kind === "offline") return status;
+                if ((trial && status?.kind === "readonly") || status?.kind === "offline") return status;
               }
               return { kind: "readonly", title: trial && sent ? "The supervised prompt was used. Close this session." : denied };
             }
@@ -322,7 +359,7 @@ export function nativeSessionLauncher(options: NativeOptions) {
     }
     // Defer until stop owns the startup promise, including synchronous denials.
     const startup = Promise.resolve().then(open);
-    deadline = setTimeout(disconnect, 60_000);
+    deadline = setTimeout(disconnect, sessionMs);
     return {
       ready: startup.catch(() => {
         throw Error(unavailable);
@@ -345,18 +382,20 @@ export function nativeSessionLauncher(options: NativeOptions) {
       name: adapter.transport === "installed" ? descriptor.provider + " · " + descriptor.executionEnvironment + " · Owner session" : descriptor.provider,
       help:
         adapter.transport === "installed"
-          ? "One attempt, including failed startup. Copy the exact prompt before starting. The session closes within 60 seconds."
+          ? conversation
+            ? "Defaults are 60 seconds per session and 30 seconds per prompt. Adjust before opening. No automatic recovery."
+            : "One attempt, including failed startup. Copy the exact prompt before starting. The session closes within 60 seconds."
           : managed
             ? "Offline owner messaging with Provider Managed billing simulated. No hosted requests."
             : "Offline Subscription Only check with synthetic evidence. No hosted requests.",
     },
-    (workspace, _limits, recovery, authorized) => {
+    (workspace, _limits, recovery, authorized, duration) => {
       if (recovery !== undefined) throw Error(denied);
-      return start(workspace, authorized);
+      return start(workspace, authorized, duration);
     },
     undefined,
     undefined,
-    { slot, profile, billing: managed },
+    { slot, profile, billing: managed, durationStore: conversation ? new LimitStore(join(config.dataDir, "session-limits.json")) : undefined },
   );
   return { launcher, descriptor };
 }
