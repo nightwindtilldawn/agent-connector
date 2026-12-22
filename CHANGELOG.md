@@ -483,6 +483,9 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Changed
 
+- The Antigravity Desktop helper now refuses missing or changed executable paths and no longer
+  searches PATH for `agentapi.exe`. It reports a possible message identifier separately from
+  confirmed delivery. The installed route remains disabled pending [supervised qualification](docs/antigravity-desktop-probe.md).
 - Antigravity Desktop no longer advertises peer delivery or suggests installing a helper to enable replies.
   A successful helper command now counts as unconfirmed, including receipts from older helper copies.
 
