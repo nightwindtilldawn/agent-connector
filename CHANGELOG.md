@@ -555,6 +555,9 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Fixed
 
+- Task cards no longer list an empty line, or count a note, for a completion proposed without one. The role
+  pickers name a session as the rest of the Workbench does (#141).
+
 - The disabled Grok coding mode now recognizes the edit messages Unified 2.0.15 really sends and stays open after a
   declined edit. An [offline check](experiments/grok-acp/after-first-exchange.md#what-the-real-client-does) runs it against
   the real client. Nothing was enabled.

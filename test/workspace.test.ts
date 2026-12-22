@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import type { Board, BoardTask, SessionView, ReviewView, RequestView } from "../src/api-types.ts";
 import { workspace, viewAt, boardRedirect, sessionUrl, placementKey, latestReview, activityOf, needsOwner, workSummary } from "../web/src/workspace.ts";
-import { criteriaAt, findingCriterion, matchesProposal, reportTarget, verdictBody } from "../web/src/report-view.ts";
+import { criteriaAt, findingCriterion, matchesProposal, readableNotes, reportTarget, verdictBody } from "../web/src/report-view.ts";
 import { openDb } from "../src/db.ts";
 import { listSessions } from "../src/queries.ts";
 import { RECENT_MS } from "../src/live.ts";
@@ -146,6 +146,15 @@ test("a new proposal at the same revision invalidates previous activity, with no
   assert.equal(idle.workingReviewers([current]).size, 0);
   assert.equal(idle.label("other:r"), "other:r");
 });
+test("a card lists only notes with something to read", () => {
+  const empty = { seq: 1, at: 3, text: null, progress: null, report: null, blockedOn: null };
+  const said = { ...empty, seq: 2, text: "Half done." };
+  const moved = { ...empty, seq: 3, progress: "in_progress" as const };
+  const reported = { ...empty, seq: 4, report: { schema: "report/1" as const, revision: 1, summary: "So far" } };
+  assert.deepEqual(readableNotes([reported, moved, said, empty]), [reported, moved, said]);
+  assert.deepEqual(readableNotes([empty]), []);
+});
+
 test("review history never replaces the latest verdict, empty notes stay out of activity", () => {
   const yes = review({ state: "approved", counts: true }),
     ended = review({ id: "ended", state: "lapsed" });

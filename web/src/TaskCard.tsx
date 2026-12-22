@@ -2,7 +2,7 @@ import type { AgentWriteMode, BoardTask } from "../../src/api-types.ts";
 import { api, type Session, timeAgo } from "./api.ts";
 import { TaskOffers } from "./BoardOffers.tsx";
 import { ProposalReviews } from "./BoardReviews.tsx";
-import { reportTarget } from "./report-view.ts";
+import { readableNotes, reportTarget } from "./report-view.ts";
 import { ReportView } from "./ReportView.tsx";
 
 export function TaskCard({
@@ -18,6 +18,7 @@ export function TaskCard({
   offers?: { modeOf: (project: string) => AgentWriteMode; sessions: Session[] };
 }) {
   const { claim, proposal } = task;
+  const notes = readableNotes(task.notes);
   return (
     <article className="board-card">
       <div className="board-card-head">
@@ -67,11 +68,11 @@ export function TaskCard({
               Revoke claim
             </button>
           </div>
-          {task.notes.length > 0 && (
+          {notes.length > 0 && (
             <details>
-              <summary>Agent-reported notes ({task.notes.length})</summary>
+              <summary>Agent-reported notes ({notes.length})</summary>
               <ul className="board-reported">
-                {task.notes.map((n) => (
+                {notes.map((n) => (
                   <li key={n.seq}>
                     <span className="muted">{timeAgo(n.at)}</span> {n.progress && `[${n.progress.replace("_", " ")}] `}
                     {n.text}
@@ -148,9 +149,9 @@ export function TaskCard({
                 <code>{c.holder}</code>: {c.state.replace("-", " ")} ({c.reason.replace("-", " ")}) · {timeAgo(c.endedAt)}
                 {c.blocker && <div>Agent-reported blocker: {c.blocker}</div>}
                 {c.releaseReason && <div>Agent's reason: {c.releaseReason}</div>}
-                {c.notes.length > 0 && (
+                {readableNotes(c.notes).length > 0 && (
                   <ul>
-                    {c.notes.map((n) => (
+                    {readableNotes(c.notes).map((n) => (
                       <li key={n.seq}>
                         <span className="muted">{timeAgo(n.at)}</span> {n.progress && `[${n.progress.replace("_", " ")}] `}
                         {n.text}
