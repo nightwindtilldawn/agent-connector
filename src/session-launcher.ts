@@ -215,22 +215,23 @@ export class SessionLauncher {
   }
 
   view(owner = false): LauncherView {
+    // Reading the key can withdraw supervised consent. Snapshot the profile afterwards.
+    const held = this.current;
+    const key = held?.session.key() ?? null;
     const info: LauncherInfo & Pick<LauncherView, "limits" | "profile" | "duration"> = { ...this.info };
     if (this.profile) info.profile = this.profile.view(owner);
     if (this.store) info.limits = { values: this.store.get(info.id), defaults: DEFAULT_LIMITS, bounds: LIMIT_BOUNDS, editable: owner && !this.current };
     if (this.durationStore && owner)
       info.duration = {
-        values: this.current?.duration ?? this.durationStore.duration(info.id),
+        values: held?.duration ?? this.durationStore.duration(info.id),
         defaults: DEFAULT_DURATION,
         bounds: DURATION_BOUNDS,
         editable: !this.current,
       };
-    const held = this.current;
     if (!held) {
       const recovery = owner && this.recovery?.candidate();
       return { ...info, session: null, ...(recovery ? { recovery } : {}) };
     }
-    const key = held.session.key() ?? null;
     return { ...info, session: { workspace: held.workspace, key, state: held.session.ended() ? "closed" : key ? "open" : "starting" } };
   }
 }

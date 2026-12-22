@@ -383,7 +383,7 @@ export function nativeSessionLauncher(options: NativeOptions) {
       help:
         adapter.transport === "installed"
           ? conversation
-            ? "One supervised session. Set time limits before opening. No automatic recovery."
+            ? "Defaults are 60 seconds per session and 30 seconds per prompt. Adjust before opening. No automatic recovery."
             : "One attempt, including failed startup. Copy the exact prompt before starting. The session closes within 60 seconds."
           : managed
             ? "Offline owner messaging with Provider Managed billing simulated. No hosted requests."
