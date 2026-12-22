@@ -104,6 +104,12 @@ export interface SessionLimits {
   windowMs: number;
 }
 
+/** Wall-clock limits for a follow-up conversation, independent of model and tool permissions. */
+export interface SessionDuration {
+  sessionMs: number;
+  windowMs: number;
+}
+
 /** A kind of session the engine can start and own for the owner (src/session-launcher.ts). */
 export interface LauncherInfo {
   /** Unique launcher id. Several profiles can target the same integration. */
@@ -147,6 +153,7 @@ export interface LauncherView extends LauncherInfo {
   profile?: import("./execution-profile-types.ts").ExecutionProfileView;
   recovery?: { workspace: string; token: string; kind?: "gracefulRecovery" | "crashRecovery" };
   limits?: { values: SessionLimits; defaults: SessionLimits; bounds: { [K in keyof SessionLimits]: readonly [number, number] }; editable: boolean };
+  duration?: { values: SessionDuration; defaults: SessionDuration; bounds: { [K in keyof SessionDuration]: readonly [number, number] }; editable: boolean };
   session: { workspace: string; key: string | null; state: "starting" | "open" | "closed" } | null;
 }
 

@@ -28,6 +28,21 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   installation through the shared lifecycle. A [research note](docs/muse-identity.md) compares what Muse Code documents
   with the per-call attribution requirement and records what an account reader could read. Nothing is built from it.
 
+- [Antigravity Desktop offline rehearsal](docs/antigravity-desktop.md) for owner replies, delivery confirmation and busy turns.
+  Settings shows passive Windows image and staged-copy checks when the Desktop language server is found.
+  Live sends remain disabled in every billing mode.
+
+- **Native session duration.** Disabled follow-up launchers can use desktop owner settings for session
+  and prompt deadlines. The one-shot Grok qualification keeps its fixed 60-second session and
+  30-second prompt. Time limits do not cap charges. If a session closes during an authorization
+  check, the first refresh shows the updated consent status.
+
+- **Offline Grok Build follow-up.** The existing native adapter can exercise multiple owner turns,
+  separately approved agent messaging and a supervised single-file edit with Run Plan reporting.
+  The session closes on unapproved tool progress or a detected change to an unapproved edit target.
+  Only the Windows test harness selects these modes. The installed Workbench trial still permits
+  one exact prompt with no tools or peers.
+
 - An optional desktop-only [Trusted Local offline rehearsal](experiments/grok-acp/offline-product.md) for unified Grok Build.
   Each engine run requires separate owner consent. Scripted exchanges support Stop and cleanup. Hosted calls,
   collaboration and recovery stay disabled. The AppContainer connection check remains available independently.
@@ -489,6 +504,9 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Changed
 
+- Antigravity Desktop no longer advertises peer delivery or suggests installing a helper to enable replies.
+  A successful helper command now counts as unconfirmed, including receipts from older helper copies.
+
 - **Supervised Grok Build exchange.** The installed Trusted Local trial now authenticates with the
   existing native login before creating a session. The Workbench footer distinguishes a complete
   reply from cancellation or ambiguous output. The Grok billing note distinguishes ordinary
@@ -546,6 +564,17 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 - Measured live Claude working-directory changes and project remapping using synthetic reads. The session registry stayed at the launch folder during a Bash round trip. [Workspace qualification](docs/stage-8a-live-workspace.md)
 
 ### Fixed
+
+- CI starts Windows PowerShell once before the tests. Its slow first start could fail an unrelated folder test.
+
+- The dedicated Grok profile now has to make the client ask before file, shell and MCP calls, and has to switch off scripts,
+  goals, feedback and media generation. Tool flags have no effect in Unified 2.0.15. Earlier reviews no longer qualify,
+  and a used attempt stays used.
+
+- The supervised Grok launcher turns off a second repeat loop and the turn summary. With `max_retries=0` alone,
+  Unified 2.0.15 sent one prompt three times after a server error or lost connection. Earlier trial reviews no longer
+  apply, and a used attempt stays used. The [offline check](experiments/grok-acp/supervised-native.md#one-attempt-on-the-reviewed-ledger)
+  also found that this build ignores the empty tool list.
 
 - The claiming acceptance script now points Antigravity's and Grok Bot's folders at empty ones too. Until then the
   engine it starts could include the owner's sessions from those two folders in its session list, and copy

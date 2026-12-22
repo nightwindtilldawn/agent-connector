@@ -21,6 +21,50 @@ static class NativeAcp {
         }});
     }
 
+    // Talk to the production MCP stdio relay from the job descendant so the
+    // engine must corroborate both the launch nonce and socket ancestry.
+    static bool ReplyToPeer(Map server, object input) {
+        var args = (object[])server["args"];
+        if (args.Length != 5 || (string)args[1] != "--client" || (string)args[2] != "grok-acp" ||
+            (string)args[3] != "--session-env" || (string)args[4] != "AGENT_CONNECTOR_GROK_LAUNCH" ||
+            !((string)args[0]).EndsWith(@"\src\relay\relay.ts") || (string)server["name"]!="agent_connector") return false;
+        var start = new ProcessStartInfo((string)server["command"], "\""+args[0]+"\" --client grok-acp --session-env AGENT_CONNECTOR_GROK_LAUNCH") {
+            UseShellExecute=false, CreateNoWindow=true, RedirectStandardInput=true, RedirectStandardOutput=true
+        };
+        foreach(Map pair in (object[])server["env"]) start.EnvironmentVariables[(string)pair["name"]]=(string)pair["value"];
+        if (!File.Exists(Path.Combine(start.EnvironmentVariables["AGENT_CONNECTOR_DATA"],"agent-key"))) return false;
+        using(var child=Process.Start(start)) {
+            child.StandardInput.WriteLine(Json.Serialize(new {jsonrpc="2.0",id=1,method="initialize",@params=new {
+                protocolVersion="2024-11-05",capabilities=new {},clientInfo=new {name="fixture",version="1"}
+            }}));
+            if(!((Map)Json.DeserializeObject(child.StandardOutput.ReadLine())).ContainsKey("result"))return false;
+            child.StandardInput.WriteLine(Json.Serialize(new {jsonrpc="2.0",method="notifications/initialized"}));
+            child.StandardInput.WriteLine(Json.Serialize(new {jsonrpc="2.0",id=2,method="tools/call",@params=new {name="send_message",arguments=input}}));
+            var result=(Map)((Map)Json.DeserializeObject(child.StandardOutput.ReadLine()))["result"];
+            child.StandardInput.Close();
+            return !result.ContainsKey("isError") || !(bool)result["isError"];
+        }
+    }
+    static void Announce(object prompt, string title, object raw) {
+        Write(new {jsonrpc="2.0",method="session/update",@params=new {sessionId=Session,_meta=new {promptId=prompt},
+            update=new {sessionUpdate="tool_call",toolCallId="call1",title,rawInput=raw}}});
+    }
+    static void Progress(object prompt, string status) {
+        var update=new Map {{"sessionUpdate","tool_call_update"},{"toolCallId","call1"}};
+        if (status!=null) update["status"]=status;
+        Write(new {jsonrpc="2.0",method="session/update",@params=new {sessionId=Session,_meta=new {promptId=prompt},update}});
+    }
+    static void Request(object prompt, string title, object raw) {
+        Announce(prompt,title,raw);
+        Write(new {jsonrpc="2.0",method="session/request_permission",id="permission",@params=new {sessionId=Session,_meta=new {promptId=prompt},
+            toolCall=new {toolCallId="call1",title,rawInput=raw},options=new[]{new {kind="allow_once",optionId="once"}}}});
+    }
+    static bool Permit(object prompt, string title, object raw) {
+        Request(prompt,title,raw);
+        var response=(Map)Json.DeserializeObject(Console.ReadLine());
+        var outcome=(Map)((Map)response["result"])["outcome"];
+        return (string)outcome["outcome"]=="selected" && (string)outcome["optionId"]=="once";
+    }
     static int Main(string[] args) {
         try {
             Console.OutputEncoding = new UTF8Encoding(false);
@@ -35,25 +79,32 @@ static class NativeAcp {
             }
             // Exercise the production installed argv, including the empty
             // --tools value. This executable never authenticates externally.
-            bool trial = args.Length == 16 && args[0] == "--tools" && args[1] == "";
+            bool trial = args.Length == 16 && args[0] == "--tools";
+            string tools=trial?args[1]:"";
             if (trial) {
                 Session = "12345678-1234-4234-8234-123456789abc";
                 var rest = new string[14];
                 Array.Copy(args, 2, rest, 0, 14);
                 args = rest;
             }
-            if (args.Length != 14 || string.Join(" ", args, 0, 13) != Flags ||
+            if (args.Length != 14 ||
                 Path.GetDirectoryName(args[13]) != temp || File.Exists(args[13])) return 1;
             // libuv also supplies Windows identity and system drive variables when missing.
             const string allowed = "SystemRoot|WINDIR|PATH|HOME|USERPROFILE|GROK_HOME|APPDATA|LOCALAPPDATA|TEMP|TMP|" +
-                "XDG_CONFIG_HOME|XDG_DATA_HOME|GROK_DISABLE_AUTOUPDATER|LOGONSERVER|USERDOMAIN|HOMEPATH|HOMEDRIVE|SYSTEMDRIVE|USERNAME";
+                "XDG_CONFIG_HOME|XDG_DATA_HOME|GROK_DISABLE_AUTOUPDATER|GROK_TURN_TRANSIENT_RETRY|GROK_TURN_SUMMARY|LOGONSERVER|USERDOMAIN|HOMEPATH|HOMEDRIVE|SYSTEMDRIVE|USERNAME";
             foreach (string name in Environment.GetEnvironmentVariables().Keys)
                 if (!Regex.IsMatch(name, "^(" + allowed + ")$", RegexOptions.IgnoreCase)) return 2;
+            // One Connector prompt must not become repeated or follow-up model requests.
+            if (Environment.GetEnvironmentVariable("GROK_TURN_TRANSIENT_RETRY") != "0" ||
+                Environment.GetEnvironmentVariable("GROK_TURN_SUMMARY") != "0") return 14;
             var marker = Path.Combine(Environment.GetEnvironmentVariable("GROK_HOME"), "synthetic-login");
             if (!Regex.IsMatch(File.ReadAllText(marker), @"\Afixture-[a-f0-9]{32}\z")) return 3;
             object waiting = null;
             bool authenticated = false;
             string mode = trial ? File.ReadAllText(marker + ".mode") : "";
+            bool peers=mode=="collaboration", coding=mode=="coding";
+            if (tools!=(coding?"Edit":"") || string.Join(" ",args,0,13)!=(peers||coding?Flags.Replace("--max-turns 1","--max-turns 3"):Flags)) return 15;
+            Map relay=null;
             string line;
             while ((line = Console.ReadLine()) != null) {
                 var frame = (Map)Json.DeserializeObject(line);
@@ -83,7 +134,9 @@ static class NativeAcp {
                     else Reply(id,new {});
                 }
                 else if (method == "session/new") {
-                    if ((string)p["cwd"] != Environment.CurrentDirectory || ((object[])p["mcpServers"]).Length != 0) return 5;
+                    var servers=(object[])p["mcpServers"];
+                    if ((string)p["cwd"] != Environment.CurrentDirectory || servers.Length != (peers?1:0)) return 5;
+                    if (peers) relay=(Map)servers[0];
                     if (trial && !authenticated) return 12;
                     if (mode=="text" || mode=="conflict") {
                         var detail = new {sessionId=Session, cwd=Environment.CurrentDirectory, currentModelId="grok-4.7"};
@@ -96,7 +149,63 @@ static class NativeAcp {
                 } else if (method == "session/prompt" && (string)p["sessionId"] == Session) {
                     var promptId = ((Map)p["_meta"])["promptId"];
                     var part = (Map)((object[])p["prompt"])[0];
+                    if (peers) {
+                        var match=Regex.Match((string)part["text"],@"m-[0-9a-f]{12}");
+                        if(!match.Success) return 16;
+                        Write(new {jsonrpc="2.0",method="_x.ai/queue/changed",@params=new {sessionId=Session,runningKind="prompt",runningPromptId=promptId}});
+                        var input=new {reply_to=match.Value,text="synthetic reply"};
+                        if (!Permit(promptId,"agent_connector__send_message",new {variant="MCPTool",tool_name="agent_connector__send_message",tool_input=input}) ||
+                             !ReplyToPeer(relay,input)) return 17;
+                        Chunk(promptId,"replied");
+                        Reply(id,new {stopReason="end_turn"});
+                        continue;
+                    }
                     switch ((string)part["text"]) {
+                        case "outside":
+                            if (!coding) return 18;
+                            var outside=Path.Combine(Environment.CurrentDirectory,"..","other.js");
+                            Permit(promptId,"Edit",new {variant="Edit",file_path=outside,old_string="a",new_string="b"});
+                            return 19;
+                        case "completed": case "in_progress": case "missing-status": case "silent": case "replaced": case "after-denial": case "pending":
+                            if (!coding) return 18;
+                            string scenario=(string)part["text"];
+                            string target=Path.Combine(Environment.CurrentDirectory,"sum.js");
+                            if (File.ReadAllText(target)!="synthetic before") return 20;
+                            var raw=new {variant="Edit",file_path=target,old_string="synthetic before",new_string="after"};
+                            if (scenario=="after-denial") {
+                                if (Permit(promptId,"Edit",raw)) return 21;
+                            } else if (scenario=="pending") Request(promptId,"Edit",raw);
+                            else Announce(promptId,"Edit",raw);
+                            if (scenario=="silent" || scenario=="replaced") {
+                                // A refused method provides a round trip so the host has
+                                // bound the original file before we change it.
+                                Write(new {jsonrpc="2.0",method="fixture/barrier",id="barrier"});
+                                var barrier=(Map)Json.DeserializeObject(Console.ReadLine());
+                                if ((string)barrier["id"]!="barrier" || !barrier.ContainsKey("error")) return 22;
+                                if (scenario=="silent") File.WriteAllText(target,"after");
+                                else {
+                                    var timestamp=File.GetLastWriteTimeUtc(target);
+                                    File.Move(target,target+".old");
+                                    File.WriteAllText(target,"synthetic change");
+                                    File.SetLastWriteTimeUtc(target,timestamp);
+                                }
+                            } else Progress(promptId,scenario=="missing-status"?null:scenario=="in_progress"?scenario:"completed");
+                            Chunk(promptId,"claimed success");
+                            break;
+                        case "edit":
+                            if (!coding) return 18;
+                            Write(new {jsonrpc="2.0",method="session/update",@params=new {sessionId=Session,_meta=new {promptId},
+                                update=new {sessionUpdate="plan",entries=new[]{new {content="Fix addition",status="in_progress"}}}}});
+                            string file=Path.Combine(Environment.CurrentDirectory,"sum.js");
+                            const string before="export const sum = (a,b) => a-b;", after="export const sum = (a,b) => a+b;";
+                            bool permitted=Permit(promptId,"Edit",new {variant="Edit",file_path=file,old_string=before,new_string=after});
+                            if (permitted && File.ReadAllText(file)==before) {
+                                Progress(promptId,"in_progress");
+                                File.WriteAllText(file,after);
+                                Progress(promptId,"completed");
+                            }
+                            Chunk(promptId,permitted?"applied":"declined");
+                            break;
                         case "Return only AC_GROK_OK_01. Do not use tools.":
                             if (!trial || !authenticated) return 13;
                             if (mode=="empty") break;

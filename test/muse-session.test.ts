@@ -766,7 +766,7 @@ test("the scripted pipes are one pair at a time: a second open is refused while 
     attach: (_key, requests, responses) => void attached.push([requests, responses]),
     stop: () => new Promise<void>((resolve) => releases.push(resolve)),
   });
-  const context = { key: {} as never, signal: new AbortController().signal, current: () => true, disconnected() {} };
+  const context = { key: {} as never, signal: new AbortController().signal, promptWindowMs: 30_000, current: () => true, disconnected() {} };
   const both = await Promise.allSettled([pipes.open(context), pipes.open(context)]);
   assert.deepEqual(both.map((r) => (r.status === "fulfilled" ? "opened" : String(r.reason.message))).sort(), ["Native launch already started.", "opened"]);
   assert.equal(attached.length, 1);

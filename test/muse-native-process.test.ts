@@ -254,7 +254,7 @@ test("an upgraded or replaced installation cannot reuse the qualification, even 
 
   // An image that changes after the launch was admitted is caught on the staged copy, before anything starts.
   const swapped = await setup(t);
-  const context = { key: {} as never, signal: new AbortController().signal, current: () => true, disconnected() {} };
+  const context = { key: {} as never, signal: new AbortController().signal, promptWindowMs: 30_000, current: () => true, disconnected() {} };
   const pipes = museProcessPipes(
     { executable: swapped.executable, home: swapped.home, build: "0".repeat(64), current: () => true, kind: "windows-fixture" },
     swapped.identity.workspace,
@@ -350,7 +350,7 @@ test("only a test program starts without an approval, and an approval opens only
   const f = await setup(t);
   const build = f.identity.build;
   const workspace = f.identity.workspace;
-  const context = { key: {} as never, signal: new AbortController().signal, current: () => true, disconnected() {} };
+  const context = { key: {} as never, signal: new AbortController().signal, promptWindowMs: 30_000, current: () => true, disconnected() {} };
   // A stand-in for an installed client: the same test program under the installed file name, in a disposable folder.
   const folder = join(f.root, "installed");
   mkdirSync(folder);
@@ -415,6 +415,7 @@ async function direct(t: TestContext) {
   const context = {
     key: {} as never,
     signal: lifetime.signal,
+    promptWindowMs: 30_000,
     current: () => true,
     disconnected() {
       exited++;
