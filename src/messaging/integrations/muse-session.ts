@@ -23,6 +23,7 @@ const BUSY = "The Muse Code session is in a turn.";
 const UNSUPPORTED = "Unsupported native input.";
 const NOTE = "Scripted offline check. Connector cannot limit provider charges on a real route.";
 const RECENT_RECEIPTS = 128;
+const RECENT_ITEMS = 1024;
 const TEXT_LIMIT = 32000;
 const OWNER_DECISION_MS = 10 * 60_000;
 // Documented or fixture-observed notifications that carry nothing this session uses.
@@ -88,8 +89,10 @@ interface Turn {
   cancelling?: true;
   until: number;
   timer: ReturnType<typeof setTimeout>;
-  /** Open items by id. Only agent text is displayed. */
+  /** This turn's text items by id. Only agent text is displayed. */
   items: Map<string, "agentMessage" | "hidden">;
+  /** Items the host committed. Nothing more is accepted for them. */
+  completed: Set<string>;
 }
 interface Edit {
   shape: string;
@@ -122,6 +125,8 @@ export async function scriptedMuseSession(options: MuseSessionOptions): Promise<
   let decisionTimer: ReturnType<typeof setTimeout> | undefined;
   let plans = 0;
   const receipts = new Set<string>();
+  // Every item id belongs to the turn that opened it. No later turn can reopen one.
+  const opened = new Set<string>();
   const transcript: ConversationItem[] = [];
   const announced = new Map<string, Edit>();
   const grant = Object.freeze({ decision: "allow" });
@@ -204,8 +209,12 @@ export async function scriptedMuseSession(options: MuseSessionOptions): Promise<
     if (item.kind === "agentMessage" || item.kind === "userMessage" || item.kind === "reasoning") {
       const known = active.items.get(id);
       const kind = item.kind === "agentMessage" ? "agentMessage" : "hidden";
-      if (method === "item/started" ? known !== undefined || active.items.size >= 64 : known !== kind) return expire("Unexpected native output.");
+      if (method === "item/started" ? opened.has(id) || active.items.size >= 64 : known !== kind || active.completed.has(id))
+        return expire("Unexpected native output.");
       active.items.set(id, kind);
+      opened.add(id);
+      if (opened.size > RECENT_ITEMS) opened.delete(opened.values().next().value!);
+      if (method === "item/completed") active.completed.add(id);
       if (kind !== "agentMessage" || method !== "item/completed") return;
       // Committed text replaces the streamed preview.
       if (typeof item.text !== "string") return expire("Unexpected native output.");
@@ -218,7 +227,7 @@ export async function scriptedMuseSession(options: MuseSessionOptions): Promise<
     if (mode !== "coding" || item.kind !== "fileChange") return expire("The supervised session attempted tool use.");
     if (method === "item/started") {
       const shape = editShape(workspace as string, item);
-      if (!shape || announced.size >= 1) return expire("Unqualified native tool.");
+      if (!shape || announced.size >= 1 || opened.has(id)) return expire("Unqualified native tool.");
       if (item.status !== "pending") return unapprovedTool();
       announced.set(id, { shape, path: item.path as string, oldText: item.oldText as string, newText: item.newText as string, state: "announced" });
       return;
@@ -239,8 +248,13 @@ export async function scriptedMuseSession(options: MuseSessionOptions): Promise<
   client.onNotification = (method, params) => {
     if (!authorized()) return;
     const session = record(params.session);
-    // One private pipe carries one session. Anything else is foreign.
-    if ((params.sessionId ?? session?.sessionId) !== nativeId) return expire("Unexpected native session.");
+    // One private pipe carries one session. Every identifier supplied must name it.
+    if (
+      (params.sessionId === undefined && !session) ||
+      (params.sessionId !== undefined && params.sessionId !== nativeId) ||
+      (params.session !== undefined && session?.sessionId !== nativeId)
+    )
+      return expire("Unexpected native session.");
     if (session && (session.modelId !== options.expectedModel || canonicalPath(session.workspaceRoot) !== workspace))
       return expire("The supervised model or workspace could not be verified.");
     if (IGNORED.has(method)) return;
@@ -256,7 +270,15 @@ export async function scriptedMuseSession(options: MuseSessionOptions): Promise<
     if (method === "item/started" || method === "item/updated" || method === "item/completed") return onItem(method, params);
     if (method === "item/delta") {
       const kind = typeof params.itemId === "string" ? active?.items.get(params.itemId) : undefined;
-      if (!active || active.done || !kind || typeof params.delta !== "string") return expire("Unexpected native output.");
+      if (
+        !active ||
+        active.done ||
+        !kind ||
+        typeof params.delta !== "string" ||
+        (params.turnId !== undefined && params.turnId !== active.turnId) ||
+        active.completed.has(params.itemId as string)
+      )
+        return expire("Unexpected native output.");
       if (kind !== "agentMessage" || (params.field !== undefined && params.field !== "text")) return;
       const id = "answer:" + params.itemId;
       const row = transcript.find((r) => r.id === id);
@@ -433,6 +455,7 @@ export async function scriptedMuseSession(options: MuseSessionOptions): Promise<
       until,
       timer: setTimeout(() => expire("Muse Code reached its time limit."), until - Date.now()),
       items: new Map(),
+      completed: new Set(),
     };
     active = turn;
     transcript.push({ id: commandId, role: "user", at: Date.now(), text });

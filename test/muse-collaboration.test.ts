@@ -847,3 +847,85 @@ test("a typed error after the host reported the turn as started is uncertain and
     receipt: "journal-2",
   });
 });
+
+const texts = (f: Awaited<ReturnType<typeof setup>>) => f.transcript().map((i) => i.text);
+
+test("an item id from an earlier turn cannot be reopened, so a later turn never rewrites an earlier answer", async (t) => {
+  const f = await setup(t, "collaboration");
+  await journal(f);
+  const first = f.peer.say("first answer");
+  f.peer.finish();
+  await setImmediate();
+  assert.equal((await f.integration.delivery!.dispatch(f.id, { id: "journal-2", text: "second" }, { mayWake: false })).state, "queued");
+  f.peer.scenario.cancelCompletes = false;
+  const sessionId = f.peer.sessionId();
+  f.peer.notify("item/started", { sessionId, turnId: f.peer.turnId(), item: { itemId: first, kind: "agentMessage" } });
+  f.peer.notify("item/delta", { sessionId, turnId: "018f0000-0000-7000-8000-000000000001", itemId: first, delta: " appended" });
+  f.peer.completeItem(first, "agentMessage", { text: "replaced" });
+  await setImmediate();
+  assert.deepEqual(texts(f), ["peer text", "first answer", "second"]);
+  assert.equal(f.state(), "closed");
+});
+
+test("a delta that names another turn, or arrives after its item completed, closes the session and changes nothing", async (t) => {
+  const foreign = await setup(t, "collaboration");
+  await journal(foreign);
+  foreign.peer.scenario.cancelCompletes = false;
+  const open = foreign.peer.startItem("agentMessage");
+  foreign.peer.delta(open, "kept");
+  foreign.peer.notify("item/delta", {
+    sessionId: foreign.peer.sessionId(),
+    turnId: "018f0000-0000-7000-8000-000000000001",
+    itemId: open,
+    delta: " foreign",
+  });
+  await setImmediate();
+  assert.deepEqual(texts(foreign), ["peer text", "kept"]);
+  assert.equal(foreign.state(), "closed");
+
+  // A delta that names its own turn is ordinary output.
+  const own = await setup(t, "collaboration");
+  await journal(own);
+  const item = own.peer.startItem("agentMessage");
+  own.peer.notify("item/delta", { sessionId: own.peer.sessionId(), turnId: own.peer.turnId(), itemId: item, delta: "named" });
+  await setImmediate();
+  assert.deepEqual(texts(own), ["peer text", "named"]);
+  assert.equal(own.state(), "running");
+
+  for (const late of ["delta", "update", "completion"]) {
+    const f = await setup(t, "collaboration");
+    await journal(f);
+    f.peer.scenario.cancelCompletes = false;
+    const done = f.peer.say("committed");
+    if (late === "delta") f.peer.delta(done, " late");
+    else if (late === "update") f.peer.updateItem(done, "agentMessage", { text: "rewritten" });
+    else f.peer.completeItem(done, "agentMessage", { text: "rewritten" });
+    await setImmediate();
+    assert.deepEqual(texts(f), ["peer text", "committed"], late);
+    assert.equal(f.state(), "closed", late);
+  }
+});
+
+test("a nested session object that names another session is foreign even beside the right session id", async (t) => {
+  const f = await setup(t, "collaboration");
+  await journal(f);
+  f.peer.scenario.cancelCompletes = false;
+  const sessionId = f.peer.sessionId();
+  const session = { sessionId, modelId: model, workspaceRoot: f.workspace };
+  f.peer.notify("usage/changed", { sessionId, session });
+  await setImmediate();
+  assert.equal(f.state(), "running");
+  f.peer.notify("usage/changed", { sessionId, session: "not an object" });
+  await setImmediate();
+  assert.equal(f.state(), "closed");
+
+  const other = await setup(t, "collaboration");
+  await journal(other);
+  other.peer.scenario.cancelCompletes = false;
+  other.peer.notify("usage/changed", {
+    sessionId: other.peer.sessionId(),
+    session: { sessionId: "018f0000-0000-7000-8000-000000000009", modelId: model, workspaceRoot: other.workspace },
+  });
+  await setImmediate();
+  assert.equal(other.state(), "closed");
+});
