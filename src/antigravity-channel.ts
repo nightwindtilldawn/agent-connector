@@ -24,6 +24,37 @@ export class AntigravityChannel extends ClaudeChannel {
     return super.leave(id, text, promptId);
   }
 
+  // Receipt correlation, never proof of a native turn. Only the engine can
+  // match the candidate to a fresh message file and transcript step.
+  candidate(session: string, prompt: string, now = Date.now()) {
+    if (![session, prompt].every((value) => /^[\w-]{1,128}$/.test(value))) return;
+    try {
+      const r = JSON.parse(readFileSync(join(this.dir, "prompts", session, prompt + ".json"), "utf8"));
+      if (
+        r.session !== session ||
+        r.prompt !== prompt ||
+        r.id !== prompt ||
+        r.finished !== false ||
+        r.refused !== undefined ||
+        r.startedAt !== undefined ||
+        r.text !== undefined ||
+        !Number.isSafeInteger(r.takenAt) ||
+        !Number.isSafeInteger(r.submittedAt) ||
+        !Number.isSafeInteger(r.expiresAt) ||
+        r.takenAt <= 0 ||
+        r.takenAt > r.submittedAt ||
+        r.submittedAt > now ||
+        r.expiresAt <= now ||
+        typeof r.message !== "string" ||
+        !/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(r.message)
+      )
+        return;
+      return { session, prompt, message: r.message as string, finished: false };
+    } catch {
+      return;
+    }
+  }
+
   override status(sessionId: string, id: string) {
     const receipt = super.status(sessionId, id);
     // Older helpers treated exit 0 as "started". There is no correlated step.

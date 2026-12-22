@@ -72,12 +72,12 @@ test("reads Antigravity indexed text in step order using UTF-8 offsets", (t) => 
 test("Antigravity sidecar delivers a workbench reply with literal arguments", { timeout: 12_000 }, async (t) => {
   const { spawn } = await import("node:child_process");
   const { once } = await import("node:events");
-  const { readFileSync, writeFileSync } = await import("node:fs");
+  const { readFileSync, writeFileSync, copyFileSync, realpathSync } = await import("node:fs");
   const { setTimeout: delay } = await import("node:timers/promises");
   const { fileURLToPath } = await import("node:url");
   const { AntigravityChannel } = await import("../src/antigravity-channel.ts");
 
-  const dir = mkdtempSync(join(tmpdir(), "antigravity-sidecar-"));
+  const dir = realpathSync.native(mkdtempSync(join(tmpdir(), "antigravity-sidecar-")));
   const originalHome = process.env.ANTIGRAVITY_HOME;
   process.env.ANTIGRAVITY_HOME = dir;
   const path = join(dir, "conversation_summaries.db");
@@ -87,13 +87,27 @@ test("Antigravity sidecar delivers a workbench reply with literal arguments", { 
   db.close();
 
   // The fake binary is Node running this script instead of language_server.exe.
-  writeFileSync(join(dir, "agentapi"), 'require("node:fs").appendFileSync("delivery.log", JSON.stringify(process.argv.slice(2)) + "\\n");');
+  const message = "00000000-0000-4000-8000-000000000001";
+  writeFileSync(
+    join(dir, "agentapi"),
+    [
+      'require("node:fs").appendFileSync("delivery.log", JSON.stringify(process.argv.slice(2)) + "\\n");',
+      "const id = " + JSON.stringify(message) + ";",
+      'if(process.argv[4]==="bare") console.log(id);',
+      'if(process.argv[4]==="json") console.log(JSON.stringify({messageId:id}));',
+      'if(process.argv[4]==="ambiguous") console.log(JSON.stringify({id,finished:true,debug:"SENSITIVE"}));',
+      'if(process.argv[4]==="other") console.log("SENSITIVE");',
+      'if(process.argv[4]==="duplicate") console.log(\'{"id":"\'+id+\'","id":"\'+id+\'"}\');',
+    ].join("\n"),
+  );
   const channel = new AntigravityChannel(dir, 60_000);
   assert.equal(channel.canReach("test-session"), false);
-  const script = fileURLToPath(new URL("../antigravity-sidecar/replies.mjs", import.meta.url));
-  const child = spawn(process.execPath, [script, dir, process.execPath], {
+  const script = join(dir, "replies.mjs");
+  copyFileSync(fileURLToPath(new URL("../antigravity-sidecar/replies.mjs", import.meta.url)), script);
+  const server = realpathSync.native(process.execPath);
+  const child = spawn(process.execPath, [script, dir, server], {
     cwd: dir,
-    env: { ...process.env, ANTIGRAVITY_LS_ADDRESS: "fixture" },
+    env: { SystemRoot: process.env.SystemRoot, ANTIGRAVITY_LS_ADDRESS: "fixture" },
     stdio: ["ignore", "ignore", "inherit"],
   });
   const exited = once(child, "exit");
@@ -122,10 +136,50 @@ test("Antigravity sidecar delivers a workbench reply with literal arguments", { 
   assert.match(channel.status("test-session", reply.id)!.reason!, /unconfirmed/);
   writeFileSync(join(dir, "prompts", "test-session", "legacy.json"), JSON.stringify({ id: "legacy", startedAt: Date.now() }));
   assert.equal(channel.status("test-session", "legacy")?.state, "refused");
+  const receipt = (id: string) => JSON.parse(readFileSync(join(dir, "prompts", "test-session", id + ".json"), "utf8"));
+  assert.equal(receipt(journalId).shape, "empty");
+  const heartbeat = JSON.parse(readFileSync(join(dir, "sidecar.json"), "utf8"));
+  assert.equal(heartbeat.helper, script);
+  assert.equal(heartbeat.server, server);
+  assert.equal(heartbeat.promptReceipts, true);
+  const cases = ["bare", "json", "ambiguous", "other", "duplicate"];
+  for (const word of cases) assert.deepEqual(channel.leave("test-session", word, word), { id: word });
+  for (const word of cases) {
+    await until(() => !!receipt(word).submittedAt || !!receipt(word).refused);
+    const r = receipt(word);
+    assert.equal(r.startedAt, undefined);
+    assert.ok(!JSON.stringify(r).includes("SENSITIVE"));
+    if (word === "bare" || word === "json") {
+      assert.equal(channel.status("test-session", word)?.state, "taken");
+      assert.deepEqual(channel.candidate("test-session", word), { session: "test-session", prompt: word, message, finished: false });
+      assert.equal(channel.candidate("test-session", word, r.expiresAt), undefined);
+    } else {
+      assert.equal(channel.status("test-session", word)?.state, "refused");
+      assert.equal(channel.candidate("test-session", word), undefined);
+    }
+  }
+  // Replacing the selected helper after startup invalidates this worker.
+  writeFileSync(script, "// replacement");
+  assert.deepEqual(channel.leave("test-session", "never", "upgrade"), { id: "upgrade" });
+  await until(() => !!receipt("upgrade").refused);
+  const raw = receipt("bare");
+  for (const change of [
+    { session: "other" },
+    { prompt: "other" },
+    { id: "other" },
+    { finished: true },
+    { startedAt: Date.now() },
+    { message: "../file" },
+    { submittedAt: Date.now() + 60000 },
+  ]) {
+    writeFileSync(join(dir, "prompts", "test-session", "bare.json"), JSON.stringify({ ...raw, ...change }));
+    assert.equal(channel.candidate("test-session", "bare"), undefined);
+  }
   await delay(600); // another scan must not send the settled prompt again
   const deliveries = readFileSync(join(dir, "delivery.log"), "utf8")
     .trim()
     .split("\n")
     .map((line) => JSON.parse(line));
-  assert.deepEqual(deliveries, [["send-message", "test-session", prompt]]);
+  assert.deepEqual(deliveries[0], ["send-message", "test-session", prompt]);
+  assert.deepEqual(deliveries.slice(1).sort(), cases.map((word) => ["send-message", "test-session", word]).sort());
 });
