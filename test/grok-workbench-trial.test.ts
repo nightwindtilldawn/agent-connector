@@ -598,7 +598,10 @@ for (const scenario of [
   "again-after-done",
   "changed-after-denial",
   "unexplained-after-denial",
-]) {
+  "progress-elsewhere",
+  "completed-elsewhere",
+  "elsewhere-after-denial",
+].flatMap((name) => [name, "early:" + name])) {
   test("a report that contradicts the reviewed edit or its decision closes the coding session: " + scenario, windows, async (t) => {
     const f = await setup(t, "coding");
     const file = join(f.workspace, "sum.js");
@@ -614,7 +617,10 @@ for (const scenario of [
     const footer = route.workbench!.footer!(row());
     assert.ok(footer?.kind === "offline");
     assert.match(footer.title, /native tool/i);
-    assert.ok(!route.workbench!.conversation!(id, 10)?.some((item) => item.text === "claimed success"));
+    assert.deepEqual(
+      route.workbench!.conversation!(id, 10)?.map((item) => item.text),
+      [scenario],
+    );
     assert.equal(readFileSync(file, "utf8"), "synthetic before");
     await launcher.close();
   });

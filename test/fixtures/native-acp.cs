@@ -253,7 +253,10 @@ static class NativeAcp {
                         Reply(id,new {stopReason="end_turn"});
                         continue;
                     }
-                    switch ((string)part["text"]) {
+                    // "early:" sends the claimed success before the contradictory report.
+                    bool early=((string)part["text"]).StartsWith("early:");
+                    string request=early?((string)part["text"]).Substring(6):(string)part["text"];
+                    switch (request) {
                         case "todo": case "todo-changed":
                             if (!coding) return 18;
                             Todo(promptId,(string)part["text"]=="todo"?"Updating plan":"Shell");
@@ -294,13 +297,14 @@ static class NativeAcp {
                             Chunk(promptId,"claimed success");
                             break;
                         case "altered-after-approval": case "unlabelled-after-approval": case "not-run-after-approval": case "other-output": case "again-after-done":
-                        case "changed-after-denial": case "unexplained-after-denial":
+                        case "changed-after-denial": case "unexplained-after-denial": case "progress-elsewhere": case "completed-elsewhere": case "elsewhere-after-denial":
                             if (!coding) return 18;
-                            string late=(string)part["text"], path=Path.Combine(Environment.CurrentDirectory,"sum.js");
+                            string late=request, path=Path.Combine(Environment.CurrentDirectory,"sum.js");
                             const string was="synthetic before", now="synthetic after";
                             RequestEdit(promptId,path,was,now);
                             var decided=(Map)((Map)((Map)Json.DeserializeObject(Console.ReadLine()))["result"])["outcome"];
                             if (((string)decided["outcome"]=="selected")==late.EndsWith("denial")) return 23;
+                            if (early) Chunk(promptId,"claimed success");
                             var report=new Map {{"sessionUpdate","tool_call_update"},{"toolCallId","call1"}};
                             var same=new[] {new {type="diff",path,oldText=was,newText=now}};
                             var other=new[] {new {type="diff",path,oldText=was,newText="other"}};
@@ -316,9 +320,14 @@ static class NativeAcp {
                                 report["status"]="failed"; report["_meta"]=new {toolNotRun="cancelled"}; report["rawInput"]=EditInput(path,was,now,true);
                             }
                             if (late=="unexplained-after-denial") report["status"]="failed";
+                            if (late.Contains("elsewhere")) {
+                                report["status"]=late=="progress-elsewhere"?"in_progress":late=="completed-elsewhere"?"completed":"failed";
+                                report["locations"]=new[] {new {path=Path.Combine(Environment.CurrentDirectory,"other.js")}};
+                                if (late.EndsWith("denial")) report["_meta"]=new {toolNotRun="cancelled"};
+                            }
                             if (late=="unlabelled-after-approval") Write(new {jsonrpc="2.0",method="session/update",@params=new {sessionId=Session,update=report}});
                             else Update(promptId,report);
-                            Chunk(promptId,"claimed success");
+                            if (!early) Chunk(promptId,"claimed success");
                             break;
                         case "edit":
                             if (!coding) return 18;
