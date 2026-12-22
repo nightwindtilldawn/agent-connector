@@ -28,6 +28,22 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   installation through the shared lifecycle. A [research note](docs/muse-identity.md) compares what Muse Code documents
   with the per-call attribution requirement and records what an account reader could read. Nothing is built from it.
 
+- **Muse Code offline follow-up** ([docs/muse.md](docs/muse.md)). Still scripted only, and still not registered in the engine.
+  - A Muse turn now ends at the prompt window the shared launcher passes, in place of a fixed 30 seconds. A window
+    that is not a whole number of milliseconds above zero and at most ten minutes is refused before anything opens.
+  - Host notifications are placed by an explicit list taken from the 1.5 reference. Six status and usage notices are
+    ignored. Account, approval, permission, tool, plugin and session notices close the session with their own reason,
+    and so does any name that is not listed. The owner and collaboration modes now also close on the host's approval
+    notices, which were ignored before.
+  - A Muse session is created only when the host's `account/read` reports the owner-stated account through a stored
+    sign-in. A different, partial, malformed, refused or missing answer creates no session, and any later
+    `account/changed` closes it. The answer is compared and not kept. A matching account opens nothing by itself.
+  - A measurement of a Muse Code image for the process launcher: the signed file is verified and hashed without
+    being executed, and the result stops being current when the file, its folder, the private home or the workspace
+    changes. It expects no release, digest or version and grants nothing. No vendor-signed file has been measured:
+    the tests accept only the test program, with the signer's name supplied by the test.
+    The process launcher refuses a measurement made for another workspace.
+
 - [Grok Build session selection](experiments/grok-acp/after-first-exchange.md), offline only. Separate reviews and desktop permissions for owner conversations, agent collaboration and coding. All three remain disabled in the product.
 
 - **Grok sign-in through Cursor.** Unified Grok 2.0.15 signs in through Cursor. The supervised Grok trial

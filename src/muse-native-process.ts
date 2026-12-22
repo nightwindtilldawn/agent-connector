@@ -57,6 +57,8 @@ interface Installation {
   /** SHA-256 of the executable. The staged copy must match it. */
   build: string;
   current(): boolean;
+  /** The workspace a measurement was made for. A launch for any other folder is refused. */
+  workspace?: string;
   kind: "installed" | "windows-fixture";
   approval?: MuseApproval;
 }
@@ -77,7 +79,7 @@ interface Launch {
  * refused while one is opening, running or stopping. `stop` cancels a start that is still
  * pending, waits for it to end, then removes everything the launch created.
  */
-export function museProcessPipes({ executable, home, build, current: valid, kind, approval }: Installation, workspace: string) {
+export function museProcessPipes({ executable, home, build, current: valid, workspace: measured, kind, approval }: Installation, workspace: string) {
   const installed = kind === "installed";
   let owned: Launch | undefined;
   let stopping: Promise<void> | undefined;
@@ -106,7 +108,8 @@ export function museProcessPipes({ executable, home, build, current: valid, kind
             : kind !== "windows-fixture" || !!approval || basename(executable) !== "fixture.exe"
         )
           throw Error(DISABLED);
-        if (!valid() || !current() || (launch.scratch && !launch.scratch.current())) throw Error("Native launch authority changed.");
+        if ((measured !== undefined && measured !== workspace) || !valid() || !current() || (launch.scratch && !launch.scratch.current()))
+          throw Error("Native launch authority changed.");
       }
       try {
         check();

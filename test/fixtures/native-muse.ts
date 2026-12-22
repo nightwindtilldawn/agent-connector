@@ -64,7 +64,7 @@ export async function prepareNativeMuseFixture() {
       login,
       current,
       dispose,
-      /** What the stand-in does at startup: "silent", "exit", "other-home" or "garbage". */
+      /** What the stand-in does at startup: "silent", "exit", "other-home", "garbage", "other-account" or "signed-out". */
       mode: (value: string) => writeFile(login + ".mode", value),
       launcher(options: Omit<MuseSessionOptions, "identity">, account: MuseAccount, startTimeoutMs?: number) {
         return musePipeSession(

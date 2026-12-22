@@ -35,6 +35,7 @@ async function setup(t: TestContext, mode: MuseMode, options: { turnTimeoutMs?: 
     workspace,
     db,
     expectedModel: model,
+    account: "example",
     mode,
     requests: mode === "coding" ? requests : undefined,
     signal: new AbortController().signal,

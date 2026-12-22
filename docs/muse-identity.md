@@ -131,6 +131,8 @@ The shared launcher needs three things about the sign-in on every step: the acco
 
 **How that fits the shared launcher.** `nativeSessionLauncher` asks the adapter for account evidence before it starts anything, and a protocol reading needs the host running. The arrangement that needs no shared change is the one the installed Grok route uses: the owner states the account when the installation is reviewed, the adapter's `read` returns that recorded identity, and `connect` compares it with `account/read` before `session/start` and stops the host on any difference.
 
+**What is built.** The comparison in `connect`, against the scripted host and the test program only: [part 5 of what a first real exchange needs](muse.md#what-a-first-real-exchange-needs). It requires `accountLogin`. If a subscription sign-in shows as another `state`, no session opens, and which `state` to require becomes the owner's decision. Nothing records the owner-stated account for an installed client yet.
+
 **Reading it for real is an owner authorization.** It means starting the installed binary against a profile that holds a real sign-in. Whether `account/read` contacts the network is not stated.
 
 ## Also found, for the launcher

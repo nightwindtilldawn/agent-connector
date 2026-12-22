@@ -22,6 +22,8 @@ export function musePeer() {
     workspace: "",
     model: "muse-test-1",
     fingerprint: FINGERPRINT as unknown,
+    /** The account/read result. The documented account state: a lane, a display label and whether a credential is needed. */
+    account: { state: "accountLogin", label: "example", credentialRequired: true } as unknown,
     /** A request that never gets a response. */
     stall: undefined as string | undefined,
     /** A request answered with a typed error. */
@@ -106,6 +108,9 @@ export function musePeer() {
           platformOs: "windows",
           grantedCapabilities: [],
         });
+      case "account/read":
+        assert.deepEqual(p, {});
+        return send({ id: msg.id, result: scenario.account });
       case "session/list": {
         const from = p.cursor ? Number(p.cursor) : 0;
         const page = scenario.sessions.slice(from, from + p.limit);
