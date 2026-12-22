@@ -2,25 +2,12 @@
 // The client gets a stand-in for Connector's messaging server that only logs.
 // See local-client.mjs for the setup.
 import assert from "node:assert/strict";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { peerCall, peerCatalog, peerReport } from "../../src/messaging/integrations/grok-peer-frames.ts";
 import { onePrompt, qualifiedExecutable, runCases, stream } from "./local-client.mjs";
 
 const executable = await qualifiedExecutable(process.argv[2]);
-const STAND_IN = `
-const { appendFileSync } = require("node:fs");
-const write = (frame) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...frame }) + "\\n");
-require("node:readline").createInterface({ input: process.stdin }).on("line", (line) => {
-  const { id, method, params } = JSON.parse(line);
-  if (id === undefined) return;
-  if (method === "initialize") return write({ id, result: { protocolVersion: params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: "stand-in", version: "1" } } });
-  const properties = { reply_to: { type: "string" }, text: { type: "string" } };
-  if (method === "tools/list") return write({ id, result: { tools: [{ name: "send_message", description: "stand-in", inputSchema: { type: "object", properties } }] } });
-  if (method !== "tools/call") return write({ id, error: { code: -32601, message: "Unavailable" } });
-  appendFileSync(process.env.CALLS, JSON.stringify(params.arguments) + "\\n");
-  write({ id, result: { content: [{ type: "text", text: "queued" }] } });
-});`;
 const input = { reply_to: "m-0123456789ab", text: "synthetic reply" };
 
 async function exchange(decision) {
@@ -34,10 +21,9 @@ async function exchange(decision) {
   const { outcome } = await onePrompt(executable, {
     prompt: "Fixture prompt for the peer check.",
     promptMs: 25_000,
-    files: ({ outside }) => writeFileSync(join(outside, "server.cjs"), STAND_IN),
     servers({ outside }) {
       log = join(outside, "calls.log");
-      return [{ name: "agent_connector", command: process.execPath, args: [join(outside, "server.cjs")], env: [{ name: "CALLS", value: log }] }];
+      return [{ name: "agent_connector", command: process.execPath, args: [join(import.meta.dirname, "stand-in-server.cjs")], env: [{ name: "STAND_IN_LOG", value: log }] }];
     },
     model({ kind, res }) {
       const { send, finish } = stream(res);
@@ -78,6 +64,6 @@ console.table(results);
 const [allowed, denied] = results;
 assert.ok(allowed.lookups && denied.lookups);
 assert.deepEqual([allowed.reports, allowed.outcome], ["preview,completed", "end_turn"]);
-assert.deepEqual(JSON.parse(allowed.calls), input);
+assert.deepEqual(JSON.parse(allowed.calls), { tool: "send_message", input });
 assert.deepEqual([denied.reports, denied.calls, denied.outcome], ["preview,failed", "", "cancelled"]);
 console.log("Connector recognizes this client's peer calls. An allowed call ran once and a declined call did not run.");

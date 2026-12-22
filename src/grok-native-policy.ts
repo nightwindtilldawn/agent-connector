@@ -13,7 +13,7 @@ export const trialReply = "AC_GROK_OK_01";
 export const trialPrompt = "Return only " + trialReply + ". Do not use tools.";
 // Change the reviewed capability scope without changing the single-use
 // attempt key. An upgrade must not rearm a spent selection.
-export const trialProtocol = "unified-acp/cached-token/2";
+export const trialProtocol = "unified-acp/cached-token/3";
 // The client ignores tool flags. Only these settings make it ask before file,
 // shell and MCP calls, and remove tools that would act without asking.
 export const trialConfig = `[models]

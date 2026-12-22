@@ -52,6 +52,7 @@ test("a peer report must fit the exact call and the owner's decision", () => {
     { ...completed, rawInput: undefined },
     { ...completed, title: "agent_connector__whoami" },
     { ...completed, rawOutput: undefined },
+    { ...completed, locations: [{ path: "C:\\other.js" }] },
     { ...completed, rawOutput: { ...output, server_name: "other" } },
     { ...completed, rawOutput: { ...output, tool_name: "whoami" } },
     { ...completed, _meta: { toolNotRun: "cancelled" } },

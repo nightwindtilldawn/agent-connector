@@ -43,7 +43,8 @@ export function peerCall(call: Record<string, unknown>): string | undefined {
 
 /** Whether a later report fits the announced call and the owner's decision so far. */
 export function peerReport(update: Record<string, unknown>, shape: string, state: CallState): boolean {
-  const { status, rawOutput } = update;
+  const { status, rawOutput, locations } = update;
+  if (locations !== undefined && !(Array.isArray(locations) && !locations.length)) return false;
   const found = named(update.rawInput);
   if (found?.shape !== shape || update.title !== SERVER + "__" + found.tool) return false;
   const notRun = record(update._meta)?.toolNotRun;
