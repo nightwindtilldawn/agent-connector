@@ -29,6 +29,11 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   and shows a designated Leader the answers for the sessions it can see. **Settings → Messaging → Agent tools**
   shows every open session. It is evidence only: no grant is issued and no call depends on it.
   [MCP readiness](docs/mcp-readiness.md).
+- **A per-agent startup summary in the Capability Registry.** The Registry gains one field, `toolStartup`: the
+  furthest point any client of an agent reached lately in loading Connector's tools. It is written from the same
+  relay reports, goes stale ten minutes after the last one and names no session. Installation facts, session
+  readiness and authorization stay separate: the summary is evidence for no session and nothing that decides a
+  call reads it. The Agent tools page shows it under "Recent startups by agent".
 
 - An optional desktop-only [Trusted Local offline rehearsal](experiments/grok-acp/offline-product.md) for unified Grok Build.
   Each engine run requires separate owner consent. Scripted exchanges support Stop and cleanup. Hosted calls,

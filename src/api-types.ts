@@ -239,6 +239,18 @@ export interface SessionReadiness {
 }
 
 /** The owner's view of tool readiness: GET /api/v1/messaging/readiness. */
+/** How far a client's MCP startup got, least first: the values of the registry's `toolStartup` field. */
+export type ToolStartupPhase = "started" | "initialized" | "listed";
+/** One agent's tool startup as the Capability Registry resolves it now (src/registry/feed.ts). */
+export interface RecordedToolStartup {
+  /** "stale": nothing has reported for too long, so the last phase no longer counts. */
+  status: "resolved" | "unknown" | "stale" | "disputed";
+  phase?: ToolStartupPhase;
+  /** What was last recorded, when it is too old to count. */
+  lastPhase?: ToolStartupPhase;
+  at?: number;
+}
+
 export interface ReadinessView {
   at: number;
   /** How long a report counts, and how often relays are asked to repeat it. */
@@ -247,6 +259,11 @@ export interface ReadinessView {
   sessions: Array<{ id: string; agent: string; agentName: string; sessionId: string; title: string | null; tools: SessionReadiness }>;
   /** Per agent: relays whose client is connected, and how many of those are tied to no session. */
   relays: Array<{ agent: string; agentName: string; connected: number; unattributed: number }>;
+  /**
+   * Per agent that declares tools: the furthest point any of its clients' startups reached lately, as recorded in
+   * the Capability Registry. A summary for the agent on this computer. It says nothing about any one session.
+   */
+  recorded: Array<{ agent: string; agentName: string; startup: RecordedToolStartup }>;
   /** Agents whose session list could not be read now: their sessions are missing from `sessions`, not "not ready". */
   unread: string[];
 }

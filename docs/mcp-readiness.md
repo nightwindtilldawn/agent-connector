@@ -154,6 +154,8 @@ A heartbeat renews a report. It never renews or uses a grant.
   records no sighting of the Leader, settles nothing and computes no board: `list_sessions` still changes nothing.
   The session then sees the six answers alone for each session it could already see. Readiness never changes
   which sessions are listed or whether one can receive a message.
+- **Capability Registry.** One summary per agent, described below. The Agent tools page shows it under "Recent
+  startups by agent".
 - **Workbench.** Settings → Messaging → Agent tools lists every open session with one state and the six answers,
   and names agents whose clients serve several sessions. It reads `GET /api/v1/messaging/readiness`, a Workbench
   route: no agent, hook or relay credential reaches it. The page shows one reading and says when it was taken.
@@ -188,10 +190,38 @@ them. It holds at most 512 relays, 128 per agent, and remembers the grant contex
 grant also carries two notes for readiness: when its identity was last confirmed, and whether a later check
 superseded it. Neither is read by anything that decides a call.
 
-The Provider Capability Registry is not written to. It is a persistent, append-only record of provider facts such
-as plans and installations. Readiness is per session, lasts seconds and must be forgotten on restart, so storing it
-there would keep evidence past its life. An installation fact in the Registry is likewise not used as evidence that
-a session's tools are loaded.
+## The summary in the Capability Registry
+
+The owner asked on 22 December 2026 for readiness to be summarised through the existing Provider Capability
+Registry, with installation capabilities, session readiness and authorization kept distinct. Three things are kept
+in three places, and none stands in for another:
+
+| What | Where | Lives |
+|---|---|---|
+| Whether a client is installed and what was checked about it | Registry: `installation`, `qualification`, `compatibility` | Until read again |
+| How far any client of an agent got with its MCP startup lately | Registry: `toolStartup` | Stale 10 minutes after the last report |
+| What is known about one session's tools | The readiness table and the grants, in memory | 90 seconds; gone at restart |
+| What a session may do | The access record, the session sources, the tool declarations | Read at every call |
+
+`toolStartup` is one operational fact per agent: `started`, `initialized` or `listed`, the furthest phase any of
+its relays reports now. The engine writes it as reports arrive (`toolStartupFeed`, `src/registry/feed.ts`):
+
+- It writes when the phase changes and otherwise confirms the same row every three minutes, so steady heartbeats
+  add no rows.
+- It never writes a "no". When no relay reports, nothing is written and the fact goes stale by itself. After an
+  engine restart the row is still on the ledger and is shown as what was last recorded, for the agent only.
+- It holds an agent and a phase. No session, relay id, client name or environment value is stored.
+- Only the readiness reader may write it. It is not a verification dimension, the owner cannot pin it, and no
+  document, qualification or catalogue source may speak to it.
+
+Nothing reads it back into readiness. A session with no relay of its own is unknown whatever its agent's summary
+says, and an installation fact in the Registry is likewise not evidence that a session's tools are loaded. Nothing
+that decides a bind or a call reads the Registry at all. If the Registry fails, the report still succeeds and the
+summary is left out of the view.
+
+It answers one practical question the session answers cannot: "has any client of this agent loaded Connector's
+tools on this computer lately?" An agent whose sessions are all unknown and whose summary is "Nothing recorded" or
+"Started, not connected" has a plugin or startup problem, not a session problem.
 
 ## Adding an agent
 

@@ -20,7 +20,7 @@ import { TRANSCRIPT_AGENTS } from "./agents/index.ts";
 import { Registry } from "./registry/registry.ts";
 import { watchClients } from "./client-compatibility.ts";
 import { clientAdapters } from "./agents/client-adapters.ts";
-import { observeReading, seedAgents } from "./registry/feed.ts";
+import { observeReading, recordedToolStartup, seedAgents, toolStartupFeed } from "./registry/feed.ts";
 import { superviseRelay } from "./relay/supervisor.ts";
 import { AntigravityChannel } from "./antigravity-channel.ts";
 import { importAntigravityUsage } from "./agents/antigravity-usage.ts";
@@ -147,6 +147,8 @@ const readinessDeps: ReadinessDeps = {
   },
   access,
   readiness,
+  // The registry is opened further down; this runs only when the owner's view is read.
+  recorded: (integration) => recordedToolStartup(registry, integration),
   catalog: (integration) =>
     // The server adds the private memory transport to this same object once it starts: its tools stay out of every other list.
     listedTools(tools, integrations, integration, (messaging as { memoryIntegration?: AgentIntegration }).memoryIntegration).map((t) => ({
@@ -262,6 +264,9 @@ let agentKey = ensureAgentKey(config.dataDir);
 const messaging = {
   policy,
   readiness,
+  // Each agent's furthest startup phase, summarised in the Capability Registry. Information only: nothing that
+  // decides a bind or a call reads it, and no session is named there.
+  readinessReported: (integration: string) => toolStartups.note(integration, readiness.furthest(integration)),
   readinessView: () => readinessView(readinessDeps),
   grants,
   access,
@@ -298,6 +303,7 @@ try {
 } catch (error) {
   console.error("[registry]", error);
 }
+const toolStartups = toolStartupFeed(registry);
 quotas.on("reading", (reading: QuotaReading) => {
   try {
     observeReading(registry, reading);

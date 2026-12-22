@@ -20,6 +20,8 @@ export const isDimension = (field: string): field is Dimension => (DIMENSIONS as
 
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
+/** Past this age a harness's recorded tool startup no longer counts: no relay of it has reported since. */
+export const TOOL_STARTUP_MAX_AGE_MS = 10 * 60_000;
 
 export interface FieldDef {
   /** Reference: public description, kept in snapshots. Operational: true for one account or installation now. */
@@ -68,6 +70,11 @@ export const FIELDS: Readonly<Record<string, FieldDef>> = {
   },
   qualification: { class: "operational", value: "claim", requires: ["harness", "harnessVersion"], authoritative: ["qualification"], maxAgeMs: null },
   installation: { class: "operational", value: "string", requires: ["harness"], authoritative: ["reader"], maxAgeMs: null },
+  // How far the MCP startup of any client of a harness got lately, as its relays reported it to this engine
+  // (docs/mcp-readiness.md). A summary for one harness on this computer: it names no session, it is neither an
+  // installation fact nor a verification dimension, and nothing that decides access reads it. It goes stale by
+  // itself when no relay reports any more.
+  toolStartup: { class: "operational", value: "string", requires: ["harness"], authoritative: ["reader"], maxAgeMs: TOOL_STARTUP_MAX_AGE_MS },
 
   // What one account holds now.
   plan: { ...ACCOUNT, value: "string" },

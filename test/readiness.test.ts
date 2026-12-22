@@ -28,6 +28,8 @@ import { Messenger } from "../src/messaging/messenger.ts";
 import { DEFAULT_POLICY } from "../src/messaging/policy.ts";
 import type { AgentSessionPrincipal, TrustLevel } from "../src/messaging/principal.ts";
 import { Projects } from "../src/messaging/projects.ts";
+import { recordedToolStartup, toolStartupFeed } from "../src/registry/feed.ts";
+import { Registry } from "../src/registry/registry.ts";
 import { catalogDigest, parseReport, READINESS, Readiness, type ReadinessDeps, readinessOf, readinessView } from "../src/messaging/readiness.ts";
 import { SessionView } from "../src/messaging/session-view.ts";
 import { handleMessagingWorkbench } from "../src/messaging/workbench-api.ts";
@@ -151,6 +153,9 @@ async function engine(agents: Fixture[], options: { tools?: AgentTools; reportLi
   const messenger = new Messenger(ledger, integrations, { projects, access });
   const key = ensureAgentKey(dataDir);
   const state = { grants: new Grants(), readiness: new Readiness(options.reportLimiter), bindLimiter: new BindLimiter() };
+  // The Capability Registry on the same ledger, fed as the engine feeds it (src/main.ts).
+  const registry = new Registry(ledger);
+  let startups = toolStartupFeed(registry);
   const readBody = (req: IncomingMessage) =>
     new Promise<any>((resolve) => {
       let s = "";
@@ -174,7 +179,10 @@ async function engine(agents: Fixture[], options: { tools?: AgentTools; reportLi
           projects,
           tools,
           messenger,
-          ...(!options.withoutReadiness && { readiness: state.readiness }),
+          ...(!options.withoutReadiness && {
+            readiness: state.readiness,
+            readinessReported: (integration: string) => startups.note(integration, state.readiness.furthest(integration)),
+          }),
           agentKey: () => key,
           readBody,
           json,
@@ -205,6 +213,7 @@ async function engine(agents: Fixture[], options: { tools?: AgentTools; reportLi
     get readiness() {
       return state.readiness;
     },
+    recorded: (integration) => recordedToolStartup(registry, integration),
     catalog: (integration) =>
       listedTools(tools, integrations, integration).map((t) => ({ ...t, requiredTrust: (tools.get(t.name) as AgentTool).requiredTrust })),
   };
@@ -218,6 +227,7 @@ async function engine(agents: Fixture[], options: { tools?: AgentTools; reportLi
     tools,
     deps,
     state,
+    registry,
     get port() {
       return port;
     },
@@ -248,6 +258,7 @@ async function engine(agents: Fixture[], options: { tools?: AgentTools; reportLi
       state.grants = new Grants();
       state.readiness = new Readiness(options.reportLimiter);
       state.bindLimiter = new BindLimiter();
+      startups = toolStartupFeed(registry);
       stopped = false;
       port = await listen();
     },
@@ -1400,6 +1411,69 @@ test("the owner's view lists every open session with its readiness, through the 
     404,
     "reports are written, never read back",
   );
+});
+
+test("each agent's furthest startup is summarised in the Capability Registry, and answers nothing about a session", async (t) => {
+  const alpha = soloAgent("alpha", { open: ["a", "b"] });
+  const beta = soloAgent("beta", { open: ["x"] });
+  const e = await engine([alpha, beta]);
+  t.after(e.close);
+  const recorded = async () => Object.fromEntries((await readinessView(e.deps)).recorded.map((r) => [r.agent, r.startup]));
+  assert.deepEqual(await recorded(), { alpha: { status: "unknown" }, beta: { status: "unknown" } });
+  // One client only starts its relay, another lists: the summary is the furthest of them, per agent.
+  const spawned = await client(e, "alpha", "b", "spawned");
+  assert.equal((await recorded()).alpha.phase, "started");
+  const a = await client(e, "alpha", "a");
+  t.after(() => Promise.all([spawned.close(), a.close()]));
+  assert.equal((await recorded()).alpha.phase, "listed");
+  assert.deepEqual((await recorded()).beta, { status: "unknown" });
+  for (let i = 0; i < 4; i++) await a.beat();
+  const rows = () => e.registry.history({ kind: "harness", subject: "alpha", field: "toolStartup", scope: { harness: "alpha" } });
+  assert.deepEqual(
+    rows().map((r) => r.value),
+    ["started", "initialized", "listed"],
+    "steady heartbeats add nothing",
+  );
+  // What the Registry holds names no session, relay or client.
+  assert.ok(![a.relayId, spawned.relayId, "synthetic-client"].some((secret) => JSON.stringify(rows()).includes(secret)));
+
+  // The summary is about the agent. It is evidence for no session: one with no relay of its own stays unknown,
+  // and nothing about it is authorized, verified or working because the agent's summary says "listed".
+  const withAgentSummary = await e.of("beta", "x");
+  e.registry.observe({
+    kind: "harness",
+    subject: "beta",
+    field: "toolStartup",
+    scope: { harness: "beta" },
+    value: "listed",
+    source: { kind: "reader", id: "mcp-readiness/1" },
+  });
+  assert.equal((await recorded()).beta.phase, "listed");
+  assert.deepEqual(states(await e.of("beta", "x")), states(withAgentSummary));
+  assert.equal((await e.of("beta", "x")).connected.state, "unknown");
+  assert.equal(e.state.grants.size, 0);
+  // Revoking the agent changes what is authorized, whatever the Registry still records.
+  e.revoke({ kind: "integration", integration: "alpha" });
+  assert.equal((await e.of("alpha", "a")).authorized.state, false);
+  assert.equal((await recorded()).alpha.phase, "listed");
+
+  // An engine restart forgets every report and grant. The Registry row is still on the ledger, shown for the
+  // agent only: every session is unknown until its own relay reports again.
+  await e.restart();
+  assert.equal((await recorded()).alpha.phase, "listed");
+  assert.deepEqual(evidence(await e.of("alpha", "a")), UNKNOWN_EVIDENCE);
+  // A Registry that fails never fails a report or the view.
+  const broken = e.registry.observe;
+  e.registry.observe = () => {
+    throw Error("ledger busy");
+  };
+  const report = await e.post("/api/v1/agent/ready", { integration: "beta", relayId: "relay-new", phase: "initialized", envSessionId: "x" });
+  assert.equal(report.status, 200);
+  e.registry.observe = broken;
+  e.registry.resolve = () => {
+    throw Error("ledger busy");
+  };
+  assert.deepEqual((await readinessView(e.deps)).recorded, []);
 });
 
 test("the relay as its own process: a stdio client's startup is reported, and so is its leaving", async (t) => {

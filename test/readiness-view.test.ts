@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { SessionReadiness } from "../src/api-types.ts";
-import { ago, readinessRows, readinessSummary, readingStale, shownSummary, unattributedNote } from "../web/src/readiness-view.ts";
+import { ago, readinessRows, readinessSummary, readingStale, recordedRow, shownSummary, unattributedNote } from "../web/src/readiness-view.ts";
 
 const NOW = 1_800_000_000_000;
 const unknown = (reason: string) => ({ state: "unknown" as const, reason });
@@ -115,4 +115,18 @@ test("a reading left on screen goes out of date and stops claiming a current sta
   // The words stay, so the page still says what was read; the colour that says "this is so now" goes.
   assert.deepEqual(shownSummary(working, true), { tone: "neutral", label: "Working" });
   assert.deepEqual(shownSummary({ ...loaded(), connected: { state: false } }, true), { tone: "neutral", label: "Not connected" });
+});
+
+test("an agent's recorded startup reads as the furthest point reached, and says when it is out of date", () => {
+  assert.deepEqual(recordedRow({ status: "resolved", phase: "listed", at: NOW - 40_000 }, NOW), { tone: "success", value: "Tools listed · just now" });
+  assert.deepEqual(recordedRow({ status: "resolved", phase: "initialized", at: NOW - 120_000 }, NOW), {
+    tone: "neutral",
+    value: "Connected, tools not listed · 2 min ago",
+  });
+  assert.equal(recordedRow({ status: "resolved", phase: "started", at: NOW }, NOW).tone, "warning");
+  const stale = recordedRow({ status: "stale", lastPhase: "listed", at: NOW - 3 * 3_600_000 }, NOW);
+  assert.deepEqual([stale.tone, stale.value], ["neutral", "Out of date"]);
+  assert.match(stale.note ?? "", /Last recorded: tools listed · 3 h ago/);
+  assert.deepEqual(recordedRow({ status: "unknown" }, NOW).value, "Nothing recorded");
+  assert.equal(recordedRow({ status: "disputed" }, NOW).value, "Unknown");
 });

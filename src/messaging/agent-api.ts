@@ -55,6 +55,8 @@ export interface AgentApiDeps {
   messenger: Messenger;
   /** Relay startup reports (src/messaging/readiness.ts). Without it the route answers 404 and relays stay quiet. */
   readiness?: Readiness;
+  /** Told after each relay report is recorded, with the reporting integration. */
+  readinessReported?(integration: string): void;
   agentKey: () => string;
   readBody: (req: IncomingMessage) => Promise<any>;
   json: (res: ServerResponse, status: number, body: unknown) => void;
@@ -273,6 +275,14 @@ export async function handleAgentApi(req: IncomingMessage, res: ServerResponse, 
         if (typeof context !== "string") contextKey = identity.grantContextKey(context);
       } catch {}
       const record = readiness.report(report, contextKey);
+      // A summary for the agent, kept elsewhere (the Capability Registry). Its failure never fails a report.
+      if (record) {
+        try {
+          deps.readinessReported?.(integration.id);
+        } catch (error) {
+          console.error("[readiness]", error);
+        }
+      }
       if (!record) {
         send(res, json, {
           status: 429,

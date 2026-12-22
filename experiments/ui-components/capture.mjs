@@ -184,6 +184,12 @@ function readinessPreview(at) {
       { agent: "claude", agentName: "Claude Code", connected: 4, unattributed: 0 },
       { agent: "codex", agentName: "Codex", connected: 1, unattributed: 1 },
     ],
+    recorded: [
+      { agent: "claude", agentName: "Claude Code", startup: { status: "resolved", phase: "listed", at: at - 40_000 } },
+      { agent: "codex", agentName: "Codex", startup: { status: "resolved", phase: "initialized", at: at - 95_000 } },
+      { agent: "grok", agentName: "Grok", startup: { status: "stale", lastPhase: "listed", at: at - 3 * 3_600_000 } },
+      { agent: "antigravity", agentName: "Antigravity", startup: { status: "unknown" } },
+    ],
     unread: [],
   };
 }

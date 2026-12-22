@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ReadinessView } from "../../src/api-types.ts";
 import { messaging } from "./api.ts";
-import { readinessRows, readingStale, shownSummary, unattributedNote } from "./readiness-view.ts";
+import { readinessRows, readingStale, recordedRow, shownSummary, unattributedNote } from "./readiness-view.ts";
 import { providerName } from "./settingsParts.tsx";
 import { Badge, Button, Disclosure, EmptyState, Identity, Notice, SettingsGroup, StatusItem, StatusList } from "./ui/index.ts";
 
@@ -116,6 +116,20 @@ export function ReadinessPage() {
           </ul>
         )}
       </SettingsGroup>
+      {view && view.recorded.length > 0 && (
+        <SettingsGroup
+          id="ms-tools-recorded"
+          title="Recent startups by agent"
+          help="The furthest point any client of each agent reached lately, kept in the Capability Registry. It describes the agent on this computer, not any one session, and gives no access."
+        >
+          <StatusList>
+            {view.recorded.map((r) => {
+              const row = recordedRow(r.startup, view.at);
+              return <StatusItem key={r.agent} tone={stale ? "neutral" : row.tone} label={r.agentName} value={row.value} note={row.note} />;
+            })}
+          </StatusList>
+        </SettingsGroup>
+      )}
       {shared.length > 0 && (
         <SettingsGroup
           id="ms-tools-shared"

@@ -1,6 +1,6 @@
 // Tool readiness as the owner reads it (src/messaging/readiness.ts): one short state per session, and the six
 // answers behind it in words. Pure, so it is tested without a browser (test/readiness-view.test.ts).
-import type { ReadinessLevel, SessionReadiness } from "../../src/api-types.ts";
+import type { ReadinessLevel, ReadinessView, SessionReadiness } from "../../src/api-types.ts";
 
 type BadgeTone = "neutral" | "info" | "success" | "warning";
 type DotTone = "success" | "warning" | "off" | "neutral";
@@ -74,6 +74,23 @@ export function readinessRows(tools: SessionReadiness, now: number): ReadinessRo
 /** An agent's clients that serve several sessions and so are tied to none until one calls a tool: how many, in words. */
 export function unattributedNote(unattributed: number): string {
   return `${count(unattributed, "connected client")} not tied to a session`;
+}
+
+const PHASE_WORDS = { listed: "Tools listed", initialized: "Connected, tools not listed", started: "Started, not connected" } as const;
+
+/** One agent's recorded startup, as a row: the furthest point any of its clients reached lately. */
+export function recordedRow(startup: ReadinessView["recorded"][number]["startup"], now: number): { tone: DotTone; value: string; note?: string } {
+  const when = startup.at === undefined ? "" : ` · ${ago(startup.at, now)}`;
+  if (startup.status === "resolved" && startup.phase)
+    return { tone: startup.phase === "listed" ? "success" : startup.phase === "initialized" ? "neutral" : "warning", value: PHASE_WORDS[startup.phase] + when };
+  if (startup.status === "stale" && startup.lastPhase)
+    return {
+      tone: "neutral",
+      value: "Out of date",
+      note: `Last recorded: ${PHASE_WORDS[startup.lastPhase].toLowerCase()}${when}. No client has reported since.`,
+    };
+  if (startup.status === "disputed") return { tone: "neutral", value: "Unknown", note: "The recorded values disagree." };
+  return { tone: "neutral", value: "Nothing recorded", note: "No client of this agent has reported a startup." };
 }
 
 /**

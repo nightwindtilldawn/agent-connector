@@ -355,6 +355,14 @@ export class Readiness {
     return n;
   }
 
+  /** The furthest startup phase any relay of this integration reports now; null when none reports. */
+  furthest(integration: string, now = this.clock()): RelayPhase | null {
+    let best = -1;
+    for (const r of this.relays.values())
+      if (r.integration === integration && now - r.reportedAt < READINESS.ttlMs) best = Math.max(best, RELAY_PHASES.indexOf(r.phase));
+    return best < 0 ? null : RELAY_PHASES[best];
+  }
+
   /** The reports still within their lifetime. */
   fresh(now = this.clock()): RelayRecord[] {
     return [...this.relays.values()].filter((r) => now - r.reportedAt < READINESS.ttlMs);
@@ -392,6 +400,11 @@ export interface ReadinessDeps {
   grants: Grants;
   access: AgentAccess;
   readiness: Readiness;
+  /**
+   * Each agent's startup summary as the Capability Registry holds it (src/registry/feed.ts), for the owner's view.
+   * It is shown beside the sessions and joined with nothing: no answer about a session is taken from it.
+   */
+  recorded?(integration: string): ReadinessView["recorded"][number]["startup"];
   /** The tools an integration's relay is given now, as the tool list route computes them. */
   catalog(integration: AgentIntegration): Array<{ name: string; description: string; inputSchema: unknown; requiredTrust: TrustLevel }>;
 }
@@ -570,6 +583,18 @@ export async function readinessView(deps: ReadinessDeps, now = Date.now()): Prom
       tools: known.get(sessionKey(s)) as SessionReadiness,
     })),
     relays: [...relays].map(([agent, count]) => ({ agent, agentName: deps.integrations.get(agent)?.name ?? agent, ...count })),
+    recorded: deps.recorded
+      ? deps.integrations
+          .all()
+          .filter((i) => !!i.identity && !!i.sessions && (i.tools?.length ?? 0) > 0)
+          .flatMap((i) => {
+            try {
+              return [{ agent: i.id, agentName: i.name ?? i.id, startup: (deps.recorded as NonNullable<ReadinessDeps["recorded"]>)(i.id) }];
+            } catch {
+              return []; // the registry is information only: a failure there leaves the summary out
+            }
+          })
+      : [],
     unread,
   };
 }
