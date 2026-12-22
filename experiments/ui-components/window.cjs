@@ -75,6 +75,27 @@ app
 
     await w.loadURL(process.env.UI_PREVIEW_URL);
     await wait("document.querySelector('[aria-label=Settings]')", "the workbench");
+    if (process.env.UI_PREVIEW_PLAN) {
+      w.webContents.debugger.attach("1.3");
+      await w.webContents.debugger.sendCommand("Emulation.setFocusEmulationEnabled", { enabled: true });
+      for (const [theme, width] of [["light", 1250], ["dark", 970]]) {
+        w.setSize(width, 840);
+        await run(`localStorage.setItem("theme", ${JSON.stringify(theme)}); location.reload(); void 0`);
+        await sleep(400);
+        await wait('document.querySelector(".run-inspector")?.innerText.includes("Agent-relayed objective")', "peer attribution");
+        await wait('document.querySelectorAll(".run-source").length === 2', "only successful tasks");
+        for (const text of ["Check totals", "Read sample"]) {
+          await run(`Array.from(document.querySelectorAll(".run-source")).find(b => b.textContent === ${JSON.stringify(text)}).click()`);
+          await wait(`document.activeElement.matches(".t-row") && document.activeElement.innerText.includes(${JSON.stringify(text)})`, "focus on the task source");
+          await wait('!document.querySelector(".float-chip") && document.querySelector(".pane .ui-notice button")', "one return action");
+          await shot(`${LABEL}-${theme}-${text.split(" ")[0]}`);
+          await run('document.querySelector(".pane .ui-notice button").click()');
+          await wait('document.activeElement.matches(".messages") && document.activeElement.innerText.includes("Later text 739") && Math.abs(document.activeElement.scrollHeight - document.activeElement.scrollTop - document.activeElement.clientHeight) < 2', "focus and scroll at the latest message");
+        }
+      }
+      console.log("Run Plan peer attribution, parallel sources, focus and return to latest passed.");
+      return app.exit(0);
+    }
     const failures = [];
     if (process.env.UI_PREVIEW_COMPAT) {
       w.webContents.debugger.attach("1.3");

@@ -620,6 +620,9 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 - The Grok process launcher refuses overlapping starts. Stop waits for an in-progress
   start to finish cleaning up, and an unconfirmed cleanup can be retried.
 
+- **Return to latest** restores keyboard focus and scrolls to the newest messages after viewing
+  an older Run Plan source. Task rows show the subject or number to distinguish parallel calls.
+
 - The disabled Grok collaboration mode now recognizes how Unified 2.0.15 really calls Connector's messaging tools. Each call
   still needs its own approval. An [offline check](experiments/grok-acp/after-first-exchange.md#messages-to-other-agents) covers it.
 

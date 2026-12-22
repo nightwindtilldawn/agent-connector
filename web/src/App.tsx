@@ -321,25 +321,16 @@ export function App() {
   );
   const conversation = (showExecution = true) =>
     current ? (
-      <>
-        {excerpt && (
-          <div className="plan-source-notice" role="status">
-            {excerpt.items ? "Viewing the source event" : "The source event is unavailable."}{" "}
-            <button type="button" onClick={() => setSourceJump(null)}>
-              Return to latest
-            </button>
-          </div>
-        )}
-        <ConversationPane
-          showExecution={showExecution}
-          key={current.key}
-          session={current}
-          items={excerpt?.items ?? (conv.key === current.key ? conv.items : [])}
-          cards={cards}
-          jump={jump}
-          onJumpHandled={excerpt ? undefined : clearJump}
-        />
-      </>
+      <ConversationPane
+        showExecution={showExecution}
+        key={current.key}
+        session={current}
+        items={excerpt?.items ?? (conv.key === current.key ? conv.items : [])}
+        cards={cards}
+        jump={jump}
+        excerpt={excerpt ? { available: !!excerpt.items, close: clearJump } : undefined}
+        onJumpHandled={excerpt ? undefined : clearJump}
+      />
     ) : selected ? (
       <div className="pad">
         <p className="muted" role="status">
