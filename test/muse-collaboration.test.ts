@@ -1037,3 +1037,87 @@ for (const [name, act] of Object.entries(afterEdit)) {
     });
   }
 }
+
+for (const mode of ["owner", "collaboration", "coding"] as const) {
+  test("an approval request the session cannot support closes it even before the acknowledgement: " + mode, async (t) => {
+    const f = await stalled(t, mode, (s) => (mode === "collaboration" ? journal(s) : s.integration.replies!.send(s.id, "peer text")));
+    const file = join(f.workspace, "notes.txt");
+    writeFileSync(file, "alpha beta\n");
+    f.started();
+    // The edit was never announced as an item.
+    f.peer.approval({
+      turnId: f.turnId,
+      approvalId: "approval-1",
+      requirementId: { approvalId: "approval-1", sourceIndex: 0 },
+      itemId: "never-announced",
+      subject: { kind: "fileAccess", access: "write", path: file, oldText: "alpha", newText: "gamma" },
+      choices: [
+        { choiceId: "once", kind: "allowOnce" },
+        { choiceId: "no", kind: "deny" },
+      ],
+    });
+    await setImmediate();
+    assert.equal(f.state(), "closed");
+    f.peer.finish("completed", f.turnId);
+    f.acknowledge();
+    const result = await f.sending;
+    assert.equal("state" in result ? result.state : "error" in result ? "uncertain" : "queued", "uncertain");
+    if (mode === "collaboration") assert.equal(observed(f), "unknown");
+    assert.equal(f.requests.list().length, 0);
+    assert.equal(f.count("approval/decide"), 0);
+    assert.equal(f.count("turn/start"), 1);
+  });
+}
+
+test("a held approval request is checked when it arrives and again at the acknowledgement", async (t) => {
+  const open = async () => {
+    const f = await stalled(t, "coding", (s) => s.integration.replies!.send(s.id, "Change alpha to gamma in notes.txt"));
+    const file = join(f.workspace, "notes.txt");
+    writeFileSync(file, "alpha beta\n");
+    const edit = { path: file, oldText: "alpha", newText: "gamma" };
+    f.started();
+    const itemId = f.peer.startItem("fileChange", { ...edit, status: "pending" }, f.turnId);
+    const ask = (extra: object = {}, subject: object = {}) =>
+      f.peer.approval({
+        turnId: f.turnId,
+        approvalId: "approval-1",
+        requirementId: { approvalId: "approval-1", sourceIndex: 0 },
+        itemId,
+        subject: { kind: "fileAccess", access: "write", ...edit, ...subject },
+        choices: [
+          { choiceId: "once", kind: "allowOnce" },
+          { choiceId: "no", kind: "deny" },
+        ],
+        ...extra,
+      });
+    return { ...f, file, ask };
+  };
+  // A request whose shape does not fit is refused at once, not at the acknowledgement.
+  for (const [extra, subject] of [
+    [{}, { newText: "delta" }],
+    [{ choices: [{ choiceId: "once", kind: "allowOnce" }] }, {}],
+    [{ requirementId: { approvalId: "approval-1", sourceIndex: 1 } }, {}],
+    [{ turnId: "018f0000-0000-7000-8000-000000000001" }, {}],
+    [{ sessionId: "other" }, {}],
+  ]) {
+    const f = await open();
+    f.ask(extra, subject);
+    await setImmediate();
+    assert.equal(f.state(), "closed", JSON.stringify([extra, subject]));
+    f.acknowledge();
+    assert.ok("error" in (await f.sending));
+    assert.equal(f.requests.list().length, 0);
+  }
+  // A request that fit when it arrived is checked again before the card exists.
+  const stale = await open();
+  stale.ask();
+  await setImmediate();
+  assert.equal(stale.state(), "running");
+  writeFileSync(stale.file, "alpha beta and more\n");
+  stale.acknowledge();
+  await stale.sending;
+  await setImmediate();
+  assert.equal(stale.state(), "closed");
+  assert.equal(stale.requests.list().length, 0);
+  assert.equal(stale.count("approval/decide"), 0);
+});

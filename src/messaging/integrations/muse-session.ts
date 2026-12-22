@@ -371,11 +371,6 @@ export async function scriptedMuseSession(options: MuseSessionOptions): Promise<
   };
   function onApproval(params: MspObject) {
     if (!live()) return;
-    // No card and no decision before the host confirms this exact command and turn.
-    if (active && !active.acknowledged && !active.done && !active.approval) {
-      active.approval = params;
-      return;
-    }
     const requests = options.requests;
     const subject = record(params.subject);
     const requirement = record(params.requirementId);
@@ -393,8 +388,8 @@ export async function scriptedMuseSession(options: MuseSessionOptions): Promise<
       mode !== "coding" ||
       !requests ||
       !active?.turnId ||
-      !active.acknowledged ||
       active.done ||
+      active.approval ||
       permission ||
       stop?.status.state === "waiting" ||
       params.sessionId !== nativeId ||
@@ -411,6 +406,12 @@ export async function scriptedMuseSession(options: MuseSessionOptions): Promise<
       editShape(workspace as string, subject) !== edit.shape
     )
       return expire("The supervised session attempted an unqualified tool request.");
+    // The request fits. Before the host confirms this exact command and turn only the card
+    // and the decision wait, and the whole request is checked again at the acknowledgement.
+    if (!active.acknowledged) {
+      active.approval = params;
+      return;
+    }
     edit.state = "requested";
     const turn = active;
     const decisionUntil = Math.min(turn.until, Date.now() + (options.ownerDecisionMs ?? OWNER_DECISION_MS));
