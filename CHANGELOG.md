@@ -561,6 +561,8 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Fixed
 
+- CI starts Windows PowerShell once before the tests. Its slow first start could fail an unrelated folder test.
+
 - The dedicated Grok profile now has to make the client ask before file, shell and MCP calls, and has to switch off scripts,
   goals, feedback and media generation. Tool flags have no effect in Unified 2.0.15. Earlier reviews no longer qualify,
   and a used attempt stays used.

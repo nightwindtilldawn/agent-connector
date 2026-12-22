@@ -28,6 +28,11 @@ jobs:
         run: npx biome ci .
       - name: Type check
         run: npm run typecheck
+      # The first Windows PowerShell start on a fresh runner can take longer than the 3 seconds
+      # the app allows for its drive check (src/messaging/project-consent.ts).
+      - name: Start Windows PowerShell once
+        shell: powershell
+        run: "[System.IO.DriveInfo]::new($env:GITHUB_WORKSPACE.Substring(0, 3)).DriveFormat; [System.IO.DriveInfo]::new($env:TEMP.Substring(0, 3)).DriveFormat"
       - name: Tests
         run: npm test
       - name: Build the page
