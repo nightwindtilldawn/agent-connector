@@ -223,6 +223,17 @@ test("denials, catalog removal and stale reviews fail closed", windows, async (t
   assert.equal(control.active(), undefined);
 });
 
+test("a completed review of an earlier launch contract cannot be imported for the current settings", windows, async (t) => {
+  const f = await setup(t);
+  // Selection and attempt ID are unchanged by design. Only the protocol tells the two reviews apart.
+  for (const protocol of ["unified-acp/cached-token/1", "unified-acp/cached-token/2", undefined])
+    await assert.rejects(f.record({ ...f.report, protocol, reviewedAt: Date.now() }));
+  assert.equal(releaseQualified(f.registry, f.preview.release), false);
+  assert.equal(f.load().view().choices.length, 0);
+  await f.record();
+  assert.equal(releaseQualified(f.registry, f.preview.release), true);
+});
+
 test("a later denial with another expiry supersedes a positive review, even if the earlier catalog is replayed", windows, async (t) => {
   const f = await setup(t);
   const first = { ...f.report, reviewedAt: Date.now() - 1000 };
