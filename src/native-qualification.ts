@@ -8,13 +8,14 @@ import { config } from "./config.ts";
 import type { Db } from "./db.ts";
 import { profileQuery } from "./execution-profile.ts";
 import { measureGrokRelease } from "./grok-installed.ts";
-import { operations, releaseCatalog, releaseId, releaseSubject, releaseProfile, releaseSchema, trialMaxAge } from "./grok-native-policy.ts";
+import { operations, releaseCatalog, releaseId, releaseSubject, releaseProfile, releaseSchema, trialMaxAge, trialProtocol } from "./grok-native-policy.ts";
 import { writeJsonFile } from "./json-file.ts";
 import { catalogAt, catalogPath } from "./native-releases.ts";
 import { Registry } from "./registry/registry.ts";
 
 const reference = z.string().trim().min(1).max(200);
 const report = z.strictObject({
+  protocol: z.literal(trialProtocol),
   release: releaseSchema,
   id: z.string().regex(/^[0-9a-f]{64}$/),
   reviewedAt: z.number().int().positive(),
@@ -25,6 +26,7 @@ const report = z.strictObject({
 export async function prepareRelease(input: unknown) {
   const { selection } = await measureGrokRelease(input);
   return {
+    protocol: trialProtocol,
     release: selection,
     id: releaseId(selection),
     reviewedAt: null,

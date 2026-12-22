@@ -8,7 +8,9 @@ import { Billing } from "../src/billing.ts";
 import { openDb } from "../src/db.ts";
 import { profileQuery } from "../src/execution-profile.ts";
 import { installedGrokLauncher, separateGrokFolders } from "../src/grok-installed.ts";
-import { operations, releaseId, releaseProfile, releaseQualified } from "../src/grok-native-policy.ts";
+import { fingerprint, operations, releaseId, releaseProfile, releaseQualified } from "../src/grok-native-policy.ts";
+import { nativeDescriptor, trialUnused } from "../src/native-session.ts";
+import { AuditLog } from "../src/messaging/audit.ts";
 import { fileSha256 } from "../src/knowledge/qualified-builds.ts";
 import { Integrations } from "../src/messaging/integration.ts";
 import { prepareRelease, recordRelease } from "../src/native-qualification.ts";
@@ -67,6 +69,8 @@ test("preparation grants nothing and a catalog cannot self-certify an installati
   const f = await setup(t);
   assert.deepEqual(f.load().view().choices, []);
   await assert.rejects(f.record(f.preview));
+  await assert.rejects(f.record({ ...f.report, protocol: undefined }));
+  await assert.rejects(f.record({ ...f.report, protocol: "older-contract" }));
   await assert.rejects(f.record({ ...f.report, reviewedAt: Date.now() + 60000 }));
   await assert.rejects(f.record({ ...f.report, release: { ...f.report.release, model: "grok-other" } }));
   await assert.rejects(f.record({ ...f.report, results: { ...f.report.results, cancel: undefined } }));
@@ -80,6 +84,45 @@ test("preparation grants nothing and a catalog cannot self-certify an installati
   assert.equal(control.active(), undefined);
   writeFileSync(f.path, JSON.stringify({ schema: "native-releases/1", releases: [{ ...f.preview.release, approved: true }] }));
   assert.ok(f.load().view().error);
+});
+
+test("cached authentication invalidates all prior capability evidence without rearming the same trial", windows, async (t) => {
+  const f = await setup(t);
+  const { release } = f.preview;
+  const { identity, base, descriptor } = releaseProfile(release);
+  const configuration = "Windows x64 · private ACP · dedicated native login · one synthetic prompt · zero configured retries";
+  const legacy = nativeDescriptor({ ...base, configuration }, { ...identity, configuration }, "grok", "grok-acp", "installed", true);
+  assert.equal(operations.length, 5);
+  for (const operation of operations) {
+    const old = profileQuery(legacy, operation);
+    const current = profileQuery(descriptor, operation);
+    assert.notEqual(current.subject, old.subject);
+    f.registry.observe({
+      ...old,
+      source: { kind: "qualification", id: "native-review/1", locator: "independent" },
+      value: true,
+      validUntil: release.expires,
+      evidence: "prior-" + operation,
+    });
+    assert.equal(f.registry.resolve(old).value, true);
+    assert.equal(f.registry.history(current).length, 0);
+  }
+  assert.equal(releaseQualified(f.registry, release), false);
+  // The historical release schema canonicalized the measured fields in
+  // this order before hashing, independently of the operator's JSON order.
+  const { file, signIn, directories, ...candidate } = release;
+  const oldId = fingerprint([
+    "unified-grok-acp/trial-1",
+    "Return only AC_GROK_OK_01. Do not use tools.",
+    "[models]\nmax_retries=0\n",
+    { ...candidate, file, signIn, directories },
+  ]);
+  new AuditLog(f.db).record({ kind: "user" }, "native-trial", oldId, "consumed");
+  assert.equal(releaseId(release), oldId);
+  await f.record();
+  assert.equal(releaseQualified(f.registry, release), true);
+  assert.equal(trialUnused(f.db, releaseId(release)), false);
+  assert.equal(f.load().view().choices[0].qualified, false);
 });
 
 test("desktop selection uses exact qualified launchers without granting billing, execution or trust", windows, async (t) => {

@@ -479,6 +479,12 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Changed
 
+- **Supervised Grok Build exchange.** The installed Trusted Local trial now authenticates with the
+  existing native login before creating a session. The Workbench footer distinguishes a complete
+  reply from cancellation or ambiguous output. The Grok billing note distinguishes ordinary
+  send-only CLI sessions from qualified owner sessions. Hosted startup still requires explicit
+  consent and a separate Provider Managed override.
+
 - **Settings looks and works the same on every page.** General, Conversations, Notifications, Agents, Usage &
   Billing, Messaging and Knowledge, including Shared Memory and Project Trusted, now use the shared components
   above. Settings no longer uses the old `set-*` controls. The older `ms-*` class names that markup still uses share

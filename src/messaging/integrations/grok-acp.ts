@@ -206,6 +206,8 @@ interface GrokOptions {
   localCheck?: () => boolean;
   /** Revalidate the supervised identity at the ACP boundary. Never rewrite the owner's text. */
   supervised?: (nativeId?: string) => boolean;
+  /** The installed one-shot profile alone uses the native cached login. */
+  installedTrial?: { expectedReply: string };
 }
 
 /** Workbench has no configuration switch for enabling native sessions. */
@@ -225,6 +227,7 @@ export function scriptedGrokSession(options: GrokOptions) {
 }
 
 async function connect(options: GrokOptions, offline: boolean): Promise<{ integration: AgentIntegration; close: () => void }> {
+  if (options.installedTrial && (!options.supervised || !options.disconnected || !options.signal)) throw Error(HOSTED_BLOCK);
   if (
     options.supervised &&
     (offline ||
@@ -312,6 +315,8 @@ async function connect(options: GrokOptions, offline: boolean): Promise<{ integr
   const started = Date.now();
   let updated = started;
   const transcript: ConversationItem[] = [];
+  let trialOutcome: string | undefined;
+  let ambiguousOutput = false;
   let stop: { id: string; status: StopStatus } | undefined;
   const changed = () => {
     updated = Date.now();
@@ -372,7 +377,17 @@ async function connect(options: GrokOptions, offline: boolean): Promise<{ integr
       }
       return;
     }
-    if (!active || !pipe.waiting || !params || params.sessionId !== remoteId) return;
+    if (!active || !pipe.waiting || !params) return;
+    // No other session or prompt may contribute an answer on the private
+    // trial pipe. Reject mixed output even when the bound answer looks right.
+    if (
+      options.installedTrial &&
+      method === "session/update" &&
+      object(params.update)?.sessionUpdate === "agent_message_chunk" &&
+      (params.sessionId !== remoteId || object(params._meta)?.promptId !== active.promptId)
+    )
+      ambiguousOutput = true;
+    if (params.sessionId !== remoteId) return;
     if (expired()) return expire();
     // Build 2.0.15 emits these for intermediate responses without a prompt id.
     // Exactly one prompt may run on this private session at a time.
@@ -425,9 +440,14 @@ async function connect(options: GrokOptions, offline: boolean): Promise<{ integr
     }
     if (update?.sessionUpdate === "agent_message_chunk") {
       const content = object(update.content);
-      if (content?.type !== "text" || typeof content.text !== "string") return;
+      if (content?.type !== "text" || typeof content.text !== "string") {
+        if (options.installedTrial) ambiguousOutput = true;
+        return;
+      }
       const id = "answer:" + active.promptId;
       const last = transcript.at(-1);
+      // Never accept a prefix if the retained transcript clipped a suffix.
+      if (options.installedTrial && (last?.id === id ? (last.text?.length ?? 0) : 0) + content.text.length > 32000) ambiguousOutput = true;
       if (last?.id !== id) append({ id, role: "assistant", at: Date.now(), text: content.text.slice(0, 32000) });
       else if ((last.text?.length ?? 0) < 32000) {
         last.text = (last.text + content.text).slice(0, 32000);
@@ -697,8 +717,18 @@ async function connect(options: GrokOptions, offline: boolean): Promise<{ integr
             if (expired()) return expire();
             const result = object(raw);
             if (result?.stopReason === "end_turn") {
+              if (options.installedTrial) {
+                const answer = transcript.at(-1);
+                const expected = options.installedTrial.expectedReply;
+                const matches = answer?.text?.startsWith(expected) && !/[^ \t\r\n]/.test(answer.text.slice(expected.length));
+                trialOutcome =
+                  !ambiguousOutput && !cancelling && answer?.id === "answer:" + active?.promptId && matches
+                    ? "Grok returned the expected text and ended the turn. Close the session and verify cleanup."
+                    : "Grok response incomplete or unexpected. Do not retry. Close the session and verify cleanup.";
+              }
               remember(message.id);
             } else if (result?.stopReason === "cancelled") {
+              if (options.installedTrial) trialOutcome = "Grok cancelled the turn. Close the session and verify cleanup.";
               if (stop?.status.state === "waiting") stop.status = { state: "stopped" };
             } else {
               // Do not reuse a session after an unqualified completion status.
@@ -758,6 +788,7 @@ async function connect(options: GrokOptions, offline: boolean): Promise<{ integr
       conversation: (id, limit) => (connected() && id === info.sessionId ? transcript.slice(-Math.max(1, Math.min(100, limit))).map((i) => ({ ...i })) : null),
       footer: (s) => {
         if (!s.reachable || !live()) return { kind: "offline", title: closedReason };
+        if (trialOutcome) return { kind: "readonly", title: trialOutcome };
         const reason = active ? undefined : readiness();
         return reason ? { kind: "readonly", title: reason } : { kind: "composer" };
       },
@@ -813,6 +844,18 @@ async function connect(options: GrokOptions, offline: boolean): Promise<{ integr
       initializedOnly = true;
       return { integration, close: closePipe };
     }
+    if (options.installedTrial) {
+      // The native client owns its credential. Never send tokens, select the
+      // API-key method, open an interactive login, or retry on failure.
+      const methods = initialized.authMethods;
+      if (!Array.isArray(methods) || methods.filter((m) => object(m)?.id === "cached_token").length !== 1 || !authorized())
+        throw Error("Native login unavailable.");
+      // Only void success (null or an empty object) is supported. The pipe
+      // rejects RPC errors and missing results before returning here.
+      const result = await pipe.call("authenticate", { methodId: "cached_token", _meta: { headless: true } }, 15000);
+      const auth = result === null ? {} : object(result);
+      if (!auth || Object.keys(auth).length || !authorized()) throw Error("Native authentication unconfirmed.");
+    }
     const params = { cwd: workspace, mcpServers: relay ? [relay.server] : [] };
     loading = !!saved;
     const opened = object(
@@ -824,7 +867,7 @@ async function connect(options: GrokOptions, offline: boolean): Promise<{ integr
     const nativeId = saved ? meta?.sessionId : opened?.sessionId;
     if (
       options.supervised &&
-      (canonicalPath(opened?.cwd) !== workspace ||
+      (canonicalPath(opened?.cwd === undefined && options.installedTrial ? (detail?.cwd ?? meta?.currentWorkingDirectory) : opened?.cwd) !== workspace ||
         (opened?._meta !== undefined && !meta) ||
         (meta?.["x.ai/sessionDetail"] !== undefined && !detail) ||
         (meta?.sessionId !== undefined && meta.sessionId !== nativeId) ||
@@ -863,10 +906,12 @@ async function connect(options: GrokOptions, offline: boolean): Promise<{ integr
         object(opened.models)?.currentModelId ??
         (Array.isArray(opened.configOptions)
           ? opened.configOptions.map(object).find((v) => v?.id === "model" || v?.category === "model")?.currentValue
-          : undefined);
+          : undefined) ??
+        (options.installedTrial ? detail?.currentModelId : undefined);
       if (
         options.supervised &&
-        ((detail?.currentModelId !== undefined && detail.currentModelId !== model) ||
+        ((options.installedTrial && opened.models !== undefined && object(opened.models)?.currentModelId !== model) ||
+          (detail?.currentModelId !== undefined && detail.currentModelId !== model) ||
           (opened.configOptions !== undefined &&
             (!Array.isArray(opened.configOptions) ||
               opened.configOptions.map(object).some((v) => (v?.id === "model" || v?.category === "model") && v.currentValue !== model))))

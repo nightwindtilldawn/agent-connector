@@ -14,6 +14,14 @@ After admission, the native account adapter projects one login through the [exis
 
 The launcher requests an empty tool list and no MCP servers. It requires the [exact trial retry configuration](supervised-native.md) in the dedicated profile and refuses custom workspace settings. The [CLI flags](https://docs.grok.com/build/cli/reference) and [settings scopes](https://docs.grok.com/build/settings) need version-specific verification, including ancestor or managed configuration, hooks and automatic reads. These checks cannot contain a same-user client. Verify effective restrictions before releasing the gate. No installed session, credential file, tool behavior or hosted model has been exercised for this milestone.
 
+## What the installed Workbench path checks
+
+The [Settings controls](../../web/src/Settings.tsx) call the desktop [launcher routes](../../src/server.ts). The [native session](../../src/native-session.ts) consumes the single attempt before validating the login. Local expiry and token expiry can each shorten its lifetime. The [ACP adapter](../../src/messaging/integrations/grok-acp.ts) follows the [Grok headless example](https://docs.grok.com/build/cli/headless-scripting) with ACP 1, an advertised `cached_token`, headless `authenticate` and then `session/new`. It sends no credentials over ACP, never chooses the API-key method and rechecks current authority around authentication. The reviewed configuration changes when this handshake changes. The spent-attempt key stays stable.
+
+The installed build still has to demonstrate these compatibility assumptions. A successful authentication response may carry only `null` or `{}`. An absent result, an error, a populated object or withdrawn authority stops startup before `session/new`. The trial requires a native UUID, explicit workspace and model confirmation in the open result or supported Grok metadata, and consistent values wherever repeated. Approval of `session/new` alone cannot prove the intended account. The reply must arrive in text chunks for the same native session and prompt ID, followed by `end_turn`. A stop uses `session/cancel`. The existing read-only desktop footer reports the outcome. Missing evidence cannot trigger an automatic second dispatch.
+
+The [Windows Workbench test](../../test/grok-workbench-trial.test.ts) drives release import, desktop HTTP selection, billing, trust, hosted-start confirmation, staging, authenticated ACP, the composer, stream, stop, close and replay refusal with synthetic inputs. It uses a local executable in place of Grok and a disposable on-disk ledger. It does not drive Electron, run an installed provider or verify remote authentication, retries, charging or server-side revocation.
+
 ## Windows process transport
 
 The [shared process transport](../../src/grok-native-process.ts) stages the selected executable in a kill-on-close Windows job with private ACP pipes. The [C# responder](../../test/fixtures/native-acp.cs), its [compiler and fake sign-in](../../test/fixtures/native-grok.ts), synthetic login records and in-memory ACP responder exist only for tests. The in-memory launcher helper remains in the adapter module for protocol tests. The installed route uses the real binary and compiles only the existing Windows job helper. Test evidence cannot qualify an installed client.
@@ -65,6 +73,6 @@ Follow the [supervised procedure](supervised-native.md) on the exact integrated 
 
 ## Reproduce
 
-Run `node --test test/grok-installed.test.ts test/grok-native-process.test.ts` on Windows x64 with a local fixed NTFS temporary directory and the Windows .NET Framework compiler. It uses synthetic credentials and an in-memory database.
+Run `node --test test/grok-installed.test.ts test/grok-native-process.test.ts test/grok-workbench-trial.test.ts` on Windows x64 with a local fixed NTFS temporary directory and the Windows .NET Framework compiler. All credentials and test data are synthetic.
 
 Run `node --test test/native-session.test.ts test/billing.test.ts test/native-start.test.ts test/profile-launcher.test.ts test/execution-profile.test.ts` on Windows. The tests use disposable profiles and local fixtures. The billing UI test changes an unsaved draft in a synthetic window. No provider account, hosted inference or real settings change is involved.

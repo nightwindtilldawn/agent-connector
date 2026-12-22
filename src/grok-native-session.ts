@@ -3,7 +3,15 @@
 import { PassThrough, type Readable, type Writable } from "node:stream";
 import type { IncludedOperation } from "./billing.ts";
 import { supervisedGrokSession } from "./messaging/integrations/grok-acp.ts";
-import { installedDestination, releaseId, releaseProfile, releaseQualified, trialPrompt, type InstalledGrokSelection } from "./grok-native-policy.ts";
+import {
+  installedDestination,
+  releaseId,
+  releaseProfile,
+  releaseQualified,
+  trialPrompt,
+  trialReply,
+  type InstalledGrokSelection,
+} from "./grok-native-policy.ts";
 import { nativeSessionLauncher, type NativeAdapter, type NativeOptions } from "./native-session.ts";
 import { GROK_LAUNCH } from "./grok-managed.ts";
 
@@ -79,6 +87,7 @@ export function grokPipeSession(options: GrokSessionOptions, account: NativeAcco
         output,
         workspace: identity.workspace,
         expectedModel: identity.model,
+        installedTrial: installed ? { expectedReply: trialReply } : undefined,
         db: options.db,
         signal,
         turnTimeoutMs: 30_000,

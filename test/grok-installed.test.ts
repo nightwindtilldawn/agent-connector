@@ -89,6 +89,14 @@ test("no environment or legacy launcher selection enables installed discovery, b
 
 test("native login is a single unexpired first-party principal without key or tenant conflicts", () => {
   assert.deepEqual(grokNativePrincipal(login, "one"), { account, expires: entry.expires_at });
+  const exp = Math.floor(Date.now() / 1000) + 600;
+  const key = "fixture." + Buffer.from(JSON.stringify({ exp })).toString("base64url") + ".fixture";
+  const principal = (expires_at: unknown) => grokNativePrincipal({ [issuer]: { ...entry, key, expires_at } }, "one");
+  const earlier = Date.now() + 60_000;
+  assert.deepEqual(principal(earlier), { account, expires: earlier });
+  assert.deepEqual(principal(earlier + 900_000), { account, expires: exp * 1000 });
+  assert.equal(principal(Date.now() - 1), undefined);
+  assert.equal(principal("invalid"), undefined);
   for (const patch of [
     { user_id: "other" },
     { expires_at: 0 },

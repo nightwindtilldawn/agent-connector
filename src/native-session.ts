@@ -254,10 +254,16 @@ export function nativeSessionLauncher(options: NativeOptions) {
           desktopOnly: true,
           list: workbench.list,
           conversation: workbench.conversation,
-          footer: (row) =>
-            row.state !== "running" && !maySend(row.sessionId)
-              ? { kind: "readonly", title: trial && sent ? "The supervised prompt was used. Close this session." : denied }
-              : (workbench.footer?.(row) ?? { kind: "readonly", title: denied }),
+          footer: (row) => {
+            if (row.state !== "running" && !maySend(row.sessionId)) {
+              if (trial && sent && adapter.transport === "installed") {
+                const status = workbench.footer?.(row);
+                if (status?.kind === "readonly" || status?.kind === "offline") return status;
+              }
+              return { kind: "readonly", title: trial && sent ? "The supervised prompt was used. Close this session." : denied };
+            }
+            return workbench.footer?.(row) ?? { kind: "readonly", title: denied };
+          },
         },
         interrupt,
         replies: {
