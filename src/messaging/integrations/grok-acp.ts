@@ -16,6 +16,7 @@ import type { AgentIntegration, Delivery, Eligibility, SessionInfo } from "../in
 import { canonicalPath } from "../projects.ts";
 import { addPlanReport, PLAN_LIMITS, planArguments } from "../../plan-reports.ts";
 
+import { type CallState, peerCall, peerCatalog, peerReport, peerTools } from "./grok-peer-frames.ts";
 import { nativeRead, readPath, readIdentity, workspaceRead } from "./grok-read.ts";
 import { AuditLog } from "../audit.ts";
 import { Journal } from "../journal.ts";
@@ -24,7 +25,6 @@ import { type PremiumCheck, PREPAID_REASON } from "../../grok-prepaid.ts";
 
 export const HOSTED_BLOCK = "Offline connection check only. Hosted billing cannot be verified, so turns and recovery are blocked in every billing mode.";
 const AGENT = "grok-acp";
-const peerTools = ["whoami", "list_sessions", "send_message", "get_replies", "publish_plan"] as const;
 const FRAME_LIMIT = 256 * 1024;
 /** A coding read repeats the file about four times in one message. */
 const CODING_FRAME_LIMIT = 8 * 1024 * 1024;
@@ -69,10 +69,8 @@ function editShape(workspace: string, edit: SingleEdit) {
   }
 }
 
-type EditState = "announced" | "requested" | "granted" | "denied" | "done";
-
 /** Whether a client report about an edit fits the exact edit it announced and the owner's decision so far. */
-function editReport(update: Record<string, unknown>, edit: SingleEdit, state: EditState) {
+function editReport(update: Record<string, unknown>, edit: SingleEdit, state: CallState) {
   const { status, rawInput, rawOutput, content } = update;
   if (rawInput !== undefined && JSON.stringify(singleEdit(rawInput)) !== JSON.stringify(edit)) return false;
   const item = Array.isArray(content) && content.length === 1 ? object(content[0]) : undefined;
@@ -112,17 +110,9 @@ function planUpdate(update: Record<string, unknown>) {
 // Compare the announced call, private permission request and final owner
 // decision. Unknown contracts never get a card or a standing grant.
 function approvedShape(mode: NativeConversation, workspace: string, call: Record<string, unknown>) {
+  if (mode === "collaboration") return peerCall(call);
   const raw = object(call.rawInput);
   if (!raw || call.content !== undefined || typeof call.title !== "string" || JSON.stringify(raw).length > 8000) return;
-  if (
-    mode === "collaboration" &&
-    raw.variant === "MCPTool" &&
-    raw.tool_name === call.title &&
-    object(raw.tool_input) &&
-    Object.keys(raw).length === 3 &&
-    peerTools.some((name) => call.title === "agent_connector__" + name)
-  )
-    return JSON.stringify(raw);
   if (mode !== "coding") return;
   const tool = object(object(call._meta)?.["x.ai/tool"]);
   const edit = singleEdit(raw);
@@ -451,17 +441,18 @@ async function connect(options: GrokOptions, offline: boolean): Promise<{ integr
 
   let historyMessage: string | undefined;
   let clippedReplay = false;
-  const announced = new Map<string, { shape: string; rawInput: unknown; state: EditState }>();
+  const announced = new Map<string, { shape: string; rawInput: unknown; state: CallState }>();
   // Reads need no card, but the client must ask and Connector must have allowed the file first.
   const fileReads = new Map<string, { shape: string; state: "announced" | "granted" | "denied" | "done" }>();
-  const planUpdates = new Set<string>();
-  const known = (id: string) => announced.has(id) || fileReads.has(id) || planUpdates.has(id);
+  // To-do updates while coding, or looking up Connector's own tools while collaborating.
+  const harmless = new Set<string>();
+  const known = (id: string) => announced.has(id) || fileReads.has(id) || harmless.has(id);
   let answerPart = 0;
   const answerId = () => "answer:" + active?.promptId + (answerPart ? ":" + answerPart : "");
   function forgetTools() {
     announced.clear();
     fileReads.clear();
-    planUpdates.clear();
+    harmless.clear();
     answerPart = 0;
   }
   /** False when the client's report does not follow from what Connector allowed. */
@@ -513,13 +504,14 @@ async function connect(options: GrokOptions, offline: boolean): Promise<{ integr
           !id
         )
           return expire("Unexpected native tool.");
+        const isNew = update.sessionUpdate === "tool_call";
+        const passive = peers ? peerCatalog(update) : planUpdate(update);
+        if (harmless.has(id) || (isNew && !known(id) && harmless.size < MAX_READS && passive)) {
+          if (!passive) return expire("Unknown or changed native tool.");
+          harmless.add(id);
+          return;
+        }
         if (conversation === "coding") {
-          const isNew = update.sessionUpdate === "tool_call";
-          if (planUpdates.has(id) || (isNew && !known(id) && planUpdates.size < MAX_READS && planUpdate(update))) {
-            if (!planUpdate(update)) return expire("Unknown or changed native tool.");
-            planUpdates.add(id);
-            return;
-          }
           const read = fileReads.get(id);
           if (read) {
             if (isNew || !readReport(read, update))
@@ -550,8 +542,10 @@ async function connect(options: GrokOptions, offline: boolean): Promise<{ integr
             if (decided || update.rawInput !== undefined || update.content !== undefined) return expire("Unknown or changed native tool.");
             return unapprovedTool();
           }
-          if (!tool || update.rawInput !== undefined) return expire("Unknown or changed native tool.");
-          if (tool.state !== "granted") return unapprovedTool();
+          if (!tool) return expire("Unknown or changed native tool.");
+          if (!peerReport(update, tool.shape, tool.state))
+            return tool.state === "announced" || tool.state === "requested" ? unapprovedTool() : expire("Unknown or changed native tool.");
+          if (update.status === "completed" || update.status === "failed") tool.state = "done";
         }
         return;
       }

@@ -548,6 +548,9 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Fixed
 
+- The disabled Grok collaboration mode now recognizes how Unified 2.0.15 really calls Connector's messaging tools. Each call
+  still needs its own approval. An [offline check](experiments/grok-acp/after-first-exchange.md#messages-to-other-agents) covers it.
+
 - The disabled Grok coding mode can now [read ordinary workspace files](experiments/grok-acp/after-first-exchange.md#workspace-reads)
   and show its to-do list. Other paths are declined before they are read. Every edit still needs its own approval.
 

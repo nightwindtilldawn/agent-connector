@@ -648,7 +648,7 @@ test("revoking Provider Managed while an edit waits withdraws the request and pr
   assert.equal(readFileSync(file, "utf8"), before);
 });
 
-test("a qualified peer round trip uses Messenger, owner approval, the real MCP relay and a synthetic recipient", windows, async (t) => {
+async function peerSession(t: TestContext, text: string) {
   const f = await setup(t, "collaboration");
   assert.ok(f.projects.register(f.workspace).ok);
   const peer = { agent: "fixture", sessionId: "sender", workspace: f.workspace, title: "Fixture" };
@@ -667,18 +667,25 @@ test("a qualified peer round trip uses Messenger, owner approval, the real MCP r
       observe: () => "observed",
     },
   });
-  const { route, id, launcher, history, qualify } = await f.next("collaboration");
-  assert.equal(route.tools?.includes("claim_task"), false);
-  assert.equal((await route.sessions!.list!())[0].sessionId, id);
+  const opened = await f.next("collaboration");
+  const { route, id } = opened;
   const send = (idempotencyKey = "ask") =>
     f.messenger.send({
       from: { ...peer, kind: "agent-session", trust: "corroborated", evidence: [] },
       to: { agent: route.id, sessionId: id },
-      text: "Return a fixture reply",
+      text,
       requireReply: true,
       presenter: "fixture:sender",
       idempotencyKey,
     });
+  return { ...f, ...opened, peer, received, send };
+}
+
+test("a qualified peer round trip uses Messenger, owner approval, the real MCP relay and a synthetic recipient", windows, async (t) => {
+  const f = await peerSession(t, "Return a fixture reply");
+  const { route, id, launcher, history, qualify, peer, received, send } = f;
+  assert.equal(route.tools?.includes("claim_task"), false);
+  assert.equal((await route.sessions!.list!())[0].sessionId, id);
   assert.equal((await send("before-peer-consent")).state, "denied");
   await f.request(policy, {
     provider: peer.agent,
@@ -712,6 +719,33 @@ test("a qualified peer round trip uses Messenger, owner approval, the real MCP r
   await launcher.close();
   assert.equal(f.integrations.get(route.id), undefined);
 });
+
+for (const scenario of ["declined", "unasked", "other-tool", "changed-report"]) {
+  test("a peer call that was not approved exactly as shown sends nothing: " + scenario, windows, async (t) => {
+    const f = await peerSession(t, "Return a reply. fixture:" + scenario);
+    const { peer, received, route, launcher, history } = f;
+    await f.request(policy, {
+      provider: peer.agent,
+      revision: (await f.request(policy)).revision,
+      acceptProviderBilling: true,
+      rule: { mode: "provider", monthlyCents: 0, taskCents: 0, stopPercent: 80, sources: [] },
+    });
+    const held = await f.send();
+    assert.equal((await f.messenger.approve(held.id!)).state, "queued");
+    if (scenario === "declined" || scenario === "changed-report") {
+      await eventually(async () => (await f.request("/api/requests")).length === 1);
+      const [card] = await f.request("/api/requests");
+      await f.request("/api/requests/" + card.id + "/decision", { kind: scenario === "declined" ? "deny" : "allow" });
+    }
+    const state = () => route.workbench!.list!(1)[0].state;
+    await eventually(() => state() === "idle" || state() === "closed");
+    assert.equal(state(), scenario === "declined" ? "idle" : "closed");
+    if (scenario === "declined") assert.notEqual((await history()).at(-1), "replied");
+    assert.deepEqual(await f.request("/api/requests"), []);
+    assert.deepEqual(received, []);
+    await launcher.close();
+  });
+}
 
 const refused = ["no-cache", "reject", "fields", "conflict"];
 for (const mode of [...refused, "text", "pause", "empty", "ambiguous", "foreign", "newline", "suffix", "clipped"]) {

@@ -77,7 +77,7 @@ export async function qualifiedExecutable(path) {
  * Start one client and one session, send one prompt and stop everything.
  * `model` answers each classified request. `notice` sees ACP frames and may answer a permission request.
  */
-export async function onePrompt(executable, { prompt, settings = trialConfig, omit = [], files = () => {}, model, notice = () => {}, promptMs }) {
+export async function onePrompt(executable, { prompt, settings = trialConfig, servers = () => [], omit = [], files = () => {}, model, notice = () => {}, promptMs }) {
   const root = mkdtempSync(join(realpathSync.native(tmpdir()), "ac-local-"));
   const [home, workspace, job, outside] = ["home", "workspace", "job", "outside"].map((d) => join(root, d));
   for (const d of [join(home, ".grok"), workspace, job, outside]) mkdirSync(d, { recursive: true });
@@ -140,7 +140,7 @@ export async function onePrompt(executable, { prompt, settings = trialConfig, om
     };
     const started = await call(1, "initialize", { protocolVersion: 1, clientInfo: { name: "local-check", version: "1" }, clientCapabilities: {} }, 40_000);
     assert.equal(started?.result?.protocolVersion, 1, "The client did not initialize. Close other heavy programs and repeat.");
-    const opened = await call(2, "session/new", { cwd: workspace, mcpServers: [] }, 40_000);
+    const opened = await call(2, "session/new", { cwd: workspace, mcpServers: servers(folders) }, 40_000);
     const sessionId = opened?.result?.sessionId;
     assert.ok(sessionId, "The client did not open a session. Close other heavy programs and repeat.");
     const done = await call(3, "session/prompt", { sessionId, prompt: [{ type: "text", text: prompt }], _meta: { promptId: randomUUID() } }, promptMs);
