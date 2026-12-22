@@ -138,20 +138,13 @@ export async function grokLaunchers(options: Options, registry: Registry) {
     undefined,
     { slot, profile },
   );
-  const releases = nativeReleases(
-    options.db,
-    registry,
-    options.dataDir,
-    (release, current, mode) =>
-      installedGrokLauncher(
-        { db: options.db, registry, integrations: options.integrations, slot, changed: options.changed },
-        release,
-        current,
-        mode && { mode, requests: options.requests, dataDir: options.dataDir },
-      ),
-    // No follow-up mode has owner approval for live use. Neither a report
-    // nor a settings request can add a mode to this list.
-    [],
+  const releases = nativeReleases(options.db, registry, options.dataDir, (release, current, mode) =>
+    installedGrokLauncher(
+      { db: options.db, registry, integrations: options.integrations, slot, changed: options.changed },
+      release,
+      current,
+      mode && { mode, requests: options.requests, dataDir: options.dataDir },
+    ),
   );
   return { isolated, local, releases } as const;
 }

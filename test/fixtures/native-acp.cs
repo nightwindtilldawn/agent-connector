@@ -65,6 +65,42 @@ static class NativeAcp {
         var outcome=(Map)((Map)response["result"])["outcome"];
         return (string)outcome["outcome"]=="selected" && (string)outcome["optionId"]=="once";
     }
+    // Frames recorded from Unified 2.0.15 against a scripted local model.
+    static void Update(object prompt, object update) {
+        Write(new {jsonrpc="2.0",method="session/update",@params=new {sessionId=Session,_meta=new {promptId=prompt},update}});
+    }
+    static Map EditTool() {
+        return new Map {{"x.ai/tool",new {version=1,name="search_replace",kind="edit",@namespace="grok_build",label="Edit",read_only=false}}};
+    }
+    static void AnnounceEdit(object prompt, string path, string before, string after, string shown=null, bool all=false) {
+        var given=new Map {{"file_path",path},{"old_string",before},{"new_string",after}};
+        if (all) given["replace_all"]=true;
+        Update(prompt,new {sessionUpdate="tool_call",toolCallId="call1",title="search_replace",rawInput=given,_meta=EditTool()});
+        var content=new[] {new {type="diff",path,oldText=before,newText=shown??after}};
+        Update(prompt,new {sessionUpdate="tool_call_update",toolCallId="call1",kind="edit",title="Edit `"+path+"`",content,
+            locations=new[] {new {path}},rawInput=EditInput(path,before,after,all),_meta=EditTool()});
+        // The recorded client leaves the prompt ID off this last preview.
+        Write(new {jsonrpc="2.0",method="session/update",@params=new {sessionId=Session,
+            update=new {sessionUpdate="tool_call_update",toolCallId="call1",content}}});
+    }
+    static object EditInput(string path, string before, string after, bool all) {
+        return new {variant="SearchReplace",file_path=path,old_string=before,new_string=after,replace_all=all};
+    }
+    static void RequestEdit(object prompt, string path, string before, string after, bool all=false) {
+        AnnounceEdit(prompt,path,before,after,null,all);
+        Write(new {jsonrpc="2.0",method="session/request_permission",id="permission",@params=new {sessionId=Session,
+            toolCall=new {toolCallId="call1",kind="edit",title="Edit `"+path+"`",rawInput=EditInput(path,before,after,all),_meta=EditTool()},
+            options=new[] {new {kind="allow_always",optionId="allow-edits-session"},new {kind="allow_once",optionId="allow-once"},
+                new {kind="reject_once",optionId="reject-once"}}}});
+    }
+    static bool PermitEdit(object prompt, string path, string before, string after) {
+        RequestEdit(prompt,path,before,after);
+        var response=(Map)Json.DeserializeObject(Console.ReadLine());
+        var outcome=(Map)((Map)response["result"])["outcome"];
+        if ((string)outcome["outcome"]=="selected") return (string)outcome["optionId"]=="allow-once";
+        Update(prompt,new {sessionUpdate="tool_call_update",toolCallId="call1",status="failed",_meta=new {toolNotRun="cancelled"}});
+        return false;
+    }
     static int Main(string[] args) {
         try {
             Console.OutputEncoding = new UTF8Encoding(false);
@@ -160,22 +196,25 @@ static class NativeAcp {
                         Reply(id,new {stopReason="end_turn"});
                         continue;
                     }
-                    switch ((string)part["text"]) {
+                    // "early:" sends the claimed success before the contradictory report.
+                    bool early=((string)part["text"]).StartsWith("early:");
+                    string request=early?((string)part["text"]).Substring(6):(string)part["text"];
+                    switch (request) {
                         case "outside":
                             if (!coding) return 18;
                             var outside=Path.Combine(Environment.CurrentDirectory,"..","other.js");
-                            Permit(promptId,"Edit",new {variant="Edit",file_path=outside,old_string="a",new_string="b"});
+                            PermitEdit(promptId,outside,"a","b");
                             return 19;
                         case "completed": case "in_progress": case "missing-status": case "silent": case "replaced": case "after-denial": case "pending":
+                        case "other-preview": case "replace-all": case "unlabelled":
                             if (!coding) return 18;
                             string scenario=(string)part["text"];
                             string target=Path.Combine(Environment.CurrentDirectory,"sum.js");
                             if (File.ReadAllText(target)!="synthetic before") return 20;
-                            var raw=new {variant="Edit",file_path=target,old_string="synthetic before",new_string="after"};
                             if (scenario=="after-denial") {
-                                if (Permit(promptId,"Edit",raw)) return 21;
-                            } else if (scenario=="pending") Request(promptId,"Edit",raw);
-                            else Announce(promptId,"Edit",raw);
+                                if (PermitEdit(promptId,target,"synthetic before","after")) return 21;
+                            } else if (scenario=="pending") RequestEdit(promptId,target,"synthetic before","after");
+                            else AnnounceEdit(promptId,target,"synthetic before","after",scenario=="other-preview"?"other":null,scenario=="replace-all");
                             if (scenario=="silent" || scenario=="replaced") {
                                 // A refused method provides a round trip so the host has
                                 // bound the original file before we change it.
@@ -189,8 +228,44 @@ static class NativeAcp {
                                     File.WriteAllText(target,"synthetic change");
                                     File.SetLastWriteTimeUtc(target,timestamp);
                                 }
-                            } else Progress(promptId,scenario=="missing-status"?null:scenario=="in_progress"?scenario:"completed");
+                            } else if (scenario=="unlabelled")
+                                Write(new {jsonrpc="2.0",method="session/update",@params=new {sessionId=Session,
+                                    update=new {sessionUpdate="tool_call_update",toolCallId="call1",status="completed"}}});
+                            else Progress(promptId,scenario=="missing-status"?null:scenario=="in_progress"?scenario:"completed");
                             Chunk(promptId,"claimed success");
+                            break;
+                        case "altered-after-approval": case "unlabelled-after-approval": case "not-run-after-approval": case "other-output": case "again-after-done":
+                        case "changed-after-denial": case "unexplained-after-denial": case "progress-elsewhere": case "completed-elsewhere": case "elsewhere-after-denial":
+                            if (!coding) return 18;
+                            string late=request, path=Path.Combine(Environment.CurrentDirectory,"sum.js");
+                            const string was="synthetic before", now="synthetic after";
+                            RequestEdit(promptId,path,was,now);
+                            var decided=(Map)((Map)((Map)Json.DeserializeObject(Console.ReadLine()))["result"])["outcome"];
+                            if (((string)decided["outcome"]=="selected")==late.EndsWith("denial")) return 23;
+                            if (early) Chunk(promptId,"claimed success");
+                            var report=new Map {{"sessionUpdate","tool_call_update"},{"toolCallId","call1"}};
+                            var same=new[] {new {type="diff",path,oldText=was,newText=now}};
+                            var other=new[] {new {type="diff",path,oldText=was,newText="other"}};
+                            if (late=="altered-after-approval") {report["status"]="completed"; report["content"]=other;}
+                            if (late=="unlabelled-after-approval") report["content"]=other;
+                            if (late=="not-run-after-approval") {report["status"]="failed"; report["_meta"]=new {toolNotRun="cancelled"};}
+                            if (late=="other-output") {
+                                report["status"]="completed"; report["content"]=same;
+                                report["rawOutput"]=new {type="SearchReplace",EditsApplied=new {old_string=was,new_string="other",absolute_path=path}};
+                            }
+                            if (late=="again-after-done") {report["status"]="completed"; Update(promptId,report);}
+                            if (late=="changed-after-denial") {
+                                report["status"]="failed"; report["_meta"]=new {toolNotRun="cancelled"}; report["rawInput"]=EditInput(path,was,now,true);
+                            }
+                            if (late=="unexplained-after-denial") report["status"]="failed";
+                            if (late.Contains("elsewhere")) {
+                                report["status"]=late=="progress-elsewhere"?"in_progress":late=="completed-elsewhere"?"completed":"failed";
+                                report["locations"]=new[] {new {path=Path.Combine(Environment.CurrentDirectory,"other.js")}};
+                                if (late.EndsWith("denial")) report["_meta"]=new {toolNotRun="cancelled"};
+                            }
+                            if (late=="unlabelled-after-approval") Write(new {jsonrpc="2.0",method="session/update",@params=new {sessionId=Session,update=report}});
+                            else Update(promptId,report);
+                            if (!early) Chunk(promptId,"claimed success");
                             break;
                         case "edit":
                             if (!coding) return 18;
@@ -198,13 +273,17 @@ static class NativeAcp {
                                 update=new {sessionUpdate="plan",entries=new[]{new {content="Fix addition",status="in_progress"}}}}});
                             string file=Path.Combine(Environment.CurrentDirectory,"sum.js");
                             const string before="export const sum = (a,b) => a-b;", after="export const sum = (a,b) => a+b;";
-                            bool permitted=Permit(promptId,"Edit",new {variant="Edit",file_path=file,old_string=before,new_string=after});
+                            bool permitted=PermitEdit(promptId,file,before,after);
                             if (permitted && File.ReadAllText(file)==before) {
                                 Progress(promptId,"in_progress");
                                 File.WriteAllText(file,after);
                                 Progress(promptId,"completed");
                             }
-                            Chunk(promptId,permitted?"applied":"declined");
+                            if (!permitted) {
+                                Reply(id,new {stopReason="cancelled"});
+                                continue;
+                            }
+                            Chunk(promptId,"applied");
                             break;
                         case "Return only AC_GROK_OK_01. Do not use tools.":
                             if (!trial || !authenticated) return 13;

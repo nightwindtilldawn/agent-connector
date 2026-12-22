@@ -881,6 +881,9 @@ function NativeReleasePicker({
   onChanged: (strict: boolean) => Promise<void>;
 }) {
   const { provider, choices, selected, revision } = releases;
+  const hasModes = choices.some((c) => c.mode);
+  const releaseLabel = (c: NativeReleaseView["choices"][number]) =>
+    (hasModes ? (c.mode ? nativeModes[c.mode] : "Single trial") + " · " : "") + c.version + " · " + c.model;
   const [draft, setDraft] = useState<{ revision: string; id: string }>();
   const [failure, setFailure] = useState("");
   const now = useReleaseClock(choices.map((c) => c.expires));
@@ -908,7 +911,8 @@ function NativeReleasePicker({
   return (
     <Card title={provider + " · Trusted Local setup"} status={<Badge>{selected === null ? "Off" : "Selected"}</Badge>}>
       <CardHelp>
-        Choose the exact installation, account and session type. Selection resets when the engine restarts. Trust and billing each require separate approval.
+        {hasModes ? "Choose the exact installation, account and session type." : "Choose the exact installation and native account for owner messages."}{" "}
+        Selection resets when the engine restarts. Trust and billing each require separate approval.
       </CardHelp>
       <CardSection>
         {releases.error && <Notice tone="warning">{releases.error}</Notice>}
@@ -920,7 +924,7 @@ function NativeReleasePicker({
         )}
         {selected === null && choices.length > 0 && (
           <Select
-            label="Session, release and model"
+            label={hasModes ? "Session, release and model" : "Release and model"}
             value={chosen?.id ?? ""}
             disabled={busy || !available}
             onChange={(e) => setDraft({ revision, id: e.target.value })}
@@ -928,7 +932,7 @@ function NativeReleasePicker({
             <option value="">Choose a release…</option>
             {choices.map((c) => (
               <option key={c.id} value={c.id} disabled={!ready(c)}>
-                {c.mode ? nativeModes[c.mode] : "Single trial"} · {c.version} · {c.model} · {c.account} · {c.tenant} · {c.workspace}
+                {releaseLabel(c)} · {c.account} · {c.tenant} · {c.workspace}
                 {ready(c) ? "" : " (unavailable)"}
               </option>
             ))}
@@ -939,7 +943,7 @@ function NativeReleasePicker({
             <StatusList>
               <StatusItem
                 tone={ready(chosen) ? "success" : "warning"}
-                label={(chosen.mode ? nativeModes[chosen.mode] : "Single trial") + " · " + chosen.version + " · " + chosen.model}
+                label={releaseLabel(chosen)}
                 value={ready(chosen) ? "Qualified until " + new Date(chosen.expires).toLocaleString() : "Needs verification"}
               />
               <StatusItem
@@ -1505,7 +1509,7 @@ function LauncherCard({
                         ". " +
                         (native.mode === "collaboration" ? "Approved agents can initiate billable turns. " : "") +
                         "Multiple messages are allowed. Startup, background work and messages may incur charges."
-                      : "This uses the single attempt even if startup fails. Only the exact synthetic prompt is allowed. Startup and background work may incur charges before you send it."}{" "}
+                      : "Starting the client uses your one attempt, even if startup fails. Only the exact synthetic prompt is allowed. A dropped connection can cause the client to resend it. Startup and background work may also incur charges."}{" "}
                     Agent Connector cannot cap charges.
                   </>
                 }

@@ -10,7 +10,7 @@ import { profileQuery } from "./execution-profile.ts";
 import { measureGrokRelease } from "./grok-installed.ts";
 import { operations, releaseCatalog, releaseSubject, releaseProfile, releaseSchema, trialMaxAge, trialProtocol } from "./grok-native-policy.ts";
 import { writeJsonFile } from "./json-file.ts";
-import { catalogAt, catalogPath, selectionId } from "./native-releases.ts";
+import { catalogAt, catalogPath, enabledConversations, selectionId } from "./native-releases.ts";
 import { Registry } from "./registry/registry.ts";
 
 const reference = z.string().trim().min(1).max(200);
@@ -45,10 +45,11 @@ export async function prepareRelease(input: unknown, requested?: unknown) {
   };
 }
 
-export async function recordRelease(db: Db, dataDir: string, raw: unknown) {
+export async function recordRelease(db: Db, dataDir: string, raw: unknown, enabled = enabledConversations) {
   const parsed = report.parse(raw);
   const { release, id, results, reviewedAt, reviewer } = parsed;
   const mode = "mode" in parsed ? parsed.mode : undefined;
+  if (mode && !enabled.includes(mode)) throw Error("Recording this session type is disabled.");
   if (selectionId(release, mode) !== id || reviewedAt > Date.now() || release.expires <= Date.now() || release.expires - reviewedAt >= trialMaxAge)
     throw Error("Stale or mismatched evidence.");
   const { file, signIn, directories, ...input } = release;

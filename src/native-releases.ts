@@ -43,12 +43,15 @@ export function selectionId(release: InstalledGrokSelection, mode?: NativeConver
   return mode ? fingerprint([trialProtocol, id, mode]) : id;
 }
 type Choice = { release: InstalledGrokSelection; mode?: NativeConversation };
+// No follow-up mode has owner approval for activation. Use the same closed
+// gate for recording evidence and selecting a session. Only tests opt in.
+export const enabledConversations: readonly NativeConversation[] = Object.freeze([]);
 export function nativeReleases(
   db: Db,
   registry: Registry,
   dataDir: string,
   prepare: (release: InstalledGrokSelection, current: () => boolean, mode?: NativeConversation) => Promise<Prepared>,
-  enabled: readonly NativeConversation[] = [],
+  enabled: readonly NativeConversation[] = enabledConversations,
 ): NativeReleases {
   const file = catalogPath(dataDir);
   const billing = new Billing(db),
