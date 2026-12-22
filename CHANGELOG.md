@@ -548,6 +548,8 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Fixed
 
+- CI starts Windows PowerShell once before the tests. Its slow first start could fail an unrelated folder test.
+
 - The supervised Grok launcher turns off a second repeat loop and the turn summary. With `max_retries=0` alone,
   Unified 2.0.15 sent one prompt three times after a server error or lost connection. Earlier trial reviews no longer
   apply, and a used attempt stays used. The [offline check](experiments/grok-acp/supervised-native.md#one-attempt-on-the-reviewed-ledger)
