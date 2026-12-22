@@ -1278,3 +1278,72 @@ for (const packed of [true, false]) {
     assert.equal(f.peer.answers[0].error.code, -32601);
   });
 }
+
+// Sixteen turns of sixty-four completed hidden items: more ids than the session once remembered.
+async function manyItems(f: Awaited<ReturnType<typeof setup>>, turns = 16) {
+  for (let turn = 0; turn < turns; turn++) {
+    assert.ok("id" in (await f.integration.replies!.send(f.id, "more")), "turn " + turn);
+    for (let i = 0; i < 64; i++) f.peer.completeItem(f.peer.startItem("reasoning"), "reasoning");
+    f.peer.finish();
+    await setImmediate();
+    assert.equal(f.state(), "idle");
+  }
+  assert.ok("id" in (await f.integration.replies!.send(f.id, "reuse")));
+}
+
+for (const reuse of ["as an agent message", "as a new pending edit"]) {
+  test("a declined edit id is never forgotten and cannot return " + reuse, async (t) => {
+    const f = await coding(t);
+    const item = f.announce();
+    f.ask(item);
+    await setImmediate();
+    assert.equal(f.requests.decide(f.requests.list()[0].id, { kind: "deny" }), undefined);
+    await setImmediate();
+    f.peer.completeItem(item, "fileChange", { status: "declined" });
+    f.peer.finish();
+    await setImmediate();
+    await manyItems(f);
+    const sessionId = f.peer.sessionId();
+    if (reuse === "as an agent message") {
+      f.peer.notify("item/started", { sessionId, turnId: f.peer.turnId(), item: { itemId: item, kind: "agentMessage" } });
+      f.peer.notify("item/delta", { sessionId, itemId: item, delta: "text under a declined edit id" });
+    } else {
+      f.peer.notify("item/started", { sessionId, turnId: f.peer.turnId(), item: { itemId: item, kind: "fileChange", ...f.edit, status: "pending" } });
+      f.ask(item, { approvalId: "approval-2", requirementId: { approvalId: "approval-2", sourceIndex: 0 } });
+    }
+    await f.closedFor(/native/i);
+    assert.doesNotMatch(JSON.stringify(f.transcript()), /declined edit id/);
+    assert.equal(f.count("approval/decide"), 1);
+  });
+}
+
+test("a hidden item id is never forgotten and cannot return as visible text", async (t) => {
+  const f = await setup(t, "collaboration", { turnTimeoutMs: 600_000 });
+  await journal(f);
+  const hidden = f.peer.startItem("reasoning");
+  f.peer.completeItem(hidden, "reasoning");
+  f.peer.finish();
+  await setImmediate();
+  await manyItems(f);
+  f.peer.scenario.cancelCompletes = false;
+  const sessionId = f.peer.sessionId();
+  f.peer.notify("item/started", { sessionId, turnId: f.peer.turnId(), item: { itemId: hidden, kind: "agentMessage" } });
+  f.peer.notify("item/delta", { sessionId, itemId: hidden, delta: "text under a hidden id" });
+  await setImmediate();
+  assert.equal(f.state(), "closed");
+  assert.doesNotMatch(JSON.stringify(f.transcript()), /hidden id/);
+});
+
+test("the session closes at its item id capacity instead of forgetting an id", async (t) => {
+  const f = await setup(t, "collaboration", { turnTimeoutMs: 600_000 });
+  // 4,096 ids: sixty-four turns at the per-turn maximum of sixty-four items.
+  await manyItems(f, 64);
+  f.peer.scenario.cancelCompletes = false;
+  assert.equal(f.state(), "running");
+  f.peer.startItem("agentMessage");
+  await setImmediate();
+  const row = f.integration.workbench!.list!(1, f.id)[0];
+  assert.equal(row.state, "closed");
+  assert.match((f.integration.workbench!.footer!(row) as { title: string }).title, /item limit/);
+  assert.ok("error" in (await f.integration.replies!.send(f.id, "later")));
+});

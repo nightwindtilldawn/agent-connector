@@ -23,7 +23,8 @@ const BUSY = "The Muse Code session is in a turn.";
 const UNSUPPORTED = "Unsupported native input.";
 const NOTE = "Scripted offline check. Connector cannot limit provider charges on a real route.";
 const RECENT_RECEIPTS = 128;
-const RECENT_ITEMS = 1024;
+// Sixty-four turns at the per-turn maximum of sixty-four items. The session closes at this count (docs/muse.md).
+const ITEM_LIMIT = 4096;
 const TEXT_LIMIT = 32000;
 const OWNER_DECISION_MS = 10 * 60_000;
 // Documented or fixture-observed notifications that carry nothing this session uses.
@@ -127,25 +128,22 @@ export async function scriptedMuseSession(options: MuseSessionOptions): Promise<
   let decisionTimer: ReturnType<typeof setTimeout> | undefined;
   let plans = 0;
   const receipts = new Set<string>();
-  // Every item id belongs to the turn that opened it. No later turn can reopen one.
+  // Every item id the session has seen, text or edit. An id belongs to the turn that opened it and
+  // is never forgotten, so no later turn can reopen one.
   const opened = new Set<string>();
   const transcript: ConversationItem[] = [];
-  // The item behind each displayed row. A row is written only through the turn that opened its item.
-  const source = new WeakMap<ConversationItem, string>();
+  // A row is written only through the turn that opened its item.
   const rowId = (kind: "answer" | "tool", turn: Turn, id: string) => kind + ":" + turn.commandId + ":" + id;
+  /** False once the session has seen as many ids as it can remember. It closes instead of forgetting one. */
   function open(id: string) {
+    if (opened.size >= ITEM_LIMIT) {
+      expire("The Muse Code session reached its item limit. Start a new session to continue.");
+      return false;
+    }
     opened.add(id);
-    if (opened.size <= RECENT_ITEMS) return;
-    // An id that still has a displayed row is kept, however old it is.
-    const shown = new Set(transcript.map((row) => source.get(row)));
-    for (const old of opened)
-      if (!shown.has(old)) {
-        opened.delete(old);
-        break;
-      }
+    return true;
   }
-  function show(row: ConversationItem, item?: string) {
-    if (item !== undefined) source.set(row, item);
+  function show(row: ConversationItem) {
     transcript.push(row);
     if (transcript.length > 100) transcript.shift();
   }
@@ -255,8 +253,8 @@ export async function scriptedMuseSession(options: MuseSessionOptions): Promise<
       const kind = item.kind === "agentMessage" ? "agentMessage" : "hidden";
       if (method === "item/started" ? opened.has(id) || active.items.size >= 64 : known !== kind || active.completed.has(id))
         return expire("Unexpected native output.");
+      if (method === "item/started" && !open(id)) return;
       active.items.set(id, kind);
-      if (method === "item/started") open(id);
       if (method === "item/completed") active.completed.add(id);
       if (kind !== "agentMessage" || method !== "item/completed") return;
       // Committed text replaces the streamed preview.
@@ -264,7 +262,7 @@ export async function scriptedMuseSession(options: MuseSessionOptions): Promise<
       const key = rowId("answer", active, id);
       const row = transcript.find((r) => r.id === key);
       if (row) row.text = item.text.slice(0, TEXT_LIMIT);
-      else if (item.text) show({ id: key, role: "assistant", at: Date.now(), text: item.text.slice(0, TEXT_LIMIT) }, id);
+      else if (item.text) show({ id: key, role: "assistant", at: Date.now(), text: item.text.slice(0, TEXT_LIMIT) });
       return changed();
     }
     // Everything else is tool activity. Only one announced edit in coding mode qualifies.
@@ -273,9 +271,9 @@ export async function scriptedMuseSession(options: MuseSessionOptions): Promise<
       const shape = editShape(workspace as string, item);
       if (!shape || announced.size >= 1 || opened.has(id)) return expire("Unqualified native tool.");
       if (item.status !== "pending") return unapprovedTool();
-      announced.set(id, { shape, path: item.path as string, oldText: item.oldText as string, newText: item.newText as string, state: "announced" });
       // An edit id is an item id like any other. It is never reopened, as an edit or as text.
-      open(id);
+      if (!open(id)) return;
+      announced.set(id, { shape, path: item.path as string, oldText: item.oldText as string, newText: item.newText as string, state: "announced" });
       return;
     }
     const edit = announced.get(id);
@@ -290,7 +288,7 @@ export async function scriptedMuseSession(options: MuseSessionOptions): Promise<
     if (edit.state !== "granted") return unapprovedTool();
     const key = rowId("tool", active, id);
     if (method === "item/completed" && item.status === "completed" && !transcript.some((row) => row.id === key)) {
-      show({ id: key, role: "tool", at: Date.now(), tool: { name: "Edit", input: edit.path.slice((workspace as string).length + 1) } }, id);
+      show({ id: key, role: "tool", at: Date.now(), tool: { name: "Edit", input: edit.path.slice((workspace as string).length + 1) } });
       changed();
     }
   }
@@ -332,7 +330,7 @@ export async function scriptedMuseSession(options: MuseSessionOptions): Promise<
       if (kind !== "agentMessage" || (params.field !== undefined && params.field !== "text")) return;
       const id = rowId("answer", active, params.itemId as string);
       const row = transcript.find((r) => r.id === id);
-      if (!row) show({ id, role: "assistant", at: Date.now(), text: params.delta.slice(0, TEXT_LIMIT) }, params.itemId as string);
+      if (!row) show({ id, role: "assistant", at: Date.now(), text: params.delta.slice(0, TEXT_LIMIT) });
       else if ((row.text?.length ?? 0) < TEXT_LIMIT) row.text = (row.text + params.delta).slice(0, TEXT_LIMIT);
       return changed();
     }

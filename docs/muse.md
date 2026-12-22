@@ -72,6 +72,7 @@ Read-only sources: the public SDK documentation for the 1.5 series at <https://m
 - **No recovery, resume, queue, steer or replace.** No subagent display. No usage or quota reading.
 - **Contributor Mode, telemetry and web access are not handled.** They decide what leaves the computer and must be settled before any real turn.
 - **History is a cache.** Rows are stored records, always shown closed and unreachable. A conversation is one read, kept until the session leaves the list or its listed log changes. A read must name the listed session in full, and one that completes after a newer listing is rejected.
+- **A session takes 4,096 item ids, then closes.** Every item id the host has used in a session is remembered, text and edit alike, so assumption 14 holds for the whole session and a late delta can never be taken for a new item. Ids are at most 128 characters and a turn opens at most 64 text items, so 4,096 is 64 turns at that maximum. The scripted regressions that reuse an old id open just over 1,000 ids, a quarter of the limit, and ordinary turns open a handful. One test fills the limit on purpose. At 4,096 the next new item closes the session with "The Muse Code session reached its item limit", and work continues in a new session. No id is ever dropped to make room.
 - **`readIdentity` stays in `grok-read.ts`.** The session imports the existing workspace-file check from there. Moving it to a shared place is to be coordinated later.
 
 ## Before any live use
