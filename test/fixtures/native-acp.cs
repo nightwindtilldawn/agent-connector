@@ -91,9 +91,12 @@ static class NativeAcp {
                 Path.GetDirectoryName(args[13]) != temp || File.Exists(args[13])) return 1;
             // libuv also supplies Windows identity and system drive variables when missing.
             const string allowed = "SystemRoot|WINDIR|PATH|HOME|USERPROFILE|GROK_HOME|APPDATA|LOCALAPPDATA|TEMP|TMP|" +
-                "XDG_CONFIG_HOME|XDG_DATA_HOME|GROK_DISABLE_AUTOUPDATER|LOGONSERVER|USERDOMAIN|HOMEPATH|HOMEDRIVE|SYSTEMDRIVE|USERNAME";
+                "XDG_CONFIG_HOME|XDG_DATA_HOME|GROK_DISABLE_AUTOUPDATER|GROK_TURN_TRANSIENT_RETRY|GROK_TURN_SUMMARY|LOGONSERVER|USERDOMAIN|HOMEPATH|HOMEDRIVE|SYSTEMDRIVE|USERNAME";
             foreach (string name in Environment.GetEnvironmentVariables().Keys)
                 if (!Regex.IsMatch(name, "^(" + allowed + ")$", RegexOptions.IgnoreCase)) return 2;
+            // One Connector prompt must not become repeated or follow-up model requests.
+            if (Environment.GetEnvironmentVariable("GROK_TURN_TRANSIENT_RETRY") != "0" ||
+                Environment.GetEnvironmentVariable("GROK_TURN_SUMMARY") != "0") return 14;
             var marker = Path.Combine(Environment.GetEnvironmentVariable("GROK_HOME"), "synthetic-login");
             if (!Regex.IsMatch(File.ReadAllText(marker), @"\Afixture-[a-f0-9]{32}\z")) return 3;
             object waiting = null;
