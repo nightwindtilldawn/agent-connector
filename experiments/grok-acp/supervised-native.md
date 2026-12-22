@@ -72,18 +72,22 @@ node experiments/grok-acp/signed-in-check.mjs <absolute-path-to-grok.exe>
 
 The first check recognizes each request by its content and fails on any other request, a missing title, a different repeat or an unexpected result. The session title request remains. The owner must accept it or stop. The first two checks use a custom model on a local server.
 
-The third check, `signed-in-check.mjs`, covers the route used after signing in. This build signs in through Cursor (`cursor::session`) and then runs its turns through a second engine. The check uses an invented login and a local stand-in for Cursor's service. It takes about two minutes.
+The third check, `signed-in-check.mjs`, covers the route used after signing in. This build signs in through Cursor (`cursor::session`) and then runs its turns through a second engine. The check uses an invented login and a local stand-in for Cursor's service. It takes about two minutes. Add `launcher` as a second argument to run only the launcher cases.
 
 | Signed-in case | Requests |
 | --- | ---: |
 | Answer completes, or a tool call is declined | 1 turn, 1 title |
+| Trial prompt through the launcher, expected answer | 1 turn, 1 title |
+| Trial prompt through the launcher, owner stops the turn | 1 turn, 1 title |
 | Server error, client left running | 4 |
-| Server error, unavailable or empty reply, client closed at its first retry report | 1 |
-| Dropped connection, client closed at its first retry report | 2 |
+| Server error, unavailable or empty reply, through the launcher | 1 |
+| Dropped connection, through the launcher | 2 |
 
-**This route ignores `max_retries=0` and `GROK_TURN_TRANSIENT_RETRY=0`.** The client reports a retry before sending it, so the adapter closes the session at the first `retry_state` report. After a dropped connection the client resends at once, before it can be closed. The owner must accept that a dropped connection can send the prompt twice, or stop.
+The launcher cases run the installed trial's own consent, sign-in check, adapter and shutdown. Only the review, the login and the service are invented.
 
-The ask rule does apply. File, shell, MCP and X search calls asked first and nothing ran after a refusal. Without the rule, a file outside the workspace reached the model. The provider can change features remotely, so this does not prove hosted behavior, the served model or who pays.
+**This route ignores `max_retries=0` and `GROK_TURN_TRANSIENT_RETRY=0`.** After a server error, an unavailable service or an empty reply, the client reports a retry and waits more than two seconds before resending. The adapter closes the session at that report, and the client had ended 15 to 40 ms later. When the owner stops a turn, the client closes the model request within about 25 ms. After a dropped connection the client resends at once, so closing it is too late. The owner must accept that a dropped connection can send the prompt twice, or stop.
+
+The ask rule does apply. File, shell, MCP and X search calls asked first and nothing ran after a refusal. Without the rule, a file outside the workspace reached the model. The adapter accepts only a personal account: a team login or a restricted account ends the attempt. The provider can change features remotely, so this does not prove hosted behavior, the served model or who pays.
 
 **Tool flags have no effect on this build; the settings above do.** With the empty tool list alone, the model was offered 22 tools, and a read or `cat` of a file outside the workspace ran without asking. `--sandbox`, `--deny` and `GROK_SANDBOX` did not stop that read. With the reviewed settings the second check records:
 

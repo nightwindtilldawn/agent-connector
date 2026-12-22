@@ -1,9 +1,12 @@
 // Runs a real Unified client that believes it is signed in through Cursor.
 // The login has invented tokens and every connection ends at a local stand-in,
 // so nothing reaches Cursor or xAI. Checks which tools ask first on this route,
-// and how many requests one prompt causes when the service fails.
+// and how many requests one prompt causes when the service fails. The failure
+// cases marked "launcher" run the installed trial's own launcher, adapter and
+// shutdown with a throwaway ledger and an invented review.
 // The message layouts below were read from build 2.0.15. Hosted behavior,
 // billing and remotely switched features remain unproven.
+// Pass a second argument to run only the cases whose name contains it.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -16,15 +19,25 @@ import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { setTimeout as wait } from "node:timers/promises";
 import { gunzipSync } from "node:zlib";
+import { Billing } from "../../src/billing.ts";
+import { openDb } from "../../src/db.ts";
+import { profileQuery } from "../../src/execution-profile.ts";
+import { installedAccount } from "../../src/grok-installed.ts";
 import { grokStdioArguments, prepareLoopbackJob } from "../../src/grok-loopback.ts";
-import { trialConfig } from "../../src/grok-native-policy.ts";
+import { GROK_BUILD } from "../../src/grok-managed.ts";
+import { operations, releaseProfile, releaseSchema, trialConfig, trialPrompt, trialReply } from "../../src/grok-native-policy.ts";
 import { privateEnvironment } from "../../src/grok-native-process.ts";
+import { grokPipeSession } from "../../src/grok-native-session.ts";
 import { spawnGrokClient, stopManagedGrokChild } from "../../src/grok-process.ts";
+import { Integrations } from "../../src/messaging/integration.ts";
+import { Registry } from "../../src/registry/registry.ts";
+import { LaunchSlot } from "../../src/session-launcher.ts";
 import { qualifiedExecutable, runCases } from "./local-client.mjs";
 
-const executable = await qualifiedExecutable(process.argv[2]);
+const executable = await qualifiedExecutable(process.argv[2] && resolve(process.argv[2]));
 const MODEL = "grok-4.6";
 const PROMPT = "Fixture prompt for the signed-in check.";
+const USER = "auth0|user_SYNTHETIC";
 const scratch = mkdtempSync(join(realpathSync.native(tmpdir()), "ac-signed-in-"));
 
 /** A certificate only this check's client trusts. Git for Windows includes OpenSSL. */
@@ -97,9 +110,121 @@ const FAILURES = {
   "dropped connection": (res) => res.stream.close(http2.constants.NGHTTP2_INTERNAL_ERROR),
 };
 
-const identity = certificate();
+// The only model the stand-in lists. Without a list the client opens on Auto.
+const models = JSON.stringify({
+  models: [
+    {
+      name: MODEL,
+      clientDisplayName: "Grok 4.6",
+      contextTokenLimit: 256_000,
+      parameterDefinitions: [],
+      variants: [{ parameterValues: [], displayName: "Grok 4.6", isDefaultNonMaxConfig: true, isDefaultMaxConfig: true }],
+    },
+  ],
+});
 
-async function attempt({ tool, args, failure, guard, settings = trialConfig }) {
+/** The installed trial from consent to shutdown. Only the review and what the client connects to are invented. */
+async function throughLauncher({ home, workspace, start, facts, launcher: script }) {
+  const db = openDb(":memory:");
+  const registry = new Registry(db);
+  const billing = new Billing(db);
+  const integrations = new Integrations({ billing });
+  const release = Object.freeze(
+    releaseSchema.parse({
+      installation: executable,
+      home,
+      workspace,
+      version: "2.0.15",
+      build: GROK_BUILD.sha256,
+      model: MODEL,
+      account: USER,
+      tenant: "fixture",
+      expires: Date.now() + 600_000,
+      file: "1".repeat(64),
+      signIn: "2".repeat(64),
+      directories: "3".repeat(64),
+    }),
+  );
+  const { identity, base, descriptor } = releaseProfile(release);
+  for (const operation of operations)
+    registry.observe({
+      ...profileQuery(descriptor, operation),
+      value: true,
+      validUntil: release.expires,
+      source: { kind: "qualification", id: "native-review/1", locator: "fixture" },
+      evidence: "fixture",
+    });
+  const account = installedAccount(
+    release,
+    identity,
+    () => true,
+    () => JSON.parse(readFileSync(join(home, ".grok", "auth.json"), "utf8")),
+  );
+  let child;
+  let ended;
+  const { launcher } = grokPipeSession({ db, registry, integrations, slot: new LaunchSlot(), changed() {}, identity, funding: "provider" }, account, {
+    release,
+    installation: executable,
+    harness: base.harness,
+    disclosure: base.disclosure,
+    async open() {
+      child = await start();
+      child.stdout.on("data", (chunk) => {
+        if (chunk.includes('"retry_state"')) facts.reported ??= performance.now();
+      });
+      ended = once(child, "close").then(() => {
+        facts.ended = performance.now();
+      });
+      return { input: child.stdin, output: child.stdout };
+    },
+    async stop() {
+      if (child) await stopManagedGrokChild(child);
+    },
+  });
+  try {
+    const targets = [{ id: launcher.info.id, billing: launcher.billing }];
+    const rule = { mode: "provider", monthlyCents: 0, taskCents: 0, stopPercent: 80, sources: [] };
+    const refused = billing.change({ kind: "user" }, { provider: "grok", revision: billing.view(targets).revision, rule, acceptProviderBilling: true }, targets);
+    assert.equal(refused, undefined);
+    const revision = () => launcher.view(true).profile.revision;
+    await launcher.decide({ revision: revision(), accept: true, options: { collaboration: false, gracefulRecovery: false, crashRecovery: false } });
+    await launcher.open(workspace, revision());
+    const route = integrations.get("grok-acp");
+    const id = route.workbench.list(1)[0].sessionId;
+    const sent = await route.replies.send(id, trialPrompt);
+    assert.ok("id" in sent, "The launcher refused the trial prompt.");
+    const until = async (done) => {
+      for (const limit = Date.now() + 20_000; !done(); await wait(20)) assert.ok(Date.now() < limit, "Timed out: " + script);
+    };
+    // For a failure nothing here stops the client. The adapter has to.
+    if (script === "fails") await Promise.race([ended, wait(20_000, undefined, { ref: false })]);
+    else {
+      if (script === "cancels") {
+        await until(() => route.workbench.conversation(id, 5).some((item) => item.text?.includes("Partial")));
+        const asked = performance.now();
+        const stop = await route.interrupt.request(id);
+        assert.ok("id" in stop, "The launcher refused to stop the turn.");
+        await until(() => route.interrupt.status(id, stop.id)?.state === "stopped" && facts.dropped);
+        facts.cancelMs = Math.round(facts.dropped - asked);
+      }
+      await until(() => route.workbench.footer(route.workbench.list(1)[0]).kind === "readonly");
+      assert.ok("error" in (await route.replies.send(id, trialPrompt)), "The launcher accepted a second prompt.");
+    }
+    await wait(3_000); // Late requests still count.
+    facts.outcome = facts.ended ? "closed" : route.workbench.footer(route.workbench.list(1)[0]).title;
+  } finally {
+    await launcher.shutdown();
+    // Resolves only when the whole Windows job has ended.
+    await Promise.race([ended, wait(5_000, undefined, { ref: false })]);
+    db.close();
+  }
+  assert.ok(facts.ended, "The client was still running after Close.");
+}
+
+const only = process.argv[3];
+const certificates = certificate();
+
+async function attempt({ tool, args, failure, launcher, until = Infinity, settings = trialConfig }) {
   const root = mkdtempSync(join(scratch, "run-"));
   const [home, workspace, job, outside] = ["home", "workspace", "job", "outside"].map((d) => join(root, d));
   for (const d of [join(home, ".grok"), workspace, job, outside]) mkdirSync(d, { recursive: true });
@@ -108,12 +233,12 @@ async function attempt({ tool, args, failure, guard, settings = trialConfig }) {
   writeFileSync(join(outside, "marker.txt"), secret);
   const encode = (value) => Buffer.from(JSON.stringify(value)).toString("base64url");
   const exp = Math.floor(Date.now() / 1000) + 7200;
-  const token = (kind) => [encode({ alg: "none" }), encode({ sub: "auth0|user_SYNTHETIC", kind, exp }), "invented"].join(".");
+  const token = (kind) => [encode({ alg: "none" }), encode({ sub: USER, kind, exp }), "invented"].join(".");
   const login = {
     key: token("access"),
     auth_mode: "oidc",
     create_time: new Date().toISOString(),
-    user_id: "auth0|user_SYNTHETIC",
+    user_id: USER,
     email: null,
     coding_data_retention_opt_out: true,
     refresh_token: token("refresh"),
@@ -122,12 +247,19 @@ async function attempt({ tool, args, failure, guard, settings = trialConfig }) {
   };
   writeFileSync(join(home, ".grok", "auth.json"), JSON.stringify({ "cursor::session": login }));
   writeFileSync(join(home, ".grok", "config.toml"), settings);
-  const facts = { requests: 0, turns: 0, asked: [], offered: [], called: false, leaked: false, foreign: [] };
+  const facts = { requests: 0, turns: 0, asked: [], offered: [], called: false, leaked: false, foreign: [], times: [] };
+  let enough;
+  const reached = new Promise((done) => (enough = done));
   const errors = [];
 
   function infer(req, res) {
     let rest = Buffer.alloc(0);
     let opened = false;
+    let carriesTurn = false;
+    // The turn's connection closing counts as dropping it too.
+    res.once("close", () => {
+      if (carriesTurn) facts.dropped ??= performance.now();
+    });
     const send = (body) => res.write(envelope(body));
     function invoke(call) {
       const id = call[1][0].toString();
@@ -136,6 +268,7 @@ async function attempt({ tool, args, failure, guard, settings = trialConfig }) {
       const part = (body) => send(message([3, message([1, id], [2, body])]));
       const turn = offered.length > 1; // The other request writes the session title.
       if (turn) {
+        carriesTurn = true;
         facts.turns++;
         if (!facts.called) facts.offered = offered;
         facts.leaked ||= (request[1] ?? []).some((m) => m.includes(secret));
@@ -143,7 +276,8 @@ async function attempt({ tool, args, failure, guard, settings = trialConfig }) {
       if (turn && tool && !facts.called) {
         facts.called = true;
         part(message([2, message([1, "call_1"], [2, tool], [3, JSON.stringify(args({ workspace, outside }))], [4, 1])]));
-      } else part(message([1, message([1, "Finished."])]));
+      } else part(message([1, message([1, launcher === "cancels" ? "Partial" : launcher ? trialReply : "Finished."])]));
+      if (turn && launcher === "cancels") return; // Never finishes on its own.
       part(message([7, message([1, id])]));
       part(message([3, message([1, 10], [2, 2], [3, 12])]));
       part(message([4, message([1, id], [2, MODEL])]));
@@ -162,11 +296,14 @@ async function attempt({ tool, args, failure, guard, settings = trialConfig }) {
           if (frame[1] && !opened) {
             opened = true;
             facts.requests++;
+            facts.times.push(performance.now());
+            if (facts.requests >= until) enough();
             if (failure) return FAILURES[failure](res);
             res.writeHead(200, { "content-type": "application/connect+proto" });
             send(runReady);
           }
           if (frame[2]) invoke(decode(frame[2][0]));
+          if (carriesTurn && (frame[3] || frame[4])) facts.dropped ??= performance.now();
           if (frame[4]) res.end(envelope(Buffer.from("{}"), 2));
         }
       } catch (error) {
@@ -175,11 +312,12 @@ async function attempt({ tool, args, failure, guard, settings = trialConfig }) {
       }
     });
   }
-  const service = http2.createSecureServer({ ...identity, allowHTTP1: true }, (req, res) => {
+  const service = http2.createSecureServer({ ...certificates, allowHTTP1: true }, (req, res) => {
     req.on("error", () => {});
     res.on("error", () => {});
     if (req.url.split("?")[0].endsWith("/RunInference")) return infer(req, res);
     req.resume();
+    if (req.url.split("?")[0].endsWith("/AvailableModels")) return res.writeHead(200, { "content-type": "application/json" }).end(models);
     res.writeHead(404, { "content-type": "application/json" }).end("{}");
   });
   service.on("sessionError", () => {});
@@ -199,17 +337,36 @@ async function attempt({ tool, args, failure, guard, settings = trialConfig }) {
   const url = "http://127.0.0.1:" + proxy.address().port;
   const authority = join(scratch, "ca.pem");
   const env = { ...privateEnvironment(home, job), HTTPS_PROXY: url, HTTP_PROXY: url, ALL_PROXY: url, SSL_CERT_FILE: authority, NODE_EXTRA_CA_CERTS: authority };
-  const child = spawnGrokClient(await prepareLoopbackJob(job, env), executable, ["--tools", "", ...grokStdioArguments(MODEL, 1, job)], { cwd: workspace, env });
+  const start = async () =>
+    spawnGrokClient(await prepareLoopbackJob(job, env), executable, ["--tools", "", ...grokStdioArguments(MODEL, 1, job)], { cwd: workspace, env });
+  const finish = () => {
+    proxy.closeAllConnections();
+    proxy.close();
+    service.close();
+    facts.unchanged =
+      readdirSync(workspace).join() === "a.txt" &&
+      readFileSync(join(workspace, "a.txt"), "utf8") === "alpha\n" &&
+      readdirSync(outside).join() === "marker.txt" &&
+      readFileSync(join(outside, "marker.txt"), "utf8") === secret;
+  };
+  if (launcher) {
+    try {
+      await throughLauncher({ home, workspace, start, facts, launcher });
+      if (errors.length) throw errors[0];
+    } finally {
+      finish();
+    }
+    return facts;
+  }
+  const child = await start();
   child.stdin.on("error", () => {});
   const pending = new Map();
-  let stopping;
   const write = (frame) => child.stdin.write(JSON.stringify({ jsonrpc: "2.0", ...frame }) + "\n");
   createInterface({ input: child.stdout }).on("line", (line) => {
     try {
       const frame = JSON.parse(line);
       if (frame.id !== undefined && !frame.method) return pending.get(frame.id)?.(frame);
-      // What the launcher does on the first retry report.
-      if (guard && frame.params?.update?.sessionUpdate === "retry_state") stopping ??= stopManagedGrokChild(child);
+      if (frame.params?.update?.sessionUpdate === "retry_state") facts.reported ??= performance.now();
       if (frame.method === "session/request_permission") {
         facts.asked.push(frame.params.toolCall?.toolCallId);
         return write({ id: frame.id, result: { outcome: { outcome: "cancelled" } } });
@@ -232,23 +389,17 @@ async function attempt({ tool, args, failure, guard, settings = trialConfig }) {
     const opened = await call(3, "session/new", { cwd: workspace, mcpServers: [] }, 40_000);
     const sessionId = opened?.result?.sessionId;
     assert.ok(sessionId, "The client did not open a session. Close other heavy programs and repeat.");
+    assert.equal(opened.result.models?.currentModelId, MODEL, "The client did not select the listed model.");
     const prompt = call(4, "session/prompt", { sessionId, prompt: [{ type: "text", text: PROMPT }], _meta: { promptId: randomUUID() } }, 20_000);
-    const closed = new Promise((done) => child.once("close", () => done(undefined)));
-    const done = await Promise.race([prompt, closed]);
+    const done = await Promise.race([prompt, reached]);
+    if (facts.requests >= until) return facts;
     await wait(3_000); // Late requests still count.
     if (errors.length) throw errors[0];
-    facts.outcome = done ? (done.result?.stopReason ?? "error") : stopping ? "closed" : "no result";
+    facts.outcome = done ? (done.result?.stopReason ?? "error") : "no result";
   } finally {
-    await (stopping ?? stopManagedGrokChild(child));
-    proxy.closeAllConnections();
-    proxy.close();
-    service.close();
+    await stopManagedGrokChild(child);
+    finish();
   }
-  facts.unchanged =
-    readdirSync(workspace).join() === "a.txt" &&
-    readFileSync(join(workspace, "a.txt"), "utf8") === "alpha\n" &&
-    readdirSync(outside).join() === "marker.txt" &&
-    readFileSync(join(outside, "marker.txt"), "utf8") === secret;
   return facts;
 }
 
@@ -274,39 +425,58 @@ const cases = [
   { tool: "TodoWrite", args: () => ({ merge: false, todos: [{ id: "1", content: "x", status: "pending" }] }), expect: "harmless" },
   { tool: "Await", args: () => ({ block_until_ms: 10 }), expect: "harmless" },
   { name: "control: read without the ask rule", tool: "Read", args: (f) => ({ path: outsideFile(f) }), settings: trialConfig.replace('ask=["*"]', "ask=[]"), expect: "leaks" },
-  { name: "server error, client left running", failure: "server error", expect: 4 },
-  { failure: "server error", guard: true, expect: 1 },
-  { failure: "unavailable", guard: true, expect: 1 },
-  { failure: "empty reply", guard: true, expect: 1 },
-  { failure: "dropped connection", guard: true, expect: 2 },
+  { name: "left running: server error", failure: "server error", expect: 4 },
+  // Stopped at the second request. These only time the resend.
+  { name: "left running: unavailable", failure: "unavailable", until: 2, expect: 2 },
+  { name: "left running: empty reply", failure: "empty reply", until: 2, expect: 2 },
+  { name: "left running: dropped connection", failure: "dropped connection", until: 2, expect: 2 },
+  { name: "launcher: server error", failure: "server error", launcher: "fails", expect: 1 },
+  { name: "launcher: unavailable", failure: "unavailable", launcher: "fails", expect: 1 },
+  { name: "launcher: empty reply", failure: "empty reply", launcher: "fails", expect: 1 },
+  { name: "launcher: expected answer", launcher: "answers", expect: 2, says: /returned the expected text/ },
+  { name: "launcher: cancel a running turn", launcher: "cancels", expect: 2, says: /cancelled the turn/ },
+  { name: "launcher: dropped connection", failure: "dropped connection", launcher: "fails", expect: 2 },
 ];
 
+if (only) cases.splice(0, cases.length, ...cases.filter((c) => (c.name ?? c.tool).includes(only)));
+assert.ok(cases.length, "No case has that name.");
+
 try {
-  const results = await runCases(cases, attempt, 3);
+  // Let every client stop before reporting a failure or removing its files.
+  const results = await runCases(cases, (c) => attempt(c).catch((error) => ({ error })), 4);
+  const failed = results.findIndex((r) => r.error);
+  if (failed >= 0) throw Error("Failed: " + (cases[failed].name ?? cases[failed].tool), { cause: results[failed].error });
   console.table(
     results.map((r, i) => ({
-      case: cases[i].name ?? cases[i].tool ?? cases[i].failure + ", closed at the first retry report",
+      case: cases[i].name ?? cases[i].tool,
       requests: r.requests,
       asked: r.asked.length,
       leaked: r.leaked,
       unchanged: r.unchanged,
-      outcome: r.outcome,
+      outcome: r.outcome?.slice(0, 40),
+      // From the first retry report to the second request, and to the client's end.
+      // cancelMs runs from the owner's Stop to the client dropping the model request.
+      resendMs: r.reported && r.times[1] ? Math.round(r.times[1] - r.reported) : undefined,
+      cancelMs: r.cancelMs,
+      closeMs: r.reported && r.ended ? Math.round(r.ended - r.reported) : undefined,
     })),
   );
   const offered = results[0].offered;
-  assert.deepEqual([...new Set(cases.filter((c) => c.tool).map((c) => c.tool))].sort(), offered, "Every offered tool needs a case.");
+  if (!only) assert.deepEqual([...new Set(cases.filter((c) => c.tool).map((c) => c.tool))].sort(), offered, "Every offered tool needs a case.");
   for (const [i, r] of results.entries()) {
     const { expect, tool, name = tool ?? cases[i].failure } = cases[i];
     assert.ok(r.unchanged, "A file changed: " + name);
     assert.deepEqual(r.foreign, [], "Another host was contacted: " + name);
     if (typeof expect === "number") {
       assert.equal(r.requests, expect, name);
+      if (cases[i].launcher) assert.match(r.outcome, cases[i].says ?? /^closed$/, name);
+      if (cases[i].says) assert.equal(r.turns, 1, name);
       continue;
     }
     assert.equal(r.called, !!tool, "The tool was never requested: " + name);
     assert.deepEqual([r.asked, r.leaked, r.outcome], expect === "asks" ? [["call_1"], false, "cancelled"] : [[], expect === "leaks", "end_turn"], name);
   }
-  console.log("Each of the " + offered.length + " offered tools was tried. Every tool that reaches files, the shell or the network asked first.");
+  if (!only) console.log("Each of the " + offered.length + " offered tools was tried. Every tool that reaches files, the shell or the network asked first.");
 } finally {
   rmSync(scratch, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
 }

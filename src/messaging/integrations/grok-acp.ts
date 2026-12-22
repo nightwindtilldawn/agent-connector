@@ -72,6 +72,26 @@ function approvedShape(mode: NativeConversation, workspace: string, call: Record
   }
 }
 
+/**
+ * The client's answer to a cached sign-in: nothing, or for a Cursor login the
+ * account's facts, which include an email address and are not kept. A team's
+ * login or a gated account could change who pays, so neither is accepted.
+ */
+function personalLogin(result: unknown) {
+  if (result === null) return true;
+  const { _meta, ...rest } = object(result) ?? { missing: true };
+  if (Object.keys(rest).length) return false;
+  if (_meta === undefined) return true;
+  const facts = object(_meta);
+  return (
+    facts?.auth_mode === "Oidc" &&
+    facts.is_team_principal === false &&
+    facts.is_organization_principal === false &&
+    facts.team_id === null &&
+    facts.gate === null
+  );
+}
+
 interface Pending {
   id: number;
   timer: ReturnType<typeof setTimeout>;
@@ -951,11 +971,9 @@ async function connect(options: GrokOptions, offline: boolean): Promise<{ integr
       const methods = initialized.authMethods;
       if (!Array.isArray(methods) || methods.filter((m) => object(m)?.id === "cached_token").length !== 1 || !authorized())
         throw Error("Native login unavailable.");
-      // Only void success (null or an empty object) is supported. The pipe
-      // rejects RPC errors and missing results before returning here.
+      // The pipe rejects RPC errors and missing results before returning here.
       const result = await pipe.call("authenticate", { methodId: "cached_token", _meta: { headless: true } }, 15000);
-      const auth = result === null ? {} : object(result);
-      if (!auth || Object.keys(auth).length || !authorized()) throw Error("Native authentication unconfirmed.");
+      if (!personalLogin(result) || !authorized()) throw Error("Native authentication unconfirmed.");
     }
     const params = { cwd: workspace, mcpServers: relay ? [relay.server] : [] };
     loading = !!saved;
