@@ -594,6 +594,9 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Fixed
 
+- Task cards no longer list an empty line, or count a note, for a completion proposed without one. The role
+  pickers name a session as the rest of the Workbench does (#141).
+
 - Native startup checks on Windows now share a cancellable drive check. Cancelling one
   check leaves other callers running, and a cancelled result cannot qualify a drive.
 

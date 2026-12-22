@@ -189,7 +189,12 @@ export function BoardRoles({
               }}
             >
               <option value="">Choose a session…</option>
-              <CandidateOptions candidates={candidates} named={named} failed={failed} />
+              <CandidateOptions
+                candidates={candidates}
+                // The name the rest of the panel uses. The engine's own only for a session the workbench doesn't list.
+                named={(key, title, agent) => named(key, byKey.get(key)?.title || title, agent)}
+                failed={failed}
+              />
               {others.length > 0 && (
                 <optgroup label="Other sessions (checked when you give the role)">
                   {others.map((s) => (
