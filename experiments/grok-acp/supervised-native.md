@@ -40,9 +40,25 @@ max_retries=0
 
 The [Grok settings reference](https://docs.grok.com/build/settings/reference) describes this as a default and also lists per-model overrides. The [CLI reference](https://docs.grok.com/build/cli/reference) describes the turn limit. Neither proves the number of provider requests. Before approving **message**, require version-specific evidence that the chosen native model and effective settings honor zero inference retries, including failure and timeout. Check for auxiliary requests and distinguish them from a retry. Prior [local observations](README.md) included separate title work. Stop if retry behavior or the allowed scope of background work remains unresolved. One Connector dispatch does not guarantee one network request or charge.
 
+**Measured offline on 22 December 2026 with Unified 2.0.15** (`7e3a8ac9…`). `max_retries=0` alone does not stop repeats. After a server error, a dropped connection or a cut-off stream the client sent the identical prompt three times. A separate turn-level loop is responsible. The launcher now also sets `GROK_TURN_TRANSIENT_RETRY=0`, which reduced every tested failure to one request, and `GROK_TURN_SUMMARY=0`, which removed the extra summary request after a completed turn. Both names come from the executable. Neither the settings reference nor the CLI reference mentions them, so repeat this check for every build:
+
+```powershell
+node experiments/grok-acp/request-check.mjs <absolute-path-to-grok.exe>
+```
+
+| One prompt | Prompt requests before | Now | Title requests | Summary requests before | Now |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Answer completes | 1 | 1 | 1 | 1 | 0 |
+| Server error, dropped connection or cut-off stream | 3 | 1 | 1 | 0 | 0 |
+| Rate limit (429) | not measured by this check | 1 | 1 | not measured by this check | 0 |
+
+The session title request remains. The owner must accept it or stop. This check uses a custom model on a local server. It does not show how the signed-in first-party route behaves.
+
+**The empty tool list has no effect on this build.** The model is still offered 22 tools, including Shell, Write and Delete. `--disallowed-tools`, `--agent-profile`, `--no-leader` and session metadata did not change that. In a scripted local run, writes, edits and deletes requested permission first. The trial closes on any tool notice. Reading a file outside the workspace and running a read-only shell command did **not** request permission. Closing the session after the notice can be too late to prevent either. The trial depends on the fixed prompt, one model turn and an account that cannot reach sensitive files. The **create** and **message** decisions must record that the owner accepted this.
+
 ## Local qualification operator
 
-Verify publisher signature, provenance, version, independently trusted SHA-256, Windows x64 compatibility and exact first-party model. Check effective managed and ancestor settings, hooks, plugins, auto-reads, staged execution and the [launch flags](../../src/grok-loopback.ts) including the [empty tool list](../../src/grok-native-process.ts). Confirm there is no model redirection or alternate endpoint. Stop if any of this is unknown. The software checks the digest against the operator's input. It does not attest the publisher, model entitlement or server account online.
+Verify publisher signature, provenance, version, independently trusted SHA-256, Windows x64 compatibility and exact first-party model. Check effective managed and ancestor settings, hooks, plugins, auto-reads, staged execution and the [launch flags](../../src/grok-loopback.ts) including the [empty tool list](../../src/grok-native-process.ts), which build 2.0.15 [ignores](#one-attempt-on-the-reviewed-ledger). Confirm there is no model redirection or alternate endpoint. Stop if any of this is unknown. The software checks the digest against the operator's input. It does not attest the publisher, model entitlement or server account online.
 
 Prepare a private `candidate.json` outside Git. Replace every example value, including the placeholder digest and expired Unix time in milliseconds. Use existing canonical paths. The expiry must be in the future and less than 24 hours after review, so the shortest permitted audit retention cannot remove a still-valid attempt marker. Use a short window for this supervised run.
 
@@ -66,7 +82,7 @@ From the reviewed checkout in PowerShell with the project's Node runtime, run th
 node src/native-qualification.ts prepare .\candidate.json | Set-Content -Encoding utf8 .\draft.json
 ```
 
-An independent operator reviews the measured binding, source and installation-specific evidence. In a private copy named `reviewed.json`, leave `protocol` (`unified-acp/cached-token/1`), `release` and `id` intact. Older reviews cannot authorize this handshake. Fill in `reviewer`, `reviewedAt` (current Unix milliseconds) and each result's boolean `passed` and short nonsecret `evidence` reference. The [importer](../../src/native-qualification.ts) trusts the local operator's attribution and references. It cannot authenticate the reviewer or infer a pass. A user with ledger write access controls local evidence. Never accept submissions from an agent, an untrusted workspace or a paired device.
+An independent operator reviews the measured binding, source and installation-specific evidence. In a private copy named `reviewed.json`, leave `protocol` (`unified-acp/cached-token/2`), `release` and `id` intact. Older reviews cannot authorize this handshake. Fill in `reviewer`, `reviewedAt` (current Unix milliseconds) and each result's boolean `passed` and short nonsecret `evidence` reference. The [importer](../../src/native-qualification.ts) trusts the local operator's attribution and references. It cannot authenticate the reviewer or infer a pass. A user with ledger write access controls local evidence. Never accept submissions from an agent, an untrusted workspace or a paired device.
 
 | Result | Evidence required to authorize this supervised trial |
 | --- | --- |

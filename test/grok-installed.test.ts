@@ -170,6 +170,20 @@ test("native profile stays dedicated and process environment contains no key or 
   );
 });
 
+test("native launch turns off repeated prompts and turn summaries whatever the parent environment says", (t) => {
+  const names = ["GROK_TURN_TRANSIENT_RETRY", "GROK_TURN_SUMMARY"] as const;
+  for (const name of names) {
+    const previous = process.env[name];
+    process.env[name] = "1";
+    t.after(() => {
+      if (previous === undefined) delete process.env[name];
+      else process.env[name] = previous;
+    });
+  }
+  const env = privateEnvironment(selection.home, "scratch");
+  for (const name of names) assert.equal(env[name], "0");
+});
+
 test("native admission refuses config overrides in the dedicated home and workspace", (t) => {
   const temp = realpathSync.native(mkdtempSync(join(tmpdir(), "ac-settings-")));
   t.after(() => rmSync(temp, { recursive: true, force: true }));

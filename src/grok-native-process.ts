@@ -33,6 +33,11 @@ export function privateEnvironment(home: string, scratch: string) {
     TEMP: scratch,
     TMP: scratch,
     GROK_DISABLE_AUTOUPDATER: "1",
+    // max_retries=0 leaves a separate turn-level loop that sends the same
+    // prompt again after a server error or a dropped or cut-off response.
+    GROK_TURN_TRANSIENT_RETRY: "0",
+    // Otherwise each completed turn sends the answer in one more model request.
+    GROK_TURN_SUMMARY: "0",
   };
 }
 

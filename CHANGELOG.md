@@ -537,6 +537,11 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Fixed
 
+- The supervised Grok launcher turns off a second repeat loop and the turn summary. With `max_retries=0` alone,
+  Unified 2.0.15 sent one prompt three times after a server error or lost connection. Earlier trial reviews no longer
+  apply, and a used attempt stays used. The [offline check](experiments/grok-acp/supervised-native.md#one-attempt-on-the-reviewed-ledger)
+  also found that this build ignores the empty tool list.
+
 - The claiming acceptance script now points Antigravity's and Grok Bot's folders at empty ones too. Until then the
   engine it starts could include the owner's sessions from those two folders in its session list, and copy
   Antigravity's usage figures into its scratch ledger. No evidence file holds any of them. The script hasn't been run
