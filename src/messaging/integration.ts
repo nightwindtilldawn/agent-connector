@@ -179,7 +179,15 @@ export interface AgentIntegration {
 
 /** The authenticated user's raw replies. A check-in also counts as live presence; a wakeable queue doesn't. */
 export interface WorkbenchReplies {
-  send(sessionId: string, text: string, billingId?: string): { id: string } | { error: string } | Promise<{ id: string } | { error: string }>;
+  /** Exact, explicit statement required on the same desktop-only request. */
+  ownerStatement?: string;
+  /** The optional owner check expires with this desktop-only request. */
+  send(
+    sessionId: string,
+    text: string,
+    billingId?: string,
+    ownerCurrent?: ((sessionId: string) => boolean) & { readonly attestation?: string },
+  ): { id: string } | { error: string } | Promise<{ id: string } | { error: string }>;
   status(sessionId: string, id: string): ReplyStatus | undefined;
   checkedIn?(): Set<string>;
   canQueue?(): boolean;

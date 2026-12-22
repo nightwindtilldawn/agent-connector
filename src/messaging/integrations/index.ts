@@ -5,18 +5,24 @@ import { grokBotSessions } from "../../agents/grok-bot.ts";
 import { Integrations } from "../integration.ts";
 import { ledgerOwners } from "../../session-hierarchy.ts";
 import { TRANSCRIPT_AGENTS } from "../../agents/index.ts";
-import { antigravityIntegration } from "./antigravity.ts";
+import { registerDesktop } from "./antigravity.ts";
 import { claudeIntegration } from "./claude.ts";
 import { codexIntegration } from "./codex.ts";
 import { deepseekIntegration } from "./deepseek.ts";
 import { grokIntegration } from "./grok.ts";
 import { grokInstalledAt } from "../../grok-install.ts";
+import { museIntegration, type MuseHistory } from "./muse.ts";
 
-export function workbenchIntegrations(db: Db, channels: { claude?: ClaudeChannel; deepseek?: ClaudeChannel; antigravity?: ClaudeChannel } = {}): Integrations {
+export function workbenchIntegrations(
+  db: Db,
+  channels: { claude?: ClaudeChannel; deepseek?: ClaudeChannel; antigravity?: ClaudeChannel; antigravityOwnerReplies?: true | { probe: string } } = {},
+  // The engine supplies none. Without a reviewed history source nothing is registered for this provider.
+  optional: { muse?: Pick<MuseHistory, "list" | "conversation"> } = {},
+): Integrations {
   const workspace = db.prepare("SELECT cwd FROM sessions WHERE key = ? AND agent = 'grok' AND updated_at IS NOT NULL");
   // The engine's agents: for those whose logs say whether each session is subordinate, a session isn't
   // classified until that's been read.
-  return new Integrations({ billing: new Billing(db), ownerOf: ledgerOwners(db, TRANSCRIPT_AGENTS) })
+  const integrations = new Integrations({ billing: new Billing(db), ownerOf: ledgerOwners(db, TRANSCRIPT_AGENTS) })
     .register(
       grokIntegration(
         (id) => (workspace.get("grok:" + id) as { cwd?: string } | undefined)?.cwd,
@@ -34,5 +40,7 @@ export function workbenchIntegrations(db: Db, channels: { claude?: ClaudeChannel
       billing: { provider: "grok", note: "Bot usage is read-only." },
       workbench: { list: (_limit, id) => grokBotSessions(undefined, id) },
     })
-    .register(antigravityIntegration(channels.antigravity));
+    .register(registerDesktop(db, channels.antigravity, channels.antigravityOwnerReplies));
+  if (optional.muse) integrations.register(museIntegration(optional.muse));
+  return integrations;
 }

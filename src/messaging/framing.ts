@@ -70,10 +70,8 @@ export function frame(input: FrameInput, header = DEFAULT_HEADER): string {
   let reply: string | null = null;
   if (input.senderCanReceive === false) reply = NO_REPLIES;
   else if (input.replyTool) {
-    const how = `call ${input.replyTool} with reply_to: "${input.id}" (if that tool isn't loaded yet, find it with your tool search first)`;
-    reply = input.requireReply
-      ? `The sender asks for a reply. Your answer in this chat is not delivered to the sender: to answer, ${how}.`
-      : `The sender didn't ask for a reply. If you do reply, ${how}; an answer written only in this chat is not delivered.`;
+    const ask = input.requireReply ? "The sender asks for a reply." : "The sender didn't ask for a reply.";
+    reply = `${ask} This chat does not reach the sender. Use Shared Working State for reviews where available. Only for an authorized reply that may wake the sender, call ${input.replyTool} with reply_to: "${input.id}" (search for the tool if needed).`;
   }
   const lines = [head, PREAMBLE, ...(reply ? [reply] : []), opening(input.id), escapeBody(input.text.replace(/\r\n?/g, "\n")), closing(input.id)];
   return lines.join("\n");

@@ -1,14 +1,13 @@
 import { randomUUID } from "node:crypto";
 import { copyFileSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
-import { join, resolve } from "node:path";
-import { antigravityDesktopServer } from "./agents/native-locations.ts";
+import { basename, dirname, join, resolve } from "node:path";
+import { antigravityConfigDir, antigravityDesktopServer, antigravityHelper } from "./agents/native-locations.ts";
 import { config } from "./config.ts";
 
-const id = "agent-connector-replies";
-const root = process.env.ANTIGRAVITY_CONFIG_DIR ?? join(homedir(), ".gemini", "config");
-const folder = join(root, "sidecars", id);
-const settingsPath = join(root, "config.json");
+const worker = antigravityHelper();
+const folder = dirname(worker);
+const id = basename(folder);
+const settingsPath = join(antigravityConfigDir(), "config.json");
 
 function readSettings() {
   try {
@@ -38,7 +37,6 @@ const enable = process.argv[2] === "install";
 const settings = readSettings();
 if (enable) {
   mkdirSync(folder, { recursive: true });
-  const worker = join(folder, "replies.mjs");
   copyFileSync(resolve(import.meta.dirname, "..", "antigravity-sidecar", "replies.mjs"), worker);
   writeJson(join(folder, "sidecar.json"), {
     display_name: "Agent Connector replies",

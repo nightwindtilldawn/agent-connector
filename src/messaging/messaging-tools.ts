@@ -124,7 +124,7 @@ export function sendMessageTool(deps: MessagingToolDeps): AgentTool {
   return {
     name: "send_message",
     description:
-      'Sends a message to another agent session through Agent Connector. `to` is a session id from list_sessions ("<agent>:<session id>"); to answer a message you received, pass its id as `reply_to` (then `to` may be left out). Set `require_reply` to ask for an answer. Returns at once: queued (handed over), held (the user is asked first), or denied with the reason. Set `reply_delivery: "pull"` to collect answers with get_replies. Billing restrictions can prevent native delivery even after your turn ends.',
+      'Use only for intentional active contact. Delivery can start a recipient turn. Prefer list_tasks and review_task for passive review coordination where available. Set `to` to a session id from list_sessions ("<agent>:<session id>") or pass the received message id as `reply_to`. Set `require_reply` to ask for an answer. Returns queued, held for user approval, or denied with the reason. Set `reply_delivery: "pull"` to collect answers with get_replies. This does not make the original send passive. Billing restrictions can prevent native delivery even after your turn ends.',
     inputSchema: {
       type: "object",
       properties: {

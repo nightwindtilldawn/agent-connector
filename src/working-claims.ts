@@ -170,6 +170,13 @@ export interface AgentCaller {
 /** What an agent write returns: its result, or a refusal. Either is recorded, and replayed for the same request id. */
 export type AgentOutcome = { ok: true; [key: string]: unknown } | { ok: false; code: string; refused: string };
 
+interface OwnProposal {
+  id: string;
+  revision: number;
+  underReview?: true;
+  verdicts: Array<Review & { at: string }>;
+}
+
 /** One task in an agent's view. Dependencies outside the view are never named. */
 export interface AgentTask {
   id: string;
@@ -198,7 +205,7 @@ export interface AgentTask {
         blockedOn?: string;
         blockedOnTaskOutsideView?: true;
         /** The caller's own completion proposal waiting for the owner, with the verdicts reviewers gave on it. Reviewer-reported text. */
-        proposal?: { id: string; revision: number; verdicts: Array<Review & { at: string }> };
+        proposal?: OwnProposal;
       }
     | { heldByAnotherSession: true }
     | null;
@@ -219,6 +226,8 @@ export interface AgentTask {
     proposal: { id: string; revision: number; evidence: TaskEvidence[]; report: CompletionReport | null };
     mine?: { id: string; lapsesAt: string };
     underReview?: true;
+    /** This session's last verdict via this integration on this exact pending proposal. */
+    myVerdict?: Review["verdict"];
   };
 }
 
@@ -2723,14 +2732,15 @@ export class WorkClaims {
   }
 
   /** The caller's own pending proposal on its claim, for list_tasks, with the verdicts given on it: what was said, not by whom. */
-  private ownProposal(claim: string): { proposal?: { id: string; revision: number; verdicts: Array<Review & { at: string }> } } {
+  private ownProposal(claim: string): { proposal?: OwnProposal } {
     const p = this.row<ProposalRow>("SELECT * FROM work_proposals WHERE claim = ? AND state = 'pending'", claim);
     if (!p) return {};
     const verdicts = this.reviews.verdicts(p.id).flatMap((v) => {
       const review = storedReview(v.review);
       return review ? [{ ...review, at: iso(v.verdict_at as number) }] : [];
     });
-    return { proposal: { id: p.id, revision: p.revision, verdicts } };
+    // A holder can see that work is in progress without learning the reviewer's identity or review id.
+    return { proposal: { id: p.id, revision: p.revision, ...(this.reviews.activeOn(p.id) && { underReview: true as const }), verdicts } };
   }
 
   /** What list_tasks shows a caller that can review now of a task another session holds: nothing unless it could review it. */
@@ -2738,11 +2748,14 @@ export class WorkClaims {
     const found = this.reviews.reviewable(me, project, task, claim);
     if (!found) return {};
     const p = found.proposal;
+    const last = this.reviews.verdicts(p.id).findLast((r) => r.session === me.session && r.integration === me.integration);
+    const mine = last && storedReview(last.review);
     return {
       review: {
         proposal: { id: p.id, revision: p.revision, evidence: JSON.parse(p.evidence) as TaskEvidence[], report: storedCompletionReport(p.report) },
         ...(found.mine && { mine: { id: found.mine.id, lapsesAt: iso(found.mine.lapses_at) } }),
         ...(found.underReview && { underReview: true as const }),
+        ...(mine && mine.verdict === last?.state && { myVerdict: mine.verdict }),
       },
     };
   }
