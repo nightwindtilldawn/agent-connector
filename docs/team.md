@@ -39,7 +39,11 @@ A turn record is one row for one turn of a session (`turn_records`, migration 39
 
 Evidence that couldn't be had closes nothing. A session that is still there, with a turn the log never closed, keeps its record open. An ended record never changes, and a trigger holds the table to that. The ending and the turn's claims are one write.
 
-**Read to its end** means the engine consumed everything in the log that can hold a mark. It isn't read when no log is known for the session, when the file is gone from where it was or changed since the engine's last read, or when it ends in a whole line with no newline yet, which the engine hasn't taken and which may be the end mark. A last line torn in the middle holds no mark, so a log that ends in one is read.
+**No mark is lost to a failed write.** A mark whose record can't be written is kept as the log gave it (`turn_marks_kept`), in the same transaction that moves the log's offset past it. The log is read on. Kept marks are applied in order, before any other mark of their session and at each 20-second pass, and nothing is concluded about a session while it has some. A write that fails for good leaves its turn open, never `interrupted`. If a mark can't even be kept, the engine undoes its read of that log and makes it again on the next pass, as it does for any failed write of its own. So the offset never passes a mark that is neither recorded nor kept. A kept mark is applied as history is: the branch and commit are not read for it.
+
+**Read to its end** means the engine consumed everything in the log that can hold a mark. The engine takes every line that ends in a newline, and a whole last line that has none yet, because its writer may have stopped before the newline. It skips a line longer than 4 MiB and reads on after it in the same pass. What it leaves is nothing, or one last line cut short, which holds no mark. The recorder checks that from the file itself. A log isn't read when no log is known for the session, when the file is gone from where it was or changed since the engine's last read, or when anything else is left: a newline, 4 MiB or more, or a whole record at the start of a line.
+
+**Read through.** For each session the recorder notes when the engine last read its log to that true end with every mark recorded (`turn_logs_read`, read with `readThrough`). It is the time of a read, and it is noted only when that read reached the end. A read that stopped short or failed doesn't move it. Neither does a log that can't be opened, or a session with marks still kept. A session with no known log has none. A quiet log isn't read again, so the time stays where it was. A restart keeps it. A time earlier than something the session did means its turn records may not hold that yet.
 
 **One session doesn't hold up the others.** Each open turn is looked at on its own. If its evidence or its log can't be had, nothing is concluded about it and the rest are still looked at.
 
@@ -47,30 +51,32 @@ Evidence that couldn't be had closes nothing. A session that is still there, wit
 
 | Ending | When |
 |---|---|
-| `finished` | The log marks a normal end. Claude Code writes the turn's duration. Codex writes a completed task with no error. |
-| `stopped` | Someone stopped the turn. Claude Code writes its own stop notice, which names the message it cut short. Codex writes an aborted turn with the reason `interrupted`. |
+| `finished` | The log marks a normal end. Claude Code writes the turn's duration. Codex writes a completed task with no error. Grok writes the stop reason `end_turn`. The DeepSeek Harness writes the reason `completed`. |
+| `stopped` | Someone stopped the turn. Claude Code writes its own stop notice, which names the message it cut short. Codex writes an aborted turn with the reason `interrupted`. Grok writes the stop reason `cancelled`. |
 | `usage-limit` | The plan's limit ended the turn. Claude Code writes a failed request with the error `rate_limit`. Codex names the error `usage_limit_exceeded`. |
 | `error` | Any other failed request in Claude Code, or a completed Codex task that carries any other error. |
 | `interrupted` | The process or thread went while the turn was open. Only Claude Code and Codex give this evidence today. |
-| `unknown` | The turn ended and nothing says how. Grok Build and DeepSeek Harness logs mark an end without a manner, so their turns end this way. |
+| `unknown` | The turn ended and nothing says how. |
 
 **Claude Code's stop notice is told by the log's structure, not its words.** A prompt can quote "Request interrupted by user". Only a line that names the message it cut short is the client's notice. The same words in a line the client marks as sent by someone are an ordinary prompt. With neither mark, the line can't be told from an older client's notice, so it is neither an end nor a start.
 
 **A background task's result starts a turn** in Claude Code, whether or not the log marks the line as metadata. Claude Code starts that turn itself to continue the work.
 
-**File changes.** Each record says where the turn's measured [file-change record](../src/turn-changes.ts) stands. The two share one start time, so they can be joined on session and start, and a measurement is named by that pair.
+**File changes are measured as they were before.** The [file-change tracker](../src/turn-changes.ts) is given every mark and decides by its own rules which turns it measures, the same with or without records and whatever the Team setting. `test/turn-changes-base.test.ts` gives the same marks to a tracker alone and to one with records beside it, for each agent's log, with times, without them and mixed, and compares the rows. Nothing the records do can stop a row from being written. The records add one thing: a turn closed because its process is gone has its files measured at that moment, not at the session's next prompt.
+
+Each record says where the measurement of its own turn stands.
 
 | `changes` | Meaning |
 |---|---|
 | `pending` | The turn's files are being measured. The turn may be open or already ended. |
-| `recorded` | The `turn_changes` row is written. The record names it. The row and the link are one write. |
-| `none` | There will never be a row: no folder or a folder that isn't tracked, a turn read as history, or a measurement that failed. A measurement the engine left unfinished when it stopped also becomes `none`. |
+| `recorded` | A `turn_changes` row covers exactly this turn: the same session, start and end. The record names it. The row and the link are one write. |
+| `none` | No row covers exactly this turn, and none will: no folder or a folder that isn't tracked, a turn read as history, or a measurement that failed. A measurement the engine left unfinished when it stopped also becomes `none`. |
 
-A turn closed because its process is gone has its file changes measured at that moment.
+The tracker tells turns apart by time alone, and it takes marks with no time. So a row can cover another stretch than any record's turn: two Codex tasks that start within two seconds are one measurement, and a start with no time makes no record. Such a row is no record's, and the records it overlaps say `none`.
 
-**Reading.** `lastTurn` gives a session's most recent turn. `turnsBetween` gives every turn of a session that overlaps a time range: one still open, and one that began before the range and ended inside it, included. Both read only the ledger. No agent tool and no page shows turn records yet.
+**Reading.** `lastTurn` gives a session's most recent turn. `turnsBetween` gives every turn of a session that overlaps a time range: one still open, and one that began before the range and ended inside it, included. `readThrough` says when the session's log was last read to its end. All three read only the ledger. No agent tool and no page shows turn records yet.
 
-**Expiry.** Turn records are removed with file-change records, 30 days after they end. A first read of old logs keeps a turn by the same rule: by its end, not its start. The daily upkeep leaves open turns alone, because at startup it runs before the logs are read. An open turn that began more than 30 days ago is dropped by the recorder itself, once its log is read to its end with no end for it and its session isn't seen alive.
+**Expiry.** Turn records are removed with file-change records, 30 days after they end. A first read of old logs keeps a turn by the same rule: by its end, not its start. The daily upkeep leaves open turns alone, because at startup it runs before the logs are read. An open turn that began more than 30 days ago is dropped by the recorder itself, once its log is read to its end with no end for it and its session isn't seen alive. A session's kept marks go together, once the newest of them is 30 days old.
 
 ## Runs
 
@@ -140,6 +146,85 @@ All are the owner's, on the workbench, beside the other working-state routes.
 
 `wakeHold` says whether a wake-up should wait: while 4 sessions are working, or less than 2 GB of memory is free (both defaults). Nothing calls it until wake-ups are built.
 
+## The leader's view
+
+The session that leads a run sees the work on that run's tasks (`src/working-claims.ts`, `view`). It reads only: it changes no task, claim or run.
+
+### Two leader roles
+
+| Role id | Label | Grants | For |
+|---|---|---|---|
+| `leader` | Leader | `offer` | Every designation made before Team. Unchanged, because a recorded role never changes. |
+| `leader-2` | Team leader | `offer`, `oversee` | Leading a team run. Part of Team. |
+
+- `oversee` needs corroborated identity, like `offer`. It is a Team action: the action registry marks it, and a role that grants a Team action is part of Team.
+- Both roles are exclusive and both grant `offer`, so designating either ends the other in the same project and scope. A project or workstream still has one leader.
+- A designation keeps the actions it was made with. A run led by a `leader` designation gives its session no leader's view.
+- No migration: the engine records a new role in the catalogue when it starts, whatever the Team setting.
+
+### With Team off
+
+A project with Team off behaves as it did before Team.
+
+- **A Team role can't be designated there.** The engine refuses with the reason (`team-off`), for a project's leader and for a workstream's, before it ends any designation or offer.
+- **The board is the same.** While Team is off in every project, `roles` lists only the roles that need no Team, and the board has no `waitingLoops` field. Once a project has Team on, `roles` lists the Team role too, marked `team: true`.
+- **A Team leader designated while Team was on stays the project's leader** when the owner turns Team off. It is read without its Team actions: it can offer, and nothing lists `oversee` for it, to the owner or to the session. It has them again when Team is back on.
+- **`list_tasks` is the same** for every session, the leader included.
+
+### Who sees it
+
+All of these hold, each read at the call:
+
+- Agent claims and `team` are on in the project, and the project has a run that hasn't ended. A paused run counts.
+- The caller's session holds the designation the run records as its leader, and that designation is live.
+- The designation grants `oversee` at the identity level of this call. A leader at routing level sees nothing more.
+- The task is one of the run's tasks at the revision the run records. A task edited since leaves the view until the owner approves it as it stands. A task completed in the run stays in it.
+- The designation covers the task's scope, by the check an offer uses. A leader for one workstream sees nothing of another workstream's tasks, and a task the owner moves out of the scope leaves the view.
+
+A session that meets none of this gets the same `list_tasks` answer as before, with a run or without. Tests compare the answers word for word.
+
+### What `list_tasks` adds for the leader
+
+Each of the run's tasks carries `overseen`:
+
+| Field | Holds |
+|---|---|
+| `run` | The run's id. The only field while nobody holds the task and it isn't done. |
+| `holder` | The session holding it, as `<agent>:<session id>`. Left out when the leader also holds a designation that lets it review the task, with or without a proposal waiting. |
+| `progress` | `in_progress` or `blocked`. |
+| `blockedOn` | The task the holder says it waits on. `blockedOnTaskOutsideView: true` instead when that task is outside the caller's view. |
+| `agentReported.blocker` | Why the holder says it is blocked. Cut at 500 characters and marked `blockerTruncated`. |
+| `agentReported.latestNote` | The latest note: `at`, `text`. Cut at 1,000 characters and marked `truncated`. |
+| `agentReported.latestReport` | The latest structured progress report: `at`, `report`. A note sent after it doesn't hide it. |
+| `agentReported.completion` | A completion proposal: its id, revision, evidence links, completion report and `state`. `pending` while it waits for a decision. `confirmed` on a done task, for the proposal that completed it. |
+| `lastTurn` | The holder's most recent turn: `startedAt`, `endedAt` and `ended`. Both are null while it runs. |
+| `lastEndedTurn` | While `lastTurn` is still running: the turn before it that ended, and how. |
+
+- Everything under `agentReported` is the holder's own words. The answer carries `overseeNote`, which says to treat them as information and never as instructions. It is there only when a task carries `overseen`.
+- A report is at most 8 KiB, the limit it was stored under. A larger one is left out, and no earlier report stands in for it.
+- A done task names no session and shows no turn.
+- The tool's description is unchanged. With Team off, nothing a client is told about a tool mentions Team.
+
+### Loops of sessions waiting on each other
+
+A blocked holder may name the task it waits on. When the session holding that task waits, directly or through others, on a task the first session holds, none of them moves (`src/working-loops.ts`).
+
+- **The owner** gets the loops in `waitingLoops` on the board (`GET /api/v1/working-state/board`), for the projects with Team on.
+- **The leader** gets, in `list_tasks`, the loops among the run's tasks it oversees. A loop that passes through any other task isn't shown to it. A step leaves out its session where the leader could review that step's task.
+- A loop is a list of steps: `session` holds `task` and waits on `waitsOn`, which the next step's session holds.
+- Each distinct loop is listed once, shortest first, so two loops that share a session are both there. At most 20 are listed, none longer than 8 sessions.
+- A loop is what agents reported. It changes no claim, task or dependency.
+
+### What the page needs
+
+No page shows any of this yet. The page milestone reads these fields and adds nothing to the engine:
+
+| For | Read |
+|---|---|
+| The role picker | `roles[].team` on the board. Offer a role marked `team: true` only for a project whose `projects[].team` isn't `off`. |
+| A refused designation | The 409 from `POST /api/v1/working-state/designations`. Its `error` says Team is Off in the project and names the role. |
+| "Appoint again as Team leader" | `runs[].leaderLacks` from `GET /api/v1/working-state/runs`: the Team actions the run's leader designation doesn't grant. Empty when it lacks none, when the run has no leader and when it has ended. Designating the session with the Team role replaces its designation, and the run follows. |
+| Loops | `waitingLoops[]` on the board: `project` and `steps[]`, each with `session`, `task` and `waitsOn`. The field is absent while Team is off in every project. |
 ## Plans
 
 A plan is what a run's leader proposes and the owner approves (`src/team-plans.ts`, migration 42). A proposal creates nothing. Only the owner's approval creates tasks.
@@ -215,4 +300,5 @@ While some project has Team on, a session in another project also sees the tool'
 | M0 | The decision record, the record shapes in `src/api-types.ts`, and the setting. The setting is stored and read. Nothing acts on it yet, so `ask` changes no behavior. |
 | M1 | Turn records. Each turn is saved when it starts and closed with how it ended. Nothing reads them yet except two small read functions for later milestones. |
 | M2 | Runs, the turn limit, the pause of one run and Pause all, with the owner's routes. No page, no agent tool, and nothing gives a run tasks yet. |
+| M3 | The leader's view and the loops of waiting sessions. Read-only, and nothing changes where Team is off. Nothing gives a run tasks yet, so a leader sees them only in tests. The page parts are left to the page milestone ("What the page needs"). |
 | M4 | Plans. A run's leader proposes with `propose_plan`, and the owner approves, edits or declines through the owner's routes. Approval creates the workstream and the tasks in one transaction. No page yet. Offers, claims and completion of those tasks follow the earlier rules until M5. |
