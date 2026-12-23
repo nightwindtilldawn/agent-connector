@@ -1548,9 +1548,11 @@ export interface TeamRun {
  * Why one of a run's tasks waits for the owner's own confirmation: the plan marked it, the owner marked it, a
  * holder's turn changed something that always needs the owner, those changes couldn't be assessed, two counting
  * verdicts in a row on one claim each requested changes (on one proposal or two), or its offer couldn't be made to the session the plan names (nobody can claim
- * it until the owner offers or releases it). Stored with the task, and cleared only by the owner.
+ * it until the owner offers or releases it). `late-change`: the task was completed by the rule, and a turn that began
+ * before the completion was recorded afterwards without having been assessed; the task stays done and the owner is
+ * shown the change. Stored with the task, and cleared only by the owner.
  */
-export const NEEDS_OWNER_REASONS = ["plan", "owner", "sensitive-change", "unassessed", "disagreement", "unassignable"] as const;
+export const NEEDS_OWNER_REASONS = ["plan", "owner", "sensitive-change", "unassessed", "disagreement", "unassignable", "late-change"] as const;
 export type NeedsOwnerReason = (typeof NEEDS_OWNER_REASONS)[number];
 
 /** One task of a run: created by the run's approved plan. The Team rules apply to these tasks and no others. */
@@ -1561,7 +1563,8 @@ export interface TeamRunTask {
   key: string;
   /**
    * The task's revision the owner approved: the one the plan's approval created, or a later one the owner approved as
-   * it stands. At any other revision the Team rules don't apply to the task.
+   * it stands. At any other revision the engine does nothing for the task by itself (no offer, no completion by the
+   * rule, no wake-up), and the task stays reserved for the sessions it names.
    */
   revision: number;
   /** The sessions the plan named to do it and to review it, as "<agent>:<session id>", or null. */

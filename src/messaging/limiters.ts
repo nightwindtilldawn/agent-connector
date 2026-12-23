@@ -51,10 +51,12 @@ export interface Limiter {
   claim?(request: DeliveryRequest): { ok: true } | LimitRefusal;
   /**
    * A last look right before the handoff, after the transaction that allowed it and after everything the delivery
-   * waits for first (a billing check): the last thing before the recipient's own delivery is called. A refusal means
-   * the message is not handed over: it is recorded as failed, as a delivery its client refused.
+   * waits for first (a billing check). It decides by what stands now, not by what was reserved: it may reserve
+   * what the delivery now needs (in a transaction of its own) or refuse. A refusal means the message is not handed
+   * over: it is recorded as failed, as a delivery its client refused, and `settled` is told. `toProject` is the
+   * reading the decision was made by.
    */
-  recheck?(request: Pick<DeliveryRequest, "messageId" | "from" | "to" | "now">): { ok: true } | { ok: false; reason: string };
+  recheck?(request: DeliveryRequest): { ok: true } | { ok: false; reason: string };
   /**
    * Inside the transaction that records how an allowed handoff went: `refused` only when the message definitely did
    * not reach the recipient's client. Called at most once per outcome written; safe to call again for a message.
