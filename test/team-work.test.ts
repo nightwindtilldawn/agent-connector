@@ -327,7 +327,7 @@ function setup(opts: { db?: Db; team?: boolean } = {}) {
     },
     /** A reviewer takes a proposal and gives its verdict. */
     async review(session: string, proposal: string, verdict: "approved" | "changes-requested" = "approved") {
-      const designation = rows("SELECT id FROM work_designations WHERE session = ? AND state = 'live'", session)[0].id;
+      const designation = rows("SELECT id FROM work_designations WHERE session = ? AND state = 'live'", session)[0]?.id ?? "none";
       const taken = await s.call(session, "review_task", { designation, proposal });
       if (!taken.ok) return taken;
       return s.call(session, "review_task", {
@@ -339,6 +339,8 @@ function setup(opts: { db?: Db; team?: boolean } = {}) {
     },
     view: (run: string, id: string) => claims.runTasks(run).find((t) => t.task === id) as TeamTaskView,
     marks: (id: string) => JSON.parse(rows("SELECT needs_owner FROM team_run_tasks WHERE task = ?", id)[0].needs_owner) as NeedsOwnerReason[],
+    /** Whether a session could take a review of a task, as the wake-ups ask it. */
+    may: (session: string, id: string) => claims.reviewerStop(session, id) === null,
     causesFor: (reason: string, id?: string) => raised.filter((c) => c.reason === reason && (id === undefined || c.task === id)),
     /**
      * Every row of every Team table: what may not change while Team is off. Not the plan calls counted against the
@@ -1387,7 +1389,7 @@ test("a run whose plan was declined asks its leader for another, once; each caus
   assert.equal(s.raised.filter((c) => c.run === next).length, 2);
 
   const ids = await s.plan(next, [task("a", { agent: W1 }), task("b", { agent: W2 })]);
-  const stands = teamStands(s.db);
+  const stands = teamStands(s.db, s.may);
   const cause = (reason: string, id: string) => {
     const c = s.causesFor(reason, id).at(-1)!;
     return stands[c.reason as keyof typeof stands]!({ reason: c.reason as never, subject: c.subject, task: c.task, at: 0 } as never, c.to, { id: next });
@@ -1406,7 +1408,7 @@ test("a run whose plan was declined asks its leader for another, once; each caus
   assert.equal(cause("task-blocked", ids.a), false);
   s.unread.add(W1);
   const proposal = await s.propose(W1, ids.a, claim);
-  assert.deepEqual([cause("review-ready", ids.a), proposalReviewableBy(s.db, proposal, REV2)], [true, false]);
+  assert.deepEqual([cause("review-ready", ids.a), proposalReviewableBy(s.db, proposal, REV2, s.may)], [true, false]);
   await s.review(REV, proposal, "changes-requested");
   assert.deepEqual([cause("review-ready", ids.a), cause("changes-requested", ids.a)], [false, true]);
   await s.propose(W1, ids.a, claim);
@@ -2552,6 +2554,73 @@ test("what a session changed while a task was offered to it is kept past 30 days
   c.db.close();
 });
 
+test("a named reviewer that can't take the review isn't woken for it: the owner is shown why, and with the role it is ready", async () => {
+  const s = setup();
+  s.claims.setSettings(s.P, { mode: "ask", team: "ask" });
+  const lane = s.streams.apply({ action: "create", expectedRevision: s.streams.snapshot().revision, project: s.P, name: "Lane" }).workstream as string;
+  const here = { scope: lane, verify: () => "root-identity" };
+  // The run is led for one workstream, and its reviewer has the role for the whole project: that doesn't reach its tasks.
+  const leader = (await s.claims.designate(s.P, LEAD, TEAM_LEADER, here)).designation;
+  await s.claims.designate(s.P, REV, REVIEWS);
+  const run = s.runs.start(s.P, { goal: "Ship it.", leader }).id;
+  const plan: PlanProposal = { schema: PLAN_SCHEMA, workstream: { existing: lane }, tasks: [task("a")] };
+  assert.equal((await s.call(LEAD, "propose_plan", { run, designation: leader, plan })).ok, true);
+  const waiting = s.plans.waitingFor(run)!;
+  await s.claims.readWaiting(s.plans.named(waiting.id));
+  s.plans.approve(waiting.id, waiting.revision);
+  await s.claims.teamSettled();
+  const id = planTaskId(run, "a");
+  const claim = await s.accept(W1, id);
+  assert.equal(s.view(run, id).listed, null, "nothing waits for a review yet");
+  const proposal = await s.propose(W1, id, claim);
+  const state = async () => {
+    const v = s.view(run, id);
+    return {
+      listed: v.listed && [v.listed.reason, v.listed.last],
+      role: v.can.includes("give-role"),
+      sees: !!(await s.sees(REV, id))?.review,
+      may: s.may(REV, id),
+    };
+  };
+  assert.deepEqual(await state(), { listed: ["reviewer-cannot-review", "needs-role"], role: true, sees: false, may: false });
+  assert.deepEqual([s.causesFor("review-ready"), s.view(run, id).can.includes("name-reviewer")], [[], true]);
+  assert.equal(proposalReviewableBy(s.db, proposal, REV, s.may), false);
+  const refused = await s.review(REV, proposal);
+  assert.equal(refused.ok, false, "review_task says the same");
+  await s.claims.designate(s.P, REV, REVIEWS, here);
+  assert.deepEqual(await state(), { listed: null, role: false, sees: true, may: true });
+  assert.equal(proposalReviewableBy(s.db, proposal, REV, s.may), true, "a cause withheld before stands now");
+  s.db.close();
+
+  // Not apart from who held the task: another reviewer settles it, no role does. A role taken away is the first case again.
+  const t = setup();
+  const other = await t.begin([task("a")]);
+  const held = await t.accept(W1, other.ids.a);
+  t.relation.now = "related";
+  await t.propose(W1, other.ids.a, held);
+  const why = () => [
+    t.view(other.run, other.ids.a).listed?.reason,
+    t.view(other.run, other.ids.a).listed?.last,
+    t.view(other.run, other.ids.a).can.includes("give-role"),
+  ];
+  assert.deepEqual([why(), t.causesFor("review-ready")], [["reviewer-cannot-review", "not-separate", false], []]);
+  t.relation.now = "unknown";
+  assert.deepEqual(why(), ["reviewer-cannot-review", "separation-unknown", false]);
+  t.relation.now = "none";
+  assert.equal(t.view(other.run, other.ids.a).listed, null);
+  for (const d of t.rows("SELECT id FROM work_designations WHERE session = ? AND state = 'live'", REV)) t.claims.removeDesignation(d.id);
+  assert.deepEqual(why(), ["reviewer-cannot-review", "needs-role", true]);
+  // Its access is the first thing to settle: no role can be given to a session whose access is revoked.
+  const gamma = { kind: "session", agent: "gamma", sessionId: "rev" } as const;
+  t.access.revoke(gamma);
+  assert.deepEqual(why(), ["reviewer-cannot-review", "access-revoked", false]);
+  t.access.restore(gamma);
+  assert.deepEqual(why(), ["reviewer-cannot-review", "needs-role", true]);
+  t.runs.setReviewer(other.ids.a, REV2);
+  assert.deepEqual([t.view(other.run, other.ids.a).listed, t.causesFor("review-ready").map((c) => c.to)], [null, [REV2]]);
+  t.db.close();
+});
+
 /** Numbers that look random and are the same on every run: a failure names its seed. */
 function seeded(seed: number) {
   let x = seed * 2654435761 + 1;
@@ -2584,7 +2653,7 @@ function waitsFor(s: ReturnType<typeof setup>, v: TeamTaskView): string | null {
 
 test("an open run always has work an agent can do, something the owner is shown or a stated wait, whatever anyone did", async () => {
   const seen = new Set<string>();
-  for (let seed = 1; seed <= 40; seed++) {
+  for (let seed = 1; seed <= 60; seed++) {
     const { next, pick } = seeded(seed);
     const s = setup();
     const { run, ids } = await s.begin(
@@ -2606,6 +2675,7 @@ test("an open run always has work an agent can do, something the owner is shown 
       }
       await s.claims.teamSettled();
     };
+    if (seed > 40) await attempt("accept and propose a", async () => s.propose(W1, ids.a, await s.accept(W1, ids.a)));
     for (let step = 0; step < 25; step++) {
       const key = pick(["a", "b", "c"] as const);
       const id = ids[key];
@@ -2642,6 +2712,20 @@ test("an open run always has work an agent can do, something the owner is shown 
         "session gone": () => (s.listing.has(W2) ? s.listing.delete(W2) : s.listing.set(W2, null)),
         "a day goes by": () => s.pass(25 * HOUR),
       };
+      // What can keep a named reviewer from its review: in sequences of their own, which start with a proposal waiting.
+      const reviewer: Record<string, () => unknown> = {
+        "take a role away": () => {
+          const [d] = s.rows("SELECT id FROM work_designations WHERE session = ? AND state = 'live'", pick([REV, REV2]));
+          if (d) s.claims.removeDesignation(d.id);
+        },
+        "give a role": () => s.claims.designate(s.P, pick([REV, REV2]), REVIEWS),
+        "reviewer's access": () => (next() < 0.5 ? s.access.revoke : s.access.restore).call(s.access, { kind: "session", agent: "gamma", sessionId: "rev" }),
+        "sessions related": () => (s.relation.now = pick(["none", "related", "unknown"])),
+      };
+      if (seed > 40 && next() < (v.proposal?.state === "pending" ? 0.6 : 0.1)) {
+        const trouble = pick(Object.keys(reviewer));
+        await attempt(trouble, reviewer[trouble]);
+      }
       // Half of them carry the work on, so the sequences get somewhere.
       const name = next() < 0.5 ? pick(["accept", "propose", "approve", "ask for changes"]) : pick(Object.keys(acts));
       await attempt(`${name} ${key}`, acts[name]);
@@ -2654,14 +2738,33 @@ test("an open run always has work an agent can do, something the owner is shown 
       const at = `seed ${seed}: ${done.join(", ")}`;
       assert.ok(open.length, `${at}: every task is finished and the run is still open`);
       for (const w of open) {
+        // What the reviewer would be woken for is what its own list_tasks shows it to review, and nothing else.
+        if (w.proposal?.state === "pending" && w.reviewer && w.approvedRevision === w.revision && w.applies && w.status === "open") {
+          const shown = (await s.sees(w.reviewer, w.task))?.review;
+          const answered = proposalReviewableBy(s.db, w.proposal.id, w.reviewer, () => true) === false;
+          assert.equal(proposalReviewableBy(s.db, w.proposal.id, w.reviewer, s.may), !!shown && !answered, `${at}: ${w.key}, ${JSON.stringify(shown ?? null)}`);
+        }
         const who = waitsFor(s, w);
         assert.ok(who, `${at}: nobody has ${w.key}: ${JSON.stringify({ ...w, rubric: undefined })}`);
         seen.add(who);
+        if (w.listed?.reason === "reviewer-cannot-review") seen.add(`listed: ${w.listed.last}`);
       }
     }
     assert.deepEqual(s.failures, []);
     s.db.close();
   }
-  for (const kind of ["owner", "worker: an offer", "worker: its claim", "worker: changes", "reviewer: a proposal", "wait: a dependency", "wait: room"])
+  for (const kind of [
+    "owner",
+    "worker: an offer",
+    "worker: its claim",
+    "worker: changes",
+    "reviewer: a proposal",
+    "wait: a dependency",
+    "wait: room",
+    "listed: needs-role",
+    "listed: not-separate",
+    "listed: separation-unknown",
+    "listed: access-revoked",
+  ])
     assert.ok(seen.has(kind), `the sequences reach: ${kind} (${[...seen].join("; ")})`);
 });

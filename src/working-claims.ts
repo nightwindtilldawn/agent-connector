@@ -69,7 +69,7 @@ import {
 } from "./api-types.ts";
 import { type LeaderRunView, NO_PLAN_REQUEST, type PlanCaller, type PlanRequestArgs, type PlanReviewReadings } from "./team-plans.ts";
 import { approvedRunTaskOf } from "./team-runs.ts";
-import { TEAM_RULE, type TeamCauses, TeamWork, type TurnLogs } from "./team-work.ts";
+import { type ReviewerStop, TEAM_RULE, type TeamCauses, TeamWork, type TurnLogs } from "./team-work.ts";
 import { lastEndedTurn, lastTurn } from "./turn-records.ts";
 import { ClaimError } from "./working-errors.ts";
 import { waitingLoops } from "./working-loops.ts";
@@ -696,6 +696,7 @@ export class WorkClaims {
       covers: (task) => this.covers(task),
       offers: this.offers,
       reviews: this.reviews,
+      reviewerStop: (session, task) => this.reviewerStop(session, task),
       confirm: (proposal, evidence, actor, reason, at) => {
         this.confirmWithin(this.row<ProposalRow>("SELECT * FROM work_proposals WHERE id = ?", proposal) as ProposalRow, evidence, actor, reason, at);
       },
@@ -1396,6 +1397,26 @@ export class WorkClaims {
   }
 
   /**
+   * Why a session couldn't take a review of a task now, or null: the checks a review is taken by (WorkReviews.take),
+   * each asked of the code that call asks. A plain read, with no call to go by: where the session is and how well it
+   * is identified are its own call's to show, so they are no reason here.
+   */
+  reviewerStop(session: string, task: string): ReviewerStop | null {
+    const project = this.state.task(task)?.project ?? null;
+    const named = SESSION_KEY.exec(session);
+    if (!project || !named || !this.covers(task)) return "scope-unavailable";
+    const principal: AgentSessionPrincipal = { kind: "agent-session", agent: named[1], sessionId: named[2], workspace: null, evidence: [], trust: "verified" };
+    const caller: AgentCaller = { principal, integration: named[1], request: "" };
+    if (!this.deps.access.check(principal, caller.integration).ok) return "access-revoked";
+    const usable = this.rows<DesignationRow>("SELECT * FROM work_designations WHERE project = ? AND session = ? AND state = 'live'", project, session).some(
+      (d) => refusedBy(() => this.readDesignation(caller, project, d.id, "review", project)) === null && this.covers(task, d.id, caller.integration),
+    );
+    if (!usable) return "needs-role";
+    const apart = this.reviews.separate({ session, integration: caller.integration }, task, this.settings(project).reviewSeparation);
+    return apart === "separation" ? "not-separate" : apart;
+  }
+
+  /**
    * The identity trust each session was last observed at, and when, from every record the ledger keeps of it: its own
    * task writes (work_events), the sightings its list_tasks leaves on its designations, and those it leaves in a
    * project with Team on, designated or not (team_sightings). The latest is the latest, whichever record holds it. Two
@@ -2089,7 +2110,7 @@ export class WorkClaims {
   }
 
   // The same checks protect preflight lookups. A preflight result never authorizes the write.
-  private readDesignation(caller: AgentCaller, project: string | null, designationId: unknown, action: string): DesignationGrant {
+  private readDesignation(caller: AgentCaller, project: string | null, designationId: unknown, action: string, placed?: string): DesignationGrant {
     const allowed = this.deps.access.check(caller.principal, caller.integration);
     if (!allowed.ok) throw new ClaimError("access-revoked", allowed.reason);
     if (project && this.settings(project).mode === "off") throw projectOff();
@@ -2102,7 +2123,9 @@ export class WorkClaims {
       !project ||
       d.project !== project ||
       (d.scope &&
-        (d.integration !== caller.integration || this.placement(caller.principal.workspace) !== project || this.identity(project) !== d.scope_identity))
+        (d.integration !== caller.integration ||
+          (placed ?? this.placement(caller.principal.workspace)) !== project ||
+          this.identity(project) !== d.scope_identity))
     )
       throw noDesignation();
     const actions = this.granted(d);

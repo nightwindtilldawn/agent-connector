@@ -433,8 +433,21 @@ Whatever else keeps a run open is listed as well, with what settles it in `can`.
 |---|---|
 | `task-edited` | The owner edited the task and hasn't approved it as it stands, also after it was done |
 | `task-cancelled`, `task-blocked`, `task-in_progress`, `task-moved` | The owner set the task aside or moved it out of the project |
+| `reviewer-cannot-review` | Its proposal waits for its named reviewer, which `review_task` would refuse. `listed.last` says why (next table) |
 | `advisory-review` | Its reviewer's verdict doesn't count under the project's review trust |
 | `rule-cannot-complete` | It has an approved proposal that the rule can never complete as things stand. `listed.last` says why: `needs-report`, `criterion-not-met`, `reviewer-revoked`, `separation` or `evidence-full` |
+
+A named reviewer that can't take a proposal isn't woken for it. Naming another reviewer settles every row but the last:
+
+| `listed.last` | Why the reviewer can't review | What else settles it |
+|---|---|---|
+| `access-revoked` | Its access to Agent Connector is revoked | Restore the access. This comes before a missing role, which can't be given until then |
+| `needs-role` | It has no Reviewer role for the part of the project the task is in. A role for the whole project doesn't reach the tasks of a run led for one workstream | Give it the role for that workstream (`give-role`) |
+| `not-separate` | It held the task, or isn't apart enough from a session that did | |
+| `separation-unknown` | How it relates to a session that held the task can't be told now | Clears by itself once that can be told |
+| `scope-unavailable` | The task's part of the project can't be verified now | Make the project's folder and workstream available again |
+
+The engine asks the checks `review_task` itself makes, so the two can't differ. Once the reviewer can review, the task leaves the list and `teamStands` says its `review-ready` cause holds.
 
 An open run always has something an agent can do, something here for the owner, or a wait the page states: for a dependency, for a session's room, or for a turn to end. A test walks generated sequences of what the owner and the agents can do and checks it after each.
 
@@ -532,6 +545,7 @@ The engine raises a cause in the transaction that made it (`TeamCauses.arise`): 
 | `clear-mark` | `POST /api/v1/working-state/runs`: `clear-mark`, `task`, `mark` |
 | `confirm`, `decline` | `POST /api/v1/working-state/proposals` |
 | `end-claim` | `POST /api/v1/working-state/claims`: `revoke` |
+| `give-role` | `POST /api/v1/working-state/designations`: for the whole project directly, for a workstream with `scope-preview` and then `scope-apply` |
 | `edit-task` | The task's own route: set it back to open, or into the project |
 | `stop-run` | `POST /api/v1/working-state/runs`: `stop` |
 

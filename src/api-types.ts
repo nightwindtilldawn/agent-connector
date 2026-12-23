@@ -1673,7 +1673,9 @@ export interface TeamTaskView {
   /**
    * Why the owner is shown it, when something stopped: its offer or claim ended (`offer-declined`, `offer-expired`,
    * `claim-released`, ...), it couldn't be offered (`unassignable`), nobody is acting on it (`stalled`), its named
-   * reviewer's verdict doesn't count in this project (`advisory-review`), its proposal is approved and the rule can
+   * reviewer's verdict doesn't count in this project (`advisory-review`), its proposal waits for its named reviewer,
+   * which can't take it (`reviewer-cannot-review`, with why in `last`: `access-revoked`, `needs-role`, `not-separate`,
+   * `separation-unknown` or `scope-unavailable`), its proposal is approved and the rule can
    * never complete it (`rule-cannot-complete`, with why in `last`), or it was completed and a turn that began before
    * that was recorded afterwards (`late-change`). Or something the owner did keeps the run from going on or ending: an
    * edit they haven't approved (`task-edited`), or the task set aside (`task-moved`, `task-cancelled`, `task-blocked`,
@@ -1703,7 +1705,8 @@ export interface TeamTaskView {
   late: Array<{ session: string; turn: number; startedAt: number; files: Array<{ path: string; status: string }> | null }> | null;
   /**
    * What the owner can do now: `approve-task`, `confirm`, `decline`, `end-claim`, `name-worker`, `release`,
-   * `offer-again`, `name-reviewer`, `clear-mark`, and for a task set aside `edit-task` (open it again, or put it back
+   * `offer-again`, `name-reviewer`, `give-role` (designate the named reviewer for the task's part of the project),
+   * `clear-mark`, and for a task set aside `edit-task` (open it again, or put it back
    * in the project) and `stop-run`.
    */
   can: string[];
