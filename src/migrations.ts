@@ -2119,8 +2119,9 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
     description:
       "turn records (docs/adr/0007-team-coordination-loop.md): one row per turn of a session, saved at its start and closed with how it ended, so a restart no longer loses open turns, and the claims held during each. No prompt or reply text. Private columns: who closed it, when the runtime was first seen idle, the client's own turn id",
     up(db) {
-      // A session has at most one open turn, a turn is named by its session and start (the pair turn_changes
-      // has) and by the client's own turn id where its log gives one, and an ended turn never changes. `changes`
+      // A session has at most one open turn, and an ended turn never changes. A turn is named by the client's
+      // own turn id where its log gives one (two such turns can begin at the same instant), otherwise by its
+      // session and start, the pair turn_changes has. `changes`
       // says where the turn's turn_changes row stands; it alone is written after the end. A turn's claims are
       // rows of their own, as many as there were, and go when the turn's record goes.
       db.exec(`
@@ -2141,7 +2142,7 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
           CHECK ((ended IS NULL) = (closed_by IS NULL)),
           CHECK ((changes = 'recorded') = (changes_id IS NOT NULL))
         );
-        CREATE UNIQUE INDEX turn_records_turn ON turn_records(session, started_at);
+        CREATE UNIQUE INDEX turn_records_turn ON turn_records(session, started_at) WHERE turn_id IS NULL;
         CREATE UNIQUE INDEX turn_records_open ON turn_records(session) WHERE ended IS NULL;
         CREATE UNIQUE INDEX turn_records_client_turn ON turn_records(session, turn_id) WHERE turn_id IS NOT NULL;
         CREATE INDEX turn_records_ended ON turn_records(ended_at);

@@ -111,6 +111,18 @@ export class TurnChanges {
     this.track(key, turn, this.finish(key, turn, endAt));
   }
 
+  /**
+   * The session's turn that began at `turnAt` was over the instant it began (the client began another turn at the
+   * same moment). It had no time to change a file: it gets no row, and its record says none.
+   */
+  drop(key: string, turnAt: number) {
+    const turn = this.open.get(key);
+    if (!turn || turn.turnAt !== turnAt) return;
+    this.open.delete(key);
+    turn.base.catch(() => {});
+    markTurnChanges(this.db, key, turnAt, "none");
+  }
+
   /** A turn being finished in the background: logged if it fails, and waited for by settled(). */
   private track(key: string, turn: Open, work: Promise<void>) {
     const done = work
