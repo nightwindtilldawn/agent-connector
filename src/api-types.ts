@@ -1524,7 +1524,10 @@ export type TeamRunEndReason = (typeof TEAM_RUN_END_REASONS)[number];
 export interface TeamRun {
   id: string;
   project: string;
-  /** The live designation that leads it now, or null while the project has no leader. A designation's id, never a role. */
+  /**
+   * The one designation that leads it: the owner named it, and it changes only when the owner replaces that
+   * designation in the same project and scope, or names another. Null while it has none. An id, never a role.
+   */
   leader: string | null;
   /** The leader's session, as "<agent>:<session id>", or null. */
   leaderSession: string | null;
@@ -1539,6 +1542,27 @@ export interface TeamRun {
   startedAt: number;
   pausedAt: number | null;
   endedAt: number | null;
+}
+
+/**
+ * Why one of a run's tasks waits for the owner's own confirmation: the plan marked it, the owner marked it, a
+ * holder's turn changed something that always needs the owner, those changes couldn't be assessed, or two proposals
+ * in a row on one claim were sent back. Stored with the task, and cleared only by the owner.
+ */
+export const NEEDS_OWNER_REASONS = ["plan", "owner", "sensitive-change", "unassessed", "disagreement"] as const;
+export type NeedsOwnerReason = (typeof NEEDS_OWNER_REASONS)[number];
+
+/** One task of a run: created by the run's approved plan. The Team rules apply to these tasks and no others. */
+export interface TeamRunTask {
+  run: string;
+  task: string;
+  /** Its key in the plan that created it. */
+  key: string;
+  /** The sessions the plan named to do it and to review it, as "<agent>:<session id>", or null. */
+  agent: string | null;
+  reviewer: string | null;
+  /** Empty when a counting, approving review may complete it. */
+  needsOwner: NeedsOwnerReason[];
 }
 
 export const PLAN_SCHEMA = "plan/1";
