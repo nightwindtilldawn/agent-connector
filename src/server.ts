@@ -725,7 +725,7 @@ export function startServer({
             const project = url.searchParams.get("project");
             return json(res, 200, {
               wakes: teamWakes.list({ run, project }),
-              waitingForLeader: run ? teamWakes.leaderless(run) : [],
+              unsent: run ? teamWakes.unsent(run) : [],
               billing: teamWakes.billing(),
             });
           }

@@ -243,7 +243,7 @@ const teamWakes = new TeamWakes(db, {
   access,
   projectOf,
   send: messenger.engineSender("team-wakes"),
-  messageState: (id) => messenger.journal.get(id)?.state ?? null,
+  settings: (project) => workClaims.settings(project),
   onChange: () => engine.emit("change"),
 });
 teamWakes.reconcile();

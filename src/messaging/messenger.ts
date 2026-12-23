@@ -81,6 +81,7 @@ const SKIPPED_FOR_NATIVE = new Set(["return-channel", "reply-delivery"]);
  * request, so only the check of a requesting sender is left out. Every other guard runs, and every limiter.
  */
 const SKIPPED_FOR_ENGINE = new Set(["identified-sender"]);
+const MESSAGING_OFF = "Agent messaging is turned off in Settings.";
 /** Thrown inside the limiters' savepoint when a notice's own sender takes it back: the savepoint undoes the rest. */
 const WITHDRAWN = new Error("The notice was taken back by its sender.");
 
@@ -104,6 +105,12 @@ export interface EngineNotice {
    * string takes it back: the journal entry and what the limiters reserved are undone, and the notice is held back.
    */
   accepted?: (messageId: string) => string | undefined;
+  /**
+   * Right before the handoff, after everything the delivery waited for (the billing check): the module's own look at
+   * whether the notice may still go. A string stops it, and it is recorded as definitely not delivered. It must
+   * answer at once, from what stands now. It may be asked more than once for one notice.
+   */
+  lastLook?: () => string | undefined;
 }
 
 /** A notice that was journaled, with its state after the handoff; or one held back, with nothing journaled. */
@@ -729,22 +736,38 @@ export class Messenger extends EventEmitter {
     if (recipient && isUnavailable(recipient)) return { heldBack: "unavailable", reason: recipient.reason };
     const policy = this.currentPolicy();
     const message = { from, to, text: notice.text, replyTo: null, requireReply: false, replyDelivery: null };
+    const judge = (policy: MessagingPolicy, now: number) => {
+      const facts = this.facts(message, recipient as DispatchFacts["recipient"], { now, policy });
+      const guards = this.guards.filter((g) => !SKIPPED_FOR_ENGINE.has(g.id));
+      return { facts, verdict: runGuards(guards, facts, this.deps) };
+    };
+    // Asked again right before the handoff: a notice starts a turn nobody at the keyboard asked for, so what allowed it
+    // must still hold then. The owner's switch, the recipient's place among the sessions that may take part, every
+    // guard (the recipient's access among them) and the module's own look, each from what stands now.
+    // A look that fails stops it: nothing was handed over yet, and that is certain.
+    const lastLook = (): string | undefined => {
+      try {
+        const policy = this.currentPolicy();
+        if (!policy.enabled) return MESSAGING_OFF;
+        const placed = this.placeNow(from, to);
+        if (placed) return placed.verdict.reason;
+        const { verdict } = judge(policy, Date.now());
+        return verdict.kind === "allow" ? notice.lastLook?.() : verdict.reason;
+      } catch (error) {
+        return `Whether it may still be sent couldn't be checked: ${(error as Error).message}`;
+      }
+    };
     const decided = this.transaction((): { message: JournalMessage; changed: boolean; toProject?: string | null } | { heldBack: string; reason: string } => {
       const earlier = this.journal.byIdempotencyKey(scope, notice.key);
       if (earlier) return { message: earlier, changed: false };
       // The owner's switch for agent messaging stops these too: a notice is a delivery nobody at the keyboard started.
       // The guard of that name asks only about agent senders, so it is asked here.
-      if (!policy.enabled) return { heldBack: "enabled", reason: "Agent messaging is turned off in Settings." };
+      if (!policy.enabled) return { heldBack: "enabled", reason: MESSAGING_OFF };
       const held = notice.before?.();
       if (held) return { heldBack: held, reason: "The sender held it back." };
       const placed = this.placeNow(from, to, { recipient: !recipient?.ok });
       if (placed) return { heldBack: isUnavailable(placed.verdict) ? "unavailable" : "recipient-visible", reason: placed.verdict.reason };
-      const facts = this.facts(message, recipient as DispatchFacts["recipient"], { now, policy });
-      const verdict = runGuards(
-        this.guards.filter((g) => !SKIPPED_FOR_ENGINE.has(g.id)),
-        facts,
-        this.deps,
-      );
+      const { facts, verdict } = judge(policy, now);
       if (verdict.kind !== "allow") return { heldBack: verdict.guard ?? "guard", reason: verdict.reason };
       const id = newMessageId();
       let accepted: JournalMessage | undefined;
@@ -785,7 +808,7 @@ export class Messenger extends EventEmitter {
     if ("heldBack" in decided) return decided;
     if (decided.changed) {
       this.emitState(decided.message);
-      await this.dispatch(decided.message, { fromTitle: null }, decided.toProject);
+      await this.dispatch(decided.message, { fromTitle: null }, decided.toProject, lastLook);
     }
     return journaled(this.journal.get(decided.message.id)!);
   }
@@ -1161,9 +1184,15 @@ export class Messenger extends EventEmitter {
 
   /**
    * Step 6, outside the transaction. Whatever happens is journaled; nothing is retried. `toProject` is the
-   * recipient's project as the decision that accepted the message read it (undefined: it couldn't be read).
+   * recipient's project as the decision that accepted the message read it (undefined: it couldn't be read). `stopped`
+   * is a sender's own part of the last look (an engine notice), asked before the limiters', which may reserve.
    */
-  private async dispatch(message: JournalMessage, framing: { fromTitle: string | null; fromAgentName?: string }, toProject: string | null | undefined) {
+  private async dispatch(
+    message: JournalMessage,
+    framing: { fromTitle: string | null; fromAgentName?: string },
+    toProject: string | null | undefined,
+    stopped?: () => string | undefined,
+  ) {
     const delivery = this.integrations.get(message.to.agent)?.delivery;
     this.dispatching.add(message.id);
     try {
@@ -1178,15 +1207,17 @@ export class Messenger extends EventEmitter {
       // asks again after its last wait, so nothing is awaited between the final look and the handoff. Once the
       // handoff has begun, it is finished and counted.
       const lastLook = () => {
+        const reason = stopped?.();
+        if (reason) return reason;
         for (const limiter of this.limiters) {
           const still = limiter.recheck?.({ messageId: message.id, from: message.from, to: message.to, toProject, now: Date.now() });
           if (still && !still.ok) return still.reason;
         }
         return undefined;
       };
-      const stopped = lastLook();
-      if (stopped) {
-        this.settleHandoff(message.id, "failed", "refused", { reason: stopped, from: ["accepted"] });
+      const refused = lastLook();
+      if (refused) {
+        this.settleHandoff(message.id, "failed", "refused", { reason: refused, from: ["accepted"] });
         return;
       }
       let result: DispatchResult;

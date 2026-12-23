@@ -2353,9 +2353,7 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
           state TEXT NOT NULL CHECK (state IN ('waiting', 'sending', 'sent', 'answered', 'unanswered', 'uncertain', 'refused', 'cancelled')),
           hold TEXT CHECK (hold IS NULL OR hold IN ('grouping', 'outstanding', 'paused', 'turn-limit', 'busy', 'closed', 'sessions-working', 'low-memory', 'billing', 'not-permitted')),
           message TEXT,   -- the messaging journal's id, once a send was allowed
-          causes TEXT CHECK (causes IS NULL OR json_type(causes) = 'array'), -- what it was sent for, as it stood then
-          retry_at INTEGER, -- after a definite refusal: the next one for these causes isn't tried before this
-          refusals INTEGER NOT NULL DEFAULT 0 CHECK (refusals >= 0),
+          causes TEXT CHECK (causes IS NULL OR json_type(causes) = 'array'), -- what it was sent for, as it stood at the handoff
           created_at INTEGER NOT NULL, sending_at INTEGER, sent_at INTEGER,
           read_at INTEGER,  -- the recipient read its tasks while the send was still in progress
           settled_at INTEGER,
@@ -2378,24 +2376,34 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
         CREATE TRIGGER team_wakes_final BEFORE UPDATE ON team_wakes
           WHEN OLD.state IN ('answered', 'unanswered', 'refused', 'cancelled') OR OLD.dismissed_at IS NOT NULL
           BEGIN SELECT RAISE(ABORT, 'A settled wake-up never changes.'); END;
+        -- While it is outstanding it follows its message in the journal, which may still learn that the message was
+        -- refused, that nobody can tell, or that it arrived after all. It never waits or is sent again.
         CREATE TRIGGER team_wakes_moves BEFORE UPDATE OF state ON team_wakes
           WHEN NEW.state IS NOT OLD.state AND NOT (
             (OLD.state = 'waiting' AND NEW.state IN ('sending', 'cancelled'))
             OR (OLD.state = 'sending' AND NEW.state IN ('sent', 'refused', 'uncertain', 'answered'))
-            OR (OLD.state = 'sent' AND NEW.state IN ('answered', 'unanswered'))
-            OR (OLD.state = 'uncertain' AND NEW.state = 'answered'))
+            OR (OLD.state = 'sent' AND NEW.state IN ('answered', 'unanswered', 'uncertain', 'refused'))
+            OR (OLD.state = 'uncertain' AND NEW.state IN ('answered', 'sent', 'refused')))
           BEGIN SELECT RAISE(ABORT, 'A wake-up moves only forward.'); END;
-        CREATE TRIGGER team_wakes_fixed BEFORE UPDATE OF id, run, recipient, created_at ON team_wakes
-          BEGIN SELECT RAISE(ABORT, 'A wake-up stays with its run and its recipient.'); END;
+        CREATE TRIGGER team_wakes_fixed BEFORE UPDATE OF id, recipient, created_at ON team_wakes
+          BEGIN SELECT RAISE(ABORT, 'A wake-up stays with its recipient.'); END;
+        -- A session has one waiting wake-up, and work in more than one run may want it. While it waits it may be given
+        -- to another run that hasn't ended, so a run it can't go for never keeps it from one it can.
+        CREATE TRIGGER team_wakes_run_fixed BEFORE UPDATE OF run ON team_wakes
+          WHEN NEW.run IS NOT OLD.run AND (OLD.state <> 'waiting' OR NEW.state <> 'waiting'
+            OR NOT EXISTS (SELECT 1 FROM team_runs WHERE id IS NEW.run AND state <> 'ended'))
+          BEGIN SELECT RAISE(ABORT, 'A wake-up stays with its run once it is sent.'); END;
+        -- Its message and time never change. Its causes may only get fewer, and only until the handoff.
         CREATE TRIGGER team_wakes_sent_once BEFORE UPDATE OF message, causes, sending_at ON team_wakes
-          WHEN OLD.message IS NOT NULL AND (NEW.message IS NOT OLD.message OR NEW.causes IS NOT OLD.causes OR NEW.sending_at IS NOT OLD.sending_at)
+          WHEN OLD.message IS NOT NULL AND (NEW.message IS NOT OLD.message OR NEW.sending_at IS NOT OLD.sending_at
+            OR (NEW.causes IS NOT OLD.causes AND (OLD.state <> 'sending' OR json_array_length(NEW.causes) >= json_array_length(OLD.causes))))
           BEGIN SELECT RAISE(ABORT, 'A wake-up is sent at most once.'); END;
         CREATE TRIGGER team_wakes_kept BEFORE DELETE ON team_wakes
           BEGIN SELECT RAISE(ABORT, 'A wake-up is kept.'); END;
 
         -- One row per recipient, reason and record, however often it arises. recipient NULL means whichever
-        -- designation leads the run when it is sent: the leader's own reasons, and only those. 'seen' means the
-        -- recipient read its tasks after it arose. settled_at is when it last left waiting.
+        -- designation leads the run when it is sent: the leader's own reasons, and only those. 'seen' means a
+        -- list_tasks answer to the recipient showed it. settled_at is when it last left waiting.
         CREATE TABLE team_wake_causes (
           seq INTEGER PRIMARY KEY, run TEXT NOT NULL, recipient TEXT,
           reason TEXT NOT NULL CHECK (reason IN ('plan-requested', 'task-offered', 'review-ready', 'changes-requested', 'task-blocked', 'task-stalled', 'task-done', 'plan-decided')),
@@ -2431,12 +2439,12 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
         CREATE TRIGGER team_wake_causes_new BEFORE INSERT ON team_wake_causes
           WHEN NEW.state IS NOT 'waiting' OR NEW.attempt IS NOT NULL OR NOT EXISTS (SELECT 1 FROM team_runs WHERE id IS NEW.run AND state <> 'ended')
           BEGIN SELECT RAISE(ABORT, 'A cause is waiting when it is recorded, for a run that hasn''t ended.'); END;
-        -- A cause that left waiting waits again in three cases only. Its wake-up was definitely refused, so it never
-        -- arrived. Or, for a named recipient, that recipient's own refused attempt renews it, once per attempt. Or,
+        -- A cause that left waiting waits again in three cases only. The journal says its wake-up's message definitely
+        -- didn't arrive, whenever it learned that. Or, for a named recipient, that recipient's own refused attempt renews it, once per attempt. Or,
         -- for a leader's cause, another designation leads the run now. Nothing any other session does renews one.
         CREATE TRIGGER team_wake_causes_renewed BEFORE UPDATE OF state ON team_wake_causes
           WHEN NEW.state = 'waiting' AND OLD.state <> 'waiting' AND NOT (
-            (OLD.state = 'sent' AND EXISTS (SELECT 1 FROM team_wakes w WHERE w.id = OLD.wake AND w.state = 'refused'))
+            (OLD.state = 'sent' AND EXISTS (SELECT 1 FROM team_wakes w JOIN agent_messages m ON m.id = w.message WHERE w.id = OLD.wake AND m.state = 'failed'))
             OR (OLD.recipient IS NOT NULL AND NEW.attempt IS NOT NULL AND NEW.raised = OLD.raised + 1
               AND EXISTS (SELECT 1 FROM team_wake_attempts a WHERE a.cause = OLD.seq AND a.attempt = NEW.attempt AND a.raised = NEW.raised))
             OR (OLD.recipient IS NULL AND (SELECT leader FROM team_runs WHERE id = OLD.run) IS NOT NULL
