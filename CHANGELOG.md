@@ -31,17 +31,27 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   nothing changes: the Team leader role can't be designated there, the board and every session's `list_tasks`
   answer are the same as before, and a Team leader in a project later turned off keeps offering only. Nothing
   gives a run tasks yet, and no page shows any of it ([docs/team.md](docs/team.md)).
-- **Team, milestone 2: runs, the turn limit and Pause all.** The owner starts one run per project with a goal, the designation that leads it and a turn limit (30 by default), and can pause, resume and stop it, change its limit and name another leader (`src/team-runs.ts`, `/api/v1/working-state/runs`, migration 40). A turn is reserved in the same transaction that allows a delivery an agent starts to a session in the run's project, and given back only when the delivery was definitely refused. A run's pause holds those deliveries for its project; **Pause all** holds them in every project. Both survive a restart, neither touches the owner's own messages or a running turn, and a pause set after a turn was reserved stops the message before it is handed over. A run ends in the settings decision that turns Team or agent claims off, follows the owner's replacement of its leader, and has no leader when the designation ends another way. The messenger's limiters gain what this needs (`src/messaging/limiters.ts`): messaging places the recipient once per decision and the turn limit goes by that same reading, and the last look before a handoff is repeated after a delivery's billing check (`lastLook` in `Delivery.dispatch`). A run's task counts only in the run's own project at the revision the owner approved, and the owner's approval of an edited task names the revision they read. The owner can name another session to do or review a run's task, or none; a changed reviewer moves the task's review cutoff forward. With no run and nothing paused, every delivery is decided and journaled exactly as before (`test/team-runs.test.ts`). No page and no agent tool yet. [What is built so far](docs/team.md).
+- **Team, milestone 2: runs, the turn limit and Pause all.** The owner starts one run per project with a goal, the designation that leads it and a turn limit (30 by default), and can pause, resume and stop it, change its limit and name another leader (`src/team-runs.ts`, `/api/v1/working-state/runs`, migration 40). A turn is reserved in the same transaction that allows a delivery an agent starts to a session in the run's project, and given back only when the delivery was definitely refused. A run's pause holds those deliveries for its project; **Pause all** holds them in every project. Both survive a restart, neither touches the owner's own messages or a running turn, and a pause set after a turn was reserved stops the message before it is handed over. A run ends in the settings decision that turns Team or agent claims off, follows the owner's replacement of its leader, and has no leader when the designation ends another way. The messenger's limiters gain what this needs (`src/messaging/limiters.ts`): messaging places the recipient once per decision and the turn limit goes by that same reading, and the last look before a handoff decides by the run as it is then, and is repeated after a delivery's billing check, before billing reserves anything (`lastLook` in `Delivery.dispatch`). A run's task counts only in the run's own project at the revision the owner approved, and the owner's approval of an edited task names the revision they read. The owner can name another session to do or review a run's task, or none; a changed reviewer moves the task's review cutoff, the number of that change's working-state event, forward. With no run and nothing paused, every delivery is decided and journaled exactly as before (`test/team-runs.test.ts`). No page and no agent tool yet. [What is built so far](docs/team.md).
 - **Team, milestone 1: turn records.** Agent Connector now saves each turn when it starts, so a restart no
   longer loses the turns that were open, and records how each one ended: finished, stopped, error, usage limit,
-  interrupted or unknown. The agent's own log is read first, also after a restart. A turn is marked interrupted
-  only when its session's process or thread is known to be gone, soon after that happens, and never on a timer.
-  A record holds no prompt or reply text, names every task claim the session held during the turn and the
-  branch and commit where they are known, says where the turn's file-change record stands, and expires with it
-  after 30 days. Nothing shows these records yet. Three things change for file-change records. A Claude Code
-  turn that was stopped or hit a failed request is measured when it stops, not at the next prompt. A background
-  task's result marked as metadata starts a measured turn of its own. Two Codex tasks that start within two
-  seconds are measured as two turns. The ledger moves to version 39. See [Team](docs/team.md).
+  interrupted or unknown. The agent's own log is read first, also after a restart. Claude Code, Codex, Grok and
+  the DeepSeek Harness logs give the ending where they state it. A turn is marked interrupted only when its
+  session's process or thread is known to be gone, soon after that happens, and never on a timer. A turn mark
+  whose record can't be written is kept and applied later, so a failed write never turns a finished turn into
+  an interrupted one. A record holds no prompt or reply text, names every task claim the session held during
+  the turn and the branch and commit where they are known, says where the turn's file-change record stands,
+  and expires with it after 30 days. For each session the ledger also notes when its log was last read to its
+  end. Nothing shows these records yet. The ledger moves to version 39. See [Team](docs/team.md).
+  File-change records are measured as before, by the same rules, whatever the Team setting.
+  `test/turn-changes-base.test.ts` compares them for every agent's marks. These changes to them are intended:
+  - A Claude Code turn that was stopped or hit a failed request is measured when it stops, not at the next
+    prompt. The log marks that end, and it is now read.
+  - A background task's result that Claude Code marks as metadata starts a measured turn. Claude Code starts
+    that turn itself, and its changes were counted with no turn before.
+  - A prompt that begins with the words of Claude Code's stop notice starts a measured turn when the client
+    marks who sent it. Before, the words alone decided, so such a prompt was never measured.
+  - A turn whose process or thread is gone is measured when that is known, not at the session's next prompt.
+    Before, the measurement ran on to the next prompt, or was lost when the engine stopped.
 - **Team, milestone 0: the decision record, the record shapes and the setting.** [ADR 0007](docs/adr/0007-team-coordination-loop.md), status Proposed, describes a coordination loop the owner starts with one goal and one approved plan, and the five decisions of 12 December 2026 it changes for a project that has Team on. `src/api-types.ts` gains the shapes of a run, a plan, a wake-up and a turn record. Each project gains a `team` setting (`off`, `ask` or `auto`; migration 38), off by default and changed only by the owner's settings decision, which records the old and new value. `auto` is refused until it is built. Nothing acts on the setting yet, so a project set to `ask` is decided exactly as one left off (`test/team-setting.test.ts`). [What is built so far](docs/team.md).
 - **Everyday Grok Build setup.** `experiments/grok-acp/grok-setup.mjs` prepares Grok Build sessions for the owner's own Windows account: a sign-in folder and workspace apart from the ordinary Grok CLI's, the private sign-in, the model list, and a review in which the owner types a decision for each session type. It selects no release, trusts nothing and changes no billing setting. Each operation is recorded with the offline check it rests on and the words "Live run not checked in this review"; the supervised exchange is cited as history only. Offline checks now press Stop during a coding turn, at a waiting edit and at a waiting peer reply. `test/grok-setup.test.ts` rehearses it with an invented sign-in. The client is named once by its full path, which is the path checked, measured and started; a start that fails still clears the command's temporary folder. A rehearsal keeps its own unfinished-import marker and cannot remove the owner's. See [after the first exchange](experiments/grok-acp/after-first-exchange.md#everyday-setup-on-the-owners-account).
 - A review helper for the first supervised Grok trial, `experiments/grok-acp/review-trial.mjs`, and the
@@ -658,6 +668,10 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Fixed
 
+- The engine now reads a log's last line when it is whole but has no newline yet, and reads on after a line
+  longer than 4 MiB in the same pass. Before, an agent that stopped before the newline, or wrote nothing after
+  such a line, left the rest of its log unread for good: its last tokens were not counted and its turn's end
+  was not seen. A line still being written is left for the next pass, as before.
 - Opening Claude Code from New session could time out on a computer with many PowerShell modules. The launcher
   no longer uses a command that makes PowerShell search them.
 

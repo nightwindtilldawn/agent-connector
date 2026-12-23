@@ -25,11 +25,11 @@ A turn record is one row for one turn of a session (`turn_records`, migration 39
 **What a record holds:** the session, the start, the end, how it ended, the session's task claims, and the branch and commit of its folder. It holds no prompt and no reply.
 
 - **Claims.** Every claim the session held at any time during the turn, oldest first, however many. They are told by the claims' own times. An ended turn's claims are stored with it (`turn_record_claims`). An open turn's are read as they stand.
-- **Branch and commit.** Read from git's own files, never by running git. An open turn shows them as they were when it started. An ended turn shows them as the turn left them, and only when the engine saw the end as it happened: the log's end mark read live, or a session the engine saw alive and then gone. For any other end they are empty, because the folder may have moved on since, perhaps under another session.
+- **Branch and commit.** Read from git's own files, never by running git. An open turn shows them as they were when it started. An ended turn shows them as the turn left them, and only when the engine saw the end as it happened: an end mark written while this engine run was reading, or a session this run saw alive and then gone. A mark written before the engine started, by however little, doesn't count. For any other end they are empty, because the folder may have moved on since, perhaps under another session.
 
 **A turn is saved when it starts.** The engine keeps it in the ledger, so a restart doesn't lose the turns that were open.
 
-**Which turn a mark belongs to.** Codex names each turn in its log, and that id is used: two ids are two turns, however close. Other logs are told by time. A second start within two seconds of an open turn's start is the same prompt in parts. A start inside a turn already recorded is that turn read again, never a second turn.
+**Which turn a mark belongs to.** Codex names each turn in its log, and that id is used: two ids are two turns, however close, even in the same millisecond. Other logs are told by time. A second start within two seconds of an open turn's start is the same prompt in parts. A start inside a turn already recorded is that turn read again, never a second turn. An end at the very moment the open turn began, when the turn before ended then, is that earlier end read again.
 
 **How a turn is closed, in this order:**
 
@@ -37,34 +37,46 @@ A turn record is one row for one turn of a session (`turn_records`, migration 39
 2. **A new turn in the same session.** If the last turn is still open, it ended by then. The log didn't say how, so the ending is `unknown`.
 3. **The session's process or thread is gone.** With no end in the log, and the log read to its end, the turn is `interrupted`. This needs the runtime's own evidence, seen twice about 20 seconds apart, with the log unmoved in between. The turn ends at the moment that is established, never earlier, so what the session did after its log's last line is still inside the turn. There is no timer: a quiet turn stays open however long it runs.
 
-Evidence that couldn't be had closes nothing. A session that is still there, with a turn the log never closed, keeps its record open. An ended record never changes, and a trigger holds the table to that.
+Evidence that couldn't be had closes nothing. A session that is still there, with a turn the log never closed, keeps its record open. An ended record never changes, and a trigger holds the table to that. The ending and the turn's claims are one write.
+
+**No mark is lost to a failed write.** A mark whose record can't be written is kept as the log gave it (`turn_marks_kept`), in the same transaction that moves the log's offset past it. The log is read on. Kept marks are applied in order, before any other mark of their session and at each 20-second pass, and nothing is concluded about a session while it has some. A write that fails for good leaves its turn open, never `interrupted`. If a mark can't even be kept, the engine undoes its read of that log and makes it again on the next pass, as it does for any failed write of its own. So the offset never passes a mark that is neither recorded nor kept. A kept mark is applied as history is: the branch and commit are not read for it.
+
+**Read to its end** means the engine consumed everything in the log that can hold a mark. The engine takes every line that ends in a newline, and a whole last line that has none yet, because its writer may have stopped before the newline. It skips a line longer than 4 MiB and reads on after it in the same pass. What it leaves is nothing, or one last line cut short, which holds no mark. The recorder checks that from the file itself. A log isn't read when no log is known for the session, when the file is gone from where it was or changed since the engine's last read, or when anything else is left: a newline, 4 MiB or more, or a whole record at the start of a line.
+
+**Read through.** For each session the recorder notes when the engine last read its log to that true end with every mark recorded (`turn_logs_read`, read with `readThrough`). It is the time of a read, and it is noted only when that read reached the end. A read that stopped short or failed doesn't move it. Neither does a log that can't be opened, or a session with marks still kept. A session with no known log has none. A quiet log isn't read again, so the time stays where it was. A restart keeps it. A time earlier than something the session did means its turn records may not hold that yet.
+
+**One session doesn't hold up the others.** Each open turn is looked at on its own. If its evidence or its log can't be had, nothing is concluded about it and the rest are still looked at.
+
+**A mark with no time of its own makes no record.** It can't be placed among the session's turns, or told from the same mark read again.
 
 | Ending | When |
 |---|---|
-| `finished` | The log marks a normal end. Claude Code writes the turn's duration. Codex writes a completed task with no error. |
-| `stopped` | Someone stopped the turn. Claude Code writes its own stop notice, which names the message it cut short. Codex writes an aborted turn with the reason `interrupted`. |
+| `finished` | The log marks a normal end. Claude Code writes the turn's duration. Codex writes a completed task with no error. Grok writes the stop reason `end_turn`. The DeepSeek Harness writes the reason `completed`. |
+| `stopped` | Someone stopped the turn. Claude Code writes its own stop notice, which names the message it cut short. Codex writes an aborted turn with the reason `interrupted`. Grok writes the stop reason `cancelled`. |
 | `usage-limit` | The plan's limit ended the turn. Claude Code writes a failed request with the error `rate_limit`. Codex names the error `usage_limit_exceeded`. |
 | `error` | Any other failed request in Claude Code, or a completed Codex task that carries any other error. |
 | `interrupted` | The process or thread went while the turn was open. Only Claude Code and Codex give this evidence today. |
-| `unknown` | The turn ended and nothing says how. Grok Build and DeepSeek Harness logs mark an end without a manner, so their turns end this way. |
+| `unknown` | The turn ended and nothing says how. |
 
 **Claude Code's stop notice is told by the log's structure, not its words.** A prompt can quote "Request interrupted by user". Only a line that names the message it cut short is the client's notice. The same words in a line the client marks as sent by someone are an ordinary prompt. With neither mark, the line can't be told from an older client's notice, so it is neither an end nor a start.
 
 **A background task's result starts a turn** in Claude Code, whether or not the log marks the line as metadata. Claude Code starts that turn itself to continue the work.
 
-**File changes.** Each record says where the turn's measured [file-change record](../src/turn-changes.ts) stands. The two share one start time, so they can be joined on session and start, and a measurement is named by that pair.
+**File changes are measured as they were before.** The [file-change tracker](../src/turn-changes.ts) is given every mark and decides by its own rules which turns it measures, the same with or without records and whatever the Team setting. `test/turn-changes-base.test.ts` gives the same marks to a tracker alone and to one with records beside it, for each agent's log, with times, without them and mixed, and compares the rows. Nothing the records do can stop a row from being written. The records add one thing: a turn closed because its process is gone has its files measured at that moment, not at the session's next prompt.
+
+Each record says where the measurement of its own turn stands.
 
 | `changes` | Meaning |
 |---|---|
 | `pending` | The turn's files are being measured. The turn may be open or already ended. |
-| `recorded` | The `turn_changes` row is written. The record names it. The row and the link are one write. |
-| `none` | There will never be a row: no folder or a folder that isn't tracked, a turn read as history, or a measurement that failed. A measurement the engine left unfinished when it stopped also becomes `none`. |
+| `recorded` | A `turn_changes` row covers exactly this turn: the same session, start and end. The record names it. The row and the link are one write. |
+| `none` | No row covers exactly this turn, and none will: no folder or a folder that isn't tracked, a turn read as history, or a measurement that failed. A measurement the engine left unfinished when it stopped also becomes `none`. |
 
-A turn closed because its process is gone has its file changes measured at that moment.
+The tracker tells turns apart by time alone, and it takes marks with no time. So a row can cover another stretch than any record's turn: two Codex tasks that start within two seconds are one measurement, and a start with no time makes no record. Such a row is no record's, and the records it overlaps say `none`.
 
-**Reading.** `lastTurn` gives a session's most recent turn. `turnsBetween` gives every turn of a session that overlaps a time range: one still open, and one that began before the range and ended inside it, included. Both read only the ledger. No agent tool and no page shows turn records yet.
+**Reading.** `lastTurn` gives a session's most recent turn. `turnsBetween` gives every turn of a session that overlaps a time range: one still open, and one that began before the range and ended inside it, included. `readThrough` says when the session's log was last read to its end. All three read only the ledger. No agent tool and no page shows turn records yet.
 
-**Expiry.** Turn records are removed with file-change records, 30 days after they end. A first read of old logs keeps a turn by the same rule: by its end, not its start.
+**Expiry.** Turn records are removed with file-change records, 30 days after they end. A first read of old logs keeps a turn by the same rule: by its end, not its start. The daily upkeep leaves open turns alone, because at startup it runs before the logs are read. An open turn that began more than 30 days ago is dropped by the recorder itself, once its log is read to its end with no end for it and its session isn't seen alive. A session's kept marks go together, once the newest of them is 30 days old.
 
 ## Runs
 
@@ -80,7 +92,7 @@ A run is the owner's goal for one project (`src/team-runs.ts`, migration 40). On
   - After an edit the owner approves the task as it stands, naming the revision they read. A revision that isn't the task's current one is refused, so an edit made since is never approved unseen.
   - A task transferred to another project is no longer one of the run's tasks. It can't be approved back while it is there, and storage refuses the write too.
   - Completing a task inside the run is not an edit: the completing transaction calls `taskCompleted`, which records the revision it produced and ends the run when that was the last task.
-  - **Named sessions.** A run's task can name the session to do it and the session to review it. The owner names another, or none, with `set-agent` and `set-reviewer`. Changing or clearing the reviewer records the time as the task's review cutoff in the same transaction. The cutoff only moves forward. These end no claim, offer or review themselves: a later milestone's part runs inside the same transaction (`agentChanged`, `reviewerChanged`).
+  - **Named sessions.** A run's task can name the session to do it and the session to review it. The owner names another, or none, with `set-agent` and `set-reviewer`. Changing or clearing the reviewer writes a working-state event about the task (`work_events`) and records that event's number as the task's review cutoff, in the same transaction. The cutoff is a place in the ledger's sequence of events, never a time, and only moves forward. These end no claim, offer or review themselves: a later milestone's part runs inside the same transaction (`agentChanged`, `reviewerChanged`).
   - `runTaskOf` answers the named sessions, the approved revision, the review cutoff and why the task needs the owner in one read.
   - A task done any other way (the owner's own edit, or in another project) doesn't complete the run until the owner approves it as it stands.
 
@@ -105,8 +117,12 @@ A run is the owner's goal for one project (`src/team-runs.ts`, migration 40). On
 - A held delivery is refused with the reason. Nothing is queued to send later.
 - The owner's own messages work. No running turn is stopped, and what it records still counts. Stop stays where the agent supports it.
 - A held message the owner approves while paused stays held, with the pause as its reason. It is sent when the owner approves it after resuming.
-- **A pause set after a turn was reserved.** The engine looks again right before it hands a message to the recipient's client. If a pause was set since, the message is not handed over: it is recorded as failed with the pause as its reason, and its turn is given back. Once the handoff has begun it finishes, and its turn stays used.
-- **The last look comes after the billing check.** A delivery can wait for its billing check before the handoff. The look is repeated after that wait, as the last thing before the client's own delivery is called (`lastLook` in `Delivery.dispatch`). Any delivery that wraps another and waits must do the same.
+- **The last look decides by what stands now.** The engine looks again right before it hands a message to the recipient's client. It reads Pause all, the run in the recipient's project as it is then (whichever run that is), its pause and its limit.
+  - If a pause was set since, the message is not handed over: it is recorded as failed with the pause as its reason, and its turn is given back.
+  - If a run was started or replaced since, the message reserves a turn of the run that exists now, or is refused at that run's limit. A turn it held of the earlier run is settled the same way as the new one.
+  - Once the handoff has begun it finishes, and its turn stays used.
+- **The last look comes after the billing check.** A delivery can wait for its billing check before the handoff. The look is repeated after that wait and before billing reserves anything, with nothing awaited from there to the client's own delivery (`lastLook` in `Delivery.dispatch`). A message stopped there leaves no money reserved. Any delivery that wraps another and waits must do the same.
+- **Not re-checked at the last look:** the recipient's access. A recipient revoked between the decision and the handoff still receives that one message, as before Team.
 
 With no run and nothing paused, the engine reads two rows per delivery and writes nothing: every delivery is decided and journaled as before.
 

@@ -1,6 +1,7 @@
 // The engine: finds every agent's transcripts, reads what is new in each and
 // stores it. Files are read from where the last read stopped, whole lines
-// only, so a line being written is picked up on the next pass.
+// only, so a line being written is picked up on the next pass. A last line
+// that is whole but has no newline yet is read as it stands.
 import { EventEmitter } from "node:events";
 import { closeSync, openSync, readSync } from "node:fs";
 import type { Db } from "./db.ts";
@@ -14,7 +15,22 @@ export interface TurnEvent extends TurnMark {
   agent: string;
 }
 
-const CHUNK = 4 * 1024 * 1024;
+/** The most of a file taken in at once. A line longer than this is skipped. */
+export const CHUNK = 4 * 1024 * 1024;
+
+/**
+ * A line's text as the record it holds, when it holds one whole: what the engine gives an agent's parser. Undefined
+ * for anything else (a line cut short, a line that isn't a record).
+ */
+export function wholeRecord(text: string): any {
+  let value: any;
+  try {
+    value = JSON.parse(text.charCodeAt(0) === 0xfeff ? text.slice(1) : text);
+  } catch {
+    return undefined;
+  }
+  return value && typeof value === "object" ? value : undefined;
+}
 
 interface FileRow {
   path: string;
@@ -98,34 +114,45 @@ export class Engine extends EventEmitter {
     let any = false;
     try {
       this.db.exec("BEGIN");
+      // One line's text, given to the agent's parser when it is a whole record. A broken line is skipped.
+      const take = (text: string, at: number): boolean => {
+        const value = wholeRecord(text);
+        if (value === undefined) return false;
+        const line: Line = { path: row.path, offset: at, state };
+        agent.parseLine(value, line, sink);
+        any = true;
+        return true;
+      };
       while (offset < size) {
         const length = Math.min(CHUNK, size - offset);
         const buffer = Buffer.alloc(length);
         const got = text ? text.copy(buffer, 0, offset, offset + length) : readSync(fd, buffer, 0, length, offset);
-        const end = got > 0 ? buffer.lastIndexOf(0x0a, got - 1) : -1;
+        if (got <= 0) break;
+        const end = buffer.lastIndexOf(0x0a, got - 1);
         if (end < 0) {
-          // No whole line in this chunk. A line longer than a chunk is skipped.
-          if (length === CHUNK) offset += got;
+          // No newline in this chunk. A full chunk is part of a line longer than a chunk: it is skipped, and
+          // reading goes on after it, so what follows that line is read in this same pass.
+          if (length === CHUNK) {
+            offset += got;
+            continue;
+          }
+          // The file's last line, with no newline yet. If it is a whole record it is read now: its writer may
+          // have stopped before the newline, and a file that no longer changes isn't read again. A record's
+          // text is whole only at its last character, so a line still being written never passes for one. It
+          // must begin where a line begins: the rest of a line skipped above is not a line, whatever it holds.
+          // Anything else is a line being written, or one cut short: it waits for the rest.
+          const before = Buffer.alloc(1);
+          const begins =
+            offset === 0 || ((text ? text.copy(before, 0, offset - 1, offset) : readSync(fd, before, 0, 1, offset - 1)) === 1 && before[0] === 0x0a);
+          const last = begins ? buffer.toString("utf8", 0, got).trim() : "";
+          if (last && take(last, offset)) offset += got;
           break;
         }
         let start = 0;
         while (start <= end) {
           const nl = buffer.indexOf(0x0a, start);
-          let text = buffer.toString("utf8", start, nl).trim();
-          if (text.charCodeAt(0) === 0xfeff) text = text.slice(1);
-          if (text) {
-            let value: any;
-            try {
-              value = JSON.parse(text);
-            } catch {
-              value = undefined; // a broken line: skip it
-            }
-            if (value && typeof value === "object") {
-              const line: Line = { path: row.path, offset: offset + start, state };
-              agent.parseLine(value, line, sink);
-              any = true;
-            }
-          }
+          const text = buffer.toString("utf8", start, nl).trim();
+          if (text) take(text, offset + start);
           start = nl + 1;
         }
         offset += end + 1;
