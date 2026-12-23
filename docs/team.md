@@ -252,6 +252,8 @@ A plan is what a run's leader proposes and the owner approves (`src/team-plans.t
 
 A retry with the same request id and the same arguments gets the same answer while the request it names stands. After the run ended or passed to another designation, it gets the fixed refusal.
 
+**Its limit.** Proposals are counted on their own, under the project's number of task writes a minute. They never use up the writes the other task tools share, and task writes never keep a leader from proposing. In a project with Team off a refused proposal counts and records nothing.
+
 A plan that passes is stored as the run's next revision and replaces the leader's own revision that was waiting. The answer is `{ ok: true, state: "received" }` and nothing else. Whether a name exists, a session can act or anything conflicts is never read for the agent.
 
 **What the leader reads.** `list_tasks` adds a `run` field for the session that leads the project's run and may propose: the run's id, the caller's designation that leads it, the owner's goal, its state, whether it needs a plan (`needsPlan`), whether a proposal would be taken now (`mayPropose`: false once a plan is approved, and while the owner's own revision waits), the newest revision's number and state, and this project's active workstreams with their one-line purpose. Workstreams the owner marked **Hide from agents** are left out, and so are other projects'. No other session gets the field.
@@ -270,9 +272,25 @@ A second approval, an earlier revision, a different revision number and a stale 
 
 **Stale.** A leader's undecided revision becomes `stale` in the statement that changes the run's leader, whether the owner named another, replaced the designation, removed it or revoked the session's access. A revision the owner wrote is not affected. Any undecided revision becomes stale when the run ends.
 
-**For a leader of one workstream**, approval also delegates each new task to that workstream, as the owner's own delegation does, so the leader's designation covers them. The run records the task at the revision that leaves it at.
+**For a leader of one workstream**, approval also delegates each new task to that workstream, as the owner's own delegation does, so the leader's designation covers them. The run records the task at the revision that leaves it at. The project's folder must be the one the leader was designated for: if it was replaced since, or can't be verified now, the card shows the conflict `project-replaced` or `scope-unavailable`, approval is refused and nothing is created. A leader of the whole project is designated for no folder, so this doesn't apply.
 
-**The card.** For each session a plan names, the engine reads now: whether its agent lists it, whether it is in the project, whether its access is revoked, the identity trust it was last observed at, whether it holds a live Reviewer designation here, and whether a verdict at that trust would count under the project's review trust. The trust is the later of two records: the session's last task write, and the last time it listed tasks under a designation. What the card says of a review comes from the review's own rules (`WorkClaims.planReview`). `cannotActYet` gives the reasons in words. None of these block approval.
+**The card.** For each session a plan names, the card says what `claim_task` or `review_task` would find of that session now. Each check is asked of the function that makes it for a real call, never worked out again here. `cannotActYet` gives what stands against it in words, and `cannotTell` gives what couldn't be told. Neither blocks approval.
+
+| Check, in the order a call meets it | On the card |
+|---|---|
+| Its agent declares the tool (`offeredTool`, the dispatcher's own) | `cannotActYet` when it isn't offered `claim_task` for work or `review_task` for a review |
+| Its access isn't revoked | `accessRevoked` |
+| Its agent lists it now | `listed` |
+| Its identity trust is enough for the tool | `trust`, as last observed, and `trustAt`, when that was |
+| Its folder is in the project now | `inProject` |
+| Claims: room for one more claim, or for one more request where the claim waits for the owner | `cannotActYet`, in the refusal's own words |
+| Reviews: a designation it can use from where it is, for this part of the project | `reviewRole`: `usable`, `not-usable`, `unknown` or `none`. `reviewerDesignated` is true for `usable` only |
+| Reviews: separate enough from the session named to do the work | the notes below |
+| Reviews: whether the verdict would count under the project's review trust | `verdictWouldCount` |
+
+What belongs to one call can't be known in advance, and the card's `notKnown` says so: that the call comes from that session, over a connection it holds then, and within the limit on task writes in a minute. A task waiting on a dependency can't be claimed until the dependency is done, whoever is named.
+
+`trust` is the latest of three records: the session's last task write, the last time it listed tasks under a designation, and the last time it listed tasks in a project with Team on, designated or not (`team_sightings`, one row for each session). Calls to other tools leave no record, so `trustAt` says how old the reading is. With Team off nothing is recorded.
 
 The card's notes don't block approval either:
 
@@ -300,7 +318,7 @@ A refused decision answers 409 with a code, such as `plan-approved`, `plan-super
 
 **With Team off in a project:**
 
-- `propose_plan` gives the fixed refusal.
+- `propose_plan` gives the fixed refusal, and the call leaves no record: no charge, no event, no request id kept.
 - `list_tasks` has no `run` field.
 - The `project` read answers an empty list, and `describe-workstream` is refused as `team-off`.
 - No plan or workstream note is written for the project.

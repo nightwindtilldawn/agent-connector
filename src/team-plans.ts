@@ -34,7 +34,7 @@ import {
   WORKSTREAM_NAME_LIMIT,
 } from "./api-types.ts";
 import type { Db } from "./db.ts";
-import type { AgentSessionPrincipal, TrustLevel } from "./messaging/principal.ts";
+import { type AgentSessionPrincipal, meetsTrust, type TrustLevel } from "./messaging/principal.ts";
 import type { TeamRuns } from "./team-runs.ts";
 import { ClaimError } from "./working-errors.ts";
 import { TASK_LIMITS, TaskError, type WorkingState } from "./working-state.ts";
@@ -248,7 +248,14 @@ export interface PlanSessionFacts {
   accessRevoked: boolean;
   /** Its identity trust when the ledger last recorded a call of its, or null: never seen. */
   trust: TrustLevel | null;
-  /** Whether it holds a live designation that grants reviewing in the plan's part of the project. */
+  /** When that was: how old the reading is. A call the ledger keeps no record of may have come since. */
+  trustAt: number | null;
+  /**
+   * Its designation to review in the plan's part of the project, by the check review_task makes: one it could use from
+   * where it is now, one it holds and couldn't use, one that couldn't be checked now, or none.
+   */
+  reviewRole: "usable" | "not-usable" | "unknown" | "none";
+  /** Whether `reviewRole` is usable. */
   reviewerDesignated: boolean;
   /** Whether a verdict given at that trust would count under the project's review trust now; null when its trust was never seen. */
   verdictWouldCount: boolean | null;
@@ -257,19 +264,36 @@ export interface PlanSessionFacts {
    * each task it is named to review and couldn't, by the separation a review requires (see the card's notes).
    */
   cannotActYet: string[];
+  /** In the owner's words: what the card couldn't tell of it that would matter. See also the card's `notKnown`. */
+  cannotTell: string[];
 }
 
+/** What no card can say in advance, in the owner's words: the checks that belong to each call when it is made. */
+export const PLAN_CARD_NOT_KNOWN =
+  "Each call is checked again when it is made. It must come from the named session, over a connection it holds then, and stay within the project's limit on task writes in a minute. The card can't know that in advance.";
+
 /**
- * What the card reads of a review before any task exists. Each comes from the module that holds the rule
- * (WorkClaims.planReview), so the card can't say anything else than the review will. Readings, never grants.
+ * What the card reads of the named sessions before any task exists. Each comes from the module that holds the rule
+ * (WorkClaims.planReview), so the card can't say anything else than claim_task and review_task will. Readings, never
+ * grants.
  */
 export interface PlanReviewReadings {
-  /** A session's identity trust at the latest observation the ledger holds of it, or null: never seen. */
-  trust(session: string): TrustLevel | null;
+  /** Each session's identity trust at the latest observation the ledger holds of it, and when. One never seen is left out. */
+  observed(sessions: readonly string[]): Map<string, { trust: TrustLevel; at: number }>;
   /** Whether a verdict given at that trust counts toward a required review under the project's settings. */
   counts(trust: TrustLevel, settings: ProjectWorkSettings): boolean;
-  /** Whether the session holds a live designation that grants reviewing for tasks in this part of the project. */
-  designated(project: string, session: string, scope: string): boolean;
+  /**
+   * What claim_task would refuse this session any claim with now, for the claims and requests it has already, or null.
+   * `unsure` is a refusal that depends on its trust, when that was never seen.
+   */
+  claiming(session: string, settings: ProjectWorkSettings, trust: TrustLevel | null): { refused: string | null; unsure: string | null };
+  /**
+   * The session's designation to review tasks in this part of the project, as review_task reads it for a call from the
+   * folder the principal names: usable, held and not usable, or none.
+   */
+  reviewing(principal: AgentSessionPrincipal, trust: TrustLevel | null, project: string, scope: string): "usable" | "not-usable" | "none";
+  /** Why a plan's tasks couldn't be delegated to a workstream of this project now, or null. */
+  delegable(project: string): { code: string; message: string } | null;
   /**
    * A review by the first session of work the second did, as the review's own separation rule reads the two now: how
    * independent they are, and whether the review would be refused under the separation the project requires.
@@ -302,6 +326,8 @@ export interface PlanCard {
   notes: PlanConflict[];
   conflicts: PlanConflict[];
   approvable: boolean;
+  /** What the card can't know in advance of any session, in the owner's words (PLAN_CARD_NOT_KNOWN). */
+  notKnown: string;
 }
 
 /** The owner's create path and placement, inside the approval's transaction (Workstreams.ownerWithin). */
@@ -328,8 +354,13 @@ export interface TeamPlansDeps {
   access: (principal: AgentSessionPrincipal, integration: string) => boolean;
   /** A session as its integration sees it now, for the card. Without it every named session reads as "couldn't be told". */
   sessionNow?: (principal: AgentSessionPrincipal, integration: string) => Promise<SessionListing>;
-  /** The review's own rules and the ledger's reading of a session's trust, for the card (WorkClaims.planReview). */
+  /** The claim's and the review's own rules and the ledger's reading of a session's trust, for the card (WorkClaims.planReview). */
   review: () => PlanReviewReadings;
+  /**
+   * The tool a call of this agent's sessions would be let through to, or null, by the dispatcher's own check
+   * (offeredTool, src/messaging/agent-api.ts). For the card.
+   */
+  offered: (agent: string, tool: string) => { requiredTrust: TrustLevel } | null;
   /**
    * Delegates a task just created to the part of the project the run's leader was designated for, inside the
    * approval's transaction (WorkClaims.delegateWithin). Without it a plan for one workstream's leader isn't approved.
@@ -693,34 +724,68 @@ export class TeamPlans {
     }
     if (existing?.hidden && existing.project === run.project)
       notes.push({ code: "workstream-hidden", message: `The plan names "${existing.name}", which you hid from agents.` });
+    const observed = review.observed(sessions);
+    // The checks claim_task and review_task make of a session, in their order (docs/team.md, "The card"): the
+    // dispatcher's, then the claim's or the review's. Each is asked of the function that makes it.
     const facts = sessions.map((session): PlanSessionFacts => {
       const principal = principalOf(session);
       const listing = listings.get(session) as SessionListing;
       const listed = listing === null ? "no" : "unavailable" in listing ? "unknown" : "yes";
       const inProject = listing && "workspace" in listing ? this.deps.projectOf(listing.workspace) === run.project : null;
       const accessRevoked = !this.deps.access(principal, principal.agent);
-      const trust = review.trust(session);
+      const { trust, at: trustAt } = observed.get(session) ?? { trust: null, at: null };
+      const does = proposal.tasks.filter((t) => t.agent === session).map((t) => t.key);
       const reviews = proposal.tasks.filter((t) => t.reviewer === session).map((t) => t.key);
-      const reviewerDesignated = review.designated(run.project, session, scope);
+      const role = review.reviewing({ ...principal, workspace: listing && "workspace" in listing ? listing.workspace : null }, trust, run.project, scope);
+      const reviewRole = listed === "unknown" && role !== "none" ? "unknown" : role;
       const verdictWouldCount = trust === null ? null : review.counts(trust, settings);
       const cannotActYet: string[] = [];
+      const cannotTell: string[] = [];
+      if (trust === null) cannotTell.push("Agent Connector has no record of a call from it, so how well its identity is established isn't known.");
       if (listed === "no") cannotActYet.push("Its agent doesn't list this session now.");
       if (listed === "unknown") cannotActYet.push("Agent Connector couldn't check this session now.");
       if (inProject === false) cannotActYet.push("It isn't in this project now.");
       if (accessRevoked) cannotActYet.push("Its access to Agent Connector is revoked.");
-      if (reviews.length && !reviewerDesignated) cannotActYet.push("It isn't designated to review here. Approving the plan designates nobody.");
+      for (const [name, act, keys] of [
+        ["claim_task", "claim", does],
+        ["review_task", "review", reviews],
+      ] as const) {
+        if (!keys.length) continue;
+        const tool = this.deps.offered(principal.agent, name);
+        if (!tool)
+          cannotActYet.push(`It isn't offered ${name}, so it can't ${act} ${keys.join(", ")}. Which tools a session has is set by how its agent connects.`);
+        else if (trust !== null && !meetsTrust(trust, tool.requiredTrust))
+          cannotActYet.push(`${name} needs ${tool.requiredTrust} identity, and it was last seen at ${trust}.`);
+      }
+      if (does.length) {
+        const { refused, unsure } = review.claiming(session, settings, trust);
+        if (refused) cannotActYet.push(`It couldn't claim a task now. claim_task would answer: ${refused}`);
+        if (unsure) cannotTell.push(`Unless its identity is corroborated, it couldn't claim a task now. claim_task would answer: ${unsure}`);
+      }
+      if (reviews.length) {
+        if (reviewRole === "none") cannotActYet.push("It isn't designated to review here. Approving the plan designates nobody.");
+        if (reviewRole === "unknown") cannotTell.push("It is designated to review here. Whether it could use that from where it is now couldn't be checked.");
+        // Where it isn't in the project or has no access, that is said above and is the reason.
+        if (reviewRole === "not-usable" && inProject && !accessRevoked)
+          cannotActYet.push(
+            "It is designated to review here, but couldn't use that now: Agent Connector can't verify the folder it is in as the one it was designated for.",
+          );
+      }
       cannotActYet.push(...(unable.get(session) ?? []));
       return {
         session,
-        does: proposal.tasks.filter((t) => t.agent === session).map((t) => t.key),
+        does,
         reviews,
         listed,
         inProject,
         accessRevoked,
         trust,
-        reviewerDesignated,
+        trustAt,
+        reviewRole,
+        reviewerDesignated: reviewRole === "usable",
         verdictWouldCount,
         cannotActYet,
+        cannotTell,
       };
     });
     const conflicts = row.state === "proposed" && run.state !== "ended" ? this.conflicts(run, proposal) : [];
@@ -737,6 +802,7 @@ export class TeamPlans {
       conflicts,
       approvable:
         row.state === "proposed" && run.state !== "ended" && conflicts.length === 0 && (row.author === "owner" || run.leader === authorDesignation(row)),
+      notKnown: PLAN_CARD_NOT_KNOWN,
     };
   }
 
@@ -765,6 +831,10 @@ export class TeamPlans {
       if (refused?.code === "name-taken") found.push({ code: "workstream-name", message: `An active workstream in this project is already named "${name}".` });
       else if (refused) found.push({ code: "workstream-refused", message: refused.message });
     }
+    // A run led for one workstream has its tasks delegated there: refused while the project's folder isn't the one its
+    // leader was designated for. Read in the approving transaction too, and again as each task is delegated.
+    const undelegable = scope ? this.deps.review().delegable(run.project) : null;
+    if (undelegable) found.push(undelegable);
     const taken = proposal.tasks.filter((t) => this.deps.state.task(planTaskId(run.id, t.key)) !== null);
     for (const t of taken) {
       const id = planTaskId(run.id, t.key);

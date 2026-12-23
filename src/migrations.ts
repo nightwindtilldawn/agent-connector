@@ -2425,6 +2425,17 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
         CREATE TRIGGER team_workstream_notes_of BEFORE INSERT ON team_workstream_notes
           WHEN NOT EXISTS (SELECT 1 FROM workstreams w WHERE w.id IS NEW.workstream)
           BEGIN SELECT RAISE(ABORT, 'A note is about a workstream that exists.'); END;
+
+        -- One row for each propose_plan call of the last minute, where Team is on: that tool's own limit. The writes
+        -- of the other task tools are counted in work_agent_writes, and neither count touches the other.
+        CREATE TABLE team_plan_calls (seq INTEGER PRIMARY KEY AUTOINCREMENT, session TEXT NOT NULL, at INTEGER NOT NULL);
+        CREATE INDEX team_plan_calls_session ON team_plan_calls(session, at);
+
+        -- When a session last listed its tasks in a project with Team on, and at which identity trust, whether or not
+        -- it is designated. For the owner's card alone: it says how a session was last seen, and decides nothing.
+        CREATE TABLE team_sightings (
+          session TEXT PRIMARY KEY, trust TEXT NOT NULL CHECK (trust IN ('verified', 'corroborated', 'routing')), seen_at INTEGER NOT NULL
+        ) WITHOUT ROWID;
       `);
     },
   },
