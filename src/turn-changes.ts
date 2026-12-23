@@ -64,11 +64,13 @@ export class TurnChanges {
   }
 
   /**
-   * Called with each turn mark the engine reads. Which marks begin and end a measured turn is decided here, by
-   * these rules alone, the same whether or not turn records are kept beside it (src/turn-records.ts): the records
-   * are only written on, to say where the measurement of a turn stands.
+   * Called with each turn mark the engine reads, once the read that found it is stored (the engine's "turns"
+   * event): what begins here runs on by itself, and can't be undone with a read that failed. Which marks begin and
+   * end a measured turn is decided here, by these rules alone, the same whether or not turn records are kept beside
+   * it (src/turn-records.ts): the records are only written on, to say where the measurement of a turn stands.
+   * `begun`: this mark is the start of a turn whose record was made in that same read.
    */
-  onTurn(e: TurnEvent) {
+  onTurn(e: TurnEvent, begun = false) {
     const at = e.at ?? this.now();
     if (at < this.since - LIVE_SLACK_MS) return; // reading history
     const key = `${e.agent}:${e.sessionId}`;
@@ -78,7 +80,7 @@ export class TurnChanges {
         if (at - prev.turnAt < 2000) {
           // The same turn's prompt in several parts. (A record that begins at the very start being measured is
           // that turn's too: a client that names its turns can begin two in one instant.)
-          this.note(key, () => markTurnChanges(this.db, key, prev.turnAt, "pending"));
+          this.note(key, () => markTurnChanges(this.db, key, prev.turnAt, "pending", begun && at === prev.turnAt));
           return;
         }
         // A new turn with no end mark for the last: the last ended here.
@@ -93,7 +95,7 @@ export class TurnChanges {
       this.open.set(key, { cwd, turnAt: at, baselineAt: this.now(), base });
       // The record of the turn that begins at this very time, if there is one, says a measurement is under way.
       // A turn that got no baseline above, or was read as history, keeps `none`.
-      this.note(key, () => markTurnChanges(this.db, key, at, "pending"));
+      this.note(key, () => markTurnChanges(this.db, key, at, "pending", begun));
       return;
     }
     const turn = this.open.get(key);

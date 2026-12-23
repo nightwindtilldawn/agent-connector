@@ -29,7 +29,8 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   and expires with it after 30 days. For each session the ledger also notes when its log was last read to its
   end. Nothing shows these records yet. The ledger moves to version 39. See [Team](docs/team.md).
   File-change records are measured as before, by the same rules, whatever the Team setting.
-  `test/turn-changes-base.test.ts` compares them for every agent's marks. These changes to them are intended:
+  `test/turn-changes-base.test.ts` compares them, for every agent's log, with what the code before this change
+  gave. These changes to them are intended:
   - A Claude Code turn that was stopped or hit a failed request is measured when it stops, not at the next
     prompt. The log marks that end, and it is now read.
   - A background task's result that Claude Code marks as metadata starts a measured turn. Claude Code starts
@@ -658,6 +659,11 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   longer than 4 MiB in the same pass. Before, an agent that stopped before the newline, or wrote nothing after
   such a line, left the rest of its log unread for good: its last tokens were not counted and its turn's end
   was not seen. A line still being written is left for the next pass, as before.
+- A Codex chat that is archived and then restored shows again. Its log's place was read only from the log's
+  first line, so Agent Connector went on looking for it in the archive and kept the chat hidden. The same is
+  fixed for any agent's log that moves away and comes back.
+- A turn's file changes are measured only once the read of the log that found the turn is stored. Before, a read
+  that failed part way and was made again left one more file-change record of the same turn each time.
 - Opening Claude Code from New session could time out on a computer with many PowerShell modules. The launcher
   no longer uses a command that makes PowerShell search them.
 

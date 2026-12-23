@@ -1,12 +1,13 @@
-// File-change records are measured exactly as they were before turn records existed. The same turn marks are given
-// to a tracker on its own, wired as main.ts wired it on the base branch, and to a tracker with the turn records
-// beside it, wired as main.ts wires them now (followTurns). The `turn_changes` rows must be the same, row for row:
-// for each agent's log, with times, without them, and mixed. Temporary ledgers and folders only. No agent is started.
+// File-change records are measured exactly as they were before turn records existed, but for the differences written
+// out below, each with its reason. What they were is held here as plain values: the turn marks and the `turn_changes`
+// rows that `main` (4a9d09b, before turn records) gives for these logs, taken by running its own readers and its own
+// tracker on them. So a reader that gains or loses a mark, a tracker whose rules drift, and wiring that hands on
+// something else each show, on their own and together. Temporary ledgers and folders only. No agent is started.
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 const root = mkdtempSync(join(tmpdir(), "agent-connector-turns-base-"));
 const trackers: Array<{ settled(): Promise<void> }> = [];
@@ -35,19 +36,14 @@ type TurnEvent = import("../src/engine.ts").TurnEvent;
 const SINCE = Date.UTC(2026, 11, 20, 12);
 const iso = (ms: number) => new Date(SINCE + ms).toISOString();
 
-/** Every turn mark an agent's reader gives for these log lines, as the engine hands them on. */
-function marksOf(agent: any, lines: any[], path: string): TurnEvent[] {
-  const out: TurnEvent[] = [];
-  const sink = new Proxy({ turn: (m: any) => out.push({ agent: agent.id, ...m }) } as any, { get: (target, key) => target[key] ?? (() => {}) });
-  const state = {};
-  for (const [n, v] of lines.entries()) agent.parseLine(v, { path, offset: n, state }, sink);
-  return out;
-}
+/** A turn mark, as phase and time (ms after SINCE), and a measured turn, as start and end. */
+type Mark = [phase: "start" | "end", at: number];
+type Span = [start: number, end: number];
 
 // --- Each agent's log, in its own format ---------------------------------------------------------------------------
 
-const claudeLines = () => {
-  const line = (ms: number, v: object) => ({ sessionId: "c1", timestamp: iso(ms), ...v });
+const claudeLines = (cwd: string) => {
+  const line = (ms: number, v: object) => ({ sessionId: "c1", timestamp: iso(ms), cwd, ...v });
   const prompt = (ms: number, extra: object = {}) => line(ms, { type: "user", message: { role: "user", content: "go" }, ...extra });
   const duration = (ms: number) => line(ms, { type: "system", subtype: "turn_duration", durationMs: 1 });
   return [
@@ -67,12 +63,15 @@ const claudeLines = () => {
     line(60_000, { type: "user", isMeta: true, origin: { kind: "task-notification" }, message: { role: "user", content: "<task-notification/>" } }),
     prompt(70_000), // a new prompt with the last turn never ended
     duration(80_000),
+    line(85_000, { type: "user", message: { role: "user", content: "[Request interrupted by user]" } }), // an older client's notice: no mark
+    prompt(90_000, { promptSource: "typed", message: { role: "user", content: "[Request interrupted by user] is what it said. Why?" } }),
+    duration(95_000),
   ];
 };
-const codexLines = () => {
+const codexLines = (cwd: string) => {
   const event = (ms: number, payload: object) => ({ timestamp: iso(ms), type: "event_msg", payload });
   return [
-    { timestamp: iso(0), type: "session_meta", payload: { id: "x1", timestamp: iso(0), cwd: "C:\\work" } },
+    { timestamp: iso(0), type: "session_meta", payload: { id: "x1", timestamp: iso(0), cwd } },
     event(1000, { type: "task_started", turn_id: "t1" }),
     event(5000, { type: "task_complete", turn_id: "t1" }),
     event(10_000, { type: "task_started", turn_id: "t2" }),
@@ -82,9 +81,12 @@ const codexLines = () => {
     event(30_000, { type: "task_started", turn_id: "t4" }),
     event(30_000, { type: "task_started", turn_id: "t5" }), // two ids in one millisecond
     event(36_000, { type: "task_complete", turn_id: "t5" }),
+    event(40_000, { type: "task_started", turn_id: "t6" }),
+    event(50_000, { type: "task_started", turn_id: "t7" }), // no end for the task before
+    event(52_000, { type: "turn_aborted", turn_id: "t7", reason: "replaced" }),
   ];
 };
-const grokLines = () => {
+const grokLines = (_cwd: string) => {
   const update = (ms: number, sessionUpdate: string, extra: object = {}) => ({
     method: sessionUpdate === "turn_completed" ? "_x.ai/session/update" : "session/update",
     params: { sessionId: "g1", update: { sessionUpdate, ...extra }, _meta: { agentTimestampMs: SINCE + ms } },
@@ -101,103 +103,429 @@ const grokLines = () => {
     update(48_000, "turn_completed", { prompt_id: "p4", stop_reason: "end_turn" }),
   ];
 };
-const deepseekLines = () => [
-  { type: "session", version: 4, id: "d1", cwd: "C:\\work", createdAt: SINCE },
-  { type: "turn/start", seq: 1, time: SINCE + 1000, data: { turn: 1 } },
-  { type: "turn/end", seq: 2, time: SINCE + 5000, data: { turn: 1, reason: { kind: "completed" } } },
-  { type: "turn/start", seq: 3, time: SINCE + 9000, data: { turn: 2 } },
-  { type: "turn/start", seq: 4, time: SINCE + 9500, data: { turn: 2 } },
-  { type: "turn/end", seq: 5, time: SINCE + 30_000, data: { turn: 2, reason: { kind: "completed" } } },
-  { type: "turn/end", seq: 6, time: SINCE + 30_000, data: { turn: 2, reason: { kind: "completed" } } }, // read twice
-];
-const LOGS: Array<[string, () => TurnEvent[]]> = [
-  ["Claude Code", () => marksOf(claude, claudeLines(), join(root, "claude", "projects", "p", "c1.jsonl"))],
-  ["Codex", () => marksOf(codex, codexLines(), join(root, "codex", "sessions", "rollout-x1.jsonl"))],
-  ["Grok", () => marksOf(grok, grokLines(), join(root, "grok", "sessions", "ws", "g1", "updates.jsonl"))],
-  ["DeepSeek Harness", () => marksOf(deepseek, deepseekLines(), join(root, "dsh", "sessions", "ws", "d1", "session.v4.jsonl"))],
-];
+const deepseekLines = (cwd: string) => {
+  const start = (ms: number, seq: number, turn: number) => ({ type: "turn/start", seq, time: SINCE + ms, data: { turn } });
+  const end = (ms: number, seq: number, turn: number) => ({ type: "turn/end", seq, time: SINCE + ms, data: { turn, reason: { kind: "completed" } } });
+  return [
+    { type: "session", version: 4, id: "d1", cwd, createdAt: SINCE },
+    start(1000, 1, 1),
+    end(5000, 2, 1),
+    start(9000, 3, 2),
+    start(9500, 4, 2), // the same start again
+    end(30_000, 5, 2),
+    end(30_000, 6, 2), // the same end again
+    start(40_000, 7, 3),
+    start(40_750, 8, 4), // the next turn 750 ms later, the first not ended
+    end(50_000, 9, 4),
+    start(60_000, 10, 5),
+    start(70_000, 11, 6), // no end for the turn before
+    end(75_000, 12, 6),
+  ];
+};
 
 // --- The same marks, read in different ways ------------------------------------------------------------------------
 
-/** A mark as it is given, and when it is read: a mark with no time of its own takes that one. */
-type Read = { mark: TurnEvent; read: number };
+/** A mark as it is given (with its own time or none), and when it is read: one with no time of its own takes that. */
+type Read = { phase: Mark[0]; at?: number; read: number };
 const READ_LAG = 30;
-const timed = (marks: TurnEvent[], shift = 0): Read[] => marks.map((mark) => ({ mark, read: mark.at! + READ_LAG + shift }));
-const without = (reads: Read[], which: (r: Read, n: number) => boolean): Read[] =>
-  reads.map((r, n) => (which(r, n) ? { mark: { ...r.mark, at: undefined }, read: r.read } : r));
-const WAYS: Array<[string, (marks: TurnEvent[]) => Read[]]> = [
-  ["as logged", (m) => timed(m)],
-  ["with no times", (m) => without(timed(m), () => true)],
-  ["starts without a time", (m) => without(timed(m), (r) => r.mark.phase === "start")],
-  ["ends without a time", (m) => without(timed(m), (r) => r.mark.phase === "end")],
-  ["every other mark without a time", (m) => without(timed(m), (_, n) => n % 2 === 0)],
-  ["read twice", (m) => [...timed(m), ...timed(m, 100_000)]],
-  ["read twice, the second time with no times", (m) => [...timed(m), ...without(timed(m, 100_000), () => true)]],
-  ["dated an hour before the engine started", (m) => timed(m).map((r) => ({ mark: { ...r.mark, at: r.mark.at! - 3_600_000 }, read: r.read }))],
-];
+const timed = (marks: Mark[], shift = 0): Read[] => marks.map(([phase, at]) => ({ phase, at, read: at + READ_LAG + shift }));
+const without = (reads: Read[], which: (r: Read, n: number) => boolean): Read[] => reads.map((r, n) => (which(r, n) ? { ...r, at: undefined } : r));
+const WAYS = {
+  "as logged": (m: Mark[]) => timed(m),
+  "with no times": (m: Mark[]) => without(timed(m), () => true),
+  "starts without a time": (m: Mark[]) => without(timed(m), (r) => r.phase === "start"),
+  "ends without a time": (m: Mark[]) => without(timed(m), (r) => r.phase === "end"),
+  "every other mark without a time": (m: Mark[]) => without(timed(m), (_, n) => n % 2 === 0),
+  "read twice": (m: Mark[]) => [...timed(m), ...timed(m, 100_000)],
+  "read twice, the second time with no times": (m: Mark[]) => [...timed(m), ...without(timed(m, 100_000), () => true)],
+  "dated an hour before the engine started": (m: Mark[]) => timed(m).map((r) => ({ ...r, at: r.at! - 3_600_000 })),
+};
+type Way = keyof typeof WAYS;
+
+// --- What main gives for them --------------------------------------------------------------------------------------
+
+/** For each log: the marks main's reader gives, and the turns main's tracker measures from them, read in each way. */
+const MAIN: Record<"claude" | "codex" | "grok" | "deepseek", { marks: Mark[]; spans: Record<Way, Span[]> }> = {
+  claude: {
+    marks: [
+      ["start", 1000],
+      ["start", 1500],
+      ["end", 9000],
+      ["start", 20_000],
+      ["start", 40_000],
+      ["end", 45_100],
+      ["start", 70_000],
+      ["end", 80_000],
+      ["end", 95_000],
+    ],
+    spans: {
+      "as logged": [
+        [1000, 9000],
+        [20_000, 40_000],
+        [40_000, 45_100],
+        [70_000, 80_000],
+      ],
+      "with no times": [
+        [1030, 9030],
+        [20_030, 40_030],
+        [40_030, 45_130],
+        [70_030, 80_030],
+      ],
+      "starts without a time": [
+        [1030, 9000],
+        [20_030, 40_030],
+        [40_030, 45_100],
+        [70_030, 80_000],
+      ],
+      "ends without a time": [
+        [1000, 9030],
+        [20_000, 40_000],
+        [40_000, 45_130],
+        [70_000, 80_030],
+      ],
+      "every other mark without a time": [
+        [1030, 9030],
+        [20_000, 40_030],
+        [40_030, 45_100],
+        [70_030, 80_000],
+      ],
+      "read twice": [
+        [1000, 9000],
+        [20_000, 40_000],
+        [40_000, 45_100],
+        [70_000, 80_000],
+        [1000, 9000],
+        [20_000, 40_000],
+        [40_000, 45_100],
+        [70_000, 80_000],
+      ],
+      "read twice, the second time with no times": [
+        [1000, 9000],
+        [20_000, 40_000],
+        [40_000, 45_100],
+        [70_000, 80_000],
+        [101_030, 109_030],
+        [120_030, 140_030],
+        [140_030, 145_130],
+        [170_030, 180_030],
+      ],
+      "dated an hour before the engine started": [],
+    },
+  },
+  codex: {
+    marks: [
+      ["start", 1000],
+      ["end", 5000],
+      ["start", 10_000],
+      ["start", 11_000],
+      ["end", 11_500],
+      ["end", 20_000],
+      ["start", 30_000],
+      ["start", 30_000],
+      ["end", 36_000],
+      ["start", 40_000],
+      ["start", 50_000],
+      ["end", 52_000],
+    ],
+    spans: {
+      "as logged": [
+        [1000, 5000],
+        [10_000, 11_500],
+        [30_000, 36_000],
+        [40_000, 50_000],
+        [50_000, 52_000],
+      ],
+      "with no times": [
+        [1030, 5030],
+        [10_030, 11_530],
+        [30_030, 36_030],
+        [40_030, 50_030],
+        [50_030, 52_030],
+      ],
+      "starts without a time": [
+        [1030, 5000],
+        [10_030, 11_500],
+        [30_030, 36_000],
+        [40_030, 50_030],
+        [50_030, 52_000],
+      ],
+      "ends without a time": [
+        [1000, 5030],
+        [10_000, 11_530],
+        [30_000, 36_030],
+        [40_000, 50_000],
+        [50_000, 52_030],
+      ],
+      "every other mark without a time": [
+        [1030, 5000],
+        [10_030, 11_530],
+        [30_030, 36_030],
+        [40_000, 50_030],
+        [50_030, 52_000],
+      ],
+      "read twice": [
+        [1000, 5000],
+        [10_000, 11_500],
+        [30_000, 36_000],
+        [40_000, 50_000],
+        [50_000, 52_000],
+        [1000, 5000],
+        [10_000, 11_500],
+        [30_000, 36_000],
+        [40_000, 50_000],
+        [50_000, 52_000],
+      ],
+      "read twice, the second time with no times": [
+        [1000, 5000],
+        [10_000, 11_500],
+        [30_000, 36_000],
+        [40_000, 50_000],
+        [50_000, 52_000],
+        [101_030, 105_030],
+        [110_030, 111_530],
+        [130_030, 136_030],
+        [140_030, 150_030],
+        [150_030, 152_030],
+      ],
+      "dated an hour before the engine started": [],
+    },
+  },
+  grok: {
+    marks: [
+      ["start", 1000],
+      ["start", 1000],
+      ["end", 8000],
+      ["start", 20_000],
+      ["end", 22_000],
+      ["start", 30_000],
+      ["start", 40_000],
+      ["end", 48_000],
+    ],
+    spans: {
+      "as logged": [
+        [1000, 8000],
+        [20_000, 22_000],
+        [30_000, 40_000],
+        [40_000, 48_000],
+      ],
+      "with no times": [
+        [1030, 8030],
+        [20_030, 22_030],
+        [30_030, 40_030],
+        [40_030, 48_030],
+      ],
+      "starts without a time": [
+        [1030, 8000],
+        [20_030, 22_000],
+        [30_030, 40_030],
+        [40_030, 48_000],
+      ],
+      "ends without a time": [
+        [1000, 8030],
+        [20_000, 22_030],
+        [30_000, 40_000],
+        [40_000, 48_030],
+      ],
+      "every other mark without a time": [
+        [1030, 8030],
+        [20_000, 22_030],
+        [30_000, 40_030],
+        [40_030, 48_000],
+      ],
+      "read twice": [
+        [1000, 8000],
+        [20_000, 22_000],
+        [30_000, 40_000],
+        [40_000, 48_000],
+        [1000, 8000],
+        [20_000, 22_000],
+        [30_000, 40_000],
+        [40_000, 48_000],
+      ],
+      "read twice, the second time with no times": [
+        [1000, 8000],
+        [20_000, 22_000],
+        [30_000, 40_000],
+        [40_000, 48_000],
+        [101_030, 108_030],
+        [120_030, 122_030],
+        [130_030, 140_030],
+        [140_030, 148_030],
+      ],
+      "dated an hour before the engine started": [],
+    },
+  },
+  deepseek: {
+    marks: [
+      ["start", 1000],
+      ["end", 5000],
+      ["start", 9000],
+      ["start", 9500],
+      ["end", 30_000],
+      ["end", 30_000],
+      ["start", 40_000],
+      ["start", 40_750],
+      ["end", 50_000],
+      ["start", 60_000],
+      ["start", 70_000],
+      ["end", 75_000],
+    ],
+    spans: {
+      "as logged": [
+        [1000, 5000],
+        [9000, 30_000],
+        [40_000, 50_000],
+        [60_000, 70_000],
+        [70_000, 75_000],
+      ],
+      "with no times": [
+        [1030, 5030],
+        [9030, 30_030],
+        [40_030, 50_030],
+        [60_030, 70_030],
+        [70_030, 75_030],
+      ],
+      "starts without a time": [
+        [1030, 5000],
+        [9030, 30_000],
+        [40_030, 50_000],
+        [60_030, 70_030],
+        [70_030, 75_000],
+      ],
+      "ends without a time": [
+        [1000, 5030],
+        [9000, 30_030],
+        [40_000, 50_030],
+        [60_000, 70_000],
+        [70_000, 75_030],
+      ],
+      "every other mark without a time": [
+        [1030, 5000],
+        [9030, 30_030],
+        [40_030, 50_030],
+        [60_000, 70_030],
+        [70_030, 75_000],
+      ],
+      "read twice": [
+        [1000, 5000],
+        [9000, 30_000],
+        [40_000, 50_000],
+        [60_000, 70_000],
+        [70_000, 75_000],
+        [1000, 5000],
+        [9000, 30_000],
+        [40_000, 50_000],
+        [60_000, 70_000],
+        [70_000, 75_000],
+      ],
+      "read twice, the second time with no times": [
+        [1000, 5000],
+        [9000, 30_000],
+        [40_000, 50_000],
+        [60_000, 70_000],
+        [70_000, 75_000],
+        [101_030, 105_030],
+        [109_030, 130_030],
+        [140_030, 150_030],
+        [160_030, 170_030],
+        [170_030, 175_030],
+      ],
+      "dated an hour before the engine started": [],
+    },
+  },
+};
 
 /**
- * The spans a tracker on the base branch measures for these marks: its rules, written out again from that branch's
- * src/turn-changes.ts, so the tracker itself can't drift from them unnoticed.
+ * What differs now, and why: only in Claude Code's log. A turn the user stopped, and one whose request failed, end
+ * where the log says so, not at the next prompt or a later line. A background task's result starts a turn, as the
+ * work it starts is one. A prompt that quotes the stop notice, and is marked as sent by someone, is a prompt.
+ * (CHANGELOG.md, Unreleased, says the same.)
  */
-function baseSpans(reads: Read[]): Array<[string, number, number]> {
-  const open = new Map<string, number>();
-  const out: Array<[string, number, number]> = [];
-  for (const { mark, read } of reads) {
-    const at = mark.at ?? read;
-    if (at < SINCE - 30_000) continue; // reading history
-    const key = `${mark.agent}:${mark.sessionId}`;
-    if (mark.phase === "start") {
-      const prev = open.get(key);
-      if (prev !== undefined) {
-        if (at - prev < 2000) continue; // the same turn's prompt in several parts
-        out.push([key, prev, at]); // a new turn with no end mark for the last: the last ended here
-      }
-      open.set(key, at);
-    } else if (open.has(key)) {
-      out.push([key, open.get(key)!, at]);
-      open.delete(key);
-    }
-  }
+const CLAUDE_NOW: { marks: Mark[]; spans: Span[] } = {
+  marks: [
+    ["start", 1000],
+    ["start", 1500],
+    ["end", 9000],
+    ["start", 20_000],
+    ["end", 26_000], // new: the stop notice
+    ["start", 40_000],
+    ["end", 45_000], // new: the failed request
+    ["end", 45_100],
+    ["start", 60_000], // new: the background task's result
+    ["start", 70_000],
+    ["end", 80_000],
+    ["start", 90_000], // new: the prompt that quotes the notice
+    ["end", 95_000],
+  ],
+  spans: [
+    [1000, 9000],
+    [20_000, 26_000], // on main to 40_000
+    [40_000, 45_000], // on main to 45_100
+    [60_000, 70_000], // not on main
+    [70_000, 80_000],
+    [90_000, 95_000], // not on main
+  ],
+};
+
+const LOGS = [
+  { id: "claude", session: "c1", agent: claude, lines: claudeLines, path: join(root, "claude", "projects", "p", "c1.jsonl"), now: CLAUDE_NOW },
+  { id: "codex", session: "x1", agent: codex, lines: codexLines, path: join(root, "codex", "sessions", "rollout-x1.jsonl"), now: undefined },
+  { id: "grok", session: "g1", agent: grok, lines: grokLines, path: join(root, "grok", "sessions", "ws", "g1", "updates.jsonl"), now: undefined },
+  { id: "deepseek", session: "d1", agent: deepseek, lines: deepseekLines, path: join(root, "dsh", "sessions", "ws", "d1", "session.v4.jsonl"), now: undefined },
+] as const;
+
+/** Every turn mark an agent's reader gives for these log lines. */
+function marksOf(agent: any, lines: any[], path: string): Array<{ phase: "start" | "end"; at?: number }> {
+  const out: Array<{ phase: "start" | "end"; at?: number }> = [];
+  const sink = new Proxy({ turn: (m: any) => out.push(m) } as any, { get: (target, key) => target[key] ?? (() => {}) });
+  const state = {};
+  for (const [n, v] of lines.entries()) agent.parseLine(v, { path, offset: n, state }, sink);
   return out;
 }
 
-const SESSIONS = ["claude:c1", "codex:x1", "grok:g1", "deepseek:d1"];
 let made = 0;
 /** A ledger with the four sessions, each in a folder of its own, and a tracker over it on a clock the test moves. */
-function side(clock: { t: number }, wire: (engine: any, db: any, tracker: any) => void) {
+function side(clock: { t: number }, agents: any[], wire: (engine: any, db: any, tracker: any) => void) {
   const n = made++;
   const db = openDb(":memory:");
-  for (const key of SESSIONS) {
-    const cwd = join(root, `ws-${n}`, key.replace(":", "-"));
-    mkdirSync(cwd, { recursive: true });
-    writeFileSync(join(cwd, "a.txt"), "one\n");
-    db.prepare("INSERT INTO sessions (key, agent, session_id, cwd) VALUES (?, ?, ?, ?)").run(key, key.split(":")[0], key.split(":")[1], cwd);
+  const cwd = (id: string) => join(root, `ws-${n}`, id);
+  for (const { id, session } of LOGS) {
+    mkdirSync(cwd(id), { recursive: true });
+    writeFileSync(join(cwd(id), "a.txt"), "one\n");
+    db.prepare("INSERT INTO sessions (key, agent, session_id, cwd) VALUES (?, ?, ?, ?)").run(`${id}:${session}`, id, session, cwd(id));
   }
-  const engine = new Engine(db, []);
+  const engine = new Engine(db, agents);
   const tracker = new TurnChanges(db, engine, join(root, `data-${n}`), SINCE, () => clock.t);
   trackers.push(tracker);
   wire(engine, db, tracker);
   const stored = () => db.prepare("SELECT session, turn_at, end_at, status, note, files FROM turn_changes ORDER BY id").all() as any[];
-  const cwd = (key: string) => (db.prepare("SELECT cwd FROM sessions WHERE key = ?").get(key) as any).cwd as string;
-  return { db, engine, tracker, stored, cwd };
+  const spans = (key: string): Span[] =>
+    stored()
+      .filter((r) => r.session === key)
+      .map((r) => [r.turn_at - SINCE, r.end_at - SINCE]);
+  return { db, engine, tracker, stored, spans, cwd };
 }
-/** The base branch's main.ts, word for word: every mark to the tracker. */
-const alone = (clock: { t: number }) => side(clock, (engine, _db, tracker) => engine.on("turn", (e: TurnEvent) => tracker.onTurn(e)));
+/** The tracker on its own, given every mark as main's main.ts gives it. */
+const alone = (clock: { t: number }) => side(clock, [], (engine, _db, tracker) => engine.on("turn", (e: TurnEvent) => tracker.onTurn(e)));
 /** main.ts now: the turn records beside the tracker. */
-const withRecords = (clock: { t: number }) =>
-  side(clock, (engine, db, tracker) => followTurns(engine, new TurnRecords(db, { since: SINCE, now: () => clock.t }), tracker));
+const withRecords = (clock: { t: number }, agents: any[] = []) =>
+  side(clock, agents, (engine, db, tracker) => followTurns(engine, new TurnRecords(db, { since: SINCE, now: () => clock.t }), tracker));
 
-/** Gives both sides each mark at the same moment, lets what it started finish, and returns both sides' rows. */
-async function feed(reads: Read[], change?: (cwd: string, n: number) => void) {
+type Given = { mark: TurnEvent; read: number };
+const given = (log: (typeof LOGS)[number], reads: Read[]): Given[] =>
+  reads.map(({ phase, at, read }) => ({ mark: { agent: log.id, sessionId: log.session, phase, at: at === undefined ? undefined : SINCE + at }, read }));
+
+/** Gives both sides each mark at the same moment, as the engine gives one, and lets what it started finish. */
+async function feed(marks: Given[], change?: (cwd: string, n: number) => void) {
   const clock = { t: SINCE };
   const base = alone(clock);
   const mine = withRecords(clock);
-  for (const [n, { mark, read }] of reads.entries()) {
-    clock.t = Math.max(clock.t + 1, read);
+  for (const [n, { mark, read }] of marks.entries()) {
+    clock.t = SINCE + read;
     for (const s of [base, mine]) {
-      change?.(s.cwd(`${mark.agent}:${mark.sessionId}`), n);
-      s.engine.emit("turn", mark);
+      change?.(s.cwd(mark.agent), n);
+      s.engine.emit("turn", mark); // inside the read of the log
+      s.engine.emit("turns", [mark]); // once that read is stored
     }
     await Promise.all([base.tracker.settled(), mine.tracker.settled()]);
   }
@@ -216,8 +544,8 @@ function linksAreExact(db: any) {
   return linked.length;
 }
 
-test("with turn records kept, every agent's marks give the file-change rows a tracker alone gives, with times, without and mixed", async (context) => {
-  // The comparison is of which turns are measured and when. Snapshots are stood in for: each tracker's own count.
+/** The comparison is of which turns are measured and when. Snapshots are stood in for: each tracker's own count. */
+function stubSnapshots(context: any) {
   const counts = new WeakMap<object, number>();
   context.mock.method(WorkspaceSnapshots.prototype, "snapshot", async function (this: object) {
     counts.set(this, (counts.get(this) ?? 0) + 1);
@@ -227,55 +555,82 @@ test("with turn records kept, every agent's marks give the file-change rows a tr
     { status: "M", path: `${from}..${to}.txt`, binary: false, added: 1, removed: 0 },
   ]);
   context.mock.method(WorkspaceSnapshots.prototype, "tidy", () => {});
+}
 
+test("each agent's reader gives the turn marks main's reader gave, but for the four in Claude Code's log that are meant", () => {
+  for (const log of LOGS) {
+    const got = marksOf(log.agent, log.lines("C:\\work"), log.path).map((m) => [m.phase, m.at! - SINCE]);
+    assert.deepEqual(got, log.now?.marks ?? MAIN[log.id].marks, log.agent.name);
+  }
+  // Nothing main gave is gone: what is meant is only added.
+  const now = CLAUDE_NOW.marks.map(String);
+  assert.deepEqual(
+    MAIN.claude.marks.filter((m) => !now.includes(String(m))),
+    [],
+  );
+  assert.equal(CLAUDE_NOW.marks.length, MAIN.claude.marks.length + 4);
+});
+
+test("main's marks give main's file-change rows, with turn records kept and without, with times, without and mixed", async (context) => {
+  stubSnapshots(context);
   let compared = 0;
   let linked = 0;
-  const all: TurnEvent[] = [];
-  for (const [agent, marks] of LOGS) {
-    const logged = marks();
-    assert.ok(logged.filter((m) => m.phase === "start").length >= 3 && logged.filter((m) => m.phase === "end").length >= 2, `${agent}: the log marks turns`);
-    assert.ok(
-      logged.every((m) => typeof m.at === "number"),
-      `${agent}: every mark has its time`,
-    );
-    all.push(...logged);
-    for (const [way, read] of WAYS) {
-      const reads = read(logged);
-      const { base, mine } = await feed(reads);
-      const expected = baseSpans(reads);
-      assert.deepEqual(
-        base.stored().map((r) => [r.session, r.turn_at, r.end_at]),
-        expected,
-        `${agent}, ${way}: the tracker alone follows the base branch's rules`,
-      );
-      assert.deepEqual(mine.stored(), base.stored(), `${agent}, ${way}`);
-      if (way !== "dated an hour before the engine started") assert.ok(expected.length >= 2, `${agent}, ${way}: turns were measured`);
-      else assert.equal(expected.length, 0);
+  for (const way of Object.keys(WAYS) as Way[]) {
+    const all: Given[] = [];
+    for (const log of LOGS) {
+      const key = `${log.id}:${log.session}`;
+      const main = MAIN[log.id];
+      const marks = given(log, WAYS[way](main.marks));
+      all.push(...marks);
+      const { base, mine } = await feed(marks);
+      assert.deepEqual(base.spans(key), main.spans[way], `${log.agent.name}, ${way}: the tracker alone`);
+      assert.deepEqual(mine.stored(), base.stored(), `${log.agent.name}, ${way}: with turn records beside it`);
       linked += linksAreExact(mine.db);
-      compared += expected.length;
+      compared += main.spans[way].length;
+      if (way === "as logged") assert.ok((mine.db.prepare("SELECT COUNT(*) AS n FROM turn_records").get() as any).n >= 3, "the records were kept all along");
     }
-    // The records were kept on that side all along.
-    const { mine } = await feed(timed(logged));
-    assert.ok((mine.db.prepare("SELECT COUNT(*) AS n FROM turn_records").get() as any).n >= 2, agent);
-  }
-  // Four sessions at once, their marks in the order of their times: each session's turns are its own.
-  for (const [way, read] of WAYS) {
-    const reads = read(all).sort((a, b) => a.read - b.read);
-    const { base, mine } = await feed(reads);
+    // Four sessions at once, their marks in the order they are read: each session's turns are its own.
+    const { base, mine } = await feed(all.sort((a, b) => a.read - b.read));
+    for (const log of LOGS) assert.deepEqual(base.spans(`${log.id}:${log.session}`), MAIN[log.id].spans[way], `four sessions, ${way}: ${log.agent.name}`);
     assert.deepEqual(mine.stored(), base.stored(), `four sessions, ${way}`);
     linked += linksAreExact(mine.db);
-    compared += base.stored().length;
   }
   assert.ok(compared > 100, `${compared} rows compared`);
-  assert.ok(linked > 20, `${linked} records name their own turn's row`);
+  assert.ok(linked > 40, `${linked} records name their own turn's row`);
+});
+
+test("each agent's log, read by the engine as main.ts runs it, gives the file-change rows main gave, but for the ones that are meant", async (context) => {
+  stubSnapshots(context);
+  for (const log of LOGS) {
+    const key = `${log.id}:${log.session}`;
+    const expected = log.now?.spans ?? MAIN[log.id].spans["as logged"];
+    for (const way of ["a line at a time", "all at once"] as const) {
+      const clock = { t: SINCE };
+      const mine = withRecords(clock, [log.agent]);
+      const lines = log.lines(mine.cwd(log.id)).map((l) => JSON.stringify(l) + "\n");
+      rmSync(log.path, { force: true });
+      mkdirSync(dirname(log.path), { recursive: true });
+      if (log.id === "grok") writeFileSync(join(dirname(log.path), "summary.json"), JSON.stringify({ info: { cwd: mine.cwd(log.id) } }));
+      for (const text of way === "all at once" ? [lines.join("")] : lines) {
+        appendFileSync(log.path, text);
+        clock.t += 1;
+        mine.engine.discover();
+        mine.engine.poll();
+        await mine.tracker.settled();
+      }
+      assert.deepEqual(mine.spans(key), expected, `${log.agent.name}, ${way}`);
+      assert.ok(linksAreExact(mine.db) >= 2, `${log.agent.name}, ${way}: the records name their rows`);
+    }
+  }
 });
 
 test("a start with no time and an end with one: the turn's files are measured, with turn records kept as without", async () => {
   // Real snapshots, of a temporary folder. Grok's start mark has no time when its line carries none.
-  const lines = grokLines().slice(0, 3);
+  const log = LOGS[2];
+  const lines = grokLines("").slice(0, 3);
   delete (lines[0].params._meta as any).agentTimestampMs;
   delete (lines[1].params._meta as any).agentTimestampMs;
-  const marks = marksOf(grok, lines, join(root, "grok", "sessions", "ws", "g1", "updates.jsonl"));
+  const marks = marksOf(grok, lines, log.path);
   assert.deepEqual(
     marks.map((m) => [m.phase, m.at]),
     [
@@ -284,8 +639,8 @@ test("a start with no time and an end with one: the turn's files are measured, w
       ["end", SINCE + 8000],
     ],
   );
-  const reads: Read[] = marks.map((mark, n) => ({ mark, read: SINCE + [1030, 1031, 8030][n] }));
-  const { base, mine } = await feed(reads, (cwd, n) => {
+  const reads = marks.map((m, n) => ({ phase: m.phase, at: m.at === undefined ? undefined : m.at - SINCE, read: [1030, 1031, 8030][n] }));
+  const { base, mine } = await feed(given(log, reads), (cwd, n) => {
     if (n === 2) writeFileSync(join(cwd, "a.txt"), "one\ntwo\n"); // the turn's work, before its end is read
   });
   const seen = (rows: any[]) => rows.map((r) => [r.session, r.turn_at, r.end_at, r.status, JSON.parse(r.files).map((f: any) => [f.path, f.added, f.removed])]);
