@@ -12,7 +12,7 @@
 //
 // Nothing here is random and nothing waits on the wall clock: turns run one at a time, in the order they were queued,
 // and the same scripts give the same result every time.
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve, sep } from "node:path";
 import type { Agent, ConversationItem, Line, Sink, TurnMark } from "../../src/agents/types.ts";
 import type { AgentIntegration, CallContext, DispatchResult, Eligibility, SessionInfo } from "../../src/messaging/integration.ts";
@@ -80,6 +80,8 @@ export interface TurnContext {
   write(path: string, text: string): void;
   /** Reads a file in the session's own folder, or null. A path that leaves the folder reads nothing. */
   read(path: string): string | null;
+  /** Deletes a file in the session's own folder. */
+  remove(path: string): void;
   /** A line of the session's own words, kept in its log only. */
   say(text: string): void;
   /** Ends the turn here with this ending. */
@@ -139,6 +141,8 @@ export interface Faults {
    * the session takes the message.
    */
   onDispatch?: (session: string, message: { id: string }) => "take" | "refuse" | "uncertain" | undefined | Promise<"take" | "refuse" | "uncertain" | undefined>;
+  /** Runs as a turn begins: its start is in the session's log, and the engine hasn't read that yet. */
+  onStart?: (at: { session: string; turn: number }) => void | Promise<void>;
   /** Runs before each tool call of a turn, with the calls made so far in it. Throw AgentGone to end the agent there. */
   beforeCall?: (at: { session: string; turn: number; made: number; tool: string }) => void | Promise<void>;
 }
@@ -299,6 +303,7 @@ export class TestAgents {
     let gone = false;
     let ended: TurnEnd = "finished";
     try {
+      await this.faults.onStart?.({ session: session.key, turn });
       await this.options.logged();
       const context: TurnContext = {
         session: { key: session.key, agent: session.agent, id: session.id, workspace: session.workspace },
@@ -323,6 +328,11 @@ export class TestAgents {
         read: (path) => {
           const file = inside(session.workspace, path);
           return file && existsSync(file) ? readFileSync(file, "utf8") : null;
+        },
+        remove: (path) => {
+          const file = inside(session.workspace, path);
+          if (!file) throw new Error(`${path} is outside the session's folder.`);
+          rmSync(file);
         },
         say: (text) => this.append(session, { kind: "say", turn, text }),
         end: (how) => {

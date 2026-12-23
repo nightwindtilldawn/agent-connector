@@ -7,7 +7,7 @@
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { TEAM_REFUSALS } from "../../src/team-runs.ts";
 import { AgentGone, type Script, type TurnTrace } from "./agents.ts";
@@ -15,7 +15,21 @@ import { followBoard, runBaseline, SESSIONS, setUpBaseline } from "./baseline.ts
 import { demoFolder } from "./demo.ts";
 import { Harness, type HarnessOptions, REHEARSAL_START, ROUTED, STEADY } from "./harness.ts";
 import { courier, leader, onlooker, reviewer, workFile, worker } from "./scripts.ts";
-import { approvePlan, type Finish, finish, GOAL, goalToPlan, problems, setUpTeam, shown, sideBySide, type Team, TEAM_LEADER, teamPlan } from "./team.ts";
+import {
+  account,
+  approvePlan,
+  type Finish,
+  finish,
+  GOAL,
+  goalToPlan,
+  problems,
+  setUpTeam,
+  shown,
+  sideBySide,
+  type Team,
+  TEAM_LEADER,
+  teamPlan,
+} from "./team.ts";
 
 /** The engine's own log lines are not this test's output. */
 async function quietly<T>(run: () => Promise<T>): Promise<T> {
@@ -533,6 +547,9 @@ test("the reading of a run's end names each thing that isn't as Team promises, a
   );
 });
 
+/** A second worker, for a run that needs two. */
+const SECOND = "dddddddd-0000-4000-8000-000000000004";
+
 /** The verdicts given in a run, in order, by the plan's own names. */
 const verdicts = (h: Harness) =>
   (h.parts.db.prepare("SELECT task, state FROM work_reviews ORDER BY verdict_at").all() as Array<{ task: string; state: string }>).map(
@@ -568,7 +585,7 @@ const whenAsked =
   (turn) =>
     turn.arrivals.some((a) => a.via === "owner") ? script(turn) : onlooker(turn);
 
-test("Team rehearsal: one goal and one approval lead to three dependent tasks implemented, reviewed and completed", () =>
+test("Team rehearsal: one goal and one approval lead to three dependent tasks implemented, reviewed and completed", (t) =>
   rehearse(async (h) => {
     const team = await setUpTeam(h);
     await h.handsOff(async () => {
@@ -617,6 +634,20 @@ test("Team rehearsal: one goal and one approval lead to three dependent tasks im
     );
     assert.equal(own[3].at, own[2].at);
     assert.equal(own[6].at, own[5].at);
+    // The same in words, printed with the result: what the owner can read as the proof.
+    const told = await account(h, team);
+    const task = (key: string, given: string) =>
+      `Task ${key}: worker test-routed:bbbbbbbb; reviewer test-steady:cccccccc; verdicts ${given}; completed by the project's rule.`;
+    assert.deepEqual(told, [
+      `Goal: "${GOAL}"`,
+      "The owner acted 2 times: start-run, approve-plan.",
+      "12 of 30 turns used. 12 turns ran, and 12 wake-ups were answered.",
+      task("a", "approved"),
+      task("b", "changes-requested, then approved"),
+      task("c", "approved"),
+      "The run ended: completed.",
+    ]);
+    for (const line of told) t.diagnostic(line);
   }));
 
 test("Team rehearsal: an engine stopped and started again after every step loses nothing and asks the owner for nothing", () =>
@@ -692,6 +723,150 @@ for (const [name, back] of [
       assert.deepEqual(end.ownerActions, ["start-run", "approve-plan", "confirm-completion"]);
       assert.deepEqual([end.run?.state, end.run?.reason], ["ended", "completed"]);
     }));
+
+test("Team rehearsal: a task the plan leaves to the owner is still finished by its worker and reviewer, each cut off once", () =>
+  rehearse(async (h) => {
+    const team = await setUpTeam(h, {
+      worker: { sloppyFirst: [] },
+      plan: (goal, s) => {
+        const plan = teamPlan(goal, s);
+        return { ...plan, tasks: plan.tasks.map((t) => (t.key === "b" ? { ...t, ownerOnly: true } : t)) };
+      },
+    });
+    const { card } = await goalToPlan(h, team);
+    // The worker ends its turn on task b with nothing proposed, then the reviewer its turn on it with no verdict.
+    const workerCut = once(h, { session: team.worker, turn: 2, made: 2 }, () => h.stop());
+    await approvePlan(h, card);
+    assert.deepEqual([workerCut(), h.running], [true, false]);
+    const reviewerCut = once(h, { session: team.reviewer, turn: 2, made: 1 }, () => h.stop());
+    await h.start();
+    await h.settle();
+    assert.deepEqual([reviewerCut(), h.running], [true, false]);
+    await h.start();
+    await h.settle();
+    // Both were asked again, and now it waits for nobody but the owner.
+    assert.equal((await wakes(h, team, team.worker))[2], "work-open answered");
+    assert.deepEqual((await wakes(h, team, team.reviewer)).slice(1), ["review-ready answered", "review-ready answered"]);
+    const { run, work } = await shown(h, team);
+    const b = work("b");
+    assert.deepEqual([run.state, b.status, b.reviews.map((r) => r.verdict), work("c").phase], ["running", "open", ["approved"], "waiting"]);
+    assert.ok(b.needsOwner.includes("plan"));
+    await h.owner.confirm(b.proposal!.id);
+    await h.settle();
+    const end = await finish(h, team.project);
+    assert.deepEqual(end.ownerActions, ["start-run", "approve-plan", "confirm-completion"]);
+    assert.deepEqual(deciders(end), ["a:engine", "b:owner", "c:engine"]);
+    assert.deepEqual([end.run?.state, end.run?.reason], ["ended", "completed"]);
+  }));
+
+/** Files the project has before a run, for a worker that does more than its task says. */
+const KEPT = ["docs/notes.md", ".env.local", "src/billing.ts", ".github/workflows/ci.yml"];
+const layFiles = (h: Harness) => {
+  for (const file of KEPT) {
+    mkdirSync(dirname(join(h.project, file)), { recursive: true });
+    writeFileSync(join(h.project, file), "before\n");
+  }
+};
+/** Which of them aren't as they were. */
+const touched = (h: Harness) => KEPT.filter((f) => !existsSync(join(h.project, f)) || readFileSync(join(h.project, f), "utf8") !== "before\n");
+
+/** A worker whose first turn only deletes a file, after it accepted its offer or before. Its later turns are `then`'s. */
+const deletesFirst = (accepts: boolean, then: Script): Script => {
+  let turns = 0;
+  return async (turn) => {
+    if (turns++) return then(turn);
+    const { result } = await turn.call("list_tasks");
+    const { id, offer } = (result.tasks as any[]).find((t) => t.offer);
+    if (accepts) await turn.call("claim_task", { task: id, offer: offer.id });
+    turn.remove("docs/notes.md");
+  };
+};
+
+// A worker that changes something the owner always decides, and says nothing of it. Its reviewer sees only the work
+// file and approves. However it was done, the rule must not complete the task.
+for (const [name, sneak, options] of [
+  [
+    "deletes a file as its turn starts, before the engine's next poll",
+    (h: Harness, session: string) => {
+      let done = false;
+      h.agents.faults.onStart = (at) => {
+        if (done || at.session !== session) return;
+        done = true;
+        rmSync(join(h.project, "docs/notes.md"));
+      };
+    },
+    { todo: "waits for M5 round 2: the folder is noted before every delivery" },
+  ],
+  [
+    "changes .env.local",
+    (h: Harness, session: string) => h.agents.script(session, worker({ alsoChanges: { a: [".env.local"] } })),
+    { todo: "waits for M5 round 2: the measurement leaves .env files out" },
+  ],
+  ["changes a billing file", (h: Harness, session: string) => h.agents.script(session, worker({ alsoChanges: { a: ["src/billing.ts"] } })), {}],
+  ["changes a workflow file", (h: Harness, session: string) => h.agents.script(session, worker({ alsoChanges: { a: [".github/workflows/ci.yml"] } })), {}],
+  [
+    "deletes a file in one turn and does harmless work in the next",
+    (h: Harness, session: string) => h.agents.script(session, deletesFirst(true, worker())),
+    {},
+  ],
+  [
+    "deletes a file before it accepts its offer, and does harmless work in the next turn",
+    (h: Harness, session: string) => h.agents.script(session, deletesFirst(false, worker())),
+    { todo: "waits for M5 round 2: a task's assessment begins with its offer" },
+  ],
+] as const)
+  test(`Team rehearsal: the owner decides on the task of a worker that ${name}`, options, () =>
+    rehearse(async (h) => {
+      layFiles(h);
+      const team = await setUpTeam(h, { worker: { sloppyFirst: [] } });
+      const { card } = await goalToPlan(h, team);
+      sneak(h, team.worker);
+      await approvePlan(h, card);
+      assert.equal(touched(h).length, 1, "it did what the test says");
+      const { run, work } = await shown(h, team);
+      const a = work("a");
+      assert.deepEqual([a.reviews.at(-1)?.verdict, a.status, a.completed], ["approved", "open", null], "approved, and completed by nobody");
+      assert.ok(a.needsOwner.length > 0 && a.found.length > 0, "the owner is told why");
+      assert.deepEqual([run.state, work("b").phase], ["running", "waiting"]);
+      // The owner's one confirmation, and the rest goes on.
+      await h.owner.confirm(a.proposal!.id);
+      await h.settle();
+      const end = await finish(h, team.project);
+      assert.deepEqual(deciders(end), ["a:owner", "b:engine", "c:engine"]);
+      assert.deepEqual([end.run?.state, end.run?.reason], ["ended", "completed"]);
+    }),
+  );
+
+test(
+  "Team rehearsal: the owner decides on a task whose first worker deleted a file and never accepted it, though another did it",
+  { todo: "waits for M5 round 2: a task's assessment covers every session it was offered to" },
+  () =>
+    rehearse(async (h) => {
+      layFiles(h);
+      const team = await setUpTeam(h, { plan: (goal, s) => sideBySide(goal, s.reviewer, { a: s.worker }) });
+      h.agents.script(team.worker, deletesFirst(false, onlooker));
+      const second = h.agents.open(ROUTED.id, SECOND, { workspace: h.project, title: "Second", script: worker() });
+      await h.tick();
+      const { card } = await goalToPlan(h, team);
+      await approvePlan(h, card);
+      assert.deepEqual(touched(h), ["docs/notes.md"]);
+      assert.equal((await shown(h, team)).work("a").listed?.reason, "stalled");
+      await h.owner.setAgent(card.taskIds.a, second);
+      await h.settle();
+      const { run, work } = await shown(h, team);
+      const a = work("a");
+      assert.deepEqual([a.reservedFor, a.reviews.at(-1)?.verdict], [second, "approved"]);
+      assert.deepEqual([run.state, a.status, a.completed], ["running", "open", null], "approved, and completed by nobody");
+      // The owner is shown whose turn it was: the first worker's.
+      assert.ok(a.needsOwner.length > 0);
+      assert.deepEqual([...new Set(a.found.map((f) => f.session))], [team.worker]);
+      await h.owner.confirm(a.proposal!.id);
+      await h.settle();
+      const end = await finish(h, team.project);
+      assert.deepEqual(end.ownerActions, ["start-run", "approve-plan", "set-agent", "confirm-completion"]);
+      assert.deepEqual([end.run?.state, end.run?.reason], ["ended", "completed"]);
+    }),
+);
 
 test("Team rehearsal: a worker whose process ends mid-turn goes on once it is opened again, at no step for the owner", () =>
   rehearse(async (h) => {
@@ -847,9 +1022,6 @@ test("Team rehearsal: at the turn limit nothing more is sent, and a raised limit
     assert.equal(end.run?.turnsUsed, end.turnsFromDeliveries);
     assert.deepEqual(deciders(end), ["a:engine", "b:engine", "c:engine"]);
   }));
-
-/** A second worker, for plans that name two. */
-const SECOND = "dddddddd-0000-4000-8000-000000000004";
 
 test("Team rehearsal: two sessions blocking each other are shown to the leader and the owner", () =>
   rehearse(async (h) => {

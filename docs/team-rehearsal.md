@@ -75,6 +75,8 @@ With Team on:
 | The owner's goal, the leader's plan, one approval | Three dependent tasks exist, each with its named worker and reviewer, and the first is offered |
 | **The whole run** | Two owner actions, and 12 turns, each started by a wake-up. Task b is sent back once and fixed. The project's rule completes each task and offers the next, and the last one ends the run |
 | The engine stopped and started after every step | The same end, still two owner actions |
+| A task the plan leaves to the owner, its worker and then its reviewer cut off | Both are asked again and finish. The owner's one confirmation is the third owner action, and the run completes |
+| A worker changes a billing or a workflow file, or deletes a file and does harmless work in its next turn | The reviewer approves, and the rule still doesn't complete the task. The owner is told why and confirms it |
 | The engine stops mid-turn, and is back during the turn or after it | The run goes on. That turn's changes couldn't be measured, so its task is marked `unassessed` and the owner confirms it. Nothing else needs the owner |
 | A worker's process ends mid-turn, and it is opened again | It is woken for the claim it left unfinished, and the run finishes with two owner actions |
 | The engine stops right after a wake-up was sent | It is `uncertain` and never sent again. If the session has it, the run finishes with two owner actions. If it never arrived, the run waits until the owner writes to that session or dismisses the wake-up. A new one then goes for the offer that still stands |
@@ -89,6 +91,21 @@ With Team on:
 | A worker is refused for writing too often in one minute, and ends its turn | It is woken again a minute later and finishes its task, with two owner actions |
 | The leader's or the reviewer's turn ends without the plan or the verdict, because the engine stopped or it only read | It is asked again, and the run finishes with two owner actions |
 | A leader, worker or reviewer that only ever reads | Woken twice, then stalled. The owner is shown who stopped, and the leader is told once of the other two |
+
+Four more ways around the owner are written and marked todo, each naming what it waits for in M5's second round. Today the rule completes the task in each:
+
+- a worker deletes a file as its turn starts, before the engine's next poll
+- it changes `.env.local`, which the measurement leaves out
+- it deletes a file before it accepts its offer, and does harmless work in the next turn
+- the first worker deletes a file and never accepts, and another worker does the task
+
+The main rehearsal prints a short account when it passes: the owner's actions, the turns used, and for each task its worker, its reviewer, the verdicts and who completed it. To read it:
+
+```
+node --test --test-name-pattern="one goal and one approval" test/team/rehearsal.test.ts
+```
+
+`npm run team:demo` prints the same.
 
 A limit of these rehearsals: test agents run one turn at a time unless a test says otherwise, so overlapping turns are seen only where a test makes them.
 

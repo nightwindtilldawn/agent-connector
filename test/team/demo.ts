@@ -16,7 +16,7 @@ import { join, resolve, sep } from "node:path";
 import { alive, readServerFile } from "../../app/engine.mjs";
 import { openBaselineSessions, runBaseline } from "./baseline.ts";
 import { Harness } from "./harness.ts";
-import { approvePlan, finish, goalToPlan, openTeamSessions, problems, setUpTeam } from "./team.ts";
+import { account, approvePlan, finish, goalToPlan, openTeamSessions, problems, setUpTeam } from "./team.ts";
 
 const MARKER = "team-demo.json";
 
@@ -45,9 +45,9 @@ async function fill(h: Harness, kind: Kind): Promise<string[]> {
     `worker    ${team.worker}`,
     `reviewer  ${team.reviewer}`,
     `goal      ${run.goal}`,
-    kind === "team" ? `tasks     ${end.tasks.map((t) => `${t.id} (${t.status})`).join(", ")}` : `plan      revision ${card.plan.revision} waits for the owner`,
-    `the owner acted ${end.ownerActions.length} times: ${end.ownerActions.join(", ")}`,
-    ...(kind === "team" ? problems(end).map((p) => `not as Team promises yet: ${p}`) : []),
+    ...(kind === "team"
+      ? [...(await account(h, team)).slice(1), ...problems(end).map((p) => `not as Team promises: ${p}`)]
+      : [`plan      revision ${card.plan.revision} waits for the owner`, `the owner acted ${end.ownerActions.length} times: ${end.ownerActions.join(", ")}`]),
   ];
 }
 

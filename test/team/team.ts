@@ -178,6 +178,40 @@ export async function finish(h: Harness, project: string): Promise<Finish> {
   };
 }
 
+/** A session's id cut to its first part, for a line someone reads. */
+const short = (session: string) => session.replace(/-.{4}-.{4}-.{4}-.{12}$/, "");
+
+/**
+ * A run's end in a few lines someone can read: what the owner did, the turns used, and for each task who did it, who
+ * reviewed it with which verdicts, and who completed it. Who held a task and every verdict on it are the ledger's
+ * records (the owner's page shows the latest proposal's only), how many turns ran is the test agents' own, and the rest
+ * is what the owner's page shows.
+ */
+export async function account(h: Harness, team: Team): Promise<string[]> {
+  const end = await finish(h, team.project);
+  const { run } = await shown(h, team);
+  const woken = (await h.owner.wakes(run.id)).filter((w) => w.state === "answered").length;
+  return [
+    `Goal: "${run.goal}"`,
+    `The owner acted ${end.ownerActions.length} times: ${end.ownerActions.join(", ")}.`,
+    `${run.turnsUsed} of ${run.turnLimit} turns used. ${end.turns} turns ran, and ${woken} wake-ups were answered.`,
+    ...run.work.map((w) => {
+      const workers = end.completions.find((c) => c.task === w.task)?.holders ?? (w.claim ? [w.claim.session] : []);
+      const verdicts = h.parts.db
+        .prepare("SELECT session, state FROM work_reviews WHERE task = ? AND verdict_at IS NOT NULL ORDER BY verdict_at, verdict_seq")
+        .all(w.task) as Array<{ session: string; state: string }>;
+      const reviewers = [...new Set(verdicts.map((v) => v.session))];
+      return [
+        `Task ${w.key}: worker ${workers.map(short).join(", ") || "none"}`,
+        `reviewer ${reviewers.map(short).join(", ") || "none"}`,
+        `verdicts ${verdicts.map((v) => v.state).join(", then ") || "none"}`,
+        w.completed ? `completed by ${w.completed.by === "rule" ? "the project's rule" : "the owner"}.` : "not completed.",
+      ].join("; ");
+    }),
+    run.state === "ended" ? `The run ended: ${run.reason}.` : `The run is ${run.state}.`,
+  ];
+}
+
 /** The owner's part of a run, whole: one goal and one approval. */
 const OWNER_STEPS = ["start-run", "approve-plan"];
 

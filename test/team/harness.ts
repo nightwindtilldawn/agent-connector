@@ -480,6 +480,11 @@ export class Owner {
     return this.run("limit", { run, turnLimit });
   }
 
+  /** Names another session to do a run's task. */
+  setAgent(task: string, agent: string) {
+    return this.run("set-agent", { task, agent });
+  }
+
   /** Offers a run's task again, after the engine's one offer or its claim ended without completing it. */
   offerAgain(task: string) {
     return this.run("offer-again", { task });
