@@ -128,37 +128,39 @@ async function review() {
       );
     rmSync(UNRECONCILED);
   }
-  // What is recorded for each operation says what supports it and what does not yet exist. Nothing here claims a run on this setup.
+  // What is recorded for each operation names the offline check that covers it. T = test/grok-workbench-trial.test.ts.
+  // Nothing here claims a live run: the review is offline, and each text says so.
+  const T = "grok-workbench-trial.test.ts";
   const KINDS = {
     owner: {
       title: "OWNER CONVERSATION",
       what: "You type in the Workbench and Grok answers, turn after turn, until the session time ends. No file changes, no messages to other agents.",
       offline: {
-        create: "Workbench owner test starts a session, stand-in model",
-        message: "Workbench owner test exchanges several turns, stand-in model",
-        cancel: "Workbench owner test stops between turns",
-        cleanup: "Workbench owner test closes the session and withdraws trust",
+        create: T + ": an owner session starts, stand-in client",
+        message: T + ": serial owner turns on one process",
+        cancel: T + ": Stop cancels a running owner turn, the next turn works",
+        cleanup: T + ": close ends the session, a withdrawn review refuses a turn",
       },
     },
     coding: {
       title: "CODING",
       what: "Grok can read ordinary files in the workspace and ask to change an existing one. You approve each change on a card. No shell, no new files.",
       offline: {
-        create: "Workbench coding test starts a session, stand-in model",
-        message: "coding-check.mjs, this client build, scripted model: read, approved edit, declined edit",
-        cancel: "coding-check.mjs: a declined read ends the turn, other tools close the session",
-        cleanup: "Workbench coding test closes the session; unannounced changes are only detected",
+        create: T + ": a coding session starts, stand-in client",
+        message: T + ": a read, an approved edit and a declined edit",
+        cancel: T + ": Stop cancels a running turn; at a waiting edit it settles the card, no write",
+        cleanup: T + ": close ends the session; an unannounced change is detected",
       },
     },
     collaboration: {
       title: "COLLABORATION",
       what: "Agents you approve can message this Grok session through Agent Connector and get its replies. A message from them starts a turn, which can be charged, without you sending anything.",
       offline: {
-        create: "Workbench peer test starts a session, stand-in model",
-        message: "peer-check.mjs, this client build, stand-in server: an allowed call ran once",
-        cancel: "peer-check.mjs: a declined call did not run, a changed call ends the session",
-        cleanup: "Workbench peer test closes the session and its relay",
-        collaboration: "Workbench peer test: peer turn, one reply",
+        create: T + ": a collaboration session starts, stand-in client",
+        message: T + ": an approved reply reaches the peer once",
+        cancel: T + ": Stop at a waiting peer reply settles the card, nothing sent",
+        cleanup: T + ": close ends the session and its route",
+        collaboration: T + ": peer turn, one reply",
       },
     },
   };
@@ -273,21 +275,20 @@ async function review() {
   console.log("  - Grok runs as your Windows user and can read files outside the workspace.");
   console.log("  - Every turn can be charged. After a dropped connection the client can send a prompt again.");
   console.log("  - History, not a check of this setup: the supervised exchange of 22 December 2026 ran under another Windows");
-  console.log("    account with this client build, grok-4.7 and your Cursor account, and returned AC_GROK_OK_01.");
+  console.log("    account with this client build and grok-4.7, and returned AC_GROK_OK_01.");
   if (model !== "grok-4.7") console.log("    No exchange has been made with " + model + ".");
-  console.log("  - No session of these types has run on this setup. Each operation below is recorded with its offline evidence");
-  console.log("    and the words \"not run on this setup\". The first live session is itself the check.");
+  console.log("  - This review is offline only. It does not check whether sessions have run or charges were made on this");
+  console.log("    setup. Each operation below is recorded with the offline check that covers it and those words.");
 
   const date = new Date().toISOString().slice(0, 10);
   const firstExchange = "History only: supervised exchange 2026-12-22, another Windows account, client 2.0.15, grok-4.7, reply AC_GROK_OK_01 (supervised-native.md)";
   const who = rehearsal ? "REHEARSAL " + date + ", no owner decision. " : "Owner in person " + date + ". ";
-  const unrun = " Not run on this setup (" + model + ").";
+  // The texts carry no model name, so their length is the same for every model. The record itself is bound to the model.
   const evidenceFor = (kind, op) => {
-    if (op === "billing") return who + "Accepts Provider Managed charges per turn and a resend after a dropped connection. No charge seen on this setup (" + model + ").";
+    if (op === "billing") return who + "Accepts Provider Managed charges per turn and a resend after a dropped connection. Charges not checked in this review.";
     const offline = KINDS[kind].offline[op];
     if (!offline) stop("the product asks for an operation this tool has no evidence for: " + op + ". Nothing was recorded.");
-    const text = who + (op === "collaboration" ? "Accepts agent-started paid turns. " : "") + "Offline: " + offline + "." + unrun;
-    return text;
+    return who + (op === "collaboration" ? "Accepts agent-started paid turns. " : "") + "Offline: " + offline + ". Live run not checked in this review.";
   };
   const reviews = [];
   for (const kind of kinds) {

@@ -123,19 +123,25 @@ test("the setup tool records the session types a person passes, and only those",
   assert.deepEqual(second.offered, ["owner", "coding", "collaboration"]);
 });
 
-test("what the setup tool records says what supports each operation and what has not been run", windows, (t) => {
+test("what the setup tool records says what supports each operation and what this review did not check", windows, (t) => {
   const f = setup(t);
-  // A model the supervised exchange never used.
-  const review = f.run(["review"], ["", "yes", "grok-test-model", "pass", "pass", "pass", "peers", "RECORD"]);
+  // A model the supervised exchange never used, with the longest name the product accepts.
+  const model = "grok-" + "x".repeat(35);
+  const review = f.run(["review"], ["", "yes", model, "pass", "pass", "pass", "peers", "RECORD"]);
   assert.equal(review.status, 0, review.stdout + review.stderr);
-  assert.match(review.stdout, /No exchange has been made with grok-test-model\./);
+  assert.ok(review.stdout.includes("No exchange has been made with " + model + "."));
   assert.match(review.stdout, /TO BE RECORDED AS A REHEARSAL/);
+  // The review says what it is, and does not describe the earlier exchange's account as this one.
+  assert.match(review.stdout, /This review is offline only\. It does not check whether sessions have run or charges were made/);
+  assert.equal(/your Cursor account|No session of these types has run|not yet run/i.test(review.stdout), false);
   const reports = f.reports();
   assert.deepEqual(reports.map((r) => r.mode).sort(), ["coding", "collaboration", "owner"]);
+  const suite = readFileSync(fileURLToPath(new URL("./grok-workbench-trial.test.ts", import.meta.url)), "utf8");
   for (const report of reports) {
-    // The reference to the earlier exchange is history: it names its own model and account, never this setup's.
+    assert.equal(report.release.model, model);
+    // The reference to the earlier exchange is history: it names its own model, never this setup's, and no account.
     assert.match(report.firstExchange, /^History only: .*another Windows account.*grok-4\.7/);
-    assert.equal(report.firstExchange.includes("grok-test-model"), false);
+    assert.equal(report.firstExchange.includes(model) || /your|account auth0/i.test(report.firstExchange), false);
     // Piped input is a rehearsal and is never recorded as a person's decision.
     assert.equal(report.reviewer, "rehearsal");
     const ops = Object.keys(report.results);
@@ -145,13 +151,30 @@ test("what the setup tool records says what supports each operation and what has
     for (const text of texts) {
       assert.match(text, /^REHEARSAL \d{4}-\d\d-\d\d, no owner decision\. /);
       assert.equal(text.includes("Owner in person"), false);
-      assert.ok(text.length <= 200);
-      assert.ok(text.includes("this setup (grok-test-model)."), text);
+      // The owner's prefix is shorter than the rehearsal's, and no text depends on the model's name.
+      assert.ok(text.length <= 200, text);
+      assert.equal(text.includes(model), false);
+      // Scoped to this review: no claim about what has or has not happened on the setup.
+      assert.equal(/not run on this setup|no charge seen/i.test(text), false);
     }
-    assert.match(report.results.billing.evidence, /Accepts Provider Managed charges per turn and a resend after a dropped connection\. No charge seen/);
-    for (const op of ops.filter((name) => name !== "billing")) assert.match(report.results[op].evidence, /Offline: .+\. Not run on this setup/);
-    if (report.mode === "collaboration") assert.match(report.results.collaboration.evidence, /Accepts agent-started paid turns\. Offline: Workbench peer test/);
+    assert.match(
+      report.results.billing.evidence,
+      /Accepts Provider Managed charges per turn and a resend after a dropped connection\. Charges not checked in this review\.$/,
+    );
+    for (const op of ops.filter((name) => name !== "billing"))
+      assert.match(report.results[op].evidence, /Offline: grok-workbench-trial\.test\.ts: .+\. Live run not checked in this review\.$/);
+    if (report.mode === "collaboration") assert.match(report.results.collaboration.evidence, /Accepts agent-started paid turns\. Offline: /);
+    // Stopping is recorded on a check that presses Stop during a turn, not on a declined card.
+    assert.match(report.results.cancel.evidence, /: Stop /);
   }
+  // The cited checks exist in the cited file.
+  for (const title of [
+    "offline follow-up uses one authenticated process across serial owner turns, cancellation and revocation",
+    "Stop during a running coding turn cancels it, and Stop while an edit waits settles the card",
+    "Stop while a peer's message waits for approval settles the card and sends nothing",
+    "a qualified peer round trip uses Messenger, owner approval, the real MCP relay and a synthetic recipient",
+  ])
+    assert.ok(suite.includes('test("' + title + '"'), title);
   // Agent-started turns need their own typed acceptance: without it collaboration is not recorded.
   const g = setup(t);
   const declined = g.run(["review", "collaboration"], [...start, "pass", "no", "RECORD"]);

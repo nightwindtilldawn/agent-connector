@@ -109,7 +109,7 @@ node experiments/grok-acp/grok-setup.mjs review
 
 **A person types the review.** Piped input is refused. Each session type needs a typed `pass`, collaboration also a typed `peers` for turns that approved agents start, and the sitting a final `RECORD`. The tool shows the account, route and expiry of the sign-in and nothing else of it. It selects no release, trusts nothing and changes no billing setting.
 
-**What is recorded says what it rests on.** Each operation gets its own text: the offline check that covers it, and the words "not run on this setup" with the model. Billing records the owner's acceptance of charges and resends and that no charge was seen. The supervised exchange is cited as history only, with its own Windows account and model. The tool prints every text before asking.
+**What is recorded says what it rests on.** Each operation gets its own text: the offline check in `test/grok-workbench-trial.test.ts` that covers it, and the words "Live run not checked in this review". Stopping rests on checks that press Stop during a turn and while a card waits. Billing records the owner's acceptance of charges and resends, and that charges were not checked. The review claims nothing about earlier use of the setup. The supervised exchange is cited as history only, with its own Windows account and model. The tool prints every text before asking.
 
 **While a review of the same setup is current, the product accepts further decisions only under its expiry.** The tool finds that review before asking anything and uses its expiry. With under 15 minutes left it stops and says when to run again.
 
