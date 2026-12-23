@@ -2379,6 +2379,7 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
           proposal TEXT NOT NULL CHECK (json_valid(proposal) AND json_type(proposal) = 'object' AND length(CAST(proposal AS BLOB)) <= 65536),
           workstream TEXT, -- once approved: the workstream its tasks were placed in
           tasks TEXT CHECK (tasks IS NULL OR (json_valid(tasks) AND json_type(tasks) = 'object')), -- once approved: plan key to task id
+          folder TEXT, -- in a run led for one workstream: the identity of the project folder the plan was written for
           proposed_at INTEGER NOT NULL, decided_at INTEGER,
           UNIQUE (run, revision),
           CHECK ((author = 'session') = (author_session IS NOT NULL)),
@@ -2403,9 +2404,17 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
           WHEN NEW.author = 'session' AND NOT EXISTS (SELECT 1 FROM team_runs r JOIN work_designations d ON d.id = r.leader
             WHERE r.id IS NEW.run AND r.leader IS NEW.author_designation AND d.state = 'live' AND d.session IS NEW.author_session)
           BEGIN SELECT RAISE(ABORT, 'A leader''s plan is written by the session whose live designation leads the run.'); END;
+        -- A designation for one workstream is made for one project folder. A plan records which: what a leader proposes,
+        -- the folder its designation was made for, and an edit, the folder of the revision it was made from. Recorded
+        -- with the plan because the designation can end, and be removed, before the owner decides.
+        CREATE TRIGGER team_plans_folder BEFORE INSERT ON team_plans
+          WHEN NEW.folder IS NOT CASE NEW.author
+            WHEN 'session' THEN (SELECT d.scope_identity FROM work_designations d WHERE d.id IS NEW.author_designation)
+            ELSE (SELECT p.folder FROM team_plans p WHERE p.run IS NEW.run ORDER BY p.revision DESC LIMIT 1) END
+          BEGIN SELECT RAISE(ABORT, 'A plan records the folder it was written for, and an edit keeps it.'); END;
         CREATE TRIGGER team_plans_final BEFORE UPDATE ON team_plans WHEN OLD.state <> 'proposed'
           BEGIN SELECT RAISE(ABORT, 'A decided plan revision never changes.'); END;
-        CREATE TRIGGER team_plans_fixed BEFORE UPDATE OF id, run, revision, author, author_session, author_designation, proposal, proposed_at ON team_plans
+        CREATE TRIGGER team_plans_fixed BEFORE UPDATE OF id, run, revision, author, author_session, author_designation, proposal, folder, proposed_at ON team_plans
           BEGIN SELECT RAISE(ABORT, 'What a plan revision proposed never changes.'); END;
         CREATE TRIGGER team_plans_approved_open BEFORE UPDATE OF state ON team_plans
           WHEN NEW.state = 'approved' AND NOT EXISTS (SELECT 1 FROM team_runs r WHERE r.id IS NEW.run AND r.state <> 'ended')

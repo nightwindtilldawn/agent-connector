@@ -220,7 +220,7 @@ const teamPlans = new TeamPlans(db, {
   // and the dispatcher's reading of the tools its agent's integration declares.
   review: () => workClaims.planReview(),
   offered: (agent, tool) => offeredTool(tools, integrations.get(agent), integrations.get(agent), tool),
-  delegate: (task, scope, at) => workClaims.delegateWithin(task, scope, at),
+  delegate: (task, scope, folder, at) => workClaims.delegateWithin(task, scope, folder, at),
   onChange: () => engine.emit("change"),
 });
 const workClaims = new WorkClaims(db, workingState, {

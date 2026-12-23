@@ -1265,8 +1265,8 @@ export class WorkClaims {
             : "not-usable";
         });
       },
-      delegable: (project) => {
-        const now = reading(() => this.delegable(project));
+      delegable: (project, folder) => {
+        const now = reading(() => this.delegable(project, folder));
         return "refused" in now ? { code: now.refused.code, message: now.refused.message } : null;
       },
       separate: (reviewer, worker, required) => {
@@ -1281,9 +1281,13 @@ export class WorkClaims {
    * task writes (work_events), the sightings its list_tasks leaves on its designations, and those it leaves in a
    * project with Team on, designated or not (team_sightings). The latest is the latest, whichever record holds it. Two
    * at the same moment can't be ordered, so the lower trust is taken. A session with no record is left out.
+   *
+   * Only what is within the retention these records are kept for: past it housekeeping removes some of them and keeps
+   * others (a write about a task stays with its task), so the latest that is left could be an older, higher reading.
    */
   private lastObserved(sessions: readonly string[]): Map<string, { trust: TrustLevel; at: number }> {
     const named = JSON.stringify(sessions);
+    const since = this.clock() - UNLINKED_RETENTION_MS;
     const latest = new Map<string, { trust: TrustLevel; at: number }>();
     // One pass over each record for all of them. In SQLite the other columns of a max() are those of the row it is in.
     for (const sql of [
@@ -1296,6 +1300,7 @@ export class WorkClaims {
     ])
       for (const r of this.rows<{ session: string; trust: string; at: number }>(sql, named)) {
         if (r.trust !== "verified" && r.trust !== "corroborated" && r.trust !== "routing") continue;
+        if (Number(r.at) <= since) continue;
         const known = latest.get(r.session);
         if (!known || r.at > known.at || (r.at === known.at && meetsTrust(known.trust, r.trust))) latest.set(r.session, { trust: r.trust, at: Number(r.at) });
       }
@@ -1317,22 +1322,31 @@ export class WorkClaims {
   }
 
   /**
-   * Whether a new task can be delegated to one of this project's workstreams now, and under which folder identity.
-   * Refused when the folder can't be verified, and when it isn't the one every live designation and delegated task of
-   * the project stands on: the next call that settles would then end them all, and suspend a task delegated a moment
-   * earlier with them (reconcileScopes).
+   * Whether a plan's new tasks can be delegated to one of this project's workstreams now, and under which folder
+   * identity: only the one the plan was written for (`folder`, recorded with the plan). It isn't told from the
+   * designations and tasks that stand now: once a call settles, reconcileScopes ends those of a replaced folder, and
+   * none is left to say which it was. Refused too when the folder can't be verified, and while any of them still
+   * stands on another folder: the next call that settles would end them all, and suspend a task delegated a moment
+   * earlier with them.
    */
-  private delegable(project: string): { identity: string } | { refused: ClaimError } {
+  private delegable(project: string, folder: string | null): { identity: string } | { refused: ClaimError } {
     const identity = this.identity(project);
     if (!identity)
       return {
         refused: new ClaimError("scope-unavailable", "Agent Connector can't verify this project's folder now, so the plan's tasks can't be delegated."),
       };
+    if (identity !== folder)
+      return {
+        refused: new ClaimError(
+          "project-replaced",
+          "This project's folder was replaced since this plan was written, so its tasks can't be delegated. Check the folder. To go on in it, decline this plan, designate the leader again, name it to lead the run, and have it propose another.",
+        ),
+      };
     if (this.scopeRoots().some((r) => r.project === project && r.identity !== identity))
       return {
         refused: new ClaimError(
           "project-replaced",
-          "This project's folder was replaced since its leader was designated for this workstream, so the plan's tasks can't be delegated. Check the folder, then designate the leader again.",
+          "This project's folder was replaced, and designations or delegated tasks made for the other folder still stand, so the plan's tasks can't be delegated now. Check the folder, then try again.",
         ),
       };
     return { identity };
@@ -1340,12 +1354,12 @@ export class WorkClaims {
 
   /**
    * Delegates a task a plan's approval has just created to the workstream its run is led for, inside that approval's
-   * transaction: the owner's own delegation (changeScope), under the project identity read now, which must be the one
-   * the run's leader was designated under. For src/team-plans.ts.
+   * transaction: the owner's own delegation (changeScope), under the project identity read now, which must be the
+   * folder the plan was written for. For src/team-plans.ts.
    */
-  delegateWithin(task: string, scope: string, at: number): void {
+  delegateWithin(task: string, scope: string, folder: string | null, at: number): void {
     if (!this.db.isTransaction) throw new Error("delegateWithin is called inside the approval's transaction.");
-    const now = this.delegable(this.state.task(task)?.project ?? "");
+    const now = this.delegable(this.state.task(task)?.project ?? "", folder);
     if ("refused" in now) throw now.refused;
     this.changeScope(task, scope, now.identity, "delegate", at);
   }
