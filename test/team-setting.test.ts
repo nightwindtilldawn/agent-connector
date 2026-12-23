@@ -195,9 +195,21 @@ test("upgrading a ledger from before Team keeps every project's settings and tri
   const keptTriggers = triggers(old);
   const keptRows = rows(old);
   assert.equal(Number((old.prepare("PRAGMA user_version").get() as { user_version: number }).user_version), TEAM.version - 1);
-  assert.deepEqual(migrate(old).includes(TEAM.version), true);
+  // This migration alone: the rows and every trigger are as they were, word for word.
+  assert.deepEqual(
+    migrate(
+      old,
+      MIGRATIONS.filter((m) => m.version <= TEAM.version),
+    ),
+    [TEAM.version],
+  );
   assert.deepEqual(rows(old), keptRows);
   assert.deepEqual(triggers(old), keptTriggers);
+  // And through every later migration: the rows stay, and no trigger the ledger had is changed or dropped.
+  migrate(old);
+  assert.deepEqual(rows(old), keptRows);
+  const later = new Map(triggers(old).map((t) => [t.name, t.sql]));
+  for (const t of keptTriggers) assert.equal(later.get(t.name), t.sql, t.name);
   assert.deepEqual(
     (old.prepare("SELECT project, team FROM work_project_settings ORDER BY project").all() as Array<{ project: string; team: string }>).map((r) => r.team),
     ["off", "off"],

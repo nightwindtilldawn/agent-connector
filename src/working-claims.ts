@@ -144,6 +144,12 @@ export interface ClaimDeps {
    * `unknown` is not a verdict. Without it no review is let through.
    */
   related?: (a: string, b: string) => "none" | "related" | "unknown";
+  /**
+   * Team runs (src/team-runs.ts), told inside this module's transaction when the owner replaces a designation, so a
+   * run it leads is handed to the new one in the same decision. Called with the designations about to end as
+   * replaced; its answer is called with the one that replaced them. Without it no run exists to tell.
+   */
+  team?: { replacing(designations: readonly string[]): (by: string, at: number) => void };
   /** Called after a committed change the board shows. */
   onChange?: () => void;
   clock?: () => number;
@@ -659,9 +665,10 @@ export class WorkClaims {
    * verdict is given or counted, and a proposal is confirmed, so every verdict's class follows the trust recorded
    * with it at once, and none is discarded.
    *
-   * The team setting (docs/adr/0007-team-coordination-loop.md) is one more word in the same decision. It is read by
-   * the Team milestones that follow; changing it here ends nothing, because nothing is built on it yet. `auto` is
-   * refused until a plan that starts without the owner's approval is built.
+   * The team setting (docs/adr/0007-team-coordination-loop.md) is one more word in the same decision. Turning it off,
+   * or turning the project Off, ends the project's run: storage ends it in the statement that records this decision,
+   * and the run carries the decision (migration 40, src/team-runs.ts). `auto` is refused until a plan that starts
+   * without the owner's approval is built.
    */
   setSettings(
     project: unknown,
@@ -1471,18 +1478,22 @@ export class WorkClaims {
       )
         throw new ClaimError("designated", "That session already has this role in this project.");
       const replaced: string[] = [];
-      if (template.exclusive)
-        for (const d of this.rows<DesignationRow>(
-          `SELECT d.* FROM work_designations d WHERE d.project = ? AND d.scope=? AND d.state = 'live'
+      const ending = template.exclusive
+        ? this.rows<DesignationRow>(
+            `SELECT d.* FROM work_designations d WHERE d.project = ? AND d.scope=? AND d.state = 'live'
              AND EXISTS (SELECT 1 FROM json_each(d.actions) held WHERE held.atom IN (SELECT atom FROM json_each(?)))
            ORDER BY d.created_at, d.id`,
-          project,
-          scope,
-          JSON.stringify(template.actions),
-        )) {
-          this.endDesignation(d, "replaced", { kind: "owner" }, at);
-          replaced.push(d.id);
-        }
+            project,
+            scope,
+            JSON.stringify(template.actions),
+          )
+        : [];
+      // A run one of them leads is read before they end, and handed to the new designation once it is made.
+      const handOver = ending.length ? this.deps.team?.replacing(ending.map((d) => d.id)) : undefined;
+      for (const d of ending) {
+        this.endDesignation(d, "replaced", { kind: "owner" }, at);
+        replaced.push(d.id);
+      }
       const id = randomUUID();
       this.db
         .prepare(
@@ -1504,6 +1515,7 @@ export class WorkClaims {
           evidence,
         );
       this.event({ kind: "owner" }, { action: "designate", outcome: "live", designation: id }, at);
+      handOver?.(id, at);
       return { state: "live", designation: id, replaced };
     });
   }

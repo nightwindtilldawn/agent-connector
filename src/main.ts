@@ -51,6 +51,7 @@ import { AgentTools, PROJECT_MEMORY_TOOLS, whoamiTool, type AgentTool, type Tool
 import { getRepliesTool, listSessionsTool, sendMessageTool } from "./messaging/messaging-tools.ts";
 import { prunePlanReports, publishPlanTool } from "./plan-reports.ts";
 import { Contact } from "./messaging/contact.ts";
+import { TeamRuns } from "./team-runs.ts";
 import { WorkClaims } from "./working-claims.ts";
 import { callerOf, workingStateTools } from "./working-claims-tools.ts";
 import { WorkGuidelines } from "./working-guidelines.ts";
@@ -62,6 +63,7 @@ import { sessionStanding, Workstreams } from "./workstreams.ts";
 import { checkouts } from "./workstream-checkouts.ts";
 import { logOnce } from "./log-once.ts";
 import { SessionView } from "./messaging/session-view.ts";
+import { exchangeBudget, sessionRate } from "./messaging/limiters.ts";
 import { Messenger } from "./messaging/messenger.ts";
 import { ensureAgentKey, rotateAgentKey } from "./messaging/agent-key.ts";
 import { ensureWorkbenchKey } from "./workbench-auth.ts";
@@ -135,7 +137,19 @@ if (!integrations.checksOwnership) throw new Error("Agent messaging needs the se
 const access = new AgentAccess(db);
 const projects = new Projects(db);
 const policy = new PolicyStore(config.dataDir);
-const messenger = new Messenger(db, integrations, { projects, access, policy: () => policy.get() });
+// Team runs (docs/team.md): the turn limit and the pauses join messaging's limiters, so a turn is reserved in the
+// transaction that allows a delivery. With no run and nothing paused, the limiter allows everything and writes nothing.
+const teamRuns = new TeamRuns(db, {
+  settings: (project) => workClaims.settings(project),
+  projectOf: (workspace) => projectOf(workspace),
+  onChange: () => engine.emit("change"),
+});
+const messenger = new Messenger(db, integrations, {
+  projects,
+  access,
+  policy: () => policy.get(),
+  limiters: (ledger, exchanges) => [exchangeBudget(exchanges), sessionRate(ledger), teamRuns.limiter],
+});
 // Tool readiness (src/messaging/readiness.ts): what relays report at startup, joined when asked with the declared
 // tools, the live grants and the access record. It is shown to the owner, to a session about itself and to a
 // session the owner designated to offer work. Nothing reads it to allow or refuse a call.
@@ -214,8 +228,11 @@ const workClaims = new WorkClaims(db, workingState, {
   // For a review: whether the reviewer owns, or works for, a session that held the task, as the ledger's session
   // hierarchy records it now. The same record messaging reads (src/messaging/integrations/index.ts).
   related: (a, b) => (sameGrokConversation(a, b) ? "related" : hierarchy(a, b)),
+  team: teamRuns,
   onChange: () => engine.emit("change"),
 });
+// A turn reserved by an engine that stopped before its handoff was recorded is settled from the journal.
+teamRuns.reconcile();
 // Guidelines: the owner's advice to the agents in a project (docs/working-state-teams.md §8). A store of its own:
 // the claims never read it, and list_tasks is given only a version number to show.
 const workGuidelines = new WorkGuidelines(db, { access, projectOf, onChange: () => engine.emit("change") });
@@ -256,6 +273,7 @@ setInterval(() => {
   readiness.sweep();
   bindLimiter.sweep();
   workClaims.sweep();
+  teamRuns.reconcile();
   workGuidelines.sweep();
   // A reservation holds only while its session could still claim: each pass reads that from the integrations.
   workClaims.sweepOffers().catch((error) => console.error(`[working-state] offers housekeeping failed: ${(error as Error).message}`));
@@ -344,6 +362,7 @@ const server = startServer({
   sessionMemory,
   workingState,
   workClaims,
+  teamRuns,
   workGuidelines,
   workstreams,
   workbenchKey: ensureWorkbenchKey(config.dataDir),

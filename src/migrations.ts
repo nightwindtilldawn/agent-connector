@@ -2114,6 +2114,149 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
       `);
     },
   },
+  {
+    version: 40,
+    description: "Team: runs, their tasks, the turns they used and the app-wide pause",
+    up(db) {
+      // docs/adr/0007-team-coordination-loop.md, "Runs, the turn limit and pausing" (src/team-runs.ts). Storage holds
+      // the rules whatever writes: one run that hasn't ended per project, a run made only where Team and agent claims
+      // are on and under a live designation of that project, an ended run that stays ended, a turn counted only for a
+      // running run while nothing is paused and never past the limit, and a run that ends in the statement that records
+      // the owner's decision to turn its project's Team setting or agent claims off.
+      db.exec(`
+        CREATE TABLE team_runs (
+          id TEXT PRIMARY KEY, project TEXT NOT NULL,
+          leader TEXT,                           -- the work_designations id that leads it now; NULL while it has none
+          leader_scope TEXT NOT NULL DEFAULT '', -- the scope it was started under ('' is the whole project): a later leader has the same
+          goal TEXT NOT NULL CHECK (length(goal) BETWEEN 1 AND 2000),
+          state TEXT NOT NULL CHECK (state IN ('running', 'paused', 'ended')),
+          reason TEXT CHECK (reason IS NULL OR reason IN ('completed', 'stopped', 'team-off', 'project-off')),
+          decision TEXT, -- the settings decision that ended it, if one did
+          turn_limit INTEGER NOT NULL CHECK (turn_limit BETWEEN 1 AND 1000),
+          turns_used INTEGER NOT NULL DEFAULT 0 CHECK (turns_used >= 0),
+          started_at INTEGER NOT NULL, paused_at INTEGER, ended_at INTEGER,
+          CHECK (turns_used <= turn_limit),
+          CHECK ((state = 'ended') = (reason IS NOT NULL)),
+          CHECK ((state = 'ended') = (ended_at IS NOT NULL)),
+          CHECK ((state = 'paused') = (paused_at IS NOT NULL)),
+          CHECK (decision IS NULL OR state = 'ended')
+        ) WITHOUT ROWID;
+        CREATE UNIQUE INDEX team_runs_one_open ON team_runs(project) WHERE state <> 'ended';
+        CREATE INDEX team_runs_leader ON team_runs(leader) WHERE leader IS NOT NULL;
+        CREATE TRIGGER team_runs_new BEFORE INSERT ON team_runs WHEN NEW.state IS NOT 'running' OR NEW.turns_used IS NOT 0
+          BEGIN SELECT RAISE(ABORT, 'A run is running, with no turn used, when it starts.'); END;
+        CREATE TRIGGER team_runs_team_on BEFORE INSERT ON team_runs
+          WHEN coalesce((SELECT team FROM work_project_settings WHERE project = NEW.project), 'off') = 'off'
+            OR coalesce((SELECT mode FROM work_project_settings WHERE project = NEW.project), 'off') = 'off'
+          BEGIN SELECT RAISE(ABORT, 'A run starts only in a project where Team and agent claims are on.'); END;
+        CREATE TRIGGER team_runs_led BEFORE INSERT ON team_runs
+          WHEN NOT EXISTS (SELECT 1 FROM work_designations d WHERE d.id IS NEW.leader AND d.project IS NEW.project AND d.scope IS NEW.leader_scope AND d.state = 'live')
+          BEGIN SELECT RAISE(ABORT, 'A run starts under a live designation of its own project.'); END;
+        CREATE TRIGGER team_runs_leader_live BEFORE UPDATE OF leader ON team_runs
+          WHEN NEW.leader IS NOT NULL AND NEW.leader IS NOT OLD.leader
+            AND NOT EXISTS (SELECT 1 FROM work_designations d WHERE d.id IS NEW.leader AND d.project IS NEW.project AND d.scope IS NEW.leader_scope AND d.state = 'live')
+          BEGIN SELECT RAISE(ABORT, 'A run is led by a live designation of its own project and scope.'); END;
+        -- Ended is final. A turn that was reserved before the end and then definitely refused is still given back.
+        CREATE TRIGGER team_runs_final BEFORE UPDATE ON team_runs
+          WHEN OLD.state = 'ended' AND (NEW.state IS NOT OLD.state OR NEW.reason IS NOT OLD.reason OR NEW.decision IS NOT OLD.decision
+            OR NEW.leader IS NOT OLD.leader OR NEW.turn_limit IS NOT OLD.turn_limit OR NEW.ended_at IS NOT OLD.ended_at
+            OR NEW.paused_at IS NOT OLD.paused_at OR NEW.turns_used > OLD.turns_used)
+          BEGIN SELECT RAISE(ABORT, 'An ended run stays ended.'); END;
+        CREATE TRIGGER team_runs_fixed BEFORE UPDATE OF id, project, leader_scope, goal, started_at ON team_runs
+          BEGIN SELECT RAISE(ABORT, 'A run''s identity never changes.'); END;
+        CREATE TRIGGER team_runs_kept BEFORE DELETE ON team_runs
+          BEGIN SELECT RAISE(ABORT, 'A run is kept.'); END;
+
+        -- What ends a run ends it in that cause's own statement: the owner's settings decision that turns Team or
+        -- agent claims off for its project. The run carries that decision, and its history says so.
+        CREATE TRIGGER team_runs_decision_off AFTER INSERT ON work_policy_decisions
+          WHEN NEW.new_mode = 'off' OR json_extract(NEW.changes, '$.team[1]') = 'off' BEGIN
+          INSERT INTO team_run_events(run, action, actor, detail, at)
+            SELECT id, 'end', 'owner', json_object('reason', CASE WHEN NEW.new_mode = 'off' THEN 'project-off' ELSE 'team-off' END, 'decision', NEW.id), NEW.at
+              FROM team_runs WHERE project = NEW.project AND state <> 'ended';
+          UPDATE team_runs SET state = 'ended', reason = CASE WHEN NEW.new_mode = 'off' THEN 'project-off' ELSE 'team-off' END,
+            decision = NEW.id, ended_at = NEW.at, paused_at = NULL
+          WHERE project = NEW.project AND state <> 'ended';
+        END;
+        -- A run whose leading designation ends has no leader, in the statement that ends the designation. The owner's
+        -- replacement names the new one in the same transaction (src/working-claims.ts, designate).
+        CREATE TRIGGER team_runs_leader_ended AFTER UPDATE OF state ON work_designations WHEN NEW.state = 'ended' BEGIN
+          UPDATE team_runs SET leader = NULL WHERE leader = NEW.id AND state <> 'ended';
+        END;
+
+        -- A run's tasks: the tasks its approved plan created (written from milestone 4). The Team rules apply to
+        -- these tasks and no others, and only at the revision the owner approved. A task belongs to at most one run.
+        CREATE TABLE team_run_tasks (
+          task TEXT PRIMARY KEY, run TEXT NOT NULL, key TEXT NOT NULL,
+          revision INTEGER NOT NULL CHECK (revision >= 1), -- the task's revision the owner approved
+          agent TEXT, reviewer TEXT,
+          needs_owner TEXT NOT NULL DEFAULT '[]' CHECK (json_type(needs_owner) = 'array'),
+          created_at INTEGER NOT NULL,
+          UNIQUE (run, key)
+        ) WITHOUT ROWID;
+        CREATE TRIGGER team_run_tasks_of_run BEFORE INSERT ON team_run_tasks
+          WHEN NOT EXISTS (SELECT 1 FROM team_runs r, work_tasks t WHERE r.id IS NEW.run AND r.state <> 'ended' AND t.id IS NEW.task
+            AND json_extract(t.body, '$.project') IS r.project AND t.revision IS NEW.revision)
+          BEGIN SELECT RAISE(ABORT, 'A run''s task is a task of the run''s own project at its current revision, added while the run hasn''t ended.'); END;
+        -- The approved revision only moves to the task's revision as it stands in that statement.
+        CREATE TRIGGER team_run_tasks_approved BEFORE UPDATE OF revision ON team_run_tasks
+          WHEN NEW.revision IS NOT OLD.revision AND NOT EXISTS (SELECT 1 FROM work_tasks t WHERE t.id IS NEW.task AND t.revision IS NEW.revision)
+          BEGIN SELECT RAISE(ABORT, 'A run''s task is approved at the revision the task has now.'); END;
+        CREATE TRIGGER team_run_tasks_fixed BEFORE UPDATE OF task, run, key, created_at ON team_run_tasks
+          BEGIN SELECT RAISE(ABORT, 'A run''s task stays with its run.'); END;
+        CREATE TRIGGER team_run_tasks_kept BEFORE DELETE ON team_run_tasks
+          BEGIN SELECT RAISE(ABORT, 'A run''s task is kept with its run.'); END;
+
+        -- Pause all, for the whole app: one row, so it survives a restart.
+        CREATE TABLE team_pause (
+          id INTEGER PRIMARY KEY CHECK (id = 1), paused INTEGER NOT NULL CHECK (paused IN (0, 1)), at INTEGER NOT NULL
+        );
+        INSERT INTO team_pause(id, paused, at) VALUES (1, 0, 0);
+        CREATE TRIGGER team_pause_kept BEFORE DELETE ON team_pause
+          BEGIN SELECT RAISE(ABORT, 'The pause record is kept.'); END;
+
+        -- One row per delivery that used a turn of a run, keyed by the messaging journal's id for that message, so
+        -- reserving, giving back and a restart each count once. The run's count follows these rows in the same
+        -- statement: a turn is never reserved for a run that isn't running, while everything is paused, or past the
+        -- limit (the count's own CHECK), and it is given back only from reserved.
+        CREATE TABLE team_turns (
+          message TEXT PRIMARY KEY, run TEXT NOT NULL,
+          state TEXT NOT NULL CHECK (state IN ('reserved', 'used', 'uncertain', 'returned')),
+          reserved_at INTEGER NOT NULL, settled_at INTEGER,
+          CHECK ((state = 'reserved') = (settled_at IS NULL))
+        ) WITHOUT ROWID;
+        CREATE INDEX team_turns_run ON team_turns(run, state);
+        CREATE TRIGGER team_turns_new BEFORE INSERT ON team_turns WHEN NEW.state IS NOT 'reserved'
+          BEGIN SELECT RAISE(ABORT, 'A turn is reserved when it is recorded.'); END;
+        CREATE TRIGGER team_turns_running BEFORE INSERT ON team_turns
+          WHEN NOT EXISTS (SELECT 1 FROM team_runs WHERE id IS NEW.run AND state = 'running') OR (SELECT paused FROM team_pause WHERE id = 1) = 1
+          BEGIN SELECT RAISE(ABORT, 'A turn is reserved only for a running run, while nothing is paused.'); END;
+        CREATE TRIGGER team_turns_counted AFTER INSERT ON team_turns
+          BEGIN UPDATE team_runs SET turns_used = turns_used + 1 WHERE id = NEW.run; END;
+        CREATE TRIGGER team_turns_moves BEFORE UPDATE OF state ON team_turns
+          WHEN NEW.state IS NOT OLD.state AND NOT (OLD.state = 'reserved' OR (OLD.state = 'uncertain' AND NEW.state = 'used'))
+          BEGIN SELECT RAISE(ABORT, 'A turn that was used or given back stays so.'); END;
+        CREATE TRIGGER team_turns_returned AFTER UPDATE OF state ON team_turns WHEN OLD.state = 'reserved' AND NEW.state = 'returned'
+          BEGIN UPDATE team_runs SET turns_used = turns_used - 1 WHERE id = NEW.run; END;
+        CREATE TRIGGER team_turns_fixed BEFORE UPDATE OF message, run, reserved_at ON team_turns
+          BEGIN SELECT RAISE(ABORT, 'A turn stays with its message and its run.'); END;
+        CREATE TRIGGER team_turns_kept BEFORE DELETE ON team_turns
+          BEGIN SELECT RAISE(ABORT, 'A turn''s record is kept.'); END;
+
+        -- What the owner and the engine did to a run, and each Pause all (run is NULL for those). Added to only: no
+        -- row is ever deleted, so the row number alone orders them and is never reused.
+        CREATE TABLE team_run_events (
+          seq INTEGER PRIMARY KEY, run TEXT, action TEXT NOT NULL, actor TEXT NOT NULL CHECK (actor IN ('owner', 'engine')),
+          detail TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(detail)), at INTEGER NOT NULL
+        );
+        CREATE INDEX team_run_events_run ON team_run_events(run, seq);
+        CREATE TRIGGER team_run_events_fixed BEFORE UPDATE ON team_run_events
+          BEGIN SELECT RAISE(ABORT, 'A run''s history is only added to.'); END;
+        CREATE TRIGGER team_run_events_kept BEFORE DELETE ON team_run_events
+          BEGIN SELECT RAISE(ABORT, 'A run''s history is kept.'); END;
+      `);
+    },
+  },
 ];
 
 /** The version this Agent Connector writes. */
