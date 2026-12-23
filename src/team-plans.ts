@@ -391,6 +391,11 @@ export interface TeamPlansDeps {
    * undoes the decision.
    */
   decided?: (decision: { run: string; plan: string; state: "approved" | "declined"; at: number }) => void;
+  /**
+   * Told inside the transaction in which the owner showed agents a workstream that was hidden: a run led for it alone
+   * can be asked for a plan again, though nothing about the run changed.
+   */
+  shown?: (shown: { workstream: string; at: number }) => void;
   /** Called after a committed change the owner's pages show. */
   onChange?: () => void;
   clock?: () => number;
@@ -645,6 +650,7 @@ export class TeamPlans {
       if (next.purpose !== (w.purpose ?? "") || next.hidden !== !!w.hidden) {
         this.note(w.id, next.purpose, next.hidden, at);
         this.changed = true;
+        if (w.hidden && !next.hidden) this.deps.shown?.({ workstream: w.id, at });
       }
       return { id: w.id, name: w.name, purpose: next.purpose, hiddenFromAgents: next.hidden };
     });
