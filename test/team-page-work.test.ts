@@ -20,6 +20,8 @@ import {
   criterionSaid,
   earlierVerdicts,
   foundLines,
+  fromRun,
+  inEarlier,
   leaderLabel,
   messagingOff,
   leaderChange,
@@ -27,6 +29,7 @@ import {
   notices,
   pageState,
   stoppedAs,
+  streamRows,
   taskActs,
   taskState,
   turnsCounted,
@@ -538,6 +541,173 @@ test("an uncertain wake-up of a run that ended is the owner's to dismiss where i
     assert.deepEqual(await act({ to: "wakes", change: { action: "dismiss", wake: wake.wake } }, ""), { ok: true });
     await s.world.wake();
     assert.deepEqual([uncertain(await s.page()), await row()], [[], "Sent, not read yet"]);
+  } finally {
+    await s.world.stop();
+  }
+});
+
+test("an uncertain wake-up is under Needs you however many newer ones there are, of this run or of an earlier one", async () => {
+  const s = await started("wake-many", one());
+  try {
+    s.world.takes("auth", "uncertain");
+    await s.world.wake();
+    const old = await s.answers();
+    const wake = old.wakes!.wakes.find((w) => w.state === "uncertain")!;
+    // The engine lists whatever is outstanding whatever its age, and the newest finished ones beside it.
+    const newer = Array.from({ length: 100 }, (_, i) => ({
+      ...wake,
+      id: `newer-${i}`,
+      state: "answered" as const,
+      createdAt: wake.createdAt + 1 + i,
+      settledAt: wake.createdAt + 2 + i,
+    }));
+    const uncertain = (data: TeamPageData) => needs(data, null).flatMap((n) => (n.kind === "wake" ? [n.wake] : []));
+    const mine = [...newer, wake].sort((a, b) => b.createdAt - a.createdAt);
+    assert.deepEqual(uncertain(await s.page({ answers: { ...old, wakes: { ...old.wakes!, wakes: mine }, projectWakes: mine } })), [wake.id]);
+    // It holds one of the run shown and was for another, which the run's own answer may say as well: it is one card.
+    const waiting = { ...wake, id: "waits", state: "waiting" as const, hold: "outstanding" as const, sentAt: null, messageId: null };
+    const others = [...newer, wake].map((w) => ({ ...w, run: "another-run" }));
+    for (const [wakes, projectWakes] of [
+      [[waiting], [waiting, ...others]],
+      [
+        [waiting, ...others],
+        [waiting, ...others],
+      ],
+      [[waiting, ...others], [waiting]],
+    ]) {
+      const data = await s.page({ answers: { ...old, wakes: { ...old.wakes!, wakes }, projectWakes } });
+      assert.deepEqual([uncertain(data), data.wakes!.map((w) => w.id)], [[wake.id], ["waits"]]);
+    }
+  } finally {
+    await s.world.stop();
+  }
+});
+
+/** Another run of the project, started once the one before has ended. */
+const next = (s: Awaited<ReturnType<typeof started>>, goal = "Write the help pages.") => s.world.runs.start(s.world.project, { goal, leader: s.leader });
+
+test("what waits in a run that ended stays with the owner once another run has started: it names its run, and is settled there", async () => {
+  const s = await started("earlier-late", one());
+  try {
+    const at = Date.now();
+    await s.propose("auth", "reset", await s.accept("auth", "reset"));
+    await s.world.turn("auth", at, "finished", [{ path: "src/reset.ts", status: "M" }]);
+    await s.review("reset", "approved");
+    assert.equal((await s.page()).run?.state, "ended");
+    // Another run is open when the turn is recorded.
+    const second = next(s);
+    assert.deepEqual(needs(await s.page(), null), []);
+    await s.world.turn("auth", at + 1, "finished", [{ path: "src/other.ts", status: "M" }]);
+    await s.world.housekeeping();
+    let data = await s.page();
+    assert.equal(data.run?.id, second.id);
+    const [need, ...others] = needs(data, null);
+    assert.deepEqual([need.kind, "task" in need && need.task, others.length], ["late", s.id("reset"), 0]);
+    assert.ok("earlier" in need && need.earlier === s.run.id, "it says which run it belongs to");
+    const its = inEarlier(data, need.earlier);
+    assert.match(fromRun(its.run!), /“Get login stable\.”/);
+    assert.match(foundLines(its, s.task(its, "reset")).join(" "), /^Codex · Auth's turn from .* changed src\/other\.ts\.$/);
+    assert.equal(s.label(its, "reset"), "Done, after its review");
+    // Its workstream lists it too, though the open run has no task there.
+    const lane = s.task(its, "reset").workstream;
+    assert.ok(lane !== null);
+    assert.deepEqual([needs(data, lane).length, streamRows(data).find((r) => r.id === lane)?.needs], [1, 1]);
+    // It stays once that second run has ended as well, and a third one is open.
+    s.world.runs.stop(second.id);
+    assert.deepEqual(needs(await s.page(), null), [need]);
+    next(s, "Tidy up.");
+    data = await s.page();
+    assert.deepEqual(needs(data, null), [need]);
+    const { mark } = inEarlier(data, s.run.id).taskStates![s.id("reset")];
+    assert.deepEqual(await s.press(inEarlier(data, s.run.id), "reset", "clear-mark"), [posted(RUNS, { action: "clear-mark", task: s.id("reset"), mark })]);
+    data = await s.page();
+    assert.deepEqual([needs(data, null), data.earlier], [[], []]);
+  } finally {
+    await s.world.stop();
+  }
+});
+
+test("every kind of thing that waits in a run that ended is listed the same before and after the next one starts, and only what a run could still do is not", async () => {
+  const s = await started("earlier-kinds", (key) => [
+    planTask("said", "Say what changed", { agent: key("auth"), reviewer: key("docs") }),
+    planTask("stuck", "Fix the reset email", { agent: key("mobile"), reviewer: key("docs") }),
+    planTask("wanted", "Keep people signed in"),
+    planTask("away", "Check the tablet layout", { dependencies: ["said"], agent: key("mobile") }),
+  ]);
+  try {
+    await s.propose("auth", "said", await s.accept("auth", "said"));
+    await s.world.call("mobile", "report_progress", { claim: await s.accept("mobile", "stuck"), progress: "blocked", blocker: "I need the key." });
+    s.world.runs.stop(s.run.id);
+    // A session asks for the task nobody was named for: with claims on Ask, that waits for the owner.
+    await s.world.call("docs", "claim_task", { task: s.id("wanted") });
+    const kinds = (data: TeamPageData) => needs(data, null).flatMap((n) => ("task" in n ? [[n.kind, n.task]] : []));
+    const ended = kinds(await s.page());
+    assert.deepEqual(ended, [
+      ["blocker", s.id("stuck")],
+      ["confirm", s.id("said")],
+      ["asks", s.id("wanted")],
+    ]);
+    next(s);
+    const data = await s.page();
+    assert.deepEqual(kinds(data), ended);
+    const its = inEarlier(data, s.run.id);
+    assert.deepEqual(whyYours(its, s.task(its, "said")), ["Its run has ended, so nothing completes it by itself. Confirm it or decline it in Plan."]);
+  } finally {
+    await s.world.stop();
+  }
+});
+
+test("a task the owner put on hold themselves doesn't wait for them in a run that ended", async () => {
+  const s = await started("earlier-held", one());
+  try {
+    s.world.runs.stop(s.run.id);
+    const { schema: _s, revision: was, createdAt: _c, updatedAt: _u, ...stored } = s.world.state.task(s.id("reset"))!;
+    s.world.state.update({ ...stored, status: "blocked", blocker: "Not before the holidays." }, was);
+    const kinds = async () => needs(await s.page(), null).flatMap((n) => ("task" in n ? [n.kind] : []));
+    assert.deepEqual(await kinds(), []);
+    next(s);
+    assert.deepEqual(await kinds(), []);
+  } finally {
+    await s.world.stop();
+  }
+});
+
+test("work a review sent back is its session's in a run that ended too: letting them go on leaves nothing for the owner", async () => {
+  const s = await started("earlier-sent-back", one());
+  try {
+    const claim = await s.accept("auth", "reset");
+    for (let i = 0; i < 2; i++) {
+      await s.propose("auth", "reset", claim);
+      await s.review("reset", "changes-requested");
+    }
+    s.world.runs.stop(s.run.id);
+    next(s);
+    const kinds = async () => needs(await s.page(), null).flatMap((n) => ("task" in n ? [n.kind] : []));
+    assert.deepEqual(await kinds(), ["disagreement"]);
+    const its = inEarlier(await s.page(), s.run.id);
+    assert.deepEqual(await act(taskActs(its, s.task(its, "reset")).find((a) => a.act === "clear-mark")!.action, ""), { ok: true });
+    assert.deepEqual(await kinds(), []);
+  } finally {
+    await s.world.stop();
+  }
+});
+
+test("a run with something that waits is answered however many runs came after it", async () => {
+  const s = await started("earlier-many", one());
+  try {
+    const at = Date.now();
+    await s.propose("auth", "reset", await s.accept("auth", "reset"));
+    await s.world.turn("auth", at, "finished", [{ path: "src/reset.ts", status: "M" }]);
+    await s.review("reset", "approved");
+    for (let i = 0; i < 60; i++) s.world.runs.stop(next(s, `Run ${i}`).id);
+    next(s);
+    assert.ok(!(await s.answers()).runs.runs.some((r) => r.id === s.run.id), "nothing waits in it, and it is older than what is listed");
+    await s.world.turn("auth", at + 1, "finished", [{ path: "src/other.ts", status: "M" }]);
+    await s.world.housekeeping();
+    assert.deepEqual(
+      needs(await s.page(), null).map((n) => [n.kind, "earlier" in n && n.earlier]),
+      [["late", s.run.id]],
+    );
   } finally {
     await s.world.stop();
   }

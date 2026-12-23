@@ -2,6 +2,7 @@
 // it becomes. The engine checks what it is sent and refuses it in its own words; what is checked here is only what
 // the form itself must not lose or send by accident. Pure functions, tested in test/team-plan-edit.test.ts.
 import { PLAN_SCHEMA, type PlanProposal, TEAM_LIMITS } from "../../src/api-types.ts";
+import { LOST } from "./team-pick.ts";
 
 /** One task in the form. `id` is the form's own, so renaming a key keeps what comes after it. */
 export interface TaskDraft {
@@ -13,20 +14,39 @@ export interface TaskDraft {
   criteria: string;
   /** The form ids of the tasks that must be done first. */
   after: string[];
-  /** A session's key, or "" for nobody. */
+  /** A session's key, "" for nobody, or LOST for a choice that is gone and has to be made again. */
   agent: string;
   reviewer: string;
   ownerOnly: boolean;
 }
 
 export interface PlanDraft {
-  /** An existing workstream's id, or "" for a new one. */
+  /** An existing workstream's id, "" for a new one, or LOST. */
   workstream: string;
   name: string;
   purpose: string;
   tasks: TaskDraft[];
   /** The number the next added task's form id takes. */
   next: number;
+}
+
+/** What can be chosen in the form now. `sessions` is null where they couldn't be read: none of them is gone then. */
+export interface Offered {
+  sessions: readonly string[] | null;
+  workstreams: readonly string[];
+}
+
+/** The draft with each choice that can't be made any more marked LOST, so it is neither shown as made nor saved. The same draft when there is none. */
+export function withoutGone(draft: PlanDraft, offered: Offered): PlanDraft {
+  const now = (value: string, options: readonly string[] | null) => (value === "" || value === LOST || !options || options.includes(value) ? value : LOST);
+  const next = {
+    ...draft,
+    workstream: now(draft.workstream, offered.workstreams),
+    tasks: draft.tasks.map((t) => ({ ...t, agent: now(t.agent, offered.sessions), reviewer: now(t.reviewer, offered.sessions) })),
+  };
+  return next.workstream === draft.workstream && next.tasks.every((t, i) => t.agent === draft.tasks[i].agent && t.reviewer === draft.tasks[i].reviewer)
+    ? draft
+    : next;
 }
 
 export function draftOf(proposal: PlanProposal): PlanDraft {
@@ -78,6 +98,7 @@ export function proposalOf(draft: PlanDraft): PlanProposal {
 /** What the form still needs before it can be saved, one line each. Anything else the engine refuses, it explains. */
 export function draftGaps(draft: PlanDraft): string[] {
   const out: string[] = [];
+  if (draft.workstream === LOST) out.push("Choose the workstream again.");
   if (!draft.workstream && !draft.name.trim()) out.push("Name the new workstream.");
   if (!draft.tasks.length) out.push("A plan needs at least one task.");
   const seen = new Set<string>();
@@ -86,6 +107,8 @@ export function draftGaps(draft: PlanDraft): string[] {
     if (!t.title.trim()) out.push(`${name} needs a title.`);
     if (!t.objective.trim()) out.push(`${name} needs an objective.`);
     if (!lines(t.criteria).length) out.push(`${name} needs at least one criterion.`);
+    if (t.agent === LOST) out.push(`${name} needs its worker chosen again.`);
+    if (t.reviewer === LOST) out.push(`${name} needs its reviewer chosen again.`);
     const key = t.key.trim();
     if (!key) out.push(`${name} needs a short name.`);
     else if (seen.has(key)) out.push(`Two tasks have the short name ${key}.`);

@@ -15,6 +15,7 @@ import type {
   NeedsOwnerReason,
   PlanProposal,
   ProgressReport,
+  RequestKind,
   TaskEvidence,
   TeamMode,
   TeamPlan,
@@ -42,6 +43,7 @@ export interface TeamRunsAnswer {
    * `planBlocked`: why no plan can be asked of the run's leader, or null. `planStalled`: the leader's session, when it
    * was asked for a plan twice and ended its turns without one, or null.
    */
+  /** Every run with something that waits for the owner is in it, however many came after. */
   runs: Array<
     TeamRun & {
       tasks: TeamRunTask[];
@@ -329,10 +331,12 @@ export type TeamEntry =
   /** Something Agent Connector did or recorded, in its own fixed words. */
   | { kind: "run"; id: string; at: number; event: RunEvent };
 
-/** A permission one of the run's sessions waits for, answered in that session's own conversation. */
+/** Something one of the run's sessions asks the owner, answered in that session's own conversation. */
 export interface TeamPermission {
   id: string;
   session: string;
+  /** What it asks: a permission, an answer to a question, or a decision on its own plan. */
+  kind: RequestKind;
   /** The tool's name, as the engine recorded it. */
   title: string;
 }
@@ -344,6 +348,17 @@ export interface TeamLoop {
   /** `title`: of the task waited on, which may be outside the run; null when the board doesn't have it. */
   steps: Array<{ session: string | null; task: string; waitsOn: string; title: string | null }>;
   cut: boolean;
+}
+
+/**
+ * A run of the project that ended with something in it that still waits for the owner: a change found after a task was
+ * done, work that was proposed, a session that is blocked. The next run changes nothing about it.
+ */
+export interface EarlierRun {
+  run: TeamRun;
+  /** All of its tasks, as `tasks` holds the shown run's, and as `taskStates` where each stands. */
+  tasks: TeamTask[];
+  states: Record<string, TeamTaskView> | null;
 }
 
 export interface TeamPageData {
@@ -378,6 +393,8 @@ export interface TeamPageData {
   card: PlanCard | null;
   /** The run's tasks, in the plan's order. */
   tasks: TeamTask[];
+  /** The project's other runs with something that waits for the owner, newest first. */
+  earlier: EarlierRun[];
   conversation: TeamEntry[];
   loops: TeamLoop[];
   /** There are more loops than the engine lists. */
@@ -390,8 +407,8 @@ export interface TeamPageData {
   taskStates: Record<string, TeamTaskView> | null;
   /** The run's wake-ups, newest first. */
   wakes: TeamWake[] | null;
-  /** Uncertain wake-ups of the project's earlier runs that hold one of the open run's: a session gets one at a time. */
-  earlierWakes: TeamWake[];
+  /** Uncertain wake-ups of other runs that hold one of the open run's, since a session gets one at a time, each with its run where that is this project's. */
+  earlierWakes: Array<TeamWake & { of: Pick<TeamRun, "goal" | "startedAt"> | null }>;
   /** Events that no waiting wake-up stands for yet, and the session each is for: null while the run has no leader. */
   unsent: TeamWakesAnswer["unsent"];
   /** The last turn of each of the run's sessions since it began. Null from an engine that doesn't answer it. */

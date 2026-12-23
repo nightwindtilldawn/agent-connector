@@ -8,9 +8,12 @@
 import { Fragment, type ReactNode, type RefObject, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { TEAM_DEFAULTS, TEAM_LIMITS } from "../../src/api-types.ts";
 import { composeTeam, type TeamContext } from "./team-compose.ts";
-import type { TeamAction, TeamPageData, TeamTask, TeamWorkstream } from "./team-contract.ts";
-import { act, loadTeam, SAMPLE_ONLY, sampleState, type TeamLoad, type TeamResult } from "./team-source.ts";
+import type { TeamAction, TeamPageData, TeamPermission, TeamTask, TeamWorkstream } from "./team-contract.ts";
+import { MOVED } from "./team-pick.ts";
+import { IDLE, oneAtATime, type Sending } from "./team-sending.ts";
+import { act, loadTeam, SAMPLE_ONLY, sampleState, type TeamLoad } from "./team-source.ts";
 import {
+  aboutTask,
   absentParts,
   asideAs,
   canReassign,
@@ -25,20 +28,25 @@ import {
   earlierVerdicts,
   type Filter,
   foundLines,
+  fromRun,
   heldFirst,
+  inEarlier,
   lastTurn,
   leaderChange,
   leaderChanged,
   leaderChoices,
+  leaderKey,
   leaderLabel,
   leaderMode,
   leaderState,
   loopLines,
+  marksOf,
   messagingOff,
   missingText,
   type Need,
   needs,
   needsOwner,
+  overwrites,
   notices,
   type PagePart,
   pageParts,
@@ -62,6 +70,7 @@ import {
   type TaskAct,
   taskActs,
   taskState,
+  taskNeeds,
   tasksIn,
   troubledTurns,
   turnEnding,
@@ -74,7 +83,7 @@ import {
 } from "./team-view.ts";
 import { confirmationNeed } from "./confirmation.ts";
 import { ReportView } from "./ReportView.tsx";
-import { Said, type Shared, useChoice, useUnsaved, Who } from "./TeamParts.tsx";
+import { PickSelect, PressButton, RefusedHere, Said, type Shared, usePick, useUnsaved, Who } from "./TeamParts.tsx";
 import { type PlanEdit, PlanView } from "./TeamPlan.tsx";
 import {
   Actions,
@@ -91,7 +100,6 @@ import {
   Notice,
   NumberField,
   Segmented,
-  Select,
   StatusItem,
   StatusList,
   TextArea,
@@ -136,11 +144,13 @@ export function TeamPage({ project, context, changes, hasTask, openTask, openSes
   const [load, show] = useState<TeamLoad>();
   const [filter, setFilter] = useState<Filter>(null);
   // The plan's edit is the project's own, or the sample's. The page opens on one that isn't saved: it was taken away with it open.
-  const [edit, keepEdit] = useUnsaved<PlanEdit>(`plan:${sampleState() === null ? project.id : "sample"}`);
+  const [edit, keepEdit, savedEdit] = useUnsaved<PlanEdit>(`plan:${sampleState() === null ? project.id : "sample"}`);
   const [tab, setTab] = useState<Tab>(edit ? "plan" : "talk");
   const [openTaskId, setOpenTaskId] = useState<string | null>(null);
-  const [busy, setBusy] = useState<string | null>(null);
-  const [result, setResult] = useState<{ id: string; outcome: TeamResult } | null>(null);
+  const [sending, setSending] = useState<Sending>(IDLE);
+  const [sender] = useState(() => oneAtATime(act, setSending));
+  // Where the reasons of changes that weren't made are shown now. One whose control is gone is said at the top instead.
+  const [placed, setPlaced] = useState<readonly string[]>([]);
   const [refresh] = useState(() => new EventTarget());
   const streamsLabel = useId();
   const leading = useRef<HTMLElement>(null);
@@ -162,19 +172,19 @@ export function TeamPage({ project, context, changes, hasTask, openTask, openSes
     };
   }, [changes, project.id, refresh]);
 
-  /** One change at a time. Whatever the answer, the page reads its data again: it shows what is true now. */
+  /** Whatever the answer, the page reads its data again: it shows what is true now. */
   const send = useCallback(
     async (id: string, action: TeamAction) => {
-      setBusy(id);
-      setResult(null);
-      const outcome = await act(action);
-      setBusy(null);
-      setResult({ id, outcome });
+      const done = await sender.press(id, action);
       refresh.dispatchEvent(new Event("change"));
-      return outcome.ok;
+      return done;
     },
-    [refresh],
+    [refresh, sender],
   );
+  const place = useCallback((id: string) => {
+    setPlaced((ids) => [...ids, id]);
+    return () => setPlaced((ids) => ids.toSpliced(ids.indexOf(id), 1));
+  }, []);
   const again = <Button onClick={() => refresh.dispatchEvent(new Event("change"))}>Try again</Button>;
 
   if (!load)
@@ -208,17 +218,19 @@ export function TeamPage({ project, context, changes, hasTask, openTask, openSes
   const shared: Shared = {
     data,
     send,
-    control: (id) => ({ busy: busy === id, disabled: busy !== null && busy !== id }),
+    control: (id) => ({ busy: sending.busy === id, disabled: sending.busy !== null && sending.busy !== id }),
     outcome: (id) =>
-      result?.id === id &&
-      !result.outcome.ok && (
-        <FieldMessage tone={result.outcome.message === SAMPLE_ONLY ? "info" : "danger"} urgent>
-          {result.outcome.message}
-        </FieldMessage>
-      ),
+      sending.refused
+        .filter((r) => r.id === id)
+        .map((r) => (
+          <RefusedHere key={r.id} id={id} info={r.message === SAMPLE_ONLY} place={place}>
+            {r.message}
+          </RefusedHere>
+        )),
   };
+  const unplaced = sending.refused.filter((r) => !placed.includes(r.id));
   const seeTask = (task: string) => {
-    const t = data.tasks.find((x) => x.id === task);
+    const t = [data, ...data.earlier].flatMap((of) => of.tasks).find((x) => x.id === task);
     if (t && shown !== null && t.workstream !== shown) setFilter(null);
     setOpenTaskId(task);
     setTab("tasks");
@@ -254,7 +266,7 @@ export function TeamPage({ project, context, changes, hasTask, openTask, openSes
           />
         </div>
         {tab === "talk" && <Conversation data={data} filter={shown} seeTask={seeTask} />}
-        {tab === "plan" && <PlanView {...shared} edit={edit ?? null} setEdit={(next) => keepEdit(next ?? undefined)} />}
+        {tab === "plan" && <PlanView {...shared} edit={edit ?? null} setEdit={(next) => keepEdit(next ?? undefined)} savedEdit={savedEdit} />}
         {tab === "tasks" && <Tasks {...shared} filter={shown} open={openTaskId} openTask={openTask} inPlan={inPlan} />}
         {tab === "talk" && data.leader && (
           <div className="team-reply">
@@ -279,6 +291,7 @@ export function TeamPage({ project, context, changes, hasTask, openTask, openSes
                 <NeedCard
                   key={n.id}
                   {...shared}
+                  data={"earlier" in n ? inEarlier(data, n.earlier) : data}
                   need={n}
                   seeTask={seeTask}
                   seePlan={() => setTab("plan")}
@@ -323,17 +336,39 @@ export function TeamPage({ project, context, changes, hasTask, openTask, openSes
           </Badge>
         </div>
         <Actions>
-          <Button
+          <PressButton
             variant={data.pausedAll ? "primary" : "secondary"}
             aria-pressed={data.pausedAll}
             {...shared.control("pause-all")}
-            onClick={() => send("pause-all", { to: "runs", change: { action: data.pausedAll ? "resume-all" : "pause-all" } })}
+            subject={data.pausedAll ? "resume-all" : "pause-all"}
+            onPress={() => send("pause-all", { to: "runs", change: { action: data.pausedAll ? "resume-all" : "pause-all" } })}
           >
             {data.pausedAll ? "Resume all" : "Pause all"}
-          </Button>
+          </PressButton>
         </Actions>
       </header>
       {shared.outcome("pause-all")}
+      {unplaced.length > 0 && (
+        <div className="team-refused">
+          {unplaced.map((r) => {
+            const task = aboutTask(data, r.action);
+            return (
+              <Notice
+                key={r.id}
+                tone={r.message === SAMPLE_ONLY ? "info" : "danger"}
+                title={task ? `Not done, for “${task}”` : "Your last change wasn't made"}
+                actions={
+                  <Button size="sm" onClick={() => sender.dismiss(r.id)}>
+                    OK
+                  </Button>
+                }
+              >
+                {r.message}
+              </Notice>
+            );
+          })}
+        </div>
+      )}
       {load.state === "sample" && (
         <Notice tone="warning" title="Nothing on this page is real" live={false}>
           It shows made-up data ({load.sample}), because its address asks for a sample. Your project isn't read, and nothing you press is sent.
@@ -377,9 +412,9 @@ function Leader({
   const choices = leaderChoices(data);
   // A choice made over one run and its leader is never applied to what came instead. Without one nobody is picked for
   // the owner: a run or a project that nobody leads waits for them to choose.
-  const [held, choose] = useChoice(`${runOpen(data) ? data.run?.id : ""}:${data.leader?.designation ?? ""}`);
-  const pick = held !== null && choices.includes(held) ? held : (data.leader?.session ?? "");
-  const change = pick ? leaderChange(data, pick) : null;
+  const stands = data.leader?.session ?? "";
+  const pick = usePick(`${runOpen(data) ? data.run?.id : ""}:${data.leader?.designation ?? ""}`, stands, data.candidates && choices);
+  const change = pick.value ? leaderChange(data, pick.value) : null;
   const lane = data.leader ? data.leader.scope : (data.runScope?.workstream ?? null);
   return (
     <section className="team-leader" aria-label="Leader" ref={section}>
@@ -397,22 +432,23 @@ function Leader({
       )}
       {choices.length > 0 && (
         <div className="ui-form-row">
-          <Select label={data.leader ? "Change leader" : "Choose a leader"} value={pick} onChange={(e) => choose(e.target.value)}>
-            {!pick && <option value="">Choose a session</option>}
-            {choices.map((c) => (
-              <option key={c} value={c}>
-                {sessionName(data, c)}
-              </option>
-            ))}
-          </Select>
-          <Button
+          <PickSelect
+            label={data.leader ? "Change leader" : "Choose a leader"}
+            pick={pick}
+            options={choices}
+            name={(c) => sessionName(data, c)}
+            none={pick.value || pick.dropped === "gone" ? undefined : "Choose a session"}
+            disabled={control("choose-leader").busy}
+          />
+          <PressButton
             variant={leader.state === "reappoint" || leader.state === "none" ? "primary" : "secondary"}
             {...control("choose-leader")}
             disabled={control("choose-leader").disabled || !change || change.label === null}
-            onClick={() => change && change.label !== null && send("choose-leader", change.action)}
+            subject={JSON.stringify(change)}
+            onPress={() => change && change.label !== null && send("choose-leader", change.action)}
           >
             {change?.label ?? "Make leader"}
-          </Button>
+          </PressButton>
         </div>
       )}
       {change?.label === null && <FieldMessage tone="info">{change.why}</FieldMessage>}
@@ -445,23 +481,28 @@ function WhatLeadersRead(shared: Shared) {
 
 function StreamNote({ stream, send, control, outcome }: Shared & { stream: TeamWorkstream }) {
   // Only what the owner touches here: the rest shows, and stays, as it is stored, whoever changes it meanwhile.
-  const [draft = {}, setDraft] = useUnsaved<StreamDraft>(`stream:${stream.id}`);
+  const [draft = {}, setDraft, saved] = useUnsaved<StreamDraft>(`stream:${stream.id}`);
   const change = describeChange(stream, draft);
   const id = `stream:${stream.id}`;
+  // While it is being saved the fields wait: what is shown is what is sent.
+  const { busy } = control(id);
   return (
     <Disclosure summary={stream.name} meta={stream.hiddenFromAgents ? "Hidden" : undefined}>
       <div className="ui-stack">
         <TextArea
           label="What it is for"
           rows={2}
+          disabled={busy}
           maxLength={TEAM_LIMITS.workstreamPurposeChars}
           value={draft.purpose ?? stream.purpose}
+          help={overwrites(stream, draft) ?? undefined}
           // One line, as the engine stores it.
-          onChange={(e) => setDraft({ ...draft, purpose: e.target.value.replace(/[\r\n]+/g, " ") })}
+          onChange={(e) => setDraft({ ...draft, purpose: e.target.value.replace(/[\r\n]+/g, " "), over: draft.over ?? stream.purpose })}
         />
         <Checkbox
           label="Hide from agents"
           help="No leader reads its name or this line."
+          disabled={busy}
           checked={draft.hidden ?? stream.hiddenFromAgents}
           onChange={(e) => setDraft({ ...draft, hidden: e.target.checked })}
         />
@@ -472,7 +513,7 @@ function StreamNote({ stream, send, control, outcome }: Shared & { stream: TeamW
             {...control(id)}
             disabled={control(id).disabled || !change}
             onClick={async () => {
-              if (change && (await send(id, { to: "plans", change }))) setDraft(undefined);
+              if (change && (await send(id, { to: "plans", change }))) saved(draft);
             }}
           >
             Save
@@ -618,15 +659,33 @@ function TaskActs({
 
 type TaskLinks = { openTask: (task: string) => void; inPlan: (task: string) => boolean };
 
-function Tasks({ filter, open, ...rest }: Shared & TaskLinks & { filter: Filter; open: string | null }) {
+export function Tasks({ filter, open, ...rest }: Shared & TaskLinks & { filter: Filter; open: string | null }) {
   const { data } = rest;
   const list = tasksIn(data, filter);
-  if (!list.length) return <EmptyState>{data.run ? "No tasks here yet. They are created when you approve a plan." : "No run yet, so no tasks."}</EmptyState>;
+  const rows = (of: TeamPageData, tasks: TeamTask[]) =>
+    tasks.map((t) => <TaskRow key={t.id + (open === t.id ? ":open" : "")} {...rest} data={of} task={t} open={open === t.id} />);
+  // Of a run that isn't shown, only what still waits for the owner.
+  const earlier = data.earlier.flatMap(({ run }) => {
+    const of = inEarlier(data, run.id);
+    const waiting = tasksIn(of, filter).filter((t) => taskNeeds(of, t).length);
+    return waiting.length ? [{ of, run, waiting }] : [];
+  });
   return (
     <div className="team-tasks">
-      <p className="ui-group-help">Each task with how it will be judged: what its worker reports, and what its latest review that counts found.</p>
-      {list.map((t) => (
-        <TaskRow key={t.id + (open === t.id ? ":open" : "")} {...rest} task={t} open={open === t.id} />
+      {list.length ? (
+        <>
+          <p className="ui-group-help">Each task with how it will be judged: what its worker reports, and what its latest review that counts found.</p>
+          {rows(data, list)}
+        </>
+      ) : (
+        <EmptyState>{data.run ? "No tasks here yet. They are created when you approve a plan." : "No run yet, so no tasks."}</EmptyState>
+      )}
+      {earlier.map(({ of, run, waiting }) => (
+        <section key={run.id} className="team-tasks" aria-label={fromRun(run)}>
+          <h3>{fromRun(run)}</h3>
+          <p className="ui-group-help">What still waits for you in it. The run shown now doesn't touch these tasks.</p>
+          {rows(of, waiting)}
+        </section>
       ))}
     </div>
   );
@@ -644,7 +703,7 @@ function TaskRow({ task, open, openTask, inPlan, ...shared }: Shared & TaskLinks
   // Where its latest work isn't from the session that has it now.
   const author = workOf(data, task)?.proposal?.by;
   // Its marks as they stand, then what else makes its proposed work the owner's.
-  const marks = task.needsOwner.map(needsOwner);
+  const marks = marksOf(data, task).map(needsOwner);
   const reasons = [...marks, ...whyYours(data, task).filter((why) => !marks.includes(why)), ...(stopped ? [stopped.says] : []), ...(aside ? [aside.says] : [])];
   return (
     <Disclosure
@@ -749,35 +808,27 @@ function TaskRow({ task, open, openTask, inPlan, ...shared }: Shared & TaskLinks
 
 /** Who the owner names to do a task and to review it. Naming a worker has the engine offer it the task. It gives neither a role. */
 function Named({ data, send, control, outcome, task }: Shared & { task: TeamTask }) {
-  // Each choice is over the name that stands: one changed elsewhere meanwhile is shown, and a choice over it is dropped.
-  const [agent, setAgent] = useChoice(`agent:${task.agent ?? ""}`);
-  const [reviewer, setReviewer] = useChoice(`reviewer:${task.reviewer ?? ""}`);
   const sessions = sessionChoices(data, task.agent, task.reviewer);
+  // Each choice is over the name that stands: one changed elsewhere meanwhile is shown, and a choice over it is dropped.
+  const agent = usePick(`agent:${task.agent ?? ""}`, task.agent ?? "", data.candidates && sessions);
+  const reviewer = usePick(`reviewer:${task.reviewer ?? ""}`, task.reviewer ?? "", data.candidates && sessions);
   const held = heldFirst(data, task);
   const row = (
     id: string,
     label: string,
-    value: string,
+    pick: typeof agent,
     now: string | null,
-    set: (session: string) => void,
     change: (session: string | null) => Extract<TeamAction, { to: "runs" }>["change"],
   ) => (
     <>
       <div className="ui-form-row">
-        <Select label={label} value={value} onChange={(e) => set(e.target.value)}>
-          <option value="">Nobody</option>
-          {sessions.map((s) => (
-            <option key={s} value={s}>
-              {sessionName(data, s)}
-            </option>
-          ))}
-        </Select>
+        <PickSelect label={label} pick={pick} options={sessions} name={(s) => sessionName(data, s)} none="Nobody" disabled={control(id).busy} />
         <Button
           size="sm"
           aria-label={`Save the ${label.toLowerCase()} of ${task.title}`}
           {...control(id)}
-          disabled={control(id).disabled || value === (now ?? "")}
-          onClick={() => send(id, { to: "runs", change: change(value || null) })}
+          disabled={control(id).disabled || pick.dropped === "gone" || pick.value === (now ?? "")}
+          onClick={() => send(id, { to: "runs", change: change(pick.value || null) })}
         >
           Save
         </Button>
@@ -791,13 +842,9 @@ function Named({ data, send, control, outcome, task }: Shared & { task: TeamTask
         {held ? (
           <FieldMessage tone="info">{held}</FieldMessage>
         ) : (
-          row(`agent:${task.id}`, "Worker", agent ?? task.agent ?? "", task.agent, setAgent, (s) => ({ action: "set-agent", task: task.id, agent: s }))
+          row(`agent:${task.id}`, "Worker", agent, task.agent, (s) => ({ action: "set-agent", task: task.id, agent: s }))
         )}
-        {row(`reviewer:${task.id}`, "Reviewer", reviewer ?? task.reviewer ?? "", task.reviewer, setReviewer, (s) => ({
-          action: "set-reviewer",
-          task: task.id,
-          reviewer: s,
-        }))}
+        {row(`reviewer:${task.id}`, "Reviewer", reviewer, task.reviewer, (s) => ({ action: "set-reviewer", task: task.id, reviewer: s }))}
         {!held && <p className="team-meta">A worker you name is offered the task once it can start, and claims it at once by accepting.</p>}
         <p className="team-meta">Naming a reviewer gives it no role: a session reviews only with the reviewer's role in this project.</p>
       </div>
@@ -807,7 +854,14 @@ function Named({ data, send, control, outcome, task }: Shared & { task: TeamTask
 
 // ---- what needs the owner ----
 
-function NeedCard({
+/** What a session asks, by the engine's word for it. */
+const ASKS: Record<TeamPermission["kind"], { title: string; badge: string; about: (p: TeamPermission) => string }> = {
+  permission: { title: "A session asks permission", badge: "Permission", about: (p) => `your answer about ${p.title}` },
+  question: { title: "A session asks you something", badge: "Question", about: () => "your answer to its question" },
+  plan: { title: "A session shows you its own plan", badge: "Its plan", about: () => "your decision on it" },
+};
+
+export function NeedCard({
   need,
   seeTask,
   seePlan,
@@ -827,7 +881,9 @@ function NeedCard({
     openSession?: (session: string) => void;
   }) {
   const { data, send, control, outcome } = shared;
-  const where = need.workstream === null ? "All workstreams" : streamName(data, need.workstream);
+  const stream = need.workstream === null ? "All workstreams" : streamName(data, need.workstream);
+  // The data is its own run's: which one that is, where it isn't the one shown.
+  const where = "earlier" in need && need.earlier && data.run ? `${fromRun(data.run)} · ${stream}` : stream;
   if (need.kind === "messaging")
     return (
       <Card title="Agent messaging is off" status={<Badge tone="warning">Nothing is sent</Badge>}>
@@ -841,19 +897,20 @@ function NeedCard({
       </Card>
     );
   if (need.kind === "hidden") {
-    const stream = need.workstream;
+    const hidden = need.workstream;
     return (
       <Card title="The leader can't propose a plan" status={<Badge tone="warning">Hidden</Badge>}>
         <CardHelp>{data.planBlocked}</CardHelp>
-        {stream !== null && (
+        {hidden !== null && (
           <Actions>
-            <Button
+            <PressButton
               variant="primary"
               {...control(need.id)}
-              onClick={() => send(need.id, { to: "plans", change: { action: "describe-workstream", workstream: stream, hideFromAgents: false } })}
+              subject={hidden}
+              onPress={() => send(need.id, { to: "plans", change: { action: "describe-workstream", workstream: hidden, hideFromAgents: false } })}
             >
-              Show {partName(data, stream)} to agents
-            </Button>
+              Show {partName(data, hidden)} to agents
+            </PressButton>
           </Actions>
         )}
         {outcome(need.id)}
@@ -889,9 +946,9 @@ function NeedCard({
         {again && again.label === null && <CardHelp>{again.why}</CardHelp>}
         <Actions>
           {again && again.label !== null && (
-            <Button variant="primary" {...control(need.id)} onClick={() => send(need.id, again.action)}>
+            <PressButton variant="primary" {...control(need.id)} subject={JSON.stringify(again.action)} onPress={() => send(need.id, again.action)}>
               {again.label}
-            </Button>
+            </PressButton>
           )}
           {leaderChoices(data).length > 0 && (
             <Button size="sm" onClick={seeLeader}>
@@ -926,10 +983,11 @@ function NeedCard({
   if (need.kind === "permission") {
     const p = data.permissions.find((x) => x.id === need.permission);
     if (!p) return null;
+    const { title, badge, about } = ASKS[p.kind] ?? ASKS.permission;
     return (
-      <Card title="A session asks permission" status={<Badge tone="warning">Permission</Badge>}>
+      <Card title={title} status={<Badge tone="warning">{badge}</Badge>}>
         <CardHelp>
-          {where} · {sessionName(data, p.session)} waits for your answer about {p.title}.
+          {where} · {sessionName(data, p.session)} waits for {about(p)}.
         </CardHelp>
         <CardHelp>Answer it in that session's own conversation, where you can see what it asks.</CardHelp>
         {openSession && (
@@ -964,12 +1022,12 @@ function NeedCard({
     return (
       <Card title="A wake-up may not have arrived" status={<Badge tone="warning">Uncertain</Badge>}>
         <CardHelp>
-          {earlier ? "An earlier run" : where} · To {sessionName(data, w.recipient)}, {wakeFor(w)}
+          {earlier ? (earlier.of ? fromRun(earlier.of) : "Another run") : where} · To {sessionName(data, w.recipient)}, {wakeFor(w)}
           {w.sentAt ? `, sent at ${clock(w.sentAt)}` : ""}.
         </CardHelp>
         <CardHelp>
           {earlier
-            ? "It was for a run that has ended. Until that session reads its tasks, or you dismiss this one, this run's wake-ups to it wait."
+            ? "It was for another run. Until that session reads its tasks, or you dismiss this one, this run's wake-ups to it wait."
             : "Its session may be working on it. Until that session reads its tasks, or you dismiss this one, later wake-ups to it wait. Dismissing it sends a new one for whatever still needs that session, and that counts as another turn."}
         </CardHelp>
         <Actions>
@@ -1118,17 +1176,17 @@ function NeedCard({
 
 const LIMIT_MAX = 1000;
 
-function RunStatus({ openMessaging, ...shared }: Shared & { openMessaging: () => void }) {
+export function RunStatus({ openMessaging, ...shared }: Shared & { openMessaging: () => void }) {
   const { data, send, control, outcome } = shared;
   const run = data.run;
   const meter = runMeter(data);
   const live = runOpen(data);
   // A limit typed for one run, over the limit it had, is never set on another or over a newer one.
-  const [limit, setLimit] = useChoice(`${run?.id}:${run?.turnLimit}`);
+  const limit = usePick(`${run?.id}:${run?.turnLimit}`, String(run?.turnLimit ?? ""), null);
   const { turns, more } = troubledTurns(data);
   const wakes = wakeRows(data);
   const absent = absentParts(data);
-  const wanted = limit === null ? (run?.turnLimit ?? 0) : Number(limit);
+  const wanted = Number(limit.value);
   const least = Math.max(1, run?.turnsUsed ?? 1);
   return (
     <section className="team-run" aria-label="Run status">
@@ -1151,26 +1209,33 @@ function RunStatus({ openMessaging, ...shared }: Shared & { openMessaging: () =>
               unit="turns"
               min={least}
               max={LIMIT_MAX}
-              value={limit ?? String(run.turnLimit)}
-              onChange={(e) => setLimit(e.target.value)}
+              value={limit.value}
+              help={limit.dropped ? MOVED : undefined}
+              disabled={control("limit").busy}
+              onChange={(e) => limit.choose(e.target.value)}
             />
             <Button
               {...control("limit")}
               disabled={control("limit").disabled || !Number.isInteger(wanted) || wanted < least || wanted > LIMIT_MAX || wanted === run.turnLimit}
-              onClick={() => send("limit", { to: "runs", change: { action: "limit", run: run.id, turnLimit: wanted } })}
+              onClick={() => {
+                // As the engine will hold it, so that the new limit is known for the one that was set here.
+                limit.choose(String(wanted));
+                send("limit", { to: "runs", change: { action: "limit", run: run.id, turnLimit: wanted } });
+              }}
             >
               Set limit
             </Button>
           </div>
           {outcome("limit")}
           <Actions>
-            <Button
+            <PressButton
               {...control("run")}
-              onClick={() => send("run", { to: "runs", change: { action: run.state === "paused" ? "resume" : "pause", run: run.id } })}
+              subject={`${run.id}:${run.state}`}
+              onPress={() => send("run", { to: "runs", change: { action: run.state === "paused" ? "resume" : "pause", run: run.id } })}
               variant={run.state === "paused" ? "primary" : "secondary"}
             >
               {run.state === "paused" ? "Resume this run" : "Pause this run"}
-            </Button>
+            </PressButton>
             <Confirm
               label="Stop run"
               subject={run.id}
@@ -1226,12 +1291,14 @@ function RunStatus({ openMessaging, ...shared }: Shared & { openMessaging: () =>
 function StartRun({ data, send, control, outcome, openMessaging }: Shared & { openMessaging: () => void }) {
   const off = messagingOff(data);
   const { leaders, why } = startLeaders(data);
-  const [goal = "", setGoal] = useUnsaved<string>(`goal:${data.project}`);
+  const [goal = "", setGoal, savedGoal] = useUnsaved<string>(`goal:${data.project}`);
   const [limit, setLimit] = useState(String(TEAM_DEFAULTS.turnLimit));
-  const [chosen, choose] = useState("");
-  // One the owner chose that can't lead any more isn't swapped for another behind their back.
-  const leader = chosen ? leaders.find((l) => l.designation === chosen) : leaders[0];
-  const lost = chosen !== "" && !leader && leaders.length > 0;
+  const keys = [...new Set(leaders.map(leaderKey))];
+  const pick = usePick(data.project, "", keys);
+  // The first one shown is a choice as well: it isn't swapped for another behind the owner's back.
+  if (!pick.value && !pick.dropped && keys.length) pick.choose(keys[0]);
+  const leader = leaders.find((l) => leaderKey(l) === pick.value);
+  const { busy } = control("start");
   const wanted = Number(limit);
   const valid = Number.isInteger(wanted) && wanted >= 1 && wanted <= LIMIT_MAX;
   const closed = leader && sessionOf(data, leader.session)?.open !== true;
@@ -1241,24 +1308,13 @@ function StartRun({ data, send, control, outcome, openMessaging }: Shared & { op
         label={data.run ? "Start another run" : "Start a run"}
         help="The goal, in your words. The leader reads it."
         rows={3}
+        disabled={busy}
         maxLength={TEAM_LIMITS.goalChars}
         value={goal}
         onChange={(e) => setGoal(e.target.value)}
       />
       {leaders.length > 0 && (
-        <Select
-          label="Leader"
-          value={leader?.designation ?? ""}
-          error={lost ? "The leader you chose can't lead a run now. Choose again." : undefined}
-          onChange={(e) => choose(e.target.value)}
-        >
-          {!leader && <option value="">Choose a leader</option>}
-          {leaders.map((l) => (
-            <option key={l.designation} value={l.designation}>
-              {leaderLabel(data, l)}
-            </option>
-          ))}
-        </Select>
+        <PickSelect label="Leader" pick={pick} options={keys} name={(k) => leaderLabel(data, leaders.find((l) => leaderKey(l) === k)!)} disabled={busy} />
       )}
       {off && (
         <Notice
@@ -1274,7 +1330,7 @@ function StartRun({ data, send, control, outcome, openMessaging }: Shared & { op
         </Notice>
       )}
       <div className="ui-form-row">
-        <NumberField label="Turn limit" unit="turns" min={1} max={LIMIT_MAX} value={limit} onChange={(e) => setLimit(e.target.value)} />
+        <NumberField label="Turn limit" unit="turns" min={1} max={LIMIT_MAX} value={limit} disabled={busy} onChange={(e) => setLimit(e.target.value)} />
         <Button
           variant="primary"
           {...control("start")}
@@ -1287,7 +1343,7 @@ function StartRun({ data, send, control, outcome, openMessaging }: Shared & { op
                 change: { action: "start", project: data.project, goal: goal.trim(), leader: leader.designation, turnLimit: wanted },
               }))
             )
-              setGoal(undefined);
+              savedGoal(goal);
           }}
         >
           Start run

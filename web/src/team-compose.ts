@@ -16,16 +16,18 @@ import type {
   RequestView,
   ReviewView,
   TaskEvidence,
+  TeamRunTask,
   TeamTaskView,
 } from "../../src/api-types.ts";
 import type { ConversationItem } from "./api.ts";
 import { reportTarget } from "./report-view.ts";
 import { rolesFor } from "./roles-view.ts";
-import { teamShown } from "./team-view.ts";
+import { taskNeeds, teamShown } from "./team-view.ts";
 import { transcriptFrame } from "./transcriptFrame.ts";
 import type {
   CriterionClaim,
   CriterionFinding,
+  EarlierRun,
   TeamAnswers,
   TeamCriterion,
   TeamEntry,
@@ -36,6 +38,7 @@ import type {
   TeamTask,
   UpdateReport,
 } from "./team-contract.ts";
+import { unanswered } from "./waiting.ts";
 
 /** What the workbench gives the page beside the page's own reads. */
 export interface TeamContext {
@@ -45,8 +48,8 @@ export interface TeamContext {
   sessions: ReadonlyArray<{ key: string; agent: string; title: string | null; state: LiveState; working: boolean }>;
   /** The workstream each task is placed in by the owner, by task id. A task without a placement isn't in it. */
   placed: ReadonlyMap<string, string>;
-  /** Permission requests waiting for the owner, whatever session asks. */
-  requests: ReadonlyArray<Pick<RequestView, "id" | "agent" | "sessionId" | "toolName">>;
+  /** What sessions ask the owner, whatever session asks, answered or not. */
+  requests: ReadonlyArray<Pick<RequestView, "id" | "agent" | "sessionId" | "kind" | "toolName" | "delivery">>;
   agentName: (agent: string) => string;
 }
 
@@ -249,9 +252,6 @@ export function composeTeam(answers: TeamAnswers, context: TeamContext, now = Da
     const placed = context.placed.get(task);
     return answers.workstreams.some((w) => w.id === placed) ? (placed ?? null) : null;
   };
-  // Where the engine acts on a task by the run's rules, its mark says whether two reviews disagree with the work: the
-  // reviews themselves still do after the owner has settled it.
-  const works = new Map((run?.work ?? []).map((w) => [w.task, w]));
   /** What a task's buttons act on, and what the card says of it: one answer's word for all of it. */
   const standing = (t: BoardTask | undefined, w: TeamTaskView | undefined): Pick<TeamTask, "column" | "holder" | "blocker" | "proposal" | "criteria"> => {
     if (!w)
@@ -283,9 +283,8 @@ export function composeTeam(answers: TeamAnswers, context: TeamContext, now = Da
       criteria: rubricOf(t, w),
     };
   };
-  const tasks = (run?.tasks ?? []).map((rt): TeamTask => {
+  const taskOf = (rt: TeamRunTask, w: TeamTaskView | undefined): TeamTask => {
     const t = byId.get(rt.task);
-    const w = works.get(rt.task);
     const part = board.roleScopes?.tasks.find((p) => p.task === rt.task);
     return {
       ...standing(t, w),
@@ -309,10 +308,29 @@ export function composeTeam(answers: TeamAnswers, context: TeamContext, now = Da
           ? null
           : part?.verified !== false && live.some(({ d, scope }) => d.session === rt.reviewer && grants(d, REVIEW) && scope === (part?.scope ?? null)),
       needsOwner: rt.needsOwner,
-      disagreement: rt.needsOwner.includes("disagreement") || (!w?.applies && !!t?.reviewDisagreement),
+      // The run's mark says whether two reviews disagree with the work: the reviews themselves still do after the owner
+      // has settled it. The board's word is for an engine that doesn't say where a run's tasks stand.
+      disagreement: rt.needsOwner.includes("disagreement") || (!w && !!t?.reviewDisagreement),
       asks: t ? t.requests.length + t.offers.filter((o) => o.state === "held").length : 0,
     };
+  };
+  type RunAnswer = TeamAnswers["runs"]["runs"][number];
+  const tasksOf = (of: RunAnswer) =>
+    of.tasks.map((rt) =>
+      taskOf(
+        rt,
+        of.work?.find((w) => w.task === rt.task),
+      ),
+    );
+  const statesOf = (of: RunAnswer) => (of.work ? Object.fromEntries(of.work.map((w) => [w.task, w])) : null);
+  const tasks = run ? tasksOf(run) : [];
+  // The page shows one run. What the owner has to settle in another is theirs all the same, and nothing else says so.
+  const others = answers.runs.runs.filter((r) => {
+    if (r === run) return false;
+    const of = { run: r, taskStates: statesOf(r), sessions: [], workstreams: [] };
+    return tasksOf(r).some((t) => taskNeeds(of, t).length > 0);
   });
+  const earlier = others.map((r): EarlierRun => ({ run: r, tasks: tasksOf(r), states: statesOf(r) }));
 
   // ---- the conversation ----
   const conversation: TeamEntry[] = [];
@@ -379,12 +397,14 @@ export function composeTeam(answers: TeamAnswers, context: TeamContext, now = Da
     if (p.author !== "owner") named.add(p.author.session);
     for (const t of p.proposal.tasks) for (const s of [t.agent, t.reviewer]) if (s) named.add(s);
   }
-  for (const t of tasks) for (const s of [t.agent, t.reviewer, t.holder]) if (s) named.add(s);
+  for (const t of [tasks, ...earlier.map((e) => e.tasks)].flat()) for (const s of [t.agent, t.reviewer, t.holder]) if (s) named.add(s);
   for (const e of conversation) for (const s of ["session" in e && e.session, "to" in e && e.to, "of" in e && e.of]) if (s) named.add(s);
   for (const l of loops) for (const s of l.steps) if (s.session) named.add(s.session);
-  for (const w of answers.wakes?.wakes ?? []) for (const s of [w.recipient, w.heldBy]) if (s) named.add(s);
+  // The engine may answer a run's wake-ups with those of another run that hold one of them: they are told apart by their run.
+  const wakes = (answers.wakes?.wakes ?? []).filter((w) => w.run === run?.id);
+  for (const w of wakes) for (const s of [w.recipient, w.heldBy]) if (s) named.add(s);
   for (const u of answers.wakes?.unsent ?? []) if (u.recipient) named.add(u.recipient);
-  for (const w of run?.work ?? [])
+  for (const w of [run, ...others].flatMap((r) => r?.work ?? []))
     for (const s of [
       w.offer?.to,
       w.claim?.session,
@@ -417,9 +437,13 @@ export function composeTeam(answers: TeamAnswers, context: TeamContext, now = Da
   // Whose deliveries matter here: the open run's sessions, or without one those that could be in the next.
   // Whoever something of this run waits to be sent to: an earlier run's uncertain wake-up to one of them holds it.
   const held = new Set([
-    ...(answers.wakes?.wakes ?? []).filter((w) => w.state === "waiting").map((w) => w.recipient),
+    ...wakes.filter((w) => w.state === "waiting").map((w) => w.recipient),
     ...(answers.wakes?.unsent ?? []).flatMap((u) => u.recipient ?? []),
   ]);
+  const elsewhere = new Map([...(answers.wakes?.wakes ?? []), ...answers.projectWakes].filter((w) => w.run !== run?.id).map((w) => [w.id, w]));
+  const earlierWakes = [...elsewhere.values()]
+    .filter((w) => w.state === "uncertain" && w.settledAt === null && held.has(w.recipient))
+    .map((w) => ({ ...w, of: answers.runs.runs.find((r) => r.id === w.run) ?? null }));
   const agents = new Set((open ? [...inRun] : (answers.candidates ?? []).map((c) => c.session)).map((key) => sessions.find((s) => s.session === key)?.agent));
 
   return {
@@ -448,15 +472,16 @@ export function composeTeam(answers: TeamAnswers, context: TeamContext, now = Da
     plans,
     card,
     tasks,
+    earlier,
     conversation,
     loops,
     moreLoops: board.waitingLoopsMore === true,
-    permissions: context.requests
-      .map((r) => ({ id: r.id, session: `${r.agent}:${r.sessionId}`, title: r.toolName }))
+    permissions: unanswered(context.requests)
+      .map((r) => ({ id: r.id, session: `${r.agent}:${r.sessionId}`, kind: r.kind, title: r.toolName }))
       .filter((r) => open && inRun.has(r.session)),
-    taskStates: !run ? {} : run.work ? Object.fromEntries(run.work.map((w) => [w.task, w])) : null,
-    wakes: answers.wakes?.wakes ?? null,
-    earlierWakes: answers.projectWakes.filter((w) => w.run !== run?.id && w.state === "uncertain" && w.settledAt === null && held.has(w.recipient)),
+    taskStates: run ? statesOf(run) : {},
+    wakes: answers.wakes && wakes,
+    earlierWakes,
     unsent: answers.wakes?.unsent ?? [],
     messaging: answers.messaging,
     turns: run ? (run.turns ?? null) : [],

@@ -16,9 +16,11 @@ import type {
 } from "../../src/api-types.ts";
 import { shortIds } from "./short-ids.ts";
 import { counted } from "./taskForms.ts";
+import type { Offered } from "./team-plan-edit.ts";
 import type {
   CriterionClaim,
   CriterionFinding,
+  EarlierRun,
   PlanSessionFacts,
   TeamAction,
   TeamCriterion,
@@ -45,7 +47,46 @@ export const teamShown = (settings: Pick<ProjectWorkSettings, "team"> | undefine
 /** Every workstream, or one of them: the page's one filter over the conversation, the tasks and what needs the owner. */
 export type Filter = string | null;
 
-export const sessionOf = (data: TeamPageData, key: string | null): TeamSession | undefined => data.sessions.find((s) => s.session === key);
+/** What the page says of one task is read from: the run it belongs to, where its tasks stand, and names. */
+type RunData = Pick<TeamPageData, "run" | "taskStates" | "sessions" | "workstreams">;
+
+/** The page's data as it stands for an earlier run: that run and its tasks in place of the shown ones, and nothing an open run asks. */
+const ofEarlier = (data: TeamPageData, e: EarlierRun): TeamPageData => ({
+  ...data,
+  run: e.run,
+  tasks: e.tasks,
+  taskStates: e.states,
+  earlier: [],
+  runScope: null,
+  planBlocked: null,
+  planStalled: null,
+  leader: null,
+  needsPlan: false,
+  plans: [],
+  card: null,
+  conversation: [],
+  loops: [],
+  permissions: [],
+  wakes: data.wakes && [],
+  earlierWakes: [],
+  unsent: [],
+  turns: data.turns && [],
+  unfinished: data.unfinished && { turns: [], more: 0 },
+});
+/** The same by the run's id: what a card or a task of an earlier run is drawn from. The page's own data for any other. */
+export function inEarlier(data: TeamPageData, run: string | undefined): TeamPageData {
+  const e = data.earlier.find((x) => x.run.id === run);
+  return e ? ofEarlier(data, e) : data;
+}
+
+const GOAL_SHOWN = 60;
+/** Which earlier run something belongs to: its goal in the owner's words, and when it began. */
+export function fromRun(run: Pick<TeamPageData["run"] & object, "goal" | "startedAt">): string {
+  const goal = run.goal.replace(/\s+/g, " ").trim();
+  return `Earlier run “${goal.length > GOAL_SHOWN ? `${goal.slice(0, GOAL_SHOWN).trimEnd()}…` : goal}”, started ${when(run.startedAt)}`;
+}
+
+export const sessionOf = (data: Pick<TeamPageData, "sessions">, key: string | null): TeamSession | undefined => data.sessions.find((s) => s.session === key);
 
 const label = (s: TeamSession) => (s.title ? `${s.agentName} · ${s.title}` : s.agentName);
 
@@ -53,7 +94,7 @@ const label = (s: TeamSession) => (s.title ? `${s.agentName} · ${s.title}` : s.
  * A session as people read it: its agent and its title. Two that would read the same carry the start of their ids too,
  * as in the project's designations. An unknown one shows its key.
  */
-export function sessionName(data: TeamPageData, key: string | null): string {
+export function sessionName(data: Pick<TeamPageData, "sessions">, key: string | null): string {
   const s = sessionOf(data, key);
   if (!s) return key ?? "Nobody";
   const alike = data.sessions.filter((x) => label(x) === label(s)).map((x) => x.session);
@@ -65,7 +106,7 @@ export const streamName = (data: TeamPageData, id: string | null): string => dat
 const list = (names: string[]) => (names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`);
 
 /** Whether the shown run is one that hasn't ended. */
-export const runOpen = (data: TeamPageData): boolean => data.run !== null && data.run.state !== "ended";
+export const runOpen = (data: Pick<TeamPageData, "run">): boolean => data.run !== null && data.run.state !== "ended";
 
 // ---- the leader ----
 
@@ -126,7 +167,8 @@ export const leaderChoices = (data: TeamPageData): string[] => [
 ];
 
 /** The part of the project a run or a leader is for, when it is one workstream. */
-export const partName = (data: TeamPageData, workstream: string): string => data.workstreams.find((w) => w.id === workstream)?.name ?? "one workstream";
+export const partName = (data: Pick<TeamPageData, "workstreams">, workstream: string): string =>
+  data.workstreams.find((w) => w.id === workstream)?.name ?? "one workstream";
 
 /**
  * What choosing a session to lead sends, or null when it already leads. A session whose designation may already lead
@@ -167,6 +209,9 @@ export function startLeaders(data: TeamPageData): { leaders: TeamLeader[]; why: 
   return { leaders, why: leaders.length ? null : "A run needs a leader. Choose one under Leader first." };
 }
 
+/** Who a new run would be led by: the session, and the part of the project it leads. Appointed again, it is the same one. */
+export const leaderKey = (l: Pick<TeamLeader, "session" | "scope">): string => `${l.session}|${l.scope ?? ""}`;
+
 /** A leader as the start form lists it: who it is, and what part of the project it leads. No run starts in a part hidden from agents. */
 export function leaderLabel(data: TeamPageData, leader: TeamLeader): string {
   const name = sessionName(data, leader.session);
@@ -178,6 +223,8 @@ export function leaderLabel(data: TeamPageData, leader: TeamLeader): string {
 /** What the owner changed of a workstream here, unsaved. A field they didn't touch isn't in it. */
 export interface StreamDraft {
   purpose?: string;
+  /** The line that was stored when the owner began to write their own. */
+  over?: string;
   hidden?: boolean;
 }
 
@@ -189,6 +236,14 @@ export function describeChange(stream: TeamWorkstream, draft: StreamDraft): Team
     ...(draft.hidden !== undefined && draft.hidden !== stream.hiddenFromAgents && { hideFromAgents: draft.hidden }),
   };
   return Object.keys(change).length ? { action: "describe-workstream", workstream: stream.id, ...change } : null;
+}
+
+/** What the owner's line would replace that they haven't seen where they write it, or null. */
+export function overwrites(stream: TeamWorkstream, draft: StreamDraft): string | null {
+  if (draft.purpose === undefined || draft.over === undefined || stream.purpose === draft.over || stream.purpose === draft.purpose.trim()) return null;
+  return stream.purpose
+    ? `It was changed meanwhile to “${stream.purpose}”. Saving replaces that with what you wrote.`
+    : "It was emptied meanwhile. Saving puts what you wrote there.";
 }
 
 // ---- the page's parts ----
@@ -351,6 +406,9 @@ export const NEEDS_OWNER: Record<NeedsOwnerReason, string> = {
     "Its session couldn't be offered it: it isn't listed in this project, or can't take tasks. Open that session and offer it again, or name another.",
   "late-change": "A turn that began before it was completed was recorded afterwards. The task stays done. Look at what changed, then accept it.",
 };
+/** The marks that still ask something of the owner. Once its run has ended, no rule waits for one: only a change found late and a disagreement are left to settle. */
+export const marksOf = (data: Pick<TeamPageData, "run">, task: Pick<TeamTask, "needsOwner">): NeedsOwnerReason[] =>
+  runOpen(data) ? task.needsOwner : task.needsOwner.filter((r) => r === "late-change" || r === "disagreement");
 export const needsOwner = (reason: string): string => (NEEDS_OWNER as Record<string, string>)[reason] ?? "Agent Connector marked it as yours to decide.";
 
 /** Why a task that isn't marked is listed for the owner, by the engine's code for it: the state in short, and the sentence. */
@@ -423,7 +481,7 @@ const RULE_CANNOT: Record<string, string> = {
 const ruleCannot = (why: string | null): string =>
   RULE_CANNOT[why ?? ""] ?? "A review approved it, but it can't complete it as things stand. Confirm it, or decline it.";
 /** Why the reviewer a task names can't take its review, by the engine's code for it, with what settles it. */
-function reviewerCannot(data: TeamPageData, task: TeamTask, why: string | null): string {
+function reviewerCannot(data: RunData, task: TeamTask, why: string | null): string {
   const who = sessionName(data, task.reviewer);
   if (why === "access-revoked")
     return `${who}'s access to Agent Connector is revoked, so it can't take this review. Restore its access, name another reviewer, or confirm it yourself.`;
@@ -450,14 +508,14 @@ function listedAs(reason: string): { label: string; says: string } {
 }
 
 /** What the engine says of a task's place in the run, or undefined where it says nothing. */
-export const workOf = (data: TeamPageData, task: Pick<TeamTask, "id">): TeamTaskView | undefined => data.taskStates?.[task.id];
+export const workOf = (data: Pick<TeamPageData, "taskStates">, task: Pick<TeamTask, "id">): TeamTaskView | undefined => data.taskStates?.[task.id];
 
 /**
  * What the owner did to a task of an open run that keeps the run waiting, or null: they cancelled it, moved it out, or
  * set its status themselves. The engine then says that only its record settles it (`edit-task`), also where it still
  * lists the task for something that happened before.
  */
-export function asideAs(data: TeamPageData, task: TeamTask): { label: string; says: string } | null {
+export function asideAs(data: RunData, task: TeamTask): { label: string; says: string } | null {
   const work = workOf(data, task);
   if (!work?.can.includes("edit-task")) return null;
   return ASIDE[work.applies ? `task-${work.status}` : "task-moved"] ?? null;
@@ -478,7 +536,7 @@ export interface Stopped {
  * Why a task waits for the owner because nobody is acting on it, or null: its offer or claim ended, nobody took it, or
  * the session it waits for stopped. A mark, an edit or a late change has its own words.
  */
-export function stoppedAs(data: TeamPageData, task: TeamTask): Stopped | null {
+export function stoppedAs(data: RunData, task: TeamTask): Stopped | null {
   const listed = workOf(data, task)?.listed;
   if (!listed || SAID_ELSEWHERE.has(listed.reason) || asideAs(data, task) || changedAfterApproval(task)) return null;
   if (listed.reason !== "stalled") return { ...listedAs(listed.reason), settles: ["offer-again"], talk: null };
@@ -499,9 +557,14 @@ export function stoppedAs(data: TeamPageData, task: TeamTask): Stopped | null {
  * counts for nothing here, nobody who could review it, and an approval the rule can never act on. Where no rule runs,
  * every proposal the owner could confirm now is theirs.
  */
-export function whyYours(data: TeamPageData, task: TeamTask): string[] {
+export function whyYours(data: RunData, task: TeamTask): string[] {
   const p = task.proposal;
   if (!p) return [];
+  // The run is over, and its rules with it: the task is one of the project's own again. Work sent back is its session's.
+  if (data.run?.state === "ended")
+    return p.verdict !== "changes-requested" && (p.confirmable || task.needsOwner.length)
+      ? ["Its run has ended, so nothing completes it by itself. Confirm it or decline it in Plan."]
+      : [];
   const out = task.needsOwner.filter((r) => r === "plan" || r === "owner" || r === "sensitive-change" || r === "unassessed").map(needsOwner);
   const work = workOf(data, task);
   if (!work?.applies) return out.length || !p.confirmable ? out : ["Nothing completes it by itself. Confirm it, or decline it."];
@@ -577,7 +640,7 @@ export function taskActs(data: TeamPageData, task: TeamTask): TaskAct[] {
       action: { to: "runs", change: { action: "offer-again", task: task.id, held: work.listed.id } },
       subject: `${work.reservedFor}:${work.listed.id}`,
     });
-  if (work?.mark && can.includes("clear-mark") && work.needsOwner.some((r) => r !== "unassignable"))
+  if (work?.mark && can.includes("clear-mark") && marksOf(data, work).some((r) => r !== "unassignable"))
     out.push({
       act: "clear-mark",
       label: clearLabel(work.needsOwner),
@@ -647,7 +710,7 @@ export function foundLines(data: TeamPageData, task: TeamTask): string[] {
   if (work?.needsOwner.includes("late-change"))
     for (const l of work.late ?? [])
       out.push(
-        `${sessionName(data, l.session)}'s turn from ${clock(l.startedAt)} ${l.files === null ? "changed files that weren't measured" : changed(l.files) || "changed no file"}.`,
+        `${sessionName(data, l.session)}'s turn from ${moment(l.startedAt)} ${l.files === null ? "changed files that weren't measured" : changed(l.files) || "changed no file"}.`,
       );
   // The offer of a task and the claim that followed can each hold the same thing.
   return [...new Set(out)];
@@ -773,7 +836,10 @@ export type Need =
       id: string;
       workstream: Filter;
       task: string;
+      /** The run it belongs to, where that isn't the one shown (inEarlier). */
+      earlier?: string;
     };
+type TaskNeed = Extract<Need, { task: string }>["kind"];
 
 /** The workstream a plan's tasks are placed in, or null for one it would create. */
 const planStream = (p: TeamPlan): Filter => p.workstream ?? ("existing" in p.proposal.workstream ? p.proposal.workstream.existing : null);
@@ -782,7 +848,7 @@ const planStream = (p: TeamPlan): Filter => p.workstream ?? ("existing" in p.pro
 export const changedAfterApproval = (task: TeamTask): boolean => !task.moved && task.revision !== task.approvedRevision;
 
 /** The same where it is still the owner's to approve: the run is open, and a finished task only where the engine says that it holds the run. */
-const toApprove = (data: TeamPageData, t: TeamTask): boolean =>
+const toApprove = (data: RunData, t: TeamTask): boolean =>
   runOpen(data) && changedAfterApproval(t) && t.column !== "cancelled" && (t.column !== "done" || !!workOf(data, t)?.can.includes("approve-task"));
 
 /**
@@ -798,6 +864,29 @@ export const changedText = (data: TeamPageData, task: TeamTask): string =>
         : " Its worker and reviewer stay as named, but Agent Connector does nothing for it by itself until you approve it as it now stands."
   }`;
 
+/** The kinds of what one task waits for, of its run as `data` has it. */
+export function taskNeeds(data: RunData, t: TeamTask): TaskNeed[] {
+  const live = runOpen(data);
+  if (live && asideAs(data, t)) return ["aside"];
+  if (t.moved) return [];
+  const out: TaskNeed[] = [];
+  const open = t.column !== "done" && t.column !== "cancelled";
+  // With its run ended, one that nobody holds is on hold because the owner put it there.
+  if (t.column === "blocked" && (live || t.holder)) out.push("blocker");
+  if (toApprove(data, t)) out.push("changed");
+  if (open && marksOf(data, t).includes("unassignable")) out.push("unassignable");
+  if (open && live && stoppedAs(data, t)) out.push("stopped");
+  if (open && t.disagreement) out.push("disagreement");
+  // Before its work is proposed there is nothing to confirm.
+  else if (open && whyYours(data, t).length) out.push("confirm");
+  if (open && t.asks) out.push("asks");
+  if (t.needsOwner.includes("late-change")) out.push("late");
+  return out;
+}
+/** In the order to deal with them. */
+const FIRST: readonly TaskNeed[] = ["blocker"];
+const THEN: ReadonlyArray<readonly TaskNeed[]> = [["aside"], ["changed"], ["unassignable"], ["stopped"], ["disagreement", "confirm"], ["asks"], ["late"]];
+
 /** The workstream of everything a session holds in the run, or null when that isn't one workstream. */
 function streamHeldBy(data: TeamPageData, session: string): Filter {
   const streams = new Set(data.tasks.filter((t) => t.holder === session).map((t) => t.workstream));
@@ -806,8 +895,8 @@ function streamHeldBy(data: TeamPageData, session: string): Filter {
 
 /**
  * Everything that waits for the owner, in the order to deal with it: who leads, the plan (nothing is created before it),
- * permissions, blockers and loops (a session is stopped), then what stops a task, then uncertain wake-ups. With a
- * filter, only what belongs to that workstream.
+ * permissions, blockers and loops (a session is stopped), then what stops a task, then uncertain wake-ups, and last what
+ * waits in the project's earlier runs. With a filter, only what belongs to that workstream.
  */
 export function needs(data: TeamPageData, filter: Filter): Need[] {
   const out: Need[] = [];
@@ -820,27 +909,19 @@ export function needs(data: TeamPageData, filter: Filter): Need[] {
     out.push({ kind: "plan-stalled", id: "plan-stalled", workstream: null, session: data.planStalled.session });
   if (live && data.card) out.push({ kind: "plan", id: `plan:${data.card.plan.id}`, workstream: planStream(data.card.plan), plan: data.card.plan.id });
   for (const p of data.permissions) out.push({ kind: "permission", id: `permission:${p.id}`, workstream: streamHeldBy(data, p.session), permission: p.id });
-  const add = (kind: Extract<Need, { task: string }>["kind"], t: TeamTask) => out.push({ kind, id: `${kind}:${t.id}`, workstream: t.workstream, task: t.id });
-  const aside = data.tasks.filter((t) => live && asideAs(data, t));
-  const here = data.tasks.filter((t) => !t.moved && !aside.includes(t));
-  const open = here.filter((t) => t.column !== "done" && t.column !== "cancelled");
-  for (const t of open) if (t.column === "blocked") add("blocker", t);
+  const add = (of: RunData & Pick<TeamPageData, "tasks">, kinds: readonly TaskNeed[], earlier?: string) => {
+    for (const t of of.tasks)
+      for (const kind of taskNeeds(of, t))
+        if (kinds.includes(kind)) out.push({ kind, id: `${kind}:${t.id}`, workstream: t.workstream, task: t.id, ...(earlier && { earlier }) });
+  };
+  add(data, FIRST);
   for (const l of data.loops) out.push({ kind: "loop", id: `loop:${l.id}`, workstream: streamOf(l.steps[0].task), loop: l.id });
-  for (const t of aside) add("aside", t);
-  for (const t of here) if (toApprove(data, t)) add("changed", t);
-  for (const t of open) if (t.needsOwner.includes("unassignable")) add("unassignable", t);
-  for (const t of open) if (live && stoppedAs(data, t)) add("stopped", t);
-  for (const t of open) {
-    if (t.disagreement) add("disagreement", t);
-    // Before its work is proposed there is nothing to confirm.
-    else if (whyYours(data, t).length) add("confirm", t);
-  }
-  for (const t of open) if (t.asks) add("asks", t);
-  for (const t of here) if (t.needsOwner.includes("late-change")) add("late", t);
+  for (const kinds of THEN) add(data, kinds);
   for (const w of data.wakes ?? [])
     if (w.state === "uncertain" && w.settledAt === null)
       out.push({ kind: "wake", id: `wake:${w.id}`, workstream: streamOf(w.causes.find((c) => c.task)?.task ?? null), wake: w.id });
   for (const w of data.earlierWakes) out.push({ kind: "wake", id: `wake:${w.id}`, workstream: null, wake: w.id });
+  for (const e of data.earlier) for (const kinds of [FIRST, ...THEN]) add(ofEarlier(data, e), kinds, e.run.id);
   return filter === null ? out : out.filter((n) => n.workstream === filter);
 }
 
@@ -863,20 +944,23 @@ export interface StreamRow {
   needs: number;
 }
 
-/** The filter's rows: every workstream first, then each one that has a task of the run or is named by its plan. */
+/** The filter's rows: every workstream first, then each one that has a task of the run, is named by its plan, or has something of an earlier run that waits. */
 export function streamRows(data: TeamPageData): StreamRow[] {
+  const waiting = data.card ? planStream(data.card.plan) : null;
+  const planned = new Set<Filter>([...data.tasks.map((t) => t.workstream), waiting]);
   const row = (id: Filter, name: string): StreamRow => {
     const tasks = data.tasks.filter((t) => !t.moved && t.column !== "cancelled" && (id === null || t.workstream === id));
     const done = tasks.filter((t) => t.column === "done").length;
     const blocked = tasks.filter((t) => t.column === "blocked").length;
     const review = tasks.filter((t) => t.proposal && t.column !== "done").length;
     const note = !tasks.length
-      ? "No tasks yet"
+      ? id !== null && !planned.has(id)
+        ? "No tasks in this run"
+        : "No tasks yet"
       : [`${done} of ${tasks.length} done`, blocked ? `${blocked} blocked` : "", review ? `${review} in review` : ""].filter(Boolean).join(", ");
     return { id, name, note, done, total: tasks.length, needs: needs(data, id).length };
   };
-  const waiting = data.card ? planStream(data.card.plan) : null;
-  const used = new Set<Filter>([...data.tasks.map((t) => t.workstream), waiting]);
+  const used = new Set<Filter>([...planned, ...needs(data, null).map((n) => n.workstream)]);
   return [row(null, "All workstreams"), ...data.workstreams.filter((w) => used.has(w.id)).map((w) => row(w.id, w.name))];
 }
 
@@ -901,7 +985,7 @@ export function taskState(data: TeamPageData, task: TeamTask): { label: string; 
   if (task.column === "done" && work?.completed?.by === "rule") return { label: "Done, after its review", tone: "success" };
   if (task.column !== "done" && task.column !== "cancelled") {
     if (changedAfterApproval(task)) return { label: "Changed after approval", tone: "warning" };
-    if (task.needsOwner.includes("unassignable")) return { label: "Couldn't be offered", tone: "warning" };
+    if (marksOf(data, task).includes("unassignable")) return { label: "Couldn't be offered", tone: "warning" };
     if (task.disagreement) return { label: "Sent back twice", tone: "warning" };
     if (whyYours(data, task).length) return { label: "Yours to confirm", tone: "warning" };
     const stopped = stoppedAs(data, task);
@@ -982,9 +1066,34 @@ export function criterionSaid(data: TeamPageData, task: TeamTask, index: number)
 }
 
 /** The sessions a select can name: those placed in the project, and whichever is named already. */
-export const sessionChoices = (data: TeamPageData, ...named: Array<string | null>): string[] => [
+export const sessionChoices = (data: Pick<TeamPageData, "candidates">, ...named: Array<string | null>): string[] => [
   ...new Set([...named.filter((s): s is string => !!s), ...(data.candidates ?? [])]),
 ];
+
+/**
+ * What can be chosen in the owner's edit of a plan: the sessions placed in the project and whoever the plan names, and
+ * the workstreams that aren't archived with the one the plan names. `sessions` is null while they can't be read.
+ */
+export function planOffers(data: Pick<TeamPageData, "candidates" | "workstreams">, from: PlanProposal): Offered {
+  const own = "existing" in from.workstream ? from.workstream.existing : null;
+  return {
+    sessions: data.candidates && sessionChoices(data, ...from.tasks.flatMap((t) => [t.agent, t.reviewer])),
+    workstreams: data.workstreams.filter((w) => !w.archived || w.id === own).map((w) => w.id),
+  };
+}
+
+/** What a change that wasn't made was about, where that is one task: the control that would say so may be gone by then. */
+export function aboutTask(data: TeamPageData, action: TeamAction): string | null {
+  const tasks = [data, ...data.earlier.map((e) => ofEarlier(data, e))].flatMap((of) => of.tasks.map((t) => ({ t, work: workOf(of, t) })));
+  const found = tasks.find(({ t, work }) =>
+    action.to === "runs"
+      ? "task" in action.change && action.change.task === t.id
+      : action.to === "proposal"
+        ? (work?.proposal?.id ?? t.proposal?.id) === action.proposal
+        : action.to === "claim" && work?.claim?.id === action.claim,
+  );
+  return found?.t.title ?? null;
+}
 
 // ---- turns ----
 
@@ -1188,3 +1297,5 @@ export const approvalText = (data: TeamPageData): string =>
 export const when = (at: number): string => new Date(at).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
 
 export const clock = (at: number): string => new Date(at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+/** The time of day, with the day where that isn't today. */
+const moment = (at: number): string => (new Date(at).toDateString() === new Date().toDateString() ? clock(at) : when(at));

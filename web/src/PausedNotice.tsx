@@ -12,7 +12,15 @@ export function PausedNotice({ changes, children }: { changes: EventTarget; chil
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState<string | null>(null);
   // A read that fails says nothing new: what was last known stays.
-  useEffect(() => watchQuery(changes, pausedEverywhere, show), [changes]);
+  useEffect(
+    () =>
+      watchQuery(changes, pausedEverywhere, (now) => {
+        show(now);
+        // Why an earlier press did nothing isn't said of a later pause.
+        if (!now) setFailed(null);
+      }),
+    [changes],
+  );
   const resume = useCallback(async () => {
     setBusy(true);
     setFailed(null);

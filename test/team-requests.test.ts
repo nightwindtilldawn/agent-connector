@@ -735,15 +735,34 @@ test("only the goal is the owner's: what else reached the leader is a message to
     );
     assert.deepEqual(leaderTalk([{ id: "x", role: "assistant", text: "No time on it." }], "s", 0, null), []);
     // A permission is the run's only when one of its sessions asks for it.
-    const asks = (sessionId: string): Pick<RequestView, "id" | "agent" | "sessionId" | "toolName"> => ({
+    const asks = (sessionId: string, more: Partial<RequestView> = {}): TeamContext["requests"][number] => ({
       id: `r-${sessionId}`,
       agent: "codex",
       sessionId,
+      kind: "permission",
       toolName: "Bash",
+      ...more,
     });
     assert.deepEqual(
       (await page({ requests: [asks("auth"), asks("stranger")] })).permissions.map((p) => p.session),
       [world.keyOf("auth" satisfies Player)],
+    );
+    // One the owner answered waits for its session, not for them; an answer that surely failed can be given again. As in
+    // the rest of the app, and a request reported twice is one.
+    const answer = (id: string, state: "submitting" | "queued" | "delivered" | "uncertain" | "failed", retryable?: boolean) =>
+      asks("auth", { id, kind: "question", delivery: { state, retryable, answers: [] } } as unknown as Partial<RequestView>);
+    const requests = [
+      answer("a", "submitting"),
+      answer("b", "queued"),
+      answer("c", "delivered"),
+      answer("d", "uncertain"),
+      answer("e", "failed", true),
+      asks("auth"),
+      asks("auth"),
+    ];
+    assert.deepEqual(
+      (await page({ requests })).permissions.map((p) => p.id),
+      ["e", "r-auth"],
     );
   } finally {
     await world.stop();

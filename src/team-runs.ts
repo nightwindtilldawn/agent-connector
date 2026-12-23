@@ -604,9 +604,19 @@ export class TeamRuns {
 
   /** Runs, newest first: one project's, or every project's. */
   list(project?: string | null, limit = 50): TeamRun[] {
-    const rows = (project
-      ? this.db.prepare("SELECT * FROM team_runs WHERE project = ? ORDER BY started_at DESC, id LIMIT ?").all(project, limit)
-      : this.db.prepare("SELECT * FROM team_runs ORDER BY started_at DESC, id LIMIT ?").all(limit)) as unknown as RunRow[];
+    const [where, of] = project ? ["project = ?", [project]] : ["1", []];
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM team_runs r WHERE ${where} AND (state <> 'ended'
+           OR id IN (SELECT id FROM team_runs WHERE ${where} ORDER BY started_at DESC, id LIMIT ?)
+           OR EXISTS (SELECT 1 FROM team_run_tasks t WHERE t.run = r.id AND (
+             EXISTS (SELECT 1 FROM json_each(t.needs_owner) WHERE value IN ('late-change', 'disagreement'))
+             OR EXISTS (SELECT 1 FROM work_claims c WHERE c.task = t.task AND c.state = 'active')
+             OR EXISTS (SELECT 1 FROM work_claim_requests q WHERE q.task = t.task AND q.state = 'pending')
+             OR EXISTS (SELECT 1 FROM work_offers o WHERE o.task = t.task AND o.state = 'held'))))
+         ORDER BY started_at DESC, id`,
+      )
+      .all(...of, ...of, limit) as unknown as RunRow[];
     return rows.map((r) => runOf(this.db, r));
   }
 

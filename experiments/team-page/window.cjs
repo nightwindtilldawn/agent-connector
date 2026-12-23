@@ -113,6 +113,9 @@ app
     };
     const says = (text, inside = ".team") => `document.querySelector(${JSON.stringify(inside)})?.textContent.includes(${JSON.stringify(text)})`;
 
+    const card = (title) => `[...document.querySelectorAll(".team-side .ui-card")].find((c) => c.textContent.includes(${JSON.stringify(title)}))`;
+    const inCard = (title, text) => `[...(${card(title)}?.querySelectorAll("button") ?? [])].find((b) => b.textContent.trim() === ${JSON.stringify(text)} && !b.disabled)`;
+
     // ---- getting there ----
     let origin = "";
     const open = async (options) => {
@@ -489,8 +492,6 @@ app
       await real("plan-ask", () => tab("Plan"));
       await ask({ step: "rules-run" });
       await tab("Conversation");
-      const card = (title) => `[...document.querySelectorAll(".team-side .ui-card")].find((c) => c.textContent.includes(${JSON.stringify(title)}))`;
-      const inCard = (title, text) => `[...(${card(title)}?.querySelectorAll("button") ?? [])].find((b) => b.textContent.trim() === ${JSON.stringify(text)} && !b.disabled)`;
       const state = (title) => `[...document.querySelectorAll(".team-task")].find((t) => t.querySelector(".team-task-title").textContent.includes(${JSON.stringify(title)}))?.querySelector(".ui-badge").textContent`;
       await wait(says("A wake-up may not have arrived"), "the uncertain wake-up under Needs you");
       const shown = { sessions: "Yours to confirm", form: "Sent back twice", reset: "Done, after its review", hint: "In review", tablet: "Couldn't be offered", texts: "Nobody is acting on it", mail: "Offer declined" };
@@ -561,7 +562,7 @@ app
       await stopped("strings");
       await stopped("buttons");
       // The run that was stopped left an uncertain wake-up to the reviewer, which holds this run's.
-      await wait(`${card("A wake-up may not have arrived")}?.textContent.includes("It was for a run that has ended.")`, "the earlier run's uncertain wake-up");
+      await wait(`${card("A wake-up may not have arrived")}?.textContent.includes("It was for another run.")`, "the earlier run's uncertain wake-up");
       await real("earlier-wake");
       await settles("A wake-up may not have arrived", "Dismiss it");
       await ask({ step: "unreviewed" });
@@ -594,6 +595,72 @@ app
       await click(`document.querySelector('[role=switch][aria-labelledby="ms-enabled"]')`, "the setting");
       await wait(`!${before}`, "the notice gone once agent messaging is on");
       console.log("Team page: a dismissed wake-up, a confirmed task, a settled disagreement, an accepted late change, a second offer, a hidden workstream and agent messaging were all pressed in the page.");
+    }
+
+    // ---- what changes between a choice or a press and the engine's answer ----
+    if (ONLY.includes("moves")) {
+      await open({ web: "this" });
+      await ask({ step: "rules-plan" });
+      await ask({ step: "rules-run" });
+      await load("", "light");
+      await openTeam();
+      // A session is chosen and closes before it is saved: the page says so and has nothing to save, also once it is back.
+      const texts = ".team-task[open]";
+      const save = `[...document.querySelectorAll("${texts} button")].find((b) => (b.getAttribute("aria-label") ?? "").startsWith("Save the worker of"))`;
+      const chosen = async () => {
+        await ask({ step: "auth-open" });
+        await tab("Tasks and rubrics");
+        await click(`[...document.querySelectorAll(".team-task > summary")].find((s) => s.textContent.includes("Translate the new texts"))`, "the task nobody has");
+        await run(`for (const d of document.querySelectorAll("${texts} details")) d.open = true; void 0`);
+        await choose("Worker", "Codex · Auth", texts);
+        await wait(`!${save}.disabled`, "the choice, ready to be saved");
+        await ask({ step: "auth-closed" });
+        await wait(says("What was chosen here isn't offered any more. Choose again.", texts), "the choice said to be gone");
+        const shows = await run(`(() => { const f = ${field("Worker", texts)}; return [f.selectedOptions[0].textContent, ${save}.disabled]; })()`);
+        if (JSON.stringify(shows) !== '["Choose again",true]') failures.push(`A chosen worker that closed: the page shows and can save ${JSON.stringify(shows)}`);
+      };
+      await real("choice-gone", chosen);
+      await chosen();
+      await ask({ step: "auth-open" });
+      await wait(option("Worker", "Codex · Auth", texts), "the session in the list again");
+      if (!(await run(`${save}.disabled`))) failures.push("A choice that was gone can be saved without choosing it again");
+      await choose("Worker", "Codex · Auth", texts);
+      await click(save, "Save the worker");
+      await wait(`${save}.disabled && !${save}.getAttribute("aria-busy")`, "the worker saved");
+      await ask({ step: "named-auth" });
+
+      // The next run starts. What waits in the one before is still under Needs you, with the run it belongs to.
+      await ask({ step: "next-run" });
+      const late = "Fix the reset email bug";
+      await wait(says("This run needs a plan"), "the next run");
+      const before = "Earlier run “Make signing in simpler.”";
+      for (const title of [late, "Shorten the sign-in form", "Keep people signed in"])
+        await wait(`${card(title)}?.textContent.includes(${JSON.stringify(before)})`, `${title}, of the earlier run, under Needs you`);
+      await real("earlier-run");
+      await real("earlier-run-tasks", () => tab("Tasks and rubrics"));
+
+      // A press is under way when another window settles the same thing: its card goes, and why nothing was done is said at the top.
+      await run(`(() => { const real = window.fetch; window.fetch = async (input, init) => {
+        while (window.holdPosts && (init?.method ?? "GET") !== "GET") await new Promise((r) => setTimeout(r, 40));
+        return real(input, init);
+      }; window.holdPosts = true; })()`);
+      await click(inCard(late, "Accept the change"), "Accept the change");
+      await wait(`[...document.querySelectorAll(".team-side button")].every((b) => b.disabled || b.getAttribute("aria-busy") === "true" || !/^(Accept|Let them|Confirm)/.test(b.textContent))`, "every other change waiting");
+      await ask({ step: "accepted-elsewhere" });
+      await wait(`!(${card(late)})`, "the card of the task settled elsewhere gone");
+      await run("window.holdPosts = false; void 0");
+      await wait(`document.querySelector(".team-refused")?.textContent.includes(${JSON.stringify(`Not done, for “${late}”`)})`, "why the press did nothing, at the top");
+      await tooWide("refused");
+      await shot("real-refused-light-1440");
+      await click(button("OK", ".team-refused"), "OK");
+      await wait(`!document.querySelector(".team-refused")`, "the refusal read");
+      // What is left of the run before is settled from the new one.
+      await click(inCard("Shorten the sign-in form", "Let them go on"), "Let them go on");
+      await wait(`!(${card("Shorten the sign-in form")})`, "the disagreement of the earlier run settled");
+      // Proposed work of a run that ended is the project's own again: it is confirmed in Plan, and the card opens it there.
+      await click(inCard("Keep people signed in", "Open in Plan"), "Open in Plan, for the earlier run's work");
+      await wait(`!document.querySelector(".team") && document.body.innerText.includes("Keep people signed in after an update")`, "the earlier run's work in Plan");
+      console.log("Team page: a choice that was gone wasn't saved, a press on something already settled said so, and an earlier run's work was settled, or opened in Plan, from the next.");
     }
 
     // ---- the keyboard, on the engine's own data ----

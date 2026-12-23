@@ -5,7 +5,7 @@
 // page is the build in --web (default dist/web), shown in a hidden window of its own.
 //
 //   node experiments/team-page/capture.mjs --out <folder> [--web <dist>] [--against <dist>] [--electron <electron.exe>]
-//                                          [--only off,real,work,sample,keys] [--states run,limit]
+//                                          [--only off,real,work,moves,sample,keys] [--states run,limit]
 //
 // off     Team off: no Team control anywhere. With --against (a build of the page from another commit), the same
 //         pages are taken from both builds and must be the same pixel for pixel.
@@ -13,6 +13,8 @@
 //         page; the sessions' part is played through the agent tools.
 // work    The same, for what the engine does with a run's tasks by itself: offers, completions, wake-ups, and each
 //         thing it leaves to the owner, pressed in the page.
+// moves   The same, for what changes between the owner's choice or press and the engine's answer: a chosen session that
+//         closes, a task settled in another window meanwhile, and what still waits in a run once the next has started.
 // sample  team-<state>-<theme>-<width>.png: the page's made-up data (`?team-sample=<state>`), many states at once.
 // keys    The keyboard, on the engine's own data.
 import { spawn } from "node:child_process";
@@ -28,7 +30,7 @@ const { values: args } = parseArgs({
     web: { type: "string", default: "dist/web" },
     against: { type: "string" },
     electron: { type: "string" },
-    only: { type: "string", default: "off,real,work,sample,keys" },
+    only: { type: "string", default: "off,real,work,moves,sample,keys" },
     states: { type: "string" },
   },
 });
@@ -249,6 +251,26 @@ const steps = {
     world.takes("docs", "uncertain");
     await world.housekeeping();
     await world.wake();
+  },
+  "auth-closed": () => world.close("auth"),
+  "auth-open": () => world.open("auth"),
+  "named-auth": () => {
+    const { agent } = world.runs.tasks(runId()).find((t) => t.key === "texts");
+    if (agent !== world.keyOf("auth")) throw Error(`The task names ${agent}, not the session the page showed.`);
+  },
+  /** The run ends with work that waits for the owner, and its leader's next one starts. */
+  "next-run": () => {
+    const { id, leader } = world.runs.list(world.project).find((r) => r.state !== "ended");
+    world.runs.stop(id);
+    world.runs.start(world.project, { goal: "Make signing up simpler as well.", leader });
+    world.changed();
+  },
+  /** The change found late in the run before is accepted in another window. */
+  "accepted-elsewhere": () => {
+    const [, before] = world.runs.list(world.project);
+    const { task } = world.runs.tasks(before.id).find((t) => t.key === "reset");
+    world.claims.clearMark(task, world.claims.runTasks(before.id).find((t) => t.task === task).mark);
+    world.changed();
   },
   "held-by-billing": async () => {
     world.refuses("codex", "Subscription Only is on, and nothing says that Codex's plan has room left.");

@@ -1,11 +1,25 @@
 // The Team page's plan view: the revision that waits for the owner with everything the engine says about it, the
 // owner's edit of it, and the revisions before it. Approving names exactly the revision shown (docs/team.md, "Plans").
-import { useId } from "react";
+import { useEffect, useId } from "react";
 import { type PlanProposal, TEAM_LIMITS } from "../../src/api-types.ts";
 import type { PlanCard, TeamAction, TeamPageData } from "./team-contract.ts";
-import { addTask, canAddTask, changeTask, draftChanged, draftGaps, draftOf, type PlanDraft, proposalOf, removeTask, type TaskDraft } from "./team-plan-edit.ts";
-import { Said, type Shared, Who } from "./TeamParts.tsx";
-import { approvalText, clock, PLAN_STATE, planBy, planTarget, runOpen, sessionChoices, sessionFacts, sessionName } from "./team-view.ts";
+import { LOST } from "./team-pick.ts";
+import {
+  addTask,
+  canAddTask,
+  changeTask,
+  draftChanged,
+  draftGaps,
+  draftOf,
+  type Offered,
+  type PlanDraft,
+  proposalOf,
+  removeTask,
+  type TaskDraft,
+  withoutGone,
+} from "./team-plan-edit.ts";
+import { PickSelect, Said, type Shared, Who } from "./TeamParts.tsx";
+import { approvalText, clock, PLAN_STATE, planBy, planOffers, planTarget, runOpen, sessionFacts, sessionName, streamName } from "./team-view.ts";
 import {
   Actions,
   Badge,
@@ -19,7 +33,6 @@ import {
   EmptyState,
   FieldMessage,
   Notice,
-  Select,
   TextArea,
   TextField,
 } from "./ui/index.ts";
@@ -36,9 +49,11 @@ export interface PlanEdit {
   draft: PlanDraft;
 }
 
-type Props = Shared & { edit: PlanEdit | null; setEdit: (edit: PlanEdit | null) => void };
+/** `savedEdit` forgets an edit that was saved: that one, and nothing written after it. */
+type Editing = { setEdit: (edit: PlanEdit | null) => void; savedEdit: (edit: PlanEdit) => void };
+type Props = Shared & Editing & { edit: PlanEdit | null };
 
-export function PlanView({ edit, setEdit, ...shared }: Props) {
+export function PlanView({ edit, setEdit, savedEdit, ...shared }: Props) {
   const { data } = shared;
   const card = data.card;
   const earlier = data.plans.filter((p) => p.id !== card?.plan.id).reverse();
@@ -46,7 +61,7 @@ export function PlanView({ edit, setEdit, ...shared }: Props) {
   return (
     <div className="ui-stack">
       {edit ? (
-        <PlanEditor {...shared} edit={edit} setEdit={setEdit} />
+        <PlanEditor {...shared} edit={edit} setEdit={setEdit} savedEdit={savedEdit} />
       ) : card ? (
         <Decision
           {...shared}
@@ -204,15 +219,21 @@ function Decision({ data, send, control, outcome, card, startEdit }: Shared & { 
 
 // ---- the owner's edit ----
 
-function PlanEditor({ data, send, control, outcome, edit, setEdit }: Shared & { edit: PlanEdit; setEdit: (edit: PlanEdit | null) => void }) {
-  const { draft } = edit;
+function PlanEditor({ data, send, control, outcome, edit, setEdit, savedEdit }: Shared & Editing & { edit: PlanEdit }) {
+  // While it is being saved every field waits: what is shown is what was sent.
+  const saving = control("plan:save").busy;
+  const offered = planOffers(data, edit.from);
+  const draft = saving ? edit.draft : withoutGone(edit.draft, offered);
+  // A choice that is gone stays gone until the owner chooses again, also if it comes back.
+  useEffect(() => {
+    if (draft !== edit.draft) setEdit({ ...edit, draft });
+  });
   const set = (next: PlanDraft) => setEdit({ ...edit, draft: next });
   // The revision this edit began from is decided or replaced: saving it would be refused, and the text is kept to copy.
   const waiting = data.card?.plan;
   const gone = data.run?.id !== edit.run || waiting?.id !== edit.plan || waiting.revision !== edit.revision;
   const gaps = draftGaps(draft);
   const changed = draftChanged(draft, edit.from);
-  const streams = data.workstreams.filter((w) => !w.archived || w.id === draft.workstream);
   return (
     <Card title={`Edit revision ${edit.revision} of the plan`} status={<Badge>Not saved</Badge>} label="Edit the plan">
       <CardHelp>Saving makes the next revision, written by you. It approves nothing: you approve it afterwards.</CardHelp>
@@ -221,34 +242,35 @@ function PlanEditor({ data, send, control, outcome, edit, setEdit }: Shared & { 
           It was decided or replaced while you edited. Your text is kept here, but it can't be saved over what is there now.
         </Notice>
       )}
-      <Select label="Workstream" value={draft.workstream} onChange={(e) => set({ ...draft, workstream: e.target.value })}>
-        <option value="">A new workstream</option>
-        {streams.map((w) => (
-          <option key={w.id} value={w.id}>
-            {w.name}
-          </option>
+      <fieldset className="team-edit" disabled={saving} aria-label="The plan">
+        <PickSelect
+          label="Workstream"
+          pick={chosen(draft.workstream, (workstream) => set({ ...draft, workstream }))}
+          options={offered.workstreams}
+          name={(w) => streamName(data, w)}
+          none="A new workstream"
+        />
+        {!draft.workstream && (
+          <>
+            <TextField label="Its name" value={draft.name} onChange={(e) => set({ ...draft, name: e.target.value })} />
+            <TextField
+              label="What it is for"
+              help="Agents that plan can read it."
+              maxLength={TEAM_LIMITS.workstreamPurposeChars}
+              value={draft.purpose}
+              onChange={(e) => set({ ...draft, purpose: e.target.value })}
+            />
+          </>
+        )}
+        {draft.tasks.map((t, i) => (
+          <TaskFields key={t.id} data={data} draft={draft} task={t} number={i + 1} set={set} sessions={offered.sessions} />
         ))}
-      </Select>
-      {!draft.workstream && (
-        <>
-          <TextField label="Its name" value={draft.name} onChange={(e) => set({ ...draft, name: e.target.value })} />
-          <TextField
-            label="What it is for"
-            help="Agents that plan can read it."
-            maxLength={TEAM_LIMITS.workstreamPurposeChars}
-            value={draft.purpose}
-            onChange={(e) => set({ ...draft, purpose: e.target.value })}
-          />
-        </>
-      )}
-      {draft.tasks.map((t, i) => (
-        <TaskFields key={t.id} data={data} draft={draft} task={t} number={i + 1} set={set} />
-      ))}
-      <Actions>
-        <Button disabled={!canAddTask(draft)} onClick={() => set(addTask(draft))}>
-          Add a task
-        </Button>
-      </Actions>
+        <Actions>
+          <Button disabled={!canAddTask(draft)} onClick={() => set(addTask(draft))}>
+            Add a task
+          </Button>
+        </Actions>
+      </fieldset>
       <CardSection>
         {gaps.length > 0 && (
           <ul className="team-reasons" aria-label="Still needed">
@@ -263,11 +285,8 @@ function PlanEditor({ data, send, control, outcome, edit, setEdit }: Shared & { 
             {...control("plan:save")}
             disabled={control("plan:save").disabled || gone || gaps.length > 0 || !changed}
             onClick={async () => {
-              const saved = await send("plan:save", {
-                to: "plans",
-                change: { action: "edit", plan: edit.plan, revision: edit.revision, proposal: proposalOf(draft) },
-              });
-              if (saved) setEdit(null);
+              const change = { action: "edit" as const, plan: edit.plan, revision: edit.revision, proposal: proposalOf(draft) };
+              if (await send("plan:save", { to: "plans", change })) savedEdit(edit);
             }}
           >
             Save as the next revision
@@ -275,7 +294,8 @@ function PlanEditor({ data, send, control, outcome, edit, setEdit }: Shared & { 
           {changed ? (
             <Confirm
               label="Discard the edit"
-              subject={edit.plan}
+              subject={saving ? "being saved" : edit.plan}
+              disabled={saving}
               question="Discard what you wrote? The plan stays as it was."
               onConfirm={() => setEdit(null)}
             />
@@ -289,33 +309,31 @@ function PlanEditor({ data, send, control, outcome, edit, setEdit }: Shared & { 
   );
 }
 
+/** A choice of the draft's as its select shows it: one that is gone was marked so (withoutGone). */
+const chosen = (value: string, choose: (value: string) => void) =>
+  value === LOST ? { value: "", dropped: "gone" as const, choose } : { value, dropped: null, choose };
+
 function TaskFields({
   data,
   draft,
   task,
   number,
   set,
+  sessions,
 }: {
   data: TeamPageData;
   draft: PlanDraft;
   task: TaskDraft;
   number: number;
   set: (draft: PlanDraft) => void;
+  sessions: Offered["sessions"];
 }) {
   const heading = useId();
   const change = (part: Partial<Omit<TaskDraft, "id">>) => set(changeTask(draft, task.id, part));
   const others = draft.tasks.filter((t) => t.id !== task.id);
-  const sessions = sessionChoices(data, task.agent, task.reviewer);
   const name = (t: TaskDraft) => t.title.trim() || t.key.trim() || "A task with no title";
   const who = (label: string, value: string, choose: (session: string) => void) => (
-    <Select label={label} value={value} onChange={(e) => choose(e.target.value)}>
-      <option value="">Nobody</option>
-      {sessions.map((s) => (
-        <option key={s} value={s}>
-          {sessionName(data, s)}
-        </option>
-      ))}
-    </Select>
+    <PickSelect label={label} pick={chosen(value, choose)} options={sessions ?? []} name={(s) => sessionName(data, s)} none="Nobody" />
   );
   return (
     <CardSection>

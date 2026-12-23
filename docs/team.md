@@ -175,7 +175,7 @@ All are the owner's, on the workbench, beside the other working-state routes.
 
 | Route | Body or query | Does |
 |---|---|---|
-| `GET /api/v1/working-state/runs` | `project` (optional) | Whether everything is paused, and the runs with their tasks, newest first. Each run also has `leaderScope`, `leaders`, `turns` and `unfinished` ([below](#what-a-run-records-of-its-leaders-and-turns)) |
+| `GET /api/v1/working-state/runs` | `project` (optional) | Whether everything is paused, and the runs with their tasks, newest first. A run that is open, or in which something waits, is always among them, and beside those the newest 50. Each run also has `leaderScope`, `leaders`, `turns` and `unfinished` ([below](#what-a-run-records-of-its-leaders-and-turns)) |
 | `GET /api/v1/working-state/runs/pause` | | Whether everything is paused, and since when. It answers whatever any project's Team setting |
 | `POST /api/v1/working-state/runs` | `action: start`, `project`, `goal`, `leader`, `turnLimit` | Starts a run |
 | | `action: pause`, `resume` or `stop`, `run` | Pauses, resumes or stops it |
@@ -753,9 +753,9 @@ The page reads and changes everything through the owner's routes described above
 | Conversation | One conversation: the goal, what was written to each leader and what it said in its own conversation while it led the run, the run's events, and updates from agents. Only the goal is shown as "You". Everything else written to a leader is a "Message to the leader", with no author: a client's log can hold another agent's message in the same shape as the owner's typing, and the engine keeps no record of who sent it. A change of leader is marked, and so is a time without one. Where a leader's words can't be shown, or not all of them, the page says so. Text Agent Connector or another agent put there is left out, so nobody's words appear as someone else's. |
 | Updates from agents | Each note, completion proposal and review of the run's tasks. It shows the report's summary, or the first two lines when there is none, with the full text and the whole report underneath: criteria, evidence, what the agent ran, what comes next and the limits it named. No model is called. |
 | Plan | The revision that waits, with its tasks, everything the card says about each session it names, its notes and its conflicts. Approve, Edit and Decline. Earlier revisions underneath. |
-| Tasks and rubrics | Where each task stands with the engine. Its criteria, what was reported for each with the evidence and the name of the session that proposed it, and what the review that counts found. That it was sent back earlier, once it no longer is. Everything the owner can do with it now, and who does and reviews it. |
+| Tasks and rubrics | Where each task stands with the engine. Its criteria, what was reported for each with the evidence and the name of the session that proposed it, and what the review that counts found. That it was sent back earlier, once it no longer is. Everything the owner can do with it now, and who does and reviews it. Under them, the tasks of earlier runs that still wait for the owner. |
 | Workstreams | A filter over the same conversation and tasks, with each workstream's progress and the count that needs the owner. |
-| Needs you | A run without a usable leader, or whose workstream is hidden from agents. Agent messaging that is off. Plans to approve, permission requests, blockers and sessions that wait on each other. Each task the engine leaves to the owner, and each uncertain wake-up. Every card says why in a sentence and has the control that settles it. |
+| Needs you | A run without a usable leader, or whose workstream is hidden from agents. Agent messaging that is off. Plans to approve, permission requests, blockers and sessions that wait on each other. Each task the engine leaves to the owner, and each uncertain wake-up. What still waits in the project's earlier runs comes last, with the run it belongs to. Every card says why in a sentence and has the control that settles it. |
 | Run status | Turns used of the limit and what counts as one, every turn of the run's sessions that didn't finish, the run's wake-ups, the limit, pause or stop this run, and starting a run with a goal and a limit. "Not in this version yet" names what an earlier engine doesn't report. |
 
 Text an agent wrote is shown as a quotation with its author's name. It is never rendered as a control or a link.
@@ -778,7 +778,11 @@ A card and its buttons are one answer of the engine. The page reads the board an
 
 Where agent claims are on Ask, a run's offer is the exception: the session that accepts it claims the task at once, because approving the plan was the approval. The setting says so while Team is on, and so does the text beside Approve.
 
-A confirmation belongs to what stood when it was opened: a plan's revision, or a run. If that changes while the question is open, the question closes, says so, and does nothing. A limit, a leader, a worker or a reviewer that was chosen but not saved is dropped when the value it would replace changes.
+A confirmation belongs to what stood when it was opened: a plan's revision, or a run. If that changes while the question is open, the question closes, says so, and does nothing.
+
+What is saved is what is shown. The page reads its data again on every change, so what the owner chose can stop being a choice before they save it. A leader, a worker, a reviewer or a workstream that is gone is said to be gone, and nothing is saved until the owner chooses again, also if it comes back meanwhile. A choice or a limit over a value that was changed elsewhere is dropped, and the page says so. These rules are in `web/src/team-pick.ts`, and in `withoutGone` for a plan's edit. A workstream's line that was changed elsewhere while the owner wrote their own is shown beside theirs before they save.
+
+One change is sent at a time (`web/src/team-sending.ts`). While it is under way its own fields take nothing, so nothing typed then is lost, and another change pressed isn't sent and says so. The engine's reason for a refusal stands beside the control that was pressed. If that control is gone by then, it stands at the top of the page until the owner has read it. A button whose meaning changes, such as Pause and Resume, ignores a press that began on its earlier meaning.
 
 Pause all holds agents' messages in every project, so the app shows it under the top bar on every view while it is on, with "Resume all", whatever any project's Team setting (`web/src/PausedNotice.tsx`). While it is off, nothing is added.
 
@@ -805,6 +809,10 @@ A task is under "Needs you" when the engine does nothing more with it by itself.
 
 A session that works on the run again takes such a task off the list by itself: the engine ends the entry.
 
+A run that ended can still leave something for the owner: a change found late, two reviews that asked for changes, a blocker, a claim that waits for an answer, or work proposed as done. The page lists each the same way while that run is the last one and once another has started (`earlier` in `TeamPageData`). Work proposed as done is then the project's own again, so it is confirmed or declined in Plan. The runs route always answers a run in which something waits, however many came after it. Its limit counts the others.
+
+A request that was answered already isn't under "Needs you", though the engine still lists it until its session has the answer (`unanswered` in `web/src/waiting.ts`). A session's question and its own plan are called that, and not a permission.
+
 A leader that was asked for a plan twice and wrote none (`runs[].planStalled`) is also under "Needs you", with its conversation and the choice of another leader. The page then no longer says that the leader is asked for one.
 
 Clearing a mark sends back the mark the page showed, and "Offer it again" sends back what ended (`listed.id` as `held`). The engine refuses either when something happened since. Decline and "End its claim" ask first.
@@ -817,7 +825,7 @@ A reviewer that is named and can't review: where the engine lists it (`reviewer-
 
 "Wake-ups" in Run status lists each one that waits with why, each that was sent and not read, the last unanswered one of each session, and each event no wake-up stands for yet, with the session it is for. What only the owner can lift is marked. A wake-up that waits for another session's turn in the same folder names that session (`heldBy`). A hold or a reason the page has no words for still says that it waits.
 
-An uncertain wake-up is under "Needs you" until the owner dismisses it or its session reads its tasks. Dismissing it raises what still stands again. A session gets one wake-up at a time, whichever run it is for, so an uncertain one of a run that has ended can hold the open run's. The page then shows that one as well (`earlierWakes`), to be dismissed.
+An uncertain wake-up is under "Needs you" until the owner dismisses it or its session reads its tasks. Dismissing it raises what still stands again. A session gets one wake-up at a time, whichever run it is for, so an uncertain one of another run can hold the open run's. The page then shows that one as well (`earlierWakes`), to be dismissed.
 
 While agent messaging is off, the app's default, the engine sends nothing for a run. The page says so in the form that starts a run and under "Needs you" while one is open. Both open Settings at Messaging. The page never turns it on.
 
@@ -833,9 +841,9 @@ The conversation shows only the pause that stands now. Earlier pauses are in the
 
 ### Checking it
 
-`test/team-requests.test.ts` runs the page's modules against a real server on a private in-memory ledger, and checks each request the page sends. `test/team-page-work.test.ts` brings a run's tasks and wake-ups into each state that needs the owner, on the same server, and presses the control that settles it. `test/team-run-record.test.ts` checks what the routes say of a run's leaders and turns, and that appointing its leader is one decision. `test/team-page-render.test.ts` checks the plan card, the setting and the pause as rendered.
+`test/team-requests.test.ts` runs the page's modules against a real server on a private in-memory ledger, and checks each request the page sends. `test/team-page-work.test.ts` brings a run's tasks and wake-ups into each state that needs the owner, on the same server, and presses the control that settles it. `test/team-run-record.test.ts` checks what the routes say of a run's leaders and turns, and that appointing its leader is one decision. `test/team-page-render.test.ts` checks the plan card, the setting, the pause and the fields during a save as rendered. `test/team-pick.test.ts` checks what happens to a choice, a text and a press when something changes under them.
 
-`node experiments/team-page/capture.mjs --out <folder>` opens the built page in a hidden window on the same private engine. It presses the owner's part of a whole run in the page, and settles one task of each kind the engine leaves to the owner. It checks that nothing is wider than the page, that Tab, the arrow keys, Enter and Escape work, that Tab goes down a narrow page and never back up, that a Decline opened on one revision doesn't decline the next, and that Pause all can be lifted with Team off. It saves each state in light and dark at 1440, 1024 and 390 pixels. With `--against <dist>`, a build of the page from another commit, it also checks that a project with Team off looks the same in both, pixel for pixel. That includes "Edit policies" when it is open, with the Team control taken out: it is the one thing added. Run `npm run build:web` first.
+`node experiments/team-page/capture.mjs --out <folder>` opens the built page in a hidden window on the same private engine. It presses the owner's part of a whole run in the page, and settles one task of each kind the engine leaves to the owner. It closes a session between its choice and the save, settles a task in another window while a press is under way, and settles what an earlier run left once the next has started. It checks that nothing is wider than the page, that Tab, the arrow keys, Enter and Escape work, that Tab goes down a narrow page and never back up, that a Decline opened on one revision doesn't decline the next, and that Pause all can be lifted with Team off. It saves each state in light and dark at 1440, 1024 and 390 pixels. With `--against <dist>`, a build of the page from another commit, it also checks that a project with Team off looks the same in both, pixel for pixel. That includes "Edit policies" when it is open, with the Team control taken out: it is the one thing added. Run `npm run build:web` first.
 
 ### Not built
 

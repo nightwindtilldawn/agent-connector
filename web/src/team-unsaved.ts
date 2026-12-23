@@ -11,4 +11,8 @@ export const unsaved = {
     if (value === undefined) kept.delete(about);
     else kept.set(about, value);
   },
+  /** Forgets what was sent and saved, and nothing the owner wrote after it. */
+  saved(about: string, sent: unknown): void {
+    if (kept.get(about) === sent) kept.delete(about);
+  },
 };

@@ -7,8 +7,10 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { createServer } from "vite";
 import type { PlanCard, TeamPageData } from "../web/src/team-contract.ts";
-import { draftOf } from "../web/src/team-plan-edit.ts";
+import { LOST } from "../web/src/team-pick.ts";
+import { changeTask, draftOf } from "../web/src/team-plan-edit.ts";
 import { teamSample } from "../web/src/team-sample.ts";
+import { inEarlier, needs } from "../web/src/team-view.ts";
 
 const vite = await createServer({ configFile: "web/vite.config.ts", appType: "custom", server: { middlewareMode: true, ws: false, watch: null } });
 after(() => vite.close());
@@ -236,6 +238,138 @@ test("a plan edit outlasts the page being taken away, and stays with the run and
   assert.equal(saving({ card: null }), "no");
   unsaved.set(`plan:${data.project}`, undefined);
   assert.equal(unsaved.get(`plan:${data.project}`), undefined);
+});
+
+/** What a part of the page is given beside its data. `busy`: the control whose change is under way. */
+const given = (data: TeamPageData, busy: string | null = null) => ({
+  data,
+  send: async () => true,
+  control: (id: string) => ({ busy: busy === id, disabled: busy !== null && busy !== id }),
+  outcome: () => null,
+});
+/** Each field of what is drawn: its label, and whether it takes nothing now, by itself or by the group it is in. */
+const fields = (html: string) =>
+  [...html.matchAll(/<label class="ui-field-label" for="([^"]+)">([^<]*)<\/label>/g)].map(([, id, label]) => {
+    const at = html.indexOf(` id="${id}"`);
+    const tag = html.slice(html.lastIndexOf("<", at), html.indexOf(">", at));
+    const group = html.slice(0, at).lastIndexOf('<fieldset class="team-edit"');
+    const locked = group >= 0 && html.indexOf("</fieldset>", at) >= 0 && / disabled=""/.test(html.slice(group, html.indexOf(">", group)));
+    return [label, locked || / disabled=""/.test(tag)] as const;
+  });
+
+test("while what the owner wrote is being saved, its fields take nothing: nothing typed then can be lost", async () => {
+  const { PlanView } = await vite.ssrLoadModule("/src/TeamPlan.tsx");
+  const { RunStatus } = await vite.ssrLoadModule("/src/TeamPage.tsx");
+  const data = teamSample("run");
+  const plan = data.card!.plan;
+  const edit = { run: data.run!.id, plan: plan.id, revision: plan.revision, from: plan.proposal, draft: { ...draftOf(plan.proposal), workstream: "" } };
+  const editor = (busy: string | null) => text(renderToStaticMarkup(createElement(PlanView, { ...given(data, busy), edit, setEdit() {}, savedEdit() {} })));
+  const open = fields(editor(null));
+  for (const label of ["Workstream", "Its name", "What it is for", "Title", "Objective", "Done when", "Worker", "Reviewer", "Short name"])
+    assert.ok(
+      open.some(([l, locked]) => l === label && !locked),
+      `${label} can be written`,
+    );
+  assert.ok(
+    fields(editor("plan:save")).every(([, locked]) => locked),
+    "all of it waits while it is saved",
+  );
+  assert.ok(
+    fields(editor("pause-all")).every(([, locked]) => !locked),
+    "and not for another change",
+  );
+  assert.match(editor("plan:save"), /<button[^>]* disabled=""[^>]*>Discard the edit|<button[^>]* disabled=""[^>]*>Close/, "it can't be discarded meanwhile");
+
+  const start = (busy: string | null) =>
+    fields(text(renderToStaticMarkup(createElement(RunStatus, { ...given(teamSample("no-run"), busy), openMessaging() {} }))));
+  assert.deepEqual(start(null), [
+    ["Start a run", false],
+    ["Leader", false],
+    ["Turn limit", false],
+  ]);
+  assert.deepEqual(start("start"), [
+    ["Start a run", true],
+    ["Leader", true],
+    ["Turn limit", true],
+  ]);
+  const limit = (busy: string | null) => fields(text(renderToStaticMarkup(createElement(RunStatus, { ...given(data, busy), openMessaging() {} }))));
+  assert.deepEqual([limit(null), limit("limit")], [[["Turn limit", false]], [["Turn limit", true]]]);
+});
+
+test("a select never shows one thing and saves another: a choice that is gone is said to be, and can't be saved", async () => {
+  const { PlanView } = await vite.ssrLoadModule("/src/TeamPlan.tsx");
+  const { PickSelect } = await vite.ssrLoadModule("/src/TeamParts.tsx");
+  const select = (value: string, dropped: string | null, options = ["a", "b"]) =>
+    text(
+      renderToStaticMarkup(
+        createElement(PickSelect, { label: "Worker", pick: { value, dropped, choose() {} }, options, name: (o: string) => `Session ${o}`, none: "Nobody" }),
+      ),
+    );
+  const shows = (html: string) => html.match(/<option[^>]* selected=""[^>]*>([^<]*)/)?.[1];
+  assert.equal(shows(select("b", null)), "Session b");
+  assert.equal(shows(select("", null)), "Nobody");
+  assert.equal(shows(select("", "gone")), "Choose again", "not Nobody, which would be a choice");
+  assert.match(select("", "gone"), /aria-invalid="true".*isn't offered any more\. Choose again\./);
+  assert.match(select("a", "moved"), /This was changed meanwhile, so your choice was dropped\./);
+  assert.equal(shows(select("c", null)), "Session c", "one that couldn't be looked up now is what would be saved, so it is shown");
+
+  // The plan's editor, with a session that left the project after the owner chose it.
+  const data = teamSample("run");
+  const plan = data.card!.plan;
+  const from = draftOf(plan.proposal);
+  const draft = changeTask({ ...from, name: "Mine" }, from.tasks[0].id, { agent: "codex:left" });
+  const edit = { run: data.run!.id, plan: plan.id, revision: plan.revision, from: plan.proposal, draft };
+  const editor = (candidates: string[] | null) =>
+    text(renderToStaticMarkup(createElement(PlanView, { ...given({ ...data, candidates }), edit, setEdit() {}, savedEdit() {} })));
+  const save = (html: string) => !/disabled=""/.test(html.match(/<button[^>]*>Save as the next revision/)![0]);
+  assert.equal(save(editor(["codex:left"])), true);
+  const left = editor([]);
+  assert.equal(save(left), false);
+  assert.match(left, /needs its worker chosen again/);
+  assert.ok(!left.includes("codex:left") && left.includes(`value="${LOST}"`));
+  assert.equal(save(editor(null)), true, "sessions that couldn't be read aren't gone");
+});
+
+test("what waits in an earlier run is drawn with that run's name, and with what settles it", async () => {
+  const { NeedCard, Tasks } = await vite.ssrLoadModule("/src/TeamPage.tsx");
+  const base = teamSample("run");
+  const run = { ...base.run!, id: "run-before", goal: "Get login stable.", state: "ended" as const, reason: "completed" as const };
+  const task = { ...base.tasks.find((t) => t.column === "done")!, id: "t-before", title: "Fix the reset email", needsOwner: ["late-change" as const] };
+  const work = {
+    ...base.taskStates![base.tasks.find((t) => t.column === "done")!.id],
+    run: run.id,
+    task: task.id,
+    needsOwner: task.needsOwner,
+    mark: "mark:1",
+    can: ["clear-mark"],
+  };
+  const data = { ...base, earlier: [{ run, tasks: [task], states: { [task.id]: work } }] };
+  const need = needs(data, null).find((n) => "earlier" in n && n.earlier === run.id)!;
+  assert.equal(need.kind, "late");
+  const links = { openTask() {}, inPlan: () => true, seeTask() {}, seePlan() {}, seeLeader() {}, openMessaging() {} };
+  const card = text(renderToStaticMarkup(createElement(NeedCard, { ...given(inEarlier(data, run.id)), ...links, need })));
+  assert.match(card, /Fix the reset email.*Earlier run “Get login stable\.”, started .*Accept the change/);
+  const tasks = text(renderToStaticMarkup(createElement(Tasks, { ...given(data), ...links, filter: null, open: null })));
+  assert.match(tasks, /<h3>Earlier run “Get login stable\.”, started .*Fix the reset email/);
+  const without = text(renderToStaticMarkup(createElement(Tasks, { ...given(base), ...links, filter: null, open: null })));
+  assert.doesNotMatch(without, /Earlier run/);
+});
+
+test("a session's question is called a question, and a permission a permission", async () => {
+  const { NeedCard } = await vite.ssrLoadModule("/src/TeamPage.tsx");
+  const base = teamSample("run");
+  const card = (kind: "permission" | "question" | "plan") => {
+    const data = { ...base, permissions: [{ ...base.permissions[0], kind }] };
+    const need = needs(data, null).find((n) => n.kind === "permission")!;
+    return text(
+      renderToStaticMarkup(
+        createElement(NeedCard, { ...given(data), need, openTask() {}, inPlan: () => false, seeTask() {}, seePlan() {}, seeLeader() {}, openMessaging() {} }),
+      ),
+    );
+  };
+  assert.match(card("permission"), /A session asks permission.*waits for your answer about Bash\./);
+  assert.match(card("question"), /A session asks you something.*waits for your answer to its question\./);
+  assert.match(card("plan"), /A session shows you its own plan.*waits for your decision on it\./);
 });
 
 test("Pause all shows on every view while it is on, with the way to lift it, and nothing is drawn while it is off", async () => {
