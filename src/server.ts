@@ -715,6 +715,7 @@ export function startServer({
                 tasks: teamRuns.tasks(run.id),
                 work: workClaims?.runTasks(run.id) ?? [],
                 leaderLacks: teamRuns.leaderLacks(run.id),
+                planBlocked: teamRuns.planBlocked(run.id),
               })),
             });
           }
@@ -779,15 +780,7 @@ export function startServer({
               const plan = url.searchParams.get("plan");
               if (plan) return json(res, 200, { card: await teamPlans.card(plan) });
               const run = url.searchParams.get("run");
-              if (run) {
-                const waiting = teamPlans.waitingFor(run);
-                return json(res, 200, {
-                  run,
-                  needsPlan: teamPlans.needsPlan(run),
-                  plans: teamPlans.list(run),
-                  card: waiting ? await teamPlans.card(waiting.id) : null,
-                });
-              }
+              if (run) return json(res, 200, await teamPlans.ofRun(run));
               const project = url.searchParams.get("project");
               if (project) return json(res, 200, { project, workstreams: teamPlans.workstreams(project) });
               return json(res, 400, { error: "Name a plan, a run or a project." });

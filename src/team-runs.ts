@@ -197,6 +197,20 @@ export function approvedRunTaskOf(db: Db, task: string): RunTask | null {
   return found?.approved ? found : null;
 }
 
+/**
+ * The name of the workstream a run is led for when the owner hid it from agents, or null: also for a run led for the
+ * whole project (''), whose leader can plan a workstream of its own. A leader of a hidden workstream can't be shown
+ * the one thing its plan must name, so while it is hidden no plan is asked of it. Each reader asks this, so what the
+ * owner is refused, what the leader is told and what the engine asks for agree. A plain read.
+ */
+export function hiddenScope(db: Db, scope: string): string | null {
+  if (!scope) return null;
+  const row = db.prepare("SELECT w.name FROM workstreams w JOIN team_workstream_notes n ON n.workstream = w.id AND n.hidden = 1 WHERE w.id = ?").get(scope) as
+    | { name: string }
+    | undefined;
+  return row?.name ?? null;
+}
+
 export class TeamRuns {
   private readonly db: Db;
   private readonly deps: TeamRunsDeps;
@@ -245,6 +259,12 @@ export class TeamRuns {
       if (settings.mode === "off") throw new ClaimError("project-off", "Agents are Off in this project. Set it to Ask or Allow before you start a run.");
       if (settings.team === "off") throw new ClaimError("team-off", "Team is off in this project. Turn it on before you start a run.");
       const leader = this.leading(input?.leader, project);
+      const hidden = hiddenScope(this.db, leader.scope);
+      if (hidden !== null)
+        throw new ClaimError(
+          "run-leader-hidden",
+          `That session leads one workstream, "${hidden}", which you hid from agents, so it couldn't plan. Show the workstream to agents, or choose another leader.`,
+        );
       if (this.db.prepare("SELECT 1 FROM team_runs WHERE project = ? AND state <> 'ended'").get(project))
         throw new ClaimError("run-open", "This project already has a run that hasn't ended. Stop it before you start another.");
       const id = randomUUID();
@@ -315,6 +335,12 @@ export class TeamRuns {
       const r = this.open(run);
       const leader = this.leading(designation, r.project);
       if (leader.scope !== r.leader_scope) throw new ClaimError("run-leader", "Choose a leader of the same part of the project this run was started for.");
+      const hidden = leader.id !== r.leader ? hiddenScope(this.db, leader.scope) : null;
+      if (hidden !== null)
+        throw new ClaimError(
+          "run-leader-hidden",
+          `This run is for one workstream, "${hidden}", which you hid from agents, so its leader couldn't plan. Show the workstream to agents, or stop this run and start one with another leader.`,
+        );
       if (leader.id !== r.leader) {
         // The plan the leader before this one proposed, and the owner hasn't decided, no longer stands (migration 42
         // holds the same rule in storage). Said here first, so it is recorded at this decision's own time.
@@ -593,6 +619,22 @@ export class TeamRuns {
       // Unreadable actions grant nothing.
     }
     return TEAM_LEADING_ACTIONS.filter((action) => !granted.includes(action));
+  }
+
+  /**
+   * Why no plan can be asked of a run's leader, for the owner's page, or null: the run is led for one workstream and
+   * the owner hid that workstream from agents since. Null once a plan is approved, since the run needs no other, and
+   * for a run that has ended.
+   */
+  planBlocked(run: string): { code: "workstream-hidden"; message: string } | null {
+    const r = this.db.prepare("SELECT * FROM team_runs WHERE id = ?").get(run) as RunRow | undefined;
+    if (!r || r.state === "ended") return null;
+    const hidden = hiddenScope(this.db, r.leader_scope);
+    if (hidden === null || this.db.prepare("SELECT 1 FROM team_plans WHERE run = ? AND state = 'approved'").get(run)) return null;
+    return {
+      code: "workstream-hidden",
+      message: `This run is for the workstream "${hidden}", which you hid from agents, so its leader can't propose a plan. Show the workstream to agents, or stop this run and start one with another leader.`,
+    };
   }
 
   pausedAll(): { paused: boolean; at: number } {

@@ -160,7 +160,7 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
     // and the dispatcher's reading of the tools its agent's integration declares.
     review: () => workClaims.planReview(),
     offered,
-    delegate: (task, scope, at) => workClaims.delegateWithin(task, scope, at),
+    delegate: (task, scope, folder, at) => workClaims.delegateWithin(task, scope, folder, at),
     decided: (decision) => workClaims.planDecided(decision),
     onChange: () => engine.emit("change"),
   });

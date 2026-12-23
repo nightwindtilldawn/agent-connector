@@ -151,7 +151,7 @@ function setup(opts: { db?: Db; team?: boolean } = {}) {
     sessionNow,
     review: () => claims.planReview(),
     offered: () => ({ requiredTrust: "routing" }),
-    delegate: (id, scope, at) => claims.delegateWithin(id, scope, at),
+    delegate: (id, scope, folder, at) => claims.delegateWithin(id, scope, folder, at),
     decided: (decision) => claims.planDecided(decision),
     clock,
   });
