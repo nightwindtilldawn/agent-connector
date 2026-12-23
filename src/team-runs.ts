@@ -265,6 +265,14 @@ export class TeamRuns {
       const leader = this.leading(designation, r.project);
       if (leader.scope !== r.leader_scope) throw new ClaimError("run-leader", "Choose a leader of the same part of the project this run was started for.");
       if (leader.id !== r.leader) {
+        // The plan the leader before this one proposed, and the owner hasn't decided, no longer stands (migration 42
+        // holds the same rule in storage). Said here first, so it is recorded at this decision's own time.
+        this.db
+          .prepare(
+            `UPDATE team_plans SET state = 'stale', reason = 'leader-changed', decided_at = ?
+              WHERE run = ? AND state = 'proposed' AND author = 'session' AND author_designation IS NOT ?`,
+          )
+          .run(at, r.id, leader.id);
         this.db.prepare("UPDATE team_runs SET leader = ? WHERE id = ?").run(leader.id, r.id);
         this.event(r.id, "set-leader", "owner", { from: r.leader, to: leader.id }, at);
       }
@@ -347,6 +355,12 @@ export class TeamRuns {
     this.db
       .prepare("INSERT INTO team_run_tasks(task, run, key, revision, agent, reviewer, needs_owner, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
       .run(task.task, run, task.key, task.revision, task.agent ?? null, task.reviewer ?? null, JSON.stringify(task.needsOwner ?? []), this.clock());
+  }
+
+  /** Adds the owner's decision on a run's plan to the run's history, inside that decision's transaction (src/team-plans.ts). */
+  recordOwnerAct(run: string, action: "plan-approve" | "plan-edit" | "plan-decline", detail: Record<string, unknown>, at: number): void {
+    if (!this.db.isTransaction) throw new Error("recordOwnerAct is called inside the decision's transaction.");
+    this.event(run, action, "owner", detail, at);
   }
 
   /** A run's tasks, as recorded: every one, whether or not the Team rules apply to it now. */

@@ -167,6 +167,8 @@ test("the registries: role templates are role/1 data, an action names the trust 
     roles.map((r) => [r.schema, r.id, r.actions, r.exclusive]),
     [
       ["role/1", "leader", ["offer"], true],
+      // The leader of a team run (docs/team.md): a role of its own, since a recorded role never changes.
+      ["role/1", "leader-2", ["offer", "propose"], true],
       ["role/1", "reviewer", ["review"], false],
     ],
   );
@@ -176,7 +178,7 @@ test("the registries: role templates are role/1 data, an action names the trust 
     // Every action a template grants is one the engine defines.
     for (const action of role.actions) assert.notEqual(actionTrust(action), null, `${role.id}: ${action}`);
   }
-  assert.deepEqual([actionTrust("offer"), actionTrust("review"), actionTrust("approve")], ["corroborated", "routing", null]);
+  assert.deepEqual([actionTrust("offer"), actionTrust("review"), actionTrust("propose"), actionTrust("approve")], ["corroborated", "routing", "routing", null]);
   assert.equal(roleTemplate("leader")?.label, "Leader");
   for (const unknown of ["Leader", "owner", "", null, undefined, 7, { id: "leader" }]) assert.equal(roleTemplate(unknown), null);
   // A caller can't change the registry through what it was handed.

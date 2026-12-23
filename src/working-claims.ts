@@ -60,6 +60,7 @@ import {
   TEAM_MODES,
   type TeamMode,
 } from "./api-types.ts";
+import { type LeaderRunView, NO_PLAN_REQUEST, type PlanCaller } from "./team-plans.ts";
 import { ClaimError } from "./working-errors.ts";
 import { type OfferContact, type ReservationReading, reserved, WorkOffers } from "./working-offers.ts";
 import { storedReview, WorkReviews, type ReviewRow } from "./working-reviews.ts";
@@ -150,6 +151,14 @@ export interface ClaimDeps {
    * replaced; its answer is called with the one that replaced them. Without it no run exists to tell.
    */
   team?: { replacing(designations: readonly string[]): (by: string, at: number) => void };
+  /**
+   * Team plans (src/team-plans.ts): what propose_plan stores, inside this module's agent write, and what the session
+   * leading a run reads in list_tasks. Without it no plan can be proposed and list_tasks shows no run.
+   */
+  plans?: {
+    propose(caller: PlanCaller, project: string | null, args: { plan?: unknown }, at: number): AgentOutcome;
+    leaderView(project: string, session: string, mayPropose: (designation: string) => boolean): LeaderRunView | null;
+  };
   /** Called after a committed change the board shows. */
   onChange?: () => void;
   clock?: () => number;
@@ -771,6 +780,8 @@ export class WorkClaims {
     tasks: AgentTask[];
     counts: Record<BoardColumn, number>;
     designations: AgentDesignation[];
+    /** Only for the session whose own live designation leads this project's run and may propose its plan. */
+    run?: LeaderRunView;
   } {
     const counts = Object.fromEntries(BOARD_COLUMNS.map((c) => [c, 0])) as Record<BoardColumn, number>;
     const at = this.clock();
@@ -849,7 +860,17 @@ export class WorkClaims {
         };
       });
       const mode = this.settings(project).mode;
-      return { project, mode, tasks, counts, designations: this.ownDesignations(caller, project, mode, at) };
+      // The designated write's own check, read for this very call: a plain read that records and settles nothing.
+      const run = this.deps.plans?.leaderView(project, session, (designation) => {
+        try {
+          this.readDesignation(caller, project, designation, "propose");
+          return true;
+        } catch (error) {
+          if (error instanceof ClaimError) return false;
+          throw error;
+        }
+      });
+      return { project, mode, tasks, counts, designations: this.ownDesignations(caller, project, mode, at), ...(run && { run }) };
     });
   }
 
@@ -1020,6 +1041,49 @@ export class WorkClaims {
         args.withdraw === undefined ? this.offers.assign(caller, project, args, at, seen.toNow) : this.offers.withdraw(caller, project, args, at),
       (at) => this.offers.settle(seen.reading, at),
     );
+  }
+
+  /**
+   * propose_plan (docs/adr/0007-team-coordination-loop.md, "Plans"), one agent write. The session whose own live
+   * designation leads its project's run, and grants proposing at this call's trust, proposes that run's plan. Any
+   * other call gets one fixed refusal, whatever the reason. A plan that was taken is answered only as received: what
+   * it names, whom it names and what it would conflict with are the owner's to see (src/team-plans.ts).
+   */
+  proposePlan(caller: AgentCaller, args: { plan?: unknown }): AgentOutcome {
+    return this.agentWrite(caller, "propose", args, (at, project) => {
+      if (!this.deps.plans) throw new ClaimError("no-plan-request", NO_PLAN_REQUEST);
+      const session = sessionKey(caller.principal);
+      const outcome = this.deps.plans.propose(
+        {
+          session,
+          mayPropose: (designation) => {
+            this.checkDesignation(caller, project, designation, "propose");
+          },
+        },
+        project,
+        args,
+        at,
+      );
+      this.event(
+        { kind: "session", session, integration: caller.integration, trust: caller.principal.trust },
+        { action: "propose", outcome: "received", request: caller.request },
+        at,
+      );
+      this.changed = true;
+      return outcome;
+    });
+  }
+
+  /**
+   * Delegates a task a plan's approval has just created to the workstream its run is led for, inside that approval's
+   * transaction: the owner's own delegation (changeScope), under the project identity read now. For src/team-plans.ts.
+   */
+  delegateWithin(task: string, scope: string, at: number): void {
+    if (!this.db.isTransaction) throw new Error("delegateWithin is called inside the approval's transaction.");
+    const project = this.state.task(task)?.project;
+    const identity = project ? this.identity(project) : null;
+    if (!identity) throw new ClaimError("scope-unavailable", "Agent Connector can't verify this project's folder now, so the plan's tasks can't be delegated.");
+    this.changeScope(task, scope, identity, "delegate", at);
   }
 
   /**

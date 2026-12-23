@@ -2302,6 +2302,87 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
       `);
     },
   },
+  {
+    version: 42,
+    description: "Team: a run's plans, and what a leader may read of a project's workstreams to plan",
+    up(db) {
+      // docs/adr/0007-team-coordination-loop.md, "Plans" (src/team-plans.ts). A plan row is one revision of a run's
+      // plan: what a leader proposed under the designation that leads the run, or what the owner wrote editing one.
+      // Storage holds the rules whatever writes: a revision takes the next number in its run and is never reused or
+      // deleted; a revision is proposed when it is written, in a run that hasn't ended and has no approved plan; a
+      // run has at most one revision awaiting the owner and at most one approved; a decided revision never changes;
+      // what was proposed never changes; a leader's undecided revision goes stale in the statement that changes the
+      // run's leader, and any undecided revision in the statement that ends the run.
+      db.exec(`
+        CREATE TABLE team_plans (
+          id TEXT PRIMARY KEY, run TEXT NOT NULL,
+          revision INTEGER NOT NULL CHECK (revision >= 1),
+          state TEXT NOT NULL CHECK (state IN ('proposed', 'approved', 'declined', 'superseded', 'stale')),
+          reason TEXT, -- why it is superseded or stale
+          author TEXT NOT NULL CHECK (author IN ('owner', 'session')),
+          author_session TEXT, author_designation TEXT, -- the leader's session and the designation it proposed under
+          proposal TEXT NOT NULL CHECK (json_valid(proposal) AND json_type(proposal) = 'object' AND length(CAST(proposal AS BLOB)) <= 65536),
+          workstream TEXT, -- once approved: the workstream its tasks were placed in
+          tasks TEXT CHECK (tasks IS NULL OR (json_valid(tasks) AND json_type(tasks) = 'object')), -- once approved: plan key to task id
+          proposed_at INTEGER NOT NULL, decided_at INTEGER,
+          UNIQUE (run, revision),
+          CHECK ((author = 'session') = (author_session IS NOT NULL)),
+          CHECK ((author = 'session') = (author_designation IS NOT NULL)),
+          CHECK ((state = 'proposed') = (decided_at IS NULL)),
+          CHECK ((state = 'approved') = (tasks IS NOT NULL)),
+          CHECK ((state = 'approved') = (workstream IS NOT NULL)),
+          CHECK ((state IN ('superseded', 'stale')) = (reason IS NOT NULL))
+        ) WITHOUT ROWID;
+        CREATE UNIQUE INDEX team_plans_one_proposed ON team_plans(run) WHERE state = 'proposed';
+        CREATE UNIQUE INDEX team_plans_one_approved ON team_plans(run) WHERE state = 'approved';
+        CREATE TRIGGER team_plans_new BEFORE INSERT ON team_plans WHEN NEW.state IS NOT 'proposed'
+          BEGIN SELECT RAISE(ABORT, 'A plan revision is proposed when it is written.'); END;
+        CREATE TRIGGER team_plans_next BEFORE INSERT ON team_plans
+          WHEN NEW.revision IS NOT (SELECT coalesce(max(revision), 0) + 1 FROM team_plans WHERE run IS NEW.run)
+          BEGIN SELECT RAISE(ABORT, 'A plan revision takes the next number in its run.'); END;
+        CREATE TRIGGER team_plans_of_run BEFORE INSERT ON team_plans
+          WHEN NOT EXISTS (SELECT 1 FROM team_runs r WHERE r.id IS NEW.run AND r.state <> 'ended')
+            OR EXISTS (SELECT 1 FROM team_plans p WHERE p.run IS NEW.run AND p.state = 'approved')
+          BEGIN SELECT RAISE(ABORT, 'A plan is proposed for a run that hasn''t ended and has no approved plan.'); END;
+        CREATE TRIGGER team_plans_by_leader BEFORE INSERT ON team_plans
+          WHEN NEW.author = 'session' AND NOT EXISTS (SELECT 1 FROM team_runs r JOIN work_designations d ON d.id = r.leader
+            WHERE r.id IS NEW.run AND r.leader IS NEW.author_designation AND d.state = 'live' AND d.session IS NEW.author_session)
+          BEGIN SELECT RAISE(ABORT, 'A leader''s plan is written by the session whose live designation leads the run.'); END;
+        CREATE TRIGGER team_plans_final BEFORE UPDATE ON team_plans WHEN OLD.state <> 'proposed'
+          BEGIN SELECT RAISE(ABORT, 'A decided plan revision never changes.'); END;
+        CREATE TRIGGER team_plans_fixed BEFORE UPDATE OF id, run, revision, author, author_session, author_designation, proposal, proposed_at ON team_plans
+          BEGIN SELECT RAISE(ABORT, 'What a plan revision proposed never changes.'); END;
+        CREATE TRIGGER team_plans_approved_open BEFORE UPDATE OF state ON team_plans
+          WHEN NEW.state = 'approved' AND NOT EXISTS (SELECT 1 FROM team_runs r WHERE r.id IS NEW.run AND r.state <> 'ended')
+          BEGIN SELECT RAISE(ABORT, 'A plan is approved only while its run hasn''t ended.'); END;
+        CREATE TRIGGER team_plans_kept BEFORE DELETE ON team_plans
+          BEGIN SELECT RAISE(ABORT, 'A plan revision is kept.'); END;
+
+        -- A leader's proposal lasts as long as its designation leads the run. The time is the designation's end when
+        -- that is what changed the leader; the owner naming another leader states its own time first (src/team-runs.ts).
+        CREATE TRIGGER team_plans_leader_changed AFTER UPDATE OF leader ON team_runs WHEN NEW.leader IS NOT OLD.leader BEGIN
+          UPDATE team_plans SET state = 'stale', reason = 'leader-changed',
+            decided_at = coalesce((SELECT ended_at FROM work_designations WHERE id = OLD.leader), proposed_at)
+          WHERE run = NEW.id AND state = 'proposed' AND author = 'session' AND author_designation IS NOT NEW.leader;
+        END;
+        CREATE TRIGGER team_plans_run_ended AFTER UPDATE OF state ON team_runs WHEN NEW.state = 'ended' AND OLD.state <> 'ended' BEGIN
+          UPDATE team_plans SET state = 'stale', reason = 'run-ended', decided_at = NEW.ended_at WHERE run = NEW.id AND state = 'proposed';
+        END;
+
+        -- What the owner lets agents read of a workstream to plan: a one-line purpose, and whether it is hidden from
+        -- agents. No row means no purpose and not hidden. It decides nothing but what a run's leader is shown.
+        CREATE TABLE team_workstream_notes (
+          workstream TEXT PRIMARY KEY,
+          purpose TEXT NOT NULL DEFAULT '' CHECK (length(purpose) <= 200 AND instr(purpose, char(10)) = 0 AND instr(purpose, char(13)) = 0),
+          hidden INTEGER NOT NULL DEFAULT 0 CHECK (hidden IN (0, 1)),
+          updated_at INTEGER NOT NULL
+        ) WITHOUT ROWID;
+        CREATE TRIGGER team_workstream_notes_of BEFORE INSERT ON team_workstream_notes
+          WHEN NOT EXISTS (SELECT 1 FROM workstreams w WHERE w.id IS NEW.workstream)
+          BEGIN SELECT RAISE(ABORT, 'A note is about a workstream that exists.'); END;
+      `);
+    },
+  },
 ];
 
 /** The version this Agent Connector writes. */

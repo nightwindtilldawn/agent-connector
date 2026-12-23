@@ -25,6 +25,10 @@ const ACTIONS: readonly DesignatedAction[] = [
   // Review a completion proposal. A review advises the owner; whether it counts toward a required review is a
   // project setting, not this level.
   { id: "review", requiredTrust: "routing" },
+  // Propose a plan for a run the designation leads (docs/adr/0007-team-coordination-loop.md, "Plans"). A proposal
+  // creates nothing: the owner's approval does. So it needs no more than review does, and a leader whose identity is
+  // at routing level can propose while it still can't offer.
+  { id: "propose", requiredTrust: "routing" },
 ];
 
 const ROLES: readonly RoleTemplate[] = [
@@ -34,6 +38,17 @@ const ROLES: readonly RoleTemplate[] = [
     label: "Leader",
     summary: "Can offer a Ready task to a session. A project has at most one.",
     actions: ["offer"],
+    exclusive: true,
+  },
+  // The leader of a team run. A recorded role never changes, so the actions Team adds are a role with its own id:
+  // a designation made from "leader" keeps what it was appointed with, and the owner appoints the session again to
+  // grant these. Both grant "offer", so one replaces the other in a project.
+  {
+    schema: ROLE_SCHEMA,
+    id: "leader-2",
+    label: "Team leader",
+    summary: "Can offer a Ready task and propose a plan for a team run. A project has at most one leader.",
+    actions: ["offer", "propose"],
     exclusive: true,
   },
   {

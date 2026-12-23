@@ -1,8 +1,17 @@
 // The Shared Working State tools agents call (docs/working-state-claiming.md). Thin: what may be listed, claimed or
 // written is WorkClaims' decision, made inside its write transaction. A refusal is returned as data, never thrown,
 // and its text never repeats what the agent sent.
-import { COMPLETION_CRITERION_STATUSES, PROGRESS_CRITERION_STATUSES, REVIEW_VERDICTS, VERIFICATION_RESULTS } from "./api-types.ts";
+import {
+  COMPLETION_CRITERION_STATUSES,
+  PLAN_SCHEMA,
+  PROGRESS_CRITERION_STATUSES,
+  REVIEW_VERDICTS,
+  TEAM_LIMITS,
+  VERIFICATION_RESULTS,
+  WORKSTREAM_NAME_LIMIT,
+} from "./api-types.ts";
 import type { AgentTool, ToolCall } from "./messaging/agent-tools.ts";
+import { PLAN_KEY_LIMIT } from "./team-plans.ts";
 import type { AgentCaller, WorkClaims } from "./working-claims.ts";
 import { REPORT_LIMITS } from "./working-reports.ts";
 import { REVIEW_LIMITS } from "./working-reviews.ts";
@@ -138,6 +147,8 @@ const reportArgs = ({ claim, note, progress, blocker, blockedOn, proposal, repor
 const releaseArgs = (a: Record<string, unknown>) => ({ claim: a.claim, reason: a.reason, offer: a.offer });
 /** The designation, task, session and offer ids a leader's call names are all part of what its request id is bound to. */
 const assignArgs = ({ designation, task, revision, to, withdraw }: Record<string, unknown>) => ({ designation, task, revision, to, withdraw });
+/** The whole plan is what a proposal's request id is bound to. */
+const planArgs = (a: Record<string, unknown>) => ({ plan: a.plan });
 /**
  * A review call's arguments: the ids it names and the whole verdict are what its request id is bound to. A review
  * refuses unknown fields, so a field this tool doesn't define is noted (never its name or value) and the write is
@@ -204,6 +215,8 @@ export function workingStateTools(claims: WorkClaims, guidelines?: GuidelinesVer
           note: REPORTED_IS_DATA,
           counts: view.counts,
           tasks: view.tasks,
+          // Only for the session that leads this project's run: the owner's goal and what its plan may name.
+          ...(view.run && { run: view.run }),
         };
       },
     },
@@ -369,7 +382,87 @@ export function workingStateTools(claims: WorkClaims, guidelines?: GuidelinesVer
       },
       refused: recordRefusal(claims, "review", reviewArgs),
     },
+    {
+      name: "propose_plan",
+      description:
+        "For the session the owner designated to lead a run in this project, when list_tasks shows that run: proposes the run's plan, as one workstream and 1 to 20 tasks with their dependencies. A proposal creates nothing. The owner approves, edits or declines it, and only an approved plan becomes tasks. A new proposal replaces your earlier one that is still undecided. The answer says only that the plan was received.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          plan: {
+            type: "object",
+            properties: {
+              schema: { type: "string", enum: [PLAN_SCHEMA] },
+              workstream: {
+                type: "object",
+                description: "Exactly one of: an existing workstream's id as list_tasks shows it, or one to create.",
+                properties: {
+                  existing: { type: "string", minLength: 1, maxLength: 64 },
+                  create: {
+                    type: "object",
+                    properties: {
+                      name: { type: "string", minLength: 1, maxLength: WORKSTREAM_NAME_LIMIT },
+                      purpose: { type: "string", maxLength: TEAM_LIMITS.workstreamPurposeChars, description: "One line on what it is for." },
+                    },
+                    required: ["name"],
+                    additionalProperties: false,
+                  },
+                },
+                additionalProperties: false,
+              },
+              tasks: {
+                type: "array",
+                minItems: 1,
+                maxItems: TEAM_LIMITS.planTasks,
+                items: {
+                  type: "object",
+                  properties: {
+                    key: {
+                      type: "string",
+                      minLength: 1,
+                      maxLength: PLAN_KEY_LIMIT,
+                      pattern: "^[a-z0-9][a-z0-9._-]*$",
+                      description: "Your own short name for the task, unique in this plan. Dependencies use it.",
+                    },
+                    title: { type: "string", minLength: 1, maxLength: TASK_LIMITS.title },
+                    objective: { type: "string", minLength: 1, maxLength: TASK_LIMITS.objective },
+                    acceptance: {
+                      type: "array",
+                      minItems: 1,
+                      maxItems: TEAM_LIMITS.taskCriteria,
+                      items: { type: "string", minLength: 1, maxLength: TASK_LIMITS.criterion },
+                      description: "What must be true for the task to be done, one criterion each.",
+                    },
+                    dependencies: {
+                      type: "array",
+                      maxItems: TASK_LIMITS.dependencies,
+                      items: { type: "string", minLength: 1, maxLength: PLAN_KEY_LIMIT },
+                      description: "Keys of other tasks in this plan that must be done first. No loops.",
+                    },
+                    agent: { type: ["string", "null"], maxLength: 170, description: 'Optional. The session to do it, as "<agent>:<session id>".' },
+                    reviewer: { type: ["string", "null"], maxLength: 170, description: 'Optional. The session to review it, as "<agent>:<session id>".' },
+                    ownerOnly: { type: "boolean", description: "Optional. True when only the owner should confirm this task done." },
+                  },
+                  required: ["key", "title", "objective", "acceptance"],
+                  additionalProperties: false,
+                },
+              },
+            },
+            required: ["schema", "workstream", "tasks"],
+            additionalProperties: false,
+          },
+        },
+        required: ["plan"],
+        additionalProperties: false,
+      },
+      // The trust the propose action needs (src/working-roles.ts). The engine checks it again inside the write.
+      requiredTrust: "routing",
+      async run(call) {
+        return claims.proposePlan(callerOf(call), planArgs(call.args));
+      },
+      refused: recordRefusal(claims, "propose", planArgs),
+    },
   ];
 }
 
-export const WORKING_STATE_TOOLS = ["list_tasks", "claim_task", "report_progress", "release_task", "assign_task", "review_task"] as const;
+export const WORKING_STATE_TOOLS = ["list_tasks", "claim_task", "report_progress", "release_task", "assign_task", "review_task", "propose_plan"] as const;

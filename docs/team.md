@@ -118,6 +118,57 @@ All are the owner's, on the workbench, beside the other working-state routes.
 
 `wakeHold` says whether a wake-up should wait: while 4 sessions are working, or less than 2 GB of memory is free (both defaults). Nothing calls it until wake-ups are built.
 
+## Plans
+
+A plan is what a run's leader proposes and the owner approves (`src/team-plans.ts`, migration 42). A proposal creates nothing. Only the owner's approval creates tasks.
+
+**The role.** A team run's leader is appointed with the role `leader-2` ("Team leader"), which grants `offer` and `propose`. The earlier `leader` role is unchanged, because a recorded role never changes. A session appointed with it keeps `offer` only. It can still lead a run, and the owner appoints it again as team leader to let it propose. Both roles grant `offer`, so appointing either replaces the other in the same part of the project. `propose` needs routing trust, the same as `review`.
+
+**What a plan holds** (`plan/1`): one workstream, existing or new, and 1 to 20 tasks. Each task has a key, a title, an objective, 1 to 20 acceptance criteria, dependencies on other keys of the same plan with no loop, and optionally a named agent, a named reviewer and an owner-only mark. A plan is at most 64 KB.
+
+**`propose_plan`** takes `{ plan }`. Checks run in this order:
+
+1. Who may propose. The project has Team and agent claims on, it has a run that hasn't ended, and the caller's own live designation leads that run and grants `propose` at the call's trust. Every failure gets the same fixed refusal (`no-plan-request`), whatever was sent.
+2. The plan's own text: the schema, the counts, the limits, the keys and the dependencies. A refusal here says what is wrong with the text.
+3. A leader of one workstream may name only that workstream and may not create one. Anything else gets the fixed refusal.
+
+A plan that passes is stored as the run's next revision and replaces the revision that was waiting. The answer is `{ ok: true, state: "received" }` and nothing else. Whether a name exists, a session can act or anything conflicts is never read for the agent. A proposal for a run whose plan is approved is refused as `plan-approved`.
+
+**What the leader reads.** `list_tasks` adds a `run` field for the session that leads the project's run and may propose: the run's id, the owner's goal, its state, whether it needs a plan, the newest revision's number and state, and this project's active workstreams with their one-line purpose. Workstreams the owner marked **Hide from agents** are left out, and so are other projects'. No other session gets the field.
+
+**The owner's decisions.** Each names the plan and the revision the owner was shown.
+
+| Decision | Does |
+|---|---|
+| Approve | In one transaction: creates the workstream if the plan proposes one, creates every task with its dependencies, places the tasks in the workstream, and records each as one of the run's tasks with its named agent, named reviewer and owner-only mark. Task ids are `r<first six characters of the run id>-<key>`. Approving designates nobody and offers nothing. |
+| Edit | Stores what the owner wrote as the next revision, authored by the owner, in place of the one waiting. It approves nothing. |
+| Decline | Ends the revision. Nothing is created, and the run needs a plan again. |
+
+A second approval, an earlier revision, a different revision number and a stale plan change nothing, and the refusal says why. If any step of an approval fails, nothing is written.
+
+**Conflicts.** A name that is taken, a task id that exists, a workstream that is unknown, archived or outside the leader's part of the project, and a full board are shown to the owner on the card and block approval. The agent is never told.
+
+**Stale.** A leader's undecided revision becomes `stale` in the statement that changes the run's leader, whether the owner named another, replaced the designation, removed it or revoked the session's access. A revision the owner wrote is not affected. Any undecided revision becomes stale when the run ends.
+
+**For a leader of one workstream**, approval also delegates each new task to that workstream, as the owner's own delegation does, so the leader's designation covers them. The run records the task at the revision that leaves it at.
+
+**The card.** For each session a plan names, the engine reads now: whether its agent lists it, whether it is in the project, whether its access is revoked, the identity trust of its last recorded call, whether it holds a live Reviewer designation here, and whether its verdict would count under the project's review trust. `cannotActYet` gives the reasons in words. None of these block approval. A session named to review its own task, and a named workstream the owner hid, are notes.
+
+### Plan routes
+
+| Route | Body or query | Does |
+|---|---|---|
+| `GET /api/v1/working-state/plans` | `run` | Whether the run needs a plan, every revision newest first, and the card of the one waiting |
+| | `plan` | That revision's card |
+| | `project` | The project's workstreams with purpose and `hiddenFromAgents` |
+| `POST /api/v1/working-state/plans` | `action: approve` or `decline`, `plan`, `revision` | Approves or declines that revision |
+| | `action: edit`, `plan`, `revision`, `proposal` | Stores the owner's revision |
+| | `action: describe-workstream`, `workstream`, `purpose`, `hideFromAgents` | Sets what agents may read of a workstream |
+
+A refused decision answers 409 with a code, such as `plan-approved`, `plan-superseded`, `plan-changed`, `plan-stale` or `plan-conflict`. Text that fails its checks answers 400.
+
+`needsPlan` says whether a run has a leader and no proposed or approved plan. Nothing calls it until wake-ups are built.
+
 ## Built so far
 
 | Milestone | State |
@@ -125,3 +176,4 @@ All are the owner's, on the workbench, beside the other working-state routes.
 | M0 | The decision record, the record shapes in `src/api-types.ts`, and the setting. The setting is stored and read. Nothing acts on it yet, so `ask` changes no behavior. |
 | M1 | Turn records. Each turn is saved when it starts and closed with how it ended. Nothing reads them yet except two small read functions for later milestones. |
 | M2 | Runs, the turn limit, the pause of one run and Pause all, with the owner's routes. No page, no agent tool, and nothing gives a run tasks yet. |
+| M4 | Plans. A run's leader proposes with `propose_plan`, and the owner approves, edits or declines through the owner's routes. Approval creates the workstream and the tasks in one transaction. No page yet. Offers, claims and completion of those tasks follow the earlier rules until M5. |

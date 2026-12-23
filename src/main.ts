@@ -45,6 +45,7 @@ import { Readiness, readinessOf, readinessView, type ReadinessDeps, type Readine
 import { BindLimiter, GRANT_SWEEP_MS, Grants } from "./messaging/grants.ts";
 import { AgentAccess, type AccessSubject } from "./messaging/access.ts";
 import { PolicyStore } from "./messaging/policy.ts";
+import type { AgentSessionPrincipal } from "./messaging/principal.ts";
 import { nativeRoot } from "./native-start.ts";
 import { Projects } from "./messaging/projects.ts";
 import { directoryId } from "./messaging/project-consent.ts";
@@ -52,6 +53,7 @@ import { AgentTools, PROJECT_MEMORY_TOOLS, whoamiTool, type AgentTool, type Tool
 import { getRepliesTool, listSessionsTool, sendMessageTool } from "./messaging/messaging-tools.ts";
 import { prunePlanReports, publishPlanTool } from "./plan-reports.ts";
 import { Contact } from "./messaging/contact.ts";
+import { TeamPlans } from "./team-plans.ts";
 import { TeamRuns } from "./team-runs.ts";
 import { WorkClaims } from "./working-claims.ts";
 import { callerOf, workingStateTools } from "./working-claims-tools.ts";
@@ -195,19 +197,33 @@ const workingState = new WorkingState(db);
 // this one function, so both see the same project for it.
 const projectOf = (workspace: string | null) => (workspace ? (projects.placeUncached(workspace)?.project?.id ?? null) : null);
 const hierarchy = hierarchyRelation(ledgerOwners(db, TRANSCRIPT_AGENTS));
+// A session as its integration sees it now. A check that couldn't be made now is reported as that, not as a verdict.
+const sessionNow = async (principal: AgentSessionPrincipal, integration: string) => {
+  const sessions = integrations.get(integration)?.sessions;
+  const eligible = sessions ? await sessions.eligibility(principal.sessionId) : null;
+  if (eligible?.ok) return { workspace: eligible.session.workspace };
+  return isUnavailable(eligible) ? { unavailable: true as const } : null;
+};
+// Team plans (docs/team.md): a run's leader proposes with propose_plan, inside the claims' agent write; the owner's
+// approval creates the workstream and the tasks through the owner's own paths, in one transaction.
+const teamPlans = new TeamPlans(db, {
+  state: workingState,
+  runs: teamRuns,
+  workstreams: { ownerWithin: (at) => workstreams.ownerWithin(at) },
+  settings: (project) => workClaims.settings(project),
+  projectOf,
+  access: (principal, integration) => access.check(principal, integration).ok,
+  sessionNow,
+  delegate: (task, scope, at) => workClaims.delegateWithin(task, scope, at),
+  onChange: () => engine.emit("change"),
+});
 const workClaims = new WorkClaims(db, workingState, {
   scopeIdentity: (project) => nativeRoot(projects, project),
   scopeProject: (folder) => (folder ? (projects.contactPlacement(folder)?.project?.id ?? null) : null),
   access,
   projectOf,
-  // For the owner's approval of a request, or designation of a session: the session as its integration sees it now.
-  // A check that couldn't be made now is reported as that, not as a verdict on the session.
-  sessionNow: async (principal, integration) => {
-    const sessions = integrations.get(integration)?.sessions;
-    const eligible = sessions ? await sessions.eligibility(principal.sessionId) : null;
-    if (eligible?.ok) return { workspace: eligible.session.workspace };
-    return isUnavailable(eligible) ? { unavailable: true } : null;
-  },
+  // For the owner's approval of a request, or designation of a session.
+  sessionNow,
   // For the owner's picker of sessions to designate: what each integration's session source lists now, as the
   // session view reads it for list_sessions (src/messaging/session-view.ts). Those sources are guarded, so no
   // subordinate session is listed. An integration that can't list now offers none; designate checks the one chosen.
@@ -230,6 +246,7 @@ const workClaims = new WorkClaims(db, workingState, {
   // hierarchy records it now. The same record messaging reads (src/messaging/integrations/index.ts).
   related: (a, b) => (sameGrokConversation(a, b) ? "related" : hierarchy(a, b)),
   team: teamRuns,
+  plans: teamPlans,
   onChange: () => engine.emit("change"),
 });
 // A turn reserved by an engine that stopped before its handoff was recorded is settled from the journal.
@@ -364,6 +381,7 @@ const server = startServer({
   workingState,
   workClaims,
   teamRuns,
+  teamPlans,
   workGuidelines,
   workstreams,
   workbenchKey: ensureWorkbenchKey(config.dataDir),
