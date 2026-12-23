@@ -136,8 +136,11 @@ A run is the owner's goal for one project (`src/team-runs.ts`, migration 40). On
 ### The turn limit
 
 - A turn is reserved for each delivery an agent starts to a session placed in a project with a run. It is reserved in the transaction that allows the delivery, so two deliveries can't both take the last turn.
-- The recipient's project is read once per decision. Messaging's own checks and the turn limit go by that one reading, so they can't disagree about where the recipient is. The last look before the handoff reads it again (see Pausing).
-- If that project can't be read while any run hasn't ended, the delivery is refused for now. It is never let through uncounted.
+- The recipient's project is read for the turn limit once per decision, and again at the last look before the handoff (see Pausing). It is read from the disk each time, and only while a run hasn't ended.
+- **"Couldn't be read" is never "no project".** The reading has three answers (`Projects.projectNow`): the project, no project, or that it couldn't be read. The last covers a folder that doesn't answer, and a linked worktree whose `.git` file, or the repository file it points to, is locked, unreadable or broken.
+  - Then the delivery is refused for now with that reason, if any run in any project hasn't ended. It uses no turn, and is never let through uncounted.
+  - Messaging's own checks are unchanged and less strict: for a few seconds they go by where a folder last was, and they take an unreadable worktree for part of the folder around it. The turn limit accepts neither.
+  - A session in a worktree that stays broken gets no messages from agents while a run is open. The owner's own messages still arrive.
 - The owner's own messages are never counted or held.
 - A turn is given back only when the delivery was definitely refused: the recipient's client refused it, or it was stopped before the handoff. That includes a client that took the message and then says it never ran it, such as Claude Code refusing a prompt that expired in its queue. A delivery that may or may not have arrived keeps its turn, for good.
 - At the limit, those deliveries are refused with the reason, and the run doesn't end. The owner raises the limit or stops the run.
@@ -157,7 +160,7 @@ A run is the owner's goal for one project (`src/team-runs.ts`, migration 40). On
 - **The last look decides by what stands now.** The engine looks again right before it hands a message to the recipient's client. It reads Pause all, the recipient's project, the run there (whichever run that is), its pause and its limit, all as they are then.
   - If a pause was set since, the message is not handed over: it is recorded as failed with the pause as its reason, and its turn is given back.
   - If a run was started or replaced since, the message reserves a turn of the run that exists now, or is refused at that run's limit. A turn it held of the earlier run is settled the same way as the new one.
-  - The recipient is placed again: in the folder its session works in now, and the project that folder is in now. So a project registered or unregistered while the message waited, or a session that moved, can't carry it past a pause. If that can't be told, the message is refused as above.
+  - The recipient is placed again: in the folder its session works in now, and the project that folder is in now. So a project registered or unregistered while the message waited, or a session that moved, can't carry it past a pause. If its folder or project can't be read then, the message is recorded as failed with that reason, and its turn is given back.
   - Once the handoff has begun it finishes, and its turn stays used.
 - **The last look comes after every wait.** A delivery can wait before its handoff, and each one that does asks again after its last wait, with nothing awaited from there to the handoff (`lastLook` in `Delivery.dispatch`):
 
@@ -170,7 +173,7 @@ A run is the owner's goal for one project (`src/team-runs.ts`, migration 40). On
 - **After the handoff** a pause doesn't recall a message. One that Codex has queued in a thread, or that waits for Claude Code to be idle, still runs there.
 - **Not re-checked at the last look:** the recipient's access. A recipient revoked between the decision and the handoff still receives that one message, as before Team.
 
-With no run and nothing paused, the engine reads two rows per delivery and writes nothing: every delivery is decided and journaled as before.
+With no run and nothing paused, the engine reads two rows per delivery, doesn't read the recipient's project and writes nothing: every delivery is decided and journaled as before, also when a folder can't be read.
 
 ### Routes
 

@@ -340,40 +340,27 @@ export class Messenger extends EventEmitter {
   }
 
   /**
-   * The recipient's project for the limiters, as the guards of these facts read it: its id, null when the session
-   * has no folder or the folder is in no project, undefined when it couldn't be read (or there is no eligible
-   * recipient). The guards' own reading when one was made; otherwise read once here, in the same transaction.
+   * The recipient's project for the limiters of the decision these facts are for: `Projects.projectNow` of the folder
+   * the guards judged, and undefined too when there is no eligible recipient. Read inside that decision's
+   * transaction, only when a limiter asks, and once.
    */
-  private projectIn(f: DispatchFacts): string | null | undefined {
-    if (!f.recipient?.ok) return undefined;
-    const workspace = f.recipient.session.workspace;
-    if (!workspace) return null;
-    let placed = f.toPlacement;
-    if (placed === undefined) {
-      try {
-        placed = this.deps.projects.place(workspace);
-      } catch {
-        return undefined;
-      }
-    }
-    return placed ? (placed.project?.id ?? null) : undefined;
+  private projectIn(f: DispatchFacts): () => string | null | undefined {
+    let read: { project: string | null | undefined } | undefined;
+    const folder = folderOf(f);
+    return () => (read ??= { project: folder === undefined ? undefined : this.deps.projects.projectNow(folder) }).project;
   }
 
   /**
    * The recipient's project as it is now, for the last look before a handoff, in projectIn's terms. Nothing the
    * decision read is reused where it can be read again without waiting: the folder is the one the session's source
-   * gives now (`listed`, the decision's, only for a source whose sessions never change folder), and it is placed
-   * now, past the short cache. A folder that doesn't answer now is where a new decision would have it: where
-   * messaging still remembers it, which any change of the registered projects clears.
+   * gives now (`listed`, the decision's, only for a source whose sessions never change folder), and its project is
+   * read now. What can't be read now is undefined, never what was read before.
    */
   private projectNow(to: Endpoint, listed: string | null | undefined): string | null | undefined {
     try {
       const source = this.integrations.get(to.agent)?.sessions;
       const folder = source?.folderNow ? source.folderNow(to.sessionId) : listed;
-      if (folder === undefined) return undefined;
-      if (!folder) return null;
-      const placed = this.deps.projects.placeUncached(folder) ?? this.deps.projects.place(folder);
-      return placed ? (placed.project?.id ?? null) : undefined;
+      return folder === undefined ? undefined : this.deps.projects.projectNow(folder);
     } catch {
       return undefined;
     }
@@ -769,7 +756,7 @@ export class Messenger extends EventEmitter {
     gathered: Pick<Gathered, "recipient" | "workspace">,
     path: "pull" | "native",
     now: number,
-  ): { ok: true; toProject: string | null | undefined } | { ok: false; reason: string; detail: string } | { unavailable: Unavailable } {
+  ): { ok: true; toProject: () => string | null | undefined } | { ok: false; reason: string; detail: string } | { unavailable: Unavailable } {
     const recipient = gathered.recipient;
     const m = row.from.kind === "agent-session" && gathered.workspace !== undefined ? { ...row, from: { ...row.from, workspace: gathered.workspace } } : row;
     const placed = this.placeNow(m.from, m.to, { recipient: !recipient?.ok });

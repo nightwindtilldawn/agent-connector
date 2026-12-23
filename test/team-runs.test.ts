@@ -4,11 +4,11 @@
 // that the owner's own messages are never counted or held, and that with no run and nothing paused every delivery is
 // decided exactly as it was before.
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, constants, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
-import { codexEnqueue } from "../src/agents/codex-send.ts";
+import { codexEnqueue, EXCLUSIVE_OPEN } from "../src/agents/codex-send.ts";
 import { ClaudeChannel } from "../src/claude-channel.ts";
 import { type Db, openDb } from "../src/db.ts";
 import { Billing, type BillingProof } from "../src/billing.ts";
@@ -33,7 +33,12 @@ import { type TaskInput, WorkingState } from "../src/working-state.ts";
 import { freePort, WORKBENCH_INSTANCE, WORKBENCH_KEY, wb } from "./workbench-client.ts";
 
 const root = mkdtempSync(join(tmpdir(), "ac-team-runs-"));
-after(() => rmSync(root, { recursive: true, force: true }));
+/** Releases of files a test still holds (locked, below): a failing test must not keep the folder from being removed. */
+const holding = new Set<() => void>();
+after(() => {
+  for (const release of holding) release();
+  rmSync(root, { recursive: true, force: true });
+});
 const folder = (name: string) => {
   const p = join(root, name);
   mkdirSync(p, { recursive: true });
@@ -1032,7 +1037,7 @@ test("a run's task stays reserved for its named sessions at any revision while T
 
 // ---- the review of 23 December (round 1) ----
 
-test("the limiter reads the recipient's project where messaging's guards read it: a folder that stops answering can't let a delivery through uncounted", async () => {
+test("a folder that stops answering can't let a delivery through uncounted, though messaging's guards still remember where it was", async () => {
   let failing = false;
   const s = setup({ lookupsFail: () => failing });
   const { run } = await s.started(5);
@@ -1042,16 +1047,19 @@ test("the limiter reads the recipient's project where messaging's guards read it
   s.runs.pause(run.id);
   failing = true;
   assert.equal(s.projects.placeUncached(P1), null, "a fresh lookup finds nothing now");
+  assert.equal(s.projects.place(P1)?.project?.id, s.ids.P1, "what the guards go by");
   const paused = await s.send(A2, toB2, "the folder stopped answering, the run is paused");
-  assert.deepEqual([paused.state, paused.reason], ["denied", TEAM_REFUSALS.runPaused]);
+  assert.deepEqual([paused.state, paused.reason], ["denied", TEAM_REFUSALS.unplaced]);
   assert.equal(s.beta.dispatched.length, 1, "nothing was handed over");
-  // Running again: the same reading counts it.
+  // Running again: it still can't be told which run counts it, so none does and it isn't sent.
   s.runs.resume(run.id);
-  const counted = await s.send(A2, toB2, "the folder still doesn't answer, the run is running");
-  assert.equal(counted.state, "queued");
-  assert.equal(s.runs.run(run.id)!.turnsUsed, 2);
-  assert.deepEqual(s.turns(), { [first.id!]: "used", [counted.id!]: "used" });
-  // The waiting reply's native fallback is claimed under the same reading.
+  const unread = await s.send(A2, toB2, "the folder still doesn't answer, the run is running");
+  assert.deepEqual([unread.state, unread.reason, s.beta.dispatched.length], ["denied", TEAM_REFUSALS.unplaced, 1]);
+  assert.deepEqual([s.runs.run(run.id)!.turnsUsed, s.turns()], [1, { [first.id!]: "used" }]);
+  failing = false;
+  const counted = await s.send(A2, toB2, "the folder answers again");
+  assert.deepEqual([counted.state, s.runs.run(run.id)!.turnsUsed], ["queued", 2]);
+  // The waiting reply's native fallback is claimed under the same rule: paused, unread, then counted.
   s.alpha.state.turn.a1 = true;
   const request = await s.send(A1, toB2, "question", { replyDelivery: "pull" });
   s.seen(s.beta, request.id!);
@@ -1060,18 +1068,26 @@ test("the limiter reads the recipient's project where messaging's guards read it
   s.alpha.state.turn.a1 = false;
   s.runs.pause(run.id);
   assert.equal(await s.messenger.followPulls(), 0);
+  s.runs.resume(run.id);
+  failing = true;
+  assert.equal(await s.messenger.followPulls(), 0);
   assert.deepEqual([s.messenger.journal.get(reply.id!)!.state, s.alpha.dispatched.length], ["retrievable", 0]);
+  failing = false;
+  assert.equal(await s.messenger.followPulls(), 1);
+  assert.deepEqual([s.alpha.dispatched.length, s.runs.run(run.id)!.turnsUsed], [1, 4]);
 });
 
 test("a recipient whose project can't be told is refused for now while any run hasn't ended, and decided as before Team when none is open", async () => {
   const s = setup();
   const policy: MessagingPolicy = { ...DEFAULT_POLICY, enabled: true };
+  let asked = 0;
   const ask = (toProject: string | null | undefined) => {
-    const request = { messageId: "msg-unplaced", from: A3, to: toB1, toProject, now: 5 };
+    const request = { messageId: "msg-unplaced", from: A3, to: toB1, toProject: () => (asked++, toProject), now: 5 };
     return [s.runs.limiter.reserve({ ...request, exchangeId: "x", policy, delivers: true }), s.runs.limiter.claim!(request)];
   };
   const fine = { ok: true };
   assert.deepEqual(ask(undefined), [fine, fine], "no run anywhere: nothing is decided differently");
+  assert.equal(asked, 0, "nor is the project asked for");
   const { run } = await s.started(5);
   const unplaced = { ok: false, forNow: true, reason: TEAM_REFUSALS.unplaced };
   assert.deepEqual(ask(undefined), [unplaced, unplaced]);
@@ -1081,7 +1097,7 @@ test("a recipient whose project can't be told is refused for now while any run h
   s.runs.pause(run.id);
   assert.deepEqual(ask(undefined), [unplaced, unplaced]);
   // The owner's own message is never held.
-  assert.deepEqual(s.runs.limiter.claim!({ messageId: "msg-owner", from: { kind: "user" }, to: toB1, toProject: undefined, now: 5 }), fine);
+  assert.deepEqual(s.runs.limiter.claim!({ messageId: "msg-owner", from: { kind: "user" }, to: toB1, toProject: () => undefined, now: 5 }), fine);
   s.runs.stop(run.id);
   assert.deepEqual(ask(undefined), [fine, fine]);
   assert.equal(s.count("SELECT COUNT(*) AS n FROM team_turns"), 0);
@@ -1415,39 +1431,31 @@ test("the last look places the recipient again: a project unregistered during th
     }
   }
 
-  // A folder that stops answering during the wait is where messaging still remembers it, as for a new message: the
-  // run there counts the delivery. Once the registered projects change, that memory is gone: where the recipient is
-  // can't be told, so the message is not handed over, and the turn its decision reserved is given back.
-  for (const changed of [false, true]) {
-    let wait: Promise<void> | null = null;
-    let failing = false;
-    const s = setup({
-      lookupsFail: () => failing,
-      betaProof: async () => {
-        const held = wait;
-        wait = null;
-        if (held) await held;
-        return included;
-      },
-    });
-    const { run } = await s.started(5);
-    const g = gate();
-    wait = g.promise;
-    const sending = s.send(A2, toB2, "the folder answers at the decision");
-    await new Promise((r) => setTimeout(r, 20));
-    assert.equal(s.runs.run(run.id)!.turnsUsed, 1);
-    if (changed) assert.ok(s.projects.register(folder("project-three")).ok);
-    failing = true;
-    g.open();
-    const result = await sending;
-    if (changed) {
-      assert.deepEqual([result.state, result.reason], ["failed", TEAM_REFUSALS.unplaced]);
-      assert.deepEqual([s.beta.dispatched.length, s.runs.run(run.id)!.turnsUsed, s.turns()], [0, 0, { [result.id!]: "returned" }]);
-    } else {
-      assert.equal(result.state, "queued");
-      assert.deepEqual([s.beta.dispatched.length, s.runs.run(run.id)!.turnsUsed, s.turns()], [1, 1, { [result.id!]: "used" }]);
-    }
-  }
+  // A folder that stops answering during the wait: where the recipient is can't be told, though messaging still
+  // remembers it, so the message is not handed over, and the turn its decision reserved is given back.
+  let wait: Promise<void> | null = null;
+  let failing = false;
+  const s = setup({
+    lookupsFail: () => failing,
+    betaProof: async () => {
+      const held = wait;
+      wait = null;
+      if (held) await held;
+      return included;
+    },
+  });
+  const { run } = await s.started(5);
+  const g = gate();
+  wait = g.promise;
+  const sending = s.send(A2, toB2, "the folder answers at the decision");
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(s.runs.run(run.id)!.turnsUsed, 1);
+  failing = true;
+  assert.equal(s.projects.place(P1)?.project?.id, s.ids.P1);
+  g.open();
+  const stopped = await sending;
+  assert.deepEqual([stopped.state, stopped.reason], ["failed", TEAM_REFUSALS.unplaced]);
+  assert.deepEqual([s.beta.dispatched.length, s.runs.run(run.id)!.turnsUsed, s.turns()], [0, 0, { [stopped.id!]: "returned" }]);
 });
 
 test("the last look reads the folder the recipient works in now: a session that moved during the billing wait is held by the run where it is", async () => {
@@ -1637,6 +1645,271 @@ test("a delivery its client definitely refuses after taking it gives the turn ba
   assert.equal(messenger.follow(), 1);
   assert.deepEqual([messenger.journal.get(flying)!.state, restarted.run(run.id)!.turnsUsed, s.turns()[flying]], ["failed", 2, "returned"]);
   assert.equal(restarted.reconcile(), 0);
+});
+
+// ---- the review of 23 December (round 5): "couldn't be read" is never "no project" ----
+
+/** Holds a file open the way another program does on Windows, so that nobody else can read it, until released. */
+const locked = (file: string) => {
+  const fd = openSync(file, constants.O_RDONLY | EXCLUSIVE_OPEN);
+  const release = () => {
+    if (holding.delete(release)) closeSync(fd);
+  };
+  holding.add(release);
+  return release;
+};
+
+/** A working tree linked to `repo`, as `git worktree add` leaves it, and the two files that say which repository it is of. */
+function worktree(repo: string, at: string, name: string) {
+  const own = folder(join(repo, ".git", "worktrees", name));
+  const linked = folder(at);
+  writeFileSync(join(own, "commondir"), "../..\n");
+  writeFileSync(join(linked, ".git"), `gitdir: ${own}\n`);
+  return { folder: linked, pointer: join(linked, ".git"), commondir: join(own, "commondir") };
+}
+
+/**
+ * A repository with two linked worktrees: w1 on its own, and w2 inside a registered folder. Read wrongly, w1 is in no
+ * project (or is one of its own), and w2 is in the folder around it. alpha has r1 in the repository and e1 in that
+ * folder; beta has w1 and w2.
+ */
+let linkedRepos = 0;
+function linkedRepo(opts: Parameters<typeof setup>[0] = {}) {
+  const at = `linked-${++linkedRepos}`;
+  const [repo, around] = [folder(join(at, "repo")), folder(join(at, "around"))];
+  const w1 = worktree(join(at, "repo"), join(at, "alone"), "w1");
+  const w2 = worktree(join(at, "repo"), join(at, "around", "nested"), "w2");
+  const s = setup(opts);
+  assert.ok(s.projects.register(around).ok);
+  Object.assign(s.alpha.sessions, { r1: repo, e1: around });
+  Object.assign(s.beta.sessions, { w1: w1.folder, w2: w2.folder });
+  const project = s.projects.placeUncached(repo)!.project!.id;
+  for (const w of [w1, w2]) assert.equal(s.projects.placeUncached(w.folder)?.project?.id, project);
+  return {
+    ...s,
+    project,
+    w1,
+    w2,
+    R1: who("alpha", "r1", repo),
+    E1: who("alpha", "e1", around),
+    toW1: { agent: "beta", sessionId: "w1" },
+    toW2: { agent: "beta", sessionId: "w2" },
+    /** Drops messaging's short memory of placements, as any change of the registered projects does. */
+    forget: () => assert.ok(s.projects.register(P1).ok),
+    /** Team on in the repository, r1 its leader, and a run. */
+    async startedHere(turnLimit = 5) {
+      s.claims.setSettings(project, { mode: "ask", team: "ask" });
+      const leader = (await s.claims.designate(project, "alpha:r1", "leader")).designation;
+      return s.runs.start(project, { goal: "Ship the linked work.", leader, turnLimit });
+    },
+  };
+}
+
+test("a worktree whose git files can't be read while its client starts is never handed a message past its repository's run", async () => {
+  for (const which of ["pointer", "commondir"] as const)
+    for (const state of ["paused", "running"] as const) {
+      const s = linkedRepo();
+      const run = await s.startedHere();
+      const said = `${which}, ${state}`;
+      const g = gate();
+      s.beta.state.preparing = g.promise;
+      const sending = s.send(s.R1, s.toW1, "allowed while everything could be read");
+      await new Promise((r) => setTimeout(r, 20));
+      assert.equal(s.runs.run(run.id)!.turnsUsed, 1, said);
+      if (state === "paused") s.runs.pause(run.id);
+      const release = locked(s.w1[which]);
+      try {
+        g.open();
+        const stopped = await sending;
+        assert.deepEqual([stopped.state, stopped.reason], ["failed", TEAM_REFUSALS.unplaced], said);
+      } finally {
+        release();
+      }
+      assert.deepEqual([s.beta.dispatched.length, s.runs.run(run.id)!.turnsUsed, Object.values(s.turns())], [0, 0, ["returned"]], said);
+      // Read again, the run decides as ever.
+      s.beta.state.preparing = null;
+      const next = await s.send(s.R1, s.toW1, "the files answer again");
+      if (state === "paused") assert.deepEqual([next.state, next.reason], ["denied", TEAM_REFUSALS.runPaused], said);
+      else assert.deepEqual([next.state, s.runs.run(run.id)!.turnsUsed], ["queued", 1], said);
+    }
+});
+
+test("nor is a delivery decided while they can't be read: not by messaging's memory, not as the enclosing project's, and with a run open anywhere", async () => {
+  const s = linkedRepo();
+  const run = await s.startedHere();
+  assert.equal((await s.send(s.R1, s.toW1, "read")).state, "queued");
+  const refused = async (from: AgentSessionPrincipal, to: { agent: string; sessionId: string }, reason: string, said: string) => {
+    const before = [s.beta.dispatched.length, s.runs.run(run.id)!.turnsUsed, s.count("SELECT COUNT(*) AS n FROM team_turns")];
+    const r = await s.send(from, to, said);
+    assert.deepEqual([r.state, r.reason], ["denied", reason], said);
+    assert.deepEqual([s.beta.dispatched.length, s.runs.run(run.id)!.turnsUsed, s.count("SELECT COUNT(*) AS n FROM team_turns")], before, said);
+  };
+  for (const state of ["running", "paused"] as const) {
+    if (state === "paused") s.runs.pause(run.id);
+    // Messaging's own guards still remember w1 for a few seconds, and allow it.
+    assert.equal(s.projects.place(s.w1.folder)?.project?.id, s.project);
+    let release = locked(s.w1.pointer);
+    await refused(s.R1, s.toW1, TEAM_REFUSALS.unplaced, `${state}: remembered`);
+    // Read now, w2 falls through to the registered folder around it, which e1 may message.
+    release();
+    release = locked(s.w2.pointer);
+    s.forget();
+    assert.equal(s.projects.place(s.w2.folder)?.project?.kind, "folder", "what messaging's guards see");
+    await refused(s.E1, s.toW2, TEAM_REFUSALS.unplaced, `${state}: the enclosing project`);
+    // Pause all needs no project, and is said first.
+    s.runs.pauseAll();
+    await refused(s.E1, s.toW2, TEAM_REFUSALS.pausedAll, `${state}: everything paused`);
+    s.runs.resumeAll();
+    // The owner's own message is never held.
+    assert.equal((await s.owner(s.toW2, `${state}: from the owner`)).state, "queued");
+    release();
+    s.forget();
+  }
+  // A run in another project only: that this delivery isn't its own can't be told either.
+  s.runs.stop(run.id);
+  const other = await s.started(5);
+  const release = locked(s.w2.pointer);
+  s.forget();
+  await refused(s.E1, s.toW2, TEAM_REFUSALS.unplaced, "a run in another project");
+  // No run anywhere: decided as before Team, unreadable or not.
+  s.runs.stop(other.run.id);
+  assert.equal((await s.send(s.E1, s.toW2, "no run is open")).state, "queued");
+  release();
+});
+
+test("a held message approved while the recipient's project can't be read stays held; a waiting reply keeps waiting", async () => {
+  const s = linkedRepo({ policy: { firstContactApproval: true } });
+  const run = await s.startedHere();
+  const held = await s.send(s.R1, s.toW1, "first contact");
+  assert.equal(held.state, "held");
+  let release = locked(s.w1.pointer);
+  const kept = await s.messenger.approve(held.id!);
+  assert.deepEqual([kept.state, kept.reason, s.runs.run(run.id)!.turnsUsed], ["held", TEAM_REFUSALS.unplaced, 0]);
+  release();
+  assert.equal((await s.messenger.approve(held.id!)).state, "queued");
+  assert.equal(s.runs.run(run.id)!.turnsUsed, 1);
+
+  // w1 asks, the answer waits for get_replies, and w1's folder can't be read when it would go as a message.
+  s.beta.state.turn.w1 = true;
+  const W1 = who("beta", "w1", s.w1.folder);
+  const asked = await s.send(W1, { agent: "alpha", sessionId: "r1" }, "a question", { replyDelivery: "pull" });
+  s.seen(s.alpha, asked.id!);
+  const reply = await s.send(s.R1, null, "an answer", { replyTo: asked.id! });
+  assert.equal(reply.state, "retrievable");
+  s.beta.state.turn.w1 = false;
+  const used = s.runs.run(run.id)!.turnsUsed;
+  release = locked(s.w1.pointer);
+  assert.equal(await s.messenger.followPulls(), 0);
+  assert.deepEqual([s.messenger.journal.get(reply.id!)!.state, s.runs.run(run.id)!.turnsUsed], ["retrievable", used]);
+  release();
+  assert.equal(await s.messenger.followPulls(), 1);
+  assert.deepEqual([s.messenger.journal.get(reply.id!)!.state, s.runs.run(run.id)!.turnsUsed], ["queued", used + 1]);
+});
+
+test("one answer for the Team rules' question of where a folder is: its project, none, or that it couldn't be read", () => {
+  const s = linkedRepo();
+  const { projects, w1, w2, project } = s;
+  assert.deepEqual([projects.projectNow(w1.folder), projects.projectNow(w2.folder), projects.projectNow(P1)], [project, project, s.ids.P1]);
+  // None: no folder at all, or a folder that was read and is in no project.
+  assert.deepEqual([projects.projectNow(null), projects.projectNow(folder("nowhere"))], [null, null]);
+  // Not read: either git file, a pointer that names nothing, and a folder that doesn't answer.
+  for (const file of [w1.pointer, w1.commondir, w2.pointer, w2.commondir]) {
+    const release = locked(file);
+    assert.equal(projects.projectNow(file.startsWith(w2.folder) || file === w2.commondir ? w2.folder : w1.folder), undefined, file);
+    release();
+  }
+  writeFileSync(w1.pointer, `gitdir: ${join(root, "gone")}\n`);
+  assert.equal(projects.projectNow(w1.folder), undefined, "a broken pointer");
+  assert.equal(projects.projectNow(join(root, "not-there")), undefined);
+  const denied = new Projects(s.db, {
+    isDir: () => {
+      throw Object.assign(new Error("EPERM"), { code: "EPERM" });
+    },
+  });
+  assert.equal(denied.projectNow(w2.folder), undefined, "whether there is a .git can't be told");
+  // It neither uses nor leaves anything in the memory messaging's guards decide by.
+  s.forget();
+  assert.equal(projects.place(w2.folder)?.project?.id, project);
+  const release = locked(w2.pointer);
+  assert.deepEqual([projects.projectNow(w2.folder), projects.place(w2.folder)?.project?.id], [undefined, project]);
+  release();
+});
+
+/**
+ * What `main` did (commit 4a9d09b, its own src/, the same real files really locked) with worktrees whose git files
+ * can't be read. Some of it isn't what the Team rules would do; with no run open it is not theirs to change.
+ */
+const UNREADABLE_BEFORE_TEAM = {
+  out: [
+    ["read", "queued", null],
+    ["unreadable, still remembered", "queued", null],
+    ["unreadable", "denied", "That session isn't one this session can reach."],
+    ["nested, read", "denied", "That session isn't one this session can reach."],
+    ["nested, unreadable", "queued", null],
+    ["unreadable since the decision", "queued", null],
+    ["its repository unreadable", "denied", "That session isn't one this session can reach."],
+  ],
+  events: ["accepted", "queued", "accepted", "queued", "denied", "denied", "accepted", "queued", "accepted", "queued", "denied"],
+  dispatched: ["w1", "w1", "w2", "w1"],
+  audit: [
+    ["send", "denied", "project-authorization: This project isn't allowed to message the recipient's project."],
+    ["send", "accepted", null],
+    ["send", "accepted", null],
+    ["send", "denied", "project-authorization: This project isn't allowed to message the recipient's project."],
+    ["send", "denied", "project-authorization: The recipient isn't in a project."],
+    ["send", "accepted", null],
+    ["send", "accepted", null],
+  ],
+};
+
+test("with Team off, or on and no run, a project that can't be read is decided exactly as before Team, and never read for Team", async () => {
+  for (const kind of ["no-team-limiter", "off", "on-no-run", "run-ended"] as const) {
+    const s = linkedRepo({ team: kind !== "no-team-limiter" });
+    if (kind === "on-no-run" || kind === "run-ended") {
+      const run = await s.startedHere(1);
+      if (kind === "on-no-run") s.runs.stop(run.id);
+      else s.claims.setSettings(s.project, { team: "off" });
+    }
+    let asked = 0;
+    const strict = s.projects.contactPlacement.bind(s.projects);
+    s.projects.contactPlacement = (f) => (asked++, strict(f));
+    const out: unknown[] = [];
+    const note = (what: string, r: { state: string; reason?: string }) => out.push([what, r.state, r.reason ?? null]);
+    note("read", await s.send(s.R1, s.toW1, "1"));
+    let release = locked(s.w1.pointer);
+    note("unreadable, still remembered", await s.send(s.R1, s.toW1, "2"));
+    s.forget();
+    note("unreadable", await s.send(s.R1, s.toW1, "3"));
+    release();
+    s.forget();
+    note("nested, read", await s.send(s.E1, s.toW2, "4"));
+    release = locked(s.w2.pointer);
+    s.forget();
+    note("nested, unreadable", await s.send(s.E1, s.toW2, "5"));
+    release();
+    s.forget();
+    const g = gate();
+    s.beta.state.preparing = g.promise;
+    const sending = s.send(s.R1, s.toW1, "6");
+    await new Promise((r) => setTimeout(r, 20));
+    release = locked(s.w1.pointer);
+    s.forget();
+    g.open();
+    note("unreadable since the decision", await sending);
+    release();
+    s.forget();
+    s.beta.state.preparing = null;
+    release = locked(s.w1.commondir);
+    note("its repository unreadable", await s.send(s.R1, s.toW1, "7"));
+    release();
+    const audit = s.messenger.audit
+      .recent(50)
+      .filter((e) => !e.action.startsWith("work-"))
+      .map((e) => [e.action, e.outcome, e.reason ?? null]);
+    const now = { out, events: s.events.map((e) => e.type), dispatched: s.beta.dispatched.map((d) => d.session), audit };
+    assert.deepEqual(now, UNREADABLE_BEFORE_TEAM, kind);
+    assert.deepEqual([asked, s.count("SELECT COUNT(*) AS n FROM team_turns")], [0, 0], kind);
+  }
 });
 
 test("the owner names another reviewer or worker for a run's task: a changed or cleared reviewer moves the review cutoff forward, in the caller's transaction", async () => {
