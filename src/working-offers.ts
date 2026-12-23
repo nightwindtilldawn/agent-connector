@@ -29,7 +29,8 @@ export interface OfferRow {
   /** The session it was made to, and the integration that lists it. */
   session: string;
   integration: string;
-  maker: "owner" | "designated";
+  /** Who made it: the owner, a leader, or the engine for an approved plan's task (Team, src/team-work.ts). */
+  maker: "owner" | "designated" | "plan";
   maker_session: string | null;
   maker_integration: string | null;
   /** JSON: the leader's identity as its call was made with. */
@@ -88,6 +89,12 @@ export interface OfferHost {
   /** A session as its integration lists it now. Asked before a transaction, never inside one. */
   sessionNow?: (principal: AgentSessionPrincipal, integration: string) => Promise<SessionNow>;
   contact?: OfferContact;
+  /**
+   * Team (src/team-work.ts): the session one of a run's tasks is reserved for while Team is on and the run hasn't
+   * ended, or null. Such a task's only offer is the one the engine makes for its plan: no other is made or let
+   * through, to that session or any other.
+   */
+  reservedByPlan?: (task: string) => string | null;
 }
 
 const ENGINE: Actor = { kind: "engine", component: "working-claims" };
@@ -111,7 +118,7 @@ const notNow = () => new ClaimError("unavailable", "That session couldn't be che
 export const reserved = () => new ClaimError("reserved", "This task is reserved for another session now.");
 
 /** Names a session, for its integration's listing and the access record: no trust is claimed or used. */
-function named(session: unknown): { key: string; principal: AgentSessionPrincipal; integration: string } | null {
+export function named(session: unknown): { key: string; principal: AgentSessionPrincipal; integration: string } | null {
   const match = typeof session === "string" ? SESSION_KEY.exec(session) : null;
   if (!match) return null;
   const principal: AgentSessionPrincipal = { kind: "agent-session", agent: match[1], sessionId: match[2], workspace: null, evidence: [], trust: "routing" };
@@ -348,7 +355,7 @@ export class WorkOffers {
       return { ok: true, offer: existing.id, state: existing.state, existing: true, ...this.timesOf(existing) };
     }
     h.ready(task);
-    if (this.pending(task.id)) throw reserved();
+    if (this.pending(task.id) || h.reservedByPlan?.(task.id)) throw reserved();
     // Contact: messaging's own rules, read from records now, then what an offer needs whatever messaging allows.
     if (!to || !h.contact || to.key === sessionKey(caller.principal)) throw noSuchSession();
     if (unknownNow(toNow)) throw notNow();
@@ -459,6 +466,11 @@ export class WorkOffers {
       throw new ClaimError(error.code, "Only a Ready task can be offered.");
     }
     if (this.pending(task.id)) throw new ClaimError("reserved", "This task already has a pending offer. Withdraw it before you make another.");
+    if (h.reservedByPlan?.(task.id))
+      throw new ClaimError(
+        "reserved",
+        "This task is reserved for the session its plan names, and is offered to it for the plan. Name another session for it, or release it, on the Team page.",
+      );
     if (unknownNow(now)) throw new ClaimError("session-unknown", "Agent Connector couldn't check that session now. Nothing changed. Try again.");
     if (now === null) throw new ClaimError("session-ineligible", "That session isn't listed by its agent now, so it can't be offered a task.");
     if (!h.access(to.principal, to.integration))
@@ -557,7 +569,7 @@ export class WorkOffers {
       if (!(error instanceof ClaimError)) throw error;
       return error.code;
     }
-    if (this.pending(o.task)) return "reserved";
+    if (this.pending(o.task) || h.reservedByPlan?.(o.task)) return "reserved";
     if (
       this.count("SELECT count(*) AS n FROM work_offers WHERE designation = ? AND state = 'pending'", o.designation as string) >=
       settings.limits.pendingOffersPerLeader
@@ -612,7 +624,7 @@ export class WorkOffers {
       task: o.task,
       revision: o.revision,
       to: o.session,
-      from: o.maker === "owner" ? "owner" : { session: o.maker_session as string, designation: o.designation as string },
+      from: o.maker === "designated" ? { session: o.maker_session as string, designation: o.designation as string } : o.maker,
       state: o.state,
       reason: o.reason,
       createdAt: o.created_at,

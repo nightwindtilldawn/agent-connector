@@ -288,6 +288,12 @@ export interface TeamPlansDeps {
    * approval's transaction (WorkClaims.delegateWithin). Without it a plan for one workstream's leader isn't approved.
    */
   delegate?: (task: string, scope: string, at: number) => void;
+  /**
+   * Told inside the transaction in which the owner approved or declined a plan, after everything it wrote: what
+   * follows from the decision (milestone 5 offers the approved plan's tasks and raises the leader's causes). A throw
+   * undoes the decision.
+   */
+  decided?: (decision: { run: string; plan: string; state: "approved" | "declined"; at: number }) => void;
   /** Called after a committed change the owner's pages show. */
   onChange?: () => void;
   clock?: () => number;
@@ -416,6 +422,7 @@ export class TeamPlans {
       const row = this.waiting(plan, revision);
       this.run("UPDATE team_plans SET state = 'declined', decided_at = ? WHERE id = ? AND state = 'proposed'", at, row.id);
       this.deps.runs.recordOwnerAct(row.run, "plan-decline", { plan: row.id, revision: Number(row.revision) }, at);
+      this.deps.decided?.({ run: row.run, plan: row.id, state: "declined", at });
       this.changed = true;
       return this.must(row.id);
     });
@@ -501,6 +508,7 @@ export class TeamPlans {
       );
       this.deps.runs.recordOwnerAct(row.run, "plan-approve", { plan: row.id, revision: Number(row.revision), workstream, tasks: created.length }, at);
       announce = org.finish();
+      this.deps.decided?.({ run: row.run, plan: row.id, state: "approved", at });
       this.changed = true;
       return this.must(row.id);
     });
@@ -547,6 +555,12 @@ export class TeamPlans {
 
   needsPlan(run: string): boolean {
     return needsPlan(this.db, run);
+  }
+
+  /** The sessions a plan names to do its tasks: how each is listed is read just before the owner approves it, since the approval offers them their tasks. */
+  named(plan: unknown): string[] {
+    const row = typeof plan === "string" ? this.one<PlanRow>("SELECT * FROM team_plans WHERE id = ?", plan) : undefined;
+    return row ? [...new Set((JSON.parse(row.proposal) as PlanProposal).tasks.flatMap((t) => (t.agent ? [t.agent] : [])))] : [];
   }
 
   /**

@@ -1993,7 +1993,7 @@ export function Workspace({
           <p>
             Offer {o.id} · Task {o.task}
           </p>
-          <p>From {o.from === "owner" ? "Owner" : label(o.from.session) + " · Designation " + o.from.designation}</p>
+          <p>From {o.from === "owner" ? "Owner" : o.from === "plan" ? "The approved plan" : label(o.from.session) + " · Designation " + o.from.designation}</p>
           <p>To {label(o.to)}</p>
           <p>Created {date(o.createdAt)}</p>
           {o.heldUntil !== null && <p>First-contact deadline {date(o.heldUntil)}</p>}
