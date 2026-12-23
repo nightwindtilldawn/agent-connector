@@ -8,14 +8,18 @@ import type { Exchanges } from "./exchanges.ts";
 import type { MessagingPolicy } from "./policy.ts";
 import type { Principal } from "./principal.ts";
 
-/** The delivery a decision would allow: which message, to which session, and that session's folder as its integration lists it at this decision. */
+/** The delivery a decision would allow: which message, to which session, and the project messaging placed that session in for this decision. */
 export interface DeliveryRequest {
   /** The messaging journal's id for the message. */
   messageId: string;
   from: Principal;
   to: { agent: string; sessionId: string };
-  /** Null when the folder isn't known at this decision. */
-  toWorkspace: string | null;
+  /**
+   * The recipient's project as messaging's guards read it for this decision, by id: null when its session has no
+   * folder or the folder is in no project, undefined when that couldn't be read. One reading decides for the guards
+   * and for every limiter: a limiter never places the recipient again for itself.
+   */
+  toProject: string | null | undefined;
   now: number;
 }
 
@@ -46,8 +50,9 @@ export interface Limiter {
    */
   claim?(request: DeliveryRequest): { ok: true } | LimitRefusal;
   /**
-   * A last look right before the handoff, after the transaction that allowed it. A refusal means the message is not
-   * handed over: it is recorded as failed, as a delivery its client refused.
+   * A last look right before the handoff, after the transaction that allowed it and after everything the delivery
+   * waits for first (a billing check): the last thing before the recipient's own delivery is called. A refusal means
+   * the message is not handed over: it is recorded as failed, as a delivery its client refused.
    */
   recheck?(request: Pick<DeliveryRequest, "messageId" | "from" | "to" | "now">): { ok: true } | { ok: false; reason: string };
   /**

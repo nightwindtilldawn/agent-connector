@@ -113,7 +113,7 @@ function setup(opts: { db?: Db } = {}) {
   let now = 1_700_000_000_000;
   const clock = () => ++now;
   let announced = 0;
-  const runs: TeamRuns = new TeamRuns(db, { settings: (project) => claims.settings(project), projectOf, clock });
+  const runs: TeamRuns = new TeamRuns(db, { settings: (project) => claims.settings(project), clock });
   const streams = new Workstreams(db, { projects, sessions: () => "top", clock });
   const plans: TeamPlans = new TeamPlans(db, {
     state: ws,
