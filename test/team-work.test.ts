@@ -5,7 +5,7 @@
 // at every revision while what the engine does by itself needs the approved one, that a completion names the rule and
 // never the owner, and that nothing outside a run is decided differently than before.
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
@@ -19,6 +19,7 @@ import { planTaskId, TeamPlans } from "../src/team-plans.ts";
 import { TeamRuns } from "../src/team-runs.ts";
 import { sensitiveConcern } from "../src/team-sensitive.ts";
 import { offerStands, proposalReviewableBy, type TeamCauses, teamStands, type TurnLogs } from "../src/team-work.ts";
+import { TurnRecords } from "../src/turn-records.ts";
 import { type SessionNow, WorkClaims } from "../src/working-claims.ts";
 import { workingStateTools } from "../src/working-claims-tools.ts";
 import { ClaimError } from "../src/working-errors.ts";
@@ -2087,4 +2088,134 @@ test("with no logs read at all, or a read that fails, nothing completes: it wait
   await f.claims.teamSettled();
   assert.equal(f.ws.task(two.ids.a)!.status, "done", "the next pass tries again");
   f.db.close();
+});
+
+/** The engine's own recorder on this ledger, reading a log of the session that has nothing left in it. */
+function recorderOf(s: ReturnType<typeof setup>, session: string) {
+  const [agent, sessionId] = session.split(":");
+  const file = join(mkdtempSync(join(root, "log-")), "log.jsonl");
+  writeFileSync(file, "");
+  s.db.prepare("INSERT INTO files(path, agent, mtime) VALUES (?, ?, ?)").run(file, agent, statSync(file).mtimeMs);
+  s.db
+    .prepare("INSERT INTO sessions(key, agent, session_id, file) VALUES (?, ?, ?, ?) ON CONFLICT(key) DO UPDATE SET file = excluded.file")
+    .run(session, agent, sessionId, file);
+  const records = new TurnRecords(s.db, { since: 0, now: s.clock });
+  return {
+    read: () => records.logsRead([session]),
+    /** One turn, as its log's marks tell it. Whether the recorder took it: a record of it, measured in full, with these files. */
+    turn(ms: number, files: string[] = []) {
+      const began = records.onTurn({ agent, sessionId, phase: "start", at: s.clock() });
+      records.logsRead([session]);
+      s.pass(ms);
+      const [ended] = records.onTurn({ agent, sessionId, phase: "end", at: s.clock(), ended: "finished" });
+      records.logsRead([session]);
+      if (!began.length || !ended) return false;
+      const list = JSON.stringify(files.map((path) => ({ path, status: "M", attributed: true })));
+      const id = s.db
+        .prepare("INSERT INTO turn_changes(session, turn_at, end_at, status, files) VALUES (?, ?, ?, 'complete', ?)")
+        .run(session, ended.startedAt, ended.endedAt, list).lastInsertRowid;
+      s.db.prepare("UPDATE turn_records SET changes = 'recorded', changes_id = ? WHERE session = ? AND started_at = ?").run(id, session, ended.startedAt);
+      return true;
+    },
+  };
+}
+
+test("a clock set back while a claim is live leaves it unassessed: a turn after that can go unrecorded", async () => {
+  // By less than the last turn took, and by more: either way the next turn is taken for something recorded before.
+  for (const back of [5 * 60_000, 20 * 60_000]) {
+    const s = setup();
+    const { run, ids } = await s.begin([task("a")]);
+    const claim = await s.accept(W1, ids.a);
+    const log = recorderOf(s, W1);
+    assert.equal(log.turn(10 * 60_000), true);
+    s.pass(-back);
+    assert.equal(log.turn(1000, ["src/billing.ts"]), false, "the turn that changed a sensitive file has no record");
+    s.pass(back + 60_000);
+    log.read();
+    await s.review(REV, await s.propose(W1, ids.a, claim));
+    assert.deepEqual([s.ws.task(ids.a)!.status, s.view(run, ids.a).found.map((f) => f.why)], ["open", ["clock-set-back"]], String(back));
+    // The owner accepts that one, and it doesn't come back; the next one would.
+    s.claims.clearMark(ids.a, s.view(run, ids.a).mark);
+    await s.claims.teamSettled();
+    assert.equal(s.ws.task(ids.a)!.status, "done");
+    s.db.close();
+  }
+});
+
+test("a claim that ends at an earlier time than its session's log was read was live while the clock went back: it is unassessed", async () => {
+  const s = setup();
+  const { run, ids } = await s.begin([task("a")]);
+  const claim = await s.accept(W1, ids.a);
+  const log = recorderOf(s, W1);
+  log.turn(60_000);
+  s.pass(10 * 60_000);
+  assert.equal(log.turn(60_000, ["src/billing.ts"]), true);
+  // The claim now ends before that turn began, by the clock.
+  s.pass(-8 * 60_000);
+  s.claims.revokeClaim(claim);
+  s.runs.setAgent(ids.a, W2);
+  await s.claims.teamSettled();
+  await s.review(REV, await s.propose(W2, ids.a, await s.accept(W2, ids.a)));
+  assert.deepEqual([s.ws.task(ids.a)!.status, s.view(run, ids.a).found.map((f) => [f.why, f.session])], ["open", [["clock-set-back", W1]]]);
+  s.db.close();
+});
+
+test("a clock that only goes on notes nothing, and one set back after the run ended or with nobody holding a task of it neither", async () => {
+  const s = setup();
+  const { ids } = await s.begin([task("a")]);
+  const log = recorderOf(s, W1);
+  const noted = () => Number(s.rows("SELECT count(*) AS n FROM team_claim_gaps")[0].n);
+  log.turn(60_000);
+  s.pass(-30_000);
+  log.read();
+  s.pass(60_000);
+  const claim = await s.accept(W1, ids.a);
+  for (let i = 0; i < 3; i++) log.turn(60_000);
+  assert.equal(noted(), 0);
+  await s.review(REV, await s.propose(W1, ids.a, claim));
+  assert.equal(s.ws.task(ids.a)!.status, "done");
+  assert.equal(noted(), 0);
+  s.db.close();
+  const e = setup();
+  const two = await e.begin([task("a")]);
+  await e.accept(W1, two.ids.a);
+  const held = recorderOf(e, W1);
+  held.turn(60_000);
+  e.runs.stop(two.run);
+  const before = e.teamRows();
+  e.pass(-HOUR);
+  held.read();
+  assert.deepEqual(e.teamRows(), before);
+  e.db.close();
+});
+
+test("a task the plan leaves to the owner is theirs by the plan itself, when its mark is missing or the plan can't be read", async () => {
+  const s = setup();
+  const { run, ids } = await s.begin([task("a", { ownerOnly: true })]);
+  const claim = await s.accept(W1, ids.a);
+  assert.deepEqual(s.marks(ids.a), ["plan"]);
+  s.db.prepare("UPDATE team_run_tasks SET needs_owner = '[]'").run();
+  await s.review(REV, await s.propose(W1, ids.a, claim));
+  assert.deepEqual([s.ws.task(ids.a)!.status, s.marks(ids.a)], ["open", ["plan"]]);
+  // What the owner clears stays cleared.
+  s.claims.clearMark(ids.a, s.view(run, ids.a).mark);
+  await s.claims.teamSettled();
+  assert.equal(s.ws.task(ids.a)!.status, "done");
+  s.db.close();
+
+  // Any task whose place in the approved plan can't be read. Storage keeps a decided plan as it is, so its rules go first.
+  for (const spoil of [
+    "UPDATE team_plans SET tasks = '{}'",
+    "UPDATE team_plans SET proposal = json_set(proposal, '$.tasks', json('[]'))",
+    "UPDATE team_plans SET proposal = json_set(proposal, '$.tasks[0].ownerOnly', 'maybe')",
+    "DELETE FROM team_plans",
+  ]) {
+    const x = setup();
+    const { ids: its } = await x.begin([task("a")]);
+    for (const t of x.rows("SELECT name FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'team_plans'")) x.db.exec(`DROP TRIGGER ${t.name}`);
+    x.db.exec(spoil);
+    await x.review(REV, await x.propose(W1, its.a, await x.accept(W1, its.a)));
+    assert.deepEqual([x.ws.task(its.a)!.status, x.marks(its.a)], ["open", ["plan"]], spoil);
+    x.db.close();
+  }
 });

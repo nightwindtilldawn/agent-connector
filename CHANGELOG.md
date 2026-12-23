@@ -27,7 +27,7 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   authorization or releases, or can't be assessed, and when a review asks for changes twice in a row.
   Each condition is proved in the step that completes: a log counts as read only by that step's own look,
   records of an unfinished task's claims are kept past 30 days, and one that is gone sends the task to the
-  owner. The board, the activity list and `list_tasks` say when the project's rule completed a task, not the
+  owner, as does a computer clock set back during a claim. The board, the activity list and `list_tasks` say when the project's rule completed a task, not the
   owner. Clearing a mark and offering a task again name what the page showed, so a repeated or late request
   does nothing. The runs route shows where each task stands and what the owner can do. Completing merges and
   deploys nothing. With Team off, the default, nothing changes and nothing in Team's tables is written

@@ -49,7 +49,7 @@ Everything else in the two increments is unchanged, including for these tasks: o
 
 Their shapes are in `src/api-types.ts` (`TeamRun`, `TeamRunTask`, `TeamPlan`, `PlanProposal`, `TeamWake`, `TurnRecord`). Each milestone adds its own table with the next free migration number, and the storage rules increment 2 uses: an id is never reused, a final state never changes, and what a cause ends ends in that cause's statement.
 
-Turn records are not a Team rule. They describe turns whatever the setting, hold no prompt or reply text, and expire with file-change records after 30 days.
+Turn records are not a Team rule. They describe turns whatever the setting, hold no prompt or reply text, and expire with file-change records after 30 days. Records of either kind that overlap a claim on an unfinished task of a run are kept until the task is finished, and if any were removed the owner decides.
 
 ## Runs, the turn limit and pausing
 

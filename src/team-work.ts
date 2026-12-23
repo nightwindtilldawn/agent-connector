@@ -24,6 +24,7 @@ import { isDeepStrictEqual } from "node:util";
 import {
   NEEDS_OWNER_REASONS,
   type NeedsOwnerReason,
+  type PlanProposal,
   type ProjectWorkSettings,
   type TaskEvidence,
   type TaskRecord,
@@ -781,6 +782,8 @@ export class TeamWork {
       throw new ClaimError("mark-changed", "What this task needs you for changed since the page showed it. Look again.");
     this.db.prepare("UPDATE team_run_tasks SET needs_owner = '[]' WHERE task = ?").run(row.task);
     const accepted = new Set([...parsed<string[]>(w.accepted, []), ...parsed<Finding[]>(w.found, []).map((f) => f.key)]);
+    // What the plan leaves to the owner is no finding: that they answered it is kept by its own name.
+    if (reasons.includes("plan")) accepted.add("plan");
     this.keep({ ...w, found: "[]", accepted: JSON.stringify([...accepted]), ...(w.listed === "late-change" && { listed: null, listed_at: null }) }, at);
     this.host.event(
       OWNER,
@@ -967,6 +970,8 @@ export class TeamWork {
     const needs = this.host.reviews.ruleNeeds(p, settings);
     if (needs) return { state: needs === "needs-approving-review" || needs === "separation-unknown" ? "waiting" : "owner", why: needs };
     if (!this.host.covers(p.task)) return { state: "waiting", why: "scope-unavailable" };
+    // Read from the plan itself, so the owner's own word there doesn't rest on the mark made from it.
+    if (!t.needsOwner.includes("plan") && this.planLeaves(t) && !parsed<string[]>(this.work(t).accepted, []).includes("plan")) this.mark(t, "plan", at);
     // Read before the mark is looked at, so the owner of a task that is already marked sees everything it needs them for.
     const found = this.assess(t.task, looked, at);
     this.record(t, [...this.disagreements(t.task, settings), ...found.findings], at);
@@ -1009,6 +1014,20 @@ export class TeamWork {
     }
   }
 
+  /**
+   * Whether the run's approved plan leaves the task's completion to the owner. A plan that can't be read, that isn't
+   * there or that doesn't name the task leaves it to them too.
+   */
+  private planLeaves(t: TeamTask): boolean {
+    const row = this.db
+      .prepare("SELECT p.proposal, p.tasks, rt.key FROM team_run_tasks rt JOIN team_plans p ON p.run = rt.run AND p.state = 'approved' WHERE rt.task = ?")
+      .get(t.task) as { proposal: string; tasks: string; key: string } | undefined;
+    if (!row || parsed<Record<string, unknown>>(row.tasks, {})[row.key] !== t.task) return true;
+    const list = parsed<Partial<PlanProposal>>(row.proposal, {}).tasks;
+    const planned = Array.isArray(list) ? list.find((p) => p?.key === row.key) : undefined;
+    return !planned || planned.ownerOnly !== undefined;
+  }
+
   /** Adds what was found, but what the owner has accepted already, and marks the task for it. */
   private record(t: TeamTask, findings: readonly Finding[], at: number) {
     const w = this.work(t);
@@ -1028,9 +1047,9 @@ export class TeamWork {
    *
    * `wait`: something isn't there yet (a log not read to its end, a turn still open, a measurement under way).
    * `findings`: what needs the owner. `unassessed`: a turn's changes weren't or can't be measured in full, a record of
-   * the claim's time was removed since, or a claim has no recorded turn at all though its session's log is read
-   * through. `sensitive-change`: a turn changed a file the owner always decides (src/team-sensitive.ts), or deleted
-   * one. Each turn's measured changes are final, so a finding is named by its turn.
+   * the claim's time was removed since, the clock went back while it was live, or it has no recorded turn at all
+   * though its session's log is read through. `sensitive-change`: a turn changed a file the owner always decides
+   * (src/team-sensitive.ts), or deleted one. Each turn's measured changes are final, so a finding is named by its turn.
    */
   private assess(
     task: string,
@@ -1054,9 +1073,12 @@ export class TeamWork {
         wait ??= "history";
         unread.push(c.session);
       }
-      const gone = this.count("SELECT count(*) AS n FROM team_claim_gaps WHERE claim = ?", c.id);
+      const gaps = (this.db.prepare("SELECT turn FROM team_claim_gaps WHERE claim = ?").all(c.id) as Array<{ turn: number }>).map((g) => Number(g.turn));
       // Named with how many there are: one more, after the owner accepted these, is another thing to accept.
+      const gone = gaps.filter((turn) => turn > 0).length;
       if (gone) find(`gone:${c.id}:${gone}`, "unassessed", "records-gone", c.session);
+      const back = gaps.length - gone;
+      if (back) find(`clock:${c.id}:${back}`, "unassessed", "clock-set-back", c.session);
       const during = turnsBetween(this.db, c.session, Number(c.acquired_at), c.state === "active" ? Number.MAX_SAFE_INTEGER : to);
       // No turn recorded for the time a session held the task: once its log is read through, that is a holder the
       // engine can say nothing about.

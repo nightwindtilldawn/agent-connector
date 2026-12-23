@@ -436,7 +436,7 @@ It completes the task only when each of these is shown. Where the proof of one i
 - the report marks every criterion `met`, each with evidence, by every check a report passes when it is sent;
 - the review stands as the owner's own confirmation would need it to: the latest counting verdict since the last change of reviewer approves, by the named reviewer where there is one, not revoked and still separate from every holder;
 - the task isn't marked as needing the owner;
-- every turn of every holder, in the time it held the task, has ended, was measured in full and changed nothing that needs the owner. For the live claim that is every turn since it was made. Storage notes each turn record removed from under a claim, whatever removed it, and such a claim is `unassessed`.
+- every turn of every holder, in the time it held the task, has ended, was measured in full and changed nothing that needs the owner. For the live claim that is every turn since it was made. Storage notes each turn record removed from under a claim, whatever removed it, and such a claim is `unassessed`. It also notes each time the computer's clock went back while a claim was live, because a turn of that time may have no record or seem to lie outside the claim. It sees that when the session's log is read, or its claim ends, at an earlier time than the log was read before.
 
 A verdict given while an owner's edit waits for approval counts once the owner approves that very revision. One given on an earlier revision doesn't.
 
@@ -448,9 +448,9 @@ A mark on the task. While it is set, no review completes it. The owner confirms 
 
 | Reason | Set when |
 |---|---|
-| `plan` | The plan says the task's completion needs the owner |
+| `plan` | The plan says the task's completion needs the owner. Marked when the plan is approved, and read from the approved plan again whenever the task is decided |
 | `sensitive-change` | A holder's turn deleted a file, or changed one on the short list in `src/team-sensitive.ts`: migrations, billing, authorization and releases |
-| `unassessed` | A holder's changes can't be known in full: no turn recorded, a record gone since, not measured, measured late, changes in a shared folder that aren't its own, or a log that couldn't be read for as long as a review may stay open |
+| `unassessed` | A holder's changes can't be known in full: no turn recorded, a record gone since, the clock set back meanwhile, not measured, measured late, changes in a shared folder that aren't its own, or a log that couldn't be read for as long as a review may stay open |
 | `unassignable` | As above. Naming a session or offering the task again clears it |
 | `disagreement` | Two counting change requests in a row on one claim, at whatever revision each was given. Marked at the second, and worked out from the verdicts again whenever the task is decided. The engine sends nothing more for the task |
 | `late-change` | As above. The task stays done |

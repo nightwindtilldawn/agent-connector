@@ -2582,12 +2582,30 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
         -- A claim on a run's task whose session's turn records are no longer whole: each record removed that overlapped
         -- the time it was held, whatever removed it. What a turn changed can't be assessed once its record is gone, so
         -- the claim says that it is. One removed while still open is taken to have lasted. Written only while the run
-        -- hasn't ended: nothing is completed by the rule after that.
+        -- hasn't ended: nothing is completed by the rule after that. A turn below zero is no record: see below.
         CREATE TABLE team_claim_gaps (claim TEXT NOT NULL, turn INTEGER NOT NULL, PRIMARY KEY (claim, turn)) WITHOUT ROWID;
         CREATE TRIGGER team_turns_gone AFTER DELETE ON turn_records BEGIN
           INSERT OR IGNORE INTO team_claim_gaps(claim, turn)
             SELECT c.id, OLD.id FROM work_claims c JOIN team_run_tasks rt ON rt.task = c.task JOIN team_runs r ON r.id = rt.run AND r.state <> 'ended'
             WHERE c.session = OLD.session AND (OLD.ended_at IS NULL OR c.acquired_at <= OLD.ended_at) AND (c.ended_at IS NULL OR c.ended_at >= OLD.started_at);
+        END;
+        -- The clock was set back while the claim was live. Turns and claims are placed by time alone, and a turn that
+        -- begins before the session's last one is taken for a mark read again and gets no record. The ledger sees it
+        -- where a time that only ever grows would shrink: the session's log is read, or its claim ends, earlier than
+        -- its log was read before. Noted under that later time, as a number no record has, so once each time it happens.
+        CREATE TRIGGER team_clock_back_read BEFORE INSERT ON turn_logs_read
+          WHEN NEW.at < (SELECT l.at FROM turn_logs_read l WHERE l.session = NEW.session) BEGIN
+          INSERT OR IGNORE INTO team_claim_gaps(claim, turn)
+            SELECT c.id, -l.at FROM turn_logs_read l JOIN work_claims c ON c.session = l.session AND c.state = 'active'
+              JOIN team_run_tasks rt ON rt.task = c.task JOIN team_runs r ON r.id = rt.run AND r.state <> 'ended'
+            WHERE l.session = NEW.session;
+        END;
+        CREATE TRIGGER team_clock_back_end AFTER UPDATE OF state ON work_claims WHEN OLD.state = 'active' AND NEW.state <> 'active'
+          AND NEW.ended_at < (SELECT l.at FROM turn_logs_read l WHERE l.session = NEW.session) BEGIN
+          INSERT OR IGNORE INTO team_claim_gaps(claim, turn)
+            SELECT NEW.id, -l.at FROM turn_logs_read l
+              JOIN team_run_tasks rt ON rt.task = NEW.task JOIN team_runs r ON r.id = rt.run AND r.state <> 'ended'
+            WHERE l.session = NEW.session;
         END;
         CREATE TRIGGER team_claim_gaps_fixed BEFORE UPDATE ON team_claim_gaps BEGIN SELECT RAISE(ABORT, 'A record lost from under a claim stays noted.'); END;
         CREATE TRIGGER team_claim_gaps_kept BEFORE DELETE ON team_claim_gaps BEGIN SELECT RAISE(ABORT, 'A record lost from under a claim stays noted.'); END;
