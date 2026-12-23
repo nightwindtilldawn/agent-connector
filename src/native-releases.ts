@@ -43,9 +43,11 @@ export function selectionId(release: InstalledGrokSelection, mode?: NativeConver
   return mode ? fingerprint([trialProtocol, id, mode]) : id;
 }
 type Choice = { release: InstalledGrokSelection; mode?: NativeConversation };
-// No follow-up mode has owner approval for activation. Use the same closed
-// gate for recording evidence and selecting a session. Only tests opt in.
-export const enabledConversations: readonly NativeConversation[] = Object.freeze([]);
+// The same gate for recording evidence and selecting a session. After the supervised exchange
+// succeeded on 22 December 2026 the owner directed that owner conversations go live next. Being
+// listed here grants nothing by itself: each release still needs its own reviewed record for this
+// session type, a desktop selection and fresh consent. Coding and collaboration stay closed.
+export const enabledConversations: readonly NativeConversation[] = Object.freeze(["owner"]);
 export function nativeReleases(
   db: Db,
   registry: Registry,

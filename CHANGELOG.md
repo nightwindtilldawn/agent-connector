@@ -552,6 +552,7 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Changed
 
+- **Grok Build owner conversations can be qualified and selected.** The supervised exchange succeeded on 22 December 2026, and the owner directed that multi-turn owner conversations go live next. `enabledConversations` in `src/native-releases.ts` now lists `owner`, so the qualification operator records an owner conversation review and Settings → Agents offers that release. Nothing starts by itself: each release still needs its own reviewed record for this session type, a selection and fresh desktop consent. Coding and collaboration stay closed. The owner conversation's stated retry terms are unchanged and await the owner's decision. See [after the first exchange](experiments/grok-acp/after-first-exchange.md).
 - **Retry requirement for the first Grok trial.** The owner amended the supervised Grok trial's message
   decision on 22 December 2026, for the first trial only. It no longer requires zero provider retries:
   Grok Build may send the synthetic prompt again after a connection failure, and those requests and the

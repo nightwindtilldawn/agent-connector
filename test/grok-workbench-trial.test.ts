@@ -113,22 +113,8 @@ async function setup(t: TestContext, mode: string, previewOwner = false) {
     local,
     releases: shipping,
   } = await grokLaunchers({ db, access, executable: installation, integrations, requests, dataDir, changed: () => engine.emit("change") }, registry);
-  const slot = new LaunchSlot();
-  const releases = previewOwner
-    ? nativeReleases(
-        db,
-        registry,
-        dataDir,
-        (r, current, selected) =>
-          installedGrokLauncher(
-            { db, registry, integrations, slot, changed: () => engine.emit("change") },
-            r,
-            current,
-            selected && { mode: selected, requests, dataDir },
-          ),
-        ["owner"],
-      )
-    : shipping;
+  // Owner conversations go through the selector the product ships.
+  const releases = shipping;
   if (previewOwner) {
     const id = selectionId(candidate.release, "owner");
     await recordRelease(
@@ -145,10 +131,7 @@ async function setup(t: TestContext, mode: string, previewOwner = false) {
       },
       ["owner"],
     );
-    assert.equal(
-      shipping.view().choices.some((c) => c.id === id),
-      false,
-    );
+    assert.equal(shipping.view().choices.find((c) => c.id === id)?.qualified, true);
   }
   const port = await freePort();
   if (mode === "collaboration") {

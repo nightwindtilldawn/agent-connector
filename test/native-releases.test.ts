@@ -14,7 +14,7 @@ import { AuditLog } from "../src/messaging/audit.ts";
 import { fileSha256 } from "../src/knowledge/qualified-builds.ts";
 import { Integrations } from "../src/messaging/integration.ts";
 import { prepareRelease, recordRelease } from "../src/native-qualification.ts";
-import { catalogPath, nativeReleases, selectionId } from "../src/native-releases.ts";
+import { catalogPath, enabledConversations, nativeReleases, selectionId } from "../src/native-releases.ts";
 import { Requests } from "../src/requests.ts";
 import { Registry } from "../src/registry/registry.ts";
 import { LaunchSlot } from "../src/session-launcher.ts";
@@ -77,7 +77,9 @@ for (const mode of modes) {
     assert.equal(preview.mode, mode);
     const results = Object.fromEntries(Object.keys(preview.results).map((op) => [op, { passed: true, evidence: "offline-" + op }]));
     const report = { ...preview, results, firstExchange: "synthetic reference", reviewer: "independent", reviewedAt: Date.now() - 100 };
-    await assert.rejects(recordRelease(f.db, config.dataDir, report), /disabled/);
+    // The shipping list opens owner conversations only.
+    assert.deepEqual([...enabledConversations], ["owner"]);
+    if (mode !== "owner") await assert.rejects(recordRelease(f.db, config.dataDir, report), /disabled/);
     assert.equal(releaseQualified(f.registry, release, mode), false);
     assert.equal(f.load().view().choices[0].qualified, true);
     await assert.rejects(f.record({ ...report, firstExchange: " " }));
@@ -109,8 +111,9 @@ for (const mode of modes) {
     const shipping = f.load();
     assert.deepEqual(
       shipping.view().choices.map((c) => c.id),
-      [f.report.id],
+      [f.report.id, selectionId(release, "owner")],
     );
+    // The shipping selector offers the trial and owner conversations only. This one's launcher is the trial's, so even the owner choice is refused.
     await assert.rejects(shipping.change({ revision: shipping.view().revision, id }));
     await assert.rejects(shipping.change({ revision: shipping.view().revision, id: f.report.id, mode }));
     const wrong = nativeReleases(f.db, f.registry, dataDir, (r, current) => installedGrokLauncher(f.options, r, current), modes);
@@ -240,7 +243,10 @@ test("desktop selection uses exact qualified launchers without granting billing,
   assert.equal(selected, null);
   assert.deepEqual(
     choices.map((c) => [c.id, c.qualified]),
-    [[f.preview.id, true]],
+    [
+      [f.preview.id, true],
+      [selectionId(f.preview.release, "owner"), false],
+    ],
   );
   const pick = { revision, id: f.preview.id };
   await assert.rejects(control.change({ ...pick, model: "grok-other" }));
@@ -357,7 +363,7 @@ test("a later denial with another expiry supersedes a positive review, even if t
       .load()
       .view()
       .choices.map((c) => c.qualified),
-    [false],
+    [false, false],
   );
   writeFileSync(f.path, earlier);
   const control = f.load();

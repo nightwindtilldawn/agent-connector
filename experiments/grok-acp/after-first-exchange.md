@@ -1,6 +1,6 @@
 # Grok Build after the supervised exchange
 
-**Offline only.** Keep the [first exchange](supervised-native.md) and its mandatory cleanup on the reviewed trial procedure. The running product cannot select the follow-up modes. The [composition in the Windows test](../../test/grok-workbench-trial.test.ts) supplies an explicit binding to the same installed adapter with synthetic evidence. There is no new catalog field, environment flag, URL, preference, credential store or billing mode. Creating, reviewing, closing or spending a trial never enables another mode.
+**Owner conversations can be recorded and selected. Coding and collaboration are offline only.** Keep the [first exchange](supervised-native.md) and its mandatory cleanup on the reviewed trial procedure. The running product cannot select the coding or collaboration modes. The [composition in the Windows test](../../test/grok-workbench-trial.test.ts) supplies an explicit binding to the same installed adapter with synthetic evidence. There is no new catalog field, environment flag, URL, preference, credential store or billing mode. Creating, reviewing, closing or spending a trial never enables another mode.
 
 ## Separate owner decisions
 
@@ -16,7 +16,7 @@ The three configurations have distinct Registry subjects for creation, messaging
 
 The first supervised trial always has a **60-second session**, **30-second prompt**, one exact prompt and no tools. It never loads configurable durations. No release selection, environment variable or saved duration can extend it.
 
-Only a separately enabled follow-up launcher exposes **Settings → Agents → Session duration**. The desktop owner can save whole seconds while the session is closed. Each launcher has its own entry in the existing `session-limits.json`. Missing or invalid entries use the defaults. The running product exposes no follow-up launcher yet.
+Only a separately enabled follow-up launcher exposes **Settings → Agents → Session duration**. The desktop owner can save whole seconds while the session is closed. Each launcher has its own entry in the existing `session-limits.json`. Missing or invalid entries use the defaults. The running product exposes the owner conversation launcher only.
 
 | Limit | Default | Allowed | Clock starts |
 | --- | ---: | ---: | --- |
@@ -83,7 +83,7 @@ The local qualification operator accepts an optional session type after the cand
 
 An independent operator must supply a reference to the successful supervised exchange in `firstExchange` and evidence for each operation on the exact proposed setup. A reference is an operator attestation. Connector cannot authenticate the contents of an external report. A consumed attempt, local rehearsal or prior account's history does not prove success. Preserve mandatory cleanup of the disposable trial account. Never put credentials or conversation text in a report.
 
-The shipping `record` command refuses follow-up reports before they can populate the Registry. The desktop selector uses the same empty list in `src/native-releases.ts`. A separately authorized and reviewed change must enable each mode. No catalog, browser request or environment variable can do that. The offline tests supply their own list to remeasure synthetic candidates and record simulated reviews. Renewing the trial does not renew a mode. Decisions expire independently, and the catalog expiration must match the decision.
+The shipping `record` command refuses coding and collaboration reports before they can populate the Registry. The desktop selector uses the same list in `src/native-releases.ts`, which holds `owner` since the supervised exchange succeeded on 22 December 2026 and the owner directed that owner conversations go live next. Being listed grants nothing by itself: an owner conversation still needs its own reviewed record on the exact setup, a release selection and fresh desktop consent. A separately authorized and reviewed change must enable each other mode. No catalog, browser request or environment variable can do that. The offline tests supply their own list to remeasure synthetic candidates and record simulated reviews. Renewing the trial does not renew a mode. Decisions expire independently, and the catalog expiration must match the decision.
 
 The current Cursor login can resend a prompt on a dropped connection. On 22 December 2026 the owner accepted that for the first supervised trial only, see [what the message decision requires](supervised-native.md#what-the-message-decision-requires). That acceptance does not reach the owner, coding or collaboration session types. Each still requires zero effective inference retries until the owner decides for that type. Neither a test report nor the trial's acknowledgement of billing risk changes that.
 
