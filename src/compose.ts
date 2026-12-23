@@ -10,7 +10,7 @@ import { recordedToolStartup, seedAgents, toolStartupFeed } from "./registry/fee
 import { followTurns, TurnRecords } from "./turn-records.ts";
 import { TurnChanges } from "./turn-changes.ts";
 import { isUnavailable, toolAllowed, type AgentIntegration, type Integrations } from "./messaging/integration.ts";
-import { listedTools } from "./messaging/agent-api.ts";
+import { listedTools, offeredTool } from "./messaging/agent-api.ts";
 import { Readiness, readinessOf, readinessView, type ReadinessDeps, type ReadinessSubject } from "./messaging/readiness.ts";
 import { BindLimiter, Grants } from "./messaging/grants.ts";
 import { AgentAccess, type AccessSubject } from "./messaging/access.ts";
@@ -25,6 +25,7 @@ import { publishPlanTool } from "./plan-reports.ts";
 import { Contact } from "./messaging/contact.ts";
 import { TeamPlans } from "./team-plans.ts";
 import { TeamRuns } from "./team-runs.ts";
+import type { TurnLogs } from "./team-work.ts";
 import { WorkClaims } from "./working-claims.ts";
 import { callerOf, workingStateTools } from "./working-claims-tools.ts";
 import { WorkGuidelines } from "./working-guidelines.ts";
@@ -71,6 +72,10 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
   // transaction that allows a delivery. With no run and nothing paused, the limiter allows everything and writes nothing.
   const teamRuns = new TeamRuns(db, {
     settings: (project) => workClaims.settings(project),
+    // What follows from the owner's acts on a run, in the same transaction: offers, and the reviews a change ends.
+    reviewerChanged: (change) => workClaims.reviewerChanged(change),
+    agentChanged: (change) => workClaims.agentChanged(change),
+    acted: () => workClaims.runActed(),
     onChange: () => engine.emit("change"),
   });
   const messenger = new Messenger(db, integrations, {
@@ -135,14 +140,25 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
   const teamPlans = new TeamPlans(db, {
     state: workingState,
     runs: teamRuns,
-    workstreams: { ownerWithin: (at) => workstreams.ownerWithin(at) },
+    workstreams: {
+      ownerWithin: (at) => workstreams.ownerWithin(at),
+      createRefusal: (project, name) => workstreams.createRefusal(project, name),
+    },
     settings: (project) => workClaims.settings(project),
     projectOf,
     access: (principal, integration) => access.check(principal, integration).ok,
     sessionNow,
+    // What the card says of a named session comes from the checks its calls get: the claim's and the review's own rules,
+    // and the dispatcher's reading of the tools its agent's integration declares.
+    review: () => workClaims.planReview(),
+    offered: (agent, tool) => offeredTool(tools, integrations.get(agent), integrations.get(agent), tool),
     delegate: (task, scope, at) => workClaims.delegateWithin(task, scope, at),
+    decided: (decision) => workClaims.planDecided(decision),
     onChange: () => engine.emit("change"),
   });
+  // Reading the agents' logs to their end, for completion by a project's rule. Set by watchTurns: until the turns are
+  // recorded no history is current, and nothing completes by the rule.
+  const turnLogs: { now?: TurnLogs } = {};
   const workClaims = new WorkClaims(db, workingState, {
     scopeIdentity: (project) => nativeRoot(projects, project),
     scopeProject: (folder) => (folder ? (projects.contactPlacement(folder)?.project?.id ?? null) : null),
@@ -173,6 +189,11 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
     related: (a, b) => (sameGrokConversation(a, b) ? "related" : hierarchy(a, b)),
     team: teamRuns,
     plans: teamPlans,
+    teamWork: {
+      completed: (task, from, at) => teamRuns.taskCompleted(task, from, at),
+      logs: () => turnLogs.now,
+      failed: (error) => logOnce("team:work", "[team] couldn't do a run's next step: tried again at the next housekeeping pass", error),
+    },
     onChange: () => engine.emit("change"),
   });
   // A turn reserved by an engine that stopped before its handoff was recorded is settled from the journal.
@@ -273,6 +294,7 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
     workClaims,
     teamRuns,
     teamPlans,
+    turnLogs,
     workGuidelines,
     sessionMemory,
     workstreams,
@@ -288,9 +310,15 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
  * in its workspace (snapshots before and after), measured as it always was. A turn whose process or thread is
  * gone, with no end in its log, is closed soon after (never on a timer's guess), and its files measured then.
  *
+ * Completion by a project's rule (src/team-work.ts) reads the same records: it has the logs read to their end here,
+ * and is tried again when a turn it waits for ends or is measured.
+ *
  * Call it before the first read of the logs. `reconcile` is the pass for turns whose process is gone.
  */
-export function watchTurns({ db, engine, integrations }: Pick<EngineParts, "db" | "engine" | "integrations">, dataDir: string) {
+export function watchTurns(
+  { db, engine, integrations, turnLogs, workClaims }: Pick<EngineParts, "db" | "engine" | "integrations" | "turnLogs" | "workClaims">,
+  dataDir: string,
+) {
   const turnRecords = new TurnRecords(db, {
     evidence(session) {
       const split = session.indexOf(":");
@@ -299,5 +327,15 @@ export function watchTurns({ db, engine, integrations }: Pick<EngineParts, "db" 
     report: (error) => logOnce("turns:record", "[turns] couldn't record a turn mark: kept, and tried again", error),
   });
   const turnChanges = new TurnChanges(db, engine, dataDir);
-  return { turnChanges, reconcile: followTurns(engine, turnRecords, turnChanges) };
+  const reconcile = followTurns(engine, turnRecords, turnChanges);
+  turnLogs.now = {
+    // One pass over every log that grew. A session's new log file is found first, as the engine's own passes do.
+    refresh: async () => {
+      engine.discover();
+      engine.poll();
+    },
+    look: (sessions) => turnRecords.logsRead(sessions),
+  };
+  engine.on("change", () => workClaims.turnsChanged());
+  return { turnChanges, reconcile };
 }

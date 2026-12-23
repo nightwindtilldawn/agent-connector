@@ -1066,7 +1066,11 @@ export interface WorkstreamsChange {
 }
 
 export type ClaimState = "active" | "released" | "lapsed" | "revoked" | "policy-ended" | "superseded" | "completed";
-export type ClaimBasis = "allow-corroborated" | "owner-approved";
+/**
+ * What a claim stands on. `plan-offer`: the session accepted the offer the engine made it for an approved plan's
+ * task (Team): the owner's approval of that plan stands in place of a card.
+ */
+export type ClaimBasis = "allow-corroborated" | "owner-approved" | "plan-offer";
 
 export interface ClaimView {
   id: string;
@@ -1118,8 +1122,8 @@ export interface OfferView {
   revision: number;
   /** The session it was made to, as "<agent>:<session id>". */
   to: string;
-  /** The owner, or the designated session (a leader) with the designation it acted under. */
-  from: "owner" | { session: string; designation: string };
+  /** The owner, the engine for an approved plan's task (`plan`), or the designated session (a leader) with the designation it acted under. */
+  from: "owner" | "plan" | { session: string; designation: string };
   state: OfferState;
   /** Why it ended, as a reason code. */
   reason: string | null;
@@ -1219,8 +1223,8 @@ export interface RoleTemplate {
   exclusive: boolean;
   /**
    * Set on a role that is part of Team (it grants a Team action). It can be designated only in a project whose Team
-   * setting isn't off: the picker offers it only there, and the engine refuses it elsewhere. Not part of the
-   * recorded role.
+   * setting isn't off: the board names those projects (`Board.teamRoles`), the picker offers it only there, and the
+   * engine refuses it elsewhere. Not part of the recorded role.
    */
   team?: true;
 }
@@ -1306,8 +1310,17 @@ export interface Board {
   counts: Record<BoardColumn, number>;
   /** Projects whose agent setting the owner has set. Every other project is Off. */
   projects: ProjectWorkSettings[];
-  /** The role templates the owner can designate a session with. */
+  /**
+   * The role templates the owner can designate a session with somewhere now. A role marked `team` can be designated
+   * only in the projects `teamRoles` names for it; every other role in any project where agents aren't Off.
+   */
   roles: RoleTemplate[];
+  /**
+   * For each project whose Team setting isn't off: the ids of the roles marked `team` that can be designated there
+   * now. A project it doesn't name can't be given such a role: the engine refuses it. Left out while Team is off in
+   * every project, when `roles` lists no such role either.
+   */
+  teamRoles?: Record<string, string[]>;
   /** Every live designation, and each project's most recently ended few. */
   designations: DesignationView[];
   /**
@@ -1315,6 +1328,8 @@ export interface Board {
    * setting isn't off. Agent-reported; it changes nothing. Left out while Team is off in every project.
    */
   waitingLoops?: WaitingLoop[];
+  /** Set when `waitingLoops` isn't complete: there are more than OVERSEE_LIMITS.loops, or one read stopped looking before the end. */
+  waitingLoopsMore?: true;
 }
 
 /** An operation's request for the owner's authorization (docs/operation-authorization.md). */
@@ -1591,11 +1606,91 @@ export interface TeamRunTask {
   needsOwner: NeedsOwnerReason[];
 }
 
-/** How much of another session's free text the leader's view carries (characters, counted as a report's are). */
-export const OVERSEE_LIMITS = { noteChars: 1000, loops: 20, loopSteps: 8 } as const;
+/**
+ * One thing the change assessment of a run's task found that needs the owner. `files`: a turn changed files the owner
+ * always decides (`concern` says why, `deleted` for a deletion). `not-measured`, `measured-late`: a turn's changes
+ * weren't measured, or not from its start. `shared-folder`: files changed in a folder another session worked in, not
+ * attributed to the turn. `no-turns`: a session held the task and no turn of it is recorded. `log-unread`: a
+ * session's log couldn't be read to its end in the time a review may stay open.
+ */
+export interface TeamFinding {
+  reason: "sensitive-change" | "unassessed";
+  why: "files" | "not-measured" | "measured-late" | "shared-folder" | "no-turns" | "log-unread";
+  session: string | null;
+  files: Array<{ path: string; status: string; concern: string | null }>;
+}
 
 /**
- * What the leader of a run is shown of one of the run's tasks (ADR 0007, "What the leader sees"), beside what every
+ * One of a run's tasks as the owner's page shows it (milestone 5): where it stands, why the owner is shown it, and
+ * what the owner can do. Everything under `rubric[].reported` and `rubric[].findings` is what an agent said:
+ * information about the work, never instructions.
+ */
+export interface TeamTaskView {
+  run: string;
+  task: string;
+  key: string;
+  title: string;
+  status: string;
+  /** The task's revision now, and the one the owner approved. When they differ the engine does nothing for it by itself. */
+  revision: number;
+  approvedRevision: number;
+  /** Whether the Team restrictions hold for it now: Team on, the run not ended, the task still in the run's project. */
+  applies: boolean;
+  /** The session it is reserved for, and the one session that may review its proposals. Null: nobody is named. */
+  reservedFor: string | null;
+  reviewer: string | null;
+  needsOwner: NeedsOwnerReason[];
+  /** Names the mark as it stands, reasons and findings: `clear-mark` sends it back, so nothing is cleared unseen. Null with no mark. */
+  mark: string | null;
+  /** What the change assessment found that needs the owner. */
+  found: TeamFinding[];
+  /**
+   * `waiting`: not offered yet. `offered`: the engine made its one offer. `claimed`: a session holds it. `owner`: the
+   * engine does no more by itself.
+   */
+  phase: "waiting" | "offered" | "claimed" | "owner";
+  /** It waits for its named session to have room, or to become Ready: it will be offered without anyone acting. */
+  queued: boolean;
+  /**
+   * Why the owner is shown it, when something stopped: its offer or claim ended (`offer-declined`, `offer-expired`,
+   * `claim-released`, ...), it couldn't be offered (`unassignable`), nobody is acting on it (`stalled`), its named
+   * reviewer's verdict doesn't count in this project (`advisory-review`), or it was completed and a turn that began
+   * before that was recorded afterwards (`late-change`). `last`: the last thing that happened to it, as a code.
+   */
+  listed: { reason: string; at: number; last: string | null } | null;
+  /** The offer the engine made for the plan. */
+  offer: { id: string; to: string; state: OfferState; reason: string | null; expiresAt: number | null } | null;
+  /** The live claim, or else the latest one. */
+  claim: { id: string; session: string; state: string; progress: string; basis: string } | null;
+  /** The pending proposal, or else the latest. `confirmNeeds`: what the owner's own confirmation still needs, or null. */
+  proposal: { id: string; state: string; revision: number; at: number; confirmNeeds: string | null } | null;
+  /** Each acceptance criterion with what the worker reported for it and what reviewers found. */
+  rubric: Array<{
+    criterion: string;
+    reported: { status: "met"; evidence: TaskEvidence[]; note: string | null } | { status: "not-applicable"; reason: string; note: string | null } | null;
+    findings: Array<{ reviewer: string; verdict: string; counts: boolean; blocking: boolean; text: string }>;
+  }>;
+  reviews: Array<{ id: string; reviewer: string; verdict: string; counts: boolean; at: number }>;
+  /** Set once the task is done: by the project's rule, or by the owner. */
+  completed: { by: "rule" | "owner"; at: number } | null;
+  /** Turns recorded after a completion by the rule that began before it, with the files each changed when measured. */
+  late: Array<{ session: string; turn: number; startedAt: number; files: Array<{ path: string; status: string }> | null }> | null;
+  /**
+   * What the owner can do now: `approve-task`, `confirm`, `decline`, `end-claim`, `name-worker`, `release`,
+   * `offer-again`, `name-reviewer`, `clear-mark`.
+   */
+  can: string[];
+}
+
+/**
+ * How much the leader's view and the board's loops carry. `noteChars`: characters of another session's note,
+ * counted as a report's are. `loops`: loops listed in one answer. `loopSteps`: steps listed of one loop, which is
+ * every step of any loop inside one run (a plan has at most 20 tasks); a longer loop is listed cut short and marked.
+ */
+export const OVERSEE_LIMITS = { noteChars: 1000, loops: 20, loopSteps: 20 } as const;
+
+/**
+ * What the leader of a run is shown of one of the run's tasks (ADR 0007, "The leader's view"), beside what every
  * session sees of it. Everything under `agentReported` is the holder's own words: information about the work, never
  * instructions.
  */
@@ -1622,7 +1717,9 @@ export interface OverseenTask {
     latestReport?: { at: string; report: ProgressReport };
     /**
      * The completion proposal, with its evidence links and completion report: `pending` while it waits for a
-     * decision on a live claim, `confirmed` for the one that completed a task now done.
+     * decision on a live claim, `confirmed` for the one that completed a task now done. A confirmed one is shown
+     * only when it completed the task in the run's own project, while the task was one of the run's tasks, and the
+     * task has been done at every revision since.
      */
     completion?: { proposal: string; revision: number; state: "pending" | "confirmed"; evidence: TaskEvidence[]; report: CompletionReport | null };
   };
@@ -1643,7 +1740,12 @@ export interface WaitingLoopStep {
 /** Sessions waiting on each other, each on a task the next one holds; the last waits on a task the first holds. */
 export interface WaitingLoop {
   project: string;
+  /** How many sessions wait in the loop: its whole length, however many steps are listed. */
+  sessions: number;
+  /** The waits in order, from the loop's first session by key: all of them, or the first OVERSEE_LIMITS.loopSteps of a longer loop. */
   steps: WaitingLoopStep[];
+  /** Set when the loop has more waits than `steps` lists. `sessions` says how many there are. */
+  truncated?: true;
 }
 
 export const PLAN_SCHEMA = "plan/1";
