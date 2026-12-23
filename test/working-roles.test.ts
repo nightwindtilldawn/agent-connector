@@ -167,7 +167,7 @@ test("the registries: role templates are role/1 data, an action names the trust 
     roles.map((r) => [r.schema, r.id, r.actions, r.exclusive]),
     [
       ["role/1", "leader", ["offer"], true],
-      ["role/1", "leader-2", ["offer", "oversee"], true],
+      ["role/1", "leader-2", ["offer", "oversee", "propose"], true],
       ["role/1", "reviewer", ["review"], false],
     ],
   );
@@ -178,8 +178,8 @@ test("the registries: role templates are role/1 data, an action names the trust 
     for (const action of role.actions) assert.notEqual(actionTrust(action), null, `${role.id}: ${action}`);
   }
   assert.deepEqual(
-    [actionTrust("offer"), actionTrust("review"), actionTrust("oversee"), actionTrust("approve")],
-    ["corroborated", "routing", "corroborated", null],
+    [actionTrust("offer"), actionTrust("review"), actionTrust("oversee"), actionTrust("propose"), actionTrust("approve")],
+    ["corroborated", "routing", "corroborated", "routing", null],
   );
   assert.equal(roleTemplate("leader")?.label, "Leader");
   for (const unknown of ["Leader", "owner", "", null, undefined, 7, { id: "leader" }]) assert.equal(roleTemplate(unknown), null);

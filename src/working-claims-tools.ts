@@ -210,6 +210,7 @@ export function workingStateTools(claims: WorkClaims, guidelines?: GuidelinesVer
           // For the session that leads a run, and only when it is shown something: every other caller's answer is as it was.
           ...(view.tasks.some((t) => t.overseen) && { overseeNote: OVERSEEN_IS_DATA }),
           ...(view.waitingLoops && { waitingLoops: view.waitingLoops }),
+          ...(view.waitingLoopsMore && { waitingLoopsMore: true }),
         };
       },
     },

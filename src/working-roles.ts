@@ -34,6 +34,10 @@ const ACTIONS: readonly DesignatedAction[] = [
   // leader sees"): who holds each, its reports and blockers. It shows other sessions' words, so it needs an identity
   // the engine derived itself.
   { id: "oversee", requiredTrust: "corroborated", team: true },
+  // Propose a plan for the run a designation leads (docs/adr/0007-team-coordination-loop.md, "Plans"). A proposal
+  // asks the owner for a decision and changes nothing itself, so any session the engine can route to may make one.
+  // The tool that uses it comes with plans; the action is here now because a recorded role never changes.
+  { id: "propose", requiredTrust: "routing", team: true },
 ];
 
 const ROLES: readonly RoleTemplate[] = [
@@ -49,12 +53,15 @@ const ROLES: readonly RoleTemplate[] = [
   // adds to leading is a role of its own, beside the one above: designations made from "leader" keep what they were
   // appointed with, and the owner appoints a session again from this one to give it the rest. Both grant "offer", an
   // exclusive action, so designating either replaces the other in the same project and scope: still one leader.
+  // It is defined in full from the first milestone that records it, for the same reason: a ledger that recorded it
+  // with fewer actions wouldn't start on the milestone that added one.
   {
     schema: ROLE_SCHEMA,
     id: "leader-2",
     label: "Team leader",
-    summary: "Can offer a Ready task to a session, and see the work on the tasks of a team run it leads. A project has at most one leader.",
-    actions: ["offer", "oversee"],
+    summary:
+      "Can offer a Ready task to a session, propose a plan for a team run it leads, and see the work on that run's tasks. A project has at most one leader.",
+    actions: ["offer", "oversee", "propose"],
     exclusive: true,
   },
   {

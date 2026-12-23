@@ -47,7 +47,7 @@ const SESSION_NAME = /^[\w-]{1,40}:[\w-]{1,128}$/;
  * Team grants none of them and still leads: the owner's page says what it lacks, and the owner appoints the session
  * again to give it the rest.
  */
-const TEAM_LEADING_ACTIONS: readonly string[] = ["oversee"];
+const TEAM_LEADING_ACTIONS: readonly string[] = ["oversee", "propose"];
 
 /** What a refused sender is told. The same words whichever project the recipient is in. */
 export const TEAM_REFUSALS = {
