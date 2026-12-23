@@ -2083,7 +2083,12 @@ test("the board carries the role templates, every live designation and each proj
   try {
     // The task records' own board knows no designations.
     assert.deepEqual([s.ws.board().roles, s.ws.board().designations], [[], []]);
-    assert.deepEqual(s.claims.board().roles, roleTemplates());
+    // Team is off in every project here, so the picker gets the roles that need no Team (test/team-leader-view.test.ts
+    // holds the rest: a Team role is listed once a project has Team on).
+    assert.deepEqual(
+      s.claims.board().roles,
+      roleTemplates().filter((r) => !r.team),
+    );
     assert.deepEqual(s.claims.board().designations, []);
     s.claims.setSettings(P, { mode: "ask" });
     s.claims.setSettings(OTHER, { mode: "ask" });
@@ -2196,7 +2201,11 @@ test("the workbench route: the owner designates and removes through it; a refusa
       board.designations.map((d) => [d.id, d.session, d.role, d.state]),
       [[id, "claude:one", "leader", "live"]],
     );
-    assert.deepEqual(board.roles, roleTemplates());
+    // Team is off here: the roles that need no Team.
+    assert.deepEqual(
+      board.roles,
+      roleTemplates().filter((r) => !r.team),
+    );
     const again = await post({ action: "designate", project: P, session: "claude:one", role: "leader" });
     assert.deepEqual([again.status, again.body.error], [409, "That session already has this role in this project."]);
     assert.equal((await post({ action: "designate", project: P, session: "claude:one", role: "owner" })).status, 409);

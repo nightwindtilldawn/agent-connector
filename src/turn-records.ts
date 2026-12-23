@@ -322,6 +322,14 @@ export function lastTurn(db: Db, session: string): StoredTurn | null {
   return row ? view(db, row) : null;
 }
 
+/** The session's most recent turn that has ended, or null. With `lastTurn`, it says how the turn before a running one ended. */
+export function lastEndedTurn(db: Db, session: string): StoredTurn | null {
+  const row = db.prepare("SELECT * FROM turn_records WHERE session = ? AND ended IS NOT NULL ORDER BY started_at DESC, id DESC LIMIT 1").get(session) as
+    | Row
+    | undefined;
+  return row ? view(db, row) : null;
+}
+
 /**
  * Every turn of the session that overlaps the time from `from` to `to`, oldest first: one still open, one that
  * began before `from` and ended inside, one that began inside and ended after. Each says where its file-change

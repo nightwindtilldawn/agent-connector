@@ -64,12 +64,12 @@ import {
   type WaitingLoop,
 } from "./api-types.ts";
 import { runTaskOf } from "./team-runs.ts";
-import { lastTurn } from "./turn-records.ts";
+import { lastEndedTurn, lastTurn } from "./turn-records.ts";
 import { ClaimError } from "./working-errors.ts";
 import { waitingLoops } from "./working-loops.ts";
 import { type OfferContact, type ReservationReading, reserved, WorkOffers } from "./working-offers.ts";
 import { storedReview, WorkReviews, type ReviewRow } from "./working-reviews.ts";
-import { actionTrust, exclusivityConflict, ROLE_SCHEMA, roleTemplate, roleTemplates } from "./working-roles.ts";
+import { actionTrust, exclusivityConflict, ROLE_SCHEMA, roleTemplate, roleTemplates, teamAction } from "./working-roles.ts";
 import { agentText, completionReport, progressReport, REPORT_LIMITS, ReportError, storedCompletionReport, storedProgressReport } from "./working-reports.ts";
 import { TASK_LIMITS, type WorkingState } from "./working-state.ts";
 
@@ -632,6 +632,24 @@ export class WorkClaims {
         .run(t.id, t.schema, t.label, JSON.stringify(t.actions), t.exclusive ? 1 : 0);
   }
 
+  /**
+   * The actions a stored designation grants now, or null when this engine can't read it as a grant. A Team action
+   * counts only while the designation's project has Team on: where it is off, the designation is read without it, so
+   * a Team leader there is a leader as before Team, with what it could do then and nothing else. Every check and
+   * every listing of a designation's actions reads them here.
+   */
+  private granted(d: DesignationRow): string[] | null {
+    const actions = grantedActions(d);
+    return actions?.some(teamAction) && this.settings(d.project).team === "off" ? actions.filter((action) => !teamAction(action)) : actions;
+  }
+
+  /** Why a role that is part of Team can't be designated in this project now, or null: Team is off there. */
+  private teamRoleRefusal(project: string, role: { label: string; team?: true }): ClaimError | null {
+    return role.team && this.settings(project).team === "off"
+      ? new ClaimError("team-off", `Team is Off in this project, and the role "${role.label}" is part of Team. Turn Team on before you designate it.`)
+      : null;
+  }
+
   // ---- the owner's settings ----
 
   settings(project: string): ProjectWorkSettings {
@@ -820,7 +838,7 @@ export class WorkClaims {
         settings.mode !== "off" &&
         grants.some((d) => {
           if (d.scope && this.deps.scopeProject?.(caller.principal.workspace) !== project) return false;
-          const actions = grantedActions(d);
+          const actions = this.granted(d);
           return this.covers(task, d.id, caller.integration) && actions !== null && actionRefusal(actions, "review", caller.principal.trust) === null;
         });
       const me = { session, integration: caller.integration };
@@ -874,7 +892,7 @@ export class WorkClaims {
               ? { offer: { id: offer.id, from: offer.maker, expiresAt: iso(offer.expires_at as number) } }
               : { reservedForAnotherSession: true as const })),
           ...(reviewing && claim && this.reviewableBy(me, project, t, claim)),
-          ...(run && { overseen: this.overseenTask(run, claim, reviewing, inView) }),
+          ...(run && { overseen: this.overseenTask(run, t, claim, reviewing, inView) }),
         };
       });
       const mode = this.settings(project).mode;
@@ -1510,6 +1528,9 @@ export class WorkClaims {
       this.settleDue(at);
       if (this.settings(project).mode === "off")
         throw new ClaimError("project-off", "Agents are Off in this project. Set it to Ask or Allow before you designate a session.");
+      // Before anything is read or ended: with Team off, designating is exactly what it was.
+      const teamOff = this.teamRoleRefusal(project, template);
+      if (teamOff) throw teamOff;
       if (listed === null) throw new ClaimError("session-ineligible", "That session isn't listed by its agent now, so it can't be designated.");
       // Not a verdict on the session: nothing is designated, and the owner is told why.
       if ("unavailable" in listed) throw new ClaimError("session-unknown", "Agent Connector couldn't check that session now. Nothing changed. Try again.");
@@ -1678,7 +1699,7 @@ export class WorkClaims {
           this.identity(project) !== d.scope_identity))
     )
       throw noDesignation();
-    const actions = grantedActions(d);
+    const actions = this.granted(d);
     if (!actions) throw noDesignation();
     const refused = actionRefusal(actions, action, caller.principal.trust);
     if (refused) throw refused;
@@ -1807,15 +1828,25 @@ export class WorkClaims {
       return card;
     });
     const projects = this.rows<{ project: string }>("SELECT project FROM work_project_settings ORDER BY project").map((r) => this.settings(r.project));
+    const teamProjects = new Set(projects.filter((p) => p.team !== "off").map((p) => p.project));
     return {
       ...board,
       tasks,
       counts,
       projects,
-      roles: roleTemplates(),
+      // A role that is part of Team is offered only once a project has Team on: with Team off everywhere, the picker's
+      // roles are what they were. The engine refuses such a role in a project where Team is off, whatever is listed.
+      roles: roleTemplates().filter((role) => !role.team || teamProjects.size > 0),
       designations: this.boardDesignations(),
-      // Sessions waiting on each other, from the task each blocked holder names: shown to the owner, and it changes nothing.
-      waitingLoops: waitingLoops([...claims.values()].map((c) => ({ project: c.project, session: c.session, task: c.task, blockedOn: c.blocked_on }))),
+      // Sessions waiting on each other, from the task each blocked holder names, in the projects with Team on: shown
+      // to the owner, and it changes nothing. With Team off everywhere the board has no such field.
+      ...(teamProjects.size > 0 && {
+        waitingLoops: waitingLoops(
+          [...claims.values()]
+            .filter((c) => teamProjects.has(c.project))
+            .map((c) => ({ project: c.project, session: c.session, task: c.task, blockedOn: c.blocked_on })),
+        ),
+      }),
       ...(this.deps.scopeIdentity && { roleScopes: this.roleScopes() }),
     };
   }
@@ -1898,6 +1929,8 @@ export class WorkClaims {
     const role = kind === "grant" ? roleTemplate(request.role) : null;
     if (kind === "grant" && (!role || typeof request.session !== "string" || !SESSION_KEY.test(request.session)))
       throw new ClaimError("invalid", "Select a valid role and session.");
+    const teamOff = role ? this.teamRoleRefusal(project, role) : null;
+    if (teamOff) throw teamOff;
     const ends = grants.filter(
       (d) =>
         kind === "suspend" ||
@@ -2610,7 +2643,7 @@ export class WorkClaims {
             this.identity(project) === d.scope_identity),
       )
       .map((d) => {
-        const actions = grantedActions(d);
+        const actions = this.granted(d);
         // A designation that can offer now shows its own open offers, held or pending, each with the session it named.
         const offers =
           actions && mode !== "off" && actionRefusal(actions, "offer", trust) === null
@@ -2676,7 +2709,7 @@ export class WorkClaims {
   }
 
   private designationView(d: DesignationRow): DesignationView {
-    const actions = grantedActions(d);
+    const actions = this.granted(d);
     // Whether the session could use each action at the trust last seen: unknown until it is seen, never once ended,
     // and never for a designation this engine can't read as a grant.
     const usable = (action: string) =>
@@ -2849,49 +2882,59 @@ export class WorkClaims {
   }
 
   /**
-   * One of a run's tasks as its leader sees it. With no live claim it says only which run the task is in. With one:
-   * the holder, its progress and what it waits on, the holder's own
-   * words under `agentReported`, and the holder's most recent turn. The words are bounded: a blocker and a report by
+   * One of a run's tasks as its leader sees it. With no live claim it says which run the task is in and, for a task
+   * completed in the run, the completion that was confirmed. With one: the holder, its progress and what it waits
+   * on, the holder's own words under `agentReported`, and the holder's most recent turn. The words are bounded: a blocker and a report by
    * the limits they were stored under, a note by OVERSEE_LIMITS.
    *
    * `hideHolder`: the caller holds a designation that lets it review this task. It isn't told who holds the task, as
    * a reviewer isn't today, and from the moment it could review rather than from the proposal: a name learned before
    * the proposal would still be known after it.
    */
-  private overseenTask(run: string, claim: ClaimRow | undefined, hideHolder: boolean, inView: Set<string>): OverseenTask {
-    if (!claim) return { run };
-    const note = this.row<{ at: number; text: string | null; report: string | null }>(
-      "SELECT at, text, report FROM work_claim_notes WHERE claim = ? AND (text IS NOT NULL OR report IS NOT NULL) ORDER BY seq DESC LIMIT 1",
-      claim.id,
-    );
+  private overseenTask(run: string, task: TaskRecord, claim: ClaimRow | undefined, hideHolder: boolean, inView: Set<string>): OverseenTask {
     // Each text is bounded here as well as where it was written: this is the one place another session's words are
     // handed to an agent that may act on them, and a ledger can hold rows written under other limits.
     const stored = (json: string | null) => (json !== null && Buffer.byteLength(json, "utf8") <= REPORT_LIMITS.bytes ? json : null);
-    const report = note ? storedProgressReport(stored(note.report)) : null;
-    const text = note?.text ? cutTo(note.text, OVERSEE_LIMITS.noteChars) : null;
+    const completion = (p: ProposalRow, state: "pending" | "confirmed") => ({
+      proposal: p.id,
+      revision: p.revision,
+      state,
+      evidence: (JSON.parse(p.evidence) as TaskEvidence[]).slice(0, TASK_LIMITS.evidence),
+      report: storedCompletionReport(stored(p.report)),
+    });
+    if (!claim) {
+      // Nobody holds it. A task completed in the run is still one of its tasks: the leader keeps the completion
+      // report of the proposal that completed it. A task done some other way has no such proposal.
+      const confirmed =
+        task.status === "done"
+          ? this.row<ProposalRow>("SELECT * FROM work_proposals WHERE task = ? AND state = 'confirmed' ORDER BY decided_at DESC, at DESC, id LIMIT 1", task.id)
+          : undefined;
+      return { run, ...(confirmed && { agentReported: { completion: completion(confirmed, "confirmed") } }) };
+    }
+    // The latest note and the latest structured report, each by itself: a plain note after a report doesn't hide the
+    // report, and a report sent without a note doesn't hide the note before it.
+    const note = this.row<{ at: number; text: string }>(
+      "SELECT at, text FROM work_claim_notes WHERE claim = ? AND text IS NOT NULL ORDER BY seq DESC LIMIT 1",
+      claim.id,
+    );
+    const reportRow = this.row<{ at: number; report: string }>(
+      "SELECT at, report FROM work_claim_notes WHERE claim = ? AND report IS NOT NULL ORDER BY seq DESC LIMIT 1",
+      claim.id,
+    );
+    const report = reportRow ? storedProgressReport(stored(reportRow.report)) : null;
+    const text = note ? cutTo(note.text, OVERSEE_LIMITS.noteChars) : null;
     const blocker = claim.blocker === null ? null : cutTo(claim.blocker, TASK_LIMITS.blocker);
     const proposal = this.row<ProposalRow>("SELECT * FROM work_proposals WHERE claim = ? AND state = 'pending'", claim.id);
     const reported: NonNullable<OverseenTask["agentReported"]> = {
       ...(blocker && { blocker: blocker.text }),
       ...(blocker?.cut && { blockerTruncated: true as const }),
-      ...(note && {
-        latest: {
-          at: iso(note.at),
-          ...(text && { note: text.text }),
-          ...(text?.cut && { noteTruncated: true as const }),
-          ...(report && { report }),
-        },
-      }),
-      ...(proposal && {
-        completion: {
-          proposal: proposal.id,
-          revision: proposal.revision,
-          evidence: (JSON.parse(proposal.evidence) as TaskEvidence[]).slice(0, TASK_LIMITS.evidence),
-          report: storedCompletionReport(stored(proposal.report)),
-        },
-      }),
+      ...(note && text && { latestNote: { at: iso(note.at), text: text.text, ...(text.cut && { truncated: true as const }) } }),
+      ...(reportRow && report && { latestReport: { at: iso(reportRow.at), report } }),
+      ...(proposal && { completion: completion(proposal, "pending") }),
     };
     const turn = lastTurn(this.db, claim.session);
+    // While that turn still runs, the one before it that ended: how it ended isn't lost behind the running one.
+    const before = turn && turn.ended === null ? lastEndedTurn(this.db, claim.session) : null;
     return {
       run,
       ...(!hideHolder && { holder: claim.session }),
@@ -2899,6 +2942,8 @@ export class WorkClaims {
       ...(claim.blocked_on !== null && (inView.has(claim.blocked_on) ? { blockedOn: claim.blocked_on } : { blockedOnTaskOutsideView: true as const })),
       ...(Object.keys(reported).length > 0 && { agentReported: reported }),
       ...(turn && { lastTurn: { startedAt: iso(turn.startedAt), endedAt: turn.endedAt === null ? null : iso(turn.endedAt), ended: turn.ended } }),
+      ...(before?.ended &&
+        before.endedAt !== null && { lastEndedTurn: { startedAt: iso(before.startedAt), endedAt: iso(before.endedAt), ended: before.ended } }),
     };
   }
 

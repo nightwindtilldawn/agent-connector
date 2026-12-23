@@ -3,9 +3,9 @@
 //
 // A holder that reports it is blocked may name the task it waits on (`blocked_on`). When the session holding that
 // task is itself blocked on a task the first session holds, directly or through others, none of them will move: each
-// waits for another. This file finds those loops from the live claims. It reads what agents reported and decides
-// nothing: no claim, task or dependency changes because a loop exists. It is shown to the owner, and to the leader of
-// a run for the loops among that run's tasks.
+// waits for another. This file finds those loops from the live claims, each distinct one, within fixed bounds. It
+// reads what agents reported and decides nothing: no claim, task or dependency changes because a loop exists. It is
+// shown to the owner, and to the leader of a run for the loops among that run's tasks.
 import { OVERSEE_LIMITS, type WaitingLoop } from "./api-types.ts";
 
 /** A live claim, as far as a loop needs it. */
@@ -25,80 +25,64 @@ interface Wait {
   waitsOn: string;
 }
 
+/** How many waits one call follows at most, however the claims are arranged: past it, the loops found so far are the answer. */
+const WORK = 20_000;
+
 /**
- * The loops among these claims, one per group of sessions that all wait on each other, each as the shortest way
- * round from the group's first session (by key). Only these claims are read: a wait on a task none of them holds, or
- * on a task in another project, joins no loop, and a session waiting on its own other task waits on nobody else.
- * The same claims always give the same loops in the same order, at most OVERSEE_LIMITS.loops of them.
+ * The loops among these claims: each distinct way round, so two loops that share a session are both listed. A loop
+ * is a ring of different sessions, each waiting on the next; it is listed once, starting from its first session by
+ * key. Shortest first within a project, projects in order, then by the sessions' keys. Bounded: at most
+ * OVERSEE_LIMITS.loops loops, none longer than OVERSEE_LIMITS.loopSteps sessions.
+ *
+ * Only these claims are read: a wait on a task none of them holds, or on a task in another project, joins no loop,
+ * and a session waiting on its own other task waits on nobody else. Where a session waits on another through
+ * several tasks, the loop shows the first by task id. The same claims always give the same answer.
  */
 export function waitingLoops(claims: readonly WaitingClaim[]): WaitingLoop[] {
   const loops: WaitingLoop[] = [];
+  let work = 0;
   const projects = [...new Set(claims.map((c) => c.project))].sort();
   for (const project of projects) {
     const mine = claims.filter((c) => c.project === project);
     const holder = new Map(mine.map((c) => [c.task, c.session]));
-    const waits = new Map<string, Wait[]>();
-    for (const c of mine) {
+    // One wait from a session to each session it waits on: the first by task id.
+    const waits = new Map<string, Map<string, Wait>>();
+    for (const c of [...mine].sort((a, b) => (a.task < b.task ? -1 : a.task > b.task ? 1 : 0))) {
       const to = c.blockedOn === null ? undefined : holder.get(c.blockedOn);
       if (to === undefined || to === c.session) continue;
-      const list = waits.get(c.session) ?? [];
-      list.push({ from: c.session, to, task: c.task, waitsOn: c.blockedOn as string });
-      waits.set(c.session, list);
+      const out = waits.get(c.session) ?? new Map<string, Wait>();
+      if (!out.has(to)) out.set(to, { from: c.session, to, task: c.task, waitsOn: c.blockedOn as string });
+      waits.set(c.session, out);
     }
-    for (const list of waits.values()) list.sort((a, b) => (a.task < b.task ? -1 : a.task > b.task ? 1 : 0));
-    const done = new Set<string>();
-    for (const start of [...waits.keys()].sort()) {
-      if (done.has(start)) continue;
-      const round = shortestRound(start, waits, done);
-      if (!round) continue;
-      // Every session that can reach the start and be reached from it is in the same group: one loop stands for it.
-      for (const session of group(start, waits)) done.add(session);
-      loops.push({ project, steps: round.map((w) => ({ session: w.from, task: w.task, waitsOn: w.waitsOn })) });
-      if (loops.length >= OVERSEE_LIMITS.loops) return loops;
+    const next = new Map([...waits].map(([from, out]) => [from, [...out.values()].sort((a, b) => (a.to < b.to ? -1 : 1))]));
+    const starts = [...next.keys()].sort();
+    // Rings of exactly `length` sessions, for each length in turn, so the shortest are listed first. A ring is
+    // followed only from its first session by key, through sessions after it, so each is found once.
+    for (let length = 2; length <= OVERSEE_LIMITS.loopSteps; length++) {
+      for (const start of starts) {
+        const path: Wait[] = [];
+        const on = new Set([start]);
+        const follow = (session: string): boolean => {
+          for (const wait of next.get(session) ?? []) {
+            if (++work > WORK) return false;
+            if (wait.to === start) {
+              if (path.length + 1 !== length) continue;
+              loops.push({ project, steps: [...path, wait].map((w) => ({ session: w.from, task: w.task, waitsOn: w.waitsOn })) });
+              if (loops.length >= OVERSEE_LIMITS.loops) return false;
+            } else if (wait.to > start && !on.has(wait.to) && path.length + 2 <= length) {
+              path.push(wait);
+              on.add(wait.to);
+              const more = follow(wait.to);
+              on.delete(wait.to);
+              path.pop();
+              if (!more) return false;
+            }
+          }
+          return true;
+        };
+        if (!follow(start)) return loops;
+      }
     }
   }
   return loops;
-}
-
-/** The shortest chain of waits from `start` back to `start`, through sessions no earlier loop took, or null. */
-function shortestRound(start: string, waits: Map<string, Wait[]>, done: Set<string>): Wait[] | null {
-  const came = new Map<string, Wait>();
-  const queue = [start];
-  for (let at = 0; at < queue.length; at++) {
-    for (const wait of waits.get(queue[at]) ?? []) {
-      if (wait.to === start) {
-        const round = [wait];
-        for (let back = came.get(wait.from); back; back = came.get(back.from)) round.unshift(back);
-        return round;
-      }
-      if (done.has(wait.to) || came.has(wait.to)) continue;
-      came.set(wait.to, wait);
-      queue.push(wait.to);
-    }
-  }
-  return null;
-}
-
-/** The sessions that `start` waits on, directly or through others, and that wait on `start` the same way. */
-function group(start: string, waits: Map<string, Wait[]>): Set<string> {
-  const reach = (edges: Map<string, string[]>) => {
-    const seen = new Set([start]);
-    const queue = [start];
-    for (let at = 0; at < queue.length; at++)
-      for (const next of edges.get(queue[at]) ?? [])
-        if (!seen.has(next)) {
-          seen.add(next);
-          queue.push(next);
-        }
-    return seen;
-  };
-  const forward = new Map<string, string[]>();
-  const backward = new Map<string, string[]>();
-  for (const [from, list] of waits)
-    for (const wait of list) {
-      forward.set(from, [...(forward.get(from) ?? []), wait.to]);
-      backward.set(wait.to, [...(backward.get(wait.to) ?? []), from]);
-    }
-  const ahead = reach(forward);
-  return new Set([...reach(backward)].filter((session) => ahead.has(session)));
 }
