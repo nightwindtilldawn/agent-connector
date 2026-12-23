@@ -50,6 +50,8 @@ test("the composed engine: a plan's tasks are offered, assessed from real logs a
         id: "test",
         name: "Test",
         tools: ["list_tasks", "claim_task", "report_progress", "release_task", "review_task", "propose_plan"],
+        // The calls below go to the tools themselves. The dispatcher lets an agent call only if it can be identified.
+        identity: { resolve: async () => ({ ok: false, reason: "Not asked here." }), stillMatches: () => false, grantContextKey: () => "none" },
         sessions: {
           eligibility: (id: string) => ({ ok: true as const, session: { agent: "test", sessionId: id, title: id, workspace: project } }),
           list: () => [],

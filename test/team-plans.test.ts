@@ -23,7 +23,7 @@ import { MIGRATIONS } from "../src/migrations.ts";
 import { Requests } from "../src/requests.ts";
 import { startServer } from "../src/server.ts";
 import { NO_PLAN_REQUEST, needsPlan, PLAN_KEY_LIMIT, PLAN_RECEIVED, type PlanCard, planProposal, planTaskId, TeamPlans } from "../src/team-plans.ts";
-import { runTaskOf, TeamRuns } from "../src/team-runs.ts";
+import { approvedRunTaskOf, TeamRuns } from "../src/team-runs.ts";
 import { type SessionNow, WorkClaims } from "../src/working-claims.ts";
 import { WORKING_STATE_TOOLS, workingStateTools } from "../src/working-claims-tools.ts";
 import { ClaimError } from "../src/working-errors.ts";
@@ -914,7 +914,7 @@ test("approval creates exactly the tasks the owner was shown, with their depende
       ["store", id("store"), 1, null, null, []],
     ],
   );
-  for (const key of ["parse", "store", "report"]) assert.equal(runTaskOf(s.db, id(key))?.run.id, run.id);
+  for (const key of ["parse", "store", "report"]) assert.equal(approvedRunTaskOf(s.db, id(key))?.run.id, run.id);
   // Approving designates nobody, offers nothing and claims nothing.
   assert.equal(s.count("SELECT count(*) AS n FROM work_designations"), designations);
   assert.equal(s.count("SELECT count(*) AS n FROM work_offers"), 0);
@@ -1252,7 +1252,7 @@ test("a leader of one workstream plans for that workstream only, creates none, a
   for (const t of s.runs.tasks(run.id)) {
     assert.equal(t.revision, s.ws.task(t.task)!.revision);
     assert.equal(t.revision, 2);
-    assert.equal(runTaskOf(s.db, t.task)?.run.id, run.id);
+    assert.equal(approvedRunTaskOf(s.db, t.task)?.run.id, run.id);
   }
   // The leader's designation covers them: list_tasks names them under it.
   const designations = (await s.call(A2, "list_tasks")).designations as Array<{ id: string; applicableTasks?: string[] }>;
@@ -1346,6 +1346,27 @@ test("the card asks the review's own check whether a named reviewer's designatio
   assert.equal((await fact()).reviewRole, "not-usable");
   s.world.identity = IDENTITY;
   assert.equal((await fact()).reviewRole, "usable");
+  // One card reads each folder once, its strict placement and the project's identity: a second reading could differ,
+  // and one session's line would contradict another's or the conflicts beside it.
+  await s.propose(
+    A2,
+    plan({
+      workstream: { existing: id },
+      tasks: [task("parse", { agent: "alpha:a4", reviewer: "beta:b2" }), task("store", { agent: "beta:b2", reviewer: "alpha:a2" })],
+    }),
+  );
+  const reads = { identity: 0, strict: 0 };
+  const strict = s.world.strict;
+  s.world.strict = (workspace) => {
+    reads.strict++;
+    return strict(workspace);
+  };
+  const moving = { get: () => (reads.identity++ ? "another-folder" : IDENTITY), set: undefined, configurable: true };
+  Object.defineProperty(s.world, "identity", moving);
+  const once = await s.plans.card(s.waiting(run.id).id);
+  assert.deepEqual([reads.identity, reads.strict], [1, 1]);
+  assert.deepEqual([once.sessions.find((f) => f.session === "beta:b2")!.reviewRole, once.conflicts], ["usable", []]);
+  Object.defineProperty(s.world, "identity", { value: IDENTITY, writable: true, configurable: true });
   // A designation to review the whole project doesn't cover one workstream's tasks.
   await s.claims.designate(s.ids.P1, "alpha:a1", REVIEWER);
   await s.propose(A2, plan({ workstream: { existing: id }, tasks: [task("parse", { agent: "alpha:a4", reviewer: "alpha:a1" })] }));

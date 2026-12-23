@@ -289,9 +289,15 @@ export interface PlanReviewReadings {
   claiming(session: string, settings: ProjectWorkSettings, trust: TrustLevel | null): { refused: string | null; unsure: string | null };
   /**
    * The session's designation to review tasks in this part of the project, as review_task reads it for a call from the
-   * folder the principal names: usable, held and not usable, or none.
+   * folder the principal names, which is placed in the project `placed`: usable, held and not usable, or none.
    */
-  reviewing(principal: AgentSessionPrincipal, trust: TrustLevel | null, project: string, scope: string): "usable" | "not-usable" | "none";
+  reviewing(
+    principal: AgentSessionPrincipal,
+    trust: TrustLevel | null,
+    placed: string | null,
+    project: string,
+    scope: string,
+  ): "usable" | "not-usable" | "none";
   /** Why a plan's tasks couldn't be delegated to a workstream of this project now, or null. */
   delegable(project: string): { code: string; message: string } | null;
   /**
@@ -354,7 +360,10 @@ export interface TeamPlansDeps {
   access: (principal: AgentSessionPrincipal, integration: string) => boolean;
   /** A session as its integration sees it now, for the card. Without it every named session reads as "couldn't be told". */
   sessionNow?: (principal: AgentSessionPrincipal, integration: string) => Promise<SessionListing>;
-  /** The claim's and the review's own rules and the ledger's reading of a session's trust, for the card (WorkClaims.planReview). */
+  /**
+   * The claim's and the review's own rules and the ledger's reading of a session's trust (WorkClaims.planReview).
+   * Asked once for each card, and once in the approving transaction: what it returns reads each folder once.
+   */
   review: () => PlanReviewReadings;
   /**
    * The tool a call of this agent's sessions would be let through to, or null, by the dispatcher's own check
@@ -549,7 +558,7 @@ export class TeamPlans {
       if (row.author === "session" && run.leader !== row.author_designation)
         throw new ClaimError("plan-stale", "The session that proposed this plan no longer leads the run. Nothing was created.");
       const proposal = JSON.parse(row.proposal) as PlanProposal;
-      const conflicts = this.conflicts(run, proposal);
+      const conflicts = this.conflicts(run, proposal, this.deps.review());
       if (conflicts.length) throw new ClaimError("plan-conflict", `${conflicts[0].message} Nothing was created.`);
       if (!this.deps.workstreams) throw new ClaimError("plan-conflict", "This engine can't create a plan's workstream and tasks. Nothing was created.");
       const scope = this.scopeOf(run.id);
@@ -745,12 +754,14 @@ export class TeamPlans {
       const principal = principalOf(session);
       const listing = listings.get(session) as SessionListing;
       const listed = listing === null ? "no" : "unavailable" in listing ? "unknown" : "yes";
-      const inProject = listing && "workspace" in listing ? this.deps.projectOf(listing.workspace) === run.project : null;
+      const workspace = listing && "workspace" in listing ? listing.workspace : null;
+      const placed = this.deps.projectOf(workspace);
+      const inProject = listed === "yes" ? placed === run.project : null;
       const accessRevoked = !this.deps.access(principal, principal.agent);
       const { trust, at: trustAt } = observed.get(session) ?? { trust: null, at: null };
       const does = proposal.tasks.filter((t) => t.agent === session).map((t) => t.key);
       const reviews = proposal.tasks.filter((t) => t.reviewer === session).map((t) => t.key);
-      const role = review.reviewing({ ...principal, workspace: listing && "workspace" in listing ? listing.workspace : null }, trust, run.project, scope);
+      const role = review.reviewing({ ...principal, workspace }, trust, placed, run.project, scope);
       const reviewRole = listed === "unknown" && role !== "none" ? "unknown" : role;
       const verdictWouldCount = trust === null ? null : review.counts(trust, settings);
       const cannotActYet: string[] = [];
@@ -802,7 +813,7 @@ export class TeamPlans {
         cannotTell,
       };
     });
-    const conflicts = row.state === "proposed" && run.state !== "ended" ? this.conflicts(run, proposal) : [];
+    const conflicts = row.state === "proposed" && run.state !== "ended" ? this.conflicts(run, proposal, review) : [];
     return {
       plan: row,
       run,
@@ -828,7 +839,7 @@ export class TeamPlans {
    * module that creates (createRefusal), never worked out here, so a card without conflicts is one approval takes.
    * For the owner only: no agent is told any of it.
    */
-  private conflicts(run: TeamRun, proposal: PlanProposal): PlanConflict[] {
+  private conflicts(run: TeamRun, proposal: PlanProposal, review: PlanReviewReadings): PlanConflict[] {
     const found: PlanConflict[] = [];
     const scope = this.scopeOf(run.id);
     if ("existing" in proposal.workstream) {
@@ -847,7 +858,7 @@ export class TeamPlans {
     }
     // A run led for one workstream has its tasks delegated there: refused while the project's folder isn't the one its
     // leader was designated for. Read in the approving transaction too, and again as each task is delegated.
-    const undelegable = scope ? this.deps.review().delegable(run.project) : null;
+    const undelegable = scope ? review.delegable(run.project) : null;
     if (undelegable) found.push(undelegable);
     const taken = proposal.tasks.filter((t) => this.deps.state.task(planTaskId(run.id, t.key)) !== null);
     for (const t of taken) {

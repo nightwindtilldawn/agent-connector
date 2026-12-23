@@ -141,6 +141,9 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
   };
   // Team plans (docs/team.md): a run's leader proposes with propose_plan, inside the claims' agent write; the owner's
   // approval creates the workstream and the tasks through the owner's own paths, in one transaction.
+  // Whether a call of an agent's sessions to a tool would be let through, by the dispatcher's own reading of the tools
+  // its integration declares.
+  const offered = (agent: string, tool: string) => offeredTool(tools, integrations.get(agent), integrations.get(agent), tool);
   const teamPlans = new TeamPlans(db, {
     state: workingState,
     runs: teamRuns,
@@ -155,7 +158,7 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
     // What the card says of a named session comes from the checks its calls get: the claim's and the review's own rules,
     // and the dispatcher's reading of the tools its agent's integration declares.
     review: () => workClaims.planReview(),
-    offered: (agent, tool) => offeredTool(tools, integrations.get(agent), integrations.get(agent), tool),
+    offered,
     delegate: (task, scope, at) => workClaims.delegateWithin(task, scope, at),
     decided: (decision) => workClaims.planDecided(decision),
     onChange: () => engine.emit("change"),
@@ -209,6 +212,7 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
     teamWork: {
       completed: (task, from, at) => teamRuns.taskCompleted(task, from, at),
       logs: () => turnLogs.now,
+      offered,
       failed: (error) => logOnce("team:work", "[team] couldn't do a run's next step: tried again at the next housekeeping pass", error),
     },
     onChange: () => engine.emit("change"),

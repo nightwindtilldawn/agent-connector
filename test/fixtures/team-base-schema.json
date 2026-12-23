@@ -60,6 +60,22 @@
       ]
     },
     {
+      "version": 41,
+      "base": "6efebdb",
+      "statements": [
+        "DROP TABLE team_run_tasks",
+        "CREATE TABLE team_run_tasks (\n          task TEXT PRIMARY KEY, run TEXT NOT NULL, key TEXT NOT NULL,\n          position INTEGER NOT NULL CHECK (position >= 0), -- its place in the plan's order, which offers follow\n          revision INTEGER NOT NULL CHECK (revision >= 1), -- the task's revision the owner approved\n          agent TEXT, reviewer TEXT,\n          review_cutoff INTEGER, -- work_events.seq of the owner's last change of the reviewer; no earlier verdict counts\n          needs_owner TEXT NOT NULL DEFAULT '[]' CHECK (json_type(needs_owner) = 'array'),\n          created_at INTEGER NOT NULL, joined_after INTEGER,\n          UNIQUE (run, key), UNIQUE (run, position)\n        ) WITHOUT ROWID",
+        "CREATE TRIGGER team_run_tasks_of_run BEFORE INSERT ON team_run_tasks\n          WHEN NOT EXISTS (SELECT 1 FROM team_runs r, work_tasks t WHERE r.id IS NEW.run AND r.state <> 'ended' AND t.id IS NEW.task\n            AND json_extract(t.body, '$.project') IS r.project AND t.revision IS NEW.revision)\n          BEGIN SELECT RAISE(ABORT, 'A run''s task is a task of the run''s own project at its current revision, added while the run hasn''t ended.'); END",
+        "CREATE TRIGGER team_run_tasks_approved BEFORE UPDATE OF revision ON team_run_tasks\n          WHEN NEW.revision IS NOT OLD.revision AND NOT EXISTS (SELECT 1 FROM work_tasks t, team_runs r WHERE t.id IS NEW.task AND r.id IS NEW.run\n            AND r.state <> 'ended' AND t.revision IS NEW.revision AND json_extract(t.body, '$.project') IS r.project)\n          BEGIN SELECT RAISE(ABORT, 'A run''s task is approved at the revision the task has now, in the run''s own project, while the run hasn''t ended.'); END",
+        "CREATE TRIGGER team_run_tasks_cutoff BEFORE UPDATE OF review_cutoff ON team_run_tasks\n          WHEN NEW.review_cutoff IS NOT OLD.review_cutoff\n            AND (NEW.review_cutoff IS NULL OR (OLD.review_cutoff IS NOT NULL AND NEW.review_cutoff <= OLD.review_cutoff)\n              OR NOT EXISTS (SELECT 1 FROM work_events e WHERE e.seq IS NEW.review_cutoff AND e.task IS NEW.task))\n          BEGIN SELECT RAISE(ABORT, 'A run''s task''s review cutoff is the number of an event about the task, and only moves forward.'); END",
+        "CREATE TRIGGER team_run_tasks_cutoff_new BEFORE INSERT ON team_run_tasks WHEN NEW.review_cutoff IS NOT NULL\n          BEGIN SELECT RAISE(ABORT, 'A run''s task starts with no review cutoff.'); END",
+        "CREATE TRIGGER team_run_tasks_fixed BEFORE UPDATE OF task, run, key, position, created_at ON team_run_tasks\n          BEGIN SELECT RAISE(ABORT, 'A run''s task stays with its run.'); END",
+        "CREATE TRIGGER team_run_tasks_kept BEFORE DELETE ON team_run_tasks\n          BEGIN SELECT RAISE(ABORT, 'A run''s task is kept with its run.'); END",
+        "CREATE TRIGGER team_run_tasks_joined_fixed BEFORE UPDATE OF joined_after ON team_run_tasks WHEN OLD.joined_after IS NOT NULL\n          BEGIN SELECT RAISE(ABORT, 'Where a task joined its run never changes.'); END",
+        "CREATE TRIGGER team_run_tasks_joined AFTER INSERT ON team_run_tasks\n          BEGIN UPDATE team_run_tasks SET joined_after = (SELECT coalesce(max(seq), 0) FROM work_events) WHERE task = NEW.task; END"
+      ]
+    },
+    {
       "version": 42,
       "base": "aaacc7c",
       "statements": [
@@ -87,7 +103,7 @@
     },
     {
       "version": 43,
-      "base": "2debe92",
+      "base": "b395668",
       "statements": [
         "DROP TABLE work_offers",
         "DROP TABLE work_claims",
