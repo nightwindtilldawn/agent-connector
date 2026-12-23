@@ -111,4 +111,16 @@ node experiments/grok-acp/grok-setup.mjs review
 
 **One release per client, sign-in folder, workspace, model and account.** Another model or workspace is another review. A review lasts just under 30 days, the limit for a conversation review. A sitting within that time adds a skipped type under the same expiry. Restarting the app clears the selection in Settings.
 
+### First live sessions
+
+Each step is the owner's, in the app, after `review` and a restart:
+
+1. **Settings → Usage & Billing → Grok:** Provider Managed.
+2. **Settings → Agents → Grok Build · Trusted Local setup:** choose the release named for the session type, for example "Owner conversation · 2.0.15 · grok-4.7", and **Select release**. One release is selected at a time. **Remove selection** before choosing another type.
+3. **Session duration:** the default is 60 seconds in all, startup included. Set up to 3,600 seconds for the session and 600 for a prompt while no session is open.
+4. **Trust this installation**, then **Open hosted session → Start session**. For collaboration, tick the separate acknowledgement that approved agents can start turns that can be charged.
+5. Close the session when done. Closing ends consent. A restart of the app clears the selection.
+
+What to try first, one type per session: two or three messages in an owner conversation with **Stop** during one of them. In coding, ask for a change to an existing file in the workspace and decide the card. In collaboration, have one approved agent send one message and check its reply arrives. Anything the client does outside these contracts closes the session. Record what happened in this file.
+
 [`test/grok-setup.test.ts`](../../test/grok-setup.test.ts) rehearses the review with an invented sign-in and a stand-in client. The rehearsal switch works only with that invented account.
