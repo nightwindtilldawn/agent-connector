@@ -9,6 +9,7 @@
 import { useEffect, useState } from "react";
 import type { AgentWriteMode, Board, DesignationCandidate, DesignationView } from "../../src/api-types.ts";
 import { api, type Session, timeAgo } from "./api.ts";
+import { rolesFor } from "./roles-view.ts";
 import { providerName, SESSION_KEY } from "./settingsParts.tsx";
 import { watchQuery } from "./watchQuery.ts";
 
@@ -130,7 +131,10 @@ export function BoardRoles({
     const s = byKey.get(key);
     return s ? named(key, s.title, s.agent) : `A session not in the list now · ${short(key)}`;
   };
-  const chosenRole = board.roles.find((r) => r.id === role);
+  // Only the roles this project can have now. One chosen earlier that it no longer can have (the owner turned Team off
+  // since) is not given: the choice reads as none.
+  const roles = rolesFor(board, project);
+  const chosenRole = roles.find((r) => r.id === role);
   // An exclusive role's actions have one holder in a project: giving it ends every live role here that grants one of
   // them, whichever session holds it. (The same session's same role is refused instead, so it isn't listed.)
   const replaced = chosenRole?.exclusive
@@ -173,8 +177,8 @@ export function BoardRoles({
           className="board-role-form"
           onSubmit={(e) => {
             e.preventDefault();
-            if (!session || !role) return;
-            act(() => api.designate(project, session, role));
+            if (!session || !chosenRole) return;
+            act(() => api.designate(project, session, chosenRole.id));
             setPicked("");
             setTyped("");
           }}
@@ -221,16 +225,16 @@ export function BoardRoles({
           </label>
           <label>
             Role{" "}
-            <select value={role} onChange={(e) => setRole(e.target.value)}>
+            <select value={chosenRole?.id ?? ""} onChange={(e) => setRole(e.target.value)}>
               <option value="">Choose a role…</option>
-              {board.roles.map((r) => (
+              {roles.map((r) => (
                 <option key={r.id} value={r.id} title={r.summary}>
                   {r.label}
                 </option>
               ))}
             </select>
           </label>
-          <button type="submit" className="set-button" disabled={!session || !role}>
+          <button type="submit" className="set-button" disabled={!session || !chosenRole}>
             Give role
           </button>
           {entered && !session && <span className="board-meta">Enter the key as agent:session id, for example claude:0a1b2c3d.</span>}
