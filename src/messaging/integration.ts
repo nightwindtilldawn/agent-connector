@@ -123,10 +123,10 @@ export interface Delivery {
   /**
    * Hands over one message under its journal id. The engine never retries it on its own.
    *
-   * `lastLook` is the engine's final check (a pause set since the message was accepted): it answers a reason to
+   * `lastLook` is the engine's final check (a pause or a run's limit, as they stand now): it answers a reason to
    * refuse now, or nothing. The engine asks it before calling. A delivery that wraps another and waits before
-   * calling it (the billing check) asks again after its last wait, as the last thing before that call, and refuses
-   * with the reason given.
+   * calling it (the billing check) asks again after its last wait and before it reserves anything of its own, with
+   * nothing awaited from there to that call, and refuses with the reason given.
    */
   dispatch(
     sessionId: string,

@@ -196,7 +196,8 @@ const isEndpoint = (v: unknown): v is Endpoint =>
  * emitted, and an accepted message dispatched, so an earlier request's message is never dispatched again).
  * `forNow`: refused without writing anything.
  */
-type Decision = { message: JournalMessage; changed: boolean; capped?: Exchange } | { forNow: SendResult };
+/** `toProject`: the recipient's project as an accepting decision read it, for the last look before the handoff. */
+type Decision = { message: JournalMessage; changed: boolean; capped?: Exchange; toProject?: string | null } | { forNow: SendResult };
 
 /**
  * Requests (any outcome) one agent session may have journaled per minute. Denials and holds are journaled before
@@ -642,22 +643,20 @@ export class Messenger extends EventEmitter {
       const before = this.exchanges.get(exchangeId);
       let accepted: JournalMessage | undefined;
       const waits = this.waitForReplyDelivery(replyTo, to);
-      const refused = this.reserveAll(
-        { messageId: id, from: req.from, to, toProject: this.projectIn(judged), exchangeId, policy, now, delivers: !waits },
-        () => {
-          // Journal waiting replies before any handoff so a restart cannot duplicate delivery.
-          accepted = this.journal.insert({
-            ...base,
-            text: req.text,
-            contactGrant: facts.contact?.grant,
-            state: waits ? "retrievable" : "accepted",
-          });
-          this.recordParticipants(exchangeId, req.from, to);
-          this.audit.record(original ? { kind: "user" } : req.from, original ? "send-again" : "send", id, "accepted", facts.contact?.basis ?? null, now);
-        },
-      );
+      const toProject = this.projectIn(judged);
+      const refused = this.reserveAll({ messageId: id, from: req.from, to, toProject, exchangeId, policy, now, delivers: !waits }, () => {
+        // Journal waiting replies before any handoff so a restart cannot duplicate delivery.
+        accepted = this.journal.insert({
+          ...base,
+          text: req.text,
+          contactGrant: facts.contact?.grant,
+          state: waits ? "retrievable" : "accepted",
+        });
+        this.recordParticipants(exchangeId, req.from, to);
+        this.audit.record(original ? { kind: "user" } : req.from, original ? "send-again" : "send", id, "accepted", facts.contact?.basis ?? null, now);
+      });
       if (refused) return denied(refused.reason, refused.reason);
-      return { message: accepted!, changed: true, capped: this.cappedAfter(exchangeId, before) };
+      return { message: accepted!, changed: true, capped: this.cappedAfter(exchangeId, before), toProject };
     });
 
     return this.afterDecision(decided, { fromTitle: req.fromTitle ?? null, fromAgentName: req.fromAgentName });
@@ -682,7 +681,7 @@ export class Messenger extends EventEmitter {
     const current = this.journal.get(d.message.id)!;
     if (current.text === null) {
       this.settleHandoff(current.id, "failed", "refused", { reason: "Content was cleared before dispatch.", from: ["accepted"] });
-    } else await this.dispatch(current, framing);
+    } else await this.dispatch(current, framing, d.toProject);
     return resultOf(this.journal.get(d.message.id)!);
   }
 
@@ -841,6 +840,7 @@ export class Messenger extends EventEmitter {
     if (isUnavailable(gathered)) return false; // checked again next pass
     const system = { kind: "system", component: "messenger" } as const;
     let claimed: JournalMessage | undefined;
+    let toProject: string | null | undefined;
     const changed = this.transaction(() => {
       const current = this.journal.get(id);
       if (current?.state !== "retrievable") return false;
@@ -859,7 +859,8 @@ export class Messenger extends EventEmitter {
       }
       // What a native handoff costs beyond the reply's acceptance (a team run's turn, a pause): refused, it keeps
       // waiting for get_replies or a later pass, until its content's retention ends.
-      const refused = this.claimAll({ messageId: id, from: current.from, to: current.to, toProject: v.toProject, now }, () => {
+      toProject = v.toProject;
+      const refused = this.claimAll({ messageId: id, from: current.from, to: current.to, toProject, now }, () => {
         this.journal.setState(id, "accepted", { from: ["retrievable"] }, now);
         this.audit.record(system, "deliver", id, "accepted", `native fallback: ${why}`, now);
       });
@@ -869,7 +870,7 @@ export class Messenger extends EventEmitter {
     });
     if (!changed) return false;
     this.emitState(this.journal.get(id)!);
-    if (claimed) await this.dispatch(claimed, { fromTitle: gathered.title });
+    if (claimed) await this.dispatch(claimed, { fromTitle: gathered.title }, toProject);
     return true;
   }
 
@@ -1028,8 +1029,11 @@ export class Messenger extends EventEmitter {
     return { request, replies, note };
   }
 
-  /** Step 6, outside the transaction. Whatever happens is journaled; nothing is retried. */
-  private async dispatch(message: JournalMessage, framing: { fromTitle: string | null; fromAgentName?: string }) {
+  /**
+   * Step 6, outside the transaction. Whatever happens is journaled; nothing is retried. `toProject` is the
+   * recipient's project as the decision that accepted the message read it (undefined: it couldn't be read).
+   */
+  private async dispatch(message: JournalMessage, framing: { fromTitle: string | null; fromAgentName?: string }, toProject: string | null | undefined) {
     const delivery = this.integrations.get(message.to.agent)?.delivery;
     this.dispatching.add(message.id);
     try {
@@ -1038,13 +1042,14 @@ export class Messenger extends EventEmitter {
         return;
       }
       const framed = this.framed(message, framing);
-      // The last look: what the owner paused since the transaction allowed this message is not handed over. It is
-      // asked here, and given to the delivery, because a delivery may wait before its handoff (the billing check):
-      // one that does asks again after its last wait, so nothing is awaited between the final look and the handoff.
-      // Once the handoff has begun, it is finished and counted.
+      // The last look: the limiters decide again by what stands now (a pause, a run started or replaced, its limit),
+      // so what the owner changed since the transaction allowed this message is not bypassed. It is asked here, and
+      // given to the delivery, because a delivery may wait before its handoff (the billing check): one that does
+      // asks again after its last wait, so nothing is awaited between the final look and the handoff. Once the
+      // handoff has begun, it is finished and counted.
       const lastLook = () => {
         for (const limiter of this.limiters) {
-          const still = limiter.recheck?.({ messageId: message.id, from: message.from, to: message.to, now: Date.now() });
+          const still = limiter.recheck?.({ messageId: message.id, from: message.from, to: message.to, toProject, now: Date.now() });
           if (still && !still.ok) return still.reason;
         }
         return undefined;
@@ -1207,7 +1212,7 @@ export class Messenger extends EventEmitter {
         this.journal.setState(id, "denied", { reason: refused.reason, clearText: true, from: ["held"] }, now);
         this.audit.record(user, "release", id, "denied", refused.reason, now);
       }
-      return { message: this.journal.get(id)!, changed: true, capped: refused ? undefined : this.cappedAfter(m.exchangeId, before) };
+      return { message: this.journal.get(id)!, changed: true, capped: refused ? undefined : this.cappedAfter(m.exchangeId, before), toProject };
     });
     if ("forNow" in decided && decided.forNow.unavailable) this.emitState(this.journal.get(id)!);
     const title = sender?.ok ? sender.session.title : null;

@@ -27,6 +27,7 @@ import {
 } from "./api-types.ts";
 import type { Db } from "./db.ts";
 import type { DeliveryRequest, Limiter, LimitRefusal } from "./messaging/limiters.ts";
+import { AuditLog } from "./messaging/audit.ts";
 import { ClaimError } from "./working-errors.ts";
 
 /** The most turns a run's limit can be set to. A bound on the setting, not a default. */
@@ -54,7 +55,7 @@ export interface TeamRunsDeps {
   settings: (project: string) => { mode: AgentWriteMode; team: TeamMode };
   /**
    * Inside the transaction in which the owner changed or cleared the reviewer a run's task names, after the new
-   * name and the review cutoff are recorded: what follows from it (milestone 5 ends the reviews the change ends).
+   * name and the review cutoff (the number of the change's event in work_events) are recorded: what follows from it (milestone 5 ends the reviews the change ends).
    * A throw undoes the change.
    */
   reviewerChanged?: (change: { run: string; task: string; from: string | null; to: string | null; cutoff: number }) => void;
@@ -167,6 +168,7 @@ export function runTaskOf(db: Db, task: string): { run: TeamRun; task: TeamRunTa
 export class TeamRuns {
   private readonly db: Db;
   private readonly deps: TeamRunsDeps;
+  private readonly audit: AuditLog;
   private readonly clock: () => number;
   /** The messenger's limiter for the turn limit and the pauses. */
   readonly limiter: Limiter;
@@ -176,14 +178,16 @@ export class TeamRuns {
   constructor(db: Db, deps: TeamRunsDeps) {
     this.db = db;
     this.deps = deps;
+    this.audit = new AuditLog(db);
     this.clock = deps.clock ?? Date.now;
     this.limiter = {
       id: "team",
       // A direct reply that waits for get_replies starts no turn: its requester's own running turn reads it. If it
       // goes natively later, `claim` reserves then.
-      reserve: (request) => (request.delivers ? this.reserveTurn(request) : { ok: true }),
-      claim: (request) => this.reserveTurn(request),
-      recheck: (request) => this.recheck(request),
+      reserve: (request) => (request.delivers ? this.admit(request) : { ok: true }),
+      claim: (request) => this.admit(request),
+      // The last look runs outside the messenger's transaction: its read and its reservation are one of its own.
+      recheck: (request) => this.tx(() => this.admit(request)),
       settled: (message, outcome, now) => this.settleTurn(message, outcome, now),
     };
   }
@@ -348,16 +352,21 @@ export class TeamRuns {
 
   /**
    * The owner names another session to review one of a run's tasks, or none. Changing or clearing the name starts
-   * the task's review over: the run's task records the time as its review cutoff in the same transaction, and the
-   * cutoff only moves forward. Naming the session it already names changes nothing. It ends no review and touches
+   * the task's review over: the change writes a working-state event about the task, and the run's task records that
+   * event's number as its review cutoff in the same transaction. The cutoff is a place in the ledger's ordered
+   * sequence of events, never a time, and only moves forward. Naming the session it already names changes nothing. It ends no review and touches
    * no verdict itself: `reviewerChanged` runs what follows inside this transaction. Joins a caller's transaction.
    */
   setReviewer(task: unknown, reviewer: unknown): TeamRunTask {
     const at = this.clock();
     return this.tx(() => {
-      const { row, to } = this.naming(task, reviewer);
+      const { row, to, revision } = this.naming(task, reviewer);
       if (to !== row.reviewer) {
-        const cutoff = row.review_cutoff === null ? at : Math.max(at, Number(row.review_cutoff) + 1);
+        const written = this.db
+          .prepare("INSERT INTO work_events(at, action, outcome, actor, task, revision) VALUES (?, 'set-reviewer', ?, ?, ?, ?)")
+          .run(at, to === null ? "cleared" : "named", JSON.stringify({ kind: "owner" }), row.task, revision);
+        const cutoff = Number(written.lastInsertRowid);
+        this.audit.record({ kind: "user" }, "work-set-reviewer", row.task, to === null ? "cleared" : "named", null, at);
         this.db.prepare("UPDATE team_run_tasks SET reviewer = ?, review_cutoff = ? WHERE task = ?").run(to, cutoff, row.task);
         this.event(row.run, "set-reviewer", "owner", { task: row.task, from: row.reviewer, to, cutoff }, at);
         this.deps.reviewerChanged?.({ run: row.run, task: row.task, from: row.reviewer, to, cutoff });
@@ -384,17 +393,17 @@ export class TeamRuns {
   }
 
   /** A run's task the owner may rename a session for (its run not ended, still in the run's project), and the name. */
-  private naming(task: unknown, session: unknown): { row: RunTaskRow; to: string | null } {
+  private naming(task: unknown, session: unknown): { row: RunTaskRow; to: string | null; revision: number } {
     const row = typeof task === "string" ? (this.db.prepare("SELECT * FROM team_run_tasks WHERE task = ?").get(task) as RunTaskRow | undefined) : undefined;
     if (!row) throw new ClaimError("unknown", "That task isn't part of a run.");
     const run = this.open(row.run);
     if (session !== null && (typeof session !== "string" || !SESSION_NAME.test(session)))
       throw new ClaimError("invalid", "Name a session as <agent>:<session id>, or none.");
-    const placed = this.db.prepare("SELECT json_extract(body, '$.project') AS project FROM work_tasks WHERE id = ?").get(row.task) as
-      | { project: string | null }
+    const placed = this.db.prepare("SELECT revision, json_extract(body, '$.project') AS project FROM work_tasks WHERE id = ?").get(row.task) as
+      | { revision: number; project: string | null }
       | undefined;
     if (placed?.project !== run.project) throw new ClaimError("task-moved", "That task is no longer in the run's project, so it isn't one of the run's tasks.");
-    return { row, to: session };
+    return { row, to: session, revision: Number(placed.revision) };
   }
 
   // ---- told by the claims, inside their transaction (src/working-claims.ts) ----
@@ -544,11 +553,15 @@ export class TeamRuns {
   // ---- the turn limit and the pauses, for the messenger ----
 
   /**
-   * Inside the transaction that allows a delivery: reserves one turn of the run in the recipient's project, or
-   * refuses. The owner's own messages are never counted or held. With nothing paused and no run that hasn't ended,
-   * nothing is read past two rows and nothing is written, wherever the recipient is.
+   * Decides one delivery by what stands now, and reserves its turn: asked inside the transaction that allows the
+   * delivery, and again as the last look before its handoff. Both times it reads the same things, as they are then:
+   * Pause all, the run in the recipient's project that hasn't ended (whichever run that is now), its pause and its
+   * limit. So a run started, paused or replaced while a delivery waited is not bypassed: a delivery that holds no
+   * turn of the run that exists now reserves one, or is refused. The owner's own messages are never counted or held.
+   * With nothing paused and no run that hasn't ended, nothing is read past two rows and nothing is written,
+   * wherever the recipient is.
    */
-  private reserveTurn(request: DeliveryRequest): { ok: true } | LimitRefusal {
+  private admit(request: DeliveryRequest): { ok: true } | LimitRefusal {
     if (request.from.kind === "user") return { ok: true };
     if (this.pausedAll().paused) return { ok: false, forNow: true, reason: TEAM_REFUSALS.pausedAll };
     if (!this.db.prepare("SELECT 1 FROM team_runs WHERE state <> 'ended' LIMIT 1").get()) return { ok: true };
@@ -558,9 +571,9 @@ export class TeamRuns {
     if (project === undefined) return { ok: false, forNow: true, reason: TEAM_REFUSALS.unplaced };
     const run = project ? (this.db.prepare("SELECT * FROM team_runs WHERE project = ? AND state <> 'ended'").get(project) as RunRow | undefined) : undefined;
     if (!run) return { ok: true };
-    // The same message asked again (a repeated decision) holds the turn it already has.
-    if (this.db.prepare("SELECT 1 FROM team_turns WHERE message = ?").get(request.messageId)) return { ok: true };
     if (run.state === "paused") return { ok: false, forNow: true, reason: TEAM_REFUSALS.runPaused };
+    // It already holds a turn of this run (reserved by its decision, or by an earlier look): counted once.
+    if (this.db.prepare("SELECT 1 FROM team_turns WHERE message = ? AND run = ?").get(request.messageId, run.id)) return { ok: true };
     if (Number(run.turns_used) >= Number(run.turn_limit)) return { ok: false, forNow: true, reason: TEAM_REFUSALS.turnLimit };
     // Storage counts it on the run in this statement, and refuses it past the limit.
     this.db.prepare("INSERT INTO team_turns(message, run, state, reserved_at) VALUES (?, ?, 'reserved', ?)").run(request.messageId, run.id, request.now);
@@ -568,21 +581,9 @@ export class TeamRuns {
   }
 
   /**
-   * The last look before a handoff. A pause set since the turn was reserved stops the message: it is not handed
-   * over, and its turn is given back when the messenger records that. After this look the handoff runs to its end.
-   */
-  private recheck(request: Pick<DeliveryRequest, "messageId" | "from">): { ok: true } | { ok: false; reason: string } {
-    if (request.from.kind === "user") return { ok: true };
-    if (this.pausedAll().paused) return { ok: false, reason: TEAM_REFUSALS.pausedAll };
-    const turn = this.db
-      .prepare("SELECT r.state FROM team_turns t JOIN team_runs r ON r.id = t.run WHERE t.message = ? AND t.state = 'reserved'")
-      .get(request.messageId) as { state: TeamRunState } | undefined;
-    return turn?.state === "paused" ? { ok: false, reason: TEAM_REFUSALS.runPaused } : { ok: true };
-  }
-
-  /**
    * How an allowed handoff went, in the transaction that records it. Only a definite refusal gives the turn back;
-   * an uncertain one keeps it. Once settled a turn isn't settled again, so a repeated call changes nothing.
+   * an uncertain one keeps it. Once settled a turn isn't settled again, so a repeated call changes nothing. A
+   * delivery that waited through a run's replacement holds a turn of each run, and each is settled the same way.
    */
   private settleTurn(message: string, outcome: "queued" | "refused" | "uncertain", now: number): void {
     const state = outcome === "refused" ? "returned" : outcome === "queued" ? "used" : "uncertain";
@@ -598,14 +599,14 @@ export class TeamRuns {
     return this.tx(() => {
       const rows = this.db
         .prepare(
-          `SELECT t.message, t.state, m.state AS journal FROM team_turns t LEFT JOIN agent_messages m ON m.id = t.message
+          `SELECT t.message, t.run, t.state, m.state AS journal FROM team_turns t LEFT JOIN agent_messages m ON m.id = t.message
             WHERE (t.state = 'reserved' AND (m.id IS NULL OR m.state <> 'accepted')) OR (t.state = 'uncertain' AND m.state = 'observed')`,
         )
-        .all() as Array<{ message: string; state: string; journal: string | null }>;
+        .all() as Array<{ message: string; run: string; state: string; journal: string | null }>;
       for (const row of rows)
         this.db
-          .prepare("UPDATE team_turns SET state = ?, settled_at = ? WHERE message = ?")
-          .run(row.state === "reserved" && row.journal === "uncertain" ? "uncertain" : "used", now, row.message);
+          .prepare("UPDATE team_turns SET state = ?, settled_at = ? WHERE message = ? AND run = ?")
+          .run(row.state === "reserved" && row.journal === "uncertain" ? "uncertain" : "used", now, row.message, row.run);
       return rows.length;
     });
   }
