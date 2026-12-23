@@ -1546,8 +1546,8 @@ export interface TeamRun {
 
 /**
  * Why one of a run's tasks waits for the owner's own confirmation: the plan marked it, the owner marked it, a
- * holder's turn changed something that always needs the owner, those changes couldn't be assessed, two proposals
- * in a row on one claim were sent back, or its offer couldn't be made to the session the plan names (nobody can claim
+ * holder's turn changed something that always needs the owner, those changes couldn't be assessed, two counting
+ * verdicts in a row on one claim each requested changes (on one proposal or two), or its offer couldn't be made to the session the plan names (nobody can claim
  * it until the owner offers or releases it). Stored with the task, and cleared only by the owner.
  */
 export const NEEDS_OWNER_REASONS = ["plan", "owner", "sensitive-change", "unassessed", "disagreement", "unassignable"] as const;
@@ -1567,6 +1567,12 @@ export interface TeamRunTask {
   /** The sessions the plan named to do it and to review it, as "<agent>:<session id>", or null. */
   agent: string | null;
   reviewer: string | null;
+  /**
+   * Where the owner last changed or cleared the reviewer, or null if never: the number of that change's event in the
+   * ledger's ordered sequence of working-state events, never a time. No verdict recorded before it satisfies
+   * completion by the rule or counts against a proposal's verdict limit. It only moves forward.
+   */
+  reviewCutoff: number | null;
   /** Empty when a counting, approving review may complete it. */
   needsOwner: NeedsOwnerReason[];
 }

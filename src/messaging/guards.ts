@@ -15,7 +15,7 @@ import type { Delivery, Eligibility, Refusal, SessionInfo } from "./integration.
 import type { Journal, JournalMessage } from "./journal.ts";
 import type { MessagingPolicy } from "./policy.ts";
 import { type AgentSessionPrincipal, meetsTrust, type Principal, sessionKey, type TrustLevel } from "./principal.ts";
-import type { Projects } from "./projects.ts";
+import type { Placement, Projects } from "./projects.ts";
 
 /**
  * A deny's `reason` is what the sender is told (and the journal keeps); `detail`, when given, is the precise cause,
@@ -50,6 +50,12 @@ export interface DispatchFacts {
   replyDelivery?: unknown;
   /** Whether the sender's agent may take pull replies: it declares get_replies and its delivery reports turns. */
   senderCanPull?: boolean;
+  /**
+   * Where the recipient's folder is, read once per decision: the first guard that asks reads it and keeps it here,
+   * every later guard decides by that same reading, and Messenger gives the limiters the same one. Null when there
+   * is no eligible recipient, no folder, or the folder didn't resolve. Absent until a guard has asked.
+   */
+  toPlacement?: Placement | null;
 }
 
 export interface GuardDeps {
@@ -74,6 +80,12 @@ const hold = (reason: string): Verdict => ({ kind: "hold", reason });
 const agentSender = (p: Principal): p is AgentSessionPrincipal => p.kind === "agent-session";
 const same = (a: { agent: string; sessionId: string }, b: { agent: string; sessionId: string }) => sessionKey(a) === sessionKey(b);
 const eligibleSession = (e: DispatchFacts["recipient"]): SessionInfo | null => (e?.ok ? e.session : null);
+
+/** Where the recipient is, for this decision: the reading its facts carry, or one made now and kept for the rest of it. */
+const recipientPlacement = (f: DispatchFacts, deps: GuardDeps): Placement | null => {
+  if (f.toPlacement === undefined) f.toPlacement = deps.projects.place(eligibleSession(f.recipient)?.workspace);
+  return f.toPlacement;
+};
 
 /** The parent a reply names, if it exists. */
 const parentOf = (f: DispatchFacts, deps: GuardDeps): JournalMessage | undefined => (f.replyTo ? deps.journal.get(f.replyTo) : undefined);
@@ -147,9 +159,8 @@ export const projectAuthorization: Guard = {
   kind: "enforced",
   check(f, deps) {
     if (!agentSender(f.from)) return allow;
-    const session = eligibleSession(f.recipient);
     const from = deps.projects.place(f.from.workspace)?.project ?? null;
-    const to = deps.projects.place(session?.workspace)?.project ?? null;
+    const to = recipientPlacement(f, deps)?.project ?? null;
     if (!from) return deny("The sending session isn't in a project, so it has no one to message.");
     if (!to) return unreachable("The recipient isn't in a project.");
     if (deps.projects.reaches(from, to)) return allow;
@@ -219,7 +230,7 @@ export const returnChannel: Guard = {
     const back = f.senderDelivery.availability(f.from.sessionId);
     if (back.ok ? back.needsWake : !f.senderDelivery.deferReply?.(f.from.sessionId)) return deny(`${why}: the sending session can't receive messages now.`);
     const from = deps.projects.place(f.from.workspace)?.project ?? null;
-    const to = deps.projects.place(eligibleSession(f.recipient)?.workspace)?.project ?? null;
+    const to = recipientPlacement(f, deps)?.project ?? null;
     if (!deps.projects.repliesReach(to, from)) return deny(`${why}: replies between these projects aren't allowed.`);
     return allow;
   },

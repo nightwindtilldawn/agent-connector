@@ -2119,8 +2119,9 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
     description:
       "turn records (docs/adr/0007-team-coordination-loop.md): one row per turn of a session, saved at its start and closed with how it ended, so a restart no longer loses open turns, and the claims held during each. No prompt or reply text. Private columns: who closed it, when the runtime was first seen idle, the client's own turn id",
     up(db) {
-      // A session has at most one open turn, a turn is named by its session and start (the pair turn_changes
-      // has) and by the client's own turn id where its log gives one, and an ended turn never changes. `changes`
+      // A session has at most one open turn, and an ended turn never changes. A turn is named by the client's
+      // own turn id where its log gives one (two such turns can begin at the same instant), otherwise by its
+      // session and start, the pair turn_changes has. `changes`
       // says where the turn's turn_changes row stands; it alone is written after the end. A turn's claims are
       // rows of their own, as many as there were, and go when the turn's record goes.
       db.exec(`
@@ -2141,7 +2142,7 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
           CHECK ((ended IS NULL) = (closed_by IS NULL)),
           CHECK ((changes = 'recorded') = (changes_id IS NOT NULL))
         );
-        CREATE UNIQUE INDEX turn_records_turn ON turn_records(session, started_at);
+        CREATE UNIQUE INDEX turn_records_turn ON turn_records(session, started_at) WHERE turn_id IS NULL;
         CREATE UNIQUE INDEX turn_records_open ON turn_records(session) WHERE ended IS NULL;
         CREATE UNIQUE INDEX turn_records_client_turn ON turn_records(session, turn_id) WHERE turn_id IS NOT NULL;
         CREATE INDEX turn_records_ended ON turn_records(ended_at);
@@ -2233,21 +2234,30 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
         -- these tasks and no others, and only at the revision the owner approved. A task belongs to at most one run.
         CREATE TABLE team_run_tasks (
           task TEXT PRIMARY KEY, run TEXT NOT NULL, key TEXT NOT NULL,
+          position INTEGER NOT NULL CHECK (position >= 0), -- its place in the plan's order, which offers follow
           revision INTEGER NOT NULL CHECK (revision >= 1), -- the task's revision the owner approved
           agent TEXT, reviewer TEXT,
+          review_cutoff INTEGER, -- when the owner last changed or cleared the reviewer; no earlier verdict counts
           needs_owner TEXT NOT NULL DEFAULT '[]' CHECK (json_type(needs_owner) = 'array'),
           created_at INTEGER NOT NULL,
-          UNIQUE (run, key)
+          UNIQUE (run, key), UNIQUE (run, position)
         ) WITHOUT ROWID;
         CREATE TRIGGER team_run_tasks_of_run BEFORE INSERT ON team_run_tasks
           WHEN NOT EXISTS (SELECT 1 FROM team_runs r, work_tasks t WHERE r.id IS NEW.run AND r.state <> 'ended' AND t.id IS NEW.task
             AND json_extract(t.body, '$.project') IS r.project AND t.revision IS NEW.revision)
           BEGIN SELECT RAISE(ABORT, 'A run''s task is a task of the run''s own project at its current revision, added while the run hasn''t ended.'); END;
-        -- The approved revision only moves to the task's revision as it stands in that statement.
+        -- The approved revision only moves to the task's revision as it stands in that statement, and only while the
+        -- task is still in the run's own project and the run hasn't ended: a task that left the project is not
+        -- brought back under the Team rules by any write.
         CREATE TRIGGER team_run_tasks_approved BEFORE UPDATE OF revision ON team_run_tasks
-          WHEN NEW.revision IS NOT OLD.revision AND NOT EXISTS (SELECT 1 FROM work_tasks t WHERE t.id IS NEW.task AND t.revision IS NEW.revision)
-          BEGIN SELECT RAISE(ABORT, 'A run''s task is approved at the revision the task has now.'); END;
-        CREATE TRIGGER team_run_tasks_fixed BEFORE UPDATE OF task, run, key, created_at ON team_run_tasks
+          WHEN NEW.revision IS NOT OLD.revision AND NOT EXISTS (SELECT 1 FROM work_tasks t, team_runs r WHERE t.id IS NEW.task AND r.id IS NEW.run
+            AND r.state <> 'ended' AND t.revision IS NEW.revision AND json_extract(t.body, '$.project') IS r.project)
+          BEGIN SELECT RAISE(ABORT, 'A run''s task is approved at the revision the task has now, in the run''s own project, while the run hasn''t ended.'); END;
+        CREATE TRIGGER team_run_tasks_cutoff BEFORE UPDATE OF review_cutoff ON team_run_tasks
+          WHEN NEW.review_cutoff IS NOT OLD.review_cutoff
+            AND (NEW.review_cutoff IS NULL OR (OLD.review_cutoff IS NOT NULL AND NEW.review_cutoff <= OLD.review_cutoff))
+          BEGIN SELECT RAISE(ABORT, 'A run''s task''s review cutoff only moves forward.'); END;
+        CREATE TRIGGER team_run_tasks_fixed BEFORE UPDATE OF task, run, key, position, created_at ON team_run_tasks
           BEGIN SELECT RAISE(ABORT, 'A run''s task stays with its run.'); END;
         CREATE TRIGGER team_run_tasks_kept BEFORE DELETE ON team_run_tasks
           BEGIN SELECT RAISE(ABORT, 'A run''s task is kept with its run.'); END;

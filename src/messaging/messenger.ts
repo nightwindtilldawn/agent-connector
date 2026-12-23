@@ -366,6 +366,26 @@ export class Messenger extends EventEmitter {
     };
   }
 
+  /**
+   * The recipient's project for the limiters, as the guards of these facts read it: its id, null when the session
+   * has no folder or the folder is in no project, undefined when it couldn't be read (or there is no eligible
+   * recipient). The guards' own reading when one was made; otherwise read once here, in the same transaction.
+   */
+  private projectIn(f: DispatchFacts): string | null | undefined {
+    if (!f.recipient?.ok) return undefined;
+    const workspace = f.recipient.session.workspace;
+    if (!workspace) return null;
+    let placed = f.toPlacement;
+    if (placed === undefined) {
+      try {
+        placed = this.deps.projects.place(workspace);
+      } catch {
+        return undefined;
+      }
+    }
+    return placed ? (placed.project?.id ?? null) : undefined;
+  }
+
   /** Runs `body` as one immediate transaction. */
   private transaction<T>(body: () => T): T {
     this.db.exec("BEGIN IMMEDIATE");
@@ -618,11 +638,8 @@ export class Messenger extends EventEmitter {
         createdAt: now,
       };
       // A recipient refused now is refused as any ineligible recipient is (the same words for every session).
-      const verdict = runGuards(
-        this.guards,
-        placed ? this.facts(message, placed.verdict as DispatchFacts["recipient"], { requiredTrust: req.requiredTrust, now, policy }) : facts,
-        this.deps,
-      );
+      const judged = placed ? this.facts(message, placed.verdict as DispatchFacts["recipient"], { requiredTrust: req.requiredTrust, now, policy }) : facts;
+      const verdict = runGuards(this.guards, judged, this.deps);
       // A denial keeps its reason and metadata, never the text: only a held message needs it (to be released).
       const denied = (reason: string, why: string): Decision => {
         const m = this.journal.insert({ ...base, text: null, state: "denied", reason });
@@ -655,18 +672,20 @@ export class Messenger extends EventEmitter {
       const before = this.exchanges.get(exchangeId);
       let accepted: JournalMessage | undefined;
       const waits = this.waitForReplyDelivery(replyTo, to);
-      const toWorkspace = recipient?.ok ? recipient.session.workspace : null;
-      const refused = this.reserveAll({ messageId: id, from: req.from, to, toWorkspace, exchangeId, policy, now, delivers: !waits }, () => {
-        // Journal waiting replies before any handoff so a restart cannot duplicate delivery.
-        accepted = this.journal.insert({
-          ...base,
-          text: req.text,
-          contactGrant: facts.contact?.grant,
-          state: waits ? "retrievable" : "accepted",
-        });
-        this.recordParticipants(exchangeId, req.from, to);
-        this.audit.record(original ? { kind: "user" } : req.from, original ? "send-again" : "send", id, "accepted", facts.contact?.basis ?? null, now);
-      });
+      const refused = this.reserveAll(
+        { messageId: id, from: req.from, to, toProject: this.projectIn(judged), exchangeId, policy, now, delivers: !waits },
+        () => {
+          // Journal waiting replies before any handoff so a restart cannot duplicate delivery.
+          accepted = this.journal.insert({
+            ...base,
+            text: req.text,
+            contactGrant: facts.contact?.grant,
+            state: waits ? "retrievable" : "accepted",
+          });
+          this.recordParticipants(exchangeId, req.from, to);
+          this.audit.record(original ? { kind: "user" } : req.from, original ? "send-again" : "send", id, "accepted", facts.contact?.basis ?? null, now);
+        },
+      );
       if (refused) return denied(refused.reason, refused.reason);
       return { message: accepted!, changed: true, capped: this.cappedAfter(exchangeId, before) };
     });
@@ -716,16 +735,17 @@ export class Messenger extends EventEmitter {
       if (held) return { heldBack: held, reason: "The sender held it back." };
       const placed = this.placeNow(from, to, { recipient: !recipient?.ok });
       if (placed) return { heldBack: isUnavailable(placed.verdict) ? "unavailable" : "recipient-visible", reason: placed.verdict.reason };
+      const facts = this.facts(message, recipient as DispatchFacts["recipient"], { now, policy });
       const verdict = runGuards(
         this.guards.filter((g) => !SKIPPED_FOR_ENGINE.has(g.id)),
-        this.facts(message, recipient as DispatchFacts["recipient"], { now, policy }),
+        facts,
         this.deps,
       );
       if (verdict.kind !== "allow") return { heldBack: verdict.guard ?? "guard", reason: verdict.reason };
       const id = newMessageId();
       let accepted: JournalMessage | undefined;
-      const toWorkspace = recipient?.ok ? recipient.session.workspace : null;
-      const refused = this.reserveAll({ messageId: id, from, to, toWorkspace, exchangeId: id, policy, now, delivers: true }, () => {
+      // The limiters get the project the guards placed the recipient in: one reading decides for both.
+      const refused = this.reserveAll({ messageId: id, from, to, toProject: this.projectIn(facts), exchangeId: id, policy, now, delivers: true }, () => {
         accepted = this.journal.insert({
           id,
           exchangeId: id,
@@ -842,7 +862,7 @@ export class Messenger extends EventEmitter {
     gathered: Pick<Gathered, "recipient" | "workspace">,
     path: "pull" | "native",
     now: number,
-  ): { ok: true } | { ok: false; reason: string; detail: string } | { unavailable: Unavailable } {
+  ): { ok: true; toProject: string | null | undefined } | { ok: false; reason: string; detail: string } | { unavailable: Unavailable } {
     const recipient = gathered.recipient;
     const m = row.from.kind === "agent-session" && gathered.workspace !== undefined ? { ...row, from: { ...row.from, workspace: gathered.workspace } } : row;
     const placed = this.placeNow(m.from, m.to, { recipient: !recipient?.ok });
@@ -856,7 +876,7 @@ export class Messenger extends EventEmitter {
       facts,
       this.deps,
     );
-    if (v.kind === "allow") return { ok: true };
+    if (v.kind === "allow") return { ok: true, toProject: this.projectIn(facts) };
     // A check that threw decides nothing about a waiting reply: it stays waiting and is checked again.
     if (v.failed) return { unavailable: { ok: false, unavailable: true, reason: v.reason, retryAfterMs: 3000 } };
     const detail = v.kind === "deny" ? (v.detail ?? v.reason) : v.reason;
@@ -955,8 +975,7 @@ export class Messenger extends EventEmitter {
       }
       // What a native handoff costs beyond the reply's acceptance (a team run's turn, a pause): refused, it keeps
       // waiting for get_replies or a later pass, until its content's retention ends.
-      const toWorkspace = gathered.recipient?.ok ? gathered.recipient.session.workspace : null;
-      const refused = this.claimAll({ messageId: id, from: current.from, to: current.to, toWorkspace, now }, () => {
+      const refused = this.claimAll({ messageId: id, from: current.from, to: current.to, toProject: v.toProject, now }, () => {
         this.journal.setState(id, "accepted", { from: ["retrievable"] }, now);
         this.audit.record(system, "deliver", id, "accepted", `native fallback: ${why}`, now);
       });
@@ -1135,18 +1154,25 @@ export class Messenger extends EventEmitter {
         return;
       }
       const framed = this.framed(message, framing);
-      // The last look, with nothing awaited between it and the handoff: what the owner paused since the transaction
-      // allowed this message is not handed over. Once the handoff has begun, it is finished and counted.
-      for (const limiter of this.limiters) {
-        const still = limiter.recheck?.({ messageId: message.id, from: message.from, to: message.to, now: Date.now() });
-        if (still && !still.ok) {
-          this.settleHandoff(message.id, "failed", "refused", { reason: still.reason, from: ["accepted"] });
-          return;
+      // The last look: what the owner paused since the transaction allowed this message is not handed over. It is
+      // asked here, and given to the delivery, because a delivery may wait before its handoff (the billing check):
+      // one that does asks again after its last wait, so nothing is awaited between the final look and the handoff.
+      // Once the handoff has begun, it is finished and counted.
+      const lastLook = () => {
+        for (const limiter of this.limiters) {
+          const still = limiter.recheck?.({ messageId: message.id, from: message.from, to: message.to, now: Date.now() });
+          if (still && !still.ok) return still.reason;
         }
+        return undefined;
+      };
+      const stopped = lastLook();
+      if (stopped) {
+        this.settleHandoff(message.id, "failed", "refused", { reason: stopped, from: ["accepted"] });
+        return;
       }
       let result: DispatchResult;
       try {
-        result = await delivery.dispatch(message.to.sessionId, { id: message.id, text: framed }, { mayWake: false });
+        result = await delivery.dispatch(message.to.sessionId, { id: message.id, text: framed }, { mayWake: false, lastLook });
       } catch (error) {
         result = { state: "uncertain" as const, reason: `Delivery failed partway: ${(error as Error).message}` };
       }
@@ -1284,8 +1310,8 @@ export class Messenger extends EventEmitter {
       if (verdict.kind === "hold") return { message: m, changed: false }; // still waiting on something only the user can give
       const before = this.exchanges.get(m.exchangeId);
       const waits = this.waitForReplyDelivery(m.replyTo, m.to);
-      const toWorkspace = recipient?.ok ? recipient.session.workspace : null;
-      const refused = this.reserveAll({ messageId: id, from: m.from, to: m.to, toWorkspace, exchangeId: m.exchangeId, policy, now, delivers: !waits }, () => {
+      const toProject = this.projectIn(placedFacts || facts);
+      const refused = this.reserveAll({ messageId: id, from: m.from, to: m.to, toProject, exchangeId: m.exchangeId, policy, now, delivers: !waits }, () => {
         this.journal.setState(id, waits ? "retrievable" : "accepted", { clearReason: true, from: ["held"] }, now);
         this.recordParticipants(m.exchangeId, m.from, m.to);
         this.audit.record(user, "release", id, "accepted", "explicit pair", now);

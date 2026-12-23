@@ -122,7 +122,7 @@ function setup(opts: { db?: Db; time?: { now: number }; wakes?: boolean } = {}) 
   const beta = fakeAgent("beta", { b1: P2, b2: P1 });
   const integrations = new Integrations().register(alpha.integration).register(beta.integration);
   const ws = new WorkingState(db);
-  const runs: TeamRuns = new TeamRuns(db, { settings: (project) => claims.settings(project), projectOf, clock });
+  const runs: TeamRuns = new TeamRuns(db, { settings: (project) => claims.settings(project), clock });
   const claims: WorkClaims = new WorkClaims(db, ws, {
     access,
     projectOf,

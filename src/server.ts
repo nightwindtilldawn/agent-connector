@@ -705,7 +705,9 @@ export function startServer({
               else if (body?.action === "stop") result = teamRuns.stop(body.run);
               else if (body?.action === "limit") result = teamRuns.setLimit(body.run, body.turnLimit);
               else if (body?.action === "set-leader") result = teamRuns.setLeader(body.run, body.leader);
-              else if (body?.action === "approve-task") result = teamRuns.approveTask(body.task);
+              else if (body?.action === "approve-task") result = teamRuns.approveTask(body.task, body.revision);
+              else if (body?.action === "set-reviewer") result = teamRuns.setReviewer(body.task, body.reviewer);
+              else if (body?.action === "set-agent") result = teamRuns.setAgent(body.task, body.agent);
               else if (body?.action === "pause-all") result = teamRuns.pauseAll();
               else if (body?.action === "resume-all") result = teamRuns.resumeAll();
               else return json(res, 400, { error: "Unsupported run action." });
