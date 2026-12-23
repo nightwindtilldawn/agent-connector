@@ -8,11 +8,14 @@ $ErrorActionPreference = 'Continue'
 $folder = 'C:\Users\AC-Grok-Qual\AppData\Local\ACGrokTrial\run-01\native-home\.grok'
 $file = Join-Path $folder 'auth.json'
 
-function Show-Rules([string]$path, [string]$label) {
+# Permission rules are read through .NET, not Get-Acl: Windows PowerShell started from PowerShell 7 can fail
+# to load the module Get-Acl lives in.
+function Show-Name($identity) { try { $identity.Translate([Security.Principal.NTAccount]).Value } catch { $identity.Value } }
+function Show-Rules([string]$path, [string]$label, [bool]$isFolder) {
   try {
-    $acl = Get-Acl -LiteralPath $path -ErrorAction Stop
-    Write-Host ($label + ' owner: ' + $acl.Owner + ' | inherits rules: ' + (-not $acl.AreAccessRulesProtected))
-    foreach ($rule in $acl.Access) { Write-Host ('  ' + $rule.AccessControlType + ' ' + $rule.IdentityReference + ' : ' + $rule.FileSystemRights + $(if ($rule.IsInherited) { ' (inherited)' } else { ' (set on this item)' })) }
+    $acl = if ($isFolder) { [IO.Directory]::GetAccessControl($path) } else { [IO.File]::GetAccessControl($path) }
+    Write-Host ($label + ' owner: ' + (Show-Name $acl.GetOwner([Security.Principal.SecurityIdentifier])) + ' | inherits rules: ' + (-not $acl.AreAccessRulesProtected))
+    foreach ($rule in $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) { Write-Host ('  ' + $rule.AccessControlType + ' ' + (Show-Name $rule.IdentityReference) + ' : ' + $rule.FileSystemRights + $(if ($rule.IsInherited) { ' (inherited)' } else { ' (set on this item)' })) }
   } catch { Write-Host ($label + ' permissions could not be read: ' + $_.Exception.GetBaseException().GetType().Name) }
 }
 
@@ -22,8 +25,8 @@ try {
   $item = Get-Item -LiteralPath $file -Force -ErrorAction Stop
   Write-Host ('File: present | attributes: ' + $item.Attributes + ' | last written (UTC): ' + $item.LastWriteTimeUtc.ToString('yyyy-MM-dd HH:mm:ss'))
 } catch { Write-Host ('File could not be inspected: ' + $_.Exception.GetBaseException().GetType().Name) }
-Show-Rules $file 'File'
-Show-Rules $folder 'Folder'
+Show-Rules $file 'File' $false
+Show-Rules $folder 'Folder' $true
 
 # Can it be opened at all, and does anything else hold it open? Each handle is closed at once and nothing
 # is read through it.

@@ -16,13 +16,13 @@ Check 'the script parses' @($problems).Count 0
 
 # ---- What the script can do, from its syntax tree. ----
 $commands = @($tree.FindAll({ $args[0] -is [System.Management.Automation.Language.CommandAst] }, $true) | ForEach-Object { $_.GetCommandName() } | Sort-Object -Unique)
-$allowedCommands = 'Get-Acl', 'Get-CimInstance', 'Get-Date', 'Get-Item', 'Join-Path', 'Show-Rules', 'Where-Object', 'Write-Host'
+$allowedCommands = 'Get-CimInstance', 'Get-Date', 'Get-Item', 'Join-Path', 'Show-Name', 'Show-Rules', 'Where-Object', 'Write-Host'
 Check 'only reading and printing commands are used' (@($commands | Where-Object { $allowedCommands -cnotcontains $_ }) -join ', ') ''
 Check 'no command name is computed at run time' @($commands | Where-Object { -not $_ }).Count 0
 
 $calls = @($tree.FindAll({ $args[0] -is [System.Management.Automation.Language.InvokeMemberExpressionAst] }, $true))
 $methods = @($calls | ForEach-Object { $_.Member.Extent.Text } | Sort-Object -Unique)
-$allowedMethods = 'Dispose', 'GetBaseException', 'GetCurrent', 'GetType', 'IsInRole', 'Open', 'ToString', 'ToUniversalTime'
+$allowedMethods = 'Dispose', 'GetAccessControl', 'GetAccessRules', 'GetBaseException', 'GetCurrent', 'GetOwner', 'GetType', 'IsInRole', 'Open', 'ToString', 'ToUniversalTime', 'Translate'
 Check 'only harmless methods are called' (@($methods | Where-Object { $allowedMethods -cnotcontains $_ }) -join ', ') ''
 
 $opens = @($calls | Where-Object { $_.Member.Extent.Text -eq 'Open' })
@@ -36,7 +36,7 @@ foreach ($open in $opens) {
 Check 'nothing is redirected to a file' @($tree.FindAll({ $args[0] -is [System.Management.Automation.Language.FileRedirectionAst] }, $true)).Count 0
 Check 'no assignment to a drive, registry or environment path' @($tree.FindAll({ $args[0] -is [System.Management.Automation.Language.AssignmentStatementAst] -and $args[0].Left.Extent.Text -match ':' }, $true)).Count 0
 $text = [IO.File]::ReadAllText($Script)
-foreach ($word in 'Remove-', 'Set-', 'New-', 'Clear-', 'Move-', 'Copy-', 'Rename-', 'Add-', 'Out-File', 'Get-Content', 'ReadAll', 'ReadLine', 'StreamReader', '.Read(', '.Length', 'Invoke-', 'Start-', 'Stop-', 'icacls', 'takeown', 'attrib ', 'attrib.exe', 'cmd') {
+foreach ($word in 'Remove-', 'Set-', 'SetAccessControl', 'SetOwner', 'AccessRule(', '::Delete', '.Delete(', 'WriteAll', 'New-', 'Clear-', 'Move-', 'Copy-', 'Rename-', 'Add-', 'Out-File', 'Get-Content', 'ReadAll', 'ReadLine', 'StreamReader', '.Read(', '.Length', 'Invoke-', 'Start-', 'Stop-', 'icacls', 'takeown', 'attrib ', 'attrib.exe', 'cmd') {
   Check ('the script does not contain ' + $word) $text.Contains($word) $false
 }
 
@@ -55,7 +55,7 @@ try {
 
   $before = Get-Item -LiteralPath $target -Force
   $bytesBefore = [Convert]::ToBase64String([IO.File]::ReadAllBytes($target))
-  $rulesBefore = (Get-Acl -LiteralPath $target).Sddl
+  $rulesBefore = [IO.File]::GetAccessControl($target).GetSecurityDescriptorSddlForm('Access, Owner, Group')
   $listBefore = (Get-ChildItem -LiteralPath $work -Force -Recurse | ForEach-Object { $_.FullName }) -join '|'
 
   $held = [IO.File]::Open($target, 'Open', 'Read', 'Read')
@@ -66,14 +66,17 @@ try {
   Check 'the file bytes are unchanged' ([Convert]::ToBase64String([IO.File]::ReadAllBytes($target))) $bytesBefore
   Check 'the last write time is unchanged' $after.LastWriteTimeUtc.Ticks $before.LastWriteTimeUtc.Ticks
   Check 'the attributes are unchanged' ([string]$after.Attributes) ([string]$before.Attributes)
-  Check 'the permissions are unchanged' (Get-Acl -LiteralPath $target).Sddl $rulesBefore
+  Check 'the permissions are unchanged' ([IO.File]::GetAccessControl($target).GetSecurityDescriptorSddlForm('Access, Owner, Group')) $rulesBefore
   Check 'no file was added or removed' ((Get-ChildItem -LiteralPath $work -Force -Recurse | ForEach-Object { $_.FullName }) -join '|') $listBefore
 
   foreach ($output in $busy, $free) {
     Check 'the output never holds the contents' $output.Contains($marker) $false
     Check 'the output never holds the size' ($output -match 'bytes|size') $false
     Check 'the output says the file is present' $output.Contains('File: present | attributes: ') $true
-    Check 'the output shows the owner' $output.Contains('File owner: ') $true
+    Check 'the output shows the file owner' $output.Contains('File owner: ') $true
+    Check 'the output shows the folder owner' $output.Contains('Folder owner: ') $true
+    Check 'the permissions were readable' $output.Contains('permissions could not be read') $false
+    Check 'at least one permission rule is listed' ($output -match '(?m)^  Allow .+ : .+\((inherited|set on this item)\)') $true
     Check 'the output ends by saying nothing was changed' $output.TrimEnd().EndsWith('Nothing was changed. Paste these lines to the agent.') $true
   }
   Check 'a file held by another program is reported' $busy.Contains('Open for reading, alone: IOException (0x80070020)') $true
