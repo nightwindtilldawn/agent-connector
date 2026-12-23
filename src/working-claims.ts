@@ -68,8 +68,9 @@ import {
   type WaitingLoop,
 } from "./api-types.ts";
 import { type LeaderRunView, NO_PLAN_REQUEST, type PlanCaller, type PlanRequestArgs, type PlanReviewReadings } from "./team-plans.ts";
+import { TeamOwed } from "./team-owed.ts";
 import { approvedRunTaskOf } from "./team-runs.ts";
-import { type TeamCauses, TeamWork, type TurnLogs } from "./team-work.ts";
+import { type TeamCauses, TeamWork, type TeamWorkHost, type TurnLogs } from "./team-work.ts";
 import { lastEndedTurn, lastTurn } from "./turn-records.ts";
 import { ClaimError } from "./working-errors.ts";
 import { waitingLoops } from "./working-loops.ts";
@@ -623,9 +624,11 @@ export class WorkClaims {
   private readonly reviews: WorkReviews;
   /** Team (milestone 5): what an approved plan's tasks are held to, and what the engine does for them, in these same transactions. */
   private readonly team: TeamWork;
+  /** Team (milestone 6): what a session still owes its run once its turn has ended, raised once more or listed. */
+  private readonly owed: TeamOwed;
   /** What the engine does next for runs' tasks that needs a reading made outside a transaction, one step at a time. */
   private next: Promise<void> = Promise.resolve();
-  private readonly due = { offers: false, completions: false };
+  private readonly due = { offers: false, completions: false, owed: false };
 
   constructor(db: Db, state: WorkingState, deps: ClaimDeps) {
     this.db = db;
@@ -670,7 +673,7 @@ export class WorkClaims {
       related: deps.related,
       named: (task) => this.team.named(task),
     });
-    this.team = new TeamWork({
+    const host: TeamWorkHost = {
       db,
       automatic: deps.teamWork !== undefined,
       event: (actor, e, at) => this.event(actor, e, at),
@@ -691,7 +694,9 @@ export class WorkClaims {
       offered: deps.teamWork?.offered,
       sessionNow: deps.sessionNow,
       causes: deps.teamWork?.causes,
-    });
+    };
+    this.team = new TeamWork(host);
+    this.owed = new TeamOwed(host, (task, reason, at) => this.team.held(task, reason, at));
     state.observeOwnerEdits((before, after, at) => this.ownerEdited(before, after, at));
     // Before a revocation is recorded, what is already due is applied; storage then ends what the revocation ends.
     deps.access.observeRevocations?.((_subject, at) => this.settleDue(at));
@@ -1376,8 +1381,8 @@ export class WorkClaims {
             : "not-usable";
         });
       },
-      delegable: (project) => {
-        const now = reading(() => this.delegable(project));
+      delegable: (project, folder) => {
+        const now = reading(() => this.delegable(project, folder));
         return "refused" in now ? { code: now.refused.code, message: now.refused.message } : null;
       },
       separate: (reviewer, worker, required) => {
@@ -1392,9 +1397,13 @@ export class WorkClaims {
    * task writes (work_events), the sightings its list_tasks leaves on its designations, and those it leaves in a
    * project with Team on, designated or not (team_sightings). The latest is the latest, whichever record holds it. Two
    * at the same moment can't be ordered, so the lower trust is taken. A session with no record is left out.
+   *
+   * Only what is within the retention these records are kept for: past it housekeeping removes some of them and keeps
+   * others (a write about a task stays with its task), so the latest that is left could be an older, higher reading.
    */
   private lastObserved(sessions: readonly string[]): Map<string, { trust: TrustLevel; at: number }> {
     const named = JSON.stringify(sessions);
+    const since = this.clock() - UNLINKED_RETENTION_MS;
     const latest = new Map<string, { trust: TrustLevel; at: number }>();
     // One pass over each record for all of them. In SQLite the other columns of a max() are those of the row it is in.
     for (const sql of [
@@ -1407,6 +1416,7 @@ export class WorkClaims {
     ])
       for (const r of this.rows<{ session: string; trust: string; at: number }>(sql, named)) {
         if (r.trust !== "verified" && r.trust !== "corroborated" && r.trust !== "routing") continue;
+        if (Number(r.at) <= since) continue;
         const known = latest.get(r.session);
         if (!known || r.at > known.at || (r.at === known.at && meetsTrust(known.trust, r.trust))) latest.set(r.session, { trust: r.trust, at: Number(r.at) });
       }
@@ -1428,22 +1438,31 @@ export class WorkClaims {
   }
 
   /**
-   * Whether a new task can be delegated to one of this project's workstreams now, and under which folder identity.
-   * Refused when the folder can't be verified, and when it isn't the one every live designation and delegated task of
-   * the project stands on: the next call that settles would then end them all, and suspend a task delegated a moment
-   * earlier with them (reconcileScopes).
+   * Whether a plan's new tasks can be delegated to one of this project's workstreams now, and under which folder
+   * identity: only the one the plan was written for (`folder`, recorded with the plan). It isn't told from the
+   * designations and tasks that stand now: once a call settles, reconcileScopes ends those of a replaced folder, and
+   * none is left to say which it was. Refused too when the folder can't be verified, and while any of them still
+   * stands on another folder: the next call that settles would end them all, and suspend a task delegated a moment
+   * earlier with them.
    */
-  private delegable(project: string): { identity: string } | { refused: ClaimError } {
+  private delegable(project: string, folder: string | null): { identity: string } | { refused: ClaimError } {
     const identity = this.identity(project);
     if (!identity)
       return {
         refused: new ClaimError("scope-unavailable", "Agent Connector can't verify this project's folder now, so the plan's tasks can't be delegated."),
       };
+    if (identity !== folder)
+      return {
+        refused: new ClaimError(
+          "project-replaced",
+          "This project's folder was replaced since this plan was written, so its tasks can't be delegated. Check the folder. To go on in it, decline this plan, designate the leader again, name it to lead the run, and have it propose another.",
+        ),
+      };
     if (this.scopeRoots().some((r) => r.project === project && r.identity !== identity))
       return {
         refused: new ClaimError(
           "project-replaced",
-          "This project's folder was replaced since its leader was designated for this workstream, so the plan's tasks can't be delegated. Check the folder, then designate the leader again.",
+          "This project's folder was replaced, and designations or delegated tasks made for the other folder still stand, so the plan's tasks can't be delegated now. Check the folder, then try again.",
         ),
       };
     return { identity };
@@ -1451,12 +1470,12 @@ export class WorkClaims {
 
   /**
    * Delegates a task a plan's approval has just created to the workstream its run is led for, inside that approval's
-   * transaction: the owner's own delegation (changeScope), under the project identity read now, which must be the one
-   * the run's leader was designated under. For src/team-plans.ts.
+   * transaction: the owner's own delegation (changeScope), under the project identity read now, which must be the
+   * folder the plan was written for. For src/team-plans.ts.
    */
-  delegateWithin(task: string, scope: string, at: number): void {
+  delegateWithin(task: string, scope: string, folder: string | null, at: number): void {
     if (!this.db.isTransaction) throw new Error("delegateWithin is called inside the approval's transaction.");
-    const now = this.delegable(this.state.task(task)?.project ?? "");
+    const now = this.delegable(this.state.task(task)?.project ?? "", folder);
     if ("refused" in now) throw now.refused;
     this.changeScope(task, scope, now.identity, "delegate", at);
   }
@@ -2297,9 +2316,11 @@ export class WorkClaims {
       this.db
         .prepare("DELETE FROM work_policy_decisions WHERE at <= ? AND id NOT IN (SELECT decision FROM work_events WHERE decision IS NOT NULL)")
         .run(cutoff);
-      // A run's tasks: what is due is done first, and then whatever still waits for no one is listed for the owner.
+      // A run's tasks: what is due is done first, then whatever still waits for no one is listed for the owner, and
+      // what a session left unfinished when its turn ended is raised once more or listed.
       this.team.advance(at);
       this.team.pass(at);
+      this.owed.pass(at);
     });
     // And what each pass tries again after a reading: offers whose session couldn't be read, and every proposal a
     // review approved.
@@ -2315,17 +2336,19 @@ export class WorkClaims {
    * Has the engine do something for runs' tasks that needs a reading first, once the transaction that called for it
    * has committed. One step at a time; asked for twice before it runs, it is done once.
    */
-  private soon(what: "offers" | "completions") {
-    const asked = this.due.offers || this.due.completions;
+  private soon(what: "offers" | "completions" | "owed") {
+    const asked = this.due.offers || this.due.completions || this.due.owed;
     this.due[what] = true;
     if (asked) return;
     this.next = this.next
       .then(() => new Promise<void>((resolve) => setImmediate(resolve)))
       .then(async () => {
-        const { offers, completions } = this.due;
-        this.due.offers = this.due.completions = false;
+        const { offers, completions, owed } = this.due;
+        this.due.offers = this.due.completions = this.due.owed = false;
         if (offers) await this.offerWaiting();
         if (completions) await this.completeApproved();
+        // Last: what a completion finished is owed by nobody.
+        if (owed) this.askAgain();
       })
       .catch((error) => this.deps.teamWork?.failed?.(error));
   }
@@ -2345,6 +2368,16 @@ export class WorkClaims {
    */
   readWaiting(also: readonly string[] = []): Promise<void> {
     return this.team.observe([...this.team.waitingAgents(), ...also], this.clock);
+  }
+
+  /** What each session still owes its run, once a turn has ended (src/team-owed.ts). */
+  private askAgain() {
+    const at = this.clock();
+    this.tx(() => {
+      this.settleDue(at);
+      this.team.advance(at);
+      this.owed.pass(at);
+    });
   }
 
   private async offerWaiting() {
@@ -2378,15 +2411,25 @@ export class WorkClaims {
     }
   }
 
-  /** Something the engine shows changed. When a turn's record or its measured files arrived, a completion that waited for them is tried. */
+  /**
+   * Something the engine shows changed. When a turn's record or its measured files arrived, a completion that waited
+   * for them is tried. When a turn of a session with a part in a run ended, what it left unfinished is looked at.
+   */
   turnsChanged() {
     if (this.team.turnsMoved()) this.soon("completions");
+    if (this.team.active() && this.owed.turnsEnded()) this.soon("owed");
   }
 
   /** Inside the plan decision's own transaction (TeamPlansDeps.decided): the approved plan's Ready tasks are offered. */
   planDecided(decision: { run: string; plan: string; at: number }) {
     this.team.planDecided(decision);
     this.readSoon();
+  }
+
+  /** Inside the transaction in which the owner showed a hidden workstream to agents again (TeamPlansDeps.shown): a plan may be wanted for it. */
+  workstreamShown(shown: { workstream: string; at: number }) {
+    this.team.workstreamShown(shown.workstream, shown.at);
+    this.owed.pass(shown.at);
   }
 
   /** Inside the transaction in which the owner named another reviewer for a run's task (TeamRunsDeps.reviewerChanged). */
@@ -2444,6 +2487,11 @@ export class WorkClaims {
   /** Each task of a run as the owner's page shows it. */
   runTasks(run: string): TeamTaskView[] {
     return this.team.tasks(run);
+  }
+
+  /** For the owner's page: the leader's session when it was asked for the run's plan twice and ended its turns without one. */
+  planStalled(run: string): { session: string; at: number } | null {
+    return this.owed.planStalled(run);
   }
 
   // ---- inside a write transaction ----

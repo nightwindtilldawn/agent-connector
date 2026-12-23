@@ -5,10 +5,11 @@
 //
 // Causes. Each event a session should hear of is one cause: a reason, and the record it is about. The module that
 // owns the event calls arise() in the transaction that made it possible, and arise() only writes rows. A cause is
-// one row for one recipient, reason and record. A repeat of it is refused, except that the recipient's own refused
-// attempt renews it once per attempt. The leader's own causes name no session: they belong to whichever designation
-// leads the run when the wake-up is sent, so a change of leader moves them in the statement that makes it (storage
-// does that, migration 44).
+// one row for one recipient, reason and record. A repeat of it is refused, except that what the recipient itself did
+// renews it, once each: an attempt that was refused, or a turn that ended with the work unfinished (src/team-owed.ts
+// decides that). One dropped because it no longer stood told nobody, and waits again if it comes to stand again. The
+// leader's own causes name no session: they belong to whichever designation leads the run when the wake-up is sent,
+// so a change of leader moves them in the statement that makes it (storage does that, migration 44).
 //
 // Sending. tick() gathers a recipient's waiting causes, asks the owning module whether each still stands (the
 // `stands` registry: a reason with no predicate never sends), and drops the ones that don't. A recipient has one
@@ -25,10 +26,10 @@
 // Settling. While a wake-up is outstanding it follows its message in the journal, which may learn later that the
 // message was refused, that nobody can tell, or that it arrived after all. The recipient's own list_tasks call answers
 // it, also during the handoff. That call settles a cause only if its answer showed the cause's record (the `shows`
-// registry: a reason with no predicate is not shown). A wake-up nobody answers in UNANSWERED_MS is `unanswered`. A
-// definite refusal, whenever it is learned, means it never arrived, so its causes wait again, no sooner than a growing
-// delay. An uncertain one stays outstanding, holding later ones, until the recipient reads its tasks or the owner
-// dismisses it.
+// registry: a reason with no predicate is not shown). A wake-up nobody answers in UNANSWERED_MS, or in the turn that
+// took it, is `unanswered`. A definite refusal, whenever it is learned, means it never arrived, so its causes wait
+// again, no sooner than a growing delay. An uncertain one stays outstanding, holding later ones, until the recipient
+// reads its tasks or the owner dismisses it, and then what still stands of it waits again.
 import { randomBytes } from "node:crypto";
 import {
   type AgentWriteMode,
@@ -50,6 +51,8 @@ import { type Integrations, toolAllowed } from "./messaging/integration.ts";
 import type { MessageState } from "./messaging/journal.ts";
 import type { ReadinessSubject } from "./messaging/readiness.ts";
 import type { EngineSender, EngineSendResult } from "./messaging/messenger.ts";
+import type { ToldCause } from "./team-work.ts";
+import { sameFolder } from "./turn-changes.ts";
 import { freeMemoryMb, TEAM_REFUSALS, type TeamRuns, type WakeLimits, type WakeReadings, wakeHold } from "./team-runs.ts";
 import { lastTurn } from "./turn-records.ts";
 import { ClaimError } from "./working-errors.ts";
@@ -60,6 +63,8 @@ export const wakeText = (id: string) => WAKE_TEXT.replace("{id}", id);
 
 /** A sent wake-up the recipient hasn't answered by reading its tasks is `unanswered` after this long. */
 export const UNANSWERED_MS = 30 * 60_000;
+/** Another session's turn in the recipient's folder holds a wake-up no longer than this, from when nothing else did. */
+export const FOLDER_BUSY_MS = 30 * 60_000;
 /** After a definite refusal, the same causes aren't tried again before this, doubling each time up to the limit. */
 export const REFUSED_RETRY_MS = 60_000;
 export const REFUSED_RETRY_MAX_MS = 30 * 60_000;
@@ -84,9 +89,9 @@ export type Stands = (cause: WakeCause, recipient: string, run: TeamRun) => bool
 export type Shows = (cause: WakeCause, recipient: string, run: TeamRun, answer: Readonly<Record<string, unknown>>) => boolean;
 
 /**
- * What arise() did. `repeat`: this recipient, reason and record already has its cause, and nothing but the
- * recipient's own refused attempt renews one. `standing`: it is already waiting or out. `attempt-used`: that attempt
- * already renewed it once.
+ * What arise() did. `repeat`: this recipient, reason and record already has its cause, and nothing but what the
+ * recipient itself did renews one. `standing`: it is already waiting or out. `attempt-used`: that act already renewed
+ * it once.
  */
 export type Arisen = { arisen: true; renewed: boolean } | { arisen: false; why: "run-ended" | "repeat" | "standing" | "attempt-used" };
 
@@ -108,6 +113,13 @@ export interface TeamWakesDeps {
    * list_tasks isn't woken. Without this, or where it says "unknown", the wake-up goes.
    */
   readiness?: (sessions: ReadinessSubject[]) => Promise<Map<string, SessionReadiness>>;
+  /**
+   * Notes the files in a session's folder as they are now, so what its next turn changes can be told from what was
+   * there, also what it changes before the engine sees that the turn began. Asked for each wake-up that is about to
+   * go, and waited for before anything about the send is decided. False when it couldn't: the wake-up goes all the
+   * same, and what the turn changed is then the owner's to look at. It never rejects.
+   */
+  baseline?: (session: string, folder: string) => Promise<boolean>;
   limits?: () => WakeLimits;
   unansweredMs?: number;
   clock?: () => number;
@@ -122,11 +134,14 @@ interface CauseRow {
   subject: string;
   task: string | null;
   state: "waiting" | "sent" | "seen" | "dropped";
+  why: "gone" | "run-ended" | null;
   wake: string | null;
   leader: string | null;
   armed: number;
   raised: number;
   at: number;
+  settled_at: number | null;
+  not_before: number | null;
 }
 interface WakeRow {
   id: string;
@@ -140,6 +155,7 @@ interface WakeRow {
   sent_at: number | null;
   settled_at: number | null;
   dismissed_at: number | null;
+  folder_since: number | null;
 }
 
 /** A run with work for one recipient: the causes that may be sent now, and why it waits (null: it can go). */
@@ -157,6 +173,8 @@ const ARRIVED: readonly (MessageState | null)[] = ["queued", "observed"];
 const WITHDRAWN = "The team wake-up was withdrawn before it was handed over: what it was for, or the session's right to it, no longer stands.";
 const isReason = (v: unknown): v is WakeReason => (WAKE_REASONS as readonly unknown[]).includes(v);
 const causeOf = (r: CauseRow): WakeCause => ({ reason: r.reason, subject: r.subject, task: r.task, at: Number(r.at) });
+/** The name of a session's own turn, as what it did that raises a cause: `turn` is the turn record's id. */
+export const turnAct = (session: string, turn: number | "") => `turn:${session}:${turn}`;
 const text = (v: unknown, max: number) => typeof v === "string" && v.length >= 1 && v.length <= max;
 
 /** "<agent>:<session id>", split at the first colon. */
@@ -245,14 +263,19 @@ export class TeamWakes {
    *
    * `cause.subject` is the record the event is about (this offer, this proposal, this plan, this claim's block). One
    * recipient, reason and subject is one cause for good: a repeat is refused, whatever any other session did. Only
-   * `attempt` renews it: the id of the recipient's own recorded refused attempt to take the work (it tried to accept
-   * the offer and had no room), passed when room returns with the offer still pending. Each attempt renews once.
+   * `attempt` renews one the recipient was told of: the id of something the recipient itself did, each once. That is
+   * its own refused attempt to take the work (it tried to accept the offer and had no room), passed when room returns
+   * with the offer still pending; or its turn that ended with this unfinished (turnAct), also for the plan its leader
+   * is asked for. A cause dropped because it no longer stood told nobody: it waits again if it arises again.
+   *
+   * `notBefore`: a wake-up with nothing else in it isn't sent before this time. One that goes for something else
+   * takes it along.
    */
   arise(
     cause: { reason: WakeReason; subject: string; task?: string | null },
     recipient: string | null,
     run: string,
-    opts: { attempt?: string; now?: number } = {},
+    opts: { attempt?: string; now?: number; notBefore?: number } = {},
   ): Arisen {
     if (!isReason(cause?.reason)) throw new TypeError("Not a wake-up reason.");
     if (!text(cause.subject, 200)) throw new TypeError("A cause names the record it is about.");
@@ -261,19 +284,33 @@ export class TeamWakes {
     const leaders = LEADER_REASONS.includes(cause.reason);
     if (leaders ? recipient !== null : typeof recipient !== "string" || !endpointOf(recipient))
       throw new TypeError(leaders ? "A leader's cause names no session: it follows the run." : "A cause names its recipient as <agent>:<session id>.");
-    if (opts.attempt !== undefined && (leaders || !text(opts.attempt, 200))) throw new TypeError("An attempt is the recipient's own, by its id.");
+    if (opts.attempt !== undefined && ((leaders && cause.reason !== "plan-requested") || !text(opts.attempt, 200)))
+      throw new TypeError("An attempt is the recipient's own, by its id.");
     const now = opts.now ?? this.clock();
+    const later = opts.notBefore ?? null;
     return this.tx((): Arisen => {
       const live = this.db.prepare("SELECT 1 FROM team_runs WHERE id = ? AND state <> 'ended'").get(run);
       if (!live) return { arisen: false, why: "run-ended" };
       const row = this.db
         .prepare("SELECT * FROM team_wake_causes WHERE run = ? AND coalesce(recipient, '') = ? AND reason = ? AND subject = ?")
         .get(run, recipient ?? "", cause.reason, cause.subject) as CauseRow | undefined;
+      const attempted = this.db.prepare("INSERT INTO team_wake_attempts(cause, attempt, raised, at) VALUES (?, ?, ?, ?)");
       if (!row) {
-        this.db
-          .prepare("INSERT INTO team_wake_causes(run, recipient, reason, subject, task, state, armed, first_at, at) VALUES (?, ?, ?, ?, ?, 'waiting', ?, ?, ?)")
-          .run(run, recipient, cause.reason, cause.subject, task, this.nextArmed(), now, now);
+        const { lastInsertRowid } = this.db
+          .prepare(
+            "INSERT INTO team_wake_causes(run, recipient, reason, subject, task, state, armed, first_at, at, not_before) VALUES (?, ?, ?, ?, ?, 'waiting', ?, ?, ?, ?)",
+          )
+          .run(run, recipient, cause.reason, cause.subject, task, this.nextArmed(), now, now, later);
+        if (opts.attempt !== undefined) attempted.run(lastInsertRowid, opts.attempt, 1, now);
         return { arisen: true, renewed: false };
+      }
+      if (row.state === "dropped" && row.why === "gone" && opts.attempt === undefined) {
+        this.db
+          .prepare(
+            "UPDATE team_wake_causes SET state = 'waiting', why = NULL, wake = NULL, leader = NULL, settled_at = NULL, armed = ?, at = ?, not_before = ? WHERE seq = ?",
+          )
+          .run(this.nextArmed(), now, later, row.seq);
+        return { arisen: true, renewed: true };
       }
       if (opts.attempt === undefined) return { arisen: false, why: "repeat" };
       if (row.state === "waiting") return { arisen: false, why: "standing" };
@@ -282,14 +319,43 @@ export class TeamWakes {
       if (this.db.prepare("SELECT 1 FROM team_wake_attempts WHERE cause = ? AND attempt = ?").get(row.seq, opts.attempt))
         return { arisen: false, why: "attempt-used" };
       const raised = Number(row.raised) + 1;
-      this.db.prepare("INSERT INTO team_wake_attempts(cause, attempt, raised, at) VALUES (?, ?, ?, ?)").run(row.seq, opts.attempt, raised, now);
+      attempted.run(row.seq, opts.attempt, raised, now);
       this.db
         .prepare(
-          "UPDATE team_wake_causes SET state = 'waiting', why = NULL, wake = NULL, leader = NULL, settled_at = NULL, attempt = ?, raised = ?, armed = ?, at = ? WHERE seq = ?",
+          "UPDATE team_wake_causes SET state = 'waiting', why = NULL, wake = NULL, leader = NULL, settled_at = NULL, attempt = ?, raised = ?, armed = ?, at = ?, not_before = ? WHERE seq = ?",
         )
-        .run(opts.attempt, raised, this.nextArmed(), now, row.seq);
+        .run(opts.attempt, raised, this.nextArmed(), now, later, row.seq);
       return { arisen: true, renewed: true };
     });
+  }
+
+  /**
+   * What `session` was last told of one record in a run, for the module that decides whether to tell it once more
+   * (src/team-owed.ts), or null when nothing about it ever arose. `record` is the subject, or its part before ":"
+   * where the subject names the event as well; null for the plan a leader is asked for, whatever asked last. Joins the
+   * caller's transaction.
+   */
+  told(about: { reason: WakeReason; record: string | null }, session: string, run: string): ToldCause | null {
+    const row = this.db
+      .prepare(
+        `SELECT * FROM team_wake_causes WHERE run = ? AND reason = ? AND coalesce(recipient, ?) = ?
+           AND (? IS NULL OR subject = ? OR substr(subject, 1, length(?) + 1) = ? || ':') ORDER BY armed DESC, seq DESC LIMIT 1`,
+      )
+      .get(run, about.reason, session, session, about.record, about.record, about.record, about.record) as CauseRow | undefined;
+    if (!row) return null;
+    const act = turnAct(session, "");
+    const turns = (
+      this.db.prepare("SELECT attempt FROM team_wake_attempts WHERE cause = ? AND substr(attempt, 1, length(?)) = ?").all(row.seq, act, act) as Array<{
+        attempt: string;
+      }>
+    ).map((a) => Number(a.attempt.slice(act.length)));
+    const out = row.state === "sent" && row.wake !== null && !!this.db.prepare(`SELECT 1 FROM team_wakes WHERE id = ? AND ${OUTSTANDING}`).get(row.wake);
+    return {
+      subject: row.subject,
+      state: row.state === "waiting" || out ? "coming" : row.state === "dropped" ? "withdrawn" : "told",
+      at: Number(row.settled_at ?? row.at),
+      turn: turns.length ? Math.max(...turns) : null,
+    };
   }
 
   // ---- reading ----
@@ -334,6 +400,7 @@ export class TeamWakes {
       causes,
       state: row.state,
       hold: row.hold,
+      heldBy: row.hold === "folder-busy" ? this.folderTaken(row.recipient, this.clock()) : null,
       messageId: row.message,
       createdAt: Number(row.created_at),
       sentAt: row.sent_at === null ? null : Number(row.sent_at),
@@ -387,13 +454,19 @@ export class TeamWakes {
 
   // ---- the owner ----
 
-  /** The owner dismisses an uncertain wake-up: it stops holding later ones. It is never sent again either way. */
+  /**
+   * The owner dismisses an uncertain wake-up: it stops holding later ones, and isn't sent again itself. Nobody can
+   * tell whether its recipient ever heard of what it was for, so each of its causes that still stands and nobody has
+   * read waits again, for another wake-up: once, since a wake-up is dismissed once.
+   */
   dismiss(id: string, now = this.clock()): TeamWake {
     const out = this.tx(() => {
       const row = typeof id === "string" ? this.wakeRow(id) : undefined;
       if (!row) throw new ClaimError("wake-unknown", "There is no such wake-up.");
       if (row.state !== "uncertain" || row.dismissed_at !== null) throw new ClaimError("wake-not-uncertain", "Only an uncertain wake-up can be dismissed.");
       this.db.prepare("UPDATE team_wakes SET dismissed_at = ?, settled_at = ? WHERE id = ?").run(now, now, id);
+      const run = this.deps.runs.run(row.run);
+      if (run && run.state !== "ended") this.again(id, (c) => this.asked(c, c.recipient ?? run.leaderSession ?? row.recipient, run) === true);
       return this.view(this.wakeRow(id)!);
     });
     this.deps.onChange?.();
@@ -578,7 +651,13 @@ export class TeamWakes {
     if (!this.active()) return;
     let changed = this.reconcile(now) > 0;
     const limit = now - (this.deps.unansweredMs ?? UNANSWERED_MS);
-    if (this.db.prepare("UPDATE team_wakes SET state = 'unanswered', settled_at = ? WHERE state = 'sent' AND sent_at <= ?").run(now, limit).changes)
+    // Nobody read its tasks in time, or the turn that took the message is over without it.
+    const over = `EXISTS (SELECT 1 FROM agent_messages m WHERE m.id = team_wakes.message AND m.state = 'observed')
+      AND EXISTS (SELECT 1 FROM turn_records t WHERE t.session = team_wakes.recipient AND t.started_at >= team_wakes.sending_at AND t.ended_at IS NOT NULL)
+      AND NOT EXISTS (SELECT 1 FROM turn_records t WHERE t.session = team_wakes.recipient AND t.ended_at IS NULL)`;
+    if (
+      this.db.prepare(`UPDATE team_wakes SET state = 'unanswered', settled_at = ? WHERE state = 'sent' AND (sent_at <= ? OR (${over}))`).run(now, limit).changes
+    )
       changed = true;
     const sends: Array<Promise<boolean>> = [];
     for (const recipient of this.recipients()) {
@@ -597,7 +676,9 @@ export class TeamWakes {
   private earlyHold(recipient: string, run: TeamRun, send: CauseRow[], now: number): WakeHold | null {
     // Nothing that can be sent: every cause left is one nobody decides.
     if (!send.length) return "not-permitted";
-    if (send.every((c) => GROUPED.includes(c.reason)) && Math.min(...send.map((c) => Number(c.at))) + TEAM_DEFAULTS.leaderDigestMs > now) return "grouping";
+    // Each cause has a time from which it can be sent. The first of them that comes takes the others along.
+    if (Math.min(...send.map((c) => Number(c.not_before ?? (GROUPED.includes(c.reason) ? Number(c.at) + TEAM_DEFAULTS.leaderDigestMs : 0)))) > now)
+      return "grouping";
     if (this.outstanding(recipient)) return "outstanding";
     if (this.deps.runs.pausedAll().paused || run.state === "paused") return "paused";
     if (run.turnsUsed >= run.turnLimit) return "turn-limit";
@@ -615,14 +696,48 @@ export class TeamWakes {
    * whose turn is open is counted as working, so it isn't counted here as well. Only for as long as an answer may
    * take: an uncertain wake-up can stay outstanding for good, and that must not use up the limit for every session.
    */
-  private awaited(now: number): number {
-    const { n } = this.db
+  private awaited(now: number): string[] {
+    const rows = this.db
       .prepare(
-        `SELECT COUNT(*) AS n FROM team_wakes WHERE ${OUTSTANDING} AND coalesce(sent_at, sending_at) > ?
+        `SELECT recipient FROM team_wakes WHERE ${OUTSTANDING} AND coalesce(sent_at, sending_at) > ?
            AND NOT EXISTS (SELECT 1 FROM turn_records t WHERE t.session = team_wakes.recipient AND (t.ended_at IS NULL OR t.started_at >= team_wakes.sending_at))`,
       )
-      .get(now - (this.deps.unansweredMs ?? UNANSWERED_MS)) as { n: number };
-    return Number(n);
+      .all(now - (this.deps.unansweredMs ?? UNANSWERED_MS)) as Array<{ recipient: string }>;
+    return rows.map((r) => r.recipient);
+  }
+
+  /** Where a session works, as its own log says. */
+  private folderOf(session: string): string | null {
+    return (this.db.prepare("SELECT cwd FROM sessions WHERE key = ?").get(session) as { cwd: string | null } | undefined)?.cwd ?? null;
+  }
+
+  /**
+   * Another session that has its turn in the recipient's folder now, or was sent a wake-up there and is about to: two
+   * turns in one folder leave changes nobody can attribute. The folder is what the measurement of a turn's changes
+   * reads and compares (src/turn-changes.ts). Null with none, or where no folder is known for the recipient.
+   */
+  private folderTaken(recipient: string, now: number): string | null {
+    const folder = this.folderOf(recipient);
+    if (folder === null) return null;
+    const open = (this.db.prepare("SELECT session FROM turn_records WHERE ended_at IS NULL ORDER BY started_at, id").all() as Array<{ session: string }>).map(
+      (t) => t.session,
+    );
+    const there = (key: string) => {
+      const other = key === recipient ? null : this.folderOf(key);
+      return other !== null && sameFolder(other, folder);
+    };
+    return [...open, ...this.awaited(now)].find(there) ?? null;
+  }
+
+  /**
+   * Whether that holds this wake-up, asked only when nothing else does. It holds it for FOLDER_BUSY_MS from the first
+   * time, and never again: a turn that was never closed, or a very long one, can't starve a run.
+   */
+  private folderHolds(id: string, recipient: string, now: number): boolean {
+    if (this.folderTaken(recipient, now) === null) return false;
+    const since = this.wakeRow(id)?.folder_since ?? null;
+    if (since === null) this.db.prepare("UPDATE team_wakes SET folder_since = ? WHERE id = ? AND folder_since IS NULL").run(now, id);
+    return since === null || now - Number(since) < FOLDER_BUSY_MS;
   }
 
   /**
@@ -632,7 +747,7 @@ export class TeamWakes {
   private resources(now: number): WakeHold | null {
     const working = this.deps.workingSessions ? this.deps.workingSessions() : openTurns(this.db);
     const readings: WakeReadings = {
-      workingSessions: working + this.awaited(now),
+      workingSessions: working + this.awaited(now).length,
       freeMemoryMb: (this.deps.freeMemoryMb ?? freeMemoryMb)(),
     };
     return wakeHold(readings, this.deps.limits?.());
@@ -756,11 +871,15 @@ export class TeamWakes {
         else if (!this.permitted(session.to, this.deps.projectOf(session.workspace), c.run) || this.retrying(recipient, c.run.id, now))
           c.hold = "not-permitted";
       }
+      if (found.some((c) => c.hold === null) && this.folderHolds(wake.id, recipient, now)) for (const c of found) c.hold ??= "folder-busy";
     }
     const next = found.find((c) => c.hold === null);
     const shown = next ?? found.find((c) => c.run.id === wake.run) ?? found[0]!;
     const moved = this.place(wake.id, shown.run.id, shown.hold);
     if (!next || !session || "hold" in session) return moved || first.wrote;
+    // Before the decision, which reads everything again: what is withdrawn while this waits stops the wake-up there.
+    const folder = this.deps.baseline ? this.folderOf(recipient) : null;
+    if (folder !== null) await this.deps.baseline?.(recipient, folder).catch(() => false);
     await this.send(wake.id, recipient, session.to, session.workspace, next.run.id, now);
     return true;
   }
@@ -770,9 +889,11 @@ export class TeamWakes {
   }
 
   /** A new waiting wake-up for a recipient that has none. */
-  private waitFor(recipient: string, run: string, hold: WakeHold | null, now: number): WakeRow {
+  private waitFor(recipient: string, run: string, hold: WakeHold | null, now: number, folderSince: number | null = null): WakeRow {
     const id = `w-${randomBytes(6).toString("hex")}`;
-    this.db.prepare("INSERT INTO team_wakes(id, run, recipient, state, hold, created_at) VALUES (?, ?, ?, 'waiting', ?, ?)").run(id, run, recipient, hold, now);
+    this.db
+      .prepare("INSERT INTO team_wakes(id, run, recipient, state, hold, created_at, folder_since) VALUES (?, ?, ?, 'waiting', ?, ?, ?)")
+      .run(id, run, recipient, hold, now, folderSince);
     return this.wakeRow(id)!;
   }
 
@@ -829,12 +950,14 @@ export class TeamWakes {
             }
             // Everything the pass read before it waited for the session's client, read again here, where nothing
             // can change between the reading and the decision: the run, what is outstanding, the pauses, the
-            // limit, the session's open turn, the machine, its right to be sent this, and the delay after a refusal.
+            // limit, the session's open turn, the machine, its right to be sent this, the delay after a refusal, and
+            // its folder, where a wake-up allowed before it in this very pass counts.
             const hold =
               this.earlyHold(recipient, run, send, now) ??
               (this.turnOpen(recipient) ? "busy" : null) ??
               this.resources(now) ??
-              (!this.permitted(to, this.deps.projectOf(workspace), run) || this.retrying(recipient, runId, now) ? "not-permitted" : null);
+              (!this.permitted(to, this.deps.projectOf(workspace), run) || this.retrying(recipient, runId, now) ? "not-permitted" : null) ??
+              (this.folderHolds(id, recipient, now) ? "folder-busy" : null);
             if (hold) {
               this.hold(id, hold);
               return "team-wakes:held";
@@ -888,10 +1011,11 @@ export class TeamWakes {
    * The last look, right before the handoff and after any wait for billing, with nothing awaited from here to it. The
    * messenger has just asked its own switch, guards and the recipient's access again, and the limiters are asked next.
    * Here: the run hasn't ended, Team and agents are on in its project, the session is still in that project (`project`,
-   * placed again for this look), may still be sent for it and hasn't begun a turn, and each cause still stands. A
-   * session that has left is refused here, before the limiters could reserve a turn of another project's run. A cause that went away leaves the wake-up, which goes for the rest. A
-   * leader's cause goes only to the designation it was sent to: without it, it stays with the run for the next leader.
-   * With nothing left that stands, the wake-up isn't handed over. A string is the reason it stops.
+   * placed again for this look), may still be sent for it and hasn't begun a turn, no other has in its folder, and
+   * each cause still stands. A session that has left is refused here, before the limiters could reserve a turn of
+   * another project's run. A cause that went away leaves the wake-up, which goes for the rest. A leader's cause goes
+   * only to the designation it was sent to: without it, it stays with the run for the next leader. With nothing left
+   * that stands, the wake-up isn't handed over. A string is the reason it stops.
    */
   private look(id: string, recipient: string, to: { agent: string; sessionId: string }, project: string | null | undefined, runId: string): string | undefined {
     return this.tx(() => {
@@ -899,6 +1023,7 @@ export class TeamWakes {
       const run = this.deps.runs.run(runId);
       if (!row || row.state !== "sending" || !run || run.state === "ended" || !this.permitted(to, project, run)) return WITHDRAWN;
       if (this.turnOpen(recipient)) return "The session began a turn before the team wake-up was handed over.";
+      if (this.folderHolds(id, recipient, this.clock())) return "Another session began its turn in the same folder before the team wake-up was handed over.";
       const going = this.db.prepare("SELECT * FROM team_wake_causes WHERE wake = ? AND state = 'sent' ORDER BY armed, seq").all(id) as unknown as CauseRow[];
       const left: CauseRow[] = [];
       let stand = 0;
@@ -951,16 +1076,21 @@ export class TeamWakes {
     return false;
   }
 
-  /** The causes a wake-up went for and nobody has seen wait again, because its message definitely never arrived. */
+  /** The causes a wake-up went for and nobody has seen wait again: all of them, or those `which` says. Returns how many. */
+  private again(wake: string, which: (cause: CauseRow) => boolean = () => true): number {
+    const armed = this.nextArmed();
+    const wait = this.db.prepare("UPDATE team_wake_causes SET state = 'waiting', wake = NULL, leader = NULL, settled_at = NULL, armed = ? WHERE seq = ?");
+    const rows = this.db.prepare("SELECT * FROM team_wake_causes WHERE wake = ? AND state = 'sent' ORDER BY armed, seq").all(wake) as unknown as CauseRow[];
+    return rows.filter(which).reduce((n, c) => n + Number(wait.run(armed, c.seq).changes), 0);
+  }
+
+  /** A wake-up's message definitely never arrived: what it went for waits again, in a wake-up of its own. */
   private back(row: WakeRow, now: number): boolean {
     const run = this.deps.runs.run(row.run);
     if (!run || run.state === "ended") return false;
-    const back = Number(
-      this.db
-        .prepare("UPDATE team_wake_causes SET state = 'waiting', wake = NULL, leader = NULL, settled_at = NULL, armed = ? WHERE wake = ? AND state = 'sent'")
-        .run(this.nextArmed(), row.id).changes,
-    );
-    if (back && !this.waitingWake(row.recipient) && this.waitingCauses(row.recipient, run).length) this.waitFor(row.recipient, run.id, "not-permitted", now);
+    const back = this.again(row.id);
+    if (back && !this.waitingWake(row.recipient) && this.waitingCauses(row.recipient, run).length)
+      this.waitFor(row.recipient, run.id, "not-permitted", now, row.folder_since);
     return back > 0;
   }
 

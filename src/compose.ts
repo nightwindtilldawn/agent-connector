@@ -160,8 +160,9 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
     // and the dispatcher's reading of the tools its agent's integration declares.
     review: () => workClaims.planReview(),
     offered,
-    delegate: (task, scope, at) => workClaims.delegateWithin(task, scope, at),
+    delegate: (task, scope, folder, at) => workClaims.delegateWithin(task, scope, folder, at),
     decided: (decision) => workClaims.planDecided(decision),
+    shown: (shown) => workClaims.workstreamShown(shown),
     onChange: () => engine.emit("change"),
   });
   // Reading the agents' logs to their end, for completion by a project's rule. Set by watchTurns: until the turns are
