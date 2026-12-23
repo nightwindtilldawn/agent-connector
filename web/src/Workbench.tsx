@@ -1504,7 +1504,7 @@ export function Workspace({
           <button type="button" className="wb-btn" onClick={onSessions}>
             All sessions · {sessions.length}
           </button>
-          <Tool name="moon" hint="Settings and theme" action={() => onSettings()} />
+          <Tool name="moon" hint="Settings and theme" action={onSettings} />
         </div>{" "}
       </>
     );

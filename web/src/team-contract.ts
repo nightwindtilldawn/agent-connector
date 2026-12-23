@@ -35,7 +35,8 @@ export interface TeamRunsAnswer {
    * Newest first. `leaderLacks`: the Team actions the run's leader designation doesn't grant. What the engine reads of
    * a run beside its state (TeamRunRecord, and `work` and `planBlocked`) is missing from one built before it: the page
    * then says what it can't know. `work`: where each task stands with the engine, and what the owner can do about it.
-   * `planBlocked`: why no plan can be asked of the run's leader, or null.
+   * `planBlocked`: why no plan can be asked of the run's leader, or null. `planStalled`: the leader's session, when it
+   * was asked for a plan twice and ended its turns without one, or null.
    */
   runs: Array<
     TeamRun & {
@@ -43,6 +44,7 @@ export interface TeamRunsAnswer {
       leaderLacks: string[];
       work?: TeamTaskView[];
       planBlocked?: { code: string; message: string } | null;
+      planStalled?: { session: string; at: number } | null;
     } & Partial<TeamRunRecord>
   >;
 }
@@ -131,6 +133,8 @@ export interface TeamAnswers {
   workstreams: TeamWorkstreamsAnswer["workstreams"];
   /** The run's wake-ups, or null from an engine without them. */
   wakes: TeamWakesAnswer | null;
+  /** While a run is open: the project's newest wake-ups, whichever run each was for. */
+  projectWakes: TeamWake[];
   /** Whether agent messaging is on, the owner's setting for the whole app, or null when it couldn't be read. */
   messaging: boolean | null;
   /** The sessions the engine places in the project now, or null when they couldn't be read. */
@@ -256,7 +260,9 @@ export interface TeamTask {
   agent: string | null;
   reviewer: string | null;
   holder: string | null;
-  /** Whether the reviewer named has the role to review where this task is. Null with none named. */
+  /** The workstream whose roles alone reach the task, or null where the project's own do: it was created by a run led for that workstream, or the owner delegated it. */
+  part: string | null;
+  /** Whether the reviewer named has the role to review in the task's part. Null with none named. */
   reviewerMay: boolean | null;
   /** Why it waits for the owner's own confirmation. */
   needsOwner: NeedsOwnerReason[];
@@ -333,6 +339,8 @@ export interface TeamPageData {
   runScope: { workstream: string | null } | null;
   /** In the engine's words, why no plan can be asked of the open run's leader, or null. */
   planBlocked: string | null;
+  /** The open run's leader, when it was asked for a plan twice and ended its turns without one. The engine asks no more. */
+  planStalled: { session: string; at: number } | null;
   /** The designation that leads the open run; with no open run, the project's own leader. */
   leader: TeamLeader | null;
   /** Every live designation that may lead a run here, the project's own first. */
@@ -362,6 +370,8 @@ export interface TeamPageData {
   taskStates: Record<string, TeamTaskView> | null;
   /** The run's wake-ups, newest first. */
   wakes: TeamWake[] | null;
+  /** Uncertain wake-ups of the project's earlier runs that hold one of the open run's: a session gets one at a time. */
+  earlierWakes: TeamWake[];
   /** Events that no waiting wake-up stands for yet, and the session each is for: null while the run has no leader. */
   unsent: TeamWakesAnswer["unsent"];
   /** The last turn of each of the run's sessions since it began. Null from an engine that doesn't answer it. */

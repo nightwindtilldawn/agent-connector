@@ -554,7 +554,11 @@ test("every wake-up that waits has its reason in words, also one a later engine 
   const rows = (...wakes: Array<Partial<TeamWake>>) =>
     wakeRows({ ...data, wakes: wakes.map((w, i) => ({ ...held, id: `w${i}`, ...w })) }).map((r) => [r.value, r.tone]);
   for (const hold of WAKE_HOLDS) assert.deepEqual(rows({ hold })[0][0], WAKE_HOLD[hold]);
-  assert.deepEqual(rows({ hold: "folder-busy" as never }), [["Another session is in a turn in the same folder", "neutral"]]);
+  // The session whose turn it waits for is named, until that turn is over.
+  assert.deepEqual(rows({ hold: "folder-busy" }, { hold: "folder-busy", heldBy: held.recipient }), [
+    ["Another session is in a turn in the same folder", "neutral"],
+    ["Claude Code · Docs and reviews is in a turn in the same folder", "neutral"],
+  ]);
   assert.equal(wakeHold("a-later-hold"), "Waits, for a reason this page has no words for");
   // Only what nothing but the owner lifts is marked for them: a closed session, tools not loaded, billing, permission.
   assert.deepEqual(

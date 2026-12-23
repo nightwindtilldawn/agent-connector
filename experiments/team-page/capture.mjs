@@ -79,7 +79,9 @@ const report = (key, summary) => ({
   limitations: "I tried it with the newest mail client only.",
 });
 const review = async (key, verdict, summary, findings) => {
-  const designation = (await world.call("docs", "list_tasks")).designations[0].id;
+  // The role that reaches the task, where it holds one for the project and one for a workstream.
+  const { designations } = await world.call("docs", "list_tasks");
+  const designation = (designations.find((d) => d.applicableTasks?.includes(taskId(key))) ?? designations[0]).id;
   const proposal = world.claims.board().tasks.find((t) => t.id === taskId(key)).proposal.id;
   const taken = await world.call("docs", "review_task", { designation, proposal });
   await world.call("docs", "review_task", { review: taken.review, verdict, findings, summary });
@@ -251,6 +253,54 @@ const steps = {
     world.runs.start(world.project, { goal: "Tidy the sign-in code.", leader: await world.scoped("lead", ROLE.lead, lane) });
     world.plans.describeWorkstream(lane, { hideFromAgents: true });
     world.changed();
+  },
+  /** Its leader is asked for a plan twice, and ends both turns without one. */
+  "no-plan": async () => {
+    await world.idle("lead");
+    await world.idle("lead");
+    world.changed();
+  },
+  /** It writes one after all. Then one session never answers its offer, one stops in the middle, and one never reviews. */
+  stopped: async () => {
+    world.open("mobile");
+    // The run is led for this workstream, so its reviewer needs the role there: the one for the whole project doesn't reach its tasks.
+    const lane = world.streams.snapshot().workstreams.find((w) => w.name === "Login fixes").id;
+    await world.scoped("docs", ROLE.review, lane);
+    const task = (key, title, agent) => planTask(key, title, { agent: world.keyOf(agent), reviewer: world.keyOf("docs") });
+    await world.propose("lead", {
+      workstream: { existing: lane },
+      tasks: [
+        task("errors", "Say what went wrong when signing in fails", "auth"),
+        task("strings", "Move the sign-in texts to one file", "mobile"),
+        task("buttons", "Use one button on every sign-in page", "mobile"),
+      ],
+    });
+    const plan = world.plans.waitingFor(runId());
+    await world.claims.readWaiting(world.plans.named(plan.id));
+    world.plans.approve(plan.id, plan.revision);
+    await world.settled();
+    await proposeDone("auth", "errors", await accept("auth", "errors"), "Each way it can fail has its own sentence.");
+    await accept("mobile", "strings");
+    for (let i = 0; i < 2; i++) {
+      await world.wake();
+      await world.idle("mobile");
+    }
+    world.changed();
+  },
+  /** The reviewer's wake-up goes out, and it ends two turns without a verdict. */
+  unreviewed: async () => {
+    world.takes("docs", "queued");
+    for (let i = 0; i < 2; i++) {
+      await world.wake();
+      await world.idle("docs");
+    }
+    world.changed();
+  },
+  /** The review comes and asks for a change, while another session is in a turn in the worker's folder. */
+  "folder-busy": async () => {
+    await world.turn("mobile", Date.now(), null);
+    await review("errors", "changes-requested", "One case is missing.", [{ blocking: true, criterion: 0, text: "Nothing is said when the server can't be reached." }]);
+    await world.wake();
   },
   "messaging-off": async () => {
     world.messaging(false);

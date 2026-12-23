@@ -21,6 +21,7 @@ import {
   needs,
   notices,
   pageState,
+  stoppedAs,
   taskActs,
   taskState,
   turnsCounted,
@@ -401,8 +402,129 @@ test("wake-ups on the engine's answers: what waits and why, who each unsent even
     assert.deepEqual(s.sent, [posted("/api/v1/working-state/wakes", { action: "dismiss", wake: uncertain.wake })]);
     data = await s.page();
     assert.ok(!needs(data, null).some((n) => n.kind === "wake"), "a dismissed one is settled");
+    assert.deepEqual(wakeRows(data).find((r) => r.label === "Codex · Auth")?.value, "Not sent yet", "what still stands of it waits again, as its button says");
     const twice = await act({ to: "wakes", change: { action: "dismiss", wake: uncertain.wake } }, "");
     assert.ok(!twice.ok && /Only an uncertain wake-up can be dismissed/.test(twice.message));
+  } finally {
+    await s.world.stop();
+  }
+});
+
+test("a session that ends its turns without doing its part is asked once more, and then the task is the owner's, with who stopped at what", async () => {
+  const s = await started("stopped", (key) => [
+    planTask("reset", "Fix the reset email", { agent: key("auth"), reviewer: key("docs") }),
+    planTask("stay", "Keep people signed in", { agent: key("mobile"), reviewer: key("docs") }),
+  ]);
+  const twice = async (p: Player, task: string) => {
+    await s.world.idle(p);
+    assert.deepEqual(s.needsOf(await s.page(), task), [], `${p} is asked once more first`);
+    await s.world.idle(p);
+  };
+  try {
+    // An offer nobody answers.
+    await twice("mobile", "stay");
+    let data = await s.page();
+    assert.deepEqual([s.label(data, "stay"), s.needsOf(data, "stay")], ["Offer not answered", ["stopped"]]);
+    assert.deepEqual(stoppedAs(data, s.task(data, "stay"))?.talk, s.world.keyOf("mobile"));
+    // It answers after all: nothing is the owner's any more.
+    const stay = await s.accept("mobile", "stay");
+    assert.deepEqual(s.needsOf(await s.page(), "stay"), []);
+
+    // Work begun and left.
+    await twice("mobile", "stay");
+    data = await s.page();
+    assert.deepEqual([s.label(data, "stay"), s.needsOf(data, "stay")], ["Stopped before it was done", ["stopped"]]);
+    assert.ok(!taskActs(data, s.task(data, "stay")).some((a) => a.act === "offer-again"), "it is still held");
+    assert.deepEqual(await s.press(data, "stay", "end-claim"), [posted("/api/v1/working-state/claims", { action: "revoke", claim: stay })]);
+    assert.equal(s.label(await s.page(), "stay"), "Claim ended");
+
+    // A review nobody gives.
+    await s.propose("auth", "reset", await s.accept("auth", "reset"));
+    await twice("docs", "reset");
+    data = await s.page();
+    assert.deepEqual([s.label(data, "reset"), s.needsOf(data, "reset")], ["Not reviewed", ["stopped"]]);
+    const stopped = stoppedAs(data, s.task(data, "reset"));
+    assert.deepEqual([stopped?.talk, stopped?.settles], [s.world.keyOf("docs"), ["confirm"]]);
+    await s.review("reset", "changes-requested");
+    assert.equal(s.label(await s.page(), "reset"), "Changes requested");
+    await s.world.idle("auth");
+    await s.world.idle("auth");
+    data = await s.page();
+    assert.deepEqual([s.label(data, "reset"), s.needsOf(data, "reset")], ["Changes not made", ["stopped"]]);
+  } finally {
+    await s.world.stop();
+  }
+});
+
+test("a leader that ends its turns without a plan is the owner's to see, in place of the notice that says it is asked", async () => {
+  const s = await started("no-plan", one());
+  try {
+    s.world.runs.stop(s.run.id);
+    const run = s.world.runs.start(s.world.project, { goal: "Another goal.", leader: s.leader });
+    await s.world.idle("lead");
+    let data = await s.page();
+    assert.deepEqual([needs(data, null), notices(data).map((n) => n.id)], [[], ["needs-plan"]], "asked once more first");
+    await s.world.idle("lead");
+    data = await s.page();
+    assert.deepEqual(data.planStalled?.session, s.world.keyOf("lead"));
+    assert.deepEqual([needs(data, null).map((n) => n.kind), notices(data)], [["plan-stalled"], []]);
+    await s.world.propose("lead", { workstream: { create: { name: "More fixes", purpose: "" } }, tasks: [planTask("more", "Do more")] });
+    data = await s.page();
+    assert.deepEqual([data.run?.id, data.planStalled, needs(data, null).map((n) => n.kind)], [run.id, null, ["plan"]]);
+  } finally {
+    await s.world.stop();
+  }
+});
+
+test("an uncertain wake-up of a run that ended is the owner's to dismiss where it holds this run's", async () => {
+  const s = await started("earlier", one());
+  const uncertain = (data: TeamPageData) => needs(data, null).filter((n) => n.kind === "wake");
+  const again = async (goal: string, agent: Player) => {
+    s.world.runs.stop(s.world.runs.list(s.world.project).find((r) => r.state !== "ended")!.id);
+    const run = s.world.runs.start(s.world.project, { goal, leader: s.leader });
+    await s.world.propose("lead", {
+      workstream: { create: { name: goal, purpose: "" } },
+      tasks: [planTask("next", "Do the next thing", { agent: s.world.keyOf(agent), reviewer: s.world.keyOf("docs") })],
+    });
+    const plan = s.world.plans.waitingFor(run.id)!;
+    await s.world.claims.readWaiting(s.world.plans.named(plan.id));
+    s.world.plans.approve(plan.id, plan.revision);
+    await s.world.settled();
+    await s.world.wake();
+  };
+  try {
+    s.world.takes("auth", "uncertain");
+    await s.world.wake();
+    const [wake] = uncertain(await s.page());
+    assert.ok(wake?.kind === "wake");
+    s.world.takes("auth", "queued");
+    // Where it holds nothing of the run shown, the page doesn't ask about it.
+    await again("Other work", "mobile");
+    assert.deepEqual(uncertain(await s.page()), []);
+    await again("More work", "auth");
+    const row = async () => wakeRows(await s.page()).find((r) => r.label === "Codex · Auth")?.value;
+    assert.equal(await row(), "An earlier wake-up to this session hasn't settled");
+    const data = await s.page();
+    assert.deepEqual([uncertain(data), data.wakes!.some((w) => w.id === wake.wake)], [[wake].map((n) => ({ ...n, workstream: null })), false]);
+    assert.deepEqual(await act({ to: "wakes", change: { action: "dismiss", wake: wake.wake } }, ""), { ok: true });
+    await s.world.wake();
+    assert.deepEqual([uncertain(await s.page()), await row()], [[], "Sent, not read yet"]);
+  } finally {
+    await s.world.stop();
+  }
+});
+
+test("a wake-up that waits for another session's turn in the same folder names that session", async () => {
+  const s = await started("folder", one());
+  const auth = async () => wakeRows(await s.page()).find((r) => r.label === "Codex · Auth");
+  try {
+    const at = Date.now();
+    await s.world.turn("mobile", at, null);
+    await s.world.wake();
+    assert.deepEqual([(await auth())?.value, (await auth())?.tone], ["Codex · Mobile is in a turn in the same folder", "neutral"]);
+    await s.world.turn("mobile", at, "finished");
+    await s.world.wake();
+    assert.equal((await auth())?.value, "Sent, not read yet");
   } finally {
     await s.world.stop();
   }
@@ -469,6 +591,53 @@ test("a leader's event waits for a leader, a refusal by billing names only agent
   }
 });
 
+test("in a run led for one workstream, a reviewer with the role for the whole project can't review: the page says so instead of waiting for it", async () => {
+  const s = await started("lane", one());
+  try {
+    s.world.runs.stop(s.run.id);
+    const lane = s.world.streams.snapshot().workstreams.find((w) => w.name === "Login fixes")!.id;
+    const run = s.world.runs.start(s.world.project, { goal: "Tidy the lane.", leader: await s.world.scoped("lead", ROLE.lead, lane) });
+    await s.world.propose("lead", {
+      workstream: { existing: lane },
+      tasks: [planTask("tidy", "Tidy the form", { agent: s.world.keyOf("auth"), reviewer: s.world.keyOf("docs") })],
+    });
+    const plan = s.world.plans.waitingFor(run.id)!;
+    await s.world.claims.readWaiting(s.world.plans.named(plan.id));
+    s.world.plans.approve(plan.id, plan.revision);
+    await s.world.settled();
+    const tidy = (data: TeamPageData) => data.tasks.find((t) => t.key === "tidy")!;
+    const { offer } = (await s.world.call("auth", "list_tasks")).tasks.find((t: { id: string }) => t.id === onlyTask(s, run.id));
+    const { claim } = await s.world.call("auth", "claim_task", { task: onlyTask(s, run.id), offer: offer.id });
+    await s.world.call("auth", "report_progress", {
+      claim,
+      proposal: {
+        revision: s.world.state.task(onlyTask(s, run.id))!.revision,
+        evidence: [{ label: "Tests", ref: "tidy.test.ts" }],
+        report: {
+          revision: s.world.state.task(onlyTask(s, run.id))!.revision,
+          criteria: [0, 1].map((index) => ({ index, status: "met", evidence: [0] })),
+          summary: "Tidied.",
+        },
+      },
+    });
+    // The engine shows that reviewer nothing to review.
+    const listed = async () => (await s.world.call("docs", "list_tasks")).tasks.find((t: { id: string }) => t.id === onlyTask(s, run.id))?.review;
+    assert.equal(await listed(), undefined);
+    let data = await s.page();
+    assert.deepEqual([tidy(data).reviewerMay, taskState(data, tidy(data)).label], [false, "Yours to confirm"]);
+    assert.match(
+      whyYours(data, tidy(data)).join(" "),
+      /Docs and reviews hasn't the role to review in Login fixes.*Give it that role in the workstream's details/,
+    );
+    await s.world.scoped("docs", ROLE.review, lane);
+    assert.ok(await listed());
+    data = await s.page();
+    assert.deepEqual([tidy(data).reviewerMay, taskState(data, tidy(data)).label, needs(data, null)], [true, "In review", []]);
+  } finally {
+    await s.world.stop();
+  }
+});
+
 test("a run whose workstream the owner hid can't get a plan: the page says so with the control that shows it again, and a new run there is refused in words", async () => {
   const s = await started("hidden", one());
   try {
@@ -498,6 +667,11 @@ test("a run whose workstream the owner hid can't get a plan: the page says so wi
     await s.world.stop();
   }
 });
+
+/** The id of the one task of a run. */
+function onlyTask(s: Awaited<ReturnType<typeof started>>, run: string) {
+  return s.world.runs.tasks(run)[0].task;
+}
 
 // Held here so that a reason or a state the engine adds is given its words before this passes again.
 const everyReason: Record<NeedsOwnerReason, true> = {

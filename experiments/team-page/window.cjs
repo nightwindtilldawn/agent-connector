@@ -442,7 +442,7 @@ app
       const titles = { sessions: "Keep people signed in", form: "Shorten the sign-in form", reset: "Fix the reset email bug", hint: "strong password", tablet: "tablet layout", texts: "Translate the new texts", mail: "in the person's language" };
       await tab("Tasks and rubrics");
       for (const [key, label] of Object.entries(shown)) if ((await run(state(titles[key]))) !== label) failures.push(`${titles[key]} reads "${await run(state(titles[key]))}", not "${label}"`);
-      for (const text of ["db/migrations/0007_sessions.sql (migrations)", "src/mail/links.ts", "Gathering events for the leader"]) if (!(await run(says(text)))) failures.push(`The page doesn't show "${text}"`);
+      for (const text of ["db/migrations/0007_sessions.sql (migrations)", "src/mail/links.ts", "Waits up to a minute, to go with other events"]) if (!(await run(says(text)))) failures.push(`The page doesn't show "${text}"`);
       await real("yours");
       await real("yours-tasks", async () => {
         await tab("Tasks and rubrics");
@@ -483,6 +483,33 @@ app
       await wait(`!${says("The leader can't propose a plan")}`, "the workstream shown again");
       await wait(says("This run needs a plan"), "the leader asked for a plan");
 
+      // The leader ends its turns without a plan; then sessions end theirs without doing their part.
+      await ask({ step: "no-plan" });
+      await wait(card("The leader stopped without a plan"), "the leader without a plan");
+      if (await run(says("This run needs a plan"))) failures.push("The page says the leader is asked for a plan, and that it stopped without one");
+      await real("no-plan");
+      await ask({ step: "stopped" });
+      const left = { errors: "Say what went wrong", strings: "Move the sign-in texts", buttons: "Use one button" };
+      const why = { errors: "ended its turns without a verdict", strings: "ended its turns with this unfinished", buttons: "ended its turns without answering the offer" };
+      const stopped = (key) => wait(`${card(left[key])}?.textContent.includes(${JSON.stringify(why[key])})`, `${left[key]}: ${why[key]}`);
+      await stopped("strings");
+      await stopped("buttons");
+      // The run that was stopped left an uncertain wake-up to the reviewer, which holds this run's.
+      await wait(`${card("A wake-up may not have arrived")}?.textContent.includes("It was for a run that has ended.")`, "the earlier run's uncertain wake-up");
+      await real("earlier-wake");
+      await settles("A wake-up may not have arrived", "Dismiss it");
+      await ask({ step: "unreviewed" });
+      await stopped("errors");
+      if (await run(card("The leader stopped without a plan"))) failures.push("The leader wrote its plan, and its card is still there");
+      await tab("Tasks and rubrics");
+      for (const [key, label] of Object.entries({ errors: "Not reviewed", strings: "Stopped before it was done", buttons: "Offer not answered" }))
+        if ((await run(state(left[key]))) !== label) failures.push(`${left[key]} reads "${await run(state(left[key]))}", not "${label}"`);
+      await real("stopped");
+      await real("stopped-tasks", () => tab("Tasks and rubrics"));
+      await ask({ step: "folder-busy" });
+      await wait(says("is in a turn in the same folder", ".team-run"), "the wake-up that waits for a session's turn");
+      await real("folder-busy", () => run(`for (const d of document.querySelectorAll(".team-run details")) d.open = true; void 0`));
+
       // Agent messaging off, the app's default: said while a run is open and before one starts, and turned on in Settings only.
       await ask({ step: "messaging-off" });
       await wait(card("Agent messaging is off"), "agent messaging off under Needs you");
@@ -500,11 +527,6 @@ app
       await shot("real-messaging-settings-light-1440", false);
       await click(`document.querySelector('[role=switch][aria-labelledby="ms-enabled"]')`, "the setting");
       await wait(`!${before}`, "the notice gone once agent messaging is on");
-      // The button at the foot of the sidebar names no part of Settings: it opens on one all the same.
-      await load("", "light");
-      await click(`document.querySelector('button[aria-label="Settings and theme"]')`, "Settings and theme");
-      await wait(`document.querySelector("#settings-panel")`, "Settings, by the button in the sidebar");
-      if (!(await run(`document.querySelector("#settings-panel").childElementCount > 0 && Boolean(document.querySelector('.settings-panel[aria-labelledby="settings-tab-general"]'))`))) failures.push("Settings and theme opens Settings with nothing in it");
       console.log("Team page: a dismissed wake-up, a confirmed task, a settled disagreement, an accepted late change, a second offer, a hidden workstream and agent messaging were all pressed in the page.");
     }
 

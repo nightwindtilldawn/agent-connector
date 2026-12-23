@@ -554,11 +554,21 @@ function Conversation({ data, filter, seeTask }: { data: TeamPageData; filter: F
  * what it was drawn for: a newer proposal, mark, claim or revision gets a new one. `lead`: the first settles what the
  * owner is shown the task for, so it stands out. In a task's own row every one of them is only something they can do.
  */
-function TaskActs({ acts, at, lead, send, control, outcome, children }: Shared & { acts: TaskAct[]; at: string; lead?: true; children?: ReactNode }) {
+function TaskActs({
+  acts,
+  at,
+  lead,
+  first,
+  send,
+  control,
+  outcome,
+  children,
+}: Shared & { acts: TaskAct[]; at: string; lead?: boolean; first?: ReactNode; children?: ReactNode }) {
   const id = (a: TaskAct) => `${at}:${a.act}`;
   return (
     <>
       <Actions>
+        {first}
         {acts.map((a, i) =>
           a.question ? (
             <Confirm
@@ -823,6 +833,24 @@ function NeedCard({
       </Card>
     );
   }
+  if (need.kind === "plan-stalled")
+    return (
+      <Card title="The leader stopped without a plan" status={<Badge tone="warning">No plan</Badge>}>
+        <CardHelp>
+          {sessionName(data, need.session)} was asked twice and ended its turns without one. Ask it in its own conversation, or choose another leader.
+        </CardHelp>
+        <Actions>
+          {openSession && (
+            <Button size="sm" variant="primary" onClick={() => openSession(need.session)}>
+              Open the leader's conversation
+            </Button>
+          )}
+          <Button size="sm" onClick={seeLeader}>
+            Choose another leader
+          </Button>
+        </Actions>
+      </Card>
+    );
   if (need.kind === "leading") {
     const again = data.leader && leaderChange(data, data.leader.session);
     return (
@@ -903,21 +931,23 @@ function NeedCard({
     );
   }
   if (need.kind === "wake") {
-    const w = (data.wakes ?? []).find((x) => x.id === need.wake);
+    const earlier = data.earlierWakes.find((x) => x.id === need.wake);
+    const w = earlier ?? (data.wakes ?? []).find((x) => x.id === need.wake);
     if (!w) return null;
     return (
       <Card title="A wake-up may not have arrived" status={<Badge tone="warning">Uncertain</Badge>}>
         <CardHelp>
-          {where} · To {sessionName(data, w.recipient)}, {wakeFor(w)}
+          {earlier ? "An earlier run" : where} · To {sessionName(data, w.recipient)}, {wakeFor(w)}
           {w.sentAt ? `, sent at ${clock(w.sentAt)}` : ""}.
         </CardHelp>
         <CardHelp>
-          Its session may be working on it. Until that session reads its tasks, or you dismiss this one, later wake-ups to it wait. Dismissing it sends a new
-          one for whatever still needs that session, and that counts as another turn.
+          {earlier
+            ? "It was for a run that has ended. Until that session reads its tasks, or you dismiss this one, this run's wake-ups to it wait."
+            : "Its session may be working on it. Until that session reads its tasks, or you dismiss this one, later wake-ups to it wait. Dismissing it sends a new one for whatever still needs that session, and that counts as another turn."}
         </CardHelp>
         <Actions>
           <Button size="sm" variant="primary" {...control(need.id)} onClick={() => send(need.id, { to: "wakes", change: { action: "dismiss", wake: w.id } })}>
-            Dismiss, and wake it again if needed
+            {earlier ? "Dismiss it" : "Dismiss, and wake it again if needed"}
           </Button>
           {openSession && (
             <Button size="sm" onClick={() => openSession(w.recipient)}>
@@ -977,17 +1007,21 @@ function NeedCard({
         <Actions>{plan || view}</Actions>
       </Card>
     );
-  const holder = task.holder;
-  const talk = holder && openSession && (
-    <Button size="sm" onClick={() => openSession(holder)}>
-      Open its worker's conversation
-    </Button>
-  );
+  const talk = (session: string | null, lead?: true) =>
+    session &&
+    openSession && (
+      <Button size="sm" variant={lead ? "primary" : "secondary"} onClick={() => openSession(session)}>
+        {session === task.reviewer && session !== task.holder ? "Open its reviewer's conversation" : "Open its worker's conversation"}
+      </Button>
+    );
+  const stopped = need.kind === "stopped" ? stoppedAs(data, task) : null;
+  // Where a session stopped, asking it comes before what the owner can do instead.
+  const ask = talk(stopped?.talk ?? null, true);
   const needing = workOf(data, task)?.proposal?.confirmNeeds;
   const said = {
-    disagreement: { badge: "Disagreement", text: needsOwner("disagreement"), reasons: [], settles: ["clear-mark"], more: talk },
+    disagreement: { badge: "Disagreement", text: needsOwner("disagreement"), reasons: [], settles: ["clear-mark"], more: talk(task.holder) },
     unassignable: { badge: "Not offered", text: needsOwner("unassignable"), reasons: [], settles: ["offer-again"], more: null },
-    stopped: { badge: "Stopped", text: stoppedAs(data, task)?.says ?? "", reasons: [], settles: ["offer-again"], more: null },
+    stopped: { badge: "Stopped", text: stopped?.says ?? "", reasons: [], settles: stopped?.settles ?? [], more: null },
     late: { badge: "Changed late", text: needsOwner("late-change"), reasons: foundLines(data, task), settles: ["clear-mark"], more: null },
     confirm: {
       badge: "Yours to confirm",
@@ -1010,7 +1044,7 @@ function NeedCard({
         </ul>
       )}
       {need.kind === "confirm" && needing && <FieldMessage tone="info">{`Confirming needs ${confirmationNeed(needing)}. You can still decline.`}</FieldMessage>}
-      <TaskActs {...shared} lead acts={acts(...said.settles)} at={need.id}>
+      <TaskActs {...shared} lead={!ask} first={ask} acts={acts(...said.settles)} at={need.id}>
         {said.more}
         {view}
         {plan}

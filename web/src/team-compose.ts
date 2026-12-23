@@ -186,6 +186,7 @@ export function composeTeam(answers: TeamAnswers, context: TeamContext, now = Da
   const tasks = (run?.tasks ?? []).map((rt): TeamTask => {
     const t = byId.get(rt.task);
     const verdict = t?.proposal ? countingVerdict(t.proposal.reviews)?.review?.verdict : undefined;
+    const part = board.roleScopes?.tasks.find((p) => p.task === rt.task);
     return {
       id: rt.task,
       key: rt.key,
@@ -200,10 +201,13 @@ export function composeTeam(answers: TeamAnswers, context: TeamContext, now = Da
       agent: rt.agent,
       reviewer: rt.reviewer,
       holder: t?.claim?.holder ?? null,
+      part: part?.scope ?? null,
+      // A role reaches the tasks of its own part and no other, as the engine reads it: one for the whole project
+      // doesn't reach a workstream's, and none reaches a part that is suspended or whose folder changed.
       reviewerMay:
         rt.reviewer === null
           ? null
-          : live.some(({ d, scope }) => d.session === rt.reviewer && grants(d, REVIEW) && (scope === null || scope === streamOf(rt.task))),
+          : part?.verified !== false && live.some(({ d, scope }) => d.session === rt.reviewer && grants(d, REVIEW) && scope === (part?.scope ?? null)),
       needsOwner: rt.needsOwner,
       disagreement: rt.needsOwner.includes("disagreement") || (!ruled.has(rt.task) && !!t?.reviewDisagreement),
       criteria: t ? criteriaOf(t) : [],
@@ -279,7 +283,7 @@ export function composeTeam(answers: TeamAnswers, context: TeamContext, now = Da
   for (const t of tasks) for (const s of [t.agent, t.reviewer, t.holder]) if (s) named.add(s);
   for (const e of conversation) for (const s of ["session" in e && e.session, "to" in e && e.to, "of" in e && e.of]) if (s) named.add(s);
   for (const l of loops) for (const s of l.steps) if (s.session) named.add(s.session);
-  for (const w of answers.wakes?.wakes ?? []) named.add(w.recipient);
+  for (const w of answers.wakes?.wakes ?? []) for (const s of [w.recipient, w.heldBy]) if (s) named.add(s);
   for (const u of answers.wakes?.unsent ?? []) if (u.recipient) named.add(u.recipient);
   for (const w of run?.work ?? [])
     for (const s of [w.offer?.to, w.claim?.session, ...w.found.map((f) => f.session), ...(w.late ?? []).map((l) => l.session)]) if (s) named.add(s);
@@ -303,6 +307,11 @@ export function composeTeam(answers: TeamAnswers, context: TeamContext, now = Da
   });
 
   // Whose deliveries matter here: the open run's sessions, or without one those that could be in the next.
+  // Whoever something of this run waits to be sent to: an earlier run's uncertain wake-up to one of them holds it.
+  const held = new Set([
+    ...(answers.wakes?.wakes ?? []).filter((w) => w.state === "waiting").map((w) => w.recipient),
+    ...(answers.wakes?.unsent ?? []).flatMap((u) => u.recipient ?? []),
+  ]);
   const agents = new Set((open ? [...inRun] : (answers.candidates ?? []).map((c) => c.session)).map((key) => sessions.find((s) => s.session === key)?.agent));
 
   return {
@@ -314,6 +323,7 @@ export function composeTeam(answers: TeamAnswers, context: TeamContext, now = Da
     run,
     runScope: open && run.leaderScope !== undefined ? { workstream: run.leaderScope } : null,
     planBlocked: (open && run.planBlocked?.message) || null,
+    planStalled: (open && run.planStalled) || null,
     leader,
     leaders: leading.filter((l) => l.leads).sort((a, b) => Number(a.scope !== null) - Number(b.scope !== null)),
     roles: { lead: role(LEAD), review: role(REVIEW) },
@@ -338,6 +348,7 @@ export function composeTeam(answers: TeamAnswers, context: TeamContext, now = Da
       .filter((r) => open && inRun.has(r.session)),
     taskStates: !run ? {} : run.work ? Object.fromEntries(run.work.map((w) => [w.task, w])) : null,
     wakes: answers.wakes?.wakes ?? null,
+    earlierWakes: answers.projectWakes.filter((w) => w.run !== run?.id && w.state === "uncertain" && w.settledAt === null && held.has(w.recipient)),
     unsent: answers.wakes?.unsent ?? [],
     messaging: answers.messaging,
     turns: run ? (run.turns ?? null) : [],

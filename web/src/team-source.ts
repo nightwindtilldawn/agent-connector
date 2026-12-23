@@ -73,9 +73,10 @@ export async function loadTeam(project: string, signal?: AbortSignal, search?: s
     // The one that hasn't ended, or the newest: the page shows how the last run went until another starts.
     const run = runs.runs.find((r) => r.state !== "ended") ?? runs.runs[0];
     const led = [...new Set((run?.leaders ?? []).flatMap((l) => l.session ?? []))];
-    const [plans, wakes, talks] = await Promise.all([
+    const [plans, wakes, all, talks] = await Promise.all([
       run ? api.teamPlans(run.id, signal) : null,
       built(api.teamWakes(run ? { run: run.id } : { project }, signal)),
+      run && run.state !== "ended" ? built(api.teamWakes({ project }, signal)) : null,
       Promise.all(led.map(async (session) => [session, await optional(talkOf(session, signal), signal)] as const)),
     ]);
     return {
@@ -84,6 +85,7 @@ export async function loadTeam(project: string, signal?: AbortSignal, search?: s
         runs,
         plans,
         wakes,
+        projectWakes: all?.wakes ?? [],
         messaging: policy?.policy.enabled ?? null,
         workstreams: streams.workstreams,
         candidates: candidates?.candidates ?? null,

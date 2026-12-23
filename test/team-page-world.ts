@@ -376,8 +376,8 @@ export function teamWorld(dir: string, server: { port: number; webDir: string; w
       await claims.applyScope(claims.previewScope({ project, kind: "remove", scope: workstream, designation }).token);
     },
     /**
-     * A turn of a session, as the turn records hold it. `ended` null is one still running. With `files`, what it
-     * changed was measured in full.
+     * A turn of a session, as the turn records hold it. `ended` null is one still running: the same turn given again
+     * with an ending ends it. With `files`, what it changed was measured in full.
      */
     async turn(p: Player, startedAt: number, ended: string | null, files?: Array<{ path: string; status: string }>) {
       const endedAt = ended ? Math.max(startedAt, Date.now()) : null;
@@ -388,6 +388,16 @@ export function teamWorld(dir: string, server: { port: number; webDir: string; w
               .run(keyOf(p), startedAt, endedAt, JSON.stringify(files.map((f) => ({ ...f, attributed: true })))).lastInsertRowid,
           )
         : null;
+      const closed = db
+        .prepare(
+          "UPDATE turn_records SET ended_at = ?, ended = ?, closed_by = 'log' WHERE session = ? AND started_at = ? AND ended_at IS NULL AND ? IS NOT NULL",
+        )
+        .run(endedAt, ended, keyOf(p), startedAt, ended).changes;
+      if (closed) {
+        claims.turnsChanged();
+        await claims.teamSettled();
+        return changed();
+      }
       db.prepare("INSERT INTO turn_records(session, started_at, ended_at, ended, closed_by, changes, changes_id) VALUES (?, ?, ?, ?, ?, ?, ?)").run(
         keyOf(p),
         startedAt,
@@ -400,6 +410,14 @@ export function teamWorld(dir: string, server: { port: number; webDir: string; w
       claims.turnsChanged();
       await claims.teamSettled();
       changed();
+    },
+    /** A turn in which the session reads its tasks and does nothing about them. */
+    async idle(p: Player) {
+      // What it did before is before this turn, not in the same millisecond.
+      await new Promise((done) => setTimeout(done, 5));
+      const at = Date.now();
+      await call(p, "list_tasks");
+      await this.turn(p, at, "finished", []);
     },
     /** The engine's housekeeping, as it runs once a minute. */
     async housekeeping() {

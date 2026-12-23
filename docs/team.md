@@ -727,20 +727,26 @@ A task is under "Needs you" when the engine does nothing more with it by itself.
 | It changed after approval | "Approve as it now stands", at the revision shown |
 | Its offer or claim ended | "Offer it again", or name another session in the task |
 | Nobody took it | Name a session in the task |
+| Its session was told twice and ended both turns without answering the offer, doing the work or making the changes a review asked for | "Open its worker's conversation" and ask it there. Or "End its claim" and name another session |
+| Its reviewer was told twice and ended both turns without a verdict | "Open its reviewer's conversation", name another reviewer, or "Confirm it's done" |
 | Its session couldn't be offered it | Open that session and "Offer it again", or name another |
 | Its work needs the owner: the plan or the owner said so, a sensitive or unassessed change, a verdict that is advice only, no reviewer, a reviewer without the role, or a criterion not reported as met | "Confirm it's done" or "Decline it". Where a mark is the reason, "Let its review complete it" clears it |
 | Two reviews in a row asked for changes | "Let them go on", after settling it with them |
 | A turn was recorded after it was completed | "Accept the change" |
 
+A session that works on the run again takes such a task off the list by itself: the engine ends the entry.
+
+A leader that was asked for a plan twice and wrote none (`runs[].planStalled`) is also under "Needs you", with its conversation and the choice of another leader. The page then no longer says that the leader is asked for one.
+
 Clearing a mark sends back the mark the page showed. The engine refuses it when more was found since. Decline and "End its claim" ask first.
 
-A reviewer that is named and can't review is one reason the engine doesn't list: the page works it out from the project's roles. The same goes for an approved proposal with a criterion its worker didn't report as met.
+A reviewer that is named and can't review is one reason the engine doesn't list: the page works it out from the live roles and the part of the project the task belongs to. In a run led for one workstream, the tasks belong to that workstream, so its reviewer needs the role there. A role for the whole project doesn't reach them. The same goes for an approved proposal with a criterion its worker didn't report as met.
 
 ### Wake-ups and agent messaging
 
-"Wake-ups" in Run status lists each one that waits with why, each that was sent and not read, the last unanswered one of each session, and each event no wake-up stands for yet, with the session it is for. What only the owner can lift is marked. A hold or a reason the page has no words for still says that it waits.
+"Wake-ups" in Run status lists each one that waits with why, each that was sent and not read, the last unanswered one of each session, and each event no wake-up stands for yet, with the session it is for. What only the owner can lift is marked. A wake-up that waits for another session's turn in the same folder names that session (`heldBy`). A hold or a reason the page has no words for still says that it waits.
 
-An uncertain wake-up is under "Needs you" until the owner dismisses it or its session reads its tasks.
+An uncertain wake-up is under "Needs you" until the owner dismisses it or its session reads its tasks. Dismissing it raises what still stands again. A session gets one wake-up at a time, whichever run it is for, so an uncertain one of a run that has ended can hold the open run's. The page then shows that one as well (`earlierWakes`), to be dismissed.
 
 While agent messaging is off, the app's default, the engine sends nothing for a run. The page says so in the form that starts a run and under "Needs you" while one is open. Both open Settings at Messaging. The page never turns it on.
 
