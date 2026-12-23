@@ -17,7 +17,7 @@
 import { channelDelivery, channelReplies } from "../channel-delivery.ts";
 import { claudeToolName } from "../../relay/names.ts";
 import { PROJECT_MEMORY_TOOLS } from "../agent-tools.ts";
-import { claudeSessionsVerified, type ClaudeProcess, type ClaudeSessionsView } from "../../live.ts";
+import { claudeFolderNow, claudeSessionsVerified, type ClaudeProcess, type ClaudeSessionsView } from "../../live.ts";
 import type { TurnEvidence } from "../../turn-records.ts";
 import { HELD_AFTER_STOP_NOTE, type ClaudeChannel } from "../../claude-channel.ts";
 import type { AgentIntegration, CallContext, Delivery, IdentityResolver, Interrupt, Resolution, SessionSource, Unavailable } from "../integration.ts";
@@ -172,8 +172,11 @@ export function claudeIdentity(deps: ClaudeIdentityDeps = {}): IdentityResolver 
 }
 
 /** Claude Code's sessions: every session is visible; a live one is in Claude Code's registry with its process running. */
-export function claudeSessions(sessions: ClaudeSessionsSource = () => claudeSessionsVerified()): SessionSource {
+export function claudeSessions(given?: ClaudeSessionsSource): SessionSource {
+  const sessions: ClaudeSessionsSource = given ?? (() => claudeSessionsVerified());
   return {
+    // From the registry itself, which `eligibility` reads too before it waits for each process's evidence.
+    ...(given ? {} : { folderNow: claudeFolderNow }),
     async eligibility(sessionId, anchor) {
       const view = await viewOf(sessions);
       const p = view.live.get(sessionId);

@@ -875,6 +875,13 @@ test("Codex's session source: the session list's visibility rules, and open now;
   assert.ok(!sessions.eligibility("00000000-0000-4000-8000-0000000000ff").ok, "unknown to the ledger");
   open.delete(T1);
   assert.match((sessions.eligibility(T1) as { reason: string }).reason, /isn't open/);
+  // The folder it works in now, for the last look before a handoff: the ledger's, also through the hierarchy's guard.
+  const { guardSessions } = await import("../src/session-hierarchy.ts");
+  const guarded = guardSessions("codex", sessions, () => undefined);
+  assert.equal(guarded.folderNow!(T1), ok.session.workspace);
+  db.prepare("UPDATE sessions SET cwd = ? WHERE key = ?").run("C:\\moved", `codex:${T1}`);
+  assert.deepEqual([sessions.folderNow(T1), guarded.folderNow!(T1)], ["C:\\moved", "C:\\moved"]);
+  assert.equal(sessions.folderNow("00000000-0000-4000-8000-0000000000ff"), undefined, "unknown to the ledger");
   // An imported copy is hidden until it's used in Codex; archived and reviewer threads always are.
   const imported = new Set([T1]);
   assert.equal(codexThreadHidden(T1, null, false, imported), true);

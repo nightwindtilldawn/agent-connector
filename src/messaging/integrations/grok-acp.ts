@@ -911,7 +911,7 @@ async function connect(options: GrokOptions, offline: boolean): Promise<{ integr
       // Retain the reply until the check settles. One-shot grants never qualify.
       return premiumReason === undefined || (typeof premiumReason === "string" && latestCheck !== undefined);
     },
-    async dispatch(id, message) {
+    async dispatch(id, message, opts) {
       if (offline) return { state: "refused", reason: HOSTED_BLOCK };
       if (!matches(id)) return { state: "refused", reason: CLOSED };
       if (active) return { state: "refused", reason: BUSY };
@@ -942,13 +942,16 @@ async function connect(options: GrokOptions, offline: boolean): Promise<{ integr
             accepted.text === check.text
               ? refusal(check, accepted)
               : PREPAID_REASON;
-          if (!reason && live()) {
-            usedConfirmation = true;
-            active.ownerWaitUntil = check.expiresAt;
-            active.until = Math.min(active.until, check.expiresAt);
-            armWindow(active.until);
-          }
         } else reason = check;
+        // The engine's last look, after this delivery's only wait and before the owner's one-time confirmation is
+        // spent: a pause set during the usage check stops the message. Nothing is awaited from here to the prompt.
+        if (!reason && live()) reason = opts.lastLook?.();
+        if (typeof check === "object" && !reason && live()) {
+          usedConfirmation = true;
+          active.ownerWaitUntil = check.expiresAt;
+          active.until = Math.min(active.until, check.expiresAt);
+          armWindow(active.until);
+        }
         if (reason || !live()) {
           clearTimeout(windowTimer);
           active = undefined;
