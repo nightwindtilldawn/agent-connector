@@ -21,9 +21,10 @@ import { runTaskOf, TeamRuns } from "../src/team-runs.ts";
 import { type AgentCaller, type AgentTask, OVERSEE_LIMITS, WorkClaims } from "../src/working-claims.ts";
 import { ClaimError } from "../src/working-errors.ts";
 import { workingStateTools } from "../src/working-claims-tools.ts";
+import { REPORT_LIMITS, storedCompletionReport, storedProgressReport } from "../src/working-reports.ts";
 import { waitingLoops } from "../src/working-loops.ts";
 import { actionTrust, roleTemplate, teamAction } from "../src/working-roles.ts";
-import { WorkingState } from "../src/working-state.ts";
+import { TASK_LIMITS, WorkingState } from "../src/working-state.ts";
 import { freePort, WORKBENCH_INSTANCE, WORKBENCH_KEY, wb } from "./workbench-client.ts";
 
 const P = "C:\\work\\project";
@@ -174,6 +175,18 @@ function scopes(s: ReturnType<typeof setup>) {
     return made.designation;
   };
   return { apply, grant };
+}
+
+/**
+ * A report of exactly this many bytes as it is stored, filled out by the text given to `of`. That text is two bytes a
+ * character, so a report over the limit in bytes is still within it in characters.
+ */
+function sizedReport(bytes: number, of: (text: string) => object): string {
+  const room = bytes - Buffer.byteLength(JSON.stringify(of("")));
+  const json = JSON.stringify(of("é".repeat(Math.floor(room / 2)) + "x".repeat(room % 2)));
+  assert.equal(Buffer.byteLength(json), bytes);
+  assert.ok(json.length < REPORT_LIMITS.bytes);
+  return json;
 }
 
 /** Ids that differ between two ledgers, replaced so two answers can be compared word for word. */
@@ -560,8 +573,9 @@ test("a task completed in the run stays one of its tasks, and the leader keeps i
   s.turn("claude:w1", 2_000_000, "finished");
   const proposal = s.propose("w1", a, "a");
   assert.equal(s.claims.decideProposal(proposal, true).state, "confirmed");
-  // Completing records the revision it produced; until the completing milestone calls that itself, the owner's
-  // approval of the task as it stands does.
+  // Milestone 5 makes this step unnecessary: every completed task goes through a hook there that calls
+  // `TeamRuns.taskCompleted`, which records the revision the completion produced as the run's. On this milestone
+  // nothing calls it, so the owner's approval of the task as it stands does that here.
   s.runs.approveTask("a", s.ws.task("a")!.revision);
   assert.equal(s.runs.run(run.id)?.state, "running", "the other task isn't done");
   const seen = s.listed(s.caller("lead"), "a");
@@ -894,16 +908,55 @@ test("reports are bounded: a long note is cut, and marked as cut", async () => {
   s.report("w1", { claim: a, note: "Stuck.", report: { revision: 1, summary: "Stuck.", criteria: [] }, progress: "blocked", blocker: "Short reason." });
   assert.equal(s.listed(s.caller("lead"), "a").overseen?.agentReported?.latestReport?.report.summary, "Stuck.");
   s.db.prepare("UPDATE work_claims SET blocker = ? WHERE id = ?").run("b".repeat(5_000), a);
-  s.db
-    .prepare(
-      "INSERT INTO work_claim_notes(claim, seq, at, text, progress, blocker, report, blocked_on) SELECT ?, max(seq) + 1, max(at) + 1, 'Stuck.', NULL, NULL, ?, NULL FROM work_claim_notes",
-    )
-    .run(a, JSON.stringify({ schema: "report/1", kind: "progress", revision: 1, summary: "Stuck.", criteria: [], next: "n".repeat(20_000) }));
-  const bounded = s.listed(s.caller("lead"), "a").overseen?.agentReported;
-  assert.deepEqual([bounded?.blocker?.length, bounded?.blockerTruncated], [500, true]);
-  // The latest report is the oversized one, so none is shown: an earlier report isn't passed off as the latest.
-  assert.deepEqual([bounded?.latestNote?.text, bounded?.latestReport], ["Stuck.", undefined]);
+  const progressOf = (bytes: number) => {
+    const json = sizedReport(bytes, (text) => ({ schema: "report/1", revision: 1, summary: "Stuck.", next: text }));
+    assert.ok(storedProgressReport(json), "nothing but its size is wrong with it");
+    return json;
+  };
+  const store = (report: string) =>
+    s.db
+      .prepare(
+        "INSERT INTO work_claim_notes(claim, seq, at, text, progress, blocker, report, blocked_on) SELECT ?, max(seq) + 1, max(at) + 1, 'Stuck.', NULL, NULL, ?, NULL FROM work_claim_notes",
+      )
+      .run(a, report);
+  const seen = () => s.listed(s.caller("lead"), "a").overseen?.agentReported;
+  // The largest report there may be is shown whole.
+  const largest = progressOf(REPORT_LIMITS.bytes);
+  store(largest);
+  assert.deepEqual(seen()?.latestReport?.report, JSON.parse(largest));
+  assert.deepEqual([seen()?.blocker?.length, seen()?.blockerTruncated], [500, true]);
+  // One byte more and it isn't. Nor is an earlier report passed off as the latest.
+  store(progressOf(REPORT_LIMITS.bytes + 1));
+  assert.deepEqual([seen()?.latestNote?.text, seen()?.latestReport], ["Stuck.", undefined]);
   assert.ok(JSON.stringify(s.claims.view(s.caller("lead"))).length < 6_000, "the whole answer stays small");
+});
+
+test("a stored completion proposal is bounded where the leader reads it, waiting or confirmed: a report over the limit is left out, and evidence past the limit too", async () => {
+  const links = Array.from({ length: TASK_LIMITS.evidence + 5 }, (_, i) => ({ label: `Link ${i}`, ref: `#${i}` }));
+  for (const bytes of [REPORT_LIMITS.bytes, REPORT_LIMITS.bytes + 1]) {
+    const s = setup();
+    s.open();
+    s.tasks("a", "b");
+    s.run(await s.designate("lead", TEAM_LEADER), "a", "b");
+    const criteria = [0, 1].map((index) => ({ index, status: "met", evidence: [0] }));
+    const report = sizedReport(bytes, (text) => ({ schema: "report/1", revision: 1, criteria, limitations: text }));
+    assert.ok(storedCompletionReport(report), "nothing but its size is wrong with it");
+    const store = (session: string, task: string, evidence: unknown[]) =>
+      s.db
+        .prepare("INSERT INTO work_proposals(id, claim, task, revision, evidence, state, at, report) VALUES (?, ?, ?, 1, ?, 'pending', 1, ?)")
+        .run(`stored-${task}`, s.claim(session, task), task, JSON.stringify(evidence), report);
+    const shown = (task: string) => {
+      const c = s.listed(s.caller("lead"), task).overseen?.agentReported?.completion;
+      return [c?.proposal, c?.state, c?.evidence, c?.report];
+    };
+    const expected = bytes > REPORT_LIMITS.bytes ? null : (JSON.parse(report) as unknown);
+    store("w1", "a", links);
+    assert.deepEqual(shown("a"), ["stored-a", "pending", links.slice(0, TASK_LIMITS.evidence), expected], `${bytes} bytes, waiting`);
+    store("w2", "b", EVIDENCE);
+    assert.equal(s.claims.decideProposal("stored-b", true).state, "confirmed");
+    s.runs.approveTask("b", s.ws.task("b")!.revision);
+    assert.deepEqual(shown("b"), ["stored-b", "confirmed", EVIDENCE, expected], `${bytes} bytes, confirmed`);
+  }
 });
 
 test("a leader for one workstream sees nothing of another workstream's tasks, and a task moved out of its scope leaves the view", async () => {
@@ -1182,9 +1235,9 @@ test("the leader is shown a completion only when it completed the task in the ru
   // Another project, with Team off.
   s.claims.setSettings(Q, { mode: "allow", team: "off", limits: { writesPerMinute: 600 } });
   s.inQ.add("q1");
-  s.tasks("a", "b", "c", "keep");
+  s.tasks("a", "b", "c", "moved", "other", "keep");
   const leader = await s.designate("lead", TEAM_LEADER);
-  const run = s.run(leader, "a", "b", "keep");
+  const run = s.run(leader, "a", "b", "moved", "other", "keep");
   const seen = (task: string) => s.listed(s.caller("lead"), task);
   const approve = (task: string) => s.runs.approveTask(task, s.ws.task(task)!.revision);
   const complete = (session: string, task: string) => {
@@ -1218,6 +1271,31 @@ test("the leader is shown a completion only when it completed the task in the ru
   s.amend("b", { status: "done" });
   approve("b");
   assert.deepEqual([seen("b").status, seen("b").overseen], ["done", { run: run.id }]);
+
+  // Completed in the run, then moved to the other project and back while it stayed done: it wasn't in this project at
+  // every revision since, so its completion isn't shown, though it was made here.
+  const moved = complete("w4", "moved");
+  approve("moved");
+  assert.equal(seen("moved").overseen?.agentReported?.completion?.proposal, moved);
+  s.amend("moved", { project: Q });
+  s.amend("moved", { project: P });
+  approve("moved");
+  assert.deepEqual([seen("moved").status, seen("moved").overseen], ["done", { run: run.id }]);
+
+  // A stored completion whose claim was the other project's, on a task that never left this one. The engine writes no
+  // such row; the claim's own project is what hides it.
+  s.db
+    .prepare(
+      `INSERT INTO work_claims(id, task, project, session, integration, principal, trust, basis, state, progress, acquired_at, renewed_at)
+       SELECT 'from-q', 'other', ?, 'claude:q1', integration, principal, trust, basis, 'active', 'in_progress', acquired_at, renewed_at FROM work_claims LIMIT 1`,
+    )
+    .run(Q);
+  s.db
+    .prepare("INSERT INTO work_proposals(id, claim, task, revision, evidence, state, at) VALUES ('from-q', 'from-q', 'other', 1, ?, 'pending', 1)")
+    .run(JSON.stringify(EVIDENCE));
+  assert.equal(s.claims.decideProposal("from-q", true).state, "confirmed");
+  approve("other");
+  assert.deepEqual([seen("other").status, seen("other").overseen], ["done", { run: run.id }]);
 
   // A task completed before it was one of the run's tasks: that completion is not the run's.
   const before = complete("w3", "c");
