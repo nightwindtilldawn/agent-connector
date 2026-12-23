@@ -1362,14 +1362,9 @@ export class WorkClaims {
     return {
       observed: (sessions) => this.lastObserved(sessions),
       counts: (trust, settings) => this.reviews.counts(trust, settings),
-      claiming: (session, settings, trust) => {
-        const full = refusedBy(() => this.sessionRoom(session, settings.limits));
-        if (full) return { refused: full.message, unsure: null };
-        // A claim that waits for the owner is a request, and needs room for one. Whether it would be depends on the trust.
-        const waits = this.claimsAtOnce(settings, trust ?? "routing") ? null : refusedBy(() => this.requestRoom(session, settings.limits));
-        const unsure = waits !== null && trust === null && this.claimsAtOnce(settings, "corroborated");
-        return { refused: unsure ? null : (waits?.message ?? null), unsure: unsure ? waits.message : null };
-      },
+      // Accepting the plan's offer makes the claim at once, at any trust and under Ask too: it asks the owner for
+      // nothing, so only the room for one more claim can stop it.
+      claiming: (session, settings) => refusedBy(() => this.sessionRoom(session, settings.limits))?.message ?? null,
       reviewing: (principal, trust, placed, project, scope) => {
         const caller: AgentCaller = { principal: { ...principal, trust: trust ?? "routing" }, integration: principal.agent, request: "" };
         const held = this.rows<DesignationRow>(
@@ -2443,6 +2438,13 @@ export class WorkClaims {
     this.settleDue(at);
     this.team.agentChanged(change, at);
     this.readSoon();
+  }
+
+  /** Inside the transaction in which the owner approved a run's task as it stands (TeamRunsDeps.approved). */
+  taskApproved(task: string) {
+    const at = this.clock();
+    this.settleDue(at);
+    this.team.approvedAsItStands(task, at);
   }
 
   /** Inside the transaction of another owner's act on a run (TeamRunsDeps.acted): a task approved as it stands, another leader. */

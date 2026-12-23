@@ -99,10 +99,9 @@ export function openDb(file: string, migrations?: Migration[]): Db {
  */
 const RUN_CLAIMS = `work_claims c JOIN team_run_tasks rt ON rt.task = c.task JOIN team_runs r ON r.id = rt.run AND r.state <> 'ended'
   JOIN work_tasks t ON t.id = rt.task`;
-/** Whether a session's record of the time from `from` to `to` overlaps a claim on a run's task that isn't finished. */
-const heldForRun = (table: string, from: string, to: string) => `EXISTS (SELECT 1 FROM ${RUN_CLAIMS}
-  WHERE c.session = ${table}.session AND json_extract(t.body, '$.status') NOT IN ('done', 'cancelled')
-    AND c.acquired_at <= ${table}.${to} AND (c.ended_at IS NULL OR c.ended_at >= ${table}.${from}))`;
+/** The turns of those claims whose task isn't finished, by the one rule that says which turns are a claim's (team_claim_turns, migration 43). */
+const HELD_TURNS = `SELECT v.turn FROM ${RUN_CLAIMS} JOIN team_claim_turns v ON v.claim = c.id
+  WHERE json_extract(t.body, '$.status') NOT IN ('done', 'cancelled')`;
 
 /**
  * The ledger's upkeep, at start and once a day: drops what turns changed
@@ -117,14 +116,15 @@ const heldForRun = (table: string, from: string, to: string) => `EXISTS (SELECT 
  */
 export function tidyLedger(db: Db, now = Date.now()): { removed: number; turns: number; logPages: number } {
   const removed = Number(
-    db.prepare(`DELETE FROM turn_changes WHERE end_at < ? AND NOT ${heldForRun("turn_changes", "turn_at", "end_at")}`).run(now - TURN_CHANGES_KEEP_MS).changes,
+    db
+      .prepare(
+        `DELETE FROM turn_changes WHERE end_at < ? AND id NOT IN (SELECT changes_id FROM turn_records WHERE changes_id IS NOT NULL AND id IN (${HELD_TURNS}))`,
+      )
+      .run(now - TURN_CHANGES_KEEP_MS).changes,
   );
   // Turn records go with them, by their end. One still open is left to src/turn-records.ts, which drops it only
   // once its log is read to its end: at startup this runs before the logs are read, and an end may be waiting there.
-  const turns = Number(
-    db.prepare(`DELETE FROM turn_records WHERE ended_at < ? AND NOT ${heldForRun("turn_records", "started_at", "ended_at")}`).run(now - TURN_CHANGES_KEEP_MS)
-      .changes,
-  );
+  const turns = Number(db.prepare(`DELETE FROM turn_records WHERE ended_at < ? AND id NOT IN (${HELD_TURNS})`).run(now - TURN_CHANGES_KEEP_MS).changes);
   // Marks kept because their record couldn't be written go too, a session's together and only once its newest is
   // that old: an older one may begin a turn that a newer one ends inside the time records are kept. Those of a session
   // that held a task of a run that hasn't ended stay: they are turns nobody has read yet, and dropping them would leave

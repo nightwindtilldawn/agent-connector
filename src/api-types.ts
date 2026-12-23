@@ -1662,10 +1662,12 @@ export interface TeamTaskView {
   /**
    * Why the owner is shown it, when something stopped: its offer or claim ended (`offer-declined`, `offer-expired`,
    * `claim-released`, ...), it couldn't be offered (`unassignable`), nobody is acting on it (`stalled`), its named
-   * reviewer's verdict doesn't count in this project (`advisory-review`), or it was completed and a turn that began
-   * before that was recorded afterwards (`late-change`). `last`: the last thing that happened to it, as a code. `id`
-   * names this listing: `offer-again` sends it back as `held`, so the owner answers what the page showed. Null for
-   * `advisory-review`, which nothing is stored for.
+   * reviewer's verdict doesn't count in this project (`advisory-review`), its proposal is approved and the rule can
+   * never complete it (`rule-cannot-complete`, with why in `last`), or it was completed and a turn that began before
+   * that was recorded afterwards (`late-change`). Or something the owner did keeps the run from going on or ending: an
+   * edit they haven't approved (`task-edited`), or the task set aside (`task-moved`, `task-cancelled`, `task-blocked`,
+   * `task-in_progress`). `last`: the last thing that happened to it, as a code. `id` names this listing: `offer-again`
+   * sends it back as `held`, so the owner answers what the page showed. Null for what is worked out when read.
    */
   listed: { id: string | null; reason: string; at: number; last: string | null } | null;
   /** The offer the engine made for the plan. */
@@ -1690,7 +1692,8 @@ export interface TeamTaskView {
   late: Array<{ session: string; turn: number; startedAt: number; files: Array<{ path: string; status: string }> | null }> | null;
   /**
    * What the owner can do now: `approve-task`, `confirm`, `decline`, `end-claim`, `name-worker`, `release`,
-   * `offer-again`, `name-reviewer`, `clear-mark`.
+   * `offer-again`, `name-reviewer`, `clear-mark`, and for a task set aside `edit-task` (open it again, or put it back
+   * in the project) and `stop-run`.
    */
   can: string[];
 }

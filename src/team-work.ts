@@ -825,6 +825,29 @@ export class TeamWork {
       .get(task) as ProposalRow | undefined;
   }
 
+  /**
+   * The owner approved a task as it now stands. While its revision waited nothing was raised about it, so everything
+   * that stands on it by now is raised: a proposal its named reviewer can take, changes a counting verdict asks its
+   * worker for, a claim reported blocked. Its offer is `advance`'s. A cause that was raised before is the same cause.
+   */
+  approvedAsItStands(task: string, at: number): void {
+    const t = teamTask(this.db, task);
+    const claim = this.activeClaim(task);
+    if (!t || !claim) return;
+    const p = this.pendingProposal(task);
+    if (p && t.reviewer && proposalReviewableBy(this.db, p.id, t.reviewer)) this.raise(t, "review-ready", p.id, t.reviewer, at);
+    const settings = this.host.settings(t.project);
+    const asked = this.counting(task, settings)
+      .filter((v) => v.state === "changes-requested" && changesRequestedStands(this.db, v.id, claim.session))
+      .at(-1);
+    if (asked) this.raise(t, "changes-requested", asked.id, claim.session, at);
+    if (claim.progress !== "blocked") return;
+    const note = this.db.prepare("SELECT max(seq) AS seq FROM work_claim_notes WHERE claim = ? AND progress = 'blocked'").get(claim.id) as {
+      seq: number | null;
+    };
+    if (note.seq !== null) this.raise(t, "task-blocked", `${claim.id}:${note.seq}`, null, at);
+  }
+
   /** A completion proposal was just made on a task: it is ready for the reviewer its plan names. */
   proposed(task: string, proposal: string, at: number): void {
     const t = teamTask(this.db, task);
@@ -862,6 +885,15 @@ export class TeamWork {
     return false;
   }
 
+  /** Every verdict on a task that counts under the project's trust setting, in the order the ledger recorded them. */
+  private counting(task: string, settings: ProjectWorkSettings): ReviewRow[] {
+    return (this.db.prepare("SELECT * FROM work_reviews WHERE task = ? AND verdict_seq IS NOT NULL").all(task) as unknown as ReviewRow[])
+      .filter((r) => this.host.reviews.counts(r.trust, settings))
+      .map((r) => ({ r, seq: this.host.reviews.verdictEvent(r.id) ?? 0 }))
+      .sort((a, b) => a.seq - b.seq)
+      .map(({ r }) => r);
+  }
+
   /**
    * Every time two counting verdicts in a row on one claim of the task each requested changes, over all the proposals
    * the claim made and at whatever revision each was given, in the order the ledger recorded them. Worked out from the
@@ -870,17 +902,13 @@ export class TeamWork {
    */
   private disagreements(task: string, settings: ProjectWorkSettings): Finding[] {
     const last = new Map<string, ReviewRow>();
-    return (this.db.prepare("SELECT * FROM work_reviews WHERE task = ? AND verdict_seq IS NOT NULL").all(task) as unknown as ReviewRow[])
-      .filter((r) => this.host.reviews.counts(r.trust, settings))
-      .map((r) => ({ r, seq: this.host.reviews.verdictEvent(r.id) ?? 0 }))
-      .sort((a, b) => a.seq - b.seq)
-      .flatMap(({ r }) => {
-        const before = last.get(r.claim);
-        last.set(r.claim, r);
-        return r.state !== "approved" && before && before.state !== "approved"
-          ? [{ key: `disagreement:${r.id}`, reason: "disagreement" as const, why: "changes-twice" as const, session: r.session, files: [] }]
-          : [];
-      });
+    return this.counting(task, settings).flatMap((r) => {
+      const before = last.get(r.claim);
+      last.set(r.claim, r);
+      return r.state !== "approved" && before && before.state !== "approved"
+        ? [{ key: `disagreement:${r.id}`, reason: "disagreement" as const, why: "changes-twice" as const, session: r.session, files: [] }]
+        : [];
+    });
   }
 
   /** The owner decided a plan (TeamPlans tells this in its transaction): a cause for the leader. What follows from it is `advance`'s. */
@@ -964,11 +992,10 @@ export class TeamWork {
     if (claim?.state !== "active") return { state: "none" };
     const settings = this.host.settings(t.project);
     if (task.dependencies.some((d) => this.host.task(d)?.status !== "done")) return { state: "waiting", why: "dependency-not-done" };
-    const report = storedCompletionReport(p.report);
-    if (!report) return { state: "owner", why: "needs-report" };
-    if (!this.everyMet(p, task)) return { state: "owner", why: "criterion-not-met" };
+    const never = this.ruleCannot(p, task, settings);
+    if (never) return { state: "owner", why: never };
     const needs = this.host.reviews.ruleNeeds(p, settings);
-    if (needs) return { state: needs === "needs-approving-review" || needs === "separation-unknown" ? "waiting" : "owner", why: needs };
+    if (needs) return { state: "waiting", why: needs };
     if (!this.host.covers(p.task)) return { state: "waiting", why: "scope-unavailable" };
     // Read from the plan itself, so the owner's own word there doesn't rest on the mark made from it.
     if (!t.needsOwner.includes("plan") && this.planLeaves(t) && !parsed<string[]>(this.work(t).accepted, []).includes("plan")) this.mark(t, "plan", at);
@@ -978,10 +1005,8 @@ export class TeamWork {
     if (t.needsOwner.length) return { state: "owner", why: t.needsOwner[0] };
     if (found.wait) {
       // A log that can't be read to its end: the proposal waits as long as a review may stay open, then it is the owner's.
-      const approvedAt = this.host.reviews
-        .standing(p.id)
-        .filter((v) => v.state === "approved")
-        .at(-1)?.verdict_at;
+      // From the verdict the completion stands on: one that doesn't count moves nothing.
+      const approvedAt = this.host.reviews.deciding(p, settings)?.verdict_at;
       if (found.wait === "history" && approvedAt != null && at - approvedAt >= settings.limits.reviewLapsesAfterMs) {
         this.record(t, [{ key: "history", reason: "unassessed", why: "log-unread", session: found.unread[0] ?? null, files: [] }], at);
         return { state: "owner", why: "unassessed" };
@@ -989,7 +1014,6 @@ export class TeamWork {
       return { state: "waiting", why: found.wait };
     }
     const evidence = evidenceWith(task, p.evidence);
-    if (evidence.length > TASK_LIMITS.evidence) return { state: "owner", why: "evidence-full" };
     const w = this.work(t);
     // A task the rule completed before, that the owner reopened: this assessment covers every claim there has been, so
     // it replaces what the earlier completion assessed.
@@ -997,6 +1021,18 @@ export class TeamWork {
     this.keep({ ...w, listed: null, listed_at: null, last: "completed", completed: JSON.stringify(completed), late: null }, at);
     this.host.confirm(p.id, evidence, TEAM_RULE, "team-rule", at);
     return { state: "completed", task: t.task };
+  }
+
+  /**
+   * Why the rule can never complete this proposal as things stand, or null: nothing any agent does to it, and no
+   * waiting, changes that. It is the owner's to confirm or decline, or the worker's to replace with another.
+   */
+  private ruleCannot(p: ProposalRow, task: TaskRecord, settings: ProjectWorkSettings): string | null {
+    if (!storedCompletionReport(p.report)) return "needs-report";
+    if (!this.everyMet(p, task)) return "criterion-not-met";
+    const needs = this.host.reviews.ruleNeeds(p, settings);
+    if (needs && needs !== "needs-approving-review" && needs !== "separation-unknown") return needs;
+    return evidenceWith(task, p.evidence).length > TASK_LIMITS.evidence ? "evidence-full" : null;
   }
 
   /**
@@ -1041,9 +1077,8 @@ export class TeamWork {
   }
 
   /**
-   * The change assessment of a task: every claim there has been on it, and for each every turn of its session
-   * that overlaps the time it held the claim. For the live one that is every turn there is since, whatever a clock
-   * says now. A session's history is current only if this step's own look found its log read to its end (`looked`).
+   * The change assessment of a task: every claim there has been on it, and for each every turn of its session that is
+   * the claim's by its times or by the order it was recorded in (turnsOf). A session's history is current only if this step's own look found its log read to its end (`looked`).
    *
    * `wait`: something isn't there yet (a log not read to its end, a turn still open, a measurement under way).
    * `findings`: what needs the owner. `unassessed`: a turn's changes weren't or can't be measured in full, a record of
@@ -1051,6 +1086,22 @@ export class TeamWork {
    * though its session's log is read through. `sensitive-change`: a turn changed a file the owner always decides
    * (src/team-sensitive.ts), or deleted one. Each turn's measured changes are final, so a finding is named by its turn.
    */
+  private turnsOf(claim: string) {
+    return this.db
+      .prepare(
+        `SELECT t.id, t.started_at AS startedAt, t.ended_at AS endedAt, t.ended, t.changes, t.changes_id AS changesId
+           FROM team_claim_turns v JOIN turn_records t ON t.id = v.turn WHERE v.claim = ? ORDER BY t.id`,
+      )
+      .all(claim) as unknown as Array<{
+      id: number;
+      startedAt: number;
+      endedAt: number | null;
+      ended: string | null;
+      changes: string;
+      changesId: number | null;
+    }>;
+  }
+
   private assess(
     task: string,
     looked: Looked,
@@ -1079,7 +1130,7 @@ export class TeamWork {
       if (gone) find(`gone:${c.id}:${gone}`, "unassessed", "records-gone", c.session);
       const back = gaps.length - gone;
       if (back) find(`clock:${c.id}:${back}`, "unassessed", "clock-set-back", c.session);
-      const during = turnsBetween(this.db, c.session, Number(c.acquired_at), c.state === "active" ? Number.MAX_SAFE_INTEGER : to);
+      const during = this.turnsOf(c.id);
       // No turn recorded for the time a session held the task: once its log is read through, that is a holder the
       // engine can say nothing about.
       if (!during.length && current) find(`claim:${c.id}`, "unassessed", "no-turns", c.session);
@@ -1221,7 +1272,8 @@ export class TeamWork {
       reviewer: string | null;
       needs_owner: string;
     }>;
-    const project = (this.db.prepare("SELECT project FROM team_runs WHERE id = ?").get(run) as { project: string } | undefined)?.project;
+    const { project, state } = (this.db.prepare("SELECT project, state FROM team_runs WHERE id = ?").get(run) ?? {}) as { project?: string; state?: string };
+    const running = state !== undefined && state !== "ended";
     const teamOff = !project || this.host.settings(project).team === "off";
     return rows.flatMap((row): TeamTaskView[] => {
       const task = this.host.task(row.task);
@@ -1254,13 +1306,25 @@ export class TeamWork {
       const confirmNeeds = pending && settings ? this.host.reviews.confirmationNeeds(pending, settings) : null;
       // A named reviewer whose verdict doesn't count here completes nothing: the owner is shown the task with what it can do.
       const advisory = !!pending && verdicts.length > 0 && !verdicts.some(counts);
-      const listed =
-        w.listed !== null
-          ? { id: this.heldId(row.task), reason: w.listed, at: Number(w.listed_at), last: w.last }
-          : advisory && task.status === "open"
-            ? { id: null, reason: "advisory-review", at: Number(verdicts.at(-1)?.verdict_at ?? 0), last: null }
-            : null;
+      const edited = !!t && !t.approved;
+      const now = (reason: string, at: number, last: string | null = null) => ({ id: null, reason, at, last });
+      // While the run hasn't ended, whatever keeps it from ending and is the owner's alone is listed, stored or not.
+      const listed = (): TeamTaskView["listed"] => {
+        if (w.listed !== null) return { id: this.heldId(row.task), reason: w.listed, at: Number(w.listed_at), last: w.last };
+        if (!running) return null;
+        if (!t) return now("task-moved", task.updatedAt);
+        if (task.status !== "open" && task.status !== "done") return now(`task-${task.status}`, task.updatedAt);
+        if (edited) return now("task-edited", task.updatedAt);
+        if (!pending || !settings || task.status !== "open") return null;
+        if (advisory) return now("advisory-review", Number(verdicts.at(-1)?.verdict_at ?? 0));
+        const verdict = this.host.reviews.deciding(pending, settings);
+        const never = verdict?.state === "approved" ? this.ruleCannot(pending, task, settings) : null;
+        return never ? now("rule-cannot-complete", Number(verdict?.verdict_at ?? 0), never) : null;
+      };
       const can: string[] = [];
+      // Set aside by the owner's own edit: nothing here goes on until it is open in the project again, or the run ends.
+      if (running && (!t || (task.status !== "open" && task.status !== "done"))) can.push("edit-task", "stop-run");
+      if (edited && task.status === "done") can.push("approve-task");
       if (t && task.status === "open") {
         if (!t.approved) can.push("approve-task");
         if (pending) can.push(...(confirmNeeds === null ? ["confirm"] : []), "decline");
@@ -1288,7 +1352,7 @@ export class TeamWork {
           found: parsed<Finding[]>(w.found, []).map(({ key: _key, ...f }) => f),
           phase: w.phase,
           queued: !!t?.approved && w.phase === "waiting" && !!row.agent && task.status === "open" && !live,
-          listed,
+          listed: listed(),
           offer: offer ? { id: offer.id, to: offer.session, state: offer.state, reason: offer.reason, expiresAt: offer.expires_at } : null,
           claim: claim ? { id: claim.id, session: claim.session, state: claim.state, progress: claim.progress, basis: claim.basis } : null,
           proposal: proposal ? { id: proposal.id, state: proposal.state, revision: Number(proposal.revision), at: Number(proposal.at), confirmNeeds } : null,

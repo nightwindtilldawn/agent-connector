@@ -76,6 +76,7 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
     reviewerChanged: (change) => workClaims.reviewerChanged(change),
     agentChanged: (change) => workClaims.agentChanged(change),
     acted: () => workClaims.runActed(),
+    approved: (task) => workClaims.taskApproved(task),
     onChange: () => engine.emit("change"),
   });
   const messenger = new Messenger(db, integrations, {

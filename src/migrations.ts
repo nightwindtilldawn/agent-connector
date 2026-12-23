@@ -2579,18 +2579,41 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
         -- leader was asked for another: once for each.
         CREATE TABLE team_plan_asks (plan TEXT PRIMARY KEY, run TEXT NOT NULL, at INTEGER NOT NULL) WITHOUT ROWID;
 
-        -- A claim on a run's task whose session's turn records are no longer whole: each record removed that overlapped
-        -- the time it was held, whatever removed it. What a turn changed can't be assessed once its record is gone, so
+        -- Where a claim on a run's task stands among its session's turn records. Records are numbered in the order they
+        -- are made, so what had been recorded when the claim was made, and when it ended, says which turns are its own
+        -- whatever a clock said: 'after' and 'until' are the last record's number at each, 'during' the session's turn
+        -- that was open when it was made.
+        CREATE TABLE team_claim_marks (claim TEXT PRIMARY KEY, after INTEGER NOT NULL, during INTEGER, until INTEGER) WITHOUT ROWID;
+        CREATE TRIGGER team_claim_marks_made AFTER INSERT ON work_claims
+          WHEN EXISTS (SELECT 1 FROM team_run_tasks rt JOIN team_runs r ON r.id = rt.run AND r.state <> 'ended' WHERE rt.task = NEW.task) BEGIN
+          INSERT INTO team_claim_marks(claim, after, during)
+            VALUES (NEW.id, (SELECT coalesce(max(id), 0) FROM turn_records), (SELECT max(id) FROM turn_records WHERE session = NEW.session AND ended IS NULL));
+        END;
+        CREATE TRIGGER team_claim_marks_ended AFTER UPDATE OF state ON work_claims WHEN OLD.state = 'active' AND NEW.state <> 'active'
+          AND EXISTS (SELECT 1 FROM team_run_tasks rt JOIN team_runs r ON r.id = rt.run AND r.state <> 'ended' WHERE rt.task = NEW.task) BEGIN
+          UPDATE team_claim_marks SET until = (SELECT coalesce(max(id), 0) FROM turn_records) WHERE claim = NEW.id;
+        END;
+        -- The turns of each claim: a turn is one of the claim's if either its times or the order of the records say so,
+        -- on each side. Only a turn that both put outside is left out, so a clock set back leaves none out that was
+        -- recorded, and a record read late is still placed by its times. A claim with no marks has every turn there is.
+        CREATE VIEW team_claim_turns AS
+          SELECT c.id AS claim, c.task AS task, t.id AS turn FROM work_claims c JOIN turn_records t ON t.session = c.session
+            LEFT JOIN team_claim_marks m ON m.claim = c.id
+          WHERE (t.ended_at IS NULL OR t.ended_at >= c.acquired_at OR t.id > coalesce(m.after, 0) OR t.id IS m.during)
+            AND (c.state = 'active' OR t.started_at <= c.ended_at OR m.until IS NULL OR t.id <= m.until);
+
+        -- A claim on a run's task whose session's turn records are no longer whole: each record removed that was
+        -- one of its turns, whatever removed it. What a turn changed can't be assessed once its record is gone, so
         -- the claim says that it is. One removed while still open is taken to have lasted. Written only while the run
         -- hasn't ended: nothing is completed by the rule after that. A turn below zero is no record: see below.
         CREATE TABLE team_claim_gaps (claim TEXT NOT NULL, turn INTEGER NOT NULL, PRIMARY KEY (claim, turn)) WITHOUT ROWID;
-        CREATE TRIGGER team_turns_gone AFTER DELETE ON turn_records BEGIN
+        CREATE TRIGGER team_turns_gone BEFORE DELETE ON turn_records BEGIN
           INSERT OR IGNORE INTO team_claim_gaps(claim, turn)
-            SELECT c.id, OLD.id FROM work_claims c JOIN team_run_tasks rt ON rt.task = c.task JOIN team_runs r ON r.id = rt.run AND r.state <> 'ended'
-            WHERE c.session = OLD.session AND (OLD.ended_at IS NULL OR c.acquired_at <= OLD.ended_at) AND (c.ended_at IS NULL OR c.ended_at >= OLD.started_at);
+            SELECT v.claim, OLD.id FROM team_claim_turns v JOIN team_run_tasks rt ON rt.task = v.task JOIN team_runs r ON r.id = rt.run AND r.state <> 'ended'
+            WHERE v.turn = OLD.id;
         END;
-        -- The clock was set back while the claim was live. Turns and claims are placed by time alone, and a turn that
-        -- begins before the session's last one is taken for a mark read again and gets no record. The ledger sees it
+        -- The clock was set back while the claim was live. A turn that begins before the session's last one is taken for a
+        -- mark read again and gets no record, so the records can't place what isn't in them. The ledger sees it
         -- where a time that only ever grows would shrink: the session's log is read, or its claim ends, earlier than
         -- its log was read before. Noted under that later time, as a number no record has, so once each time it happens.
         CREATE TRIGGER team_clock_back_read BEFORE INSERT ON turn_logs_read
