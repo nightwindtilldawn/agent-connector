@@ -16,7 +16,7 @@
 // WorkClaims', sends nothing and starts no turn.
 import { TEAM_DEFAULTS } from "./api-types.ts";
 import { needsPlan } from "./team-plans.ts";
-import { type Stall, openStalls, stallStands, type TeamTask, type TeamWorkHost, teamStands, teamTasks, type ToldCause } from "./team-work.ts";
+import { type Stall, openStalls, ownersStep, stallStands, type TeamTask, type TeamWorkHost, teamStands, teamTasks, type ToldCause } from "./team-work.ts";
 import { turnAct } from "./team-wakes.ts";
 import { lastTurn } from "./turn-records.ts";
 
@@ -108,14 +108,15 @@ export class TeamOwed {
   /**
    * What each session owes a run now. Whether something is still its to do is the word of the predicates the wake-ups
    * themselves are asked before a send (teamStands), so nothing that no longer stands is raised or listed. A task
-   * that needs the owner, or isn't at the revision the owner approved, asks nothing of a session here.
+   * whose next step is the owner's, or that isn't at the revision the owner approved, asks nothing of a session here.
+   * One the owner will complete does: its work and its review are still to be done.
    */
   private owed(run: Led, tasks: readonly TeamTask[], at: number): Owed[] {
     const { db } = this.host;
     const out: Owed[] = [];
     if (run.leader !== null && needsPlan(db, run.id)) out.push({ reason: "plan-requested", record: run.id, session: run.leader, task: null, since: null });
     for (const task of tasks) {
-      if (!task.approved || task.needsOwner.length || this.host.task(task.task)?.status !== "open") continue;
+      if (!task.approved || ownersStep(task) || this.host.task(task.task)?.status !== "open") continue;
       const offer = this.row<{ id: string; session: string }>(
         "SELECT id, session FROM work_offers WHERE task = ? AND state = 'pending' AND maker = 'plan'",
         task.task,

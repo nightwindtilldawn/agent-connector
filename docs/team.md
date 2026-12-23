@@ -211,8 +211,8 @@ Every reason is raised by the event itself (`src/team-work.ts`, and storage for 
 | `plan-requested` | A run starts (migration 44). A plan was declined, or went stale because the leader changed, and none has replaced it. The owner showed the hidden workstream the run is led for | The run, `after:<plan>` or `shown:<workstream>:<time>` | The run has a leader, no plan proposed or approved, and its workstream isn't hidden | The caller's `run` with `mayPropose` |
 | `task-offered` | The engine offers a task to its worker. Room returned after that worker's own refused attempt | The offer | The offer is pending for that worker on a task at its approved revision | That offer on the task |
 | `review-ready` | A completion proposal is made on a task that names a reviewer. The owner names another reviewer while one waits | The proposal, or `<proposal>:<naming>` | The proposal is pending, that session is the named reviewer and its verdict since the naming isn't in | That proposal under `review` |
-| `changes-requested` | A counting verdict asks for changes, unless it is the second in a row | The review | The claim is live, the proposal is its latest and the task isn't marked `disagreement` | That verdict on the caller's own proposal |
-| `work-open` | A session's turn ended with a claim of its own unfinished | The claim | The claim is live for that session, not blocked, with no pending proposal, on a task at its approved revision that doesn't need the owner | That claim on the task |
+| `changes-requested` | A counting verdict asks for changes, unless it is the second in a row | The review | The claim is live, the proposal is its latest and the task isn't marked `disagreement` or `unassignable` | That verdict on the caller's own proposal |
+| `work-open` | A session's turn ended with a claim of its own unfinished | The claim | The claim is live for that session, not blocked, with no pending proposal, on a task at its approved revision that isn't marked `disagreement` or `unassignable` | That claim on the task |
 | `task-blocked` | A holder reports it is blocked | `<claim>:<note>` | That claim is live and still blocked | The task `overseen` with progress `blocked` |
 | `task-stalled` | A task is listed for the owner: its offer or claim ended, it can't be offered, nobody is on it, a change came after its completion, or a session left it undone turn after turn | `held:<event>` | It is still listed, or that session still has it to do | The task `overseen`, open, with no claim |
 | `task-done` | A task is confirmed done, by the owner or the rule, and the run goes on | `<task>:<revision>` | The task is still done and the run's, whatever was edited in it since | The task with status `done` |
@@ -243,7 +243,8 @@ When the session's turn has ended, however it ended:
 A stall ends when the session works on the run again, and then the item is raised again, or when the item is no longer the session's to do.
 
 - **One minute.** An item raised after a turn goes one minute after that turn ended (`TEAM_DEFAULTS.askAgainMs`), so a session that had used up its 10 task writes a minute isn't refused again. A new event goes at its usual time and takes the item with it.
-- **What is left out.** Nothing is raised or listed here for a task that isn't at its approved revision or is marked as needing the owner, or while the run or everything is paused. The pass keeps no place of its own in time, so it decides the same way when that is over, or after a restart.
+- **What is left out.** Nothing is raised or listed here for a task that isn't at its approved revision or is marked `disagreement` or `unassignable` (`ownersStep`, `src/team-work.ts`), or while the run or everything is paused. The pass keeps no place of its own in time, so it decides the same way when that is over, or after a restart.
+- **A task the owner will complete is not left out.** With any other mark its worker still owes the work and its reviewer the verdict. After that it waits for the owner, and nobody is asked.
 - **Only recorded turns count.** For an agent whose log marks no turns, nothing is raised again.
 
 ### States and holds
