@@ -333,6 +333,22 @@ export const api = {
   /** The owner's decisions on agents' work (docs/working-state-claiming.md). */
   setProjectMode: (project: string, mode: import("../../src/api-types.ts").AgentWriteMode) =>
     post<{ ok: true }>("/api/v1/working-state/projects", { project, mode }),
+  /** Team for a project: off, or ask (docs/team.md). */
+  setProjectTeam: (project: string, team: import("../../src/api-types.ts").TeamMode) => post<{ ok: true }>("/api/v1/working-state/projects", { project, team }),
+  /** Everything the Team page shows for one project (web/src/team-contract.ts). */
+  teamPage: (project: string, signal?: AbortSignal) =>
+    get<import("./team-contract.ts").TeamPageData>("/api/v1/team/projects?" + new URLSearchParams({ project }), signal),
+  /** The owner's changes from the Team page. Each names its record; the engine decides it as it stands then. */
+  teamPauseAll: (paused: boolean) => post<{ ok: true }>("/api/v1/team/pause", { paused }),
+  teamStartRun: (project: string, goal: string, turnLimit: number, leader: string) =>
+    post<{ ok: true }>("/api/v1/team/runs", { action: "start", project, goal, turnLimit, leader }),
+  teamChangeRun: (run: string, change: "pause" | "resume" | "stop") => post<{ ok: true }>("/api/v1/team/runs", { action: change, run }),
+  teamTurnLimit: (run: string, turnLimit: number) => post<{ ok: true }>("/api/v1/team/runs", { action: "turn-limit", run, turnLimit }),
+  teamLeader: (project: string, session: string) => post<{ ok: true }>("/api/v1/team/leader", { project, session }),
+  teamDecidePlan: (plan: string, revision: number, decision: "approve" | "decline") =>
+    post<{ ok: true }>("/api/v1/team/plans", { action: decision, plan, revision }),
+  teamApproveTaskRevision: (task: string, revision: number) => post<{ ok: true }>("/api/v1/team/tasks", { action: "approve-revision", task, revision }),
+  teamDismissWake: (wake: string) => post<{ ok: true }>("/api/v1/team/wakes", { action: "dismiss", wake }),
   /** Who may offer a project's tasks, and the owner's own offers and decisions on them (docs/working-state-teams.md §4). */
   setProjectOffers: (project: string, offers: import("../../src/api-types.ts").OfferPolicy) =>
     post<{ ok: true }>("/api/v1/working-state/projects", { project, offers }),

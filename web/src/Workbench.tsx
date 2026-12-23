@@ -24,6 +24,9 @@ import { SEPARATION, confirmationNeed } from "./BoardReviews.tsx";
 import { TaskCard, TaskEvidenceList } from "./TaskCard.tsx";
 import { GroupingPreview, SUGGEST } from "./GroupingPreview.tsx";
 import { ProjectSettings } from "./ProjectSettings.tsx";
+import { TeamPage } from "./TeamPage.tsx";
+import { teamShown } from "./team-view.ts";
+import { Segmented } from "./ui/index.ts";
 import type { AgentWriteMode, Board, OfferView, WorkstreamImportEntry } from "../../src/api-types.ts";
 import { ImportGrouping } from "./ImportGrouping.tsx";
 import {
@@ -314,7 +317,17 @@ function Meter({ list }: { list: Task[] }) {
 }
 const views = ["Plan", "Activity", "Sessions"] as const;
 type View = (typeof views)[number];
-type Place = { stream: string; project?: string; view: View; task?: string; review?: Review; recorded?: WorkstreamActivityRow; event?: string };
+type Place = {
+  stream: string;
+  project?: string;
+  view: View;
+  task?: string;
+  review?: Review;
+  recorded?: WorkstreamActivityRow;
+  event?: string;
+  /** On a project's page: its Team view, where the owner turned Team on (docs/team.md). Never where a visit starts. */
+  team?: boolean;
+};
 export function Workspace({
   board,
   registered,
@@ -1902,10 +1915,42 @@ export function Workspace({
           <div className="workspaceConversation">{conversation(running(s.key))}</div>{" "}
         </>
       );
-    if (loc.project !== undefined)
+    if (loc.project !== undefined) {
+      // Team is a view of the project's page, and exists only where the owner turned it on for that project.
+      const teamOn = teamShown(board.projects.find((p) => p.project === project.id));
+      const pageViews = teamOn && (
+        <Segmented
+          label="Project view"
+          size="sm"
+          value={loc.team ? "team" : "workstreams"}
+          onChange={(v) => go({ ...loc, team: v === "team" })}
+          options={[
+            ["workstreams", "Workstreams"],
+            ["team", "Team"],
+          ]}
+        />
+      );
+      if (teamOn && loc.team)
+        return (
+          <div className="content" ref={scroller} onScroll={remember(scrollKey)}>
+            {pageViews}
+            <TeamPage
+              key={project.id}
+              project={project}
+              changes={changes}
+              hasTask={(id) => tasks.some((q) => q.id === id && q.project === project.id)}
+              openTask={(id) => {
+                const q = tasks.find((x) => x.id === id && x.project === project.id);
+                if (q) pick(q, undefined, "Plan");
+              }}
+              openSession={(key) => openSession(key)}
+            />
+          </div>
+        );
       return (
         <div className="content" ref={scroller} onScroll={remember(scrollKey)}>
           <h1>{project.name}</h1>
+          {pageViews}
           <p>Workstreams</p>
           {streams
             .filter((x) => x.project === project.id)
@@ -1925,6 +1970,7 @@ export function Workspace({
           {shared && newWorkstream("outline")}
         </div>
       );
+    }
     return (
       <>
         <div className="titleArea">
