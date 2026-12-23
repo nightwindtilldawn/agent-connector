@@ -79,7 +79,7 @@ These checks answer the cached login step themselves and use a custom local mode
 
 ## Qualification and selection
 
-The local qualification operator accepts an optional session type after the candidate filename, for example `node src/native-qualification.ts prepare candidate.json owner`. Omit the session type for the original trial. The other choices are `coding` and `collaboration`. Use the same expiration for reviews of one current release. Each report binds its own selection ID to the mode and protocol. The trial ID and prompt are unchanged.
+The local qualification operator accepts an optional session type after the candidate filename, for example `node src/native-qualification.ts prepare candidate.json owner`. Omit the session type for the original trial. The other choices are `coding` and `collaboration`. Use the same expiration for reviews of one current release. A conversation review may last up to 30 days. The single trial keeps its limit of one day, the shortest audit retention, because its attempt record lives in the audit log. Each report binds its own selection ID to the mode and protocol. The trial ID and prompt are unchanged.
 
 An independent operator must supply a reference to the successful supervised exchange in `firstExchange` and evidence for each operation on the exact proposed setup. A reference is an operator attestation. Connector cannot authenticate the contents of an external report. A consumed attempt, local rehearsal or prior account's history does not prove success. Preserve mandatory cleanup of the disposable trial account. Never put credentials or conversation text in a report.
 

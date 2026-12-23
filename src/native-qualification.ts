@@ -8,7 +8,7 @@ import { config } from "./config.ts";
 import type { Db } from "./db.ts";
 import { profileQuery } from "./execution-profile.ts";
 import { measureGrokRelease } from "./grok-installed.ts";
-import { operations, releaseCatalog, releaseSubject, releaseProfile, releaseSchema, trialMaxAge, trialProtocol } from "./grok-native-policy.ts";
+import { operations, releaseCatalog, releaseSubject, releaseProfile, releaseSchema, reviewMaxAge, trialProtocol } from "./grok-native-policy.ts";
 import { writeJsonFile } from "./json-file.ts";
 import { catalogAt, catalogPath, enabledConversations, selectionId } from "./native-releases.ts";
 import { Registry } from "./registry/registry.ts";
@@ -33,7 +33,7 @@ const report = z.union([
 
 export async function prepareRelease(input: unknown, requested?: unknown) {
   const mode = modeSchema.optional().parse(requested);
-  const { selection } = await measureGrokRelease(input);
+  const { selection } = await measureGrokRelease(input, undefined, reviewMaxAge(mode));
   return {
     protocol: trialProtocol,
     release: selection,
@@ -50,10 +50,10 @@ export async function recordRelease(db: Db, dataDir: string, raw: unknown, enabl
   const { release, id, results, reviewedAt, reviewer } = parsed;
   const mode = "mode" in parsed ? parsed.mode : undefined;
   if (mode && !enabled.includes(mode)) throw Error("Recording this session type is disabled.");
-  if (selectionId(release, mode) !== id || reviewedAt > Date.now() || release.expires <= Date.now() || release.expires - reviewedAt >= trialMaxAge)
+  if (selectionId(release, mode) !== id || reviewedAt > Date.now() || release.expires <= Date.now() || release.expires - reviewedAt >= reviewMaxAge(mode))
     throw Error("Stale or mismatched evidence.");
   const { file, signIn, directories, ...input } = release;
-  const { selection, valid } = await measureGrokRelease(input, dataDir);
+  const { selection, valid } = await measureGrokRelease(input, dataDir, reviewMaxAge(mode));
   if (!valid() || selectionId(selection, mode) !== id) throw Error("Re-measure the changed installation.");
   const path = catalogPath(dataDir);
   const subject = releaseSubject(release);
