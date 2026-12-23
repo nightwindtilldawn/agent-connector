@@ -906,7 +906,7 @@ test("upgrading a ledger from before runs keeps what it had, and starts with no 
     file,
     MIGRATIONS.filter((m) => m.version < RUNS.version),
   );
-  assert.equal(Number((old.prepare("PRAGMA user_version").get() as { user_version: number }).user_version), 38);
+  assert.equal(Number((old.prepare("PRAGMA user_version").get() as { user_version: number }).user_version), RUNS.version - 1);
   old
     .prepare(
       "INSERT INTO work_project_settings(project, mode, acceptance, offers, review_separation, review_trust, team, limits, updated_at) VALUES ('p', 'ask', 'owner', 'owner', 'session', 'corroborated', 'ask', '{}', 5)",
