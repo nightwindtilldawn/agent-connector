@@ -4,11 +4,12 @@
 // that the owner's own messages are never counted or held, and that with no run and nothing paused every delivery is
 // decided exactly as it was before.
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { type Db, openDb } from "../src/db.ts";
+import { Billing, type BillingProof } from "../src/billing.ts";
 import { Engine } from "../src/engine.ts";
 import { AgentAccess } from "../src/messaging/access.ts";
 import { type AgentIntegration, type Delivery, type Eligibility, Integrations, type Observation } from "../src/messaging/integration.ts";
@@ -108,9 +109,24 @@ const toB2 = { agent: "beta", sessionId: "b2" };
  * alpha (a1, a2 in project one; a3 in project two) and beta (b2 in project one; b1 in project two), messaging on.
  * `team: false` builds the messenger as it was before Team: with messaging's own limiters only.
  */
-function setup(opts: { db?: Db; team?: boolean; policy?: Partial<MessagingPolicy> } = {}) {
+function setup(
+  opts: {
+    db?: Db;
+    team?: boolean;
+    policy?: Partial<MessagingPolicy>;
+    /** Folder lookups fail while this says so (a drive that went away for a moment). */
+    lookupsFail?: () => boolean;
+    /** Registers the agents behind billing enforcement, and beta proves each delivery with this. */
+    betaProof?: () => BillingProof | Promise<BillingProof>;
+  } = {},
+) {
   const db = opts.db ?? openDb(":memory:");
-  const projects = new Projects(db);
+  const projects = new Projects(db, {
+    realpath: (p) => {
+      if (opts.lookupsFail?.()) throw new Error("The device is not ready.");
+      return realpathSync.native(p);
+    },
+  });
   projects.register(P1);
   projects.register(P2);
   const projectOf = (workspace: string | null) => (workspace ? (projects.placeUncached(workspace)?.project?.id ?? null) : null);
@@ -119,10 +135,13 @@ function setup(opts: { db?: Db; team?: boolean; policy?: Partial<MessagingPolicy
   const access = new AgentAccess(db);
   const alpha = fakeAgent("alpha", { a1: P1, a2: P1, a3: P2 });
   const beta = fakeAgent("beta", { b1: P2, b2: P1 });
-  const integrations = new Integrations().register(alpha.integration).register(beta.integration);
+  if (opts.betaProof) beta.integration.billing = { verify: opts.betaProof };
+  const integrations = (opts.betaProof ? new Integrations({ billing: new Billing(db) }) : new Integrations())
+    .register(alpha.integration)
+    .register(beta.integration);
   const ws = new WorkingState(db);
   let now = 1_700_000_000_000;
-  const runs: TeamRuns = new TeamRuns(db, { settings: (project) => claims.settings(project), projectOf, clock: () => ++now });
+  const runs: TeamRuns = new TeamRuns(db, { settings: (project) => claims.settings(project), clock: () => ++now });
   const claims: WorkClaims = new WorkClaims(db, ws, {
     access,
     projectOf,
@@ -167,10 +186,11 @@ function setup(opts: { db?: Db; team?: boolean; policy?: Partial<MessagingPolicy
     const leader = (await claims.designate(ids.P1, "alpha:a1", "leader")).designation;
     return { leader, run: runs.start(ids.P1, { goal: "Ship the importer.", leader, turnLimit }) };
   };
+  /** Each reserved turn's state, by the id of the message it was reserved for. */
   const turns = () =>
-    (
-      db.prepare("SELECT message, run, state FROM team_turns ORDER BY reserved_at, message").all() as Array<{ message: string; run: string; state: string }>
-    ).map((t) => t.state);
+    Object.fromEntries(
+      (db.prepare("SELECT message, state FROM team_turns").all() as Array<{ message: string; state: string }>).map((t) => [t.message, t.state]),
+    ) as Record<string, string>;
   const count = (sql: string) => Number((db.prepare(sql).get() as { n: number }).n);
   /** The recipient's runtime records the message, as a reply to it needs. */
   const seen = (agent: ReturnType<typeof fakeAgent>, id: string) => {
@@ -450,7 +470,7 @@ test("a turn is reserved for each delivery an agent starts to a session in the r
   const one = await s.send(A2, toB2, "to the run's project");
   assert.equal(one.state, "queued");
   assert.equal(s.runs.run(run.id)!.turnsUsed, 1);
-  assert.deepEqual(s.turns(), ["used"]);
+  assert.deepEqual(s.turns(), { [one.id!]: "used" });
   const firstKey = s.lastKey();
   // A project with Team on and no run, reached by a session of the run's own agent: not counted.
   assert.equal((await s.send(A3, toB1, "to project two")).state, "queued");
@@ -468,7 +488,8 @@ test("a turn is reserved for each delivery an agent starts to a session in the r
 test("two deliveries racing for the last turn: exactly one is allowed", async () => {
   const s = setup();
   const { run } = await s.started(2);
-  assert.equal((await s.send(A2, toB2, "first")).state, "queued");
+  const first = await s.send(A2, toB2, "first");
+  assert.equal(first.state, "queued");
   // Both requests pass every check that waits before either reaches its transaction.
   const g = gate();
   s.beta.state.gate = g.promise;
@@ -483,7 +504,8 @@ test("two deliveries racing for the last turn: exactly one is allowed", async ()
   const after = s.runs.run(run.id)!;
   assert.deepEqual([after.turnsUsed, after.turnLimit, after.state], [2, 2, "running"]);
   assert.equal(s.beta.dispatched.length, 2);
-  assert.deepEqual(s.turns(), ["used", "used"]);
+  // The refused request reserved nothing: only the two that were sent have a turn, each its own.
+  assert.deepEqual(s.turns(), { [first.id!]: "used", [results.find((r) => r.state === "queued")!.id!]: "used" });
   // At the limit the run doesn't end. The refusal is journaled without the text; raising the limit lets the next through.
   const denied = s.messenger.journal.get(results.find((r) => r.state === "denied")!.id!)!;
   assert.deepEqual([denied.state, denied.text], ["denied", null]);
@@ -504,13 +526,13 @@ test("a turn is given back only when the delivery was definitely refused, once; 
   const refused = await s.send(A2, toB2, "the client says no");
   assert.equal(refused.state, "failed");
   assert.equal(s.runs.run(run.id)!.turnsUsed, 0);
-  assert.deepEqual(s.turns(), ["returned"]);
+  assert.deepEqual(s.turns(), { [refused.id!]: "returned" });
   // Told again, by the limiter's own interface or by housekeeping: nothing changes.
   s.runs.limiter.settled!(refused.id!, "refused", 5);
   s.runs.limiter.settled!(refused.id!, "queued", 6);
   assert.equal(s.runs.reconcile(), 0);
   assert.equal(s.runs.run(run.id)!.turnsUsed, 0);
-  assert.deepEqual(s.turns(), ["returned"]);
+  assert.deepEqual(s.turns(), { [refused.id!]: "returned" });
 
   s.beta.state.next = "uncertain";
   const uncertain = await s.send(A2, toB2, "may have arrived");
@@ -521,12 +543,12 @@ test("a turn is given back only when the delivery was definitely refused, once; 
   assert.equal(s.runs.run(run.id)!.turnsUsed, 2);
   s.runs.limiter.settled!(uncertain.id!, "refused", 7);
   assert.equal(s.runs.run(run.id)!.turnsUsed, 2);
-  assert.deepEqual(s.turns(), ["returned", "uncertain", "uncertain"]);
+  assert.deepEqual(s.turns(), { [refused.id!]: "returned", [uncertain.id!]: "uncertain", [crashed.id!]: "uncertain" });
   // Evidence that it arrived after all: still one turn, now known used.
   s.beta.evidence.set(uncertain.id!, "observed");
   s.messenger.follow();
   assert.equal(s.runs.reconcile(), 1);
-  assert.deepEqual(s.turns(), ["returned", "used", "uncertain"]);
+  assert.deepEqual(s.turns(), { [refused.id!]: "returned", [uncertain.id!]: "used", [crashed.id!]: "uncertain" });
   assert.equal(s.runs.run(run.id)!.turnsUsed, 2);
 
   // A recipient whose agent can't receive at all: refused before any handoff, and given back.
@@ -547,14 +569,15 @@ test("an engine that stopped after reserving and before the handoff was recorded
   s.beta.integration.delivery!.dispatch = () => new Promise(() => {});
   void s.send(A2, toB2, "in flight when the engine stopped");
   await new Promise((r) => setTimeout(r, 20));
-  assert.deepEqual(s.turns(), ["reserved"]);
+  const [flying, ...others] = Object.keys(s.turns());
+  assert.deepEqual([s.turns()[flying], others.length, s.messenger.journal.get(flying)!.state], ["reserved", 0, "accepted"]);
   assert.equal(s.runs.run(run.id)!.turnsUsed, 1);
   // Nothing to settle while the journal still says accepted.
   assert.equal(s.runs.reconcile(), 0);
 
   // After the restart: the follower finds no sign of it and records uncertain; housekeeping keeps the turn.
   s.beta.integration.delivery!.dispatch = original;
-  const restarted = new TeamRuns(s.db, { settings: (p) => s.claims.settings(p), projectOf: () => s.ids.P1 });
+  const restarted = new TeamRuns(s.db, { settings: (p) => s.claims.settings(p) });
   const messenger = new Messenger(s.db, s.integrations, {
     projects: s.projects,
     access: s.access,
@@ -564,7 +587,7 @@ test("an engine that stopped after reserving and before the handoff was recorded
   assert.equal(messenger.follow(), 1);
   assert.equal(restarted.reconcile(), 1);
   assert.equal(restarted.reconcile(), 0);
-  assert.deepEqual(s.turns(), ["uncertain"]);
+  assert.deepEqual(s.turns(), { [flying]: "uncertain" });
   assert.equal(restarted.run(run.id)!.turnsUsed, 1);
   assert.equal(s.beta.dispatched.length, 0);
 });
@@ -580,7 +603,7 @@ test("a pause set between reserving and sending stops the message before the han
     const reason = pause === "run" ? TEAM_REFUSALS.runPaused : TEAM_REFUSALS.pausedAll;
 
     // The transaction has committed (the journal says accepted, the turn is reserved) and nothing was handed over yet.
-    let seen: { turns: string[]; used: number } | undefined;
+    let seen: { turns: Record<string, string>; used: number } | undefined;
     const onAccepted = (e: MessageEvent) => {
       if (e.type !== "accepted") return;
       seen = { turns: s.turns(), used: s.runs.run(run.id)!.turnsUsed };
@@ -589,16 +612,16 @@ test("a pause set between reserving and sending stops the message before the han
     s.messenger.on("message", onAccepted);
     const stopped = await s.send(A2, toB2, "paused before the handoff");
     s.messenger.off("message", onAccepted);
-    assert.deepEqual(seen, { turns: ["reserved"], used: 1 });
+    assert.deepEqual(seen, { turns: { [stopped.id!]: "reserved" }, used: 1 });
     assert.deepEqual([stopped.state, stopped.reason], ["failed", reason]);
     assert.equal(s.beta.dispatched.length, 0, "never handed over");
     assert.equal(s.runs.run(run.id)!.turnsUsed, 0, "the turn was given back");
-    assert.deepEqual(s.turns(), ["returned"]);
+    assert.deepEqual(s.turns(), { [stopped.id!]: "returned" });
 
     // While paused, a new delivery is refused in its transaction: nothing is reserved.
     const refused = await s.send(A2, toB2, "while paused");
     assert.deepEqual([refused.state, refused.reason], ["denied", reason]);
-    assert.deepEqual(s.turns(), ["returned"]);
+    assert.deepEqual(s.turns(), { [stopped.id!]: "returned" });
     lift();
 
     // Paused during the handoff, after the last look: the handoff finishes and its turn stays used.
@@ -608,7 +631,7 @@ test("a pause set between reserving and sending stops the message before the han
     assert.equal(through.state, "queued");
     assert.equal(s.beta.dispatched.length, 1);
     assert.equal(s.runs.run(run.id)!.turnsUsed, 1);
-    assert.deepEqual(s.turns(), ["returned", "used"]);
+    assert.deepEqual(s.turns(), { [stopped.id!]: "returned", [through.id!]: "used" });
     lift();
     assert.equal((await s.send(A2, toB2, "after resuming")).state, "queued");
     assert.equal(s.runs.run(run.id)!.turnsUsed, 2);
@@ -628,7 +651,8 @@ test("pausing a run holds deliveries to its project only; Pause all holds them i
   s.runs.resume(run.id);
 
   // At the limit: agents are refused, the owner isn't.
-  assert.equal((await s.send(A2, toB2, "the only turn")).state, "queued");
+  const only = await s.send(A2, toB2, "the only turn");
+  assert.equal(only.state, "queued");
   assert.equal((await s.send(A2, toB2, "past the limit")).reason, TEAM_REFUSALS.turnLimit);
   assert.equal((await s.owner(toB2, "from the owner, at the limit")).state, "queued");
   assert.equal(s.runs.run(run.id)!.turnsUsed, 1);
@@ -646,8 +670,7 @@ test("pausing a run holds deliveries to its project only; Pause all holds them i
     s.runs.events(null).map((e) => e.action),
     ["pause-all", "resume-all"],
   );
-  assert.deepEqual(s.turns(), ["used"]);
-  assert.equal(s.count("SELECT COUNT(*) AS n FROM team_turns"), 1);
+  assert.deepEqual(s.turns(), { [only.id!]: "used" });
 });
 
 test("a restart while paused: the run's pause and Pause all are both still on, and lift as before", async () => {
@@ -689,7 +712,7 @@ test("a message the owner releases while paused stays held, and uses its turn wh
   s.runs.resume(run.id);
   assert.equal((await s.messenger.approve(held.id!)).state, "queued");
   assert.equal(s.runs.run(run.id)!.turnsUsed, 1);
-  assert.deepEqual(s.turns(), ["used"]);
+  assert.deepEqual(s.turns(), { [held.id!]: "used" });
 });
 
 test("a reply that waits for get_replies uses no turn; its native fallback reserves one, and waits while paused", async () => {
@@ -719,7 +742,7 @@ test("a reply that waits for get_replies uses no turn; its native fallback reser
     [reply.id],
   );
   assert.equal(s.runs.run(run.id)!.turnsUsed, 2);
-  assert.deepEqual(s.turns(), ["used", "used"]);
+  assert.deepEqual(s.turns(), { [request.id!]: "used", [reply.id!]: "used" });
 
   // At the limit it waits the same way; collected by get_replies instead, it never uses a turn.
   s.runs.setLimit(run.id, 3);
@@ -830,8 +853,8 @@ test("the Team rules apply to a run's task only while Team is on, the run hasn't
   assert.throws(() => s.db.prepare("UPDATE team_run_tasks SET run = 'other'").run(), /stays with its run/);
 
   assert.deepEqual(s.runs.tasks(run.id), [
-    { run: run.id, task: "a", key: "first", revision: a.revision, agent: "beta:b2", reviewer: "alpha:a2", needsOwner: [] },
-    { run: run.id, task: "b", key: "second", revision: b.revision, agent: null, reviewer: null, needsOwner: ["plan"] },
+    { run: run.id, task: "a", key: "first", revision: a.revision, agent: "beta:b2", reviewer: "alpha:a2", reviewCutoff: null, needsOwner: [] },
+    { run: run.id, task: "b", key: "second", revision: b.revision, agent: null, reviewer: null, reviewCutoff: null, needsOwner: ["plan"] },
   ]);
   assert.deepEqual(runTaskOf(s.db, "a"), { run: s.runs.run(run.id), task: s.runs.tasks(run.id)[0] });
   assert.equal(runTaskOf(s.db, "plain"), null);
@@ -841,17 +864,17 @@ test("the Team rules apply to a run's task only while Team is on, the run hasn't
   const edited = edit(s.ws, "a", { title: "Task a, edited" });
   assert.equal(runTaskOf(s.db, "a"), null);
   assert.throws(() => s.db.prepare("UPDATE team_run_tasks SET revision = 99 WHERE task = 'a'").run(), /revision the task has now/);
-  assert.equal(s.runs.approveTask("a").revision, edited.revision);
+  assert.equal(s.runs.approveTask("a", edited.revision).revision, edited.revision);
   assert.equal(runTaskOf(s.db, "a")?.task.revision, edited.revision);
-  assert.equal(s.runs.approveTask("a").revision, edited.revision);
+  assert.equal(s.runs.approveTask("a", edited.revision).revision, edited.revision);
   assert.equal(s.count("SELECT COUNT(*) AS n FROM team_run_events WHERE action = 'approve-task'"), 1);
   assert.equal(
-    code(() => s.runs.approveTask("plain")),
+    code(() => s.runs.approveTask("plain", 1)),
     "unknown",
   );
   // The mark that a task needs the owner isn't cleared by approving its text.
-  edit(s.ws, "b", { title: "Task b, edited" });
-  assert.deepEqual(s.runs.approveTask("b").needsOwner, ["plan"]);
+  const b2 = edit(s.ws, "b", { title: "Task b, edited" });
+  assert.deepEqual(s.runs.approveTask("b", b2.revision).needsOwner, ["plan"]);
 
   // A paused run is still a run. An ended one is not: the rules of 12 December decide its tasks again.
   s.runs.pause(run.id);
@@ -859,28 +882,362 @@ test("the Team rules apply to a run's task only while Team is on, the run hasn't
   s.claims.setSettings(s.ids.P1, { team: "off" });
   assert.equal(runTaskOf(s.db, "a"), null);
   assert.equal(
-    code(() => s.runs.approveTask("a")),
+    code(() => s.runs.approveTask("a", edited.revision)),
     "run-ended",
   );
   assert.equal(s.runs.tasks(run.id).length, 2);
 });
 
-test("a run with tasks ends as completed when every one is done, and not before", async () => {
+// ---- the review of 23 December (round 1) ----
+
+test("the limiter reads the recipient's project where messaging's guards read it: a folder that stops answering can't let a delivery through uncounted", async () => {
+  let failing = false;
+  const s = setup({ lookupsFail: () => failing });
+  const { run } = await s.started(5);
+  // Messaging places b2 in project one, and remembers it for a few seconds.
+  const first = await s.send(A2, toB2, "the folder answers");
+  assert.equal(first.state, "queued");
+  s.runs.pause(run.id);
+  failing = true;
+  assert.equal(s.projects.placeUncached(P1), null, "a fresh lookup finds nothing now");
+  const paused = await s.send(A2, toB2, "the folder stopped answering, the run is paused");
+  assert.deepEqual([paused.state, paused.reason], ["denied", TEAM_REFUSALS.runPaused]);
+  assert.equal(s.beta.dispatched.length, 1, "nothing was handed over");
+  // Running again: the same reading counts it.
+  s.runs.resume(run.id);
+  const counted = await s.send(A2, toB2, "the folder still doesn't answer, the run is running");
+  assert.equal(counted.state, "queued");
+  assert.equal(s.runs.run(run.id)!.turnsUsed, 2);
+  assert.deepEqual(s.turns(), { [first.id!]: "used", [counted.id!]: "used" });
+  // The waiting reply's native fallback is claimed under the same reading.
+  s.alpha.state.turn.a1 = true;
+  const request = await s.send(A1, toB2, "question", { replyDelivery: "pull" });
+  s.seen(s.beta, request.id!);
+  const reply = await s.send(B2, null, "answer", { replyTo: request.id! });
+  assert.equal(reply.state, "retrievable");
+  s.alpha.state.turn.a1 = false;
+  s.runs.pause(run.id);
+  assert.equal(await s.messenger.followPulls(), 0);
+  assert.deepEqual([s.messenger.journal.get(reply.id!)!.state, s.alpha.dispatched.length], ["retrievable", 0]);
+});
+
+test("a recipient whose project can't be told is refused for now while any run hasn't ended, and decided as before Team when none is open", async () => {
+  const s = setup();
+  const policy: MessagingPolicy = { ...DEFAULT_POLICY, enabled: true };
+  const ask = (toProject: string | null | undefined) => {
+    const request = { messageId: "msg-unplaced", from: A3, to: toB1, toProject, now: 5 };
+    return [s.runs.limiter.reserve({ ...request, exchangeId: "x", policy, delivers: true }), s.runs.limiter.claim!(request)];
+  };
+  const fine = { ok: true };
+  assert.deepEqual(ask(undefined), [fine, fine], "no run anywhere: nothing is decided differently");
+  const { run } = await s.started(5);
+  const unplaced = { ok: false, forNow: true, reason: TEAM_REFUSALS.unplaced };
+  assert.deepEqual(ask(undefined), [unplaced, unplaced]);
+  // Known to be in no project, or in a project without a run: not this run's delivery.
+  assert.deepEqual(ask(null), [fine, fine]);
+  assert.deepEqual(ask(s.ids.P2), [fine, fine]);
+  s.runs.pause(run.id);
+  assert.deepEqual(ask(undefined), [unplaced, unplaced]);
+  // The owner's own message is never held.
+  assert.deepEqual(s.runs.limiter.claim!({ messageId: "msg-owner", from: { kind: "user" }, to: toB1, toProject: undefined, now: 5 }), fine);
+  s.runs.stop(run.id);
+  assert.deepEqual(ask(undefined), [fine, fine]);
+  assert.equal(s.count("SELECT COUNT(*) AS n FROM team_turns"), 0);
+
+  // Through the messenger, a folder that never answered: messaging's own guards refuse it, and nothing is sent.
+  let failing = false;
+  const t = setup({ lookupsFail: () => failing });
+  const second = await t.started(5);
+  t.runs.pause(second.run.id);
+  failing = true;
+  const sent = await t.send(A2, toB2, "nobody can say where b2 is");
+  assert.notEqual(sent.state, "queued");
+  assert.deepEqual([t.beta.dispatched.length, t.turns()], [0, {}]);
+});
+
+test("a pause set while a delivery waits for its billing check stops it before the handoff, and gives the turn back", async () => {
+  for (const pause of ["run", "all"] as const) {
+    let wait: Promise<void> | null = null;
+    let checks = 0;
+    const s = setup({
+      betaProof: async () => {
+        checks++;
+        if (wait) await wait;
+        return { source: "subscription", paidFallback: false };
+      },
+    });
+    const { run } = await s.started(5);
+    const set = () => (pause === "run" ? s.runs.pause(run.id) : s.runs.pauseAll());
+    const lift = () => (pause === "run" ? s.runs.resume(run.id) : s.runs.resumeAll());
+    const reason = pause === "run" ? TEAM_REFUSALS.runPaused : TEAM_REFUSALS.pausedAll;
+    const first = await s.send(A2, toB2, "checked, nothing paused");
+    assert.deepEqual([first.state, checks, s.beta.dispatched.length], ["queued", 1, 1]);
+
+    // Accepted, its turn reserved, past the messenger's own look, and waiting for the billing check.
+    const g = gate();
+    wait = g.promise;
+    const sending = s.send(A2, toB2, "paused during the billing check");
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(checks, 2);
+    assert.deepEqual(Object.values(s.turns()).sort(), ["reserved", "used"]);
+    set();
+    g.open();
+    wait = null;
+    const stopped = await sending;
+    assert.deepEqual([stopped.state, stopped.reason], ["failed", reason]);
+    assert.equal(s.beta.dispatched.length, 1, "never handed over");
+    assert.equal(s.runs.run(run.id)!.turnsUsed, 1, "the turn was given back");
+    assert.deepEqual(s.turns(), { [first.id!]: "used", [stopped.id!]: "returned" });
+    lift();
+
+    // A pause set once the delivery itself has been called changes nothing, behind the billing check too.
+    s.beta.state.during = set;
+    const through = await s.send(A2, toB2, "paused during the handoff");
+    s.beta.state.during = null;
+    assert.deepEqual([through.state, s.beta.dispatched.length, s.runs.run(run.id)!.turnsUsed], ["queued", 2, 2]);
+    lift();
+    // The owner's own message waits for the same check and is never stopped by a pause.
+    const og = gate();
+    wait = og.promise;
+    const owned = s.owner(toB2, "from the owner, paused during the billing check");
+    await new Promise((r) => setTimeout(r, 20));
+    set();
+    og.open();
+    wait = null;
+    assert.equal((await owned).state, "queued");
+    assert.equal(s.runs.run(run.id)!.turnsUsed, 2);
+  }
+});
+
+test("a run's task that left the run's project is not one of its tasks: it can't be approved back, and the Team rules don't apply to it", async () => {
+  const s = setup();
+  const { run } = await s.started();
+  const [a, b] = s.ws.create(["a", "b"].map((id) => ({ id, title: id, objective: `Do ${id}.`, acceptance: ["works"], project: s.ids.P1 })));
+  s.runs.recordTask(run.id, { task: "a", key: "first", revision: a.revision });
+  s.runs.recordTask(run.id, { task: "b", key: "second", revision: b.revision });
+  assert.ok(runTaskOf(s.db, "a"));
+
+  // The owner transfers it to a project where Team is off.
+  const moved = edit(s.ws, "a", { project: s.ids.P2 });
+  assert.equal(moved.project, s.ids.P2);
+  assert.equal(runTaskOf(s.db, "a"), null);
+  assert.equal(
+    code(() => s.runs.approveTask("a", moved.revision)),
+    "task-moved",
+  );
+  assert.equal(runTaskOf(s.db, "a"), null, "still decided by the rules of 12 December");
+  assert.equal(s.runs.tasks(run.id)[0].revision, a.revision);
+  // Storage refuses it as well, whoever writes; and with Team on in the other project it is still not this run's.
+  assert.throws(() => s.db.prepare("UPDATE team_run_tasks SET revision = ? WHERE task = 'a'").run(moved.revision), /run's own project/);
+  s.claims.setSettings(s.ids.P2, { mode: "ask", team: "ask" });
+  assert.equal(
+    code(() => s.runs.approveTask("a", moved.revision)),
+    "task-moved",
+  );
+  // The read checks for itself: with storage's rule taken away and the link forced, it still answers null.
+  s.db.exec("DROP TRIGGER team_run_tasks_approved");
+  s.db.prepare("UPDATE team_run_tasks SET revision = ? WHERE task = 'a'").run(moved.revision);
+  assert.equal(runTaskOf(s.db, "a"), null);
+  assert.ok(runTaskOf(s.db, "b"), "the run's other task is untouched");
+
+  // Done in the other project, it doesn't complete this run.
+  edit(s.ws, "a", { status: "done", evidence: [{ label: "check", ref: "npm run check" }] });
+  const done = edit(s.ws, "b", { status: "done", evidence: [{ label: "check", ref: "npm run check" }] });
+  s.runs.approveTask("b", done.revision);
+  assert.equal(s.runs.endIfComplete(run.id), false);
+  assert.equal(s.runs.run(run.id)!.state, "running");
+});
+
+test("approving a run's task names the revision the owner reviewed, and an edit made since is not approved unseen", async () => {
+  const s = setup();
+  const { run } = await s.started();
+  const [a] = s.ws.create([{ id: "a", title: "Task a", objective: "Do a.", acceptance: ["works"], project: s.ids.P1 }]);
+  s.runs.recordTask(run.id, { task: "a", key: "first", revision: a.revision });
+  const reviewed = edit(s.ws, "a", { title: "The edit the owner read" });
+  const unseen = edit(s.ws, "a", { objective: "Something the owner never saw." });
+  assert.equal(unseen.revision, reviewed.revision + 1);
+  assert.equal(
+    code(() => s.runs.approveTask("a", reviewed.revision)),
+    "stale-revision",
+  );
+  for (const revision of [undefined, null, "3", 1.5, 0, a.revision])
+    assert.ok(["invalid", "stale-revision"].includes(code(() => s.runs.approveTask("a", revision)) ?? ""), `revision ${String(revision)}`);
+  assert.equal(runTaskOf(s.db, "a"), null);
+  assert.deepEqual([s.runs.tasks(run.id)[0].revision, s.count("SELECT COUNT(*) AS n FROM team_run_events WHERE action = 'approve-task'")], [a.revision, 0]);
+  // Naming what stands now approves it, once.
+  assert.equal(s.runs.approveTask("a", unseen.revision).revision, unseen.revision);
+  assert.equal(runTaskOf(s.db, "a")?.task.revision, unseen.revision);
+  assert.deepEqual(s.runs.events(run.id).at(-1)!.detail, { task: "a", from: a.revision, to: unseen.revision });
+});
+
+test("the owner names another reviewer or worker for a run's task: a changed or cleared reviewer moves the review cutoff forward, in the caller's transaction", async () => {
+  const s = setup();
+  const { run } = await s.started();
+  const [a] = s.ws.create([{ id: "a", title: "a", objective: "Do a.", acceptance: ["works"], project: s.ids.P1 }]);
+  s.ws.create([{ id: "plain", title: "plain", objective: "Not a run's.", acceptance: ["works"], project: s.ids.P1 }]);
+  // What milestone 5 does on top (ending reviews) runs inside the same transaction, and sees the change.
+  const told: unknown[] = [];
+  let fail = false;
+  const runs = new TeamRuns(s.db, {
+    settings: (p) => s.claims.settings(p),
+    clock: () => 500,
+    reviewerChanged: (change) => {
+      assert.equal(s.db.isTransaction, true);
+      assert.equal(runTaskOf(s.db, change.task)?.task.reviewCutoff, change.cutoff, "the cutoff is already recorded");
+      told.push(change);
+      if (fail) throw new Error("milestone 5 couldn't end the reviews");
+    },
+    agentChanged: (change) => told.push(change),
+  });
+  runs.recordTask(run.id, { task: "a", key: "first", revision: a.revision, agent: "beta:b2", reviewer: "alpha:a2", needsOwner: ["plan"] });
+  // One read answers everything the reservation rules need.
+  assert.deepEqual(runTaskOf(s.db, "a")?.task, {
+    run: run.id,
+    task: "a",
+    key: "first",
+    revision: a.revision,
+    agent: "beta:b2",
+    reviewer: "alpha:a2",
+    reviewCutoff: null,
+    needsOwner: ["plan"],
+  });
+
+  // The same reviewer again changes nothing.
+  assert.equal(runs.setReviewer("a", "alpha:a2").reviewCutoff, null);
+  assert.deepEqual(told, []);
+  // Another reviewer: the cutoff is the time of the change.
+  assert.deepEqual([runs.setReviewer("a", "alpha:a1").reviewer, runs.runTaskOf("a")?.task.reviewCutoff], ["alpha:a1", 500]);
+  assert.deepEqual(told, [{ run: run.id, task: "a", from: "alpha:a2", to: "alpha:a1", cutoff: 500 }]);
+  // Cleared in the same millisecond: it still moves forward. Naming one again does too.
+  assert.deepEqual([runs.setReviewer("a", null).reviewer, runs.runTaskOf("a")?.task.reviewCutoff], [null, 501]);
+  assert.equal(runs.setReviewer("a", "alpha:a2").reviewCutoff, 502);
+  assert.equal(told.length, 3);
+  // Storage: never backward, never back to none.
+  for (const value of [501, 100, null])
+    assert.throws(() => s.db.prepare("UPDATE team_run_tasks SET review_cutoff = ? WHERE task = 'a'").run(value), /only moves forward/);
+  // What runs on top failing undoes the change with it.
+  fail = true;
+  assert.throws(() => runs.setReviewer("a", null), /couldn't end the reviews/);
+  fail = false;
+  assert.deepEqual([runs.runTaskOf("a")?.task.reviewer, runs.runTaskOf("a")?.task.reviewCutoff], ["alpha:a2", 502]);
+  // Inside a caller's own transaction it joins it: rolled back, nothing stays.
+  s.db.exec("BEGIN IMMEDIATE");
+  runs.setReviewer("a", null);
+  s.db.exec("ROLLBACK");
+  assert.equal(runs.runTaskOf("a")?.task.reviewer, "alpha:a2");
+
+  // The worker: named, released, and no cutoff moves. A released task is reserved for nobody.
+  told.length = 0;
+  assert.equal(runs.setAgent("a", "beta:b2").agent, "beta:b2");
+  assert.deepEqual([runs.setAgent("a", "alpha:a2").agent, runs.setAgent("a", null).agent, runs.runTaskOf("a")?.task.reviewCutoff], ["alpha:a2", null, 502]);
+  assert.deepEqual(told, [
+    { run: run.id, task: "a", from: "beta:b2", to: "alpha:a2" },
+    { run: run.id, task: "a", from: "alpha:a2", to: null },
+  ]);
+  assert.deepEqual(
+    runs
+      .events(run.id)
+      .filter((e) => e.action.startsWith("set-") && e.action !== "set-leader")
+      .map((e) => [e.action, e.actor]),
+    [
+      ["set-reviewer", "owner"],
+      ["set-reviewer", "owner"],
+      ["set-reviewer", "owner"],
+      ["set-agent", "owner"],
+      ["set-agent", "owner"],
+    ],
+  );
+  // Neither changes the task, so the Team rules still apply at the approved revision.
+  assert.equal(runs.runTaskOf("a")?.task.revision, a.revision);
+
+  // Refused: a name that isn't a session, a task that isn't a run's, one that left the project, an ended run.
+  for (const bad of ["nobody", "", 7, undefined, "a:b:c"])
+    assert.equal(
+      code(() => runs.setReviewer("a", bad)),
+      "invalid",
+      String(bad),
+    );
+  assert.equal(
+    code(() => runs.setAgent("a", "no colon")),
+    "invalid",
+  );
+  assert.equal(
+    code(() => runs.setReviewer("plain", null)),
+    "unknown",
+  );
+  const moved = edit(s.ws, "a", { project: s.ids.P2 });
+  assert.equal(
+    code(() => runs.setReviewer("a", null)),
+    "task-moved",
+  );
+  assert.equal(
+    code(() => runs.setAgent("a", "beta:b2")),
+    "task-moved",
+  );
+  edit(s.ws, "a", { project: s.ids.P1, title: moved.title });
+  s.runs.stop(run.id);
+  assert.equal(
+    code(() => runs.setReviewer("a", null)),
+    "run-ended",
+  );
+  assert.deepEqual([runs.tasks(run.id)[0].reviewer, runs.tasks(run.id)[0].reviewCutoff], ["alpha:a2", 502]);
+});
+
+test("a run with tasks ends as completed when every one is done as one of its tasks, and not before", async () => {
   const s = setup();
   const { run } = await s.started();
   assert.equal(s.runs.endIfComplete(run.id), false, "a run with no tasks yet isn't complete");
-  const tasks = s.ws.create(["a", "b"].map((id) => ({ id, title: id, objective: `Do ${id}.`, acceptance: ["works"], project: s.ids.P1 })));
-  for (const t of tasks) s.runs.recordTask(run.id, { task: t.id, key: t.id, revision: t.revision });
-  const done = (id: string) => edit(s.ws, id, { status: "done", evidence: [{ label: "check", ref: "npm run check" }] });
-  done("a");
+  // Recorded in the plan's order, which the keys' spelling and the clock say nothing about.
+  const tasks = s.ws.create(["c", "a", "b"].map((id) => ({ id, title: id, objective: `Do ${id}.`, acceptance: ["works"], project: s.ids.P1 })));
+  const sameMoment = new TeamRuns(s.db, { settings: (p) => s.claims.settings(p), clock: () => 7 });
+  for (const t of tasks) sameMoment.recordTask(run.id, { task: t.id, key: `k-${t.id}`, revision: t.revision });
+  assert.deepEqual(
+    s.runs.tasks(run.id).map((t) => t.task),
+    ["c", "a", "b"],
+  );
+  assert.throws(() => s.db.prepare("UPDATE team_run_tasks SET position = 9 WHERE task = 'a'").run(), /stays with its run/);
+  const evidence = [{ label: "check", ref: "npm run check" }];
+  /** Milestone 5's completing transaction: the task's write, then the run is told. */
+  const complete = (id: string, change: Partial<TaskInput> = { status: "done", evidence }) => {
+    const { schema: _s, revision, createdAt: _c, updatedAt: _u, ...input } = s.ws.task(id)!;
+    s.db.exec("BEGIN IMMEDIATE");
+    s.ws.updateWithin({ ...input, ...change }, revision, 9);
+    const told = s.runs.taskCompleted(id, revision);
+    s.db.exec("COMMIT");
+    return told;
+  };
+  assert.throws(() => s.runs.taskCompleted("a", 1), /inside the transaction/);
+
+  // Completing a task inside the run isn't an edit that takes it out of the Team rules: the run records the new revision.
+  assert.deepEqual(complete("a"), { run: run.id, ended: false });
+  assert.equal(runTaskOf(s.db, "a")?.task.revision, s.ws.task("a")!.revision);
+  // A write that doesn't complete the task is an edit like any other: nothing is recorded, and the task is out.
+  assert.equal(complete("c", { title: "c, edited" }), null);
+  assert.equal(runTaskOf(s.db, "c"), null);
+  assert.equal(complete("c"), null, "nor is a completion of a task the rules no longer apply to");
+  assert.equal(s.runs.tasks(run.id)[0].revision, tasks[0].revision);
+  // Every task is done now, but one of them outside the run: the run isn't complete.
+  assert.deepEqual(complete("b"), { run: run.id, ended: false });
   assert.equal(s.runs.endIfComplete(run.id), false);
   assert.equal(s.runs.run(run.id)!.state, "running");
-  done("b");
-  assert.equal(s.runs.endIfComplete(run.id), true);
+  // The owner approves that task as it stands, and that completes the run.
+  s.runs.approveTask("c", s.ws.task("c")!.revision);
   const ended = s.runs.run(run.id)!;
   assert.deepEqual([ended.state, ended.reason], ["ended", "completed"]);
   assert.deepEqual(s.runs.events(run.id).at(-1)?.actor, "engine");
   assert.equal(s.runs.endIfComplete(run.id), false);
+
+  // The last task's own completion ends its run in that transaction.
+  const t = setup();
+  const next = await t.started();
+  const [only] = t.ws.create([{ id: "only", title: "only", objective: "Do it.", acceptance: ["works"], project: t.ids.P1 }]);
+  t.runs.recordTask(next.run.id, { task: "only", key: "only", revision: only.revision });
+  const { schema: _s, revision, createdAt: _c, updatedAt: _u, ...input } = t.ws.task("only")!;
+  t.db.exec("BEGIN IMMEDIATE");
+  t.ws.updateWithin({ ...input, status: "done", evidence }, revision, 9);
+  assert.deepEqual(t.runs.taskCompleted("only", revision), { run: next.run.id, ended: true });
+  t.db.exec("COMMIT");
+  assert.deepEqual([t.runs.run(next.run.id)!.state, t.runs.run(next.run.id)!.reason], ["ended", "completed"]);
 });
 
 // ---- before a wake-up ----
@@ -928,7 +1285,7 @@ test("upgrading a ledger from before runs keeps what it had, and starts with no 
     },
   );
   assert.deepEqual({ ...(db.prepare("SELECT used, state FROM agent_exchanges WHERE id = 'x'").get() as object) }, { used: 1, state: "open" });
-  const runs = new TeamRuns(db, { settings: () => ({ mode: "ask", team: "ask" }), projectOf: () => "p" });
+  const runs = new TeamRuns(db, { settings: () => ({ mode: "ask", team: "ask" }) });
   assert.deepEqual(runs.pausedAll(), { paused: false, at: 0 });
   assert.deepEqual(runs.list(), []);
   assert.equal(runs.reconcile(), 0);
@@ -986,7 +1343,26 @@ test("the workbench routes: the owner starts, pauses, resumes, limits and stops 
     };
     assert.deepEqual([read.pausedAll.paused, read.runs.map((r) => [r.id, r.state, r.turnLimit, r.tasks])], [true, [[run, "running", 20, []]]]);
     assert.equal((await post({ action: "resume-all" })).body.result?.paused, false);
-    assert.deepEqual([(await post({ action: "approve-task", task: "nope" })).status, (await post({ action: "launch" })).status], [409, 400]);
+    assert.deepEqual([(await post({ action: "approve-task", task: "nope", revision: 1 })).status, (await post({ action: "launch" })).status], [409, 400]);
+    // The approval names the revision the owner read: one that isn't current, or none, approves nothing.
+    const [task] = s.ws.create([{ id: "routed", title: "Routed", objective: "Do it.", acceptance: ["works"], project: s.ids.P1 }]);
+    s.runs.recordTask(run, { task: "routed", key: "routed", revision: task.revision });
+    const read1 = edit(s.ws, "routed", { title: "What the owner read" });
+    const unseen = edit(s.ws, "routed", { title: "Edited since" });
+    const stale = await post({ action: "approve-task", task: "routed", revision: read1.revision });
+    assert.deepEqual([stale.status, stale.body.code], [409, "stale-revision"]);
+    const unnamed = await post({ action: "approve-task", task: "routed" });
+    assert.deepEqual([unnamed.status, unnamed.body.code], [409, "invalid"]);
+    assert.equal(s.runs.runTaskOf("routed"), null);
+    assert.equal((await post({ action: "approve-task", task: "routed", revision: unseen.revision })).body.result?.revision, unseen.revision);
+    assert.equal(s.runs.runTaskOf("routed")?.task.revision, unseen.revision);
+    // Naming another reviewer or worker for the task.
+    const reviewer = await post({ action: "set-reviewer", task: "routed", reviewer: "alpha:a2" });
+    assert.deepEqual([reviewer.status, reviewer.body.result?.reviewer, typeof reviewer.body.result?.reviewCutoff], [200, "alpha:a2", "number"]);
+    assert.equal((await post({ action: "set-agent", task: "routed", agent: "beta:b2" })).body.result?.agent, "beta:b2");
+    assert.equal((await post({ action: "set-agent", task: "routed", agent: null })).body.result?.agent, null);
+    const unnamedReviewer = await post({ action: "set-reviewer", task: "routed" });
+    assert.deepEqual([unnamedReviewer.status, unnamedReviewer.body.code], [409, "invalid"]);
     assert.equal((await post({ action: "stop", run })).body.result?.reason, "stopped");
     // Not the owner: no key, no run.
     const stranger = await post({ action: "start", project: s.ids.P1, goal: "x", leader }, {});
