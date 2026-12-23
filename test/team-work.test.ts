@@ -112,6 +112,10 @@ function setup(opts: { db?: Db; team?: boolean } = {}) {
   };
   const unread = new Set<string>();
   const reads: string[][] = [];
+  /** What the session hierarchy says of any two sessions. */
+  const relation: { now: "none" | "related" | "unknown" } = { now: "none" };
+  /** Agents whose integration isn't given the tool that accepts an offer. */
+  const without = new Set<string>();
   /** What happens while the logs are being read, once. */
   let meanwhile: (() => void | Promise<void>) | undefined;
   const logs: TurnLogs = {
@@ -158,7 +162,7 @@ function setup(opts: { db?: Db; team?: boolean } = {}) {
     scopeIdentity: () => "root-identity",
     scopeProject: projectOf,
     contact: { check: () => "allow", hierarchy: () => "ok" },
-    related: () => "none",
+    related: () => relation.now,
     ...(on && {
       team: runs,
       plans,
@@ -166,6 +170,7 @@ function setup(opts: { db?: Db; team?: boolean } = {}) {
         completed: (id: string, from: number, at: number) => runs.taskCompleted(id, from, at),
         causes,
         logs: () => logs,
+        offered: (agent: string) => !without.has(agent),
         failed: (error: unknown) => failures.push(error),
       },
     }),
@@ -206,6 +211,8 @@ function setup(opts: { db?: Db; team?: boolean } = {}) {
     raised,
     unread,
     reads,
+    relation,
+    without,
     trust,
     failures,
     rows,
@@ -1050,6 +1057,73 @@ test("the rule reads every condition in the completing transaction: the report, 
   await r.claims.teamSettled();
   assert.equal(r.ws.task(two.ids.a)!.status, "open");
   r.db.close();
+
+  // Nor does one found to work for a holder since its verdict, or whose standing can't be told now. A holder's helper
+  // can't take the review in the first place.
+  const h = setup();
+  const three = await h.begin([task("a")]);
+  h.unread.add(W1);
+  const proposal = await h.propose(W1, three.ids.a, await h.accept(W1, three.ids.a));
+  h.relation.now = "related";
+  assert.equal((await h.review(REV, proposal)).ok, false);
+  h.relation.now = "none";
+  assert.equal((await h.review(REV, proposal)).verdict, "approved");
+  h.unread.clear();
+  for (const now of ["related", "unknown"] as const) {
+    h.relation.now = now;
+    h.claims.sweep();
+    await h.claims.teamSettled();
+    assert.equal(h.ws.task(three.ids.a)!.status, "open", now);
+  }
+  h.relation.now = "none";
+  h.claims.sweep();
+  await h.claims.teamSettled();
+  assert.equal(h.ws.task(three.ids.a)!.status, "done");
+  h.db.close();
+});
+
+test("a task the owner reopens is no longer the rule's completion, and one that waits for it completes only when it is done again", async () => {
+  const s = setup();
+  const { run, ids } = await s.begin([task("a"), task("b", { dependencies: ["a"], agent: W2 })]);
+  await s.review(REV, await s.propose(W1, ids.a, await s.accept(W1, ids.a)));
+  assert.equal(s.view(run, ids.a).completed?.by, "rule");
+  const held = await s.accept(W2, ids.b);
+  s.edit(ids.a, { status: "open" });
+  assert.equal(s.view(run, ids.a).completed, null);
+  await s.review(REV, await s.propose(W2, ids.b, held));
+  assert.equal(s.ws.task(ids.b)!.status, "open", "its dependency isn't done");
+  s.edit(ids.a, { status: "done" });
+  await s.claims.teamSettled();
+  assert.deepEqual([s.view(run, ids.a).completed?.by, s.ws.task(ids.b)!.status], ["owner", "done"]);
+  s.db.close();
+});
+
+test("after the owner confirms the first of a run's two tasks, the run goes on and its leader still has that task's report", async () => {
+  const s = setup();
+  const { run, ids } = await s.begin([task("one"), task("two", { dependencies: ["one"] })]);
+  const proposal = await s.propose(W1, ids.one, await s.accept(W1, ids.one));
+  await s.claims.readWaiting();
+  s.claims.decideProposal(proposal, true);
+  await s.claims.teamSettled();
+  const recorded = s.runs.tasks(run).find((t) => t.task === ids.one)!;
+  assert.equal(recorded.revision, s.ws.task(ids.one)!.revision, "the run records the revision the completion made");
+  const seen = (await s.sees(LEAD, ids.one)).overseen;
+  assert.equal(seen.run, run);
+  assert.deepEqual([seen.agentReported.completion.state, seen.agentReported.completion.report.criteria[0].status], ["confirmed", "met"]);
+  assert.equal(s.pendingOffer(ids.two)?.session, W1);
+  // The rule completes the second: the leader has both, until the run ends with it.
+  await s.review(REV, await s.propose(W1, ids.two, await s.accept(W1, ids.two)));
+  assert.deepEqual([s.ws.task(ids.two)!.status, s.runs.run(run)!.reason], ["done", "completed"]);
+  s.db.close();
+});
+
+test("a task isn't offered to a session whose agent isn't given claim_task: it is the owner's at once", async () => {
+  const s = setup();
+  s.without.add("beta");
+  const { run, ids } = await s.begin([task("a", { agent: W2 }), task("b")]);
+  assert.deepEqual([s.view(run, ids.a).listed?.reason, s.marks(ids.a), s.pendingOffer(ids.a)], ["unassignable", ["unassignable"], undefined]);
+  assert.ok(s.pendingOffer(ids.b));
+  s.db.close();
 });
 
 test("an engine that stops after an approving verdict leaves the proposal pending, and the next one completes it with every condition read again", async () => {

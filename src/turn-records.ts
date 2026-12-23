@@ -113,6 +113,9 @@ function claimsDuring(db: Db, session: string, from: number, to: number): Array<
     .all(session, to, from) as Array<{ id: string; acquired_at: number }>;
 }
 
+/** What a turn is, whatever its record's number: its session, its start and the client's own name for it. */
+const nameOf = (r: Pick<Row, "session" | "started_at" | "turn_id">) => `${r.session} ${r.started_at} ${r.turn_id ?? ""}`;
+
 /** The record as readers get it. An ended turn's claims are the ones stored at its end; an open turn's are read now. */
 function view(db: Db, r: Row): StoredTurn {
   const claims =
@@ -143,8 +146,11 @@ export class TurnRecords {
   private report?: TurnRecordsOptions["report"];
   /** What the last pass saw for each open record, and its log's size and time then. */
   private seen = new Map<number, { found: "gone" | "idle" | "expired"; stamp: string }>();
-  /** The open turns this engine run has seen alive: begun while it ran, or found busy or idle by it. */
-  private watched = new Set<number>();
+  /**
+   * The open turns this engine run has seen alive: begun while it ran, or found busy or idle by it. By what each
+   * turn is, not by its record's number: a read of the log that is undone gives the number to another turn.
+   */
+  private watched = new Set<string>();
   private reconciling = false;
 
   constructor(db: Db, options: TurnRecordsOptions = {}) {
@@ -199,10 +205,10 @@ export class TurnRecords {
     // Marks kept earlier come first. While any of them still can't be written, this one waits behind them.
     if (this.drain(session)) {
       try {
-        const began: number[] = [];
+        const began: string[] = [];
         const moves = this.atomic(() => this.mark(e, at, true, began));
         // A turn begun while this run was reading is one it has seen alive. Noted once its record is written.
-        for (const id of began) this.watched.add(id);
+        for (const turn of began) this.watched.add(turn);
         return moves;
       } catch (error) {
         this.report?.(error);
@@ -285,9 +291,9 @@ export class TurnRecords {
 
   /**
    * One mark's writes. `fresh`: read from the log just now, not applied later from the marks kept. `began` takes
-   * the id of a turn that began while this engine run was reading.
+   * the turn that began while this engine run was reading, if one did.
    */
-  private mark(e: TurnEvent, at: number, fresh: boolean, began: number[]): TurnMove[] {
+  private mark(e: TurnEvent, at: number, fresh: boolean, began: string[]): TurnMove[] {
     const session = `${e.agent}:${e.sessionId}`;
     const last = this.db.prepare("SELECT * FROM turn_records WHERE session = ? ORDER BY started_at DESC, id DESC LIMIT 1").get(session) as Row | undefined;
     // The client named the turn, and so did the last record: the ids decide, not the times.
@@ -325,10 +331,10 @@ export class TurnRecords {
     // no longer look at.
     const live = fresh && this.live(at);
     const head = live ? this.head(session) : { branch: null, commit: null };
-    const added = this.db
+    this.db
       .prepare("INSERT INTO turn_records (session, started_at, branch, commit_sha, turn_id) VALUES (?, ?, ?, ?, ?)")
       .run(session, at, head.branch, head.commit, e.turn ?? null);
-    if (live) began.push(Number(added.lastInsertRowid));
+    if (live) began.push(nameOf({ session, started_at: at, turn_id: e.turn ?? null }));
     moves.push({ session, startedAt: at, endedAt: null });
     return moves;
   }
@@ -360,10 +366,10 @@ export class TurnRecords {
    */
   private close(turn: Row, at: number, ended: TurnEnding, by: "log" | "next-start" | "evidence", fresh = true): boolean {
     if (at < this.now() - TURN_CHANGES_KEEP_MS) {
-      this.forget(turn.id);
+      this.forget(turn);
       return this.db.prepare("DELETE FROM turn_records WHERE id = ? AND ended IS NULL").run(turn.id).changes > 0;
     }
-    const seen = by === "log" ? fresh && this.live(at) : by === "evidence" && this.watched.has(turn.id);
+    const seen = by === "log" ? fresh && this.live(at) : by === "evidence" && this.watched.has(nameOf(turn));
     const head = seen ? this.head(turn.session) : { branch: null, commit: null };
     const closed = this.atomic(() => {
       const done =
@@ -376,14 +382,14 @@ export class TurnRecords {
       }
       return done;
     });
-    this.forget(turn.id);
+    this.forget(turn);
     return closed;
   }
 
   /** Drops what this run remembers of a record that is no longer open. */
-  private forget(id: number) {
-    this.seen.delete(id);
-    this.watched.delete(id);
+  private forget(turn: Row) {
+    this.seen.delete(turn.id);
+    this.watched.delete(nameOf(turn));
   }
 
   /**
@@ -502,7 +508,7 @@ export class TurnRecords {
     // Marks of this session wait to be applied (their record couldn't be written): the log said more than the
     // records hold, so nothing is concluded from them.
     if (this.waiting(r.session)) return;
-    if (found === "busy" || found === "idle") this.watched.add(r.id);
+    if (found === "busy" || found === "idle") this.watched.add(nameOf(r));
     if (found === "busy" && r.idle_at !== null) this.db.prepare("UPDATE turn_records SET idle_at = NULL WHERE id = ? AND ended IS NULL").run(r.id);
     const old = r.started_at < this.now() - TURN_CHANGES_KEEP_MS;
     const verdict = found === "idle" ? "idle" : old ? (found === "busy" ? undefined : "expired") : found === "gone" ? "gone" : undefined;
@@ -520,7 +526,7 @@ export class TurnRecords {
       return;
     }
     if (verdict === "expired") {
-      this.forget(r.id);
+      this.forget(r);
       this.db.prepare("DELETE FROM turn_records WHERE id = ? AND ended IS NULL").run(r.id);
       return;
     }
@@ -532,7 +538,8 @@ export class TurnRecords {
 
 /** What the wiring below needs of the file-change tracker (src/turn-changes.ts). */
 export interface TurnMeasurer {
-  onTurn(e: TurnEvent): void;
+  /** `begun`: the mark is the start of a turn whose record was made in the read this mark comes from. */
+  onTurn(e: TurnEvent, begun: boolean): void;
   end(session: string, turnAt: number, endAt: number): void;
 }
 
@@ -540,42 +547,73 @@ export interface TurnMeasurer {
  * Wires the engine's turn marks to the turn records and the file-change tracker, as main.ts runs them. Returns the
  * pass to run on a short interval (reconcile).
  *
- * The tracker is given every mark, as it was before there were records, and measures by its own rules: with or
- * without a time, whatever the records made of the mark. The record comes first only so that the tracker finds it
- * to write on. The one thing the records add to the tracker: a turn closed because its process is gone is told to
- * it as that turn's end, so its files are measured then and not at the session's next prompt.
+ * The records are written as each mark is read, in the read's own transaction. A mark that could be neither
+ * recorded nor kept throws there, and is not caught: the engine undoes that read and makes it again.
  *
- * A failure here is not caught. It happens only when a mark could be neither recorded nor kept, or the tracker
- * itself failed as it could before: the engine then undoes its read of the log and makes it again.
+ * The tracker is given the marks only once the read that found them is stored. A measurement runs on by itself
+ * from the moment it begins, so one begun inside a read that is then undone would stay, and the same turn be
+ * measured once more each time the read is made again. It is given every mark, as it was before there were
+ * records, and measures by its own rules: with or without a time, whatever the records made of the mark. The one
+ * thing the records add: a turn closed because its process is gone is told to it as that turn's end, so its files
+ * are measured then and not at the session's next prompt.
+ *
+ * A mark the tracker can't take (the ledger can't be read just then) stays with those after it, and they are
+ * given to it again in order with the next read or pass. Their read is stored, so it can't be made again for them.
  */
 export function followTurns(
   engine: { on(event: string, listener: (...args: any[]) => void): unknown },
   records: TurnRecords,
   changes: TurnMeasurer,
+  report: (error: unknown) => void = (error) => console.error("[changes] couldn't take a turn mark:", error),
 ): () => Promise<StoredTurn[]> {
+  const startOf = (session: string, at: number | undefined) => `${session} ${at}`;
+  /** The turns whose records were made since the tracker last had every mark. */
+  const begun = new Set<string>();
+  /** The marks of stored reads the tracker hasn't taken yet. */
+  let given: TurnEvent[] = [];
+  const measure = () => {
+    let taken = 0;
+    try {
+      for (const e of given) {
+        changes.onTurn(e, begun.has(startOf(`${e.agent}:${e.sessionId}`, e.at)));
+        taken++;
+      }
+    } catch (error) {
+      report(error);
+    }
+    given = given.slice(taken);
+    if (!given.length) begun.clear();
+  };
   engine.on("turn", (e: TurnEvent) => {
-    records.onTurn(e);
-    changes.onTurn(e);
+    for (const move of records.onTurn(e)) if (move.endedAt === null) begun.add(startOf(move.session, move.startedAt));
+  });
+  engine.on("turns", (marks: readonly TurnEvent[]) => {
+    given = given.concat(marks);
+    measure();
   });
   // After each pass, the sessions whose logs it read: which of them are now read to their end.
   engine.on("sessions", (read: readonly string[]) => records.logsRead(read));
-  return () =>
-    records.reconcile((move) => {
+  return () => {
+    if (given.length) measure();
+    return records.reconcile((move) => {
       if (move.endedAt !== null) changes.end(move.session, move.startedAt, move.endedAt);
     });
+  };
 }
 
 /**
  * Says on a turn's record that its files are being measured (`pending`) or that the measurement came to nothing
  * (`none`), written by turn-changes.ts as it decides. A measurement is named by its session and start. `pending`
- * is set only on a turn still open with nothing decided; `recorded` (linkTurnChanges) is given only to a
+ * is set only on a turn with nothing decided: one still open, or one whose record was made in the very read the
+ * tracker is being told of (`begun`), which may hold its end too. `recorded` (linkTurnChanges) is given only to a
  * measurement under way; `recorded` and `none` are final.
  */
-export function markTurnChanges(db: Db, session: string, startedAt: number, state: "pending" | "none") {
+export function markTurnChanges(db: Db, session: string, startedAt: number, state: "pending" | "none", begun = false) {
   if (state === "pending") {
-    db.prepare("UPDATE turn_records SET changes = 'pending' WHERE session = ? AND started_at = ? AND changes = 'none' AND ended IS NULL").run(
+    db.prepare("UPDATE turn_records SET changes = 'pending' WHERE session = ? AND started_at = ? AND changes = 'none' AND (ended IS NULL OR ?)").run(
       session,
       startedAt,
+      begun ? 1 : 0,
     );
   } else {
     db.prepare("UPDATE turn_records SET changes = 'none' WHERE session = ? AND started_at = ? AND changes = 'pending'").run(session, startedAt);

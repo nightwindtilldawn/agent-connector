@@ -113,6 +113,8 @@ export function guardSessions(agent: string, source: SessionSource, ownerOf: Own
       return verdict instanceof Promise ? verdict.then(after) : after(verdict);
     },
   };
+  const folderNow = source.folderNow?.bind(source);
+  if (folderNow) guarded.folderNow = folderNow;
   const list = source.list?.bind(source);
   if (list) {
     guarded.list = async (): Promise<SessionInfo[]> => (await list()).filter((s) => place(s.sessionId).ok);

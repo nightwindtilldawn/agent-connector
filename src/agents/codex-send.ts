@@ -60,9 +60,10 @@ export async function codexEnqueue(
   /**
    * `messageId`: the id Codex records as the message's `client_id` (agent messaging passes its journal id, so
    * delivery can be confirmed from Codex's own log). `mayWake: false`: don't ask the Codex app to wake a thread
-   * no app has open (agent senders never wake sessions).
+   * no app has open (agent senders never wake sessions). `lastLook`: messaging's final check, asked once Codex has
+   * started, right before the message is submitted; a reason it gives means nothing was queued.
    */
-  opts: { messageId?: string; mayWake?: boolean; beforeQueue?: () => string | undefined } = {},
+  opts: { messageId?: string; mayWake?: boolean; beforeQueue?: () => string | undefined; lastLook?: () => string | undefined } = {},
 ): Promise<{ messageId: string; woke: boolean } | { error: string; uncertain?: boolean }> {
   if (!UUID.test(thread)) return { error: "Not a Codex thread." };
   const discovered = command ? null : codexExecutable();
@@ -82,7 +83,8 @@ export async function codexEnqueue(
     const init = await server.next((m) => m?.id === 1, deadline);
     if (!init || init.error) return { error: "Codex could not initialize its queue." };
     server.send({ method: "initialized" });
-    const refusal = opts.beforeQueue?.();
+    // Nothing is awaited from these checks to the submission below.
+    const refusal = opts.beforeQueue?.() || opts.lastLook?.();
     if (refusal) return { error: refusal };
     submitted = true;
     server.send({

@@ -2313,9 +2313,10 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
         CREATE TRIGGER team_turns_counted AFTER INSERT ON team_turns
           BEGIN UPDATE team_runs SET turns_used = turns_used + 1 WHERE id = NEW.run; END;
         CREATE TRIGGER team_turns_moves BEFORE UPDATE OF state ON team_turns
-          WHEN NEW.state IS NOT OLD.state AND NOT (OLD.state = 'reserved' OR (OLD.state = 'uncertain' AND NEW.state = 'used'))
-          BEGIN SELECT RAISE(ABORT, 'A turn that was used or given back stays so.'); END;
-        CREATE TRIGGER team_turns_returned AFTER UPDATE OF state ON team_turns WHEN OLD.state = 'reserved' AND NEW.state = 'returned'
+          WHEN NEW.state IS NOT OLD.state AND NOT (OLD.state = 'reserved' OR (OLD.state = 'uncertain' AND NEW.state = 'used')
+            OR (OLD.state = 'used' AND NEW.state = 'returned'))
+          BEGIN SELECT RAISE(ABORT, 'A turn given back stays so, and one that was used is only ever given back.'); END;
+        CREATE TRIGGER team_turns_returned AFTER UPDATE OF state ON team_turns WHEN OLD.state IN ('reserved', 'used') AND NEW.state = 'returned'
           BEGIN UPDATE team_runs SET turns_used = turns_used - 1 WHERE id = NEW.run; END;
         CREATE TRIGGER team_turns_fixed BEFORE UPDATE OF message, run, reserved_at ON team_turns
           BEGIN SELECT RAISE(ABORT, 'A turn stays with its message and its run.'); END;
@@ -2333,6 +2334,26 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
           BEGIN SELECT RAISE(ABORT, 'A run''s history is only added to.'); END;
         CREATE TRIGGER team_run_events_kept BEFORE DELETE ON team_run_events
           BEGIN SELECT RAISE(ABORT, 'A run''s history is kept.'); END;
+      `);
+    },
+  },
+  {
+    version: 41,
+    description: "Team: where in the order of working-state events a task joined its run",
+    up(db) {
+      // docs/adr/0007-team-coordination-loop.md, "The leader's view" (src/working-claims.ts, completedInRun). A
+      // completion is the run's only when it was confirmed after the task joined the run. That is decided by the
+      // ledger's own order, never by comparing two times: they can be equal, and a clock can be set back.
+      db.exec(`
+        -- The number of the last working-state event (work_events.seq) when the task joined: every later event has a
+        -- higher one, since a number is never reused. Storage records it, whatever writes the row.
+        ALTER TABLE team_run_tasks ADD COLUMN joined_after INTEGER;
+        -- A task that joined before this was recorded: what completed it before now isn't known to be the run's.
+        UPDATE team_run_tasks SET joined_after = (SELECT coalesce(max(seq), 0) FROM work_events);
+        CREATE TRIGGER team_run_tasks_joined_fixed BEFORE UPDATE OF joined_after ON team_run_tasks WHEN OLD.joined_after IS NOT NULL
+          BEGIN SELECT RAISE(ABORT, 'Where a task joined its run never changes.'); END;
+        CREATE TRIGGER team_run_tasks_joined AFTER INSERT ON team_run_tasks
+          BEGIN UPDATE team_run_tasks SET joined_after = (SELECT coalesce(max(seq), 0) FROM work_events) WHERE task = NEW.task; END;
       `);
     },
   },
