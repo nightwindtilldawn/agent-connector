@@ -211,7 +211,7 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
   });
   // Every reason a wake-up can have is decided by the module that raises it: whether it still stands, and whether a
   // list_tasks answer showed it.
-  const [stands, shows] = [teamStands(db), teamShows(db)];
+  const [stands, shows] = [teamStands(db, (session, task) => workClaims.reviewerStop(session, task) === null), teamShows(db)];
   for (const reason of WAKE_REASONS) {
     teamWakes.stands.register(reason, stands[reason]);
     teamWakes.shows.register(reason, shows[reason]);

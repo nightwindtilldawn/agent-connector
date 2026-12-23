@@ -124,6 +124,8 @@ export interface TeamWorkHost {
   covers(task: string): boolean;
   offers: WorkOffers;
   reviews: WorkReviews;
+  /** Why a session couldn't take a review of a task now, by review_task's own checks, or null. */
+  reviewerStop(session: string, task: string): ReviewerStop | null;
   /**
    * Confirms a pending proposal, as the owner's confirmation does: the proposal and its claim close, the evidence is
    * recorded, the task becomes done and its run is told, with `actor` as the decider.
@@ -138,6 +140,15 @@ export interface TeamWorkHost {
   sessionNow?: (principal: AgentSessionPrincipal, integration: string) => Promise<SessionNow>;
   causes?: TeamCauses;
 }
+
+/**
+ * Why a run's named reviewer can't take the review, as the owner is told it. `access-revoked`: its access to Agent
+ * Connector is revoked, which comes first, since no role can be given to it until that is restored. `needs-role`: it has no live role to
+ * review in the part of the project the task belongs to (one for the whole project doesn't reach a workstream's
+ * tasks). `not-separate`: it isn't apart enough from a session that held the task. `separation-unknown`: that can't be
+ * told now. `scope-unavailable`: the task's part can't be read now.
+ */
+export type ReviewerStop = "access-revoked" | "needs-role" | "not-separate" | "separation-unknown" | "scope-unavailable";
 
 /** One of a run's tasks while the restrictions hold: Team on, the run not ended, the task in the run's project. */
 export interface TeamTask {
@@ -217,8 +228,17 @@ export function offerStands(db: Db, offer: string, session: string): boolean {
   return !!t?.approved && t.agent === session;
 }
 
-/** Whether `session` is the reviewer a run's task names and that proposal still waits for a review it could take. */
-export function proposalReviewableBy(db: Db, proposal: string, session: string): boolean {
+/**
+ * Whether a session could take a review of a task now, by the checks review_task makes: WorkClaims.reviewerStop
+ * answers null.
+ */
+export type MayReview = (session: string, task: string) => boolean;
+
+/**
+ * Whether `session` is the reviewer a run's task names, that proposal still waits for its review, and it could take
+ * it. The last is `may`, asked of the claims: nothing here says again who may review what.
+ */
+export function proposalReviewableBy(db: Db, proposal: string, session: string, may: MayReview): boolean {
   const p = db
     .prepare(`SELECT p.task, p.revision, p.state, c.state AS claim FROM work_proposals p JOIN work_claims c ON c.id = p.claim WHERE p.id = ?`)
     .get(proposal) as { task: string; revision: number; state: string; claim: string } | undefined;
@@ -232,7 +252,7 @@ export function proposalReviewableBy(db: Db, proposal: string, session: string):
        WHERE v.proposal = ? AND v.session = ? AND v.verdict_seq IS NOT NULL`,
     )
     .get(proposal, session) as { seq: number | null };
-  return given.seq === null || (t.cutoff !== null && Number(given.seq) <= t.cutoff);
+  return (given.seq === null || (t.cutoff !== null && Number(given.seq) <= t.cutoff)) && may(session, p.task);
 }
 
 /**
@@ -290,8 +310,8 @@ export const openStalls = (db: Db, by: { run: string } | { task: string }): Stal
     : db.prepare("SELECT * FROM team_stalls WHERE task = ? AND ended_at IS NULL ORDER BY seq").all(by.task)) as unknown as Stall[];
 
 /** Whether what stalled is still that session's to do. */
-export const stallStands = (db: Db, s: Stall): boolean =>
-  teamStands(db)[s.reason]({ reason: s.reason, subject: s.subject, task: s.task, at: s.at }, s.session, { id: s.run });
+export const stallStands = (db: Db, s: Stall, may: MayReview): boolean =>
+  teamStands(db, may)[s.reason]({ reason: s.reason, subject: s.subject, task: s.task, at: s.at }, s.session, { id: s.run });
 
 /** What wake-ups ask of each reason: whether the cause still stands now. A leader's cause follows the run, so it is asked about whoever leads it. */
 type StandsNow = (cause: WakeCause, recipient: string | null, run: { id: string }) => boolean;
@@ -300,14 +320,14 @@ type StandsNow = (cause: WakeCause, recipient: string | null, run: { id: string 
  * Whether each reason's cause still stands, one predicate per reason, for the `stands` registry of the wake-ups
  * (src/team-wakes.ts). Each reads the ledger as it is when it is asked.
  */
-export function teamStands(db: Db): Record<WakeReason, StandsNow> {
+export function teamStands(db: Db, may: MayReview): Record<WakeReason, StandsNow> {
   const led = (run: string) => db.prepare("SELECT 1 FROM team_runs WHERE id = ? AND state <> 'ended' AND leader IS NOT NULL").get(run) !== undefined;
   // A task the engine still acts for, in a run somebody leads.
   const acted = (cause: WakeCause, run: { id: string }) => led(run.id) && cause.task !== null && teamTask(db, cause.task)?.approved === true;
   return {
     "plan-requested": (_cause, _recipient, run) => needsPlan(db, run.id),
     "task-offered": (cause, recipient) => recipient !== null && offerStands(db, cause.subject, recipient),
-    "review-ready": (cause, recipient) => recipient !== null && proposalReviewableBy(db, recordOf(cause), recipient),
+    "review-ready": (cause, recipient) => recipient !== null && proposalReviewableBy(db, recordOf(cause), recipient, may),
     "changes-requested": (cause, recipient) => recipient !== null && changesRequestedStands(db, cause.subject, recipient),
     "work-open": (cause, recipient) => recipient !== null && workOpenStands(db, cause.subject, recipient),
     "task-blocked": (cause, _recipient, run) =>
@@ -317,7 +337,7 @@ export function teamStands(db: Db): Record<WakeReason, StandsNow> {
     "task-stalled": (cause, _recipient, run) =>
       acted(cause, run) &&
       (db.prepare("SELECT 1 FROM team_task_work WHERE task = ? AND listed IS NOT NULL").get(cause.task) !== undefined ||
-        openStalls(db, { task: cause.task as string }).some((s) => `held:${s.held}` === cause.subject && stallStands(db, s))),
+        openStalls(db, { task: cause.task as string }).some((s) => `held:${s.held}` === cause.subject && stallStands(db, s, may))),
     // It finished, whatever the owner edits in it since: only a task that is no longer done, or no longer the run's,
     // has nothing left to tell.
     "task-done": (cause, _recipient, run) =>
@@ -883,7 +903,7 @@ export class TeamWork {
     if (!t?.approved || !change.to) return;
     const p = this.pendingProposal(change.task);
     // The naming is its own event: a session named again, after another was, is asked again.
-    if (p && Number(p.revision) === t.revision) this.raise(t, "review-ready", `${p.id}:${change.cutoff}`, change.to, at);
+    if (p) this.reviewReady(t, p.id, at, `${p.id}:${change.cutoff}`);
   }
 
   /**
@@ -973,7 +993,7 @@ export class TeamWork {
     const claim = this.activeClaim(task);
     if (!t || !claim) return;
     const p = this.pendingProposal(task);
-    if (p && t.reviewer && proposalReviewableBy(this.db, p.id, t.reviewer)) this.raise(t, "review-ready", p.id, t.reviewer, at);
+    if (p) this.reviewReady(t, p.id, at);
     const settings = this.host.settings(t.project);
     const asked = this.counting(task, settings)
       .filter((v) => v.state === "changes-requested" && changesRequestedStands(this.db, v.id, claim.session))
@@ -989,8 +1009,19 @@ export class TeamWork {
   /** A completion proposal was just made on a task: it is ready for the reviewer its plan names. */
   proposed(task: string, proposal: string, at: number): void {
     const t = teamTask(this.db, task);
-    if (t?.reviewer) this.raise(t, "review-ready", proposal, t.reviewer, at);
+    if (t) this.reviewReady(t, proposal, at);
   }
+
+  /**
+   * A cause for the reviewer a task names, if it could take the review now. One that can't is told nothing: a turn of
+   * its own would settle nothing, and the owner is shown the task with what does (`reviewer-cannot-review`). Once it
+   * can, the cause stands, and what a session is owed is raised then (teamStands).
+   */
+  private reviewReady(t: TeamTask, proposal: string, at: number, subject = proposal) {
+    if (t.reviewer && proposalReviewableBy(this.db, proposal, t.reviewer, this.may)) this.raise(t, "review-ready", subject, t.reviewer, at);
+  }
+
+  private readonly may: MayReview = (session, task) => this.host.reviewerStop(session, task) === null;
 
   /** A holder just reported its claim blocked: a cause for the run's leader. */
   blocked(task: string, claim: string, note: number, at: number): void {
@@ -1456,6 +1487,11 @@ export class TeamWork {
       // A named reviewer whose verdict doesn't count here completes nothing: the owner is shown the task with what it can do.
       const advisory = !!pending && verdicts.length > 0 && !verdicts.some(counts);
       const edited = !!t && !t.approved;
+      // Its proposal waits for its reviewer, which can't take it: nobody but the owner can move it on.
+      const stop =
+        running && pending && t?.reviewer && proposalReviewableBy(this.db, pending.id, t.reviewer, () => true)
+          ? this.host.reviewerStop(t.reviewer, row.task)
+          : null;
       const now = (reason: string, at: number, last: string | null = null) => ({ id: null, reason, at, last });
       // While the run hasn't ended, whatever keeps it from ending and is the owner's alone is listed, stored or not.
       const listed = (): TeamTaskView["listed"] => {
@@ -1465,9 +1501,10 @@ export class TeamWork {
         if (task.status !== "open" && task.status !== "done") return now(`task-${task.status}`, task.updatedAt);
         if (edited) return now("task-edited", task.updatedAt);
         // The session it waits for ended its turns without doing it: `last` is what it was asked for.
-        const stall = openStalls(this.db, { task: row.task }).find((s) => stallStands(this.db, s));
+        const stall = openStalls(this.db, { task: row.task }).find((s) => stallStands(this.db, s, this.may));
         if (stall) return { id: stall.held === null ? null : `held:${Number(stall.held)}`, reason: "stalled", at: Number(stall.at), last: stall.reason };
         if (!pending || !settings || task.status !== "open") return null;
+        if (stop) return now("reviewer-cannot-review", Number(pending.at), stop);
         if (advisory) return now("advisory-review", Number(verdicts.at(-1)?.verdict_at ?? 0));
         const verdict = this.host.reviews.deciding(pending, settings);
         const never = verdict?.state === "approved" ? this.ruleCannot(pending, task, settings) : null;
@@ -1483,7 +1520,7 @@ export class TeamWork {
         if (live) can.push("end-claim");
         else can.push("name-worker", ...(row.agent ? ["release"] : []));
         if (row.agent && !live && w.phase === "owner" && t.approved) can.push("offer-again");
-        can.push("name-reviewer");
+        can.push("name-reviewer", ...(stop === "needs-role" ? ["give-role"] : []));
       }
       if (needsOwner.length && !teamOff) can.push("clear-mark");
       const completedBy = task.status !== "done" ? null : completion?.byRule ? "rule" : "owner";

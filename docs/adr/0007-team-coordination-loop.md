@@ -91,6 +91,7 @@ Turn records are not a Team rule. They describe turns whatever the setting, hold
     - No verdict recorded before the cutoff, by that sequence, satisfies completion by the rule, whoever gave it and whatever the task names later. Condition 5 below reads only verdicts recorded after the cutoff. Earlier verdicts stay in the history and the owner sees them.
     - A proposal's limit on verdicts counts only verdicts recorded after the cutoff, so a reviewer named after an earlier one used the limit can still review.
     - If the proposal is still pending, it is ready for review by a newly named reviewer, which is a cause for it.
+  - **A named reviewer that can't take the review is not woken for it.** Whether it can is the answer of the checks `review_task` itself makes: its access, a live designation that reaches the task's part of the project, and separation from every holder. The task is listed for the owner with the reason and what settles it. Once the reviewer can review, the cause stands.
 - A task that names no reviewer is reviewed as today, by any session whose designation allows it, and the engine wakes nobody for it.
 - **Completing.** The engine confirms a pending proposal when all of these hold in one transaction:
   1. the four conditions above;

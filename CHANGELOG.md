@@ -32,7 +32,8 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   looks at a session's folder right before a message is handed over to it and at each turn's start and end
   (`src/team-baselines.ts`), so a file deleted before a turn was noticed is found, and so is a change to a
   secret the snapshots leave out, by its size and time alone. A turn with no such look before it is the
-  owner's to decide. Whatever keeps a run open is in the owner's list with what settles it. The board, the activity list and `list_tasks` say when the project's rule completed a task, not the
+  owner's to decide. Whatever keeps a run open is in the owner's list with what settles it, such as a named reviewer
+  that `review_task` would refuse, which is no longer woken for that task. The board, the activity list and `list_tasks` say when the project's rule completed a task, not the
   owner. Clearing a mark and offering a task again name what the page showed, so a repeated or late request
   does nothing. The runs route shows where each task stands and what the owner can do. Completing merges and
   deploys nothing. With Team off, the default, nothing changes and nothing in Team's tables is written

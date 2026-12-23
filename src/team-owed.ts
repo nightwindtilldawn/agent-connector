@@ -16,7 +16,18 @@
 // WorkClaims', sends nothing and starts no turn.
 import { TEAM_DEFAULTS } from "./api-types.ts";
 import { needsPlan } from "./team-plans.ts";
-import { type Stall, openStalls, ownersStep, stallStands, type TeamTask, type TeamWorkHost, teamStands, teamTasks, type ToldCause } from "./team-work.ts";
+import {
+  type MayReview,
+  type Stall,
+  openStalls,
+  ownersStep,
+  stallStands,
+  type TeamTask,
+  type TeamWorkHost,
+  teamStands,
+  teamTasks,
+  type ToldCause,
+} from "./team-work.ts";
 import { turnAct } from "./team-wakes.ts";
 import { lastTurn } from "./turn-records.ts";
 
@@ -40,6 +51,7 @@ export class TeamOwed {
   private readonly host: TeamWorkHost;
   /** Records that a task was listed for the owner, and names that event (TeamWork.held). */
   private readonly held: (task: string, reason: string, at: number) => string;
+  private readonly may: MayReview = (session, task) => this.host.reviewerStop(session, task) === null;
   /** The runs' sessions with the last turn of each, as `turnsEnded` last found them. */
   private ended = "";
 
@@ -135,7 +147,7 @@ export class TeamOwed {
       if (verdict?.state === "changes-requested") out.push({ reason: "changes-requested", record: verdict.id, session: claim.session, task, since: null });
       if (task.reviewer) out.push({ reason: "review-ready", record: proposal.id, session: task.reviewer, task, since: null });
     }
-    const stands = teamStands(db);
+    const stands = teamStands(db, this.may);
     return out.filter((o) => stands[o.reason]({ reason: o.reason, subject: o.record, task: o.task?.task ?? null, at }, o.session, run));
   }
 
@@ -224,7 +236,9 @@ export class TeamOwed {
       "SELECT d.session FROM team_runs r JOIN work_designations d ON d.id = r.leader AND d.state = 'live' WHERE r.id = ? AND r.state <> 'ended'",
       run,
     );
-    const stall = openStalls(this.host.db, { run }).find((s) => s.reason === "plan-requested" && s.session === leader?.session && stallStands(this.host.db, s));
+    const stall = openStalls(this.host.db, { run }).find(
+      (s) => s.reason === "plan-requested" && s.session === leader?.session && stallStands(this.host.db, s, this.may),
+    );
     return stall ? { session: stall.session, at: Number(stall.at) } : null;
   }
 }
