@@ -70,7 +70,10 @@ export const deepseek: Agent = {
 
     if (kind !== "session/title") sink.session({ sessionId: s.id, at: time });
     if (kind === "turn/start") sink.turn?.({ sessionId: s.id, phase: "start", at: time });
-    else if (kind === "turn/end") sink.turn?.({ sessionId: s.id, phase: "end", at: time });
+    // A turn's end gives its reason. "completed" is a turn that ran to its end, the one reason seen in the
+    // Harness's logs so far. Any other, or none, says only that the turn ended.
+    else if (kind === "turn/end")
+      sink.turn?.({ sessionId: s.id, phase: "end", at: time, ...(d.reason?.kind === "completed" && { ended: "finished" as const }) });
     if (kind === "session/title" && typeof d.title === "string") {
       const title = titleFrom(d.title);
       if (title) sink.session({ sessionId: s.id, title: { text: title, rank: 1 } });

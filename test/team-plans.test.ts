@@ -1,0 +1,1296 @@
+// Team, milestone 4 (docs/adr/0007-team-coordination-loop.md, "Plans"; docs/team.md): plans a run's leader proposes
+// and the owner approves. These tests hold that a proposal creates nothing and is answered only as received, that
+// every session that may not propose gets one identical refusal, that approval creates exactly what the owner was
+// shown in one transaction or nothing, that a second approval, an earlier revision and a stale plan change nothing,
+// and that nothing an agent can read shows a workstream the owner hid, a name conflict or another project.
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, test } from "node:test";
+import { PLAN_SCHEMA, type PlanProposal, type PlanTask, TEAM_LIMITS, WORKSTREAM_NAME_LIMIT } from "../src/api-types.ts";
+import { type Db, openDb } from "../src/db.ts";
+import { Engine } from "../src/engine.ts";
+import { AgentAccess } from "../src/messaging/access.ts";
+import { handleAgentApi, listedTools } from "../src/messaging/agent-api.ts";
+import { AgentTools } from "../src/messaging/agent-tools.ts";
+import { Grants } from "../src/messaging/grants.ts";
+import { Integrations } from "../src/messaging/integration.ts";
+import type { AgentSessionPrincipal, TrustLevel } from "../src/messaging/principal.ts";
+import { Projects } from "../src/messaging/projects.ts";
+import { MIGRATIONS } from "../src/migrations.ts";
+import { Requests } from "../src/requests.ts";
+import { startServer } from "../src/server.ts";
+import { NO_PLAN_REQUEST, needsPlan, PLAN_KEY_LIMIT, PLAN_RECEIVED, type PlanCard, planProposal, planTaskId, TeamPlans } from "../src/team-plans.ts";
+import { runTaskOf, TeamRuns } from "../src/team-runs.ts";
+import { type SessionNow, WorkClaims } from "../src/working-claims.ts";
+import { workingStateTools } from "../src/working-claims-tools.ts";
+import { ClaimError } from "../src/working-errors.ts";
+import { roleTemplate, roleTemplates } from "../src/working-roles.ts";
+import { TASK_LIMITS, WorkingState } from "../src/working-state.ts";
+import { Workstreams } from "../src/workstreams.ts";
+import { freePort, WORKBENCH_INSTANCE, WORKBENCH_KEY, wb } from "./workbench-client.ts";
+
+const root = mkdtempSync(join(tmpdir(), "ac-team-plans-"));
+after(() => rmSync(root, { recursive: true, force: true }));
+const folder = (name: string) => {
+  const p = join(root, name);
+  mkdirSync(p, { recursive: true });
+  return p;
+};
+const P1 = folder("project-one");
+const P2 = folder("project-two");
+const PLANS = MIGRATIONS.find((m) => m.description.startsWith("Team: a run's plans"))!;
+/** The role a team run's leader is appointed with, and the one from before Team: both are the registry's. */
+const TEAM_LEADER = roleTemplates().find((r) => r.actions.includes("propose"))!.id;
+const OLD_LEADER = roleTemplates().find((r) => r.actions.includes("offer") && !r.actions.includes("propose"))!.id;
+const REVIEWER = roleTemplates().find((r) => r.actions.includes("review"))!.id;
+const REFUSED = { ok: false, code: "no-plan-request", refused: NO_PLAN_REQUEST };
+const IDENTITY = "root-identity";
+
+const who = (agent: string, sessionId: string, workspace: string, trust: TrustLevel = "corroborated"): AgentSessionPrincipal => ({
+  kind: "agent-session",
+  agent,
+  sessionId,
+  workspace,
+  evidence: [{ kind: "runtime-corroborated", source: "test" }],
+  trust,
+});
+const A1 = who("alpha", "a1", P1);
+const A2 = who("alpha", "a2", P1);
+const A3 = who("alpha", "a3", P2);
+const B2 = who("beta", "b2", P1);
+
+const task = (key: string, more: Partial<PlanTask> = {}): PlanTask => ({
+  key,
+  title: `Task ${key}`,
+  objective: `Do ${key}.`,
+  acceptance: [`${key} works`],
+  dependencies: [],
+  agent: null,
+  reviewer: null,
+  ...more,
+});
+/** Three dependent tasks in a new workstream. */
+const plan = (more: Partial<PlanProposal> = {}): PlanProposal => ({
+  schema: PLAN_SCHEMA,
+  workstream: { create: { name: "Importer", purpose: "Bring the old records in." } },
+  tasks: [task("parse"), task("store", { dependencies: ["parse"] }), task("report", { dependencies: ["store"], ownerOnly: true })],
+  ...more,
+});
+
+const code = (fn: () => unknown) => {
+  try {
+    fn();
+  } catch (error) {
+    if (error instanceof ClaimError) return error.code;
+    throw error;
+  }
+  return null;
+};
+
+let setups = 0;
+
+/**
+ * Two projects. alpha a1 and a2 and beta b2 work in project one, alpha a3 in project two. Agents may claim and Team
+ * is on in project one. `listing` says what a session's agent reports now; a session missing there is listed in its
+ * own folder.
+ */
+function setup(opts: { db?: Db; team?: boolean } = {}) {
+  const db = opts.db ?? openDb(":memory:");
+  const projects = new Projects(db);
+  projects.register(P1);
+  projects.register(P2);
+  const projectOf = (workspace: string | null) => (workspace ? (projects.placeUncached(workspace)?.project?.id ?? null) : null);
+  const ids = { P1: projectOf(P1)!, P2: projectOf(P2)! };
+  assert.ok(ids.P1 && ids.P2 && ids.P1 !== ids.P2);
+  const access = new AgentAccess(db);
+  const folders: Record<string, string> = { "alpha:a1": P1, "alpha:a2": P1, "alpha:a3": P2, "beta:b2": P1 };
+  const listing = new Map<string, SessionNow>();
+  const sessionNow = async (p: AgentSessionPrincipal): Promise<SessionNow> => {
+    const key = `${p.agent}:${p.sessionId}`;
+    if (listing.has(key)) return listing.get(key) as SessionNow;
+    return key in folders ? { workspace: folders[key] } : null;
+  };
+  const ws = new WorkingState(db);
+  let now = 1_700_000_000_000;
+  const clock = () => ++now;
+  let announced = 0;
+  const runs: TeamRuns = new TeamRuns(db, { settings: (project) => claims.settings(project), clock });
+  const streams = new Workstreams(db, { projects, sessions: () => "top", clock });
+  const plans: TeamPlans = new TeamPlans(db, {
+    state: ws,
+    runs,
+    workstreams: streams,
+    settings: (project) => claims.settings(project),
+    projectOf,
+    access: (principal, integration) => access.check(principal, integration).ok,
+    sessionNow,
+    delegate: (id, scope, at) => claims.delegateWithin(id, scope, at),
+    onChange: () => {
+      announced++;
+    },
+    clock,
+  });
+  const claims: WorkClaims = new WorkClaims(db, ws, {
+    access,
+    projectOf,
+    sessionNow,
+    scopeIdentity: () => IDENTITY,
+    scopeProject: projectOf,
+    contact: { check: () => "allow", hierarchy: () => "ok" },
+    // `team: false` builds the claims as they were before Team: with no run and no plan to tell.
+    ...(opts.team === false ? {} : { team: runs, plans }),
+    clock,
+  });
+  const tools = new Map(workingStateTools(claims).map((t) => [t.name, t]));
+  let n = 0;
+  const keys = `s${++setups}-`;
+  /** One call through a tool's own handler, as the relay's dispatcher makes it. */
+  const call = (principal: AgentSessionPrincipal, name: string, args: Record<string, unknown> = {}, idempotencyKey = `${keys}k${++n}`) => {
+    const tool = tools.get(name)!;
+    return tool.run({ principal, integration: principal.agent, args, idempotencyKey, meta: undefined, grantExpiresAt: 0 } as Parameters<
+      typeof tool.run
+    >[0]) as Promise<Record<string, unknown>>;
+  };
+  const propose = (principal: AgentSessionPrincipal, proposal: unknown = plan()) => call(principal, "propose_plan", { plan: proposal });
+  /** Team on in project one, a1 its leader under the team leader role, and a run. */
+  const started = async () => {
+    claims.setSettings(ids.P1, { mode: "ask", team: "ask" });
+    const leader = (await claims.designate(ids.P1, "alpha:a1", TEAM_LEADER)).designation;
+    return { leader, run: runs.start(ids.P1, { goal: "Ship the importer.", leader }) };
+  };
+  const count = (sql: string, ...params: Array<string | number>) => Number((db.prepare(sql).get(...params) as { n: number }).n);
+  /** The owner creates a workstream in a project, by the owner's own action. */
+  const stream = (project: string, name: string) =>
+    streams.apply({ action: "create", expectedRevision: streams.snapshot().revision, project, name }).workstream as string;
+  /** Everything a plan's approval may write, as rows: tasks, the organization, the run's tasks, events and the audit log. */
+  const written = () =>
+    JSON.stringify(
+      [
+        "work_tasks",
+        "work_task_history",
+        "work_task_scopes",
+        "work_delegations",
+        "workstreams",
+        "workstream_revision",
+        "workstream_task_placements",
+        "team_workstream_notes",
+        "team_run_tasks",
+        "team_run_events",
+        "team_plans",
+        "audit_log",
+        "work_designations",
+        "work_offers",
+        "work_claims",
+      ].map((name) => [name, db.prepare(`SELECT * FROM ${name} ORDER BY 1`).all()]),
+    );
+  const waiting = (run: string) => plans.waitingFor(run)!;
+  return {
+    db,
+    ids,
+    access,
+    listing,
+    ws,
+    runs,
+    streams,
+    plans,
+    claims,
+    tools,
+    call,
+    propose,
+    started,
+    count,
+    stream,
+    written,
+    waiting,
+    announced: () => announced,
+  };
+}
+
+// ---- the shape of a plan ----
+
+test("a plan is plan/1: one workstream, 1 to 20 tasks with unique keys, 1 to 20 criteria each, and a limit on every text", () => {
+  const ok = planProposal(plan());
+  assert.deepEqual(ok, plan());
+  // Left-out optional fields are filled in, text is trimmed, and ownerOnly is kept only when true.
+  const filled = planProposal({
+    schema: PLAN_SCHEMA,
+    workstream: { create: { name: "  Importer  " } },
+    tasks: [{ key: "a", title: " A ", objective: "Line one.\nLine two.", acceptance: [" works "], ownerOnly: false }],
+  });
+  assert.deepEqual(filled.workstream, { create: { name: "Importer", purpose: "" } });
+  assert.deepEqual(filled.tasks, [
+    { key: "a", title: "A", objective: "Line one.\nLine two.", acceptance: ["works"], dependencies: [], agent: null, reviewer: null },
+  ]);
+  const refused = (bad: unknown, why: RegExp) =>
+    assert.throws(
+      () => planProposal(bad),
+      (error) => error instanceof ClaimError && error.code === "invalid" && why.test(error.message),
+      String(why),
+    );
+  refused(null, /must be an object/);
+  refused({ ...plan(), schema: "plan/2" }, /schema "plan\/1"/);
+  refused({ ...plan(), extra: 1 }, /Unknown field/);
+  refused({ ...plan(), workstream: {} }, /one existing workstream by id, or one to create/);
+  refused({ ...plan(), workstream: { existing: "w", create: { name: "n" } } }, /not both/);
+  refused({ ...plan(), workstream: { existing: "" } }, /workstream's id/);
+  refused({ ...plan(), workstream: { create: { name: "" } } }, /name is required/);
+  refused({ ...plan(), workstream: { create: { name: "x".repeat(WORKSTREAM_NAME_LIMIT + 1) } } }, /longer than 80/);
+  refused({ ...plan(), workstream: { create: { name: "n", purpose: "x".repeat(TEAM_LIMITS.workstreamPurposeChars + 1) } } }, /longer than 200/);
+  refused({ ...plan(), workstream: { create: { name: "n", purpose: "two\nlines" } } }, /one line/);
+  refused({ ...plan(), tasks: [] }, /1 to 20 tasks/);
+  refused({ ...plan(), tasks: Array.from({ length: TEAM_LIMITS.planTasks + 1 }, (_, i) => task(`t${i}`)) }, /1 to 20 tasks/);
+  assert.equal(planProposal({ ...plan(), tasks: Array.from({ length: TEAM_LIMITS.planTasks }, (_, i) => task(`t${i}`)) }).tasks.length, 20);
+  refused({ ...plan(), tasks: [task("a", { acceptance: [] })] }, /1 to 20 criteria/);
+  refused({ ...plan(), tasks: [task("a", { acceptance: Array.from({ length: TEAM_LIMITS.taskCriteria + 1 }, () => "c") })] }, /1 to 20 criteria/);
+  refused({ ...plan(), tasks: [task("a", { acceptance: ["x".repeat(TASK_LIMITS.criterion + 1)] })] }, /longer than 300/);
+  refused({ ...plan(), tasks: [task("a", { title: "x".repeat(TASK_LIMITS.title + 1) })] }, /longer than 120/);
+  refused({ ...plan(), tasks: [task("a", { title: "two\nlines" })] }, /one line/);
+  refused({ ...plan(), tasks: [task("a", { objective: "x".repeat(TASK_LIMITS.objective + 1) })] }, /longer than 2000/);
+  refused({ ...plan(), tasks: [task("a", { objective: "" })] }, /objective is required/);
+  refused({ ...plan(), tasks: [task("A")] }, /key uses lower-case/);
+  refused({ ...plan(), tasks: [task("x".repeat(PLAN_KEY_LIMIT + 1))] }, /at most 40 characters/);
+  refused({ ...plan(), tasks: [task("a"), task("a")] }, /key a is used twice/);
+  refused({ ...plan(), tasks: [{ ...task("a"), status: "done" }] }, /Unknown field/);
+  refused({ ...plan(), tasks: [task("a", { agent: "not a session" })] }, /names a session/);
+  refused({ ...plan(), tasks: [task("a", { reviewer: "alpha" })] }, /names a session/);
+  refused({ ...plan(), tasks: [{ ...task("a"), ownerOnly: "yes" }] }, /ownerOnly is true/);
+  // Twenty tasks at their own limits are more than a plan may hold.
+  const big = Array.from({ length: 20 }, (_, i) =>
+    task(`t${i}`, { objective: "x".repeat(2000), acceptance: Array.from({ length: 20 }, () => "y".repeat(300)) }),
+  );
+  refused({ ...plan(), tasks: big }, /at most 64 KB/);
+});
+
+test("a plan's dependencies name tasks of the same plan and form no loop", () => {
+  const refused = (tasks: PlanTask[], why: RegExp) =>
+    assert.throws(
+      () => planProposal(plan({ tasks })),
+      (error) => error instanceof ClaimError && error.code === "invalid" && why.test(error.message),
+      String(why),
+    );
+  refused([task("a", { dependencies: ["a"] })], /can't depend on itself/);
+  refused([task("a", { dependencies: ["b"] }), task("b", { dependencies: ["a"] })], /form a loop: a → b → a/);
+  refused(
+    [task("a", { dependencies: ["c"] }), task("b", { dependencies: ["a"] }), task("c", { dependencies: ["b"] }), task("d")],
+    /form a loop: a → c → b → a/,
+  );
+  refused([task("a", { dependencies: ["elsewhere"] })], /isn't a task of this plan/);
+  refused([task("a"), task("b", { dependencies: ["a", "a"] })], /lists a dependency twice/);
+  // A diamond is no loop.
+  const diamond = [task("a"), task("b", { dependencies: ["a"] }), task("c", { dependencies: ["a"] }), task("d", { dependencies: ["b", "c"] })];
+  assert.equal(planProposal(plan({ tasks: diamond })).tasks.length, 4);
+});
+
+// ---- what agents are told the tools are ----
+
+test("propose_plan is offered only while some project has Team on: with Team off everywhere, discovery answers byte for byte as without it", async () => {
+  const s = setup();
+  s.claims.setSettings(s.ids.P1, { mode: "ask" });
+  const NAMES = ["list_tasks", "claim_task", "report_progress", "release_task", "assign_task", "review_task"];
+  /** A relay's integration and the registry it is served from: as built now, or as before propose_plan existed. */
+  const engine = (withPlans: boolean) => {
+    const tools = new AgentTools();
+    for (const tool of workingStateTools(s.claims)) if (withPlans || tool.name !== "propose_plan") tools.register(tool);
+    const integrations = new Integrations().register({
+      id: "alpha",
+      tools: withPlans ? [...NAMES, "propose_plan"] : NAMES,
+      identity: { resolve: () => ({ ok: false, reason: "unused" }), stillMatches: () => true, grantContextKey: () => "ctx" },
+      sessions: { list: () => [], eligibility: (sessionId: string) => ({ ok: true, session: { id: sessionId } }) },
+    } as never);
+    const ask = async (path: string, method: string, headers: Record<string, string>) => {
+      let answer: { status: number; body: Record<string, unknown> } | undefined;
+      const handled = await handleAgentApi({ headers: { "x-agent-key": "k", ...headers }, socket: {} } as never, {} as never, path, method, {
+        integrations,
+        grants: new Grants({ idleMs: 60_000, lifetimeMs: 600_000 }),
+        access: s.access,
+        tools,
+        agentKey: () => "k",
+        readBody: async () => ({ integration: "alpha", relayId: "relay-1", idempotencyKey: "k1", arguments: { plan: plan() } }),
+        json: (_res: unknown, status: number, body: unknown) => {
+          answer = { status, body: body as Record<string, unknown> };
+        },
+      } as never);
+      assert.equal(handled, true);
+      return answer!;
+    };
+    return {
+      tools,
+      integrations,
+      discovery: async () => JSON.stringify(await ask("/api/v1/agent/tools", "GET", { "x-agent-integration": "alpha" })),
+      call: () => ask("/api/v1/agent/tools/propose_plan", "POST", {}),
+    };
+  };
+  const now = engine(true);
+  const before = engine(false);
+  // Team off everywhere: the list, its digest and the instructions are what they were, and a call to the tool is
+  // answered as a call to a tool that doesn't exist.
+  const off = await now.discovery();
+  assert.equal(off, await before.discovery());
+  assert.ok(off.includes('"list_tasks"') && !off.includes("propose_plan"));
+  assert.deepEqual(await now.call(), await before.call());
+  assert.deepEqual(await now.call(), { status: 404, body: { error: "No tool propose_plan." } });
+  assert.equal(JSON.stringify(listedTools(now.tools, now.integrations, undefined)), JSON.stringify(listedTools(before.tools, before.integrations, undefined)));
+  assert.equal(now.tools.instructions([...NAMES, "propose_plan"]), before.tools.instructions(NAMES));
+  // Team on in one project: the tool is listed, and the digest a relay compares at its next report has changed, so
+  // a relay that reports tells its client the list changed.
+  s.claims.setSettings(s.ids.P1, { team: "ask" });
+  const on = JSON.parse(await now.discovery()) as { body: { tools: Array<{ name: string }>; catalog: string } };
+  assert.deepEqual(
+    on.body.tools.map((t) => t.name),
+    [...NAMES, "propose_plan"],
+  );
+  assert.notEqual(on.body.catalog, (JSON.parse(off) as typeof on).body.catalog);
+  assert.notEqual((await now.call()).status, 404);
+  // Team on with agent claims off can start no run, so nothing is offered; and off again is as it was.
+  s.claims.setSettings(s.ids.P1, { mode: "off" });
+  assert.equal(await now.discovery(), off);
+  s.claims.setSettings(s.ids.P1, { mode: "ask", team: "off" });
+  assert.equal(await now.discovery(), off);
+  assert.equal(await now.discovery(), await before.discovery());
+});
+
+// ---- proposing ----
+
+test("a leader at routing trust proposes; the answer says only that the plan was received, and nothing is created", async () => {
+  const s = setup();
+  const { run, leader } = await s.started();
+  assert.equal(s.plans.needsPlan(run.id), true);
+  assert.equal(needsPlan(s.db, run.id), true);
+  const routing = { ...A1, trust: "routing" as const };
+  const before = s.count("SELECT count(*) AS n FROM work_tasks");
+  const answer = await s.propose(routing);
+  assert.deepEqual(answer, { ...PLAN_RECEIVED });
+  assert.deepEqual(answer, { ok: true, state: "received" });
+  const stored = s.waiting(run.id);
+  assert.deepEqual(
+    [stored.revision, stored.state, stored.author, stored.proposal, stored.workstream, stored.tasks],
+    [1, "proposed", { session: "alpha:a1", designation: leader }, plan(), null, null],
+  );
+  assert.equal(s.plans.needsPlan(run.id), false);
+  assert.equal(s.count("SELECT count(*) AS n FROM work_tasks"), before);
+  assert.equal(s.count("SELECT count(*) AS n FROM workstreams"), 0);
+  assert.equal(s.count("SELECT count(*) AS n FROM team_run_tasks"), 0);
+  // The same leader at routing trust still can't offer: proposing needs less than offering does.
+  assert.equal(((await s.call(routing, "list_tasks")).designations as Array<{ actions: Array<{ action: string; usable: boolean }> }>)[0].actions.length, 3);
+  assert.deepEqual(
+    ((await s.call(routing, "list_tasks")).designations as Array<{ actions: Array<{ action: string; usable: boolean }> }>)[0].actions.map((a) => [
+      a.action,
+      a.usable,
+    ]),
+    [
+      ["offer", false],
+      ["oversee", false],
+      ["propose", true],
+    ],
+  );
+  // A retry with the same request id and the same plan replays the answer and stores nothing more.
+  const twice = await s.call(A1, "propose_plan", { plan: plan() }, "same-key");
+  assert.deepEqual(await s.call(A1, "propose_plan", { plan: plan() }, "same-key"), twice);
+  assert.deepEqual(
+    s.plans.list(run.id).map((p) => [p.revision, p.state]),
+    [
+      [2, "proposed"],
+      [1, "superseded"],
+    ],
+  );
+  // A plan whose text is wrong is told what is wrong with the text, and replaces nothing.
+  const bad = await s.propose(A1, { ...plan(), tasks: [] });
+  assert.deepEqual([bad.ok, bad.code], [false, "invalid"]);
+  assert.match(String(bad.refused), /1 to 20 tasks/);
+  assert.equal(s.waiting(run.id).revision, 2);
+});
+
+test("a session that may not propose gets one fixed answer, whatever the reason and whatever it sent", async () => {
+  const s = setup();
+  // No project set up for Team at all, and no run.
+  s.claims.setSettings(s.ids.P1, { mode: "ask" });
+  assert.deepEqual(await s.propose(A1), REFUSED);
+  const { run } = await s.started();
+  // A session that is nobody's leader; one in another project; one that reviews.
+  assert.deepEqual(await s.propose(A2), REFUSED);
+  s.claims.setSettings(s.ids.P2, { mode: "ask", team: "ask" });
+  assert.deepEqual(await s.propose(A3), REFUSED);
+  await s.claims.designate(s.ids.P1, "beta:b2", REVIEWER);
+  assert.deepEqual(await s.propose(B2), REFUSED);
+  // A leader of another part of the project: a2 leads one workstream, and the run is the whole project's.
+  const lane = s.stream(s.ids.P1, "Lane");
+  await s.claims.designate(s.ids.P1, "alpha:a2", TEAM_LEADER, { scope: lane, verify: () => IDENTITY });
+  assert.deepEqual(await s.propose(A2), REFUSED);
+  assert.deepEqual(await s.propose(A2, plan({ workstream: { existing: lane } })), REFUSED);
+  // The answer is the same for a plan that could never be taken: who may propose is decided first.
+  assert.deepEqual(await s.propose(A2, { nonsense: true }), REFUSED);
+  assert.deepEqual(await s.propose(A3, null), REFUSED);
+  // Nothing but the leader's own proposal is stored, and no refused session reads anything of the run.
+  assert.deepEqual(await s.propose(A1), { ok: true, state: "received" });
+  assert.equal(s.plans.list(run.id).length, 1);
+  for (const other of [A2, A3, B2]) assert.equal("run" in (await s.call(other, "list_tasks")), false);
+  // A leader whose access is revoked: its designation ends for good, so restoring access doesn't bring the run's
+  // leader back, and the plan it proposed no longer stands.
+  s.access.revoke({ kind: "session", agent: "alpha", sessionId: "a1" });
+  assert.deepEqual(await s.propose(A1), REFUSED);
+  s.access.restore({ kind: "session", agent: "alpha", sessionId: "a1" });
+  assert.deepEqual(await s.propose(A1), REFUSED);
+  assert.deepEqual([s.plans.list(run.id)[0].state, s.plans.list(run.id)[0].reason], ["stale", "leader-changed"]);
+});
+
+test("Team off: propose_plan refuses with the fixed answer and list_tasks shows no run, exactly as in a project that never had Team", async () => {
+  const s = setup();
+  s.claims.setSettings(s.ids.P1, { mode: "ask" });
+  // A leader appointed as before Team, the only way while it is off.
+  await s.claims.designate(s.ids.P1, "alpha:a1", OLD_LEADER);
+  const off = await s.propose(A1);
+  assert.deepEqual(off, REFUSED);
+  const listed = await s.call(A1, "list_tasks");
+  assert.equal("run" in listed, false);
+  assert.ok(!/"team"/i.test(JSON.stringify(listed)));
+  assert.equal(s.count("SELECT count(*) AS n FROM team_plans"), 0);
+  // Team turned off ends a run: the leader that proposed a moment ago is refused like everyone else, and nothing
+  // of Team's is read or written for the project any more.
+  const { run } = await s.started();
+  const lane = s.stream(s.ids.P1, "Lane");
+  s.plans.describeWorkstream(lane, { purpose: "A lane." });
+  assert.deepEqual(await s.propose(A1), { ok: true, state: "received" });
+  const waiting = s.waiting(run.id);
+  s.claims.setSettings(s.ids.P1, { team: "off" });
+  assert.deepEqual(await s.propose(A1), REFUSED);
+  assert.equal("run" in (await s.call(A1, "list_tasks")), false);
+  assert.ok(!JSON.stringify(await s.call(A1, "list_tasks")).includes("A lane."));
+  assert.deepEqual([s.plans.list(run.id)[0].state, s.plans.list(run.id)[0].reason], ["stale", "run-ended"]);
+  assert.deepEqual(s.plans.workstreams(s.ids.P1), []);
+  const before = s.written();
+  for (const [refused, act] of [
+    ["team-off", () => s.plans.describeWorkstream(lane, { purpose: "Changed.", hideFromAgents: true })],
+    ["plan-stale", () => s.plans.approve(waiting.id, 1)],
+    ["plan-stale", () => s.plans.edit(waiting.id, 1, plan())],
+    ["plan-stale", () => s.plans.decline(waiting.id, 1)],
+  ] as Array<[string, () => unknown]>)
+    assert.equal(code(act), refused);
+  assert.equal(s.written(), before);
+  // Agents off altogether: the same words.
+  s.claims.setSettings(s.ids.P1, { mode: "off" });
+  assert.deepEqual(await s.propose(A1), REFUSED);
+});
+
+test("with Team off, every agent call is answered byte for byte as by an engine with no Team wiring, and no Team table is written", async () => {
+  const TEAM_TABLES = ["team_runs", "team_run_tasks", "team_run_events", "team_plans", "team_workstream_notes"];
+  const through = async (wired: boolean) => {
+    const s = setup({ team: wired });
+    s.claims.setSettings(s.ids.P1, { mode: "ask", offers: "designated" });
+    s.claims.setSettings(s.ids.P2, { mode: "allow" });
+    s.ws.create([
+      { id: "a", title: "A", objective: "Do a.", acceptance: ["a works"], project: s.ids.P1 },
+      { id: "b", title: "B", objective: "Do b.", acceptance: ["b works"], dependencies: ["a"], project: s.ids.P1 },
+      { id: "c", title: "C", objective: "Do c.", acceptance: ["c works"], project: s.ids.P2 },
+    ]);
+    s.stream(s.ids.P1, "Lane");
+    const lead = (await s.claims.designate(s.ids.P1, "alpha:a1", OLD_LEADER)).designation;
+    await s.claims.designate(s.ids.P1, "beta:b2", REVIEWER);
+    let k = 0;
+    const answers: unknown[] = [];
+    const ask = async (principal: AgentSessionPrincipal, name: string, args: Record<string, unknown> = {}) =>
+      answers.push([name, await s.call(principal, name, args, `cmp-${++k}`)]);
+    for (const p of [A1, A2, B2, A3, { ...A2, trust: "routing" as const }]) await ask(p, "list_tasks");
+    await ask(A1, "propose_plan", { plan: plan() });
+    await ask(A2, "propose_plan", { plan: { nonsense: true } });
+    await ask(A3, "propose_plan", {});
+    await ask(A2, "claim_task", { task: "a" });
+    await ask(A3, "claim_task", { task: "c" });
+    await ask(A1, "assign_task", { designation: lead, task: "a", revision: 1, to: "beta:b2" });
+    await ask(B2, "review_task", { designation: "none", proposal: "none" });
+    for (const p of [A1, A2, B2, A3]) await ask(p, "list_tasks");
+    // What a client is told of each tool is the same list either way.
+    const declared = [...s.tools.values()].map((t) => [t.name, t.description, t.guidance ?? null, t.inputSchema, t.requiredTrust]);
+    const team = TEAM_TABLES.map((name) => [name, s.count(`SELECT count(*) AS n FROM ${name}`)]);
+    const text = JSON.stringify({ answers, declared }).replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g, "<id>");
+    return { text, team, proposals: answers.filter(([name]: any) => name === "propose_plan").map(([, answer]: any) => answer) };
+  };
+  const wired = await through(true);
+  const bare = await through(false);
+  assert.equal(wired.text, bare.text);
+  assert.ok(wired.text.length > 2000 && wired.text.includes('"a works"'), "the answers were compared, not two empty texts");
+  assert.deepEqual(wired.proposals, [REFUSED, REFUSED, REFUSED]);
+  assert.ok(!/"run"|"team"/i.test(wired.text));
+  // No Team table holds a row for it.
+  assert.deepEqual(
+    wired.team,
+    TEAM_TABLES.map((name) => [name, 0]),
+  );
+});
+
+test("a new proposal replaces the leader's earlier undecided one; revision numbers are never reused", async () => {
+  const s = setup();
+  const { run } = await s.started();
+  await s.propose(A1);
+  const first = s.waiting(run.id);
+  await s.propose(A1, plan({ workstream: { create: { name: "Importer two", purpose: "" } } }));
+  const second = s.waiting(run.id);
+  assert.deepEqual([first.revision, second.revision], [1, 2]);
+  assert.deepEqual([s.plans.plan(first.id)!.state, s.plans.plan(first.id)!.reason], ["superseded", "newer-revision"]);
+  // Storage: no revision number twice, none out of order, nothing decided when written, nothing deleted or rewritten.
+  const insert = (revision: number, state = "proposed") =>
+    s.db
+      .prepare(
+        "INSERT INTO team_plans(id, run, revision, state, author, proposal, proposed_at, decided_at, reason) VALUES (?, ?, ?, ?, 'owner', '{}', 1, ?, ?)",
+      )
+      .run(`x${revision}${state}`, run.id, revision, state, state === "proposed" ? null : 1, state === "superseded" ? "r" : null);
+  assert.throws(() => insert(2), /next number in its run/);
+  assert.throws(() => insert(5), /next number in its run/);
+  assert.throws(() => insert(3, "declined"), /proposed when it is written/);
+  assert.throws(() => insert(3), /UNIQUE constraint failed/, "one revision waits for the owner");
+  assert.throws(() => s.db.prepare("DELETE FROM team_plans WHERE id = ?").run(first.id), /is kept/);
+  assert.throws(() => s.db.prepare("UPDATE team_plans SET state = 'proposed', reason = NULL, decided_at = NULL WHERE id = ?").run(first.id), /never changes/);
+  assert.throws(() => s.db.prepare("UPDATE team_plans SET proposal = '{}' WHERE id = ?").run(second.id), /never changes/);
+  assert.throws(
+    () =>
+      s.db
+        .prepare(
+          "INSERT INTO team_plans(id, run, revision, state, author, author_session, author_designation, proposal, proposed_at) VALUES ('y', ?, 3, 'proposed', 'session', 'alpha:a2', 'nobody', '{}', 1)",
+        )
+        .run(run.id),
+    /whose live designation leads the run/,
+  );
+  assert.throws(
+    () => s.db.prepare("UPDATE team_plans SET proposal = ? WHERE id = ?").run(JSON.stringify({ pad: "x".repeat(TEAM_LIMITS.planBytes) }), second.id),
+    /never changes|CHECK constraint failed/,
+  );
+});
+
+// ---- what the leader reads ----
+
+test("the leader reads its run's goal and its own project's workstreams with their purpose, except those hidden from agents", async () => {
+  const s = setup();
+  const { run } = await s.started();
+  const visible = s.stream(s.ids.P1, "Importer");
+  const hidden = s.stream(s.ids.P1, "Payroll secrets");
+  const archived = s.stream(s.ids.P1, "Old lane");
+  s.streams.apply({ action: "archive", expectedRevision: s.streams.snapshot().revision, workstream: archived });
+  const elsewhere = s.stream(s.ids.P2, "Other project lane");
+  assert.deepEqual(s.plans.describeWorkstream(visible, { purpose: "  Bring the old records in.  " }), {
+    id: visible,
+    name: "Importer",
+    purpose: "Bring the old records in.",
+    hiddenFromAgents: false,
+  });
+  assert.equal(s.plans.describeWorkstream(hidden, { purpose: "Salaries.", hideFromAgents: true }).hiddenFromAgents, true);
+  assert.equal(
+    code(() => s.plans.describeWorkstream(visible, { purpose: "x".repeat(201) })),
+    "invalid",
+  );
+  assert.equal(
+    code(() => s.plans.describeWorkstream(visible, { purpose: "two\nlines" })),
+    "invalid",
+  );
+  assert.equal(
+    code(() => s.plans.describeWorkstream("nope", { purpose: "p" })),
+    "unknown",
+  );
+  assert.throws(
+    () => s.db.prepare("INSERT INTO team_workstream_notes(workstream, purpose, hidden, updated_at) VALUES ('nope', '', 0, 1)").run(),
+    /a workstream that exists/,
+  );
+  // The owner's own list holds every one, hidden or not, with what was written.
+  assert.deepEqual(
+    s.plans.workstreams(s.ids.P1).map((w) => [w.name, w.purpose, w.state, w.hiddenFromAgents]),
+    [
+      ["Importer", "Bring the old records in.", "active", false],
+      ["Payroll secrets", "Salaries.", "active", true],
+      ["Old lane", "", "archived", false],
+    ],
+  );
+  const listed = await s.call(A1, "list_tasks");
+  assert.deepEqual(listed.run, {
+    id: run.id,
+    goal: "Ship the importer.",
+    state: "running",
+    needsPlan: true,
+    plan: null,
+    workstreams: [{ id: visible, name: "Importer", purpose: "Bring the old records in." }],
+    mayCreateWorkstream: true,
+    limits: { tasks: 20, criteria: 20, key: PLAN_KEY_LIMIT },
+  });
+  // A plan may name the hidden one, an archived one, another project's or none at all: the answer is the same, and
+  // nothing the leader or anyone else can read afterwards shows any of them.
+  const answers = [];
+  for (const existing of [visible, hidden, archived, elsewhere, "no-such-workstream"]) answers.push(await s.propose(A1, plan({ workstream: { existing } })));
+  for (const answer of answers) assert.deepEqual(answer, { ok: true, state: "received" });
+  // (Named by an id it could not have read here: the owner is told on the card that the workstream is hidden.)
+  const named = s.plans.list(run.id).find((p) => "existing" in p.proposal.workstream && p.proposal.workstream.existing === hidden)!;
+  assert.deepEqual(
+    (await s.plans.card(named.id)).notes.map((n) => n.code),
+    ["workstream-hidden"],
+  );
+  const read = [
+    JSON.stringify(await s.call(A1, "list_tasks")),
+    JSON.stringify(await s.call(A2, "list_tasks")),
+    JSON.stringify(await s.call(A3, "list_tasks")),
+    JSON.stringify(answers),
+  ].join("\n");
+  for (const secret of [hidden, "Payroll secrets", "Salaries", archived, "Old lane", elsewhere, "Other project lane"])
+    assert.ok(!read.includes(secret), `no agent reads ${secret}`);
+  assert.deepEqual(((await s.call(A1, "list_tasks")).run as { plan: unknown }).plan, { revision: 5, state: "proposed" });
+  // The owner's card says what stands in the way, and approval is refused with nothing created.
+  const card = await s.plans.card(s.waiting(run.id).id);
+  assert.deepEqual([card.approvable, card.conflicts.map((c) => c.code)], [false, ["workstream-unknown"]]);
+  assert.equal(
+    code(() => s.plans.approve(card.plan.id, 5)),
+    "plan-conflict",
+  );
+  // Unhidden, the leader reads it.
+  s.plans.describeWorkstream(hidden, { hideFromAgents: false });
+  assert.deepEqual(
+    ((await s.call(A1, "list_tasks")).run as { workstreams: Array<{ name: string }> }).workstreams.map((w) => w.name),
+    ["Importer", "Payroll secrets"],
+  );
+});
+
+// ---- approval ----
+
+test("approval creates exactly the tasks the owner was shown, with their dependencies, in the new workstream, as the run's tasks", async () => {
+  const s = setup();
+  const { run } = await s.started();
+  await s.propose(
+    A1,
+    plan({
+      tasks: [
+        task("parse", { agent: "alpha:a2", reviewer: "beta:b2" }),
+        task("store", { dependencies: ["parse"], acceptance: ["rows stored", "no duplicates"] }),
+        task("report", { dependencies: ["store", "parse"], ownerOnly: true }),
+      ],
+    }),
+  );
+  const card = await s.plans.card(s.waiting(run.id).id);
+  assert.deepEqual([card.approvable, card.conflicts, card.workstream], [true, [], { kind: "create", name: "Importer", purpose: "Bring the old records in." }]);
+  const tasksBefore = s.count("SELECT count(*) AS n FROM work_tasks");
+  const designations = s.count("SELECT count(*) AS n FROM work_designations");
+  const approved = s.plans.approve(card.plan.id, card.plan.revision);
+  assert.deepEqual([approved.state, approved.tasks, approved.decidedAt !== null], ["approved", card.taskIds, true]);
+  assert.deepEqual(card.taskIds, { parse: planTaskId(run.id, "parse"), store: planTaskId(run.id, "store"), report: planTaskId(run.id, "report") });
+  const id = (key: string) => card.taskIds[key];
+  const created = s.ws.tasks().filter((t) => t.project === s.ids.P1);
+  assert.equal(s.count("SELECT count(*) AS n FROM work_tasks"), tasksBefore + 3);
+  assert.deepEqual(
+    created.map((t) => [t.id, t.title, t.objective, t.acceptance, t.dependencies, t.status, t.assignee, t.revision]).sort(),
+    [
+      [id("parse"), "Task parse", "Do parse.", ["parse works"], [], "open", null, 1],
+      [id("report"), "Task report", "Do report.", ["report works"], [id("store"), id("parse")], "open", null, 1],
+      [id("store"), "Task store", "Do store.", ["rows stored", "no duplicates"], [id("parse")], "open", null, 1],
+    ].sort(),
+  );
+  // The workstream is the owner's, made by the owner's own path, with the purpose the plan gave it.
+  const streams = s.plans.workstreams(s.ids.P1);
+  assert.deepEqual(
+    streams.map((w) => [w.id, w.name, w.purpose, w.state, w.hiddenFromAgents]),
+    [[approved.workstream, "Importer", "Bring the old records in.", "active", false]],
+  );
+  assert.deepEqual(
+    s.streams
+      .snapshot()
+      .tasks.map((p) => [p.task, p.workstream, p.applies])
+      .sort(),
+    [id("parse"), id("report"), id("store")].map((t) => [t, approved.workstream, true]),
+  );
+  // Each is one of the run's tasks at the revision created, with whom the plan named and the plan's owner-only mark.
+  assert.deepEqual(
+    s.runs
+      .tasks(run.id)
+      .map((t) => [t.key, t.task, t.revision, t.agent, t.reviewer, t.needsOwner])
+      .sort(),
+    [
+      ["parse", id("parse"), 1, "alpha:a2", "beta:b2", []],
+      ["report", id("report"), 1, null, null, ["plan"]],
+      ["store", id("store"), 1, null, null, []],
+    ],
+  );
+  for (const key of ["parse", "store", "report"]) assert.equal(runTaskOf(s.db, id(key))?.run.id, run.id);
+  // Approving designates nobody, offers nothing and claims nothing.
+  assert.equal(s.count("SELECT count(*) AS n FROM work_designations"), designations);
+  assert.equal(s.count("SELECT count(*) AS n FROM work_offers"), 0);
+  assert.equal(s.count("SELECT count(*) AS n FROM work_claims"), 0);
+  assert.deepEqual(
+    s.runs.events(run.id).map((e) => e.action),
+    ["start", "plan-approve"],
+  );
+  assert.equal(s.plans.needsPlan(run.id), false);
+  // The leader reads the plan as approved and its tasks in list_tasks; a further proposal is refused by its own run's state.
+  const listed = await s.call(A1, "list_tasks");
+  assert.deepEqual((listed.run as { plan: unknown; needsPlan: boolean }).plan, { revision: 1, state: "approved" });
+  assert.equal((listed.tasks as unknown[]).length, 3);
+  const again = await s.propose(A1);
+  assert.deepEqual([again.ok, again.code], [false, "plan-approved"]);
+  assert.throws(
+    () =>
+      s.db
+        .prepare("INSERT INTO team_plans(id, run, revision, state, author, proposal, proposed_at) VALUES ('late', ?, 2, 'proposed', 'owner', '{}', 1)")
+        .run(run.id),
+    /has no approved plan/,
+  );
+});
+
+test("approving twice, approving an earlier revision and approving another revision number change nothing and say why", async () => {
+  const s = setup();
+  const { run } = await s.started();
+  await s.propose(A1);
+  const first = s.waiting(run.id);
+  await s.propose(A1, plan({ workstream: { create: { name: "Second", purpose: "" } } }));
+  const second = s.waiting(run.id);
+  const refusedUnchanged = (fn: () => unknown, expected: string, why: RegExp) => {
+    const before = s.written();
+    assert.throws(fn, (error) => error instanceof ClaimError && error.code === expected && why.test(error.message), expected);
+    assert.equal(s.written(), before, `${expected} wrote nothing`);
+  };
+  // The earlier revision, by its own id and number.
+  refusedUnchanged(() => s.plans.approve(first.id, 1), "plan-superseded", /newer revision/);
+  // The waiting plan under a revision number the owner wasn't shown.
+  refusedUnchanged(() => s.plans.approve(second.id, 1), "plan-changed", /isn't the revision you were shown/);
+  refusedUnchanged(() => s.plans.approve(second.id, "2"), "plan-changed", /isn't the revision/);
+  refusedUnchanged(() => s.plans.approve("nope", 2), "unknown", /no such plan/);
+  refusedUnchanged(() => s.plans.decline(first.id, 1), "plan-superseded", /Nothing changed/);
+  refusedUnchanged(() => s.plans.edit(first.id, 1, plan()), "plan-superseded", /Nothing changed/);
+  const approved = s.plans.approve(second.id, 2);
+  assert.equal(approved.state, "approved");
+  assert.equal(s.count("SELECT count(*) AS n FROM work_tasks"), 3);
+  // A second approval of the same revision.
+  refusedUnchanged(() => s.plans.approve(second.id, 2), "plan-approved", /approved already/);
+  refusedUnchanged(() => s.plans.decline(second.id, 2), "plan-approved", /approved already/);
+  refusedUnchanged(() => s.plans.edit(second.id, 2, plan()), "plan-approved", /approved already/);
+  assert.equal(s.count("SELECT count(*) AS n FROM work_tasks"), 3);
+  assert.equal(s.count("SELECT count(*) AS n FROM workstreams"), 1);
+  // Storage holds one approved plan a run.
+  assert.equal(s.count("SELECT count(*) AS n FROM team_plans WHERE run = ? AND state = 'approved'", run.id), 1);
+});
+
+test("a failure in the middle of approval leaves nothing: no workstream, no task, no dependency, no run task", async () => {
+  const s = setup();
+  const { run } = await s.started();
+  await s.propose(A1);
+  const waiting = s.waiting(run.id);
+  const before = s.written();
+  // After the workstream, the tasks and their places are written, and one run task: the engine stops.
+  const record = s.runs.recordTask.bind(s.runs);
+  let calls = 0;
+  s.runs.recordTask = (...args: Parameters<TeamRuns["recordTask"]>) => {
+    if (++calls === 2) throw new Error("the engine stopped");
+    record(...args);
+  };
+  assert.throws(() => s.plans.approve(waiting.id, 1), /the engine stopped/);
+  assert.equal(calls, 2);
+  assert.equal(s.written(), before);
+  assert.equal(s.db.isTransaction, false);
+  // Before any task exists.
+  const create = s.ws.createWithin.bind(s.ws);
+  s.ws.createWithin = () => {
+    throw new Error("the disk is full");
+  };
+  assert.throws(() => s.plans.approve(waiting.id, 1), /the disk is full/);
+  assert.equal(s.written(), before);
+  // A task the owner's own create refuses refuses the whole approval, in the owner's words.
+  s.ws.createWithin = (raw, at) => create([...(raw as unknown[]), { id: "Not An Id" }], at);
+  assert.equal(
+    code(() => s.plans.approve(waiting.id, 1)),
+    "plan-conflict",
+  );
+  assert.equal(s.written(), before);
+  assert.equal(s.announced(), 0);
+  // With the fault gone the same revision is approved whole.
+  s.runs.recordTask = record;
+  s.ws.createWithin = create;
+  assert.equal(s.plans.approve(waiting.id, 1).state, "approved");
+  assert.deepEqual([s.count("SELECT count(*) AS n FROM work_tasks"), s.count("SELECT count(*) AS n FROM team_run_tasks")], [3, 3]);
+  assert.equal(s.announced(), 1);
+  assert.throws(() => s.ws.createWithin([], 1), /inside the caller's write transaction/);
+  assert.throws(() => s.streams.ownerWithin(1), /inside the caller's write transaction/);
+  assert.throws(() => s.claims.delegateWithin("x", "y", 1), /inside the approval's transaction/);
+});
+
+test("a name conflict is shown to the owner and blocks approval; the leader's answer is the same as for a plan with none", async () => {
+  const s = setup();
+  s.stream(s.ids.P1, "Importer");
+  const { run } = await s.started();
+  const clean = await s.propose(A1, plan({ workstream: { create: { name: "Fresh", purpose: "" } } }));
+  const conflicting = await s.propose(A1, plan());
+  assert.deepEqual(conflicting, clean);
+  assert.deepEqual(conflicting, { ok: true, state: "received" });
+  const card = await s.plans.card(s.waiting(run.id).id);
+  assert.equal(card.approvable, false);
+  assert.deepEqual(
+    card.conflicts.map((c) => [c.code, c.message]),
+    [["workstream-name", 'An active workstream in this project is already named "Importer".']],
+  );
+  const before = s.written();
+  assert.throws(
+    () => s.plans.approve(card.plan.id, card.plan.revision),
+    (error) => error instanceof ClaimError && error.code === "plan-conflict" && /already named "Importer"/.test(error.message),
+  );
+  assert.equal(s.written(), before);
+  // A task id that is taken is the same kind of conflict: shown on the card, by key.
+  s.ws.create([{ id: planTaskId(run.id, "store"), title: "Mine", objective: "o", acceptance: ["a"], project: s.ids.P1 }]);
+  const taken = await s.propose(A1, plan({ workstream: { create: { name: "Fresh", purpose: "" } } }));
+  assert.deepEqual(taken, clean);
+  const second = await s.plans.card(s.waiting(run.id).id);
+  assert.deepEqual(
+    second.conflicts.map((c) => [c.code, c.key]),
+    [["task-id", "store"]],
+  );
+  assert.equal(
+    code(() => s.plans.approve(second.plan.id, second.plan.revision)),
+    "plan-conflict",
+  );
+  // The owner edits the plan: a new revision, the owner's, in place of the leader's. It approves nothing by itself.
+  const edited = s.plans.edit(
+    second.plan.id,
+    second.plan.revision,
+    plan({ workstream: { create: { name: "Fresh", purpose: "" } }, tasks: [task("parse"), task("keep", { dependencies: ["parse"] })] }),
+  );
+  assert.deepEqual([edited.revision, edited.state, edited.author], [second.plan.revision + 1, "proposed", "owner"]);
+  assert.equal(s.plans.plan(second.plan.id)!.state, "superseded");
+  assert.equal(
+    code(() => s.plans.edit(edited.id, edited.revision, { ...plan(), tasks: [] })),
+    "invalid",
+  );
+  const third = await s.plans.card(edited.id);
+  assert.deepEqual([third.approvable, third.conflicts], [true, []]);
+  assert.equal(s.plans.approve(edited.id, edited.revision).state, "approved");
+  assert.deepEqual(
+    s.runs.tasks(run.id).map((t) => t.key),
+    ["parse", "keep"],
+  );
+});
+
+test("the owner declines a plan: nothing is created, and the run needs a plan again", async () => {
+  const s = setup();
+  const { run } = await s.started();
+  await s.propose(A1);
+  const waiting = s.waiting(run.id);
+  const declined = s.plans.decline(waiting.id, 1);
+  assert.deepEqual([declined.state, declined.reason], ["declined", null]);
+  assert.equal(s.count("SELECT count(*) AS n FROM work_tasks"), 0);
+  assert.equal(s.plans.needsPlan(run.id), true);
+  assert.equal(s.plans.waitingFor(run.id), null);
+  assert.equal(
+    code(() => s.plans.approve(waiting.id, 1)),
+    "plan-declined",
+  );
+  // The leader proposes again: the next revision.
+  assert.deepEqual(await s.propose(A1), { ok: true, state: "received" });
+  assert.equal(s.waiting(run.id).revision, 2);
+});
+
+// ---- stale ----
+
+test("a leader removed before approval: its undecided proposal is stale in the same decision, and approving it creates nothing", async () => {
+  const s = setup();
+  const { run, leader } = await s.started();
+  await s.propose(A1);
+  const waiting = s.waiting(run.id);
+  s.claims.removeDesignation(leader);
+  const stale = s.plans.plan(waiting.id)!;
+  assert.deepEqual([stale.state, stale.reason, stale.decidedAt !== null], ["stale", "leader-changed", true]);
+  assert.equal(s.runs.run(run.id)!.leader, null);
+  const before = s.written();
+  assert.throws(
+    () => s.plans.approve(waiting.id, 1),
+    (error) => error instanceof ClaimError && error.code === "plan-stale" && /no longer stands/.test(error.message),
+  );
+  assert.equal(s.written(), before);
+  assert.equal(s.count("SELECT count(*) AS n FROM work_tasks"), 0);
+  // A run without a leader needs no plan from anyone: there is nobody to ask.
+  assert.equal(s.plans.needsPlan(run.id), false);
+  assert.deepEqual(await s.propose(A1), REFUSED);
+});
+
+test("a replaced leader: the run passes to the new one, the old one's proposal is stale and its calls get the fixed answer", async () => {
+  const s = setup();
+  const { run, leader } = await s.started();
+  await s.propose(A1);
+  const waiting = s.waiting(run.id);
+  const next = await s.claims.designate(s.ids.P1, "alpha:a2", TEAM_LEADER);
+  assert.deepEqual(next.replaced, [leader]);
+  assert.equal(s.runs.run(run.id)!.leader, next.designation);
+  assert.deepEqual([s.plans.plan(waiting.id)!.state, s.plans.plan(waiting.id)!.reason], ["stale", "leader-changed"]);
+  assert.deepEqual(await s.propose(A1), REFUSED);
+  assert.equal("run" in (await s.call(A1, "list_tasks")), false);
+  assert.equal(
+    code(() => s.plans.approve(waiting.id, 1)),
+    "plan-stale",
+  );
+  assert.equal(s.plans.needsPlan(run.id), true);
+  // The new leader proposes the next revision; the stale one stays as it is.
+  assert.deepEqual(await s.propose(A2), { ok: true, state: "received" });
+  assert.deepEqual(
+    s.plans.list(run.id).map((p) => [p.revision, p.state]),
+    [
+      [2, "proposed"],
+      [1, "stale"],
+    ],
+  );
+  // The owner names another leader for the run directly: the same rule, at that decision's own time.
+  const other = (await s.claims.designate(s.ids.P1, "alpha:a1", TEAM_LEADER)).designation;
+  assert.deepEqual([s.runs.run(run.id)!.leader, s.plans.list(run.id)[0].state], [other, "stale"]);
+});
+
+test("a revision the owner wrote doesn't go stale when the leader changes, and is approved without one", async () => {
+  const s = setup();
+  const { run, leader } = await s.started();
+  await s.propose(A1);
+  const proposed = s.waiting(run.id);
+  const owned = s.plans.edit(proposed.id, 1, plan({ workstream: { create: { name: "Owner's lane", purpose: "" } } }));
+  s.claims.removeDesignation(leader);
+  assert.deepEqual([s.plans.plan(owned.id)!.state, s.plans.plan(proposed.id)!.state], ["proposed", "superseded"]);
+  const card = await s.plans.card(owned.id);
+  assert.equal(card.approvable, true);
+  assert.equal(s.plans.approve(owned.id, owned.revision).state, "approved");
+  assert.equal(s.count("SELECT count(*) AS n FROM team_run_tasks WHERE run = ?", run.id), 3);
+  // A run that ends takes any undecided revision with it, the owner's included.
+  const t = setup();
+  const second = await t.started();
+  await t.propose(A1);
+  const mine = t.plans.edit(t.waiting(second.run.id).id, 1, plan());
+  t.runs.stop(second.run.id);
+  assert.deepEqual([t.plans.plan(mine.id)!.state, t.plans.plan(mine.id)!.reason], ["stale", "run-ended"]);
+  assert.equal(
+    code(() => t.plans.approve(mine.id, mine.revision)),
+    "plan-stale",
+  );
+});
+
+// ---- a leader of one workstream ----
+
+test("a leader of one workstream plans for that workstream only, creates none, and its tasks are delegated there", async () => {
+  const s = setup();
+  s.claims.setSettings(s.ids.P1, { mode: "ask", team: "ask" });
+  const lane = s.stream(s.ids.P1, "Lane");
+  const other = s.stream(s.ids.P1, "Other lane");
+  const leader = (await s.claims.designate(s.ids.P1, "alpha:a2", TEAM_LEADER, { scope: lane, verify: () => IDENTITY })).designation;
+  const run = s.runs.start(s.ids.P1, { goal: "Tidy the lane.", leader });
+  const view = (await s.call(A2, "list_tasks")).run as { workstreams: Array<{ id: string }>; mayCreateWorkstream: boolean };
+  assert.deepEqual([view.workstreams.map((w) => w.id), view.mayCreateWorkstream], [[lane], false]);
+  // Another workstream, a new one, or one that doesn't exist: the fixed answer, decided from its own designation.
+  assert.deepEqual(await s.propose(A2, plan({ workstream: { existing: other } })), REFUSED);
+  assert.deepEqual(await s.propose(A2, plan()), REFUSED);
+  assert.deepEqual(await s.propose(A2, plan({ workstream: { existing: "no-such" } })), REFUSED);
+  assert.equal(s.plans.waitingFor(run.id), null);
+  assert.deepEqual(await s.propose(A2, plan({ workstream: { existing: lane } })), { ok: true, state: "received" });
+  const card = await s.plans.card(s.waiting(run.id).id);
+  assert.deepEqual([card.approvable, card.workstream], [true, { kind: "existing", id: lane, name: "Lane" }]);
+  // The owner's edit can't move a workstream leader's run elsewhere either: the card says so and approval is refused.
+  const moved = s.plans.edit(card.plan.id, 1, plan({ workstream: { existing: other } }));
+  assert.deepEqual(
+    (await s.plans.card(moved.id)).conflicts.map((c) => c.code),
+    ["workstream-scope"],
+  );
+  assert.equal(
+    code(() => s.plans.approve(moved.id, 2)),
+    "plan-conflict",
+  );
+  const back = s.plans.edit(moved.id, 2, plan({ workstream: { existing: lane } }));
+  const approved = s.plans.approve(back.id, 3);
+  assert.equal(approved.workstream, lane);
+  // Each task is delegated to the lane, and is the run's task at the revision that delegation left it at.
+  const scopes = s.db.prepare("SELECT task, scope, identity, suspended FROM work_task_scopes ORDER BY task").all() as Array<Record<string, unknown>>;
+  assert.deepEqual(
+    scopes.map((r) => [r.scope, r.identity, r.suspended]),
+    Array.from({ length: 3 }, () => [lane, IDENTITY, 0]),
+  );
+  for (const t of s.runs.tasks(run.id)) {
+    assert.equal(t.revision, s.ws.task(t.task)!.revision);
+    assert.equal(t.revision, 2);
+    assert.equal(runTaskOf(s.db, t.task)?.run.id, run.id);
+  }
+  // The leader's designation covers them: list_tasks names them under it.
+  const designations = (await s.call(A2, "list_tasks")).designations as Array<{ id: string; applicableTasks?: string[] }>;
+  assert.deepEqual(designations.find((d) => d.id === leader)?.applicableTasks?.sort(), Object.values(approved.tasks!).sort());
+});
+
+// ---- the card ----
+
+test("the card says which named sessions can't act yet, which are at routing trust, and whether a named reviewer's verdict would count", async () => {
+  const s = setup();
+  const { run } = await s.started();
+  // b2 has called at routing trust; a2 at corroborated. Neither call is about the plan.
+  await s.call({ ...B2, trust: "routing" }, "claim_task", { task: "none" });
+  await s.call(A2, "claim_task", { task: "none" });
+  await s.propose(
+    A1,
+    plan({
+      tasks: [
+        task("parse", { agent: "alpha:a2", reviewer: "beta:b2" }),
+        task("store", { agent: "alpha:a3", reviewer: "alpha:gone", dependencies: ["parse"] }),
+        task("report", { agent: "alpha:a2", reviewer: "alpha:a2" }),
+      ],
+    }),
+  );
+  const facts = async () => new Map((await s.plans.card(s.waiting(run.id).id)).sessions.map((f) => [f.session, f]));
+  let card = await facts();
+  assert.deepEqual([...card.keys()], ["alpha:a2", "alpha:a3", "alpha:gone", "beta:b2"]);
+  const a2 = card.get("alpha:a2")!;
+  assert.deepEqual(
+    [a2.does, a2.reviews, a2.listed, a2.inProject, a2.accessRevoked, a2.trust, a2.reviewerDesignated, a2.verdictWouldCount],
+    [["parse", "report"], ["report"], "yes", true, false, "corroborated", false, true],
+  );
+  assert.deepEqual(a2.cannotActYet, ["It isn't designated to review here. Approving the plan designates nobody."]);
+  const a3 = card.get("alpha:a3")!;
+  assert.deepEqual([a3.listed, a3.inProject, a3.trust, a3.cannotActYet], ["yes", false, null, ["It isn't in this project now."]]);
+  const gone = card.get("alpha:gone")!;
+  assert.deepEqual(
+    [gone.listed, gone.inProject, gone.verdictWouldCount, gone.cannotActYet],
+    ["no", null, null, ["Its agent doesn't list this session now.", "It isn't designated to review here. Approving the plan designates nobody."]],
+  );
+  const b2 = card.get("beta:b2")!;
+  assert.deepEqual([b2.trust, b2.reviewerDesignated, b2.verdictWouldCount], ["routing", false, false]);
+  // A session named to review its own task is a note on the card.
+  assert.deepEqual(
+    (await s.plans.card(s.waiting(run.id).id)).notes.map((n) => [n.code, n.key]),
+    [["own-review", "report"]],
+  );
+  // Designated to review, with the project counting routing-level verdicts, and with access revoked or unreadable.
+  await s.claims.designate(s.ids.P1, "beta:b2", REVIEWER);
+  s.claims.setSettings(s.ids.P1, { reviewTrust: "routing" });
+  s.access.revoke({ kind: "session", agent: "alpha", sessionId: "a2" });
+  s.listing.set("alpha:a3", { unavailable: true });
+  card = await facts();
+  assert.deepEqual([card.get("beta:b2")!.reviewerDesignated, card.get("beta:b2")!.verdictWouldCount, card.get("beta:b2")!.cannotActYet], [true, true, []]);
+  assert.deepEqual(
+    [card.get("alpha:a2")!.accessRevoked, card.get("alpha:a2")!.cannotActYet.includes("Its access to Agent Connector is revoked.")],
+    [true, true],
+  );
+  assert.deepEqual(
+    [card.get("alpha:a3")!.listed, card.get("alpha:a3")!.inProject, card.get("alpha:a3")!.cannotActYet],
+    ["unknown", null, ["Agent Connector couldn't check this session now."]],
+  );
+  // None of it blocks approval: the owner decides, and approving designates nobody.
+  const whole: PlanCard = await s.plans.card(s.waiting(run.id).id);
+  assert.deepEqual([whole.approvable, whole.conflicts], [true, []]);
+  await assert.rejects(s.plans.card("nope"), /no such plan/);
+});
+
+// ---- the roles ----
+
+test("the team leader role is a role of its own: the role from before Team keeps its id and its one action", () => {
+  assert.notEqual(TEAM_LEADER, OLD_LEADER);
+  assert.deepEqual(roleTemplate(OLD_LEADER)?.actions, ["offer"]);
+  assert.deepEqual([roleTemplate(TEAM_LEADER)?.actions.includes("offer"), roleTemplate(TEAM_LEADER)?.actions.includes("propose")], [true, true]);
+  assert.deepEqual([roleTemplate(OLD_LEADER)?.exclusive, roleTemplate(TEAM_LEADER)?.exclusive], [true, true]);
+});
+
+test("an old ledger with the earlier leader role and a live designation of it still starts and still offers; it can't propose or lead a run until appointed again", async (t) => {
+  const dir = mkdtempSync(join(root, "old-ledger-"));
+  const file = join(dir, "ledger.db");
+  const old = openDb(
+    file,
+    MIGRATIONS.filter((m) => m.version < PLANS.version),
+  );
+  t.after(() => {
+    if (old.isOpen) old.close();
+  });
+  // Written as the earlier version wrote them: its two roles, and a live designation made from its leader role.
+  const earlier = [roleTemplate(OLD_LEADER)!, roleTemplate(REVIEWER)!];
+  for (const r of earlier)
+    old
+      .prepare("INSERT INTO work_roles(id, schema, label, actions, exclusive) VALUES (?, ?, ?, ?, ?)")
+      .run(r.id, r.schema, r.label, JSON.stringify(r.actions), r.exclusive ? 1 : 0);
+  const placed = new Projects(old);
+  placed.register(P1);
+  const project = placed.placeUncached(P1)!.project!.id;
+  old
+    .prepare(
+      "INSERT INTO work_project_settings(project, mode, acceptance, offers, review_separation, review_trust, limits, updated_at) VALUES (?, 'ask', 'owner', 'designated', 'session', 'corroborated', '{}', 1)",
+    )
+    .run(project);
+  const oldLeader = "11111111-1111-4111-8111-111111111111";
+  const lead = earlier[0];
+  old
+    .prepare(
+      `INSERT INTO work_designations(id, project, session, integration, role, label, schema, actions, exclusive, state, created_at, scope, scope_identity)
+       VALUES (?, ?, 'alpha:a1', 'alpha', ?, ?, ?, ?, 1, 'live', 1, '', NULL)`,
+    )
+    .run(oldLeader, project, lead.id, lead.label, lead.schema, JSON.stringify(lead.actions));
+  assert.equal(Number((old.prepare("SELECT count(*) AS n FROM work_roles").get() as { n: number }).n), 2);
+  old.close();
+
+  const db = openDb(file);
+  t.after(() => {
+    if (db.isOpen) db.close();
+  });
+  // It starts: the recorded roles agree with this version's registry, and the designation is as it was.
+  const s = setup({ db });
+  assert.equal(s.ids.P1, project);
+  assert.deepEqual([s.claims.settings(project).mode, s.claims.settings(project).offers, s.claims.settings(project).team], ["ask", "designated", "off"]);
+  s.ws.create([{ id: "ready", title: "Ready", objective: "o", acceptance: ["a"], project: s.ids.P1 }]);
+  assert.deepEqual(
+    (db.prepare("SELECT id FROM work_roles ORDER BY id").all() as Array<{ id: string }>).map((r) => r.id),
+    [OLD_LEADER, TEAM_LEADER, REVIEWER].sort(),
+  );
+  const kept = db.prepare("SELECT role, actions, state FROM work_designations WHERE id = ?").get(oldLeader) as Record<string, unknown>;
+  assert.deepEqual({ ...kept }, { role: OLD_LEADER, actions: '["offer"]', state: "live" });
+  // It still offers.
+  const offered = await s.claims.assignTask(
+    { principal: A1, integration: "alpha", request: "offer-1" },
+    { designation: oldLeader, task: "ready", revision: 1, to: "alpha:a2" },
+  );
+  assert.equal(offered.ok, true, JSON.stringify(offered));
+  // It can't propose, so it can't lead a run: the refusal says what the owner can do, and no run is started.
+  s.claims.setSettings(s.ids.P1, { team: "ask" });
+  assert.throws(
+    () => s.runs.start(s.ids.P1, { goal: "Ship it.", leader: oldLeader }),
+    (error) => error instanceof ClaimError && error.code === "run-leader-role" && /Appoint it as Team leader/.test(error.message),
+  );
+  assert.equal(s.runs.openRun(s.ids.P1), null);
+  assert.deepEqual(await s.propose(A1), REFUSED);
+  assert.equal("run" in (await s.call(A1, "list_tasks")), false);
+  // Storage holds the same rule, whatever writes.
+  assert.throws(
+    () =>
+      db
+        .prepare(
+          "INSERT INTO team_runs(id, project, leader, leader_scope, goal, state, turn_limit, turns_used, started_at) VALUES ('raw', ?, ?, '', 'g', 'running', 30, 0, 1)",
+        )
+        .run(project, oldLeader),
+    /may propose its plan/,
+  );
+  // Appointing a team leader replaces the live earlier designation (both may offer, and one session may), and
+  // that one leads a run and proposes.
+  const next = await s.claims.designate(s.ids.P1, "alpha:a2", TEAM_LEADER);
+  assert.deepEqual(next.replaced, [oldLeader]);
+  assert.deepEqual(
+    { ...(db.prepare("SELECT state, reason FROM work_designations WHERE id = ?").get(oldLeader) as object) },
+    { state: "ended", reason: "replaced" },
+  );
+  const run = s.runs.start(s.ids.P1, { goal: "Ship it.", leader: next.designation });
+  assert.deepEqual(await s.propose(A2), { ok: true, state: "received" });
+  // The earlier role appointed again replaces the team leader, and the run is left without a leader: that
+  // designation can't lead it, by replacement or by the owner naming it.
+  const again = await s.claims.designate(s.ids.P1, "alpha:a1", OLD_LEADER);
+  assert.deepEqual(again.replaced, [next.designation]);
+  assert.equal(s.runs.run(run.id)!.leader, null);
+  assert.equal(
+    code(() => s.runs.setLeader(run.id, again.designation)),
+    "run-leader-role",
+  );
+  assert.throws(() => db.prepare("UPDATE team_runs SET leader = ? WHERE id = ?").run(again.designation, run.id), /may propose its plan/);
+  // The same session appointed as team leader: its earlier designation is replaced, not kept beside it, and the
+  // owner names it to lead.
+  const reappointed = await s.claims.designate(s.ids.P1, "alpha:a1", TEAM_LEADER);
+  assert.deepEqual(reappointed.replaced, [again.designation]);
+  assert.equal(s.count("SELECT count(*) AS n FROM work_designations WHERE project = ? AND state = 'live'", s.ids.P1), 1);
+  assert.equal(s.runs.setLeader(run.id, reappointed.designation).leader, reappointed.designation);
+  assert.deepEqual(await s.propose(A1), { ok: true, state: "received" });
+});
+
+// ---- upgrade and routes ----
+
+test("upgrading a ledger from before plans keeps its runs and workstreams, and reads every workstream as not hidden with no purpose", (t) => {
+  const dir = mkdtempSync(join(root, "upgrade-"));
+  const file = join(dir, "ledger.db");
+  const old = openDb(
+    file,
+    MIGRATIONS.filter((m) => m.version < PLANS.version),
+  );
+  t.after(() => {
+    if (old.isOpen) old.close();
+  });
+  assert.equal(PLANS.version, 42);
+  assert.equal(old.prepare("SELECT name FROM sqlite_schema WHERE name = 'team_plans'").get(), undefined);
+  const before = setup({ db: old });
+  const lane = before.stream(before.ids.P1, "Lane");
+  old.close();
+  const db = openDb(file);
+  t.after(() => {
+    if (db.isOpen) db.close();
+  });
+  const s = setup({ db });
+  assert.deepEqual(s.plans.workstreams(s.ids.P1), [], "nothing of Team's is read for a project with Team off");
+  s.claims.setSettings(s.ids.P1, { mode: "ask", team: "ask" });
+  assert.deepEqual(
+    s.plans.workstreams(s.ids.P1).map((w) => [w.id, w.name, w.purpose, w.hiddenFromAgents]),
+    [[lane, "Lane", "", false]],
+  );
+  assert.equal(s.count("SELECT count(*) AS n FROM team_plans"), 0);
+});
+
+test("the workbench routes: the owner reads a run's plans with the card, and approves, edits and declines by plan and revision", async () => {
+  const s = setup();
+  const { run } = await s.started();
+  const lane = s.stream(s.ids.P1, "Lane");
+  const elsewhere = s.stream(s.ids.P2, "Other project lane");
+  await s.propose(A1);
+  const port = await freePort();
+  const dataDir = mkdtempSync(join(root, "http-"));
+  const server = startServer({
+    db: s.db,
+    engine: new Engine(s.db, []),
+    requests: new Requests(),
+    webDir: join(root, "no-web"),
+    dataDir,
+    port,
+    integrations: new Integrations(),
+    workingState: s.ws,
+    workClaims: s.claims,
+    teamRuns: s.runs,
+    teamPlans: s.plans,
+    workbenchKey: WORKBENCH_KEY,
+    instance: WORKBENCH_INSTANCE,
+  });
+  await new Promise((done) => server.once("listening", done));
+  const base = `http://127.0.0.1:${port}`;
+  type Answer = { ok?: boolean; error?: string; code?: string; result?: Record<string, unknown> } & Record<string, unknown>;
+  const read = async (query: string, init = wb()) => {
+    const res = await fetch(`${base}/api/v1/working-state/plans?${query}`, init);
+    return { status: res.status, body: (res.headers.get("content-type") ?? "").includes("json") ? ((await res.json()) as Answer) : {} };
+  };
+  const post = async (body: unknown, init = wb()) => {
+    const res = await fetch(`${base}/api/v1/working-state/plans`, {
+      ...init,
+      method: "POST",
+      headers: { ...(init.headers as Record<string, string>), "content-type": "application/json", origin: base },
+      body: JSON.stringify(body),
+    });
+    return { status: res.status, body: (res.headers.get("content-type") ?? "").includes("json") ? ((await res.json()) as Answer) : {} };
+  };
+  try {
+    const listed = await read(`run=${run.id}`);
+    assert.equal(listed.status, 200);
+    const card = listed.body.card as PlanCard;
+    assert.deepEqual([listed.body.needsPlan, (listed.body.plans as unknown[]).length, card.plan.revision, card.approvable], [false, 1, 1, true]);
+    assert.deepEqual(((await read(`plan=${card.plan.id}`)).body.card as PlanCard).taskIds, card.taskIds);
+    assert.equal((await read("plan=nope")).status, 404);
+    assert.equal((await read("")).status, 400);
+    // What the owner writes for agents about a workstream.
+    const described = await post({ action: "describe-workstream", workstream: lane, purpose: "A lane.", hideFromAgents: true });
+    assert.deepEqual([described.status, described.body.result], [200, { id: lane, name: "Lane", purpose: "A lane.", hiddenFromAgents: true }]);
+    assert.deepEqual((await read(`project=${encodeURIComponent(s.ids.P1)}`)).body.workstreams, [
+      { id: lane, name: "Lane", purpose: "A lane.", state: "active", hiddenFromAgents: true },
+    ]);
+    // A project with Team off: its workstreams exist, and nothing of Team's is read or written for it.
+    assert.deepEqual((await read(`project=${encodeURIComponent(s.ids.P2)}`)).body, { project: s.ids.P2, workstreams: [] });
+    const offProject = await post({ action: "describe-workstream", workstream: elsewhere, purpose: "Not read.", hideFromAgents: true });
+    assert.deepEqual([offProject.status, offProject.body.code], [409, "team-off"]);
+    assert.equal(s.count("SELECT count(*) AS n FROM team_workstream_notes WHERE workstream = ?", elsewhere), 0);
+    assert.deepEqual((await read("run=no-such-run")).body, { run: "no-such-run", needsPlan: false, plans: [], card: null });
+    const long = await post({ action: "describe-workstream", workstream: lane, purpose: "x".repeat(201) });
+    assert.deepEqual([long.status, long.body.code], [400, "invalid"]);
+    // An edit, then a decision on the revision that was shown; any other revision changes nothing.
+    const edited = await post({ action: "edit", plan: card.plan.id, revision: 1, proposal: plan({ tasks: [task("only")] }) });
+    assert.deepEqual([edited.status, edited.body.result?.revision, edited.body.result?.author], [200, 2, "owner"]);
+    const stale = await post({ action: "approve", plan: card.plan.id, revision: 1 });
+    assert.deepEqual([stale.status, stale.body.code], [409, "plan-superseded"]);
+    const wrong = await post({ action: "approve", plan: edited.body.result?.id, revision: 1 });
+    assert.deepEqual([wrong.status, wrong.body.code], [409, "plan-changed"]);
+    const approved = await post({ action: "approve", plan: edited.body.result?.id, revision: 2 });
+    assert.deepEqual([approved.status, approved.body.result?.state], [200, "approved"]);
+    assert.deepEqual(
+      s.runs.tasks(run.id).map((t) => t.key),
+      ["only"],
+    );
+    const twice = await post({ action: "approve", plan: edited.body.result?.id, revision: 2 });
+    assert.deepEqual([twice.status, twice.body.code], [409, "plan-approved"]);
+    assert.deepEqual([(await post({ action: "decline", plan: edited.body.result?.id, revision: 2 })).body.code], ["plan-approved"]);
+    assert.equal((await post({ action: "publish" })).status, 400);
+    // Only the owner's page: a request without the workbench key is refused before anything is read.
+    const bare = await fetch(`${base}/api/v1/working-state/plans?run=${run.id}`);
+    assert.ok(bare.status === 401 || bare.status === 403, String(bare.status));
+  } finally {
+    await new Promise((done) => server.close(done));
+  }
+});

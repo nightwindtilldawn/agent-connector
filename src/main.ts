@@ -30,6 +30,7 @@ import { channelDir } from "./plugin-install.ts";
 import { dshChannelDir } from "./dsh-plugin-install.ts";
 import { DeepSeekAsks } from "./deepseek-asks.ts";
 import { CodexQuestions } from "./agents/codex-questions.ts";
+import { followTurns, TurnRecords } from "./turn-records.ts";
 import { TurnChanges } from "./turn-changes.ts";
 import { Quotas, type QuotaReading } from "./quotas.ts";
 import { claudeQuota } from "./agents/claude-quota.ts";
@@ -44,6 +45,7 @@ import { Readiness, readinessOf, readinessView, type ReadinessDeps, type Readine
 import { BindLimiter, GRANT_SWEEP_MS, Grants } from "./messaging/grants.ts";
 import { AgentAccess, type AccessSubject } from "./messaging/access.ts";
 import { PolicyStore } from "./messaging/policy.ts";
+import type { AgentSessionPrincipal } from "./messaging/principal.ts";
 import { nativeRoot } from "./native-start.ts";
 import { Projects } from "./messaging/projects.ts";
 import { directoryId } from "./messaging/project-consent.ts";
@@ -51,6 +53,8 @@ import { AgentTools, PROJECT_MEMORY_TOOLS, whoamiTool, type AgentTool, type Tool
 import { getRepliesTool, listSessionsTool, sendMessageTool } from "./messaging/messaging-tools.ts";
 import { prunePlanReports, publishPlanTool } from "./plan-reports.ts";
 import { Contact } from "./messaging/contact.ts";
+import { TeamPlans } from "./team-plans.ts";
+import { TeamRuns } from "./team-runs.ts";
 import { WorkClaims } from "./working-claims.ts";
 import { callerOf, workingStateTools } from "./working-claims-tools.ts";
 import { WorkGuidelines } from "./working-guidelines.ts";
@@ -62,6 +66,7 @@ import { sessionStanding, Workstreams } from "./workstreams.ts";
 import { checkouts } from "./workstream-checkouts.ts";
 import { logOnce } from "./log-once.ts";
 import { SessionView } from "./messaging/session-view.ts";
+import { exchangeBudget, sessionRate } from "./messaging/limiters.ts";
 import { Messenger } from "./messaging/messenger.ts";
 import { ensureAgentKey, rotateAgentKey } from "./messaging/agent-key.ts";
 import { ensureWorkbenchKey } from "./workbench-auth.ts";
@@ -135,7 +140,18 @@ if (!integrations.checksOwnership) throw new Error("Agent messaging needs the se
 const access = new AgentAccess(db);
 const projects = new Projects(db);
 const policy = new PolicyStore(config.dataDir);
-const messenger = new Messenger(db, integrations, { projects, access, policy: () => policy.get() });
+// Team runs (docs/team.md): the turn limit and the pauses join messaging's limiters, so a turn is reserved in the
+// transaction that allows a delivery. With no run and nothing paused, the limiter allows everything and writes nothing.
+const teamRuns = new TeamRuns(db, {
+  settings: (project) => workClaims.settings(project),
+  onChange: () => engine.emit("change"),
+});
+const messenger = new Messenger(db, integrations, {
+  projects,
+  access,
+  policy: () => policy.get(),
+  limiters: (ledger, exchanges) => [exchangeBudget(exchanges), sessionRate(ledger), teamRuns.limiter],
+});
 // Tool readiness (src/messaging/readiness.ts): what relays report at startup, joined when asked with the declared
 // tools, the live grants and the access record. It is shown to the owner, to a session about itself and to a
 // session the owner designated to offer work. Nothing reads it to allow or refuse a call.
@@ -180,19 +196,33 @@ const workingState = new WorkingState(db);
 // this one function, so both see the same project for it.
 const projectOf = (workspace: string | null) => (workspace ? (projects.placeUncached(workspace)?.project?.id ?? null) : null);
 const hierarchy = hierarchyRelation(ledgerOwners(db, TRANSCRIPT_AGENTS));
+// A session as its integration sees it now. A check that couldn't be made now is reported as that, not as a verdict.
+const sessionNow = async (principal: AgentSessionPrincipal, integration: string) => {
+  const sessions = integrations.get(integration)?.sessions;
+  const eligible = sessions ? await sessions.eligibility(principal.sessionId) : null;
+  if (eligible?.ok) return { workspace: eligible.session.workspace };
+  return isUnavailable(eligible) ? { unavailable: true as const } : null;
+};
+// Team plans (docs/team.md): a run's leader proposes with propose_plan, inside the claims' agent write; the owner's
+// approval creates the workstream and the tasks through the owner's own paths, in one transaction.
+const teamPlans = new TeamPlans(db, {
+  state: workingState,
+  runs: teamRuns,
+  workstreams: { ownerWithin: (at) => workstreams.ownerWithin(at) },
+  settings: (project) => workClaims.settings(project),
+  projectOf,
+  access: (principal, integration) => access.check(principal, integration).ok,
+  sessionNow,
+  delegate: (task, scope, at) => workClaims.delegateWithin(task, scope, at),
+  onChange: () => engine.emit("change"),
+});
 const workClaims = new WorkClaims(db, workingState, {
   scopeIdentity: (project) => nativeRoot(projects, project),
   scopeProject: (folder) => (folder ? (projects.contactPlacement(folder)?.project?.id ?? null) : null),
   access,
   projectOf,
-  // For the owner's approval of a request, or designation of a session: the session as its integration sees it now.
-  // A check that couldn't be made now is reported as that, not as a verdict on the session.
-  sessionNow: async (principal, integration) => {
-    const sessions = integrations.get(integration)?.sessions;
-    const eligible = sessions ? await sessions.eligibility(principal.sessionId) : null;
-    if (eligible?.ok) return { workspace: eligible.session.workspace };
-    return isUnavailable(eligible) ? { unavailable: true } : null;
-  },
+  // For the owner's approval of a request, or designation of a session.
+  sessionNow,
   // For the owner's picker of sessions to designate: what each integration's session source lists now, as the
   // session view reads it for list_sessions (src/messaging/session-view.ts). Those sources are guarded, so no
   // subordinate session is listed. An integration that can't list now offers none; designate checks the one chosen.
@@ -214,8 +244,12 @@ const workClaims = new WorkClaims(db, workingState, {
   // For a review: whether the reviewer owns, or works for, a session that held the task, as the ledger's session
   // hierarchy records it now. The same record messaging reads (src/messaging/integrations/index.ts).
   related: (a, b) => (sameGrokConversation(a, b) ? "related" : hierarchy(a, b)),
+  team: teamRuns,
+  plans: teamPlans,
   onChange: () => engine.emit("change"),
 });
+// A turn reserved by an engine that stopped before its handoff was recorded is settled from the journal.
+teamRuns.reconcile();
 // Guidelines: the owner's advice to the agents in a project (docs/working-state-teams.md §8). A store of its own:
 // the claims never read it, and list_tasks is given only a version number to show.
 const workGuidelines = new WorkGuidelines(db, { access, projectOf, onChange: () => engine.emit("change") });
@@ -256,6 +290,7 @@ setInterval(() => {
   readiness.sweep();
   bindLimiter.sweep();
   workClaims.sweep();
+  teamRuns.reconcile();
   workGuidelines.sweep();
   // A reservation holds only while its session could still claim: each pass reads that from the integrations.
   workClaims.sweepOffers().catch((error) => console.error(`[working-state] offers housekeeping failed: ${(error as Error).message}`));
@@ -344,6 +379,8 @@ const server = startServer({
   sessionMemory,
   workingState,
   workClaims,
+  teamRuns,
+  teamPlans,
   workGuidelines,
   workstreams,
   workbenchKey: ensureWorkbenchKey(config.dataDir),
@@ -396,9 +433,19 @@ function begin() {
   tidy();
   setInterval(tidy, 24 * 60 * 60 * 1000).unref();
 
-  // What each live turn changes in its workspace (snapshots before and after).
+  // Each turn, saved at its start and closed with how it ended (turn-records.ts), and what each live turn changes
+  // in its workspace (snapshots before and after), measured as it always was. A turn whose process or thread is
+  // gone, with no end in its log, is closed soon after (never on a timer's guess), and its files measured then.
+  const turnRecords = new TurnRecords(db, {
+    evidence(session) {
+      const split = session.indexOf(":");
+      return integrations.get(session.slice(0, split))?.turnEvidence?.(session.slice(split + 1)) ?? "unknown";
+    },
+    report: (error) => logOnce("turns:record", "[turns] couldn't record a turn mark: kept, and tried again", error),
+  });
   const turnChanges = new TurnChanges(db, engine, config.dataDir);
-  engine.on("turn", (e) => turnChanges.onTurn(e));
+  const reconcileTurns = followTurns(engine, turnRecords, turnChanges);
+  setInterval(() => void reconcileTurns().catch((error) => logOnce("turns:reconcile", "[turns] couldn't check the open turns", error)), 20_000).unref();
 
   const t0 = Date.now();
   const found = engine.discover();

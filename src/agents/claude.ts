@@ -33,6 +33,11 @@ export function claudePrompt(v: any): boolean {
 }
 
 const interrupted = (v: any) => (firstText(v.message?.content) ?? "").startsWith("[Request interrupted");
+/**
+ * A background task's result: a turn Claude Code starts itself to continue the same work, whether or not the
+ * record is marked as metadata (the plan reader below reads it the same way).
+ */
+const continuation = (v: any) => v.type === "user" && v.origin?.kind === "task-notification";
 
 /** The words a prompt shows, with notes the client adds for the model left out. */
 function promptWords(v: any): string | undefined {
@@ -176,14 +181,27 @@ export const claude: Agent = {
     // title, then the first prompt.
     if (v.type === "custom-title" && v.customTitle) sink.session({ sessionId, title: { text: v.customTitle, rank: 0 } });
     else if (v.type === "ai-title" && v.aiTitle) sink.session({ sessionId, title: { text: v.aiTitle, rank: 1 } });
-    else if (!sub && claudePrompt(v) && !interrupted(v)) {
-      sink.turn?.({ sessionId, phase: "start", at });
-      const words = promptWords(v);
-      const title = words && titleFrom(words);
-      if (title) sink.session({ sessionId, title: { text: title, rank: 2 } });
+    else if (!sub && (claudePrompt(v) || continuation(v))) {
+      // A line that reads like Claude Code's stop notice. Its words never say who wrote it: a prompt can quote them.
+      // The client's own notice names the message it cut short (interruptedMessageId): the user stopped the turn
+      // there, and no duration follows. A line the client marks as sent by someone (origin, promptSource) is a
+      // prompt like any other. With neither, it can't be told from an older client's notice, so it is no mark.
+      const notice = interrupted(v);
+      if (notice && typeof v.interruptedMessageId === "string") sink.turn?.({ sessionId, phase: "end", at, ended: "stopped" });
+      else if (!notice || v.origin !== undefined || v.promptSource !== undefined) {
+        sink.turn?.({ sessionId, phase: "start", at });
+        const words = claudePrompt(v) && !notice ? promptWords(v) : undefined;
+        const title = words && titleFrom(words);
+        if (title) sink.session({ sessionId, title: { text: title, rank: 2 } });
+      }
     }
 
-    if (!sub && v.type === "system" && v.subtype === "turn_duration") sink.turn?.({ sessionId, phase: "end", at });
+    // How a turn ends in Claude Code's log. Its duration is written when the turn is over. A request that failed
+    // for good is written as a reply of Claude Code's own, marked as an API error, and the turn is over there
+    // (a duration may or may not follow): "rate_limit" is the plan's limit, as src/agents/claude-practical.ts reads it.
+    if (!sub && v.type === "system" && v.subtype === "turn_duration") sink.turn?.({ sessionId, phase: "end", at, ended: "finished" });
+    else if (!sub && v.type === "assistant" && v.isApiErrorMessage === true)
+      sink.turn?.({ sessionId, phase: "end", at, ended: v.error === "rate_limit" ? "usage-limit" : "error" });
 
     if (v.type !== "assistant") return;
     const message = v.message ?? {};

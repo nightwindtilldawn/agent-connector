@@ -8,6 +8,7 @@ import type { AgentSessionPrincipal, Principal } from "./principal.ts";
 import type { LiveState, ReplyFooter, SessionView } from "../api-types.ts";
 import type { ReplyStatus } from "../claude-channel.ts";
 import type { ClaudeProcess } from "../live.ts";
+import type { TurnEvidence } from "../turn-records.ts";
 import { validIntegrationId } from "../agents/types.ts";
 import { guardSessions, type OwnerLookup, participation } from "../session-hierarchy.ts";
 
@@ -119,8 +120,19 @@ export interface Delivery {
   availability(sessionId: string, request?: { from: Principal; text?: unknown }): { ok: true; needsWake: boolean } | { ok: false; reason: string };
   /** True when an active session can take a direct reply through the journal after this turn. */
   deferReply?(sessionId: string): boolean;
-  /** Hands over one message under its journal id. The engine never retries it on its own. */
-  dispatch(sessionId: string, message: { id: string; text: string }, opts: { mayWake: false; billingId?: string }): Promise<DispatchResult>;
+  /**
+   * Hands over one message under its journal id. The engine never retries it on its own.
+   *
+   * `lastLook` is the engine's final check (a pause or a run's limit, as they stand now): it answers a reason to
+   * refuse now, or nothing. The engine asks it before calling. A delivery that wraps another and waits before
+   * calling it (the billing check) asks again after its last wait and before it reserves anything of its own, with
+   * nothing awaited from there to that call, and refuses with the reason given.
+   */
+  dispatch(
+    sessionId: string,
+    message: { id: string; text: string },
+    opts: { mayWake: false; billingId?: string; lastLook?: () => string | undefined },
+  ): Promise<DispatchResult>;
   /** Evidence from the recipient's runtime that the message reached its conversation (never text matching). */
   observe(sessionId: string, message: { id: string; receipt?: string; sentAt: number }): Observation;
   /** How this client names Agent Connector's send_message tool, for the reply line (§7.10); default "send_message". */
@@ -173,6 +185,12 @@ export interface AgentIntegration {
   replies?: WorkbenchReplies;
   workbench?: WorkbenchSessionSource;
   interrupt?: Interrupt;
+  /**
+   * What the session's runtime shows now, for a turn whose log never marked its end (src/turn-records.ts). "gone"
+   * only when its process or thread is known to be no longer there: a turn is marked interrupted on that alone.
+   * An integration without it has no turn closed on evidence.
+   */
+  turnEvidence?(sessionId: string): TurnEvidence | Promise<TurnEvidence>;
   /** The tools this integration may use, by name. Default-deny: omitted or empty enables none. */
   tools?: readonly string[];
 }
