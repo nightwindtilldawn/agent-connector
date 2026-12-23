@@ -95,10 +95,11 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   every turn started by the engine's own wake-ups. The same run is rehearsed with the engine stopping mid-turn and
   right after a wake-up, a worker's process ending, both pauses, the turn limit, two sessions waiting on each other, a
   replaced leader, two sessions in one folder, sessions that end their turn with work left, and workers that change or
-  delete what the owner always decides (four such cases are marked todo). It prints a short account of the run.
-  `npm run team:demo` fills a folder of its own with the same steps, never Agent Connector's data folder. The engine's
-  parts are now put together in `src/compose.ts`, which `src/main.ts` and the rehearsal both call, and a process that
-  starts several servers keeps one exit hook instead of one each. See [docs/team-rehearsal.md](docs/team-rehearsal.md).
+  delete what the owner always decides. Four cases around an engine restart are marked todo. It prints a short account
+  of the run. `npm run team:demo` fills a folder of its own with the same steps, never Agent Connector's data folder.
+  The engine's parts are now put together in `src/compose.ts`, which `src/main.ts` and the rehearsal both call, and a
+  process that starts several servers keeps one exit hook instead of one each. See
+  [docs/team-rehearsal.md](docs/team-rehearsal.md).
 - **Everyday Grok Build setup.** `experiments/grok-acp/grok-setup.mjs` prepares Grok Build sessions for the owner's own Windows account: a sign-in folder and workspace apart from the ordinary Grok CLI's, the private sign-in, the model list, and a review in which the owner types a decision for each session type. It selects no release, trusts nothing and changes no billing setting. Each operation is recorded with the offline check it rests on and the words "Live run not checked in this review"; the supervised exchange is cited as history only. Offline checks now press Stop during a coding turn, at a waiting edit and at a waiting peer reply. `test/grok-setup.test.ts` rehearses it with an invented sign-in. The client is named once by its full path, which is the path checked, measured and started; a start that fails still clears the command's temporary folder. A rehearsal keeps its own unfinished-import marker and cannot remove the owner's. See [after the first exchange](experiments/grok-acp/after-first-exchange.md#everyday-setup-on-the-owners-account).
 - A review helper for the first supervised Grok trial, `experiments/grok-acp/review-trial.mjs`, and the
   trial folder's start script as a template. The helper shows the sign-in's account without any token,

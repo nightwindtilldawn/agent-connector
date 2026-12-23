@@ -100,6 +100,7 @@ export class Harness {
   private apart = false;
   private ticking = false;
   private clockHeld = true;
+  private readonly steady: { mock: { restore: () => void } };
 
   private constructor(options: HarnessOptions) {
     this.options = options;
@@ -112,6 +113,8 @@ export class Harness {
     if (clockOwner) throw new Error("Another rehearsal harness is open in this process: close it first.");
     clockOwner = this;
     mock.timers.enable({ apis: ["Date"], now: options.start ?? REHEARSAL_START });
+    // The clock nobody sets goes with it: apart, the engine would see this computer's clock set back.
+    this.steady = mock.method(performance, "now", () => Date.now());
     this.workbenchKey = options.ownKey ? ensureWorkbenchKey(this.dataDir) : "7e577e577e577e577e577e577e577e577e577e577e577e57";
     this.instance = options.ownKey ? randomBytes(16).toString("hex") : "5eed5eed5eed5eed5eed5eed5eed5eed";
     this.agents = new TestAgents({
@@ -180,6 +183,7 @@ export class Harness {
     if (!this.clockHeld) return;
     this.clockHeld = false;
     mock.timers.reset();
+    this.steady.mock.restore();
     if (clockOwner === this) clockOwner = null;
   }
 
@@ -222,6 +226,7 @@ export class Harness {
     parts.server.closeAllConnections();
     await new Promise<void>((r) => parts.server.close(() => r()));
     await parts.turns.turnChanges.settled().catch(() => {});
+    await parts.teamBaselines.settled().catch(() => {});
     parts.db.close();
   }
 
@@ -244,6 +249,7 @@ export class Harness {
     parts.engine.discover();
     parts.engine.poll();
     await parts.turns.turnChanges.settled();
+    await parts.teamBaselines.settled();
     await parts.workClaims.teamSettled();
   }
 
@@ -340,7 +346,7 @@ export class Harness {
       instance: this.instance,
     });
     await once(server, "listening");
-    const turns = watchTurns(parts, dataDir);
+    const turns = watchTurns(parts);
     // What main.ts does once at start: reconcile what the last run left unsettled, never resending.
     parts.messenger.retryCleanup();
     parts.messenger.follow();
