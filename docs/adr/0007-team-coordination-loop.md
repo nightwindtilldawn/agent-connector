@@ -18,7 +18,8 @@ A rule below applies to a task only when all of these hold, each read inside the
 
 1. the project's `team` setting is not `off`;
 2. the task is one of a run's tasks: it was created by the plan the owner approved for that run, in the task's own project;
-3. that run has not ended.
+3. the task is at the revision the owner approved. The run records that revision when the plan's approval creates the task. A later edit of the task, by anyone, takes it out of the Team rules until the owner approves the task as it now stands, which is one action on the page and records the new revision;
+4. that run has not ended.
 
 Any other task, in any project, is decided by the rules of 12 December, whoever offered or claimed it. So are a run's tasks once the run ends or the setting returns to `off`.
 
@@ -39,10 +40,10 @@ Everything else in the two increments is unchanged, including for these tasks: o
 | Record | Holds | Written from |
 |---|---|---|
 | Run | Project, leader, goal, state, turn limit, turns used | M2 |
-| Run task | Run, task, the sessions the plan named for it, and why it needs the owner, if it does | M2 (the table), M4 (its rows) |
+| Run task | Run, task, the task's revision the owner approved, the sessions the plan named for it, and why it needs the owner, if it does | M2 (the table), M4 (its rows) |
 | Plan | Run, revision, state, workstream, proposed tasks, and after approval the tasks created | M4 |
 | Wake-up | Run, recipient, reason, state, message id | M6 |
-| Turn record | Session, start, end, how it ended, task claim, branch, commit | M1 |
+| Turn record | Session, start, end, how it ended, every task claim the session held during it, branch, commit | M1 |
 
 Their shapes are in `src/api-types.ts` (`TeamRun`, `TeamRunTask`, `TeamPlan`, `PlanProposal`, `TeamWake`, `TurnRecord`). Each milestone adds its own table with the next free migration number, and the storage rules increment 2 uses: an id is never reused, a final state never changes, and what a cause ends ends in that cause's statement.
 
@@ -74,12 +75,12 @@ Turn records are not a Team rule. They describe turns whatever the setting, hold
 
 ## Assignment and completion
 
-- **Offers.** For each Ready task of an approved plan that names a session, the engine makes one offer to that session, recorded as made for the plan. It passes the checks the owner's own offer passes. The engine makes it once: an offer that is declined, expires or ends is shown to the leader and the owner, and is not made again.
+- **Offers.** For each Ready task of an approved plan that names a session, and that is still at its approved revision, the engine makes one offer to that session, recorded as made for the plan. It passes the checks the owner's own offer passes. The engine makes it once: an offer that is declined, expires or ends is shown to the leader and the owner, and is not made again.
 - **Accepting.** `claim_task` naming such an offer creates the claim at once, with no card, under Ask as well as Allow and at any identity trust, for the offered session only. The claim records `plan-offer` as its authorization, and stands as an owner-approved claim does, after the run ends too. Agent claims Off still refuses it.
   - **What this trusts.** The owner's approval of a plan that names the session stands in place of that session's card. For a session at routing trust the engine cross-checks the session id its client asserts and can't prove which thread of that client called. So another thread of the same client could accept in its name, which a card would not have stopped either. The plan's card says which named sessions are at routing trust before the owner approves.
 - **Completing.** The engine confirms a pending proposal when all of these hold in one transaction:
-  1. the three conditions above;
-  2. the proposal is pending, its claim live and the task at the proposal's revision;
+  1. the four conditions above;
+  2. the proposal is pending, its claim live, and the proposal made for the task's approved revision;
   3. every dependency is done;
   4. the proposal carries a completion report that marks every criterion `met`, each with its evidence. A criterion reported `not-applicable` is for the owner to judge: the rule completes nothing, and the owner confirms or declines as today;
   5. every check the owner's own confirmation makes under `owner-after-review` holds now: among the verdicts that count under the project's trust setting, the latest is `approved`; that reviewer's session and integration are not revoked; and that reviewer is still separate from every holder under the project's separation setting;
@@ -121,7 +122,10 @@ A new action, `oversee`, needs corroborated identity. It is used only under the 
 
 - **A wake-up is a short fixed message** with its id and "call `list_tasks`". It never carries an agent's words, a task's text or the goal. The recipient reads its work through its own view.
 - **It is a message from Agent Connector itself,** sent through the messenger's journal, guards and limits and the billing gate. No gate is skipped.
-- **At most one waiting per recipient, and it keeps a list of its causes.** Each cause is one event with the record it is about: this offer, this proposal, this plan. A later event for that session joins the waiting wake-up as another cause. One that arrives after the send was allowed starts a new wake-up.
+- **At most one outstanding per recipient, and a wake-up keeps a list of its causes.** Each cause is one event with the record it is about: this offer, this proposal, this plan.
+  - A wake-up is outstanding from the moment its send is allowed until it settles: the recipient read its tasks, or didn't in time, or the send was definitely refused. An uncertain one stays outstanding until the recipient reads its tasks or the owner dismisses it.
+  - While one is outstanding, later events for that session gather as causes of one waiting wake-up, which is held and spends no turn.
+  - When the outstanding one settles, the waiting one is checked like any other. A cause the recipient's own `list_tasks` call has shown since it arose is dropped: the recipient has seen it.
 - **Sent at most once.** The send, its turn reservation and the journal entry are one transaction, before delivery. An engine that stops after that leaves the wake-up uncertain. An uncertain wake-up is never sent again by the engine: it is shown to the owner.
 - **Checked again right before sending:** pause, the turn limit, billing, the recipient's access, and each cause by itself (the offer pending, the proposal reviewable, the designation live). A cause that went away is dropped from the list and the rest stay. The wake-up is sent for the causes that still stand, and cancelled only when none remain. So an offer withdrawn while its worker was busy never takes another offer's wake-up with it.
 - **A closed session is not opened.** The wake-up waits and the page offers Open. A busy session is woken when its turn ends.

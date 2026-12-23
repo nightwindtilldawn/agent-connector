@@ -1558,6 +1558,11 @@ export interface TeamRunTask {
   task: string;
   /** Its key in the plan that created it. */
   key: string;
+  /**
+   * The task's revision the owner approved: the one the plan's approval created, or a later one the owner approved as
+   * it stands. At any other revision the Team rules don't apply to the task.
+   */
+  revision: number;
   /** The sessions the plan named to do it and to review it, as "<agent>:<session id>", or null. */
   agent: string | null;
   reviewer: string | null;
@@ -1641,8 +1646,19 @@ export interface WakeCause {
  */
 export const WAKE_STATES = ["waiting", "sending", "sent", "answered", "unanswered", "uncertain", "refused", "cancelled"] as const;
 export type WakeState = (typeof WAKE_STATES)[number];
-/** Why a waiting wake-up hasn't been sent. */
-export const WAKE_HOLDS = ["grouping", "paused", "turn-limit", "busy", "closed", "sessions-working", "low-memory", "billing", "not-permitted"] as const;
+/** Why a waiting wake-up hasn't been sent. `outstanding`: an earlier one to the same recipient hasn't settled. */
+export const WAKE_HOLDS = [
+  "grouping",
+  "outstanding",
+  "paused",
+  "turn-limit",
+  "busy",
+  "closed",
+  "sessions-working",
+  "low-memory",
+  "billing",
+  "not-permitted",
+] as const;
 export type WakeHold = (typeof WAKE_HOLDS)[number];
 
 /** One wake-up: a short fixed message with this id. It never carries another agent's words. */
