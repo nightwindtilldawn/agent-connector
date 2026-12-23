@@ -5,7 +5,7 @@
 // at every revision while what the engine does by itself needs the approved one, that a completion names the rule and
 // never the owner, and that nothing outside a run is decided differently than before.
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
@@ -227,7 +227,7 @@ function setup(opts: { db?: Db; team?: boolean } = {}) {
       return { run, leader, ids };
     },
     async plan(run: string, tasks: PlanTask[]) {
-      const proposal: PlanProposal = { schema: PLAN_SCHEMA, workstream: { create: { name: `Importer ${setups}`, purpose: "" } }, tasks };
+      const proposal: PlanProposal = { schema: PLAN_SCHEMA, workstream: { create: { name: `Importer ${run}`, purpose: "" } }, tasks };
       const answer = await s.call(LEAD, "propose_plan", { run, designation: runs.run(run)!.leader, plan: proposal });
       assert.equal(answer.ok, true, JSON.stringify(answer));
       const waiting = plans.waitingFor(run)!;
@@ -747,6 +747,498 @@ test("a verdict that doesn't count completes nothing, marks nothing and raises n
   s.claims.sweep();
   await s.claims.teamSettled();
   assert.equal(s.ws.task(ids.a)!.status, "done");
+  s.db.close();
+});
+
+// ---- completion by the project's rule ----
+
+test("a review completes nothing in its own transaction: the attempt after it reads every holder's log to its end, and looks again in the step that completes", async () => {
+  const s = setup();
+  const { ids } = await s.begin([task("a")]);
+  // An earlier holder counts as the live one does: it gave the task back, and the owner offered it again.
+  const early = await s.accept(W1, ids.a);
+  s.turn(W1, s.clock(), s.clock(), ["src/a.ts"]);
+  await s.call(W1, "release_task", { claim: early, reason: "Later." });
+  await s.claims.readWaiting([W2]);
+  s.runs.setAgent(ids.a, W2);
+  const proposal = await s.propose(W2, ids.a, await s.accept(W2, ids.a));
+  // The verdict, given without letting the engine go on: nothing is completed by it.
+  const designation = s.rows("SELECT id FROM work_designations WHERE session = ? AND state = 'live'", REV)[0].id;
+  const caller = { principal: who(REV), integration: "gamma" };
+  const taken = s.claims.review({ ...caller, request: "take" }, { designation, proposal }) as unknown as { review: string };
+  const approved = s.claims.review({ ...caller, request: "give" }, { review: taken.review, verdict: "approved", findings: [], summary: "Fine." });
+  assert.equal(approved.ok, true, JSON.stringify(approved));
+  assert.match((approved as unknown as { note: string }).note, /this project's rule/);
+  assert.deepEqual([s.ws.task(ids.a)!.status, s.reads], ["open", []]);
+  await s.claims.teamSettled();
+  assert.equal(s.ws.task(ids.a)!.status, "done");
+  assert.deepEqual(s.reads, [[W1, W2]], "every session that ever held the task");
+  // Completing changed Agent Connector's own records, and not one file.
+  assert.deepEqual(readdirSync(P1), []);
+  s.db.close();
+});
+
+test("a turn seen only while the logs are read stops the completion that would have missed it", async () => {
+  const s = setup();
+  const { run, ids } = await s.begin([task("a")]);
+  const proposal = await s.propose(W1, ids.a, await s.accept(W1, ids.a));
+  // While the attempt reads the logs, the worker deletes a file in a later turn of its own.
+  s.during(() => void s.turn(W1, s.clock(), s.clock(), [{ path: "src/old.ts", status: "D" }]));
+  await s.review(REV, proposal);
+  assert.equal(s.ws.task(ids.a)!.status, "open");
+  const v = s.view(run, ids.a);
+  assert.deepEqual(
+    [v.needsOwner, v.found],
+    [["sensitive-change"], [{ reason: "sensitive-change", why: "files", session: W1, files: [{ path: "src/old.ts", status: "D", concern: "deleted" }] }]],
+  );
+  s.db.close();
+});
+
+test("an approval while a log isn't read to its end completes nothing; it completes on the pass that finds it current, or marks what the turn it missed did", async () => {
+  // The turn it missed was harmless: the next pass completes the task.
+  const ok = setup();
+  const one = await ok.begin([task("a")]);
+  ok.unread.add(W1);
+  await ok.review(REV, await ok.propose(W1, one.ids.a, await ok.accept(W1, one.ids.a)));
+  assert.equal(ok.reads.length, 3, "a log that changed while it read starts the attempt over, a few times");
+  ok.claims.sweep();
+  await ok.claims.teamSettled();
+  assert.deepEqual([ok.ws.task(one.ids.a)!.status, ok.marks(one.ids.a)], ["open", []]);
+  ok.turn(W1, ok.clock(), ok.clock(), ["src/more.ts"]);
+  ok.unread.clear();
+  ok.claims.sweep();
+  await ok.claims.teamSettled();
+  assert.equal(ok.ws.task(one.ids.a)!.status, "done");
+  ok.db.close();
+
+  // The turn it missed deleted a file: once seen, the task is the owner's.
+  const s = setup();
+  const { ids } = await s.begin([task("a")]);
+  s.unread.add(W1);
+  await s.review(REV, await s.propose(W1, ids.a, await s.accept(W1, ids.a)));
+  s.turn(W1, s.clock(), s.clock(), [{ path: "src/old.ts", status: "D" }]);
+  s.unread.clear();
+  s.claims.sweep();
+  await s.claims.teamSettled();
+  assert.deepEqual([s.ws.task(ids.a)!.status, s.marks(ids.a)], ["open", ["sensitive-change"]]);
+  s.db.close();
+
+  // It stays unread for as long as a review may stay open: nobody will ever know, so it is the owner's.
+  const never = setup();
+  const last = await never.begin([task("a")]);
+  never.unread.add(W1);
+  await never.review(REV, await never.propose(W1, last.ids.a, await never.accept(W1, last.ids.a)));
+  never.pass(23 * HOUR);
+  await never.call(W1, "report_progress", { claim: never.view(last.run, last.ids.a).claim!.id, note: "Still here." });
+  never.claims.sweep();
+  await never.claims.teamSettled();
+  assert.deepEqual(never.marks(last.ids.a), []);
+  never.pass(2 * HOUR);
+  never.claims.sweep();
+  await never.claims.teamSettled();
+  assert.deepEqual([never.ws.task(last.ids.a)!.status, never.marks(last.ids.a)], ["open", ["unassessed"]]);
+  assert.equal(never.view(last.run, last.ids.a).found[0].why, "log-unread");
+  never.db.close();
+});
+
+test("a completion waits for a turn that is open or not yet measured, and is tried when its record arrives", async () => {
+  const s = setup();
+  const { ids } = await s.begin([task("a")]);
+  const proposal = await s.propose(W1, ids.a, await s.accept(W1, ids.a), [], false);
+  // The worker's turn is still open when the reviewer approves.
+  const turn = s.turn(W1, s.clock(), null);
+  await s.review(REV, proposal);
+  assert.deepEqual([s.ws.task(ids.a)!.status, s.marks(ids.a)], ["open", []]);
+  // A session at work writes its log all the time, and each read of it says that something changed. That alone starts
+  // no attempt: the first look notes how its turns stand, and the next ones find them as they were.
+  s.claims.turnsChanged();
+  await s.claims.teamSettled();
+  const tried = s.reads.length;
+  for (let i = 0; i < 5; i++) s.claims.turnsChanged();
+  await s.claims.teamSettled();
+  assert.equal(s.reads.length, tried);
+  s.db.prepare("UPDATE turn_records SET ended_at = ?, ended = 'finished', closed_by = 'log' WHERE id = ?").run(s.clock(), turn);
+  s.claims.turnsChanged();
+  await s.claims.teamSettled();
+  assert.deepEqual([s.ws.task(ids.a)!.status, s.marks(ids.a)], ["open", []], "ended, but its files are still being compared");
+  const id = s.db.prepare("INSERT INTO turn_changes(session, turn_at, end_at, status, files) VALUES (?, 1, 2, 'complete', '[]')").run(W1).lastInsertRowid;
+  s.db.prepare("UPDATE turn_records SET changes = 'recorded', changes_id = ? WHERE id = ?").run(id, turn);
+  s.claims.turnsChanged();
+  await s.claims.teamSettled();
+  assert.equal(s.ws.task(ids.a)!.status, "done");
+  s.db.close();
+});
+
+test("a turn that changed what the owner always decides, or that can't be assessed in full, marks the task, whoever held it and whether or not they proposed", async () => {
+  const cases: Array<[string, (s: ReturnType<typeof setup>) => void, NeedsOwnerReason, string]> = [
+    ["a migration", (s) => s.turn(W1, s.clock(), s.clock(), ["src/migrations.ts"]), "sensitive-change", "files"],
+    ["billing", (s) => s.turn(W1, s.clock(), s.clock(), ["src/billing.ts"]), "sensitive-change", "files"],
+    ["authorization", (s) => s.turn(W1, s.clock(), s.clock(), ["src/agentAccess.ts"]), "sensitive-change", "files"],
+    ["a release", (s) => s.turn(W1, s.clock(), s.clock(), [".github/workflows/release.yml"]), "sensitive-change", "files"],
+    ["a deletion", (s) => s.turn(W1, s.clock(), s.clock(), [{ path: "notes.txt", status: "D" }]), "sensitive-change", "files"],
+    ["a late baseline", (s) => s.turn(W1, s.clock(), s.clock(), ["src/a.ts"], "partial"), "unassessed", "measured-late"],
+    ["a shared folder", (s) => s.turn(W1, s.clock(), s.clock(), [{ path: "src/a.ts", attributed: false }], "shared"), "unassessed", "shared-folder"],
+    [
+      "no measurement",
+      (s) =>
+        s.db
+          .prepare("INSERT INTO turn_records(session, started_at, ended_at, ended, closed_by, changes) VALUES (?, ?, ?, 'interrupted', 'next-start', 'none')")
+          .run(W1, s.clock(), s.clock()),
+      "unassessed",
+      "not-measured",
+    ],
+    ["no turn at all", () => undefined, "unassessed", "no-turns"],
+  ];
+  for (const [what, during, mark, why] of cases) {
+    const s = setup();
+    const { run, ids } = await s.begin([task("a")]);
+    // The first holder does this and gives the task back without a word; another session finishes it.
+    const early = await s.accept(W1, ids.a);
+    during(s);
+    await s.call(W1, "release_task", { claim: early, reason: "Not me." });
+    await s.claims.readWaiting([W2]);
+    s.runs.setAgent(ids.a, W2);
+    const proposal = await s.propose(W2, ids.a, await s.accept(W2, ids.a));
+    await s.review(REV, proposal);
+    assert.deepEqual([s.ws.task(ids.a)!.status, s.marks(ids.a)], ["open", [mark]], what);
+    assert.deepEqual(
+      s.view(run, ids.a).found.map((f) => [f.reason, f.why, f.session]),
+      [[mark, why, W1]],
+      what,
+    );
+    // The owner still confirms it, as under the project's own completion setting, and is the one the history names.
+    assert.equal(s.claims.decideProposal(proposal, true).state, "confirmed", what);
+    assert.equal(s.view(run, ids.a).completed?.by, "owner", what);
+    s.db.close();
+  }
+  // Files in a shared folder that the turn's own calls named are its own, and are assessed as such.
+  const shared = setup();
+  const { ids } = await shared.begin([task("a")]);
+  const claim = await shared.accept(W1, ids.a);
+  shared.turn(W1, shared.clock(), shared.clock(), ["src/a.ts"], "shared");
+  await shared.review(REV, await shared.propose(W1, ids.a, claim));
+  assert.equal(shared.ws.task(ids.a)!.status, "done");
+  shared.db.close();
+});
+
+test("only the owner clears a mark, as the page showed it; what was accepted doesn't mark the task again, and a later turn does", async () => {
+  const s = setup();
+  const { run, ids } = await s.begin([task("a", { ownerOnly: true }), task("next", { dependencies: ["a"] })]);
+  assert.deepEqual(s.marks(ids.a), ["plan"]);
+  const claim = await s.accept(W1, ids.a);
+  s.turn(W1, s.clock(), s.clock(), ["src/billing.ts"]);
+  await s.review(REV, await s.propose(W1, ids.a, claim));
+  assert.equal(s.ws.task(ids.a)!.status, "open");
+  // A task that is already marked is still assessed, so the owner sees everything there is to accept at once.
+  const v = s.view(run, ids.a);
+  assert.deepEqual([v.needsOwner, v.can.includes("clear-mark"), typeof v.mark], [["plan", "sensitive-change"], true, "string"]);
+  assert.equal(
+    code(() => s.claims.clearMark(ids.a, "0000000000000000")),
+    "mark-changed",
+  );
+  // Something new is found after the page was read: what it showed is no longer the mark.
+  s.turn(W1, s.clock(), s.clock(), ["src/quota.ts"]);
+  s.claims.sweep();
+  await s.claims.teamSettled();
+  assert.equal(
+    code(() => s.claims.clearMark(ids.a, v.mark)),
+    "mark-changed",
+  );
+  assert.equal(s.marks(ids.a).length, 2);
+  // Cleared as it stands: the approval that was already there completes the task, and the next one is offered.
+  s.claims.clearMark(ids.a, s.view(run, ids.a).mark);
+  await s.claims.teamSettled();
+  assert.equal(s.ws.task(ids.a)!.status, "done");
+  assert.equal(s.view(run, ids.a).completed?.by, "rule");
+  assert.ok(s.pendingOffer(ids.next));
+  s.db.close();
+
+  const again = setup();
+  const two = await again.begin([task("a")]);
+  again.unread.add(W1);
+  const held = await again.accept(W1, two.ids.a);
+  again.turn(W1, again.clock(), again.clock(), ["src/billing.ts"]);
+  await again.review(REV, await again.propose(W1, two.ids.a, held));
+  again.claims.clearMark(two.ids.a, again.view(two.run, two.ids.a).mark);
+  await again.claims.teamSettled();
+  assert.deepEqual([again.ws.task(two.ids.a)!.status, again.marks(two.ids.a)], ["open", []], "the accepted turn marks nothing twice");
+  again.turn(W1, again.clock(), again.clock(), ["src/billing.ts"]);
+  again.unread.clear();
+  again.claims.sweep();
+  await again.claims.teamSettled();
+  assert.deepEqual(again.marks(two.ids.a), ["sensitive-change"], "a later turn does");
+  again.db.close();
+});
+
+test("two counting change requests in a row send the task to the owner, in the second one's transaction, and the engine sends nothing more for it", async () => {
+  const s = setup();
+  const { run, ids } = await s.begin([task("a")]);
+  const claim = await s.accept(W1, ids.a);
+  const first = await s.propose(W1, ids.a, claim);
+  await s.review(REV, first, "changes-requested");
+  assert.deepEqual(s.marks(ids.a), []);
+  assert.deepEqual(
+    s.causesFor("changes-requested").map((c) => [c.task, c.to]),
+    [[ids.a, W1]],
+    "the same worker is asked",
+  );
+  assert.equal(s.view(run, ids.a).claim?.id, claim, "and keeps its claim");
+  // On another proposal of the same claim.
+  const second = await s.propose(W1, ids.a, claim);
+  const count = s.raised.length;
+  await s.review(REV, second, "changes-requested");
+  assert.deepEqual(s.marks(ids.a), ["disagreement"]);
+  assert.equal(s.raised.length, count, "nobody is woken for it");
+  // A later proposal and approval complete nothing, and wake nobody either.
+  await s.review(REV, await s.propose(W1, ids.a, claim), "approved");
+  s.claims.sweep();
+  await s.claims.teamSettled();
+  assert.deepEqual([s.ws.task(ids.a)!.status, s.raised.length], ["open", count]);
+  s.db.close();
+
+  // An approval between two change requests breaks the row.
+  const b = setup();
+  const two = await b.begin([task("a")]);
+  b.unread.add(W1);
+  const held = await b.accept(W1, two.ids.a);
+  for (const verdict of ["changes-requested", "approved", "changes-requested"] as const) await b.review(REV, await b.propose(W1, two.ids.a, held), verdict);
+  assert.deepEqual(b.marks(two.ids.a), []);
+  b.db.close();
+});
+
+test("the rule reads every condition in the completing transaction: the report, the reviewer's access and separation, and the dependencies", async () => {
+  // A criterion reported not-applicable is for the owner to judge.
+  const s = setup();
+  const { ids } = await s.begin([task("a", { acceptance: ["one", "two"] })]);
+  const claim = await s.accept(W1, ids.a);
+  const from = s.clock();
+  const revision = s.ws.task(ids.a)!.revision;
+  const partial = await s.call(W1, "report_progress", {
+    claim,
+    proposal: {
+      revision,
+      evidence: [{ label: "check", ref: "x" }],
+      report: {
+        revision,
+        criteria: [
+          { index: 0, status: "met", evidence: [0] },
+          { index: 1, status: "not-applicable", reason: "Nothing to do." },
+        ],
+      },
+    },
+  });
+  s.turn(W1, from, s.clock());
+  assert.equal((await s.review(REV, partial.proposal)).verdict, "approved");
+  assert.equal(s.ws.task(ids.a)!.status, "open");
+  // Nor a proposal with no report at all.
+  const bare = await s.call(W1, "report_progress", { claim, proposal: { revision, evidence: [{ label: "check", ref: "x" }] } });
+  s.turn(W1, s.clock(), s.clock());
+  await s.review(REV, bare.proposal);
+  s.claims.sweep();
+  await s.claims.teamSettled();
+  assert.deepEqual([s.ws.task(ids.a)!.status, s.marks(ids.a)], ["open", []]);
+  s.db.close();
+
+  // A reviewer revoked while the assessment was awaited completes nothing.
+  const r = setup();
+  const two = await r.begin([task("a")]);
+  r.unread.add(W1);
+  await r.review(REV, await r.propose(W1, two.ids.a, await r.accept(W1, two.ids.a)));
+  r.access.revoke({ kind: "session", agent: "gamma", sessionId: "rev" });
+  r.unread.clear();
+  r.claims.sweep();
+  await r.claims.teamSettled();
+  assert.equal(r.ws.task(two.ids.a)!.status, "open");
+  r.db.close();
+});
+
+test("an engine that stops after an approving verdict leaves the proposal pending, and the next one completes it with every condition read again", async () => {
+  const s = setup();
+  const { ids } = await s.begin();
+  s.unread.add(W1);
+  await s.review(REV, await s.propose(W1, ids.parse, await s.accept(W1, ids.parse)));
+  assert.equal(s.ws.task(ids.parse)!.status, "open");
+  // A new engine on the same ledger: nothing it needs was kept only in memory.
+  const next = setup({ db: s.db });
+  next.pass(10 * 60_000);
+  next.claims.sweep();
+  await next.claims.teamSettled();
+  assert.equal(next.ws.task(ids.parse)!.status, "done");
+  assert.equal(next.pendingOffer(ids.store)?.session, W1);
+  s.db.close();
+});
+
+test("the owner's own confirmation completes a run's task as before, names the owner, and moves the run on", async () => {
+  const s = setup();
+  const { run, ids } = await s.begin();
+  const proposal = await s.propose(W1, ids.parse, await s.accept(W1, ids.parse));
+  await s.claims.readWaiting();
+  assert.equal(s.claims.decideProposal(proposal, true).state, "confirmed");
+  assert.equal(s.pendingOffer(ids.store)?.session, W1, "in that same transaction");
+  assert.equal(s.view(run, ids.parse).completed?.by, "owner");
+  assert.deepEqual(
+    s.causesFor("task-done").map((c) => [c.task, c.to]),
+    [[ids.parse, null]],
+  );
+  // A task the owner marks done on the board does the same.
+  s.edit(ids.store, { status: "done", evidence: [{ label: "By hand", ref: "owner" }] });
+  await s.claims.teamSettled();
+  assert.equal(s.pendingOffer(ids.report)?.session, W1);
+  assert.equal(s.runs.run(run)!.state, "running");
+  s.db.close();
+});
+
+test("the sensitive list matches whole words of a path, not parts of them", () => {
+  for (const path of [
+    "src/migrations.ts",
+    "db/001_add.sql",
+    "src\\billing\\card.ts",
+    "src/quotaView.tsx",
+    "src/messaging/access.ts",
+    "lib/auth.ts",
+    "src/oauth/x.ts",
+    ".env",
+    ".env.local",
+    ".npmrc",
+    "package.json",
+    "web/package-lock.json",
+    ".github/workflows/ci.yml",
+    "scripts/release-notes.mjs",
+    "src/API_TOKEN.ts",
+    "CODEOWNERS",
+    "src/signInPage.tsx",
+  ])
+    assert.notEqual(sensitiveConcern(path), null, path);
+  for (const path of [
+    "src/author.ts",
+    "docs/accessibility.md",
+    "web/src/ui/tokens.css",
+    "src/importer.ts",
+    "CHANGELOG.md",
+    "src/environment.ts",
+    "src/reinstalled.ts",
+    "docs/priceless.md",
+    "src/uploads.ts",
+  ])
+    assert.equal(sensitiveConcern(path), null, path);
+});
+
+// ---- housekeeping ----
+
+test("nothing waits unseen: a Ready task nobody holds, is offered or is queued for is listed once with the last thing that happened to it", async () => {
+  const s = setup();
+  const { run, ids } = await s.begin([task("free", { agent: null, reviewer: null }), task("one", { agent: W2 }), task("two", { agent: W2 })], {
+    limits: { claimsPerSession: 1 },
+  });
+  assert.equal(s.view(run, ids.free).listed, null);
+  for (let i = 0; i < 3; i++) {
+    s.claims.sweep();
+    await s.claims.teamSettled();
+  }
+  assert.deepEqual([s.view(run, ids.free).listed?.reason, s.causesFor("task-stalled").map((c) => [c.task, c.to])], ["stalled", [[ids.free, null]]]);
+  assert.equal(s.view(run, ids.two).listed, null, "a place in its session's queue isn't a stall");
+  // A session claims it: it isn't listed any more. Given back, it stalls again, as a new event.
+  s.claims.setSettings(s.P, { mode: "allow" });
+  const taken = await s.call(W1, "claim_task", { task: ids.free });
+  assert.equal(taken.state, "active");
+  assert.equal(s.view(run, ids.free).listed, null);
+  await s.call(W1, "release_task", { claim: taken.claim, reason: "Not mine." });
+  s.claims.sweep();
+  await s.claims.teamSettled();
+  assert.deepEqual([s.view(run, ids.free).listed?.reason, s.view(run, ids.free).listed?.last], ["stalled", "claim-released"]);
+  assert.equal(new Set(s.causesFor("task-stalled", ids.free).map((c) => c.subject)).size, 2);
+  s.db.close();
+});
+
+test("a turn recorded after a completion that began before it leaves the task done and lists it for the owner with the files, once a turn, even after the run", async () => {
+  const s = setup();
+  const { run, ids } = await s.begin([task("a"), task("b", { agent: W2 })]);
+  await s.review(REV, await s.propose(W1, ids.a, await s.accept(W1, ids.a)));
+  assert.equal(s.ws.task(ids.a)!.status, "done");
+  const done = s.rows("SELECT at FROM work_events WHERE task = ? AND action = 'proposal-close'", ids.a)[0].at as number;
+  // One that began after the completion is no part of the task.
+  s.turn(W1, s.clock(), s.clock(), ["src/after.ts"]);
+  s.claims.sweep();
+  assert.deepEqual(s.marks(ids.a), []);
+  s.turn(W1, done - 3, s.clock(), ["src/late.ts"]);
+  const before = s.causesFor("task-stalled").length;
+  s.claims.sweep();
+  s.claims.sweep();
+  const v = s.view(run, ids.a);
+  assert.deepEqual([s.ws.task(ids.a)!.status, v.needsOwner, v.listed?.reason, v.completed?.by], ["done", ["late-change"], "late-change", "rule"]);
+  assert.deepEqual(
+    v.late?.map((l) => [l.session, l.files]),
+    [[W1, [{ path: "src/late.ts", status: "M" }]]],
+  );
+  assert.equal(s.causesFor("task-stalled").length, before + 1, "one cause for the leader");
+  // The run ends, and another turn like it is recorded: it is still listed, and the owner can still clear it.
+  s.runs.stop(run);
+  s.turn(W1, done - 2, s.clock(), ["src/later.ts"]);
+  s.claims.sweep();
+  assert.equal(s.view(run, ids.a).late?.length, 2);
+  assert.equal(
+    code(() => s.claims.clearMark(ids.a, v.mark)),
+    "mark-changed",
+  );
+  s.claims.clearMark(ids.a, s.view(run, ids.a).mark);
+  assert.deepEqual([s.marks(ids.a), s.view(run, ids.a).listed], [[], null]);
+  s.claims.sweep();
+  assert.deepEqual(s.marks(ids.a), [], "what the owner has seen isn't listed again");
+  s.db.close();
+});
+
+test("a run whose plan was declined asks its leader for another, once; each cause's own predicate says whether it still stands", async () => {
+  const s = setup();
+  const { run } = await s.begin([task("z")]);
+  s.runs.stop(run);
+  const leader = s.rows("SELECT id FROM work_designations WHERE session = ? AND state = 'live'", LEAD)[0].id;
+  const next = s.runs.start(s.P, { goal: "Again.", leader }).id;
+  await s.call(LEAD, "propose_plan", {
+    run: next,
+    designation: leader,
+    plan: { schema: PLAN_SCHEMA, workstream: { create: { name: "Second", purpose: "" } }, tasks: [task("a")] },
+  });
+  const waiting = s.plans.waitingFor(next)!;
+  s.plans.decline(waiting.id, waiting.revision);
+  assert.deepEqual(
+    s.raised.filter((c) => c.run === next).map((c) => [c.reason, c.subject, c.to]),
+    [
+      ["plan-decided", waiting.id, null],
+      ["plan-requested", `after:${waiting.id}`, null],
+    ],
+  );
+  s.claims.sweep();
+  assert.equal(s.raised.filter((c) => c.run === next).length, 2);
+
+  const ids = await s.plan(next, [task("a", { agent: W1 }), task("b", { agent: W2 })]);
+  const stands = teamStands(s.db);
+  const cause = (reason: string, id: string) => {
+    const c = s.causesFor(reason, id).at(-1)!;
+    return stands[c.reason as keyof typeof stands]!({ reason: c.reason as never, subject: c.subject, task: c.task, at: 0 } as never, c.to, { id: next });
+  };
+  const offer = s.pendingOffer(ids.a).id;
+  assert.deepEqual([cause("task-offered", ids.a), offerStands(s.db, offer, W1), offerStands(s.db, offer, W2)], [true, true, false]);
+  const claim = await s.accept(W1, ids.a);
+  assert.equal(cause("task-offered", ids.a), false, "taken");
+  await s.call(W1, "report_progress", { claim, progress: "blocked", blocker: "Waiting." });
+  assert.deepEqual(
+    s.causesFor("task-blocked", ids.a).map((c) => [c.to, c.subject]),
+    [[null, `${claim}:1`]],
+  );
+  assert.equal(cause("task-blocked", ids.a), true);
+  await s.call(W1, "report_progress", { claim, progress: "in_progress" });
+  assert.equal(cause("task-blocked", ids.a), false);
+  s.unread.add(W1);
+  const proposal = await s.propose(W1, ids.a, claim);
+  assert.deepEqual([cause("review-ready", ids.a), proposalReviewableBy(s.db, proposal, REV2)], [true, false]);
+  await s.review(REV, proposal, "changes-requested");
+  assert.deepEqual([cause("review-ready", ids.a), cause("changes-requested", ids.a)], [false, true]);
+  await s.propose(W1, ids.a, claim);
+  assert.deepEqual([cause("changes-requested", ids.a), cause("review-ready", ids.a)], [false, true], "answered by a new proposal");
+  s.claims.revokeClaim(claim);
+  assert.deepEqual([cause("review-ready", ids.a), cause("task-stalled", ids.a)], [false, true]);
+  s.runs.stop(next);
+  assert.equal(cause("task-stalled", ids.a), false, "a run that ended sends nothing more");
   s.db.close();
 });
 

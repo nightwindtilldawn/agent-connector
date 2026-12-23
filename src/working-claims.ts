@@ -2355,9 +2355,9 @@ export class WorkClaims {
     }
   }
 
-  /** A turn's record or its measured changes arrived: a completion that waited for them is tried. */
+  /** Something the engine shows changed. When a turn's record or its measured files arrived, a completion that waited for them is tried. */
   turnsChanged() {
-    if (this.team.attemptable().length) this.soon("completions");
+    if (this.team.turnsMoved()) this.soon("completions");
   }
 
   /** Inside the plan decision's own transaction (TeamPlansDeps.decided): the approved plan's Ready tasks are offered. */

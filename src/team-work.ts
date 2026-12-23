@@ -358,6 +358,8 @@ const noOffer = () => new ClaimError("no-offer", "There's no pending offer with 
 export class TeamWork {
   private readonly host: TeamWorkHost;
   private readonly db: Db;
+  /** The turns of sessions whose task could be completed, as turnsMoved last found them. */
+  private turnsSeen = "";
   /** Sessions as their integrations listed them just before a transaction (`observe`). */
   private readonly seen = new Map<string, { now: SessionNow; at: number }>();
   /** Sessions a task waits to be offered to whose listing hasn't been read lately: the caller reads them next. */
@@ -873,6 +875,28 @@ export class TeamWork {
       )
       .all() as Array<{ proposal: string; task: string }>;
     return rows.filter((r) => this.db.prepare("SELECT 1 FROM work_reviews WHERE proposal = ? AND state = 'approved'").get(r.proposal) !== undefined);
+  }
+
+  /**
+   * Whether a turn of a session whose task could be completed began, ended or had its files measured since this was
+   * last asked. Not whether a log grew: a session at work writes its log all the time, and only these change what an
+   * attempt would find.
+   */
+  turnsMoved(): boolean {
+    const sessions = [...new Set(this.attemptable().flatMap((a) => this.covered(a.task)))];
+    const now = sessions.length
+      ? JSON.stringify(
+          this.db
+            .prepare(
+              `SELECT session, max(id), sum(ended IS NULL), sum(changes = 'pending') FROM turn_records
+                WHERE session IN (SELECT value FROM json_each(?)) GROUP BY session ORDER BY session`,
+            )
+            .all(JSON.stringify(sessions)),
+        )
+      : "";
+    if (now === this.turnsSeen) return false;
+    this.turnsSeen = now;
+    return now !== "";
   }
 
   /**

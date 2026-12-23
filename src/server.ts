@@ -663,6 +663,8 @@ export function startServer({
                 result = workClaims.revokeClaim(body.claim);
               } else if (path.endsWith("/proposals")) {
                 if (body?.action !== "confirm" && body?.action !== "decline") return json(res, 400, { error: "Unsupported proposal action." });
+                // A run's tasks that wait for this one are offered as it is confirmed: how their sessions are listed is read first.
+                if (body.action === "confirm") await workClaims.readWaiting();
                 result = workClaims.decideProposal(body.proposal, body.action === "confirm");
               } else if (path.endsWith("/designations")) {
                 // The exact project id from the board, as for a setting; the session and role are checked by the decision.
@@ -704,13 +706,22 @@ export function startServer({
             const project = url.searchParams.get("project");
             return json(res, 200, {
               pausedAll: teamRuns.pausedAll(),
-              runs: teamRuns.list(project).map((run) => ({ ...run, tasks: teamRuns.tasks(run.id), leaderLacks: teamRuns.leaderLacks(run.id) })),
+              // `work`: where each task stands with the engine, why the owner is shown it, and what they can do.
+              runs: teamRuns.list(project).map((run) => ({
+                ...run,
+                tasks: teamRuns.tasks(run.id),
+                work: workClaims?.runTasks(run.id) ?? [],
+                leaderLacks: teamRuns.leaderLacks(run.id),
+              })),
             });
           }
           if (teamRuns && path === "/api/v1/working-state/runs" && method === "POST") {
             try {
               const body = await readBody(req);
               let result: unknown;
+              // Read first how the sessions waiting tasks name are listed now, so a task the act makes ready is offered with it.
+              if (body?.action === "approve-task" || body?.action === "set-agent")
+                await workClaims?.readWaiting(typeof body.agent === "string" ? [body.agent] : []);
               // The exact project id from the board, as for a setting; the run's own id for everything after.
               if (body?.action === "start") result = teamRuns.start(body.project, { goal: body.goal, leader: body.leader, turnLimit: body.turnLimit });
               else if (body?.action === "pause") result = teamRuns.pause(body.run);
@@ -721,6 +732,9 @@ export function startServer({
               else if (body?.action === "approve-task") result = teamRuns.approveTask(body.task, body.revision);
               else if (body?.action === "set-reviewer") result = teamRuns.setReviewer(body.task, body.reviewer);
               else if (body?.action === "set-agent") result = teamRuns.setAgent(body.task, body.agent);
+              else if (workClaims && body?.action === "offer-again") result = await workClaims.offerAgain(body.task);
+              // `mark` names what the page showed: anything found since is kept for the owner to see.
+              else if (workClaims && body?.action === "clear-mark") result = workClaims.clearMark(body.task, body.mark);
               else if (body?.action === "pause-all") result = teamRuns.pauseAll();
               else if (body?.action === "resume-all") result = teamRuns.resumeAll();
               else return json(res, 400, { error: "Unsupported run action." });
@@ -761,8 +775,11 @@ export function startServer({
               const body = await readBody(req);
               let result: unknown;
               // Each decision names the plan and the revision the owner was shown: any other revision changes nothing.
-              if (body?.action === "approve") result = teamPlans.approve(body.plan, body.revision);
-              else if (body?.action === "decline") result = teamPlans.decline(body.plan, body.revision);
+              if (body?.action === "approve") {
+                // How the sessions it names are listed now: approving offers them the tasks that are ready.
+                await workClaims?.readWaiting(teamPlans.named(body.plan));
+                result = teamPlans.approve(body.plan, body.revision);
+              } else if (body?.action === "decline") result = teamPlans.decline(body.plan, body.revision);
               else if (body?.action === "edit") result = teamPlans.edit(body.plan, body.revision, body.proposal);
               else if (body?.action === "describe-workstream")
                 result = teamPlans.describeWorkstream(body.workstream, { purpose: body.purpose, hideFromAgents: body.hideFromAgents });
