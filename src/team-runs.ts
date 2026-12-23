@@ -206,6 +206,15 @@ export function hiddenScope(db: Db, scope: string): string | null {
   return row?.name ?? null;
 }
 
+/**
+ * Whether a designation can plan a run: it is live and grants proposing. A run that was open before plans existed can
+ * be led by one that doesn't: it is shown no plan request, its proposal is refused, and so none is asked of it.
+ */
+export function mayPlan(db: Db, designation: string): boolean {
+  const d = db.prepare("SELECT actions FROM work_designations WHERE id = ? AND state = 'live'").get(designation) as { actions: string } | undefined;
+  return !!d && leads(d);
+}
+
 export class TeamRuns {
   private readonly db: Db;
   private readonly deps: TeamRunsDeps;
@@ -616,14 +625,22 @@ export class TeamRuns {
 
   /**
    * Why no plan can be asked of a run's leader, for the owner's page, or null: the run is led for one workstream and
-   * the owner hid that workstream from agents since. Null once a plan is approved, since the run needs no other, and
-   * for a run that has ended.
+   * the owner hid that workstream from agents since, or its leader was appointed before Team and can't propose
+   * (mayPlan). Null once a plan is approved, since the run needs no other, and for a run that has ended or that
+   * nobody leads, which the run itself says.
    */
-  planBlocked(run: string): { code: "workstream-hidden"; message: string } | null {
+  planBlocked(run: string): { code: "workstream-hidden" | "run-leader-role"; message: string } | null {
     const r = this.db.prepare("SELECT * FROM team_runs WHERE id = ?").get(run) as RunRow | undefined;
-    if (!r || r.state === "ended") return null;
+    if (!r || r.state === "ended" || this.db.prepare("SELECT 1 FROM team_plans WHERE run = ? AND state = 'approved'").get(run)) return null;
     const hidden = hiddenScope(this.db, r.leader_scope);
-    if (hidden === null || this.db.prepare("SELECT 1 FROM team_plans WHERE run = ? AND state = 'approved'").get(run)) return null;
+    if (hidden === null) {
+      if (!r.leader || mayPlan(this.db, r.leader)) return null;
+      return {
+        code: "run-leader-role",
+        message:
+          "This run needs a Team leader. The session that leads it was appointed as leader before Team, so it can't propose a plan. Appoint it again as Team leader, and it goes on leading this run.",
+      };
+    }
     return {
       code: "workstream-hidden",
       message: `This run is for the workstream "${hidden}", which you hid from agents, so its leader can't propose a plan. Show the workstream to agents, or stop this run and start one with another leader.`,

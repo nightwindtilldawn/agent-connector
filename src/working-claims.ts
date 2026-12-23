@@ -188,8 +188,8 @@ export interface ClaimDeps {
     /** Refuses a call whose named run and designation aren't the open plan request of this caller now. */
     requested(caller: PlanCaller, project: string | null, args: PlanRequestArgs): unknown;
     leaderView(project: string, session: string, mayPropose: (designation: string) => boolean): LeaderRunView | null;
-    /** For each task asked about: which of its text an agent proposed in a plan the owner approved, and which session did, or null. */
-    taskTexts(): (task: TaskRecord) => PlanText<"title" | "objective"> | null;
+    /** Which text of a task with these criteria an agent proposed in a plan the owner approved, or null. */
+    agentText(task: string, acceptance: readonly string[]): PlanText | null;
   };
   /** Called after a committed change the board shows. */
   onChange?: () => void;
@@ -285,11 +285,10 @@ export interface AgentTask {
    */
   overseen?: OverseenTask;
   /**
-   * For a task a plan created, the text in it that the plan's agent wrote and the owner approved as it was: whose it
-   * is, and which. Text named here isn't the owner's. `proposedBy` is that session, or "another agent" for a caller
-   * that could review any task it is shown, which is told of no other session by name.
+   * For a task a plan created, which of its text an agent proposed and the owner approved as it was. Text named here
+   * isn't the owner's. Which agent it was isn't said.
    */
-  fromPlan?: PlanText<"title" | "objective">;
+  fromPlan?: PlanText;
 }
 
 /** One of the caller's own live designations, as list_tasks shows it. A designated call names its id. */
@@ -943,11 +942,6 @@ export class WorkClaims {
         ? new Set(visible.filter((t) => reviewable.has(t.id) || reviews.some((d) => this.delegation(t.id)?.scope === d.scope)).map((t) => t.id))
         : reviewable;
       const overseenTasks = new Set<string>();
-      const fromPlan = this.deps.plans?.taskTexts();
-      // Who proposed a plan's text is one answer too: with any task here the caller could review, no other session is
-      // named for it, on a task or on a workstream. It may be the one that did the work.
-      const credited = <T extends { proposedBy: string }>(text: T): T =>
-        unnamed.size > 0 && text.proposedBy !== session ? { ...text, proposedBy: "another agent" } : text;
       const tasks = visible.map((t): AgentTask => {
         const reviewing = reviewable.has(t.id);
         const hideHolder = unnamed.has(t.id);
@@ -960,7 +954,7 @@ export class WorkClaims {
         counts[column]++;
         const card = mine.get(t.id);
         const reported = this.reportedEvidence(t.id);
-        const written = fromPlan?.(t);
+        const fromPlan = this.deps.plans?.agentText(t.id, t.acceptance);
         return {
           id: t.id,
           title: t.title,
@@ -998,7 +992,7 @@ export class WorkClaims {
               : { reservedForAnotherSession: true as const })),
           ...(reviewing && claim && this.reviewableBy(me, project, t, claim)),
           ...(led && overseen && { overseen: this.overseenTask(led.id, t, claim, hideHolder, inView) }),
-          ...(written && { fromPlan: credited(written) }),
+          ...(fromPlan && { fromPlan }),
         };
       });
       const mode = this.settings(project).mode;
@@ -1036,7 +1030,7 @@ export class WorkClaims {
         tasks,
         counts,
         designations: this.ownDesignations(caller, project, mode, at),
-        ...(run && { run: { ...run, workstreams: run.workstreams.map((w) => (w.fromPlan ? { ...w, fromPlan: credited(w.fromPlan) } : w)) } }),
+        ...(run && { run }),
         ...(loops.length > 0 && { waitingLoops: loops }),
         ...(waiting.more && { waitingLoopsMore: true as const }),
       };

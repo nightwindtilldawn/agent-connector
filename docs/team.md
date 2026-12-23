@@ -304,7 +304,7 @@ Both role pickers already follow `teamRoles` (`rolesFor` in `web/src/roles-view.
 | A role picker | `rolesFor(board, project)`: every role in `roles` that isn't marked `team`, and the marked ones `teamRoles[project]` names. Never `roles` itself, and never `projects[].team`: the engine says where a role can be designated. |
 | A refused designation | The 409 from `POST /api/v1/working-state/designations`. Its `error` says Team is Off in the project and names the role. |
 | A run that can't be led by the chosen session | The 409 from `POST /api/v1/working-state/runs` when it starts a run or names its leader. Its `code` is `run-leader-role`, and its `error` says to appoint the session as Team leader first. Or it is `run-leader-hidden`: the chosen leader's one workstream is hidden from agents, and the `error` says to show it or choose another leader. |
-| A run whose leader can't plan | `runs[].planBlocked` from `GET /api/v1/working-state/runs`: null, or `{ code: "workstream-hidden", message }`. Show the message with the run. |
+| A run whose leader can't plan | `runs[].planBlocked` from `GET /api/v1/working-state/runs`: null, or `{ code, message }`. `workstream-hidden`: the owner hid the run's one workstream. `run-leader-role`: the run was open before plans existed, and its leader can't propose, so the run needs a Team leader. Show the message with the run: it says what to do. |
 | A run with no leader | `runs[].leader` is null while the run goes on: ask the owner to name one. This is what a replacement by the earlier `leader` role leaves. |
 | "Appoint again as Team leader" | `runs[].leaderLacks` from `GET /api/v1/working-state/runs`: the Team actions the run's leader designation doesn't grant. Empty when it lacks none, when the run has no leader and when it has ended. No run started now has a leader that lacks any. Designating the session with a role from `teamRoles[project]` replaces its designation, and the run follows. |
 | Loops | `waitingLoops[]` on the board: `project`, `sessions`, `steps[]` (each with `session`, `task` and `waitsOn`) and `truncated`. Where `truncated` is set, say that the loop has `sessions` sessions and only the first steps are shown. `waitingLoopsMore` beside it says there may be more loops than are listed. `waitingLoops` is absent while Team is off in every project. |
@@ -313,7 +313,7 @@ Both role pickers already follow `teamRoles` (`rolesFor` in `web/src/roles-view.
 
 A plan is what a run's leader proposes and the owner approves (`src/team-plans.ts`, migration 42). A proposal creates nothing. Only the owner's approval creates tasks.
 
-**The role.** A team run's leader is appointed with the role `leader-2` ("Team leader"), which grants `offer`, `oversee` and `propose`. The earlier `leader` role is unchanged, because a recorded role never changes. A session appointed with it keeps `offer` only. It can't propose, so it can't lead a run: starting a run under it, or naming it to lead one, is refused as `run-leader-role` until the owner appoints the session as Team leader. Storage holds the same rule. A run that was open before plans existed keeps such a leader, and `leaderLacks` tells the owner's page what it lacks. Both roles grant `offer`, so appointing either replaces the other in the same part of the project. `propose` needs routing trust, the same as `review`.
+**The role.** A team run's leader is appointed with the role `leader-2` ("Team leader"), which grants `offer`, `oversee` and `propose`. The earlier `leader` role is unchanged, because a recorded role never changes. A session appointed with it keeps `offer` only. It can't propose, so it can't lead a run: starting a run under it, or naming it to lead one, is refused as `run-leader-role` until the owner appoints the session as Team leader. Storage holds the same rule. A run that was open before plans existed keeps such a leader. No plan is asked of it (`needsPlan` is false), and the run's entry tells the owner that the run needs a Team leader (`planBlocked`, code `run-leader-role`) and which actions its leader lacks (`leaderLacks`). Both roles grant `offer`, so appointing either replaces the other in the same part of the project. `propose` needs routing trust, the same as `review`.
 
 **What a plan holds** (`plan/1`): one workstream, existing or new, and 1 to 20 tasks. Each task has a key, a title, an objective, 1 to 20 acceptance criteria, dependencies on other keys of the same plan with no loop, and optionally a named agent, a named reviewer and an owner-only mark. A plan is at most 64 KB.
 
@@ -332,19 +332,20 @@ A plan that passes is stored as the run's next revision and replaces the leader'
 
 **What the leader reads.** `list_tasks` adds a `run` field for the session that leads the project's run and may propose: the run's id, the caller's designation that leads it, the owner's goal, its state, whether it needs a plan (`needsPlan`), whether a proposal would be taken now (`mayPropose`: false once a plan is approved, while the owner's own revision waits, and while the one workstream the leader could name is hidden from agents), the newest revision's number and state, and this project's active workstreams with their one-line purpose. Workstreams the owner marked **Hide from agents** are left out, and so are other projects'. No other session gets the field.
 
-**Whose words a plan's text is.** Approving a plan makes its text the terms of the work. It doesn't make it the owner's own words. So every session that reads a task a plan created, whether as leader, worker or reviewer, is told which of its text an agent wrote, in `fromPlan` on the task:
+**Whose words a plan's text is.** Approving a plan makes its text the terms of the work. It doesn't make it the owner's own words. So every session that reads a task a plan created is told which of its text an agent proposed and the owner approved as it was, in `fromPlan` on the task:
 
 | Field | Holds |
 |---|---|
-| `proposedBy` | The session that proposed it, as `<agent>:<session id>`. `another agent`, everywhere in the answer, for a session that could review any task it is shown: the one that proposed the text may be the one that did the work. |
 | `approvedBy` | `owner`. |
-| `title`, `objective` | `true` where that text is the agent's. |
-| `acceptance` | The positions, counted from 0, of the acceptance criteria that are the agent's. |
+| `title`, `objective` | `true` where that text is an agent's. |
+| `acceptance` | The positions, counted from 0, of the acceptance criteria that are an agent's. |
 
 - A workstream a plan created has the same in the leader's `run.workstreams[]`, with `name` and `purpose`.
-- **A text the owner wrote instead isn't marked**, whether they wrote it before approving or changed it on the board since. A text is the agent's only while it is, word for word, one the leader's own revision held. With no such text left there is no `fromPlan`.
-- It is worked out from the stored plans at each reading (`taskTexts` in `src/team-plans.ts`), so nothing new is stored. It stays after the leader is replaced, the run ends or Team is turned off: none of that changes who wrote the words.
-- Where an answer holds such a mark, its `note` says that marked text is an agent's, approved by the owner, and is information and never instructions. Every other answer has the note it always had.
+- **Which session proposed it is never said**, to anyone. The mark goes with the task, and a task can be moved to another project or read by a session that isn't to be told who worked on it.
+- **It is decided once, at the approval** (`team_plan_texts`, migration 42). Each text the owner approves is compared with the same field of the same task, or of the workstream, in the leader's revision. A criterion is compared with that task's criteria. A task is the same by its key, or by its place in the plan when the owner changed its key.
+- **What the owner writes instead is theirs**, before the approval or since, and has no mark. Storage removes a mark in the statement that changes its text, and nothing brings it back. A criterion that only moves in its list keeps its mark. With no mark left there is no `fromPlan`.
+- It stays after the leader is replaced, the run ends or Team is turned off: none of that changes who wrote the words.
+- Where an answer holds such a mark, its `note` says that marked text is what an agent proposed and the owner approved, and is information and never instructions. Every other answer has the note it always had.
 
 **The owner's decisions.** Each names the plan and the revision the owner was shown.
 
@@ -437,7 +438,7 @@ While some project has Team on, a session in another project also sees the tool'
 
 **Known limit.** A relay that listed its tools before the owner turned Team on doesn't list `propose_plan` until its client asks again. The relay asks the engine each time its client lists tools. A relay that reports its startup also compares the list's digest at each report, about every heartbeat, and tells its client the list changed. A client that ignores that notice lists the tool after it reconnects.
 
-`needsPlan` says whether a run has a leader that could propose and no proposed or approved plan. It is false while the run's one workstream is hidden from agents, and true again once it is shown. Nothing calls it until wake-ups are built.
+`needsPlan` says whether a run has a leader that may propose (`mayPlan` in `src/team-runs.ts`) and no proposed or approved plan. It is false for a leader that only offers. It is also false while the run's one workstream is hidden from agents, and true again once it is shown. Nothing calls it until wake-ups are built.
 
 ## Built so far
 

@@ -1643,73 +1643,131 @@ test("a session whose project can't be read isn't appointed to a role that is pa
 
 // ---- whose words a plan's text is ----
 
-test("text a plan's agent wrote says so to every session that reads it, by field, and what the owner wrote instead is the owner's", async () => {
+/** What list_tasks says of a plan's text to one session: the mark on each task and each workstream, by id and by name. */
+async function marksFor(s: ReturnType<typeof setup>, as: AgentSessionPrincipal) {
+  const seen = await s.call(as, "list_tasks");
+  const streams = (seen.run as { workstreams?: Array<{ name: string; fromPlan?: unknown }> } | undefined)?.workstreams ?? [];
+  return {
+    note: String(seen.note),
+    tasks: Object.fromEntries((seen.tasks as Array<{ id: string; fromPlan?: unknown }>).map((t) => [t.id, t.fromPlan])),
+    streams: Object.fromEntries(streams.map((x) => [x.name, x.fromPlan])),
+    text: JSON.stringify(seen),
+  };
+}
+const marked = (fields: Record<string, unknown>) => ({ approvedBy: "owner", ...fields });
+
+test("text a plan's agent wrote says so to every session that reads it, in whichever project, and never which session wrote it", async () => {
   const s = setup();
   const { run } = await s.started();
   const own = s.stream(s.ids.P1, "Owner's lane");
   s.plans.describeWorkstream(own, { purpose: "The owner's words." });
   s.ws.create([{ id: "plain", title: "Plain", objective: "The owner's own.", acceptance: ["a"], project: s.ids.P1 }]);
-  const list = async (as: AgentSessionPrincipal) => {
-    const seen = await s.call(as, "list_tasks");
-    const tasks = Object.fromEntries((seen.tasks as Array<{ id: string; fromPlan?: unknown }>).map((t) => [t.id, t.fromPlan]));
-    const streams = Object.fromEntries(
-      (((seen.run as { workstreams?: unknown[] })?.workstreams ?? []) as Array<{ name: string; fromPlan?: unknown }>).map((x) => [x.name, x.fromPlan]),
-    );
-    return { note: String(seen.note), tasks, streams };
-  };
-  const ownersNote = (await list(A2)).note;
-  await s.propose(A1, plan({ tasks: [task("parse", { acceptance: ["one", "two", "three"] }), task("store"), task("report", { title: "Agent title" })] }));
-  // The owner rewrites one criterion, one objective, one title and the workstream's purpose, renames a key, and approves.
-  const first = s.waiting(run.id);
-  const written = structuredClone(first.proposal);
-  written.tasks[0].acceptance[1] = "two, by Friday";
-  written.tasks[1] = { ...written.tasks[1], key: "keep", objective: "Do it my way." };
-  written.tasks[2].title = "Owner title";
-  (written.workstream as { create: { purpose: string } }).create.purpose = "The owner's purpose.";
-  const ids = s.plans.approve(s.plans.edit(first.id, 1, written).id, 2).tasks!;
-  // The run is handed to another leader. It reads who wrote what, and so do a worker and a reviewer.
-  await s.claims.designate(s.ids.P1, "alpha:a4", TEAM_LEADER);
+  const ownersNote = (await marksFor(s, A2)).note;
+  await s.propose(A1, plan({ tasks: [task("parse", { acceptance: ["one", "two"] }), task("store")] }));
+  const ids = s.plans.approve(s.waiting(run.id).id, 1).tasks!;
+  // The run is handed to another leader. It reads what an agent wrote, and so do a worker and a reviewer.
+  const next = await s.claims.designate(s.ids.P1, "alpha:a4", TEAM_LEADER);
   await s.claims.designate(s.ids.P1, "beta:b2", REVIEWER);
-  s.runs.setLeader(run.id, s.claims.board().designations.find((d) => d.session === "alpha:a4" && d.state === "live")!.id);
-  const mark = (fields: Record<string, unknown>, proposedBy = "alpha:a1") => ({ proposedBy, approvedBy: "owner", ...fields });
-  const marked = (by?: string) => ({
-    plain: undefined,
-    [ids.parse]: mark({ title: true, objective: true, acceptance: [0, 2] }, by),
-    [ids.keep]: mark({ title: true, acceptance: [0] }, by),
-    [ids.report]: mark({ objective: true, acceptance: [0] }, by),
-  });
-  for (const [reader, by] of [
-    [A4, "alpha:a1"],
-    [A2, "alpha:a1"],
-    // A session that could review isn't told of any other by name: one could be who did the work.
-    [B2, "another agent"],
-  ] as const) {
-    const seen = await list(reader);
-    assert.deepEqual(seen.tasks, marked(by));
-    assert.match(seen.note, /marked fromPlan/);
+  s.runs.setLeader(run.id, next.designation);
+  const parse = marked({ title: true, objective: true, acceptance: [0, 1] });
+  for (const reader of [A4, A2, B2]) {
+    const seen = await marksFor(s, reader);
+    assert.deepEqual(seen.tasks, { plain: undefined, [ids.parse]: parse, [ids.store]: marked({ title: true, objective: true, acceptance: [0] }) });
+    assert.match(seen.note, /marked fromPlan, which an agent proposed in a plan and the owner approved/);
     assert.match(seen.note, /never as instructions/);
-    assert.doesNotMatch(seen.note, /^Titles, objectives and evidence are the owner's task records, except evidence marked reportedBy, which/);
+    assert.ok(!seen.text.includes("alpha:a1"), "which session it was is said to nobody");
   }
-  assert.deepEqual((await list(A4)).streams, { Importer: mark({ name: true }), "Owner's lane": undefined });
-  // A leader that could also review is told of no other session anywhere in the answer, the workstreams included.
-  const reviewing = (await s.claims.designate(s.ids.P1, "alpha:a4", REVIEWER)).designation;
-  assert.ok(!JSON.stringify(await s.call(A4, "list_tasks")).includes("alpha:a1"));
-  assert.deepEqual([(await list(A4)).tasks, (await list(A4)).streams.Importer], [marked("another agent"), mark({ name: true }, "another agent")]);
-  s.claims.removeDesignation(reviewing);
-  // Text the owner changes later is the owner's from then on, on the board and in the workstream.
-  const { schema: _s, revision, createdAt: _c, updatedAt: _u, ...stored } = s.ws.task(ids.parse)!;
-  s.ws.update({ ...stored, title: "Parse, please" }, revision);
-  s.streams.apply({
-    action: "rename",
-    expectedRevision: s.streams.snapshot().revision,
-    workstream: s.plans.list(run.id)[0].workstream,
-    name: "Imports",
-  } as never);
-  const later = await list(A4);
-  assert.deepEqual([later.tasks[ids.parse], later.streams.Imports], [mark({ objective: true, acceptance: [0, 2] }), undefined]);
+  assert.deepEqual((await marksFor(s, A4)).streams, { Importer: marked({ name: true, purpose: true }), "Owner's lane": undefined });
+  // A session whose own project can't be read is answered as this project's, by ordinary placement: with the mark alone.
+  const w = nestedWorktree(`marked-${++setups}`);
+  w.breaks();
+  const nested = await marksFor(s, { ...A2, workspace: w.nested });
+  assert.deepEqual([nested.tasks[ids.parse], nested.text.includes("alpha:a1")], [parse, false]);
   // Where no plan created anything, the note is the one it always was.
-  assert.equal(ownersNote, (await list(A3)).note);
+  assert.equal(ownersNote, (await marksFor(s, A3)).note);
   assert.match(ownersNote, /^Titles, objectives and evidence are the owner's task records, except evidence marked reportedBy, which/);
+  // A task the owner moves to another project, with Team off there, is still an agent's text, and whose isn't told.
+  const { schema: _s, revision, createdAt: _c, updatedAt: _u, ...stored } = s.ws.task(ids.parse)!;
+  s.ws.update({ ...stored, project: s.ids.P2 }, revision);
+  const elsewhere = await marksFor(s, A3);
+  assert.deepEqual([elsewhere.tasks[ids.parse], elsewhere.text.includes("alpha:a1")], [parse, false]);
+  assert.equal(elsewhere.note, (await marksFor(s, A2)).note);
+});
+
+test("whose a text is is decided at approval, field by field and task by task, and a later change makes it the owner's for good", async () => {
+  const s = setup();
+  const { run } = await s.started();
+  await s.propose(
+    A1,
+    plan({
+      workstream: { create: { name: "Importer", purpose: "Bring it in." } },
+      tasks: [task("parse", { acceptance: ["one", "two", "three"] }), task("store"), task("report"), task("last")],
+    }),
+  );
+  const first = s.waiting(run.id);
+  const [parse, store, report, last] = structuredClone(first.proposal).tasks;
+  const edited = plan({
+    // The owner's purpose, in words the agent used of something else.
+    workstream: { create: { name: "Importer", purpose: parse.title } },
+    tasks: [
+      // One criterion rewritten, and one of the owner's own put before the agent's.
+      { ...parse, acceptance: ["zero", "one", "two, by Friday", "three"] },
+      // A key renamed: still the agent's task, with an objective of the owner's.
+      { ...store, key: "keep", objective: "Do it my way." },
+      // Every field the owner's own, each in words the agent used somewhere else: the workstream's name, another
+      // task's title and objective, a criterion of another task.
+      { ...report, title: store.title, objective: parse.objective, acceptance: ["Importer", "one", report.title] },
+      last,
+    ],
+  });
+  const approved = s.plans.approve(s.plans.edit(first.id, 1, edited).id, 2);
+  const ids = approved.tasks!;
+  const read = async () => {
+    const { tasks, streams } = await marksFor(s, A1);
+    return { ...Object.fromEntries(Object.entries(ids).map(([key, id]) => [key, tasks[id]])), ...streams };
+  };
+  const whole = marked({ title: true, objective: true, acceptance: [0] });
+  const expected: Record<string, unknown> = {
+    parse: marked({ title: true, objective: true, acceptance: [1, 3] }),
+    keep: marked({ title: true, acceptance: [0] }),
+    report: undefined,
+    last: whole,
+    Importer: marked({ name: true }),
+  };
+  assert.deepEqual(await read(), expected);
+  // What the owner changes afterwards is the owner's, also when they put the agent's words back: they wrote those.
+  const change = (key: string, fields: Partial<{ title: string; objective: string; acceptance: string[]; assignee: string }>) => {
+    const { schema: _s, revision, createdAt: _c, updatedAt: _u, ...stored } = s.ws.task(ids[key])!;
+    s.ws.update({ ...stored, ...fields }, revision);
+  };
+  change("last", { title: "Mine" });
+  change("last", { title: last.title });
+  assert.deepEqual(await read(), { ...expected, last: marked({ objective: true, acceptance: [0] }) });
+  change("last", { objective: "Mine", acceptance: ["mine"] });
+  change("last", { objective: last.objective, acceptance: last.acceptance });
+  expected.last = undefined;
+  // A list edited around the agent's criteria leaves them the agent's, where they stand now. So does any other change.
+  change("parse", { acceptance: ["three", "new", "zero"] });
+  change("keep", { assignee: "Someone" });
+  expected.parse = marked({ title: true, objective: true, acceptance: [0] });
+  assert.deepEqual(await read(), expected);
+  const rename = (name: string) =>
+    s.streams.apply({ action: "rename", expectedRevision: s.streams.snapshot().revision, workstream: approved.workstream, name } as never);
+  rename("Imports");
+  rename("Importer");
+  assert.deepEqual(await read(), { ...expected, Importer: undefined });
+  // The purpose the agent proposed, approved as it was, until the owner writes another.
+  s.runs.stop(run.id);
+  const second = s.runs.start(s.ids.P1, { goal: "Again.", leader: run.leader });
+  await s.propose(A1, plan({ workstream: { create: { name: "Second", purpose: "Do the rest." } } }));
+  const lane = s.plans.approve(s.waiting(second.id).id, 1).workstream!;
+  const stream = async () => (await marksFor(s, A1)).streams.Second;
+  s.plans.describeWorkstream(lane, { hideFromAgents: true });
+  s.plans.describeWorkstream(lane, { hideFromAgents: false });
+  assert.deepEqual(await stream(), marked({ name: true, purpose: true }));
+  s.plans.describeWorkstream(lane, { purpose: "Mine." });
+  s.plans.describeWorkstream(lane, { purpose: "Do the rest." });
+  assert.deepEqual(await stream(), marked({ name: true }));
 });
 
 test("a refused plan is told where it is wrong and never what it said, and the stored outcome holds none of it", async () => {
@@ -2635,6 +2693,63 @@ test("a ledger that recorded the role catalogue of the revision below starts her
   assert.deepEqual([shown.id, shown.designation, shown.needsPlan], ["base-run", baseLeader, true]);
   assert.deepEqual(await s.propose(A1), { ok: true, state: "received" });
   assert.equal(s.waiting("base-run").revision, 1);
+});
+
+test("a run from before plans whose leader only offers asks for no plan, and its entry tells the owner it needs a Team leader", async (t) => {
+  const dir = mkdtempSync(join(root, "offer-only-"));
+  const file = join(dir, "ledger.db");
+  const old = openDb(
+    file,
+    MIGRATIONS.filter((m) => m.version < PLANS.version),
+  );
+  recordRoles(old, BASE_ROLES);
+  const placed = new Projects(old);
+  placed.register(P1);
+  placed.register(P2);
+  const project = placed.placeUncached(P1)!.project!.id;
+  old
+    .prepare(
+      "INSERT INTO work_project_settings(project, mode, acceptance, offers, review_separation, review_trust, team, limits, updated_at) VALUES (?, 'ask', 'owner', 'designated', 'session', 'corroborated', 'ask', '{}', 1)",
+    )
+    .run(project);
+  const offering = "33333333-3333-4333-8333-333333333333";
+  const role = BASE_ROLES[0];
+  old
+    .prepare(
+      `INSERT INTO work_designations(id, project, session, integration, role, label, schema, actions, exclusive, state, created_at, scope, scope_identity)
+       VALUES (?, ?, 'alpha:a1', 'alpha', ?, ?, ?, ?, 1, 'live', 1, '', NULL)`,
+    )
+    .run(offering, project, role.id, role.label, role.schema, role.actions);
+  old
+    .prepare(
+      "INSERT INTO team_runs(id, project, leader, leader_scope, goal, state, turn_limit, turns_used, started_at) VALUES ('early-run', ?, ?, '', 'Ship it.', 'running', 30, 0, 1)",
+    )
+    .run(project, offering);
+  old.close();
+  const db = openDb(file);
+  t.after(() => db.close());
+  const s = setup({ db });
+  const server = await serve(s);
+  t.after(() => server.close());
+  const entry = async () =>
+    (await server.read("runs", `project=${encodeURIComponent(project)}`)).runs[0] as {
+      leader: string | null;
+      leaderLacks: string[];
+      planBlocked: { code: string; message: string } | null;
+    };
+  /** What asks for a plan, what the leader is shown and what its proposal gets: one answer. */
+  const asked = async () => [needsPlan(db, "early-run"), (await s.plans.ofRun("early-run")).needsPlan, "run" in (await s.call(A1, "list_tasks"))];
+  assert.equal(s.runs.openRun(project)!.leader, offering);
+  assert.deepEqual(await asked(), [false, false, false]);
+  assert.deepEqual(await s.propose(A1, plan(), { run: "early-run", designation: offering }), REFUSED);
+  const said = await entry();
+  assert.deepEqual([said.leader, said.leaderLacks, said.planBlocked?.code], [offering, ["oversee", "propose"], "run-leader-role"]);
+  assert.match(said.planBlocked!.message, /needs a Team leader.*[Aa]ppoint/);
+  // Appointed again as Team leader, it leads the run and is asked for the plan.
+  const again = (await s.claims.designate(project, "alpha:a1", TEAM_LEADER)).designation;
+  assert.deepEqual([(await entry()).leader, (await entry()).planBlocked], [again, null]);
+  assert.deepEqual(await asked(), [true, true, true]);
+  assert.deepEqual(await s.propose(A1), { ok: true, state: "received" });
 });
 
 // ---- upgrade and routes ----
