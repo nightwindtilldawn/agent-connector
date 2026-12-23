@@ -4,6 +4,9 @@
 // tasks its designation covers, only while Team is on and the designation grants the action at the caller's trust,
 // and that every other agent's list_tasks stays exactly as it was.
 import assert from "node:assert/strict";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import type { WaitingLoop } from "../src/api-types.ts";
 import { openDb } from "../src/db.ts";
@@ -11,6 +14,7 @@ import { Engine } from "../src/engine.ts";
 import { AgentAccess } from "../src/messaging/access.ts";
 import { Integrations } from "../src/messaging/integration.ts";
 import type { AgentSessionPrincipal, TrustLevel } from "../src/messaging/principal.ts";
+import { MIGRATIONS } from "../src/migrations.ts";
 import { Requests } from "../src/requests.ts";
 import { startServer } from "../src/server.ts";
 import { runTaskOf, TeamRuns } from "../src/team-runs.ts";
@@ -31,8 +35,8 @@ const PLAIN_LEADER = "leader";
 
 type Outcome = { ok: boolean; claim?: string; proposal?: string; review?: string; refused?: string; code?: string };
 
-function setup(options: { scope?: () => string | null } = {}) {
-  const db = openDb(":memory:");
+function setup(options: { scope?: () => string | null; place?: (workspace: string | null) => string | null; db?: ReturnType<typeof openDb> } = {}) {
+  const db = options.db ?? openDb(":memory:");
   const ws = new WorkingState(db);
   const access = new AgentAccess(db);
   let now = 1_000_000;
@@ -42,7 +46,7 @@ function setup(options: { scope?: () => string | null } = {}) {
   const runs: TeamRuns = new TeamRuns(db, { settings: (project) => claims.settings(project), clock: () => ++now });
   const claims: WorkClaims = new WorkClaims(db, ws, {
     scopeIdentity: options.scope,
-    scopeProject: (w) => (w?.startsWith("p/") ? P : null),
+    scopeProject: options.place ?? ((w) => (w?.startsWith("p/") ? P : null)),
     access,
     projectOf,
     sessionNow: async (p) => ({ workspace: workspace(p.sessionId) }),
@@ -91,6 +95,20 @@ function setup(options: { scope?: () => string | null } = {}) {
     for (const id of ids) runs.recordTask(started.id, { task: id, key: id, revision: ws.task(id)!.revision });
     return started;
   };
+  /**
+   * A run led by a leader appointed without Team, as a ledger from before that was refused holds it. No run starts so
+   * now. Where storage refuses it too (the plans milestone adds that), the rule is lifted for this one row and put back.
+   */
+  const earlierRun = (leader: string, ...ids: string[]) => {
+    const rule = db.prepare("SELECT sql FROM sqlite_schema WHERE type = 'trigger' AND name = 'team_runs_led_to_plan'").get() as { sql: string } | undefined;
+    if (rule) db.exec("DROP TRIGGER team_runs_led_to_plan");
+    db.prepare(
+      "INSERT INTO team_runs(id, project, leader, leader_scope, goal, state, turn_limit, turns_used, started_at) VALUES ('earlier-run', ?, ?, '', 'Ship the importer.', 'running', 30, 0, ?)",
+    ).run(P, leader, now);
+    if (rule) db.exec(rule.sql);
+    for (const id of ids) runs.recordTask("earlier-run", { task: id, key: id, revision: ws.task(id)!.revision });
+    return runs.run("earlier-run")!;
+  };
   const claim = (session: string, task: string) => ok(claims.claim(caller(session), task)).claim as string;
   const report = (session: string, args: Parameters<WorkClaims["report"]>[1]) => ok(claims.report(caller(session), args));
   const propose = (session: string, held: string, task: string) =>
@@ -130,6 +148,7 @@ function setup(options: { scope?: () => string | null } = {}) {
     open,
     designate,
     run,
+    earlierRun,
     claim,
     report,
     propose,
@@ -140,6 +159,21 @@ function setup(options: { scope?: () => string | null } = {}) {
       now += ms;
     },
   };
+}
+
+/** Workstreams one and two in the project, and the owner's scope decisions on them. */
+function scopes(s: ReturnType<typeof setup>) {
+  const insert = s.db.prepare("INSERT INTO workstreams(id,project,name,position,state,revision,created_at,updated_at) VALUES(?,?,?,?,'active',0,1,1)");
+  insert.run("one", P, "One", 0);
+  insert.run("two", P, "Two", 1);
+  const apply = async (r: Record<string, unknown>) =>
+    s.claims.applyScope(s.claims.previewScope({ project: P, ...r } as Parameters<WorkClaims["previewScope"]>[0]).token);
+  const grant = async (session: string, scope: string, role = TEAM_LEADER) => {
+    const made = (await apply({ kind: "grant", scope, role, session: `claude:${session}` })) as unknown as { designation: string };
+    assert.equal(typeof made.designation, "string");
+    return made.designation;
+  };
+  return { apply, grant };
 }
 
 /** Ids that differ between two ledgers, replaced so two answers can be compared word for word. */
@@ -264,15 +298,25 @@ test("the leader of a run sees, for each of the run's tasks: who holds it, the l
   assert.equal("overseeNote" in (await s.listTasks(s.caller("w1"))), false);
 });
 
-test("every agent's list_tasks is the same, word for word, with Team off, with Team on and no run, and with a run led by a designation that doesn't grant the action", async () => {
-  const scene = async (team: "off" | "ask", withRun: boolean) => {
+test("every agent's list_tasks is the same, word for word, with Team off, with Team on and no run, and with a run led by a designation that doesn't grant the action, or whose leader such a one replaced", async () => {
+  const scene = async (team: "off" | "ask", withRun: "led" | "replaced" | null) => {
     const s = setup();
     s.open({ team, acceptance: "owner-after-review", offers: "designated" });
     s.tasks("a", "b", "c");
+    if (withRun === "replaced") s.run(await s.designate("first", TEAM_LEADER), "a", "b", "c");
     // The earlier role: the one a project with Team off can have.
     const leader = await s.designate("lead", PLAIN_LEADER);
     const reviewer = await s.designate("rev", "reviewer");
-    if (withRun) s.run(leader, "a", "b", "c");
+    if (withRun === "led") s.earlierRun(leader, "a", "b", "c");
+    if (withRun === "replaced") {
+      // A run started now is led only by a designation that grants "propose": replaced by the earlier role, its
+      // leader leaves it without one, and the owner can't name the earlier role to lead it.
+      assert.equal(s.runs.openRun(P)?.leader, null);
+      assert.throws(
+        () => s.runs.setLeader(s.runs.openRun(P)!.id, leader),
+        (error: unknown) => (error as { code?: string }).code === "run-leader-role",
+      );
+    }
     const a = s.claim("w1", "a");
     s.report("w1", { claim: a, note: "Started.", report: { revision: 1, summary: "Started.", criteria: [] } });
     const proposal = s.propose("w1", a, "a");
@@ -297,14 +341,18 @@ test("every agent's list_tasks is the same, word for word, with Team off, with T
       },
     };
   };
-  const off = await scene("off", false);
-  const on = await scene("ask", false);
-  const led = await scene("ask", true);
+  const off = await scene("off", null);
+  const on = await scene("ask", null);
+  const led = await scene("ask", "led");
+  const replaced = await scene("ask", "replaced");
   assert.deepEqual(on.answers, off.answers);
   assert.deepEqual(led.answers, off.answers);
-  for (const each of [off, on, led]) assert.ok(!/overseen|overseeNote|waitingLoops|oversee|"propose"/.test(JSON.stringify(each.answers)));
+  assert.deepEqual(replaced.answers, off.answers);
+  for (const each of [off, on, led, replaced]) assert.ok(!/overseen|overseeNote|waitingLoops|oversee|"propose"/.test(JSON.stringify(each.answers)));
   // The owner's page is told what the run's leader lacks, so it can ask the owner to appoint the session again.
   assert.deepEqual(led.lacks, ["oversee", "propose"]);
+  // A run without a leader lacks nothing by this reading: the page asks for a leader, not for another appointment.
+  assert.deepEqual(replaced.lacks, []);
 });
 
 test("with Team off the owner's board is what it was: the same fields, the two earlier roles, and no loops", async () => {
@@ -643,6 +691,46 @@ test("a replaced leader loses the view and the new leader gains it; a run with n
   assert.equal(sees("lead"), true);
 });
 
+test("a run is led only by a designation that grants proposing: a leader that only offers can't start it, be named to lead it, or take it over by replacing its leader", async () => {
+  const s = setup();
+  s.open({ offers: "designated" });
+  s.tasks("a");
+  const refused = (code: string, message: RegExp) => (error: unknown) => {
+    assert.ok(error instanceof ClaimError);
+    assert.deepEqual([error.code, message.test(error.message)], [code, true], error.message);
+    return true;
+  };
+  const appointAgain = refused("run-leader-role", /appointed as leader before Team, so it can't propose a plan\. Appoint it as Team leader/);
+  const plainLeader = await s.designate("lead", PLAIN_LEADER);
+  assert.throws(() => s.runs.start(P, { goal: "Ship the importer.", leader: plainLeader }), appointAgain);
+  assert.equal(s.runs.openRun(P), null);
+  // One that leads nothing at all is refused as before, in other words.
+  const reviewer = await s.designate("rev", "reviewer");
+  assert.throws(() => s.runs.start(P, { goal: "Ship the importer.", leader: reviewer }), refused("run-leader", /designated as leader in this project now/));
+
+  const first = await s.designate("lead", TEAM_LEADER);
+  const run = s.run(first, "a");
+  s.claim("w1", "a");
+  assert.equal(s.listed(s.caller("lead"), "a").overseen?.holder, "claude:w1");
+  // Another session, or the same one, appointed with the earlier role: it replaces the leader and doesn't take the
+  // run, which runs on with no leader.
+  for (const session of ["next", "lead"]) {
+    const offersOnly = await s.designate(session, PLAIN_LEADER);
+    assert.deepEqual([s.runs.run(run.id)?.leader, s.runs.run(run.id)?.leaderSession, s.runs.run(run.id)?.state], [null, null, "running"]);
+    assert.equal(s.listed(s.caller(session), "a").overseen, undefined);
+    assert.throws(() => s.runs.setLeader(run.id, offersOnly), appointAgain);
+    assert.equal(s.runs.run(run.id)?.leader, null);
+    // A Team leader appointed after it doesn't take the run by itself: the owner names it.
+    const again = await s.designate(session, TEAM_LEADER);
+    assert.equal(s.runs.run(run.id)?.leader, null);
+    assert.equal(s.runs.setLeader(run.id, again).leader, again);
+    assert.equal(s.listed(s.caller(session), "a").overseen?.holder, "claude:w1");
+  }
+  // One Team leader replaced by another keeps the run led, in the same decision.
+  const last = await s.designate("last", TEAM_LEADER);
+  assert.equal(s.runs.run(run.id)?.leader, last);
+});
+
 test("a leader that could also review a task isn't told who holds it", async () => {
   const s = setup();
   s.open({ acceptance: "owner-after-review" });
@@ -675,6 +763,73 @@ test("a leader that could also review a task isn't told who holds it", async () 
   // Without the reviewing designation the holder is named again.
   s.claims.removeDesignation(reviewer);
   assert.equal(s.listed(s.caller("lead"), "b").overseen?.holder, "claude:w2");
+});
+
+test("an answer never names a holder in one place and hides it in another, at whichever reading placement or the project's identity becomes unreadable", async () => {
+  /** Readable for this many readings and unreadable after them, or the other way round, counted from when an answer starts. */
+  let place = { reads: 0, flip: Number.POSITIVE_INFINITY, first: true };
+  let proof = { reads: 0, flip: Number.POSITIVE_INFINITY, first: true };
+  const readable = (r: typeof place) => (r.reads++ < r.flip ? r.first : !r.first);
+  const s = setup({
+    place: (w) => (readable(place) && w?.startsWith("p/") ? P : null),
+    scope: () => (readable(proof) ? "root+common-1" : null),
+  });
+  s.open({ acceptance: "owner" });
+  s.tasks("a", "b", "c");
+  const { apply, grant } = scopes(s);
+  for (const task of ["a", "b"]) await apply({ kind: "delegate", scope: "one", task });
+  const leader = await grant("lead", "one");
+  await grant("lead", "one", "reviewer");
+  // Task a was completed once by the session that holds it again: its evidence would name that session.
+  s.claims.decideProposal(s.propose("w1", s.claim("w1", "a"), "a"), true);
+  s.amend("a", { status: "open" });
+  s.claims.setSettings(P, { acceptance: "owner-after-review" });
+  s.run(leader, "a", "b", "c");
+  const a = s.claim("w1", "a");
+  const b = s.claim("w2", "b");
+  s.propose("w1", a, "a");
+  s.propose("w2", b, "b");
+  s.report("w1", { claim: a, progress: "blocked", blocker: "Waiting.", blockedOn: "b" });
+  s.report("w2", { claim: b, progress: "blocked", blocker: "Waiting too.", blockedOn: "a" });
+
+  const answer = async () => JSON.stringify(await s.listTasks(s.caller("lead")));
+  const whole = JSON.parse(await answer()) as { tasks: AgentTask[]; waitingLoops: WaitingLoop[] };
+  assert.deepEqual(
+    whole.tasks.filter((t) => t.overseen).map((t) => [t.id, !!t.review, t.overseen?.holder]),
+    [
+      ["a", true, undefined],
+      ["b", true, undefined],
+    ],
+  );
+  assert.deepEqual(
+    whole.waitingLoops.map((l) => l.steps),
+    [
+      [
+        { task: "a", waitsOn: "b" },
+        { task: "b", waitsOn: "a" },
+      ],
+    ],
+  );
+  const seen = new Set<string>();
+  for (const which of ["place", "proof"] as const)
+    for (const first of [true, false])
+      for (let flip = 0; flip <= 12; flip++) {
+        const reading = { reads: 0, flip, first };
+        if (which === "place") place = reading;
+        else proof = reading;
+        const text = await answer();
+        const said = JSON.parse(text) as typeof whole;
+        const at = `${which} ${first ? "lost" : "back"} after ${flip}`;
+        assert.ok(!/claude:w[12]/.test(text), `${at}: ${text.match(/.{80}claude:w[12].{20}/)?.[0]}`);
+        // The whole view or none of it, never a part: what one task's entry says, the loops say too.
+        const overseen = said.tasks.filter((t) => t.overseen).length;
+        assert.deepEqual([overseen, said.waitingLoops?.length ?? 0], overseen ? [2, 1] : [0, 0], at);
+        assert.equal(said.tasks.filter((t) => t.review).length, overseen, at);
+        seen.add(overseen ? "all" : "none");
+        place = { reads: 0, flip: Number.POSITIVE_INFINITY, first: true };
+        proof = { reads: 0, flip: Number.POSITIVE_INFINITY, first: true };
+      }
+  assert.deepEqual([...seen].sort(), ["all", "none"]);
 });
 
 test("reports are bounded: a long note is cut, and marked as cut", async () => {
@@ -722,16 +877,7 @@ test("a leader for one workstream sees nothing of another workstream's tasks, an
   const s = setup({ scope: () => proof });
   s.open({ offers: "designated" });
   s.tasks("a", "b", "c", "d");
-  const insert = s.db.prepare("INSERT INTO workstreams(id,project,name,position,state,revision,created_at,updated_at) VALUES(?,?,?,?,'active',0,1,1)");
-  insert.run("one", P, "One", 0);
-  insert.run("two", P, "Two", 1);
-  const apply = async (r: Record<string, unknown>) =>
-    s.claims.applyScope(s.claims.previewScope({ project: P, ...r } as Parameters<WorkClaims["previewScope"]>[0]).token);
-  const grant = async (session: string, scope: string) => {
-    const made = (await apply({ kind: "grant", scope, role: TEAM_LEADER, session: `claude:${session}` })) as unknown as { designation: string };
-    assert.equal(typeof made.designation, "string");
-    return made.designation;
-  };
+  const { apply, grant } = scopes(s);
   await apply({ kind: "delegate", scope: "one", task: "a" });
   await apply({ kind: "delegate", scope: "one", task: "d" });
   await apply({ kind: "delegate", scope: "two", task: "b" });
@@ -1049,6 +1195,80 @@ test("the leader is shown a completion only when it completed the task in the ru
   assert.equal(s.claims.board(true).tasks.find((t) => t.id === "c")?.context?.confirmed?.id, before);
 });
 
+test("whether a completion is the run's follows the order things were recorded in, whatever the clock said", async () => {
+  const s = setup();
+  s.open();
+  s.tasks("before", "after", "keep");
+  const run = s.run(await s.designate("lead", TEAM_LEADER), "keep");
+  const complete = (task: string) => {
+    const proposal = s.propose("w1", s.claim("w1", task), task);
+    assert.equal(s.claims.decideProposal(proposal, true).state, "confirmed");
+    return proposal;
+  };
+  const join = (task: string) => s.runs.recordTask(run.id, { task, key: task, revision: s.ws.task(task)!.revision });
+  const times = (task: string) => {
+    const r = s.db
+      .prepare("SELECT p.decided_at, rt.created_at FROM work_proposals p JOIN team_run_tasks rt ON rt.task = p.task WHERE p.task = ? AND p.state = 'confirmed'")
+      .get(task) as { decided_at: number; created_at: number };
+    return r.decided_at - r.created_at;
+  };
+  const shown = (task: string) => s.listed(s.caller("lead"), task).overseen?.agentReported?.completion?.proposal;
+
+  // Completed first, and added to the run in the same millisecond: not the run's completion.
+  complete("before");
+  s.tick(-1); // recordTask's clock moves on by one
+  join("before");
+  assert.equal(times("before"), 0);
+  assert.deepEqual([s.listed(s.caller("lead"), "before").status, s.listed(s.caller("lead"), "before").overseen], ["done", { run: run.id }]);
+
+  // Added first, then the clock is set back a minute and the task is completed: it is the run's completion.
+  join("after");
+  s.tick(-60_000);
+  const inRun = complete("after");
+  s.runs.approveTask("after", s.ws.task("after")!.revision);
+  assert.ok(times("after") < 0);
+  assert.equal(shown("after"), inRun);
+
+  // Storage records the place itself, for every row whatever writes it, and it never changes.
+  const last = () => (s.db.prepare("SELECT max(seq) AS seq FROM work_events").get() as { seq: number }).seq;
+  s.tasks("plain", "given");
+  s.db.prepare("INSERT INTO team_run_tasks(task, run, key, position, revision, created_at) VALUES ('plain', ?, 'plain', 90, 1, 1)").run(run.id);
+  assert.equal((s.db.prepare("SELECT joined_after FROM team_run_tasks WHERE task = 'plain'").get() as { joined_after: number }).joined_after, last());
+  assert.throws(() => s.db.prepare("UPDATE team_run_tasks SET joined_after = 0 WHERE task = 'plain'").run(), /never changes/);
+  assert.throws(
+    () =>
+      s.db
+        .prepare("INSERT INTO team_run_tasks(task, run, key, position, revision, joined_after, created_at) VALUES ('given', ?, 'given', 91, 1, 0, 1)")
+        .run(run.id),
+    /never changes/,
+  );
+});
+
+test("a ledger from before a run's task recorded its place keeps its runs: what was completed before the upgrade isn't shown as the run's, and what is completed after it is", async () => {
+  const PLACE = MIGRATIONS.find((m) => m.version === 41)!;
+  const file = join(mkdtempSync(join(tmpdir(), "ac-team-view-upgrade-")), "ledger.db");
+  const old = openDb(
+    file,
+    MIGRATIONS.filter((m) => m.version < PLACE.version),
+  );
+  const s = setup({ db: old });
+  s.open();
+  s.tasks("early", "late", "keep");
+  const run = s.run(await s.designate("lead", TEAM_LEADER), "early", "late", "keep");
+  s.claims.decideProposal(s.propose("w1", s.claim("w1", "early"), "early"), true);
+  s.runs.approveTask("early", s.ws.task("early")!.revision);
+  old.close();
+
+  const t = setup({ db: openDb(file) });
+  assert.equal(t.runs.openRun(P)?.id, run.id);
+  assert.deepEqual([t.listed(t.caller("lead"), "early").status, t.listed(t.caller("lead"), "early").overseen], ["done", { run: run.id }]);
+  const proposal = t.propose("w1", t.claim("w1", "late"), "late");
+  t.claims.decideProposal(proposal, true);
+  t.runs.approveTask("late", t.ws.task("late")!.revision);
+  assert.equal(t.listed(t.caller("lead"), "late").overseen?.agentReported?.completion?.proposal, proposal);
+  t.db.close();
+});
+
 test("the review cutoff a run's task carries is the number of a working-state event about the task, never a time", async () => {
   const s = setup();
   s.open();
@@ -1078,8 +1298,13 @@ test("the runs route tells the owner's page what the run's leader lacks, and the
   const s = setup();
   s.open();
   s.tasks("a");
+  // A leader appointed without Team can't start a run. One that already led a run still does.
   const earlier = await s.designate("lead", PLAIN_LEADER);
-  const run = s.run(earlier, "a");
+  assert.throws(
+    () => s.run(earlier, "a"),
+    (error: unknown) => (error as { code?: string }).code === "run-leader-role",
+  );
+  const run = s.earlierRun(earlier, "a");
   const port = await freePort();
   const server = startServer({
     db: s.db,
@@ -1107,7 +1332,15 @@ test("the runs route tells the owner's page what the run's leader lacks, and the
       [[run.id, ["oversee", "propose"]]],
     );
     // The owner appoints the session again, with the role that leads a team run: the run follows, and lacks nothing.
-    await s.designate("lead", TEAM_LEADER);
+    const again = await s.designate("lead", TEAM_LEADER);
+    assert.equal(s.runs.run(run.id)?.leader, again);
+    assert.deepEqual(
+      (await read()).runs.map((r) => r.leaderLacks),
+      [[]],
+    );
+    // The earlier role replaces the Team leader and leaves the run without a leader, which lacks nothing either.
+    await s.designate("lead", PLAIN_LEADER);
+    assert.equal(s.runs.run(run.id)?.leader, null);
     assert.deepEqual(
       (await read()).runs.map((r) => r.leaderLacks),
       [[]],
