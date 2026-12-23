@@ -2117,13 +2117,16 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
   {
     version: 39,
     description:
-      "turn records (docs/adr/0007-team-coordination-loop.md): one row per turn of a session, saved at its start and closed with how it ended, so a restart no longer loses open turns, and the claims held during each. No prompt or reply text. Private columns: who closed it, when the runtime was first seen idle, the client's own turn id",
+      "turn records (docs/adr/0007-team-coordination-loop.md): one row per turn of a session, saved at its start and closed with how it ended, so a restart no longer loses open turns, and the claims held during each. No prompt or reply text. Private columns: who closed it, when the runtime was first seen idle, the client's own turn id. Also the turn marks kept because their record couldn't be written when they were read, and when each session's log was last read to its end",
     up(db) {
       // A session has at most one open turn, and an ended turn never changes. A turn is named by the client's
       // own turn id where its log gives one (two such turns can begin at the same instant), otherwise by its
       // session and start, the pair turn_changes has. `changes`
       // says where the turn's turn_changes row stands; it alone is written after the end. A turn's claims are
       // rows of their own, as many as there were, and go when the turn's record goes.
+      // turn_marks_kept: a mark read from a log whose record couldn't be written then, as the log gave it (phase,
+      // time, the client's turn id, the manner of an end), in the order read. The same mark read again is one row.
+      // turn_logs_read: per session, when the engine last read its log to the log's true end with every mark recorded.
       db.exec(`
         CREATE TABLE turn_records (
           id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -2157,6 +2160,19 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
         ) WITHOUT ROWID;
         CREATE TRIGGER turn_records_gone AFTER DELETE ON turn_records
           BEGIN DELETE FROM turn_record_claims WHERE turn = OLD.id; END;
+        CREATE TABLE turn_marks_kept (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          session TEXT NOT NULL,
+          phase TEXT NOT NULL CHECK (phase IN ('start', 'end')),
+          at INTEGER NOT NULL,
+          turn_id TEXT,
+          ended TEXT CHECK (ended IS NULL OR (phase = 'end' AND ended IN ('finished', 'stopped', 'error', 'usage-limit')))
+        );
+        CREATE UNIQUE INDEX turn_marks_kept_mark ON turn_marks_kept(session, phase, at, COALESCE(turn_id, ''));
+        CREATE TABLE turn_logs_read (
+          session TEXT PRIMARY KEY,
+          at INTEGER NOT NULL
+        ) WITHOUT ROWID;
       `);
     },
   },
