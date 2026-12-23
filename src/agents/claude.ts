@@ -182,8 +182,15 @@ export const claude: Agent = {
       const title = words && titleFrom(words);
       if (title) sink.session({ sessionId, title: { text: title, rank: 2 } });
     }
+    // The user stopped the turn: Claude Code writes this notice in the user's place, and no duration follows it.
+    else if (!sub && claudePrompt(v)) sink.turn?.({ sessionId, phase: "end", at, ended: "stopped" });
 
-    if (!sub && v.type === "system" && v.subtype === "turn_duration") sink.turn?.({ sessionId, phase: "end", at });
+    // How a turn ends in Claude Code's log. Its duration is written when the turn is over. A request that failed
+    // for good is written as a reply of Claude Code's own, marked as an API error, and the turn is over there
+    // (a duration may or may not follow): "rate_limit" is the plan's limit, as src/agents/claude-practical.ts reads it.
+    if (!sub && v.type === "system" && v.subtype === "turn_duration") sink.turn?.({ sessionId, phase: "end", at, ended: "finished" });
+    else if (!sub && v.type === "assistant" && v.isApiErrorMessage === true)
+      sink.turn?.({ sessionId, phase: "end", at, ended: v.error === "rate_limit" ? "usage-limit" : "error" });
 
     if (v.type !== "assistant") return;
     const message = v.message ?? {};

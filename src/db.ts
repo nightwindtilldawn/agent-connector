@@ -95,13 +95,16 @@ export function openDb(file: string, migrations?: Migration[]): Db {
 
 /**
  * The ledger's upkeep, at start and once a day: drops what turns changed
- * longer ago than TURN_CHANGES_KEEP_MS (only Agent Connector's own record: the
- * conversation is the agent's, and the tokens are kept), then writes the
+ * longer ago than TURN_CHANGES_KEEP_MS, and the turn records of that age (only
+ * Agent Connector's own records: the conversation is the agent's, and the
+ * tokens are kept), then writes the
  * write-ahead log into the database and empties it. Freed pages are reused by
  * new rows; the file itself doesn't shrink.
  */
-export function tidyLedger(db: Db, now = Date.now()): { removed: number; logPages: number } {
+export function tidyLedger(db: Db, now = Date.now()): { removed: number; turns: number; logPages: number } {
   const removed = Number(db.prepare("DELETE FROM turn_changes WHERE end_at < ?").run(now - TURN_CHANGES_KEEP_MS).changes);
+  // Turn records go with them: by their end, or by their start for one that never ended.
+  const turns = Number(db.prepare("DELETE FROM turn_records WHERE COALESCE(ended_at, started_at) < ?").run(now - TURN_CHANGES_KEEP_MS).changes);
   const r = db.prepare("PRAGMA wal_checkpoint(TRUNCATE)").get() as { busy: number; log: number } | undefined;
-  return { removed, logPages: r?.busy ? -1 : (r?.log ?? 0) };
+  return { removed, turns, logPages: r?.busy ? -1 : (r?.log ?? 0) };
 }
