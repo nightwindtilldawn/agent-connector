@@ -199,7 +199,8 @@ export const codex: Agent = {
     if (!s.sessionId) return;
     // Lines older than the session itself were copied from the session it forked.
     const inherited = at !== undefined && s.startedAt !== undefined && at < s.startedAt;
-    if (!inherited && at !== undefined) sink.session({ sessionId: s.sessionId, at });
+    // Each line names the file: a rollout archived and restored is read on from where it was, past its header.
+    if (!inherited && at !== undefined) sink.session({ sessionId: s.sessionId, file: line.path, at });
 
     if (v.type === "turn_context" && typeof payload.model === "string") s.model = payload.model;
 
