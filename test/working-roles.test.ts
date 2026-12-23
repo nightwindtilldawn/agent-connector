@@ -167,7 +167,6 @@ test("the registries: role templates are role/1 data, an action names the trust 
     roles.map((r) => [r.schema, r.id, r.actions, r.exclusive]),
     [
       ["role/1", "leader", ["offer"], true],
-      // The leader of a team run (docs/team.md): a role of its own, since a recorded role never changes.
       ["role/1", "leader-2", ["offer", "oversee", "propose"], true],
       ["role/1", "reviewer", ["review"], false],
     ],

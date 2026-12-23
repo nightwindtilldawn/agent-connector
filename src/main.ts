@@ -208,11 +208,16 @@ const sessionNow = async (principal: AgentSessionPrincipal, integration: string)
 const teamPlans = new TeamPlans(db, {
   state: workingState,
   runs: teamRuns,
-  workstreams: { ownerWithin: (at) => workstreams.ownerWithin(at) },
+  workstreams: {
+    ownerWithin: (at) => workstreams.ownerWithin(at),
+    createRefusal: (project, name) => workstreams.createRefusal(project, name),
+  },
   settings: (project) => workClaims.settings(project),
   projectOf,
   access: (principal, integration) => access.check(principal, integration).ok,
   sessionNow,
+  // What the card says of a review comes from the review's own rules.
+  review: () => workClaims.planReview(),
   delegate: (task, scope, at) => workClaims.delegateWithin(task, scope, at),
   onChange: () => engine.emit("change"),
 });
