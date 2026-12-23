@@ -1,8 +1,8 @@
 // Team, milestone 6 (docs/adr/0007-team-coordination-loop.md, "Wake-ups"; docs/team.md): wake-ups. These tests hold
 // that a wake-up is Agent Connector's own fixed text and nothing else, that it goes through the messenger's journal,
 // guards, limits and the run's turn, that it is sent at most once, that it never opens or starts a session, that
-// each cause is checked by itself, that only the recipient's own refused attempt renews a cause, and that with no
-// team run a pass writes nothing. Every delivery here is a test agent's: no session is ever started.
+// each cause is checked by itself, that only what the recipient itself did renews a cause it was told of, that one
+// session at a time is given a turn in a folder, and that with no team run a pass writes nothing. Every delivery here is a test agent's: no session is ever started.
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -29,7 +29,18 @@ import { Requests } from "../src/requests.ts";
 import { startServer } from "../src/server.ts";
 import { needsPlan } from "../src/team-plans.ts";
 import { TeamRuns } from "../src/team-runs.ts";
-import { LEADER_REASONS, REFUSED_RETRY_MS, TeamWakes, type TeamWakesDeps, UNANSWERED_MS, WAKE_TEXT, wakeText, openTurns } from "../src/team-wakes.ts";
+import {
+  FOLDER_BUSY_MS,
+  LEADER_REASONS,
+  REFUSED_RETRY_MS,
+  TeamWakes,
+  type TeamWakesDeps,
+  turnAct,
+  UNANSWERED_MS,
+  WAKE_TEXT,
+  wakeText,
+  openTurns,
+} from "../src/team-wakes.ts";
 import { WorkClaims } from "../src/working-claims.ts";
 import { workingStateTools } from "../src/working-claims-tools.ts";
 import { ClaimError } from "../src/working-errors.ts";
@@ -137,6 +148,7 @@ function setup(
     showsPlan?: boolean;
     alphaProof?: () => Promise<BillingProof>;
     readiness?: TeamWakesDeps["readiness"];
+    baseline?: TeamWakesDeps["baseline"];
   } = {},
 ) {
   const db = opts.db ?? openDb(":memory:");
@@ -190,6 +202,7 @@ function setup(
     workingSessions: () => readings.workingSessions ?? openTurns(db),
     freeMemoryMb: () => readings.freeMemoryMb,
     ...(opts.readiness && { readiness: opts.readiness }),
+    ...(opts.baseline && { baseline: opts.baseline }),
     clock,
     onChange: () => changes++,
   });
@@ -368,6 +381,7 @@ test("storage: one waiting and one outstanding wake-up per recipient, a settled 
     "billing",
     "busy",
     "closed",
+    "folder-busy",
     "grouping",
     "low-memory",
     "not-permitted",
@@ -441,6 +455,7 @@ test("a run's start asks its leader for a plan: one fixed text with the wake-up'
       causes: [cause],
       state: "sent",
       hold: null,
+      heldBy: null,
       messageId: wake.messageId,
       createdAt: wake.createdAt,
       sentAt: null,
@@ -676,7 +691,7 @@ test("an engine that stops right after the send was allowed leaves the wake-up u
     ["waiting", "outstanding", "review-ready:p1"],
   ]);
   assert.deepEqual([second.alpha.dispatched.length, second.used(run.id)], [0, 1]);
-  // The owner dismisses it. It is settled as it stands, and the held one goes.
+  // The owner dismisses it. It is settled as it stands, and the held one goes, with what still stands of the other.
   const dismissed = second.wakes.dismiss(left!.id);
   assert.deepEqual([dismissed.state, dismissed.settledAt !== null], ["uncertain", true]);
   assert.equal(
@@ -690,7 +705,7 @@ test("an engine that stops right after the send was allowed leaves the wake-up u
   await second.tick();
   assert.deepEqual(second.of("alpha:a1"), [
     ["uncertain", null, `plan-requested:${run.id}`],
-    ["sent", null, "review-ready:p1"],
+    ["sent", null, `review-ready:p1 plan-requested:${run.id}`],
   ]);
   assert.deepEqual([second.alpha.dispatched.length, second.used(run.id)], [1, 2]);
   assert.equal(
@@ -1268,9 +1283,9 @@ test("only the recipient's own refused attempt renews a cause, once per attempt:
     s.db
       .prepare("UPDATE team_wake_causes SET state = 'waiting', wake = NULL, settled_at = NULL, attempt = ?, raised = ? WHERE seq = ?")
       .run(attempt, raised, seq);
-  assert.throws(() => renew(null, 3), /renewed only by its recipient's own refused attempt/);
-  assert.throws(() => renew("att-1", 3), /renewed only by its recipient's own refused attempt/);
-  assert.throws(() => renew("never-recorded", 3), /renewed only by its recipient's own refused attempt/);
+  assert.throws(() => renew(null, 3), /renewed only by what its recipient itself did/);
+  assert.throws(() => renew("att-1", 3), /renewed only by what its recipient itself did/);
+  assert.throws(() => renew("never-recorded", 3), /renewed only by what its recipient itself did/);
   assert.throws(() => s.db.prepare("UPDATE team_wake_attempts SET raised = 3").run(), /never changes/);
   assert.throws(() => s.db.prepare("DELETE FROM team_wake_attempts").run(), /is kept/);
   // A new attempt of the recipient's own renews it again.
@@ -1388,7 +1403,7 @@ test("a plan request sent to a leader that was then replaced is asked of the new
       s.db
         .prepare("UPDATE team_wake_causes SET state = 'waiting', wake = NULL, leader = NULL, settled_at = NULL WHERE run = ? AND recipient IS NULL")
         .run(run.id),
-    /renewed only by its recipient's own refused attempt/,
+    /renewed only by what its recipient itself did/,
   );
 });
 
@@ -1731,9 +1746,10 @@ test("every state of a wake-up against every later word of the journal", async (
       made.look();
       assert.equal(made.s.wakes.wake(made.id)!.state, after[i], label);
       // The cause is never stranded and never doubled. A definite refusal means it didn't arrive, so it waits again
-      // (a refused wake-up's cause already does). Otherwise it stays with the wake-up it went with.
+      // (a refused wake-up's cause already does, and so does one the owner dismissed). Otherwise it stays with the
+      // wake-up it went with.
       const cause = made.s.db.prepare("SELECT state FROM team_wake_causes WHERE subject = 'o1'").get() as { state: string };
-      const waitsAgain = word === "failed" || state === "refused";
+      const waitsAgain = word === "failed" || state === "refused" || state === "dismissed";
       assert.equal(cause.state, waitsAgain ? "waiting" : "sent", label);
       assert.equal(made.s.count("SELECT COUNT(*) AS n FROM team_wake_causes WHERE subject = 'o1'"), 1, label);
       // Whatever the journal says, nothing is handed over a second time by looking.
@@ -2122,10 +2138,10 @@ test("milestone 6's own migration only adds: its tables, and three triggers on a
     now.filter((o) => !added.includes(o)),
     had,
   );
-  assert.ok(added.length > 0 && added.every((o) => /^team_wake/.test(o.name)));
+  assert.ok(added.length > 0 && added.every((o) => /^team_(wake|stalls)/.test(o.name)));
   assert.deepEqual(
     added
-      .filter((o) => o.type === "trigger" && !/^team_wake/.test(o.tbl_name))
+      .filter((o) => o.type === "trigger" && !/^team_(wake|stalls)/.test(o.tbl_name))
       .map((o) => [o.name, o.tbl_name])
       .sort(),
     [
@@ -2134,6 +2150,232 @@ test("milestone 6's own migration only adds: its tables, and three triggers on a
       ["team_wakes_run_started", "team_runs"],
     ],
   );
+});
+
+// ---- one turn at a time in a folder ----
+
+/** Where the engine found each session to work, as its log says. */
+const works = (s: ReturnType<typeof setup>, places: Record<string, string>) => {
+  for (const [key, cwd] of Object.entries(places)) {
+    const [agent, id] = key.split(":");
+    s.db.prepare("INSERT INTO sessions(key, agent, session_id, cwd) VALUES (?, ?, ?, ?)").run(key, agent!, id!, cwd);
+  }
+};
+const turnOf = (s: ReturnType<typeof setup>, session: string) => {
+  const { lastInsertRowid } = s.db.prepare("INSERT INTO turn_records(session, started_at) VALUES (?, ?)").run(session, s.time.now);
+  return () => s.db.prepare("UPDATE turn_records SET ended_at = ?, ended = 'finished', closed_by = 'log' WHERE id = ?").run(s.time.now, lastInsertRowid);
+};
+
+test("a wake-up waits while another session has its turn in the recipient's folder, says which, and goes when that turn ends", async () => {
+  const s = setup();
+  const { run } = await s.settled();
+  // The same folder as the measurement of a turn's changes sees it: whatever its slashes and capitals.
+  works(s, { "alpha:a1": P2, "alpha:a2": P1.replaceAll("\\", "/").toUpperCase(), "beta:b2": P1, "beta:b1": P2 });
+  const [elsewhere, there] = [turnOf(s, "beta:b1"), turnOf(s, "alpha:a2")];
+  s.wakes.arise(offer("o1"), "beta:b2", run.id);
+  await s.tick();
+  const [wake] = s.wakes.list();
+  assert.deepEqual([wake!.state, wake!.hold, wake!.heldBy, s.beta.dispatched.length, s.used(run.id)], ["waiting", "folder-busy", "alpha:a2", 0, 1]);
+  // Anything else that holds it is what the owner reads first.
+  s.beta.state.blocked = "Nothing left to use.";
+  await s.tick();
+  assert.deepEqual([s.wakes.list()[0]!.hold, s.wakes.list()[0]!.heldBy], ["billing", null]);
+  s.beta.state.blocked = undefined;
+  there();
+  await s.tick();
+  assert.deepEqual([s.of("beta:b2"), s.used(run.id)], [[["sent", null, "task-offered:o1"]], 2]);
+  elsewhere();
+});
+
+test("another session's turn in the folder holds a wake-up for half an hour at most, from when nothing else did", async () => {
+  const s = setup();
+  const { run } = await s.settled();
+  works(s, { "alpha:a2": P1, "beta:b2": P1 });
+  turnOf(s, "alpha:a2");
+  s.wakes.arise(offer("o1"), "beta:b2", run.id);
+  s.beta.state.turn.b2 = true;
+  await s.tick();
+  assert.equal(s.of("beta:b2")[0]![1], "busy");
+  // The time it was busy itself doesn't count.
+  s.time.now += FOLDER_BUSY_MS;
+  s.beta.state.turn.b2 = false;
+  await s.tick();
+  assert.equal(s.of("beta:b2")[0]![1], "folder-busy");
+  s.time.now += FOLDER_BUSY_MS - 1000;
+  await s.tick();
+  assert.deepEqual([s.of("beta:b2")[0]![1], s.beta.dispatched.length], ["folder-busy", 0]);
+  s.time.now += 1000;
+  await s.tick();
+  assert.deepEqual([s.of("beta:b2"), s.beta.dispatched.length], [[["sent", null, "task-offered:o1"]], 1]);
+});
+
+test("two wake-ups decided in one pass for one folder count each other: the second waits until the first has had its turn", async () => {
+  const s = setup();
+  const { run } = await s.settled();
+  works(s, { "alpha:a2": P1, "beta:b2": P1 });
+  s.wakes.arise(offer("o1"), "alpha:a2", run.id);
+  s.wakes.arise(offer("o2"), "beta:b2", run.id);
+  await s.tick();
+  assert.deepEqual([s.of("alpha:a2"), s.of("beta:b2")], [[["sent", null, "task-offered:o1"]], [["waiting", "folder-busy", "task-offered:o2"]]]);
+  assert.equal(s.wakes.list().find((w) => w.recipient === "beta:b2")!.heldBy, "alpha:a2");
+  const over = turnOf(s, "alpha:a2");
+  await s.read(A2);
+  await s.tick();
+  assert.equal(s.of("beta:b2")[0]![1], "folder-busy", "it has read its tasks, and is at work on them");
+  over();
+  await s.tick();
+  assert.deepEqual(s.of("beta:b2"), [["sent", null, "task-offered:o2"]]);
+});
+
+test("a turn that begins in the folder while a wake-up waits for billing stops it at the last look, and its turn comes back", async () => {
+  const s = setup();
+  const { run } = await s.settled();
+  works(s, { "alpha:a2": P1, "beta:b2": P1 });
+  s.wakes.arise(offer("o1"), "beta:b2", run.id);
+  let over = () => {};
+  s.beta.state.during = () => {
+    over = turnOf(s, "alpha:a2");
+  };
+  await s.tick();
+  s.beta.state.during = null;
+  assert.deepEqual([s.of("beta:b2")[0], s.beta.dispatched.length, s.used(run.id)], [["refused", null, "task-offered:o1"], 0, 1]);
+  s.time.now += REFUSED_RETRY_MS;
+  await s.tick();
+  assert.equal(s.of("beta:b2")[1]![1], "folder-busy");
+  over();
+  await s.tick();
+  assert.deepEqual([s.of("beta:b2")[1], s.used(run.id)], [["sent", null, "task-offered:o1"], 2]);
+});
+
+test("the recipient's folder is noted before each wake-up goes, once; what is withdrawn meanwhile stops it, and a folder that can't be noted doesn't", async () => {
+  const asked: string[][] = [];
+  let during = () => {};
+  let answer: () => Promise<boolean> = async () => true;
+  const s = setup({
+    baseline: async (session, folder) => {
+      asked.push([session, folder, String(s.beta.dispatched.length)]);
+      during();
+      return answer();
+    },
+  });
+  const { run } = await s.settled();
+  assert.deepEqual(asked, [], "no folder is known for the leader");
+  works(s, { "alpha:a2": P1, "beta:b2": P1 });
+  s.wakes.arise(offer("o1"), "beta:b2", run.id);
+  // One that waits for something else isn't about to go.
+  const over = turnOf(s, "alpha:a2");
+  await s.tick();
+  assert.deepEqual(asked, []);
+  over();
+  // A pause while the folder is read is seen in the decision that follows: no turn is used and nothing is handed over.
+  during = () => s.runs.pause(run.id);
+  await s.tick();
+  assert.deepEqual([asked.splice(0), s.of("beta:b2"), s.used(run.id)], [[["beta:b2", P1, "0"]], [["waiting", "paused", "task-offered:o1"]], 1]);
+  during = () => {};
+  s.runs.resume(run.id);
+  await s.tick();
+  assert.deepEqual([asked.splice(0), s.of("beta:b2"), s.used(run.id)], [[["beta:b2", P1, "0"]], [["sent", null, "task-offered:o1"]], 2]);
+  await s.tick();
+  assert.deepEqual(asked, []);
+  await s.read(B2);
+  for (const [i, no] of [async () => false, () => Promise.reject(new Error("no"))].entries()) {
+    answer = no;
+    s.wakes.arise(offer(`n${i}`), "beta:b2", run.id);
+    await s.tick();
+    assert.deepEqual([asked.splice(0).length, s.of("beta:b2").at(-1)], [1, ["sent", null, `task-offered:n${i}`]]);
+    await s.read(B2);
+  }
+});
+
+// ---- what a session is told of again ----
+
+test("a cause that stopped standing before anyone was told waits again when it stands again; one its recipient was told of doesn't", async () => {
+  const s = setup();
+  const { run } = await s.settled();
+  s.wakes.arise(offer("o1"), "beta:b2", run.id);
+  s.gone.add("o1");
+  await s.tick();
+  assert.deepEqual(s.wakes.told({ reason: "task-offered", record: "o1" }, "beta:b2", run.id)!.state, "withdrawn");
+  s.gone.delete("o1");
+  assert.deepEqual(s.wakes.arise(offer("o1"), "beta:b2", run.id), { arisen: true, renewed: true });
+  assert.equal(s.wakes.told({ reason: "task-offered", record: "o1" }, "beta:b2", run.id)!.state, "coming");
+  await s.tick();
+  assert.equal(s.wakes.told({ reason: "task-offered", record: "o1" }, "beta:b2", run.id)!.state, "coming");
+  await s.read(B2);
+  const told = s.wakes.told({ reason: "task-offered", record: "o1" }, "beta:b2", run.id)!;
+  assert.deepEqual([told.state, told.turn], ["told", null]);
+  assert.deepEqual(s.wakes.arise(offer("o1"), "beta:b2", run.id), { arisen: false, why: "repeat" });
+  assert.equal(s.wakes.told({ reason: "task-offered", record: "o1" }, "alpha:a2", run.id), null, "another session's is none of it");
+});
+
+test("a turn of the recipient's own renews a cause once, and its wake-up waits for the minute unless something else goes sooner", async () => {
+  const s = setup();
+  const { run } = await s.settled();
+  s.wakes.arise(offer("o1"), "beta:b2", run.id);
+  await s.tick();
+  await s.read(B2);
+  const at = s.time.now;
+  const again = (turn: number) =>
+    s.wakes.arise(offer("o1"), "beta:b2", run.id, { attempt: turnAct("beta:b2", turn), notBefore: at + TEAM_DEFAULTS.askAgainMs });
+  assert.deepEqual(again(7), { arisen: true, renewed: true });
+  await s.tick();
+  assert.deepEqual(s.of("beta:b2").at(-1), ["waiting", "grouping", "task-offered:o1"]);
+  // A new event goes at its own time, and takes it along.
+  s.wakes.arise(offer("o2"), "beta:b2", run.id);
+  await s.tick();
+  assert.deepEqual(s.of("beta:b2").at(-1), ["sent", null, "task-offered:o1 task-offered:o2"]);
+  await s.read(B2);
+  assert.equal(s.wakes.told({ reason: "task-offered", record: "o1" }, "beta:b2", run.id)!.turn, 7);
+  assert.deepEqual(again(7), { arisen: false, why: "attempt-used" });
+  assert.deepEqual(again(8), { arisen: true, renewed: true });
+  await s.tick();
+  assert.equal(s.of("beta:b2").at(-1)![1], "grouping");
+  s.time.now = at + TEAM_DEFAULTS.askAgainMs;
+  await s.tick();
+  assert.deepEqual(s.of("beta:b2").at(-1), ["sent", null, "task-offered:o1"]);
+  // Of the leader's own reasons only the plan it is asked for can be renewed by a turn.
+  assert.throws(() => s.wakes.arise({ reason: "task-done", subject: "t1" }, null, run.id, { attempt: turnAct("alpha:a1", 9) }), /attempt/);
+  const plan = () => s.wakes.arise({ reason: "plan-requested", subject: run.id }, null, run.id, { attempt: turnAct("alpha:a1", 9) });
+  assert.deepEqual(
+    [plan(), plan()],
+    [
+      { arisen: true, renewed: true },
+      { arisen: false, why: "standing" },
+    ],
+  );
+});
+
+test("a dismissal raises what still stands again, once, and nothing that no longer does", async () => {
+  const s = setup();
+  const { run } = await s.settled();
+  s.beta.state.next = "uncertain";
+  s.wakes.arise(offer("o1"), "beta:b2", run.id);
+  s.wakes.arise(offer("o2"), "beta:b2", run.id);
+  await s.tick();
+  assert.deepEqual(s.of("beta:b2"), [["uncertain", null, "task-offered:o1 task-offered:o2"]]);
+  s.gone.add("o2");
+  s.beta.state.next = "queued";
+  const [first] = s.wakes.list();
+  s.wakes.dismiss(first!.id);
+  await s.tick();
+  assert.deepEqual(s.of("beta:b2"), [
+    ["uncertain", null, "task-offered:o1 task-offered:o2"],
+    ["sent", null, "task-offered:o1"],
+  ]);
+  assert.equal(
+    code(() => s.wakes.dismiss(first!.id)),
+    "wake-not-uncertain",
+  );
+  await s.read(B2);
+  await s.tick();
+  assert.deepEqual([s.of("beta:b2").length, s.beta.dispatched.length], [2, 2]);
+  // A run that ended has nothing left to raise.
+  s.beta.state.next = "uncertain";
+  s.wakes.arise(offer("o3"), "beta:b2", run.id);
+  await s.tick();
+  s.runs.stop(run.id);
+  s.wakes.dismiss(s.wakes.list().find((w) => w.state === "uncertain" && w.settledAt === null)!.id);
+  assert.equal(s.count("SELECT COUNT(*) AS n FROM team_wake_causes WHERE state = 'waiting'"), 0);
 });
 
 // ---- the owner's routes ----

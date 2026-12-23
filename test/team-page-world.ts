@@ -175,6 +175,7 @@ export function teamWorld(dir: string, server: { port: number; webDir: string; w
     review: () => claims.planReview(),
     offered,
     decided: (decision) => claims.planDecided(decision),
+    shown: (shown) => claims.workstreamShown(shown),
     onChange: changed,
   });
   // Agent messaging is off until the owner turns it on. Here they have.

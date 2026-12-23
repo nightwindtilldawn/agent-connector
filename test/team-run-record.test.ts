@@ -171,7 +171,9 @@ test("an open run carries the last turn of each of its sessions since it began, 
   const { world, runs } = await open("turns");
   try {
     const { designation } = await world.claims.designate(world.project, world.keyOf("lead"), ROLE.lead);
-    world.turn("docs", Date.now() - 60_000, "error");
+    await world.turn("docs", Date.now() - 60_000, "error");
+    // It ended before the run began, not in the same millisecond.
+    await new Promise((done) => setTimeout(done, 5));
     const run = world.runs.start(world.project, { goal: "Everything.", leader: designation });
     await world.propose("lead", {
       workstream: { create: { name: "Login fixes", purpose: "" } },
@@ -180,11 +182,11 @@ test("an open run carries the last turn of each of its sessions since it began, 
     const waiting = world.plans.waitingFor(run.id)!;
     world.plans.approve(waiting.id, waiting.revision);
     const later = run.startedAt + 1_000;
-    world.turn("auth", later, "finished");
-    world.turn("auth", later + 1_000, "interrupted");
-    world.turn("lead", later, null);
+    await world.turn("auth", later, "finished");
+    await world.turn("auth", later + 1_000, "interrupted");
+    await world.turn("lead", later, null);
     // Not one of the run's sessions. And one whose last turn ended before the run began says nothing of the run.
-    world.turn("mobile", later, "interrupted");
+    await world.turn("mobile", later, "interrupted");
     const last = async () => ((await runs())[0].turns as Array<{ session: string; ended: string | null }>).map((t) => [t.session, t.ended]).sort();
     assert.deepEqual(
       await last(),

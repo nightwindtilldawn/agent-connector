@@ -1538,6 +1538,11 @@ export const TEAM_DEFAULTS = {
   freeMemoryMb: 2048,
   /** The leader's events are gathered for this long into one wake-up. */
   leaderDigestMs: 60_000,
+  /**
+   * What a session left unfinished is raised this long after its turn ended. Longer than the window its task writes
+   * are counted in, so a session that ended its turn because it had used them up isn't refused again.
+   */
+  askAgainMs: 60_000,
 } as const;
 
 export const TEAM_RUN_STATES = ["running", "paused", "ended"] as const;
@@ -1823,15 +1828,18 @@ export interface TeamPlan {
 }
 
 /**
- * What a wake-up can be for. The first is for a run's leader when it needs a plan. The next three are for the worker
- * or the reviewer a task names. The last four are gathered for the leader. `task-stalled`: a Ready task of the run
- * that nobody is acting on, because its offer or claim ended or nothing was ever offered.
+ * What a wake-up can be for. The first is for a run's leader when it needs a plan. The next four are for the worker
+ * or the reviewer a task names. The last four are gathered for the leader. `work-open`: the session's turn ended with
+ * a claim it holds unfinished: not reported blocked, and nothing proposed that waits for a review. `task-stalled`: a
+ * task of the run that nobody is acting on, because its offer or claim ended, nothing was ever offered, or the
+ * session it waits for ended its turns without doing anything about it.
  */
 export const WAKE_REASONS = [
   "plan-requested",
   "task-offered",
   "review-ready",
   "changes-requested",
+  "work-open",
   "task-blocked",
   "task-stalled",
   "task-done",
@@ -1851,13 +1859,18 @@ export interface WakeCause {
 /**
  * `waiting`: not sent yet, with why in `hold` when something holds it. `sending`: the send was allowed and its turn
  * reserved; an engine that stops here leaves it `uncertain`. `sent`: the recipient's client took it. `answered`: the
- * recipient read its tasks afterwards. `unanswered`: it didn't, in time. `uncertain`: it may or may not have arrived,
- * and is never sent again by the engine. `refused`: it definitely did not arrive. `cancelled`: every one of its causes
+ * recipient read its tasks afterwards. `unanswered`: it didn't, in time or in the turn that took it. `uncertain`: it may or may not have arrived,
+ * and is never sent again by the engine: what it was for waits again if the owner dismisses it. `refused`: it definitely did not arrive. `cancelled`: every one of its causes
  * went away before it was sent.
  */
 export const WAKE_STATES = ["waiting", "sending", "sent", "answered", "unanswered", "uncertain", "refused", "cancelled"] as const;
 export type WakeState = (typeof WAKE_STATES)[number];
-/** Why a waiting wake-up hasn't been sent. `outstanding`: an earlier one to the same recipient hasn't settled. */
+/**
+ * Why a waiting wake-up hasn't been sent, in the order they are looked at. `grouping`: everything in it is gathered for
+ * a minute first, the leader's events, or what the session's last turn left unfinished. `outstanding`: an earlier one to the same
+ * recipient hasn't settled. `folder-busy`: nothing else holds it, and another session has its turn in the recipient's
+ * folder (TeamWake.heldBy).
+ */
 export const WAKE_HOLDS = [
   "grouping",
   "outstanding",
@@ -1870,6 +1883,7 @@ export const WAKE_HOLDS = [
   "low-memory",
   "billing",
   "not-permitted",
+  "folder-busy",
 ] as const;
 export type WakeHold = (typeof WAKE_HOLDS)[number];
 
@@ -1886,6 +1900,8 @@ export interface TeamWake {
   causes: WakeCause[];
   state: WakeState;
   hold: WakeHold | null;
+  /** With `folder-busy`: the session whose turn it waits for, as "<agent>:<session id>". Null otherwise, and once that turn is over. */
+  heldBy: string | null;
   /** The messaging journal's id for it, once a send was allowed. */
   messageId: string | null;
   createdAt: number;

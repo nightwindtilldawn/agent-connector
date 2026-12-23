@@ -561,9 +561,9 @@ test("every wake-up that waits has its reason in words, also one a later engine 
     WAKE_HOLDS.filter((hold) => rows({ hold })[0][1] === "warning"),
     ["closed", "not-ready", "billing", "not-permitted"],
   );
-  const reasons = [...WAKE_REASONS, "work-open", "a-later-reason"].map((reason) => wakeFor({ causes: [{ ...held.causes[0], reason: reason as never }] }));
+  const reasons = [...WAKE_REASONS, "a-later-reason"].map((reason) => wakeFor({ causes: [{ ...held.causes[0], reason: reason as never }] }));
   assert.equal(new Set(reasons).size, reasons.length);
-  assert.deepEqual(reasons.slice(-2), ["about unfinished work", "about something this page has no words for"]);
+  assert.deepEqual([reasons[WAKE_REASONS.indexOf("work-open")], reasons.at(-1)], ["about unfinished work", "about something this page has no words for"]);
   for (const words of reasons) assert.doesNotMatch(words, /undefined/);
   assert.equal(needsOwner("a-later-mark"), "Agent Connector marked it as yours to decide.");
   // Sent ones stay in view until they are answered; an unanswered one until a later one goes to the same session.

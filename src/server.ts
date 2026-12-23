@@ -719,6 +719,7 @@ export function startServer({
                 work: workClaims?.runTasks(run.id) ?? [],
                 leaderLacks: teamRuns.leaderLacks(run.id),
                 planBlocked: teamRuns.planBlocked(run.id),
+                planStalled: workClaims?.planStalled(run.id) ?? null,
               })),
             });
           }
