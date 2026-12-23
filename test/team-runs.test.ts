@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { after, test } from "node:test";
 import { type Db, openDb } from "../src/db.ts";
 import { Billing, type BillingProof } from "../src/billing.ts";
+import type { Meter } from "../src/billing-meter.ts";
 import { Engine } from "../src/engine.ts";
 import { AgentAccess } from "../src/messaging/access.ts";
 import { type AgentIntegration, type Delivery, type Eligibility, Integrations, type Observation } from "../src/messaging/integration.ts";
@@ -118,6 +119,8 @@ function setup(
     lookupsFail?: () => boolean;
     /** Registers the agents behind billing enforcement, and beta proves each delivery with this. */
     betaProof?: () => BillingProof | Promise<BillingProof>;
+    /** With betaProof: the meter beta's paid deliveries are followed by. */
+    betaMeter?: Meter;
   } = {},
 ) {
   const db = opts.db ?? openDb(":memory:");
@@ -135,10 +138,9 @@ function setup(
   const access = new AgentAccess(db);
   const alpha = fakeAgent("alpha", { a1: P1, a2: P1, a3: P2 });
   const beta = fakeAgent("beta", { b1: P2, b2: P1 });
-  if (opts.betaProof) beta.integration.billing = { verify: opts.betaProof };
-  const integrations = (opts.betaProof ? new Integrations({ billing: new Billing(db) }) : new Integrations())
-    .register(alpha.integration)
-    .register(beta.integration);
+  if (opts.betaProof) beta.integration.billing = { verify: opts.betaProof, ...(opts.betaMeter ? { meter: opts.betaMeter } : {}) };
+  const billing = new Billing(db);
+  const integrations = (opts.betaProof ? new Integrations({ billing }) : new Integrations()).register(alpha.integration).register(beta.integration);
   const ws = new WorkingState(db);
   let now = 1_700_000_000_000;
   const runs: TeamRuns = new TeamRuns(db, { settings: (project) => claims.settings(project), clock: () => ++now });
@@ -199,7 +201,28 @@ function setup(
     assert.equal(messenger.journal.get(id)!.state, "observed");
   };
   const lastKey = () => `${keys}k${n}`;
-  return { db, ids, projects, access, alpha, beta, integrations, ws, claims, runs, messenger, events, send, owner, started, turns, count, seen, lastKey };
+  return {
+    db,
+    ids,
+    projects,
+    access,
+    alpha,
+    beta,
+    integrations,
+    billing,
+    ws,
+    claims,
+    runs,
+    messenger,
+    events,
+    send,
+    owner,
+    started,
+    turns,
+    count,
+    seen,
+    lastKey,
+  };
 }
 
 /** The owner's edit of a task: its stored fields, changed. */
@@ -1072,6 +1095,162 @@ test("approving a run's task names the revision the owner reviewed, and an edit 
   assert.deepEqual(s.runs.events(run.id).at(-1)!.detail, { task: "a", from: a.revision, to: unseen.revision });
 });
 
+// ---- the review of 23 December (round 2) ----
+
+test("the last look decides by the run as it is now: one started, paused or replaced while a delivery waited is not bypassed", async () => {
+  const included = { source: "subscription", paidFallback: false } as const;
+  const rows = (s: ReturnType<typeof setup>, message: string) =>
+    (s.db.prepare("SELECT run, state FROM team_turns WHERE message = ? ORDER BY reserved_at").all(message) as Array<{ run: string; state: string }>).map(
+      (t) => [t.run, t.state],
+    );
+  /** A setup whose next billing check waits until the test lets it go; later checks don't wait. */
+  const waiting = () => {
+    let wait: Promise<void> | null = null;
+    const s = setup({
+      betaProof: async () => {
+        const held = wait;
+        wait = null;
+        if (held) await held;
+        return included;
+      },
+    });
+    const hold = () => {
+      const g = gate();
+      wait = g.promise;
+      return g.open;
+    };
+    return { s, hold };
+  };
+  const tick = () => new Promise((r) => setTimeout(r, 20));
+
+  // No run when the delivery was allowed. One is started and paused while it waits for billing: it is not handed over.
+  {
+    const { s, hold } = waiting();
+    s.claims.setSettings(s.ids.P1, { mode: "ask", team: "ask" });
+    const leader = (await s.claims.designate(s.ids.P1, "alpha:a1", "leader")).designation;
+    const open = hold();
+    const sending = s.send(A2, toB2, "allowed before any run");
+    await tick();
+    assert.equal(s.count("SELECT COUNT(*) AS n FROM team_turns"), 0);
+    const run = s.runs.start(s.ids.P1, { goal: "Ship it.", leader, turnLimit: 5 });
+    s.runs.pause(run.id);
+    open();
+    const stopped = await sending;
+    assert.deepEqual([stopped.state, stopped.reason], ["failed", TEAM_REFUSALS.runPaused]);
+    assert.deepEqual([s.beta.dispatched.length, s.runs.run(run.id)!.turnsUsed], [0, 0]);
+  }
+  // Started and left running: the delivery is handed over, and counted against the run that exists now.
+  {
+    const { s, hold } = waiting();
+    s.claims.setSettings(s.ids.P1, { mode: "ask", team: "ask" });
+    const leader = (await s.claims.designate(s.ids.P1, "alpha:a1", "leader")).designation;
+    const open = hold();
+    const sending = s.send(A2, toB2, "allowed before any run");
+    await tick();
+    const run = s.runs.start(s.ids.P1, { goal: "Ship it.", leader, turnLimit: 5 });
+    open();
+    const sent = await sending;
+    assert.deepEqual([sent.state, s.beta.dispatched.length, s.runs.run(run.id)!.turnsUsed], ["queued", 1, 1]);
+    assert.deepEqual(rows(s, sent.id!), [[run.id, "used"]]);
+  }
+  // The run it reserved from is replaced, and the successor's only turn is used while it waits: no second handoff.
+  {
+    const { s, hold } = waiting();
+    const { run: first, leader } = await s.started(5);
+    const open = hold();
+    const sending = s.send(A2, toB2, "reserved a turn of the first run");
+    await tick();
+    assert.equal(s.runs.run(first.id)!.turnsUsed, 1);
+    s.runs.stop(first.id);
+    const second = s.runs.start(s.ids.P1, { goal: "Again.", leader, turnLimit: 1 });
+    const only = await s.send(A2, toB2, "the successor's only turn");
+    assert.deepEqual([only.state, s.runs.run(second.id)!.turnsUsed], ["queued", 1]);
+    open();
+    const stopped = await sending;
+    assert.deepEqual([stopped.state, stopped.reason], ["failed", TEAM_REFUSALS.turnLimit]);
+    assert.equal(s.beta.dispatched.length, 1, "one handoff, for the one turn");
+    assert.deepEqual([s.runs.run(first.id)!.turnsUsed, s.runs.run(second.id)!.turnsUsed], [0, 1]);
+    assert.deepEqual(rows(s, stopped.id!), [[first.id, "returned"]]);
+  }
+  // Replaced by a run with room: it is handed over once, on a turn of the run that exists now.
+  {
+    const { s, hold } = waiting();
+    const { run: first, leader } = await s.started(5);
+    const open = hold();
+    const sending = s.send(A2, toB2, "reserved a turn of the first run");
+    await tick();
+    s.runs.stop(first.id);
+    const second = s.runs.start(s.ids.P1, { goal: "Again.", leader, turnLimit: 2 });
+    open();
+    const sent = await sending;
+    assert.deepEqual([sent.state, s.beta.dispatched.length, s.runs.run(second.id)!.turnsUsed], ["queued", 1, 1]);
+    assert.deepEqual(rows(s, sent.id!), [
+      [first.id, "used"],
+      [second.id, "used"],
+    ]);
+  }
+  // Without any billing wait: a run started and paused between the decision and the handoff.
+  {
+    const s = setup();
+    s.claims.setSettings(s.ids.P1, { mode: "ask", team: "ask" });
+    const leader = (await s.claims.designate(s.ids.P1, "alpha:a1", "leader")).designation;
+    let run: { id: string } | undefined;
+    s.messenger.on("message", (e: MessageEvent) => {
+      if (e.type !== "accepted" || run) return;
+      run = s.runs.start(s.ids.P1, { goal: "Ship it.", leader, turnLimit: 5 });
+      s.runs.pause(run.id);
+    });
+    const stopped = await s.send(A2, toB2, "allowed before any run");
+    assert.deepEqual([stopped.state, stopped.reason, s.beta.dispatched.length], ["failed", TEAM_REFUSALS.runPaused, 0]);
+    // The owner's own message is not held by the run that appeared.
+    assert.equal((await s.owner(toB2, "from the owner")).state, "queued");
+    assert.equal(s.runs.run(run!.id)!.turnsUsed, 0);
+  }
+});
+
+test("a pause during a paid delivery's billing check reserves no money: nothing is left reserved, and the next delivery goes", async () => {
+  const cancelled: string[] = [];
+  const meter: Meter = {
+    sources: ["credits"],
+    guaranteed: ["credits"],
+    read: async (id) => ({ id, source: "credits", currency: "USD", kind: "estimate", cents: 0, at: Date.now() }),
+    cancel: async (id) => void cancelled.push(id),
+  };
+  let wait: Promise<void> | null = null;
+  const s = setup({
+    betaMeter: meter,
+    betaProof: async () => {
+      const held = wait;
+      wait = null;
+      if (held) await held;
+      return { source: "credits", currency: "USD", enforcedMaximumCents: 60 };
+    },
+  });
+  const view = () => s.billing.view(s.integrations.all());
+  const beta = () => view().providers.find((p) => p.id === "beta")!;
+  const strict = { mode: "strict", monthlyCents: 100, taskCents: 60, stopPercent: 80, sources: ["credits"] } as const;
+  assert.equal(s.billing.change({ kind: "user" }, { revision: view().revision, rule: strict, provider: "beta" }, s.integrations.all()), undefined);
+  const { run } = await s.started(5);
+  for (const pause of ["run", "all"] as const) {
+    const g = gate();
+    wait = g.promise;
+    const sending = s.send(A2, toB2, "paused during the billing check");
+    await new Promise((r) => setTimeout(r, 20));
+    if (pause === "run") s.runs.pause(run.id);
+    else s.runs.pauseAll();
+    g.open();
+    const stopped = await sending;
+    assert.deepEqual([stopped.state, stopped.reason], ["failed", pause === "run" ? TEAM_REFUSALS.runPaused : TEAM_REFUSALS.pausedAll]);
+    assert.deepEqual([s.beta.dispatched.length, beta().reserved, cancelled.length], [0, 0, 0], "no handoff, nothing reserved, nothing to cancel");
+    assert.equal(s.count("SELECT COUNT(*) AS n FROM billing_tasks"), 0);
+    if (pause === "run") s.runs.resume(run.id);
+    else s.runs.resumeAll();
+  }
+  // The budget is whole: the next delivery reserves its 60 cents and is handed over.
+  const next = await s.send(A2, toB2, "after resuming");
+  assert.deepEqual([next.state, s.beta.dispatched.length, beta().reserved, s.runs.run(run.id)!.turnsUsed], ["queued", 1, 60, 1]);
+});
+
 test("the owner names another reviewer or worker for a run's task: a changed or cleared reviewer moves the review cutoff forward, in the caller's transaction", async () => {
   const s = setup();
   const { run } = await s.started();
@@ -1107,21 +1286,54 @@ test("the owner names another reviewer or worker for a run's task: a changed or 
   // The same reviewer again changes nothing.
   assert.equal(runs.setReviewer("a", "alpha:a2").reviewCutoff, null);
   assert.deepEqual(told, []);
-  // Another reviewer: the cutoff is the time of the change.
-  assert.deepEqual([runs.setReviewer("a", "alpha:a1").reviewer, runs.runTaskOf("a")?.task.reviewCutoff], ["alpha:a1", 500]);
-  assert.deepEqual(told, [{ run: run.id, task: "a", from: "alpha:a2", to: "alpha:a1", cutoff: 500 }]);
-  // Cleared in the same millisecond: it still moves forward. Naming one again does too.
-  assert.deepEqual([runs.setReviewer("a", null).reviewer, runs.runTaskOf("a")?.task.reviewCutoff], [null, 501]);
-  assert.equal(runs.setReviewer("a", "alpha:a2").reviewCutoff, 502);
+  // Another reviewer: the cutoff is the number of the change's own event in the ledger's sequence, not a time.
+  const events = () =>
+    (
+      s.db.prepare("SELECT seq, action, outcome, actor, revision FROM work_events WHERE task = 'a' ORDER BY seq").all() as Array<{
+        seq: number;
+        action: string;
+        outcome: string;
+        actor: string;
+        revision: number;
+      }>
+    ).map((e) => ({ ...e, seq: Number(e.seq), revision: Number(e.revision) }));
+  const before = s.count("SELECT COALESCE(MAX(seq), 0) AS n FROM work_events");
+  const first = runs.setReviewer("a", "alpha:a1");
+  assert.equal(first.reviewer, "alpha:a1");
+  assert.deepEqual(events(), [{ seq: first.reviewCutoff, action: "set-reviewer", outcome: "named", actor: '{"kind":"owner"}', revision: a.revision }]);
+  assert.ok(first.reviewCutoff! > before);
+  assert.deepEqual(told, [{ run: run.id, task: "a", from: "alpha:a2", to: "alpha:a1", cutoff: first.reviewCutoff }]);
+  // Cleared in the same millisecond (the clock here never moves): a later event, so still forward. Naming one again too.
+  const cleared = runs.setReviewer("a", null);
+  const named = runs.setReviewer("a", "alpha:a2");
+  assert.deepEqual([cleared.reviewer, cleared.reviewCutoff! > first.reviewCutoff!, named.reviewCutoff! > cleared.reviewCutoff!], [null, true, true]);
+  assert.deepEqual(
+    events().map((e) => [e.seq, e.outcome]),
+    [
+      [first.reviewCutoff, "named"],
+      [cleared.reviewCutoff, "cleared"],
+      [named.reviewCutoff, "named"],
+    ],
+  );
   assert.equal(told.length, 3);
-  // Storage: never backward, never back to none.
-  for (const value of [501, 100, null])
+  const cutoff = named.reviewCutoff!;
+  // Storage: never backward, never back to none, and only ever the number of an event about this task.
+  s.db.prepare("INSERT INTO work_events(at, action, outcome, actor, task) VALUES (1, 'x', 'y', '{}', 'plain')").run();
+  const foreign = s.count("SELECT MAX(seq) AS n FROM work_events");
+  for (const value of [cleared.reviewCutoff, first.reviewCutoff, null, foreign, foreign + 100])
     assert.throws(() => s.db.prepare("UPDATE team_run_tasks SET review_cutoff = ? WHERE task = 'a'").run(value), /only moves forward/);
+  assert.throws(
+    () =>
+      s.db
+        .prepare("INSERT INTO team_run_tasks(task, run, key, position, revision, review_cutoff, created_at) VALUES ('plain', ?, 'p', 5, 1, ?, 1)")
+        .run(run.id, foreign),
+    /no review cutoff/,
+  );
   // What runs on top failing undoes the change with it.
   fail = true;
   assert.throws(() => runs.setReviewer("a", null), /couldn't end the reviews/);
   fail = false;
-  assert.deepEqual([runs.runTaskOf("a")?.task.reviewer, runs.runTaskOf("a")?.task.reviewCutoff], ["alpha:a2", 502]);
+  assert.deepEqual([runs.runTaskOf("a")?.task.reviewer, runs.runTaskOf("a")?.task.reviewCutoff, events().length], ["alpha:a2", cutoff, 3]);
   // Inside a caller's own transaction it joins it: rolled back, nothing stays.
   s.db.exec("BEGIN IMMEDIATE");
   runs.setReviewer("a", null);
@@ -1131,7 +1343,7 @@ test("the owner names another reviewer or worker for a run's task: a changed or 
   // The worker: named, released, and no cutoff moves. A released task is reserved for nobody.
   told.length = 0;
   assert.equal(runs.setAgent("a", "beta:b2").agent, "beta:b2");
-  assert.deepEqual([runs.setAgent("a", "alpha:a2").agent, runs.setAgent("a", null).agent, runs.runTaskOf("a")?.task.reviewCutoff], ["alpha:a2", null, 502]);
+  assert.deepEqual([runs.setAgent("a", "alpha:a2").agent, runs.setAgent("a", null).agent, runs.runTaskOf("a")?.task.reviewCutoff], ["alpha:a2", null, cutoff]);
   assert.deepEqual(told, [
     { run: run.id, task: "a", from: "beta:b2", to: "alpha:a2" },
     { run: run.id, task: "a", from: "alpha:a2", to: null },
@@ -1182,7 +1394,7 @@ test("the owner names another reviewer or worker for a run's task: a changed or 
     code(() => runs.setReviewer("a", null)),
     "run-ended",
   );
-  assert.deepEqual([runs.tasks(run.id)[0].reviewer, runs.tasks(run.id)[0].reviewCutoff], ["alpha:a2", 502]);
+  assert.deepEqual([runs.tasks(run.id)[0].reviewer, runs.tasks(run.id)[0].reviewCutoff], ["alpha:a2", cutoff]);
 });
 
 test("a run with tasks ends as completed when every one is done as one of its tasks, and not before", async () => {

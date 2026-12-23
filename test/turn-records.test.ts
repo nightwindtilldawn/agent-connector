@@ -3,7 +3,7 @@
 // thread is known to be gone. Temporary ledgers, logs and folders only. No agent is started.
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
-import { appendFileSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -17,16 +17,22 @@ process.env.AGENT_CONNECTOR_DATA = join(root, "data");
 process.env.GROK_BOT_DIR = join(root, "grok-bot-none");
 process.env.CLAUDE_CONFIG_DIR = join(root, "claude");
 process.env.CODEX_HOME = join(root, "codex");
+process.env.GROK_HOME = join(root, "grok");
+process.env.DSH_HOME = join(root, "dsh");
 
 const { TURN_ENDINGS } = await import("../src/api-types.ts");
 const { openDb, tidyLedger, TURN_CHANGES_KEEP_MS } = await import("../src/db.ts");
 const { MIGRATIONS, SCHEMA_VERSION } = await import("../src/migrations.ts");
-const { Engine } = await import("../src/engine.ts");
+const { CHUNK, Engine } = await import("../src/engine.ts");
 const { claude } = await import("../src/agents/claude.ts");
 const { codex } = await import("../src/agents/codex.ts");
+const { grok } = await import("../src/agents/grok.ts");
+const { deepseek } = await import("../src/agents/deepseek.ts");
 const { TurnChanges, turnChangesOf } = await import("../src/turn-changes.ts");
 const { WorkspaceSnapshots } = await import("../src/workspace-snapshots.ts");
-const { TurnRecords, checkoutHead, lastTurn, markTurnChanges, turnsBetween } = await import("../src/turn-records.ts");
+const { TurnRecords, checkoutHead, followTurns, lastTurn, linkTurnChanges, markTurnChanges, readThrough, turnsBetween } = await import(
+  "../src/turn-records.ts"
+);
 const { claudeTurnEvidence } = await import("../src/messaging/integrations/claude.ts");
 const { codexIntegration } = await import("../src/messaging/integrations/codex.ts");
 type TurnEvidence = import("../src/turn-records.ts").TurnEvidence;
@@ -60,6 +66,21 @@ function recorder(db: any, since = T) {
     },
   });
   return { records, clock, says };
+}
+
+/**
+ * Gives Claude sessions a log the engine has read to its end. The runtime's evidence about a session counts only
+ * then: with no log known, or one not read through, nothing is concluded.
+ */
+const quietLog = join(root, "quiet.jsonl");
+function logged(db: any, ...ids: string[]) {
+  if (!existsSync(quietLog)) writeFileSync(quietLog, "{}\n");
+  const st = statSync(quietLog);
+  db.prepare("INSERT OR REPLACE INTO files (path, agent, offset, size, mtime) VALUES (?, 'claude', ?, ?, ?)").run(quietLog, st.size, st.size, st.mtimeMs);
+  for (const id of ids) {
+    db.prepare("INSERT OR IGNORE INTO sessions (key, agent, session_id) VALUES (?, 'claude', ?)").run(`claude:${id}`, id);
+    db.prepare("UPDATE sessions SET file = ? WHERE key = ?").run(quietLog, `claude:${id}`);
+  }
 }
 
 /** Every turn mark a reader gives for these log lines. */
@@ -142,6 +163,15 @@ test("no column can hold a prompt or a reply, and a turn read from a real log st
   assert.deepEqual(
     (db.prepare("PRAGMA table_info(turn_record_claims)").all() as any[]).map((c) => c.name),
     ["turn", "claim", "acquired_at"],
+  );
+  // A mark kept for later is the log's mark and no more: its phase, time, the client's turn id and the manner of an end.
+  assert.deepEqual(
+    (db.prepare("PRAGMA table_info(turn_marks_kept)").all() as any[]).map((c) => c.name),
+    ["id", "session", "phase", "at", "turn_id", "ended"],
+  );
+  assert.deepEqual(
+    (db.prepare("PRAGMA table_info(turn_logs_read)").all() as any[]).map((c) => c.name),
+    ["session", "at"],
   );
   const file = join(root, "claude", "projects", "words", "words-1.jsonl");
   mkdirSync(join(root, "claude", "projects", "words"), { recursive: true });
@@ -262,6 +292,57 @@ test("Codex's rollout: a completed task finished unless it carries an error, and
   assert.deepEqual(turns([{ type: "task_started" }, { type: "task_complete", turn_id: 7 }]), [undefined, undefined]);
 });
 
+test("Grok's and the DeepSeek Harness's logs: the reason an end mark gives is passed on, and an end without one says only that", () => {
+  const grokPath = join(root, "grok", "sessions", "ws", "g1", "updates.jsonl");
+  const update = (sessionUpdate: string, extra: object = {}) => ({
+    method: "_x.ai/session/update",
+    params: { sessionId: "g1", update: { sessionUpdate, ...extra }, _meta: { agentTimestampMs: T } },
+  });
+  const grokEnd = (extra: object) => marks(grok, [update("turn_completed", { prompt_id: "p1", ...extra })], grokPath).map((m) => [m.phase, m.ended]);
+  assert.deepEqual(
+    marks(grok, [update("user_message_chunk", { content: { type: "text", text: "x" } })], grokPath).map((m) => [m.phase, m.ended]),
+    [["start", undefined]],
+  );
+  assert.deepEqual(grokEnd({ stop_reason: "end_turn", usage: {} }), [["end", "finished"]]);
+  assert.deepEqual(grokEnd({ stop_reason: "cancelled" }), [["end", "stopped"]]);
+  // Reasons this reader has no plain meaning for, and none at all: the turn ended, and that is all the log says.
+  assert.deepEqual(grokEnd({ stop_reason: "interrupted" }), [["end", undefined]]);
+  assert.deepEqual(grokEnd({ stop_reason: "max_tokens" }), [["end", undefined]]);
+  assert.deepEqual(grokEnd({ stop_reason: 7 }), [["end", undefined]]);
+  assert.deepEqual(grokEnd({}), [["end", undefined]]);
+
+  const dshPath = join(root, "dsh", "sessions", "ws", "d1", "session.v4.jsonl");
+  const head = { type: "session", version: 4, id: "d1", cwd: "C:\\work", createdAt: T };
+  const dshEnd = (data: object) => marks(deepseek, [head, { type: "turn/end", seq: 2, time: T + 5, data }], dshPath).map((m) => [m.phase, m.ended]);
+  assert.deepEqual(
+    marks(deepseek, [head, { type: "turn/start", seq: 1, time: T + 1, data: { turn: 1 } }], dshPath).map((m) => [m.phase, m.ended]),
+    [["start", undefined]],
+  );
+  assert.deepEqual(dshEnd({ turn: 1, reason: { kind: "completed" } }), [["end", "finished"]]);
+  assert.deepEqual(dshEnd({ turn: 1, reason: { kind: "something-else" } }), [["end", undefined]]);
+  assert.deepEqual(dshEnd({ turn: 1, reason: "completed" }), [["end", undefined]]);
+  assert.deepEqual(dshEnd({ turn: 1 }), [["end", undefined]]);
+
+  // And so into the records: such a turn finished, where before it could only be unknown.
+  const db = openDb(":memory:");
+  const { records } = recorder(db);
+  for (const m of marks(grok, [update("user_message_chunk"), { ...update("turn_completed", { stop_reason: "end_turn" }) }], grokPath))
+    records.onTurn({ agent: "grok", ...m, at: m.phase === "start" ? T : T + 900 });
+  for (const m of marks(
+    deepseek,
+    [head, { type: "turn/start", seq: 1, time: T + 1 }, { type: "turn/end", seq: 2, time: T + 5, data: { reason: { kind: "completed" } } }],
+    dshPath,
+  ))
+    records.onTurn({ agent: "deepseek", ...m });
+  assert.deepEqual(
+    rows(db).map((r) => [r.session, r.ended]),
+    [
+      ["grok:g1", "finished"],
+      ["deepseek:d1", "finished"],
+    ],
+  );
+});
+
 // --- Marks into records --------------------------------------------------------------------------------------------
 
 test("a turn is saved when it starts, and closed with the log's time and each ending the log can give", () => {
@@ -328,7 +409,7 @@ test("repeated log marks change nothing: a start or end read again, a prompt in 
   assert.equal(lastTurn(db, "claude:s3")?.ended, null);
 });
 
-test("a log read again from its top makes no second turn and no second file-change row, with nothing after it to hide behind", async () => {
+test("a log read again from its top makes no second turn, with nothing after it to hide behind, and its record keeps naming its own row", async () => {
   const m = measured("ws-replay");
   const t = Date.now();
   const log = [
@@ -342,18 +423,20 @@ test("a log read again from its top makes no second turn and no second file-chan
   }
   const first = rows(m.db);
   assert.deepEqual(
-    first.map((r) => [r.started_at, r.ended_at, r.ended]),
-    [[t, t + 5000, "finished"]],
+    first.map((r) => [r.started_at, r.ended_at, r.ended, r.changes]),
+    [[t, t + 5000, "finished", "recorded"]],
   );
-  assert.equal(turnChangesOf(m.db, "claude:s1").length, 1);
+  const [row] = m.db.prepare("SELECT id, turn_at, end_at FROM turn_changes").all() as any[];
+  assert.deepEqual([row.id, row.turn_at, row.end_at], [first[0].changes_id, t, t + 5000]);
   for (let again = 0; again < 2; again++) {
     for (const [phase, at, ended] of log) {
       m.both(phase, at, ended);
       await m.tracker.settled();
     }
   }
+  // The file-change tracker measures a log read again as it always did (test/turn-changes-base.test.ts). Whatever
+  // it writes then, the record is as it was, and names the row of its own measurement.
   assert.deepEqual(rows(m.db), first);
-  assert.equal(turnChangesOf(m.db, "claude:s1").length, 1);
 });
 
 test("the client's own turn id tells turns apart: two Codex tasks a second apart are two turns, and each end is its own turn's", async () => {
@@ -369,12 +452,17 @@ test("the client's own turn id tells turns apart: two Codex tasks a second apart
     ["turn-1", t, t + 1000, "unknown"],
     ["turn-2", t + 1000, t + 4000, "finished"],
   ]);
-  // Each turn has its own file-change row.
+  // The file-change tracker measures as it always did, by the marks' times alone: one measurement, from the first
+  // start to the first end. Its row covers neither turn exactly, so neither record names it.
   assert.deepEqual(
     turnChangesOf(m.db, "claude:s1").map((c) => [c.turnAt, c.endAt]),
+    [[t, t + 1500]],
+  );
+  assert.deepEqual(
+    rows(m.db).map((r) => [r.changes, r.changes_id]),
     [
-      [t, t + 1000],
-      [t + 1000, t + 4000],
+      ["none", null],
+      ["none", null],
     ],
   );
   // Read again, in any order: the ids say these turns are recorded.
@@ -396,6 +484,85 @@ test("the client's own turn id tells turns apart: two Codex tasks a second apart
     rows(plain.db).map((r) => [r.started_at, r.ended_at, r.ended]),
     [[t, t + 4000, "finished"]],
   );
+});
+
+test("an end read again never closes the turn after it, even when that turn began the instant the first ended", () => {
+  const db = openDb(":memory:");
+  const { records } = recorder(db);
+  const first = [mark("s1", "start", T), mark("s1", "end", T + 1000, "finished")];
+  for (const m of first) records.onTurn(m);
+  records.onTurn(mark("s1", "start", T + 1000)); // the next prompt, in the same millisecond
+  // The log is read again from its top while the second turn runs.
+  for (const m of first) assert.deepEqual(records.onTurn(m), []);
+  assert.deepEqual(records.onTurn(mark("s1", "start", T + 1000)), []);
+  assert.equal(lastTurn(db, "claude:s1")?.ended, null, "the second turn is still open");
+  // Its own end, when it comes, is its own.
+  records.onTurn(mark("s1", "end", T + 3000, "usage-limit"));
+  assert.deepEqual(
+    rows(db).map((r) => [r.started_at, r.ended_at, r.ended]),
+    [
+      [T, T + 1000, "finished"],
+      [T + 1000, T + 3000, "usage-limit"],
+    ],
+  );
+  // A turn that the next start closed left no end mark of its own: an end at that moment is the open turn's.
+  records.onTurn(mark("s2", "start", T));
+  records.onTurn(mark("s2", "start", T + 5000));
+  records.onTurn(mark("s2", "end", T + 5000, "error"));
+  assert.deepEqual([lastTurn(db, "claude:s2")?.startedAt, lastTurn(db, "claude:s2")?.ended], [T + 5000, "error"]);
+});
+
+test("two turn ids are two turns even when they begin in the same millisecond", async () => {
+  const m = measured("ws-same-ms");
+  const t = Date.now();
+  m.both("start", t, undefined, "turn-1");
+  m.both("start", t, undefined, "turn-2");
+  await m.tracker.settled();
+  writeFileSync(m.file!, "one\ntwo\n");
+  m.both("end", t + 2000, "finished", "turn-2");
+  await m.tracker.settled();
+  assert.deepEqual(
+    rows(m.db).map((r) => [r.turn_id, r.started_at, r.ended_at, r.ended, r.changes]),
+    [
+      ["turn-1", t, t, "unknown", "none"],
+      ["turn-2", t, t + 2000, "finished", "recorded"],
+    ],
+  );
+  // The one file-change row is the second turn's, and only its record names it.
+  const changes = m.db.prepare("SELECT id, turn_at, end_at FROM turn_changes").all() as any[];
+  assert.deepEqual(
+    changes.map((c) => [c.turn_at, c.end_at]),
+    [[t, t + 2000]],
+  );
+  assert.deepEqual(
+    rows(m.db).map((r) => r.changes_id),
+    [null, changes[0].id],
+  );
+  assert.equal(lastTurn(m.db, "claude:s1")?.id, 2, "the later of two turns with one start is the last");
+  // Read again: both are recorded.
+  m.both("start", t, undefined, "turn-1");
+  m.both("start", t, undefined, "turn-2");
+  assert.equal(rows(m.db).length, 2);
+  // Without ids, a second start at the same instant is the same mark read again.
+  const plain = recorder(openDb(":memory:"));
+  assert.equal(plain.records.onTurn(mark("s1", "start", T)).length, 1);
+  assert.deepEqual(plain.records.onTurn(mark("s1", "start", T)), []);
+});
+
+test("a mark with no time of its own makes no record, however often it is read and whatever the clock says", () => {
+  const db = openDb(":memory:");
+  const { records, clock } = recorder(db);
+  const timeless = (phase: "start" | "end") => ({ agent: "claude", sessionId: "s1", phase, ...(phase === "end" && { ended: "finished" as const }) });
+  for (let read = 0; read < 3; read++) {
+    assert.deepEqual(records.onTurn(timeless("start")), []);
+    assert.deepEqual(records.onTurn(timeless("end")), []);
+    clock.t += 10 * MIN;
+  }
+  assert.deepEqual(rows(db), []);
+  // An end with no time doesn't close a turn either: it can't be told from an earlier turn's end read again.
+  records.onTurn(mark("s1", "start", clock.t));
+  assert.deepEqual(records.onTurn(timeless("end")), []);
+  assert.equal(lastTurn(db, "claude:s1")?.ended, null);
 });
 
 test("a new turn with the last one still open closes the last there, manner unknown", () => {
@@ -572,11 +739,359 @@ test("the log speaks first: a process found gone doesn't close a turn whose log 
   live.db.close();
 });
 
+/**
+ * The engine, the records and the file-change tracker over a ledger file, wired as main.ts wires them. The sessions
+ * named are the ones whose process is gone. The engine reads every log the tests before left: the rest say nothing.
+ */
+function wired(ledger: string, since: number, ...gone: string[]) {
+  const db = openDb(ledger);
+  const clock = { t: since };
+  const engine = new Engine(db, [claude]);
+  const records = new TurnRecords(db, { since, now: () => clock.t, evidence: (session: string) => (gone.includes(session) ? "gone" : "unknown") });
+  const tracker = new TurnChanges(db, engine, join(root, "data"), since, () => clock.t);
+  trackers.push(tracker);
+  const reconcile = followTurns(engine, records, tracker);
+  const read = () => {
+    engine.discover();
+    return engine.poll();
+  };
+  const file = (path: string) => db.prepare("SELECT offset, size FROM files WHERE path = ?").get(path) as { offset: number; size: number };
+  return { db, clock, records, read, reconcile, file };
+}
+const claimFor = (db: any, id: string, session: string, at: number) =>
+  db
+    .prepare(
+      `INSERT INTO work_claims (id, task, project, session, integration, principal, trust, basis, state, progress, acquired_at, renewed_at)
+       VALUES (?, ?, 'p', ?, 'claude', '{}', 'corroborated', 'owner-approved', 'active', 'in_progress', ?, ?)`,
+    )
+    .run(id, `task-${id}`, session, at, at);
+
+test("a mark whose record can't be written is kept, never lost: the log is read on, and the turn ends as its log said", async () => {
+  const log = claudeLog("kept-mark");
+  const ledger = join(root, "kept-mark.db");
+  const first = wired(ledger, T, "claude:kept-mark");
+  const turns = (db: any) =>
+    turnsBetween(db, "claude:kept-mark", 0, Number.MAX_SAFE_INTEGER).map((t) => [t.startedAt - T, t.endedAt && t.endedAt - T, t.ended]);
+  log.prompt(T + 1000);
+  first.read();
+  assert.equal(readThrough(first.db, "claude:kept-mark"), T, "read to its end, and every mark recorded");
+  claimFor(first.db, "c-kept", "claude:kept-mark", T + 2000);
+  // The end can't be written whole: the turn's claims can't be stored. The failure outlives the engine.
+  first.db.exec("CREATE TRIGGER stop_between BEFORE INSERT ON turn_record_claims BEGIN SELECT RAISE(ABORT, 'stopped here'); END");
+  log.duration(T + 5000);
+  first.read();
+  assert.deepEqual(turns(first.db), [[1000, null, null]], "nothing of the end is written");
+  assert.equal((first.db.prepare("SELECT COUNT(*) AS n FROM turn_record_claims").get() as any).n, 0);
+  assert.deepEqual(
+    (first.db.prepare("SELECT session, phase, at, ended FROM turn_marks_kept").all() as any[]).map((k) => [k.session, k.phase, k.at - T, k.ended]),
+    [["claude:kept-mark", "end", 5000, "finished"]],
+    "the mark is kept as the log gave it",
+  );
+  const at = first.file(log.file);
+  assert.equal(at.offset, at.size, "the log is read to its end all the same");
+  // Its process is gone, and the log is read through: still nothing is concluded, because the log did say.
+  first.clock.t = T + 5 * MIN;
+  first.records.logsRead(["claude:kept-mark"]);
+  assert.equal(readThrough(first.db, "claude:kept-mark"), T, "with a mark waiting for its record, the turn history is not current");
+  for (let n = 0; n < 4; n++) assert.deepEqual(await first.reconcile(), []);
+  assert.deepEqual(turns(first.db), [[1000, null, null]]);
+  // More of the log is read while the write keeps failing: nothing stalls, and the order is kept.
+  log.prompt(T + 10 * MIN);
+  first.read();
+  assert.equal(first.file(log.file).offset, first.file(log.file).size);
+  assert.deepEqual(turns(first.db), [[1000, null, null]]);
+  first.db.close(); // the engine stops
+
+  const again = wired(ledger, T + 60 * MIN, "claude:kept-mark");
+  again.read(); // the log hasn't changed: the engine doesn't read it again
+  again.clock.t = T + 61 * MIN;
+  for (let n = 0; n < 4; n++) assert.deepEqual(await again.reconcile(), []);
+  assert.deepEqual(turns(again.db), [[1000, null, null]], "a write that fails for good leaves the turn open, not interrupted");
+  // The write works again: the marks are applied, in the order the log had them.
+  assert.equal(readThrough(again.db, "claude:kept-mark"), T);
+  again.db.exec("DROP TRIGGER stop_between");
+  await again.reconcile();
+  assert.deepEqual(turns(again.db), [
+    [1000, 5000, "finished"],
+    [10 * MIN, null, null],
+  ]);
+  assert.equal(readThrough(again.db, "claude:kept-mark"), T + 61 * MIN, "current again once the marks are recorded");
+  assert.deepEqual(turnsBetween(again.db, "claude:kept-mark", T, T + 5000)[0].claims, ["c-kept"]);
+  assert.equal((again.db.prepare("SELECT COUNT(*) AS n FROM turn_marks_kept").get() as any).n, 0);
+  again.db.close();
+});
+
+test("a mark that can be neither recorded nor kept stops the log's offset there: the read is made again, and nothing is skipped", async (context) => {
+  const log = claudeLog("unkept-mark");
+  const live = wired(join(root, "unkept-mark.db"), T);
+  const said = context.mock.method(console, "error", () => {});
+  log.prompt(T + 1000);
+  live.read();
+  claimFor(live.db, "c-unkept", "claude:unkept-mark", T + 2000);
+  live.db.exec(`
+    CREATE TRIGGER stop_between BEFORE INSERT ON turn_record_claims BEGIN SELECT RAISE(ABORT, 'stopped here'); END;
+    CREATE TRIGGER stop_keeping BEFORE INSERT ON turn_marks_kept BEGIN SELECT RAISE(ABORT, 'and here'); END;
+  `);
+  const before = live.file(log.file);
+  log.duration(T + 5000);
+  live.clock.t = T + MIN;
+  for (let n = 0; n < 3; n++) live.read(); // each pass tries once, and goes on to the other files
+  assert.deepEqual(live.file(log.file), before, "the offset doesn't pass the mark");
+  assert.equal(readThrough(live.db, "claude:unkept-mark"), T, "a read that failed doesn't count as reading the log through");
+  assert.equal(lastTurn(live.db, "claude:unkept-mark")?.ended, null);
+  assert.ok(said.mock.callCount() >= 3, "each failed read is reported");
+  live.db.exec("DROP TRIGGER stop_between; DROP TRIGGER stop_keeping");
+  live.read();
+  assert.equal(readThrough(live.db, "claude:unkept-mark"), T + MIN);
+  const turn = lastTurn(live.db, "claude:unkept-mark");
+  assert.deepEqual([turn?.endedAt, turn?.ended, turn?.claims], [T + 5000, "finished", ["c-unkept"]]);
+  live.db.close();
+});
+
+test("a whole last line with no newline is read as it stands: an agent that died before the newline still ended its turn", async () => {
+  const log = claudeLog("bare-end");
+  const live = wired(join(root, "bare-end.db"), T, "claude:bare-end", "claude:torn-end");
+  log.prompt(T + 1000);
+  live.read();
+  // The turn's end is written whole, and its writer is gone before the newline. The file never changes again.
+  appendFileSync(log.file, JSON.stringify({ sessionId: "bare-end", type: "system", subtype: "turn_duration", timestamp: iso(T + 2 * MIN), durationMs: 1 }));
+  live.read();
+  const turn = lastTurn(live.db, "claude:bare-end");
+  assert.deepEqual([turn?.ended, turn?.endedAt], ["finished", T + 2 * MIN]);
+  assert.equal(live.file(log.file).offset, live.file(log.file).size);
+  live.clock.t = T + 32 * 24 * 60 * MIN;
+  for (let n = 0; n < 3; n++) assert.deepEqual(await live.reconcile(), []);
+  assert.equal(lastTurn(live.db, "claude:bare-end")?.ended, "finished");
+  live.clock.t = T + 5 * MIN;
+  // If the newline does come, with more after it, the line isn't read a second time.
+  appendFileSync(log.file, "\n");
+  log.prompt(T + 3 * MIN);
+  live.read();
+  assert.deepEqual(
+    rows(live.db)
+      .filter((r) => r.session === "claude:bare-end")
+      .map((r) => [r.started_at, r.ended_at, r.ended]),
+    [
+      [T + 1000, T + 2 * MIN, "finished"],
+      [T + 3 * MIN, null, null],
+    ],
+  );
+  // A line still being written is not whole: it is left for the next pass, and read once.
+  appendFileSync(log.file, '{"sessionId":"bare-end","type":"system","subtype":"turn_duration","timestamp":"' + iso(T + 4 * MIN) + '"');
+  live.read();
+  assert.equal(lastTurn(live.db, "claude:bare-end")?.ended, null);
+  appendFileSync(log.file, ',"durationMs":1}\n');
+  live.read();
+  assert.deepEqual([lastTurn(live.db, "claude:bare-end")?.ended, lastTurn(live.db, "claude:bare-end")?.endedAt], ["finished", T + 4 * MIN]);
+
+  // A writer killed mid-line leaves a torn last line. It holds no mark and never will: the log is read.
+  const torn = claudeLog("torn-end");
+  torn.prompt(T + 1000);
+  appendFileSync(torn.file, '{"sessionId":"torn-end","type":"system","subtype":"turn_dur');
+  live.read();
+  await live.reconcile();
+  const closed = await live.reconcile();
+  assert.deepEqual(
+    closed.map((t) => [t.session, t.ended]),
+    [["claude:torn-end", "interrupted"]],
+  );
+  live.db.close();
+});
+
+test("a line longer than the reader's chunk hides nothing after it: the end mark behind it is read, and the turn finished", async () => {
+  const log = claudeLog("long-line");
+  const live = wired(join(root, "long-line.db"), T, "claude:long-line", "claude:long-torn");
+  log.prompt(T + 1000);
+  live.read();
+  // One line of more than a chunk, then the turn's end, written together.
+  const long = JSON.stringify({ sessionId: "long-line", type: "progress", data: "x".repeat(CHUNK + 4096) });
+  appendFileSync(
+    log.file,
+    `${long}\n${JSON.stringify({ sessionId: "long-line", type: "system", subtype: "turn_duration", timestamp: iso(T + 2 * MIN), durationMs: 1 })}\n`,
+  );
+  live.read();
+  assert.equal(live.file(log.file).offset, live.file(log.file).size, "read to its end in one pass");
+  assert.deepEqual([lastTurn(live.db, "claude:long-line")?.ended, lastTurn(live.db, "claude:long-line")?.endedAt], ["finished", T + 2 * MIN]);
+  live.clock.t = T + 5 * MIN;
+  for (let n = 0; n < 3; n++) assert.deepEqual(await live.reconcile(), []);
+  assert.equal(lastTurn(live.db, "claude:long-line")?.ended, "finished");
+
+  // The same when the long line comes first and the end a pass later, and when two long lines stand in a row.
+  log.prompt(T + 10 * MIN);
+  appendFileSync(log.file, `${long}\n${long}\n`);
+  live.read();
+  assert.equal(live.file(log.file).offset, live.file(log.file).size);
+  log.duration(T + 11 * MIN);
+  live.read();
+  assert.deepEqual([lastTurn(live.db, "claude:long-line")?.ended, lastTurn(live.db, "claude:long-line")?.endedAt], ["finished", T + 11 * MIN]);
+
+  // A long line its writer never finished is a torn tail, whatever its length: the log is read, and the turn interrupted.
+  const cut = claudeLog("long-torn");
+  cut.prompt(T + 1000);
+  appendFileSync(cut.file, long.slice(0, CHUNK + 2048));
+  live.read();
+  await live.reconcile();
+  const closed = await live.reconcile();
+  assert.deepEqual(
+    closed.map((t) => [t.session, t.ended]),
+    [["claude:long-torn", "interrupted"]],
+  );
+  live.db.close();
+});
+
+test("read to its end is what the reader consumed: whole lines it hasn't taken, behind a torn one or alone, close nothing", async () => {
+  const db = openDb(":memory:");
+  const { records, clock, says } = recorder(db);
+  const end = JSON.stringify({ sessionId: "x", type: "system", subtype: "turn_duration", timestamp: iso(T + MIN), durationMs: 1 });
+  // What a reader that stopped early would leave: the log's size and time as they are, and an offset short of its end.
+  const unread = (id: string, text: string, offset: number) => {
+    const path = join(root, `${id}.jsonl`);
+    writeFileSync(path, text);
+    const st = statSync(path);
+    db.prepare("INSERT INTO files (path, agent, offset, size, mtime) VALUES (?, 'claude', ?, ?, ?)").run(path, offset, st.size, st.mtimeMs);
+    db.prepare("INSERT INTO sessions (key, agent, session_id, file) VALUES (?, 'claude', ?, ?)").run(`claude:${id}`, id, path);
+    records.onTurn(mark(id, "start", T));
+    says.set(`claude:${id}`, "gone");
+  };
+  unread("behind-junk", `{"cut":"off mid li\n${end}\n`, 0); // the rest of a line, then a whole line
+  unread("two-lines", `{}\n${end}\n{"more":1}\n`, 3);
+  unread("whole-no-newline", `{}\n${end}`, 3); // a whole line with no newline, not taken
+  unread("only-torn", '{}\n{"cut":"off mid li', 3);
+  unread("blank-tail", "{}\n  \r", 3); // nothing but blanks, and no newline: no line is left
+  clock.t = T + 5 * MIN;
+  await records.reconcile();
+  const closed = await records.reconcile();
+  assert.deepEqual(closed.map((t) => [t.session, t.ended]).sort(), [
+    ["claude:blank-tail", "interrupted"],
+    ["claude:only-torn", "interrupted"],
+  ]);
+  for (let n = 0; n < 3; n++) assert.deepEqual(await records.reconcile(), []);
+  for (const id of ["behind-junk", "two-lines", "whole-no-newline"]) assert.equal(lastTurn(db, `claude:${id}`)?.ended, null, id);
+});
+
+test("read through: noted per session only when a read reached the log's true end, kept over a restart, and never moved by a read that stopped short", async () => {
+  const log = claudeLog("through");
+  const ledger = join(root, "through.db");
+  const live = wired(ledger, T);
+  const through = () => readThrough(live.db, "claude:through");
+  assert.equal(through(), null, "no log is known yet");
+  log.prompt(T + 1000);
+  live.clock.t = T + 2000;
+  live.read();
+  assert.equal(through(), T + 2000, "a whole read");
+  // A quiet log isn't read again, and the time is a read's: it stays.
+  live.clock.t = T + 3000;
+  live.read();
+  assert.equal(through(), T + 2000);
+  // A last line cut short is the log's true end: all that can be read is read.
+  appendFileSync(log.file, '{"sessionId":"through","type":"assistant","timestamp":"' + iso(T + 4000) + '","mess');
+  live.clock.t = T + 5000;
+  live.read();
+  assert.equal(through(), T + 2000, "nothing was stored from that read, so nothing is noted");
+  appendFileSync(log.file, 'age":{"role":"assistant","content":[]}}\n{"sessionId":"through","type":"system","subtype":"turn_dur');
+  live.clock.t = T + 6000;
+  live.read();
+  assert.equal(through(), T + 6000, "read up to a line cut short");
+
+  // A reader that stopped at its chunk limit: a line longer than a chunk, the turn's end behind it, and the offset
+  // one chunk on. The file's size and time are the ones it saw, so nothing reads the file again.
+  const stopped = claudeLog("through-stopped");
+  stopped.prompt(T + 1000);
+  live.clock.t = T + 7000;
+  live.read();
+  assert.equal(readThrough(live.db, "claude:through-stopped"), T + 7000);
+  const at = live.file(stopped.file).offset;
+  appendFileSync(stopped.file, `${JSON.stringify({ sessionId: "through-stopped", type: "progress", data: "x".repeat(CHUNK + 4096) })}\n`);
+  stopped.duration(T + 2 * MIN);
+  const st = statSync(stopped.file);
+  live.db.prepare("UPDATE files SET offset = ?, size = ?, mtime = ? WHERE path = ?").run(at + CHUNK, st.size, st.mtimeMs, stopped.file);
+  live.clock.t = T + 8000;
+  live.read();
+  live.records.logsRead(["claude:through-stopped"]); // as after a pass that stored something of this session
+  assert.equal(readThrough(live.db, "claude:through-stopped"), T + 7000, "not moved by a read that stopped short");
+  // This engine reads on past such a line. Once it has, the read is whole.
+  appendFileSync(stopped.file, "\n");
+  live.clock.t = T + 9000;
+  live.read();
+  assert.equal(lastTurn(live.db, "claude:through-stopped")?.ended, "finished");
+  assert.equal(readThrough(live.db, "claude:through-stopped"), T + 9000);
+
+  // A log that can't be read, one that is gone, and a session with no log: nothing is noted, and nothing is thrown.
+  const bad = join(root, "through-unreadable.jsonl.zst");
+  writeFileSync(bad, "not a compressed log");
+  const badAt = statSync(bad);
+  live.db.prepare("INSERT INTO files (path, agent, offset, size, mtime) VALUES (?, 'claude', 0, ?, ?)").run(bad, badAt.size, badAt.mtimeMs);
+  live.db.prepare("INSERT INTO sessions (key, agent, session_id, file) VALUES ('claude:through-bad', 'claude', 'through-bad', ?)").run(bad);
+  live.db.prepare("INSERT INTO files (path, agent, offset, size, mtime) VALUES (?, 'claude', 5, 5, 1)").run(join(root, "through-gone.jsonl"));
+  live.db
+    .prepare("INSERT INTO sessions (key, agent, session_id, file) VALUES ('claude:through-gone', 'claude', 'through-gone', ?)")
+    .run(join(root, "through-gone.jsonl"));
+  live.db.prepare("INSERT INTO sessions (key, agent, session_id) VALUES ('claude:through-none', 'claude', 'through-none')").run();
+  live.clock.t = T + 10_000;
+  live.records.logsRead(["claude:through-bad", "claude:through-gone", "claude:through-none", "claude:never-seen", "claude:through"]);
+  for (const id of ["through-bad", "through-gone", "through-none", "never-seen"]) assert.equal(readThrough(live.db, `claude:${id}`), null, id);
+  assert.equal(through(), T + 10_000, "the session after the ones that couldn't be looked at is still noted");
+  live.db.close();
+
+  // A restart keeps it, and an older time never replaces a newer one.
+  const again = wired(ledger, T + 60 * MIN);
+  assert.equal(readThrough(again.db, "claude:through"), T + 10_000);
+  assert.equal(readThrough(again.db, "claude:through-stopped"), T + 9000);
+  again.clock.t = T + 5000;
+  again.records.logsRead(["claude:through"]);
+  assert.equal(readThrough(again.db, "claude:through"), T + 10_000);
+  again.db.close();
+});
+
+test("one session that can't be looked at doesn't stop the others: an unreadable log, a write that fails", async () => {
+  const db = openDb(":memory:");
+  const { records, clock, says } = recorder(db);
+  // A compressed log that can't be decoded: looking at what the engine consumed of it throws.
+  const bad = join(root, "unreadable.jsonl.zst");
+  writeFileSync(bad, "not a compressed log");
+  const st = statSync(bad);
+  db.prepare("INSERT INTO files (path, agent, offset, size, mtime) VALUES (?, 'claude', 0, ?, ?)").run(bad, st.size, st.mtimeMs);
+  db.prepare("INSERT INTO sessions (key, agent, session_id, file) VALUES ('claude:bad', 'claude', 'bad', ?)").run(bad);
+  logged(db, "good", "held");
+  for (const id of ["bad", "good", "held"]) {
+    records.onTurn(mark(id, "start", T));
+    says.set(`claude:${id}`, "gone");
+  }
+  // A turn whose end can't be written whole: its claims can't be stored (stands in for the engine stopping there).
+  db.prepare(
+    `INSERT INTO work_claims (id, task, project, session, integration, principal, trust, basis, state, progress, acquired_at, renewed_at)
+     VALUES ('c-held', 'task-held', 'p', 'claude:held', 'claude', '{}', 'corroborated', 'owner-approved', 'active', 'in_progress', ?, ?)`,
+  ).run(T, T);
+  db.exec("CREATE TRIGGER stop_between BEFORE INSERT ON turn_record_claims BEGIN SELECT RAISE(ABORT, 'stopped here'); END");
+  clock.t = T + MIN;
+  assert.deepEqual(await records.reconcile(), []);
+  const closed = await records.reconcile();
+  assert.deepEqual(
+    closed.map((t) => [t.session, t.ended]),
+    [["claude:good", "interrupted"]],
+    "the session between the two that failed is closed in the same pass",
+  );
+  assert.equal(lastTurn(db, "claude:bad")?.ended, null);
+  // The ending and the claims are one write: with the claims not stored, the turn has not ended.
+  assert.deepEqual([lastTurn(db, "claude:held")?.ended, rows(db).find((r) => r.session === "claude:held")?.closed_by], [null, null]);
+  assert.equal((db.prepare("SELECT COUNT(*) AS n FROM turn_record_claims").get() as any).n, 0);
+
+  // After a restart the turn is found again, and ends with its claims.
+  db.exec("DROP TRIGGER stop_between");
+  const again = recorder(db, T + 10 * MIN);
+  again.says.set("claude:held", "gone");
+  again.clock.t = T + 11 * MIN;
+  await again.records.reconcile();
+  const [held] = await again.records.reconcile();
+  assert.deepEqual([held.session, held.ended, held.claims], ["claude:held", "interrupted", ["c-held"]]);
+});
+
 // --- An agent that stops -------------------------------------------------------------------------------------------
 
 test("agent killed mid-turn: interrupted soon after its process is gone, with no wait on a timer", async () => {
   const db = openDb(":memory:");
   const { records, clock, says } = recorder(db);
+  logged(db, "s1");
   records.onTurn(mark("s1", "start", T));
   says.set("claude:s1", "busy");
   clock.t = T + 20_000;
@@ -599,6 +1114,22 @@ test("evidence is never stretched: a young turn, a failed check, one sighting, a
   const db = openDb(":memory:");
   const { records, clock, says } = recorder(db);
   const ended = (id: string) => lastTurn(db, `claude:${id}`)?.ended;
+  logged(db, "young", "flaky");
+
+  // A session with no log the engine reads: nothing says its log was read to the end, so nothing is concluded.
+  records.onTurn(mark("nolog", "start", T - MIN));
+  says.set("claude:nolog", "gone");
+  for (let n = 0; n < 3; n++) assert.deepEqual(await records.reconcile(), []);
+  assert.equal(ended("nolog"), null);
+  says.set("claude:nolog", "busy");
+  // Nor for one whose log is no longer where it was: it may have been moved, and be read again from there.
+  db.prepare("INSERT INTO files (path, agent, offset, size, mtime) VALUES (?, 'claude', 9, 9, 1)").run(join(root, "moved-away.jsonl"));
+  db.prepare("INSERT INTO sessions (key, agent, session_id, file) VALUES ('claude:moved', 'claude', 'moved', ?)").run(join(root, "moved-away.jsonl"));
+  records.onTurn(mark("moved", "start", T - MIN));
+  says.set("claude:moved", "gone");
+  for (let n = 0; n < 3; n++) assert.deepEqual(await records.reconcile(), []);
+  assert.equal(ended("moved"), null);
+  says.set("claude:moved", "busy");
 
   // A turn that began seconds ago: the runtime may not show it yet.
   records.onTurn(mark("young", "start", T));
@@ -646,6 +1177,7 @@ test("evidence is never stretched: a young turn, a failed check, one sighting, a
 test("a turn the runtime showed as over, whose process went later, ended some way the log didn't say: unknown, not interrupted", async () => {
   const db = openDb(":memory:");
   const { records, clock, says } = recorder(db);
+  logged(db, "s1", "s2");
   records.onTurn(mark("s1", "start", T));
   says.set("claude:s1", "idle");
   clock.t = T + MIN;
@@ -807,7 +1339,8 @@ test("a turn names every claim its session held while it ran, oldest first, by t
   // A claim taken during a quiet tool call, after the log's last line, by a session that then dies: the turn is
   // not ended before the evidence showed it, so the claim is inside it and a reader asking about that claim's
   // time finds the turn.
-  db.prepare("INSERT INTO sessions (key, agent, session_id, updated_at) VALUES ('claude:quiet', 'claude', 'quiet', ?)").run(T + 10 * MIN);
+  logged(db, "quiet");
+  db.prepare("UPDATE sessions SET updated_at = ? WHERE key = 'claude:quiet'").run(T + 10 * MIN); // its log's last line
   records.onTurn(mark("quiet", "start", T + 10 * MIN));
   held("c-quiet", "claude:quiet", T + 30 * MIN);
   says.set("claude:quiet", "gone");
@@ -849,6 +1382,22 @@ test("a live turn shows its checkout's branch and commit from its start, and end
   const later = new TurnRecords(db, { since: T + 60 * MIN, now: () => T + 60 * MIN });
   later.onTurn(mark("down", "end", T + 2 * MIN, "finished"));
   assert.deepEqual([lastTurn(db, "claude:down")?.ended, ...where("down")], ["finished", null, null]);
+
+  // However short the gap: an end written 15 seconds before the engine started was written while nothing
+  // watched, and another session may have switched the folder since. So was a start.
+  session.run("claude:quick", "quick", ws);
+  session.run("claude:began", "began", ws);
+  records.onTurn(mark("quick", "start", T + 3000));
+  assert.deepEqual(where("quick"), ["team/work", SHA2]);
+  writeFileSync(join(ws, ".git", "HEAD"), "ref: refs/heads/elsewhere\n");
+  const restarted = new TurnRecords(db, { since: T + 5 * MIN, now: () => T + 5 * MIN });
+  restarted.onTurn(mark("quick", "end", T + 5 * MIN - 15_000, "finished"));
+  assert.deepEqual([lastTurn(db, "claude:quick")?.ended, ...where("quick")], ["finished", null, null]);
+  restarted.onTurn(mark("began", "start", T + 5 * MIN - 15_000));
+  assert.deepEqual(where("began"), [null, null]);
+  // From the moment it started, the engine sees what happens as it happens.
+  restarted.onTurn(mark("began", "end", T + 5 * MIN, "finished"));
+  assert.deepEqual(where("began"), ["elsewhere", null]);
 });
 
 test("a turn found interrupted gets the checkout only from an engine that saw its session alive: never one another session may have switched since", async () => {
@@ -856,6 +1405,7 @@ test("a turn found interrupted gets the checkout only from an engine that saw it
   const ws = checkout("co-died", "ref: refs/heads/team/work", { "refs/heads/team/work": SHA1, "refs/heads/other": SHA2 });
   const session = db.prepare("INSERT INTO sessions (key, agent, session_id, cwd) VALUES (?, 'claude', ?, ?)");
   for (const id of ["down", "up", "next"]) session.run(`claude:${id}`, id, ws);
+  logged(db, "down", "up", "next");
   const where = (id: string) => [lastTurn(db, `claude:${id}`)?.ended, lastTurn(db, `claude:${id}`)?.branch, lastTurn(db, `claude:${id}`)?.commit];
 
   // The engine stops with a turn open. The agent dies, and another session switches the folder's branch.
@@ -887,7 +1437,7 @@ test("a turn found interrupted gets the checkout only from an engine that saw it
 
 // --- File changes --------------------------------------------------------------------------------------------------
 
-/** Both trackers on one ledger, given each mark as main.ts gives it: the record first, the same time to both. */
+/** The records and the file-change tracker on one ledger, wired as main.ts wires them, and given each mark as the engine gives it. */
 function measured(name: string, cwd: string | null = join(root, name)) {
   if (cwd) {
     mkdirSync(join(cwd, "src"), { recursive: true });
@@ -895,17 +1445,15 @@ function measured(name: string, cwd: string | null = join(root, name)) {
   }
   const db = openDb(":memory:");
   db.prepare("INSERT INTO sessions (key, agent, session_id, cwd) VALUES ('claude:s1', 'claude', 's1', ?)").run(cwd);
+  logged(db, "s1");
   const says = new Map<string, TurnEvidence>();
   const records = new TurnRecords(db, { evidence: (session: string) => says.get(session) ?? "unknown" });
-  const tracker = new TurnChanges(db, new Engine(db, []), join(root, "data"));
+  const engine = new Engine(db, []);
+  const tracker = new TurnChanges(db, engine, join(root, "data"));
   trackers.push(tracker);
-  // As main.ts wires them: the records say which marks begin and end a turn, and the tracker is told of each.
-  const moved = (move: TurnMove) =>
-    move.endedAt === null ? tracker.begin(move.session, move.startedAt) : tracker.end(move.session, move.startedAt, move.endedAt);
-  const both = (phase: "start" | "end", at: number, ended?: TurnMark["ended"], turn?: string) => {
-    for (const move of records.onTurn(mark("s1", phase, at, ended, turn))) moved(move);
-  };
-  return { db, records, tracker, both, moved, says, file: cwd && join(cwd, "src", "a.ts") };
+  const reconcile = followTurns(engine, records, tracker);
+  const both = (phase: "start" | "end", at: number, ended?: TurnMark["ended"], turn?: string) => void engine.emit("turn", mark("s1", phase, at, ended, turn));
+  return { db, records, tracker, both, reconcile, says, file: cwd && join(cwd, "src", "a.ts") };
 }
 
 test("a measured turn: pending while it runs, then recorded with its file-change row, which has the record's own start time", async () => {
@@ -994,8 +1542,8 @@ test("a measurement a stopped engine left pending becomes none, and can never be
     ],
   );
   // Nothing can write a row for them now: `recorded` is only ever given to a measurement under way.
-  markTurnChanges(db, "claude:open", T, "recorded", 99);
-  markTurnChanges(db, "claude:ended", T, "recorded", 99);
+  linkTurnChanges(db, "claude:open", T, T + 1, 99);
+  linkTurnChanges(db, "claude:ended", T, T + 1, 99);
   markTurnChanges(db, "claude:ended", T, "pending");
   assert.deepEqual(
     rows(db).map((r) => r.changes),
@@ -1004,9 +1552,9 @@ test("a measurement a stopped engine left pending becomes none, and can never be
   db.close();
 });
 
-test("a turn's file-change row and its record's link to it are one write: if the link fails, there is no row", async () => {
+test("a turn's file-change row and its record's link to it are one write, and the row never waits on the record", async () => {
   const m = measured("ws-atomic");
-  // Stands in for the engine stopping between the two: the second write can't be made.
+  // The link can't be written. What stands in for the engine stopping between the two writes: both are undone.
   m.db.exec(
     "CREATE TRIGGER stop_between BEFORE UPDATE OF changes ON turn_records WHEN NEW.changes = 'recorded' BEGIN SELECT RAISE(ABORT, 'stopped here'); END",
   );
@@ -1016,8 +1564,30 @@ test("a turn's file-change row and its record's link to it are one write: if the
   writeFileSync(m.file!, "one\ntwo\n");
   m.both("end", t + 300, "finished");
   await m.tracker.settled();
-  assert.equal((m.db.prepare("SELECT COUNT(*) AS n FROM turn_changes").get() as any).n, 0, "no row is left that no record names");
-  assert.deepEqual([lastTurn(m.db, "claude:s1")?.ended, lastTurn(m.db, "claude:s1")?.changes], ["finished", "none"]);
+  // Then the row is written by itself, as it was before there were records, and the record names no row.
+  assert.deepEqual(
+    turnChangesOf(m.db, "claude:s1").map((c) => [c.turnAt, c.endAt, c.files.length]),
+    [[t, t + 300, 1]],
+  );
+  assert.deepEqual(
+    [lastTurn(m.db, "claude:s1")?.ended, lastTurn(m.db, "claude:s1")?.changes, lastTurn(m.db, "claude:s1")?.changesId],
+    ["finished", "none", null],
+  );
+
+  // No note on a record can stop a measurement: with every write to the records refused, the rows are the same.
+  const refused = measured("ws-refused");
+  refused.db.exec("CREATE TRIGGER no_notes BEFORE UPDATE OF changes ON turn_records BEGIN SELECT RAISE(ABORT, 'no notes'); END");
+  refused.both("start", t);
+  refused.both("start", t + 500); // a prompt in parts
+  await refused.tracker.settled();
+  writeFileSync(refused.file!, "one\ntwo\n");
+  refused.both("end", t + 300, "finished");
+  await refused.tracker.settled();
+  assert.deepEqual(
+    turnChangesOf(refused.db, "claude:s1").map((c) => [c.turnAt, c.endAt, c.files.length]),
+    [[t, t + 300, 1]],
+  );
+  assert.equal(lastTurn(refused.db, "claude:s1")?.changes, "none");
 });
 
 test("a measurement is its session's and its start's: an end that arrives late leaves the next turn's measurement alone", async () => {
@@ -1029,6 +1599,7 @@ test("a measurement is its session's and its start's: an end that arrives late l
   const records = new TurnRecords(db, { since: T, now: () => clock.t, evidence: (session: string) => (session === "claude:a" ? "gone" : other) });
   const told: string[] = [];
   const tell = (move: TurnMove) => told.push(`${move.session} ${move.startedAt - T} ${move.endedAt === null ? "began" : `ended ${move.endedAt - T}`}`);
+  logged(db, "a", "b");
   for (const id of ["a", "b"]) for (const move of records.onTurn(mark(id, "start", T))) tell(move);
   clock.t = T + MIN;
   await records.reconcile(tell); // first sight of a's process gone
@@ -1048,8 +1619,7 @@ test("a measurement is its session's and its start's: an end that arrives late l
   // And the tracker itself: told that an earlier turn ended, it doesn't end the one it is measuring.
   const m = measured("ws-late-end");
   const t = Date.now();
-  m.tracker.begin("claude:s1", t - 5000);
-  m.records.onTurn(mark("s1", "start", t - 5000));
+  m.both("start", t - 5000);
   await m.tracker.settled();
   m.tracker.end("claude:s1", t - 60_000, t - 9000); // a turn that isn't the one open
   await m.tracker.settled();
@@ -1070,9 +1640,9 @@ test("a turn closed because its process is gone has its file changes measured th
   await m.tracker.settled(); // the baseline is taken
   writeFileSync(m.file!, "one\nchanged before it died\n");
   m.says.set("claude:s1", "gone");
-  assert.deepEqual(await m.records.reconcile(m.moved), []);
-  // main.ts has each closed turn told to the file-change tracker as that turn's end.
-  const closed = await m.records.reconcile(m.moved);
+  assert.deepEqual(await m.reconcile(), []);
+  // Each closed turn is told to the file-change tracker as that turn's end.
+  const closed = await m.reconcile();
   assert.equal(closed.length, 1);
   await m.tracker.settled();
   const turn = lastTurn(m.db, "claude:s1")!;
@@ -1081,6 +1651,26 @@ test("a turn closed because its process is gone has its file changes measured th
 });
 
 // --- Reading and expiry --------------------------------------------------------------------------------------------
+
+test("startup upkeep doesn't erase an open turn whose end, inside the 30 days, is still unread in its log", () => {
+  const ledger = join(root, "upkeep.db");
+  const day = 24 * 60 * MIN;
+  const now = T + 90 * day;
+  const first = openDb(ledger);
+  recorder(first, now - 31 * day).records.onTurn(mark("s1", "start", now - 31 * day));
+  first.close(); // the engine stops. The turn ends two days later, and the engine starts a month after it began.
+
+  const db = openDb(ledger);
+  // main.ts's order at startup: the upkeep first, then the logs are read.
+  assert.equal(tidyLedger(db, now).turns, 0);
+  assert.equal(lastTurn(db, "claude:s1")?.ended, null, "still there for its end to find");
+  recorder(db, now).records.onTurn(mark("s1", "end", now - 29 * day, "finished"));
+  const turn = lastTurn(db, "claude:s1");
+  assert.deepEqual([turn?.startedAt, turn?.endedAt, turn?.ended], [now - 31 * day, now - 29 * day, "finished"]);
+  assert.equal(tidyLedger(db, now).turns, 0, "ended inside the 30 days: kept");
+  assert.equal(tidyLedger(db, now + 2 * day).turns, 1, "and gone 30 days after its end");
+  db.close();
+});
 
 test("turnsBetween gives every turn that overlaps a time range, the open one included, from the ledger alone", () => {
   const db = openDb(":memory:");
@@ -1123,7 +1713,7 @@ test("turn records expire with file-change records, 30 days after they end, and 
   const day = 24 * 60 * MIN;
   const add = db.prepare("INSERT INTO turn_records (session, started_at, ended_at, ended, closed_by) VALUES (?, ?, ?, ?, ?)");
   add.run("claude:old", now - 40 * day, now - 40 * day + 1000, "finished", "log");
-  add.run("claude:old-open", now - 40 * day, null, null, null); // never ended: by its start
+  add.run("claude:old-open", now - 40 * day, null, null, null); // never ended: not the upkeep's to drop
   add.run("claude:edge", now - TURN_CHANGES_KEEP_MS - 1, now - TURN_CHANGES_KEEP_MS + 1, "finished", "log"); // ended inside the window
   add.run("claude:new", now - 2 * day, now - 2 * day + 1000, "interrupted", "evidence");
   add.run("claude:new-open", now - 2 * day, null, null, null);
@@ -1133,10 +1723,10 @@ test("turn records expire with file-change records, 30 days after they end, and 
   );
 
   const tidied = tidyLedger(db, now);
-  assert.deepEqual([tidied.removed, tidied.turns], [1, 2]);
+  assert.deepEqual([tidied.removed, tidied.turns], [1, 1]);
   assert.deepEqual(
     rows(db).map((r) => r.session),
-    ["claude:edge", "claude:new", "claude:new-open"],
+    ["claude:old-open", "claude:edge", "claude:new", "claude:new-open"],
   );
   assert.equal(tidyLedger(db, now).turns, 0);
 
@@ -1162,13 +1752,26 @@ test("turn records expire with file-change records, 30 days after they end, and 
       .map((r) => r.started_at),
     [now - 35 * day],
   );
-  // A turn from long ago that its log never ended is left to the upkeep: nothing is concluded about it now.
+  // A turn from long ago that its log never ended is dropped, not concluded about: by the recorder, once the
+  // log is read to its end and holds no end for it. The upkeep leaves open turns alone.
   records.onTurn(mark("dangling", "start", now - 45 * day));
+  records.onTurn(mark("alive", "start", now - 45 * day));
+  logged(db, "dangling", "alive");
   says.set("claude:dangling", "gone");
+  says.set("claude:alive", "busy");
   clock.t = now + MIN;
-  await records.reconcile();
+  assert.equal(tidyLedger(db, now).turns, 0);
   assert.deepEqual(await records.reconcile(), []);
-  assert.equal(lastTurn(db, "claude:dangling")?.ended, null);
-  assert.equal(tidyLedger(db, now).turns, 1);
+  assert.equal(lastTurn(db, "claude:dangling")?.ended, null, "one look is not enough");
+  assert.deepEqual(await records.reconcile(), [], "dropped, not closed: no ending is claimed for it");
   assert.equal(lastTurn(db, "claude:dangling"), null);
+  assert.equal(lastTurn(db, "claude:alive")?.ended, null, "a session still working keeps its turn, however old");
+  assert.equal(lastTurn(db, "claude:old-open")?.ended, null, "and one whose log isn't known to be read stays");
+  // A turn past its keeping whose log is gone altogether has nothing left to wait for.
+  db.prepare("INSERT INTO files (path, agent, offset, size, mtime) VALUES (?, 'claude', 9, 9, 1)").run(join(root, "deleted.jsonl"));
+  db.prepare("UPDATE sessions SET file = ? WHERE key = 'claude:alive'").run(join(root, "deleted.jsonl"));
+  says.set("claude:alive", "gone");
+  await records.reconcile();
+  await records.reconcile();
+  assert.equal(lastTurn(db, "claude:alive"), null);
 });

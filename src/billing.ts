@@ -475,7 +475,15 @@ export class Billing {
       >[];
       for (const t of pending) this.monitor(meter, t.id, t.source, provider, true);
     }
-    const run = async <T>(session: string, op: Operation, dispatch: (id?: string) => T | Promise<T>, deny: (reason: string) => T): Promise<T> => {
+    // `lastLook` is the caller's final check. It is asked after everything this guard waits for and before the guard
+    // reserves anything, with nothing awaited from there to `dispatch`: a refusal there leaves nothing reserved.
+    const run = async <T>(
+      session: string,
+      op: Operation,
+      dispatch: (id?: string) => T | Promise<T>,
+      deny: (reason: string) => T,
+      lastLook?: () => string | undefined,
+    ): Promise<T> => {
       const unavailable = "Billing ledger unavailable. No turn was dispatched.";
       if (!localOnly && i.billing?.providerManaged === true && (op === "delivery" || op === "reply") && this.providerReady(provider, i.billing)) {
         let reason: string | undefined;
@@ -495,6 +503,8 @@ export class Billing {
       }
       if (localOnly && proof?.source !== "local") proof = undefined;
       if (!proof || !paid(proof.source)) {
+        const stopped = lastLook?.();
+        if (stopped) return deny(stopped);
         let reason: string | undefined;
         try {
           reason = this.refuse(provider, op, proof as Proof | undefined);
@@ -505,6 +515,8 @@ export class Billing {
       }
       const source = proof.source;
       const start = usable(meter) && meter.sources.includes(source) ? await readMeter(meter, id, source) : undefined;
+      const stopped = lastLook?.();
+      if (stopped) return deny(stopped);
       let reason: string | undefined;
       try {
         reason = this.reserve(provider, i.id, op, id, proof as Paid, meter, start);
@@ -563,13 +575,9 @@ export class Billing {
             run<import("./messaging/integration.ts").DispatchResult>(
               session,
               "delivery",
-              (id) => {
-                // Everything this guard waits for is over: the caller's last look comes now, right before the handoff.
-                const stopped = opts.lastLook?.();
-                if (stopped) return { state: "refused", reason: stopped };
-                return delivery.dispatch(session, message, id ? { ...opts, billingId: id } : opts);
-              },
+              (id) => delivery.dispatch(session, message, id ? { ...opts, billingId: id } : opts),
               (reason) => ({ state: "refused", reason }),
+              opts.lastLook,
             ),
         },
       }),
