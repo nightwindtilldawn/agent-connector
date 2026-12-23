@@ -875,12 +875,12 @@ export class WorkClaims {
       );
       const me = { session, integration: caller.integration };
       // The leader's view: null for every caller but the session whose designation leads this project's run.
-      const run = this.runLedBy(grants, project, settings);
-      const oversees = run && this.overseer(caller, project, run);
+      const led = this.runLedBy(grants, project, settings);
+      const oversees = led && this.overseer(caller, project, led);
       // The run's leader isn't told which session worked on a task it could review. For it this goes by what is
       // recorded alone, so that while its placement or the project's identity can't be read the name stays hidden:
       // it could review the task again a moment later.
-      const unnamed = run
+      const unnamed = led
         ? new Set(visible.filter((t) => reviewable.has(t.id) || reviews.some((d) => this.delegation(t.id)?.scope === d.scope)).map((t) => t.id))
         : reviewable;
       const overseenTasks = new Set<string>();
@@ -932,7 +932,7 @@ export class WorkClaims {
               ? { offer: { id: offer.id, from: offer.maker, expiresAt: iso(offer.expires_at as number) } }
               : { reservedForAnotherSession: true as const })),
           ...(reviewing && claim && this.reviewableBy(me, project, t, claim)),
-          ...(run && overseen && { overseen: this.overseenTask(run.id, t, claim, hideHolder, inView) }),
+          ...(led && overseen && { overseen: this.overseenTask(led.id, t, claim, hideHolder, inView) }),
         };
       });
       const mode = this.settings(project).mode;
