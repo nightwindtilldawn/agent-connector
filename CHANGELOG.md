@@ -21,8 +21,7 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 - A review helper for the first supervised Grok trial, `experiments/grok-acp/review-trial.mjs`, and the
   trial folder's start script as a template. The helper shows the sign-in's account without any token,
   runs the build's own measurement, asks the reviewer for each of the five decisions and imports them
-  only after the reviewer types RECORD. It writes no verdict of its own.
-
+  only after the reviewer types RECORD. It writes no verdict of its own. `experiments/grok-acp/cleanup-account.ps1` retires the trial account afterwards from an administrator window: it ends that account's processes, removes the trial's sign-in file, marks the run closed, replaces the password with a random value that is never shown, and disables the account.
 - **MCP readiness at session startup.** The relay now tells the engine, unasked, how far its client's MCP startup
   got (started, initialized, tools listed, closed) and repeats it every 30 seconds. No agent is prompted and no
   tool is called. The engine ties a report to a session only through that agent's own identity check, so a
