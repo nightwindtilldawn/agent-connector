@@ -1659,11 +1659,14 @@ const locked = (file: string) => {
   return release;
 };
 
-/** A working tree linked to `repo`, as `git worktree add` leaves it, and the two files that say which repository it is of. */
+/** A repository, by what git itself needs of one, and a working tree linked to it, as `git worktree add` leaves it. */
 function worktree(repo: string, at: string, name: string) {
+  for (const part of ["objects", "refs"]) folder(join(repo, ".git", part));
+  writeFileSync(join(root, repo, ".git", "HEAD"), "ref: refs/heads/main\n");
   const own = folder(join(repo, ".git", "worktrees", name));
   const linked = folder(at);
   writeFileSync(join(own, "commondir"), "../..\n");
+  writeFileSync(join(own, "gitdir"), `${join(linked, ".git")}\n`);
   writeFileSync(join(linked, ".git"), `gitdir: ${own}\n`);
   return { folder: linked, pointer: join(linked, ".git"), commondir: join(own, "commondir") };
 }
@@ -1732,6 +1735,47 @@ test("a worktree whose git files can't be read while its client starts is never 
       if (state === "paused") assert.deepEqual([next.state, next.reason], ["denied", TEAM_REFUSALS.runPaused], said);
       else assert.deepEqual([next.state, s.runs.run(run.id)!.turnsUsed], ["queued", 1], said);
     }
+});
+
+// Round 6: a file can be read and still say nothing. What each can hold: test/git-project.test.ts.
+test("nor past it, or past a used-up limit, by a worktree whose git files can be read but make no sense", async () => {
+  const broken = [
+    ["commondir", "empty", () => ""],
+    ["commondir", "blank", () => " \n"],
+    ["commondir", "cut off", () => ".."],
+    ["pointer", "cut off at the repository", (text: string) => `${text.slice(0, text.indexOf("worktrees") - 1)}\n`],
+    ["pointer", "empty", () => ""],
+  ] as const;
+  for (const [which, said, content] of broken) {
+    const s = linkedRepo();
+    const run = await s.startedHere(1);
+    const file = s.w1[which];
+    const text = readFileSync(file, "utf8");
+    // Paused between the reservation and the handoff.
+    const g = gate();
+    s.beta.state.preparing = g.promise;
+    const sending = s.send(s.R1, s.toW1, "allowed while the files were whole");
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(s.runs.run(run.id)!.turnsUsed, 1, said);
+    s.runs.pause(run.id);
+    writeFileSync(file, content(text));
+    g.open();
+    const stopped = await sending;
+    assert.deepEqual([stopped.state, stopped.reason, s.beta.dispatched.length], ["failed", TEAM_REFUSALS.unplaced, 0], `${which} ${said}`);
+    assert.deepEqual([s.runs.run(run.id)!.turnsUsed, Object.values(s.turns())], [0, ["returned"]], `${which} ${said}`);
+    // The limit used up: the owner's page names the repository's run, and nothing passes it as another project's.
+    s.beta.state.preparing = null;
+    writeFileSync(file, text);
+    s.runs.resume(run.id);
+    assert.equal((await s.send(s.R1, s.toW1, "the only turn")).state, "queued", said);
+    const full = await s.send(s.R1, s.toW1, "whole files, no turn left");
+    assert.deepEqual([full.state, full.reason], ["denied", TEAM_REFUSALS.turnLimit], said);
+    writeFileSync(file, content(text));
+    const past = await s.send(s.R1, s.toW1, "no turn left, and the files make no sense");
+    assert.deepEqual([past.state, past.reason], ["denied", TEAM_REFUSALS.unplaced], `${which} ${said}`);
+    assert.deepEqual([s.beta.dispatched.length, s.runs.run(run.id)!.turnsUsed], [1, 1], `${which} ${said}`);
+    writeFileSync(file, text);
+  }
 });
 
 test("nor is a delivery decided while they can't be read: not by messaging's memory, not as the enclosing project's, and with a run open anywhere", async () => {
@@ -1837,7 +1881,8 @@ test("one answer for the Team rules' question of where a folder is: its project,
 
 /**
  * What `main` did (commit 4a9d09b, its own src/, the same real files really locked) with worktrees whose git files
- * can't be read. Some of it isn't what the Team rules would do; with no run open it is not theirs to change.
+ * can't be read, or say nothing. Some of it isn't what the Team rules would do; with no run open it is not theirs to
+ * change.
  */
 const UNREADABLE_BEFORE_TEAM = {
   out: [
@@ -1848,10 +1893,12 @@ const UNREADABLE_BEFORE_TEAM = {
     ["nested, unreadable", "queued", null],
     ["unreadable since the decision", "queued", null],
     ["its repository unreadable", "denied", "That session isn't one this session can reach."],
+    ["its repository blank", "denied", "That session isn't one this session can reach."],
   ],
-  events: ["accepted", "queued", "accepted", "queued", "denied", "denied", "accepted", "queued", "accepted", "queued", "denied"],
+  events: ["accepted", "queued", "accepted", "queued", "denied", "denied", "accepted", "queued", "accepted", "queued", "denied", "denied"],
   dispatched: ["w1", "w1", "w2", "w1"],
   audit: [
+    ["send", "denied", "project-authorization: This project isn't allowed to message the recipient's project."],
     ["send", "denied", "project-authorization: This project isn't allowed to message the recipient's project."],
     ["send", "accepted", null],
     ["send", "accepted", null],
@@ -1871,8 +1918,8 @@ test("with Team off, or on and no run, a project that can't be read is decided e
       else s.claims.setSettings(s.project, { team: "off" });
     }
     let asked = 0;
-    const strict = s.projects.contactPlacement.bind(s.projects);
-    s.projects.contactPlacement = (f) => (asked++, strict(f));
+    const reading = s.projects.projectNow.bind(s.projects);
+    s.projects.projectNow = (f) => (asked++, reading(f));
     const out: unknown[] = [];
     const note = (what: string, r: { state: string; reason?: string }) => out.push([what, r.state, r.reason ?? null]);
     note("read", await s.send(s.R1, s.toW1, "1"));
@@ -1902,6 +1949,9 @@ test("with Team off, or on and no run, a project that can't be read is decided e
     release = locked(s.w1.commondir);
     note("its repository unreadable", await s.send(s.R1, s.toW1, "7"));
     release();
+    s.forget();
+    writeFileSync(s.w1.commondir, "");
+    note("its repository blank", await s.send(s.R1, s.toW1, "8"));
     const audit = s.messenger.audit
       .recent(50)
       .filter((e) => !e.action.startsWith("work-"))
