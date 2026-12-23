@@ -2237,7 +2237,7 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
           position INTEGER NOT NULL CHECK (position >= 0), -- its place in the plan's order, which offers follow
           revision INTEGER NOT NULL CHECK (revision >= 1), -- the task's revision the owner approved
           agent TEXT, reviewer TEXT,
-          review_cutoff INTEGER, -- when the owner last changed or cleared the reviewer; no earlier verdict counts
+          review_cutoff INTEGER, -- work_events.seq of the owner's last change of the reviewer; no earlier verdict counts
           needs_owner TEXT NOT NULL DEFAULT '[]' CHECK (json_type(needs_owner) = 'array'),
           created_at INTEGER NOT NULL,
           UNIQUE (run, key), UNIQUE (run, position)
@@ -2253,10 +2253,15 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
           WHEN NEW.revision IS NOT OLD.revision AND NOT EXISTS (SELECT 1 FROM work_tasks t, team_runs r WHERE t.id IS NEW.task AND r.id IS NEW.run
             AND r.state <> 'ended' AND t.revision IS NEW.revision AND json_extract(t.body, '$.project') IS r.project)
           BEGIN SELECT RAISE(ABORT, 'A run''s task is approved at the revision the task has now, in the run''s own project, while the run hasn''t ended.'); END;
+        -- The review cutoff is a place in the ledger's ordered sequence of working-state events, never a time: the
+        -- number of an event written about this task. It only moves forward, and never back to none.
         CREATE TRIGGER team_run_tasks_cutoff BEFORE UPDATE OF review_cutoff ON team_run_tasks
           WHEN NEW.review_cutoff IS NOT OLD.review_cutoff
-            AND (NEW.review_cutoff IS NULL OR (OLD.review_cutoff IS NOT NULL AND NEW.review_cutoff <= OLD.review_cutoff))
-          BEGIN SELECT RAISE(ABORT, 'A run''s task''s review cutoff only moves forward.'); END;
+            AND (NEW.review_cutoff IS NULL OR (OLD.review_cutoff IS NOT NULL AND NEW.review_cutoff <= OLD.review_cutoff)
+              OR NOT EXISTS (SELECT 1 FROM work_events e WHERE e.seq IS NEW.review_cutoff AND e.task IS NEW.task))
+          BEGIN SELECT RAISE(ABORT, 'A run''s task''s review cutoff is the number of an event about the task, and only moves forward.'); END;
+        CREATE TRIGGER team_run_tasks_cutoff_new BEFORE INSERT ON team_run_tasks WHEN NEW.review_cutoff IS NOT NULL
+          BEGIN SELECT RAISE(ABORT, 'A run''s task starts with no review cutoff.'); END;
         CREATE TRIGGER team_run_tasks_fixed BEFORE UPDATE OF task, run, key, position, created_at ON team_run_tasks
           BEGIN SELECT RAISE(ABORT, 'A run''s task stays with its run.'); END;
         CREATE TRIGGER team_run_tasks_kept BEFORE DELETE ON team_run_tasks
@@ -2270,14 +2275,17 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
         CREATE TRIGGER team_pause_kept BEFORE DELETE ON team_pause
           BEGIN SELECT RAISE(ABORT, 'The pause record is kept.'); END;
 
-        -- One row per delivery that used a turn of a run, keyed by the messaging journal's id for that message, so
-        -- reserving, giving back and a restart each count once. The run's count follows these rows in the same
-        -- statement: a turn is never reserved for a run that isn't running, while everything is paused, or past the
-        -- limit (the count's own CHECK), and it is given back only from reserved.
+        -- One row per delivery and run it used a turn of, keyed by the messaging journal's id for that message, so
+        -- reserving, giving back and a restart each count once. A delivery has one row, except one whose run ended
+        -- and was replaced while it waited for its handoff: it reserves a turn of the run that exists then as well.
+        -- The run's count follows these rows in the same statement: a turn is never reserved for a run that isn't
+        -- running, while everything is paused, or past the limit (the count's own CHECK), and it is given back only
+        -- from reserved.
         CREATE TABLE team_turns (
-          message TEXT PRIMARY KEY, run TEXT NOT NULL,
+          message TEXT NOT NULL, run TEXT NOT NULL,
           state TEXT NOT NULL CHECK (state IN ('reserved', 'used', 'uncertain', 'returned')),
           reserved_at INTEGER NOT NULL, settled_at INTEGER,
+          PRIMARY KEY (message, run),
           CHECK ((state = 'reserved') = (settled_at IS NULL))
         ) WITHOUT ROWID;
         CREATE INDEX team_turns_run ON team_turns(run, state);

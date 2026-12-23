@@ -86,7 +86,7 @@ A run is the owner's goal for one project (`src/team-runs.ts`, migration 40). On
   - After an edit the owner approves the task as it stands, naming the revision they read. A revision that isn't the task's current one is refused, so an edit made since is never approved unseen.
   - A task transferred to another project is no longer one of the run's tasks. It can't be approved back while it is there, and storage refuses the write too.
   - Completing a task inside the run is not an edit: the completing transaction calls `taskCompleted`, which records the revision it produced and ends the run when that was the last task.
-  - **Named sessions.** A run's task can name the session to do it and the session to review it. The owner names another, or none, with `set-agent` and `set-reviewer`. Changing or clearing the reviewer records the time as the task's review cutoff in the same transaction. The cutoff only moves forward. These end no claim, offer or review themselves: a later milestone's part runs inside the same transaction (`agentChanged`, `reviewerChanged`).
+  - **Named sessions.** A run's task can name the session to do it and the session to review it. The owner names another, or none, with `set-agent` and `set-reviewer`. Changing or clearing the reviewer writes a working-state event about the task (`work_events`) and records that event's number as the task's review cutoff, in the same transaction. The cutoff is a place in the ledger's sequence of events, never a time, and only moves forward. These end no claim, offer or review themselves: a later milestone's part runs inside the same transaction (`agentChanged`, `reviewerChanged`).
   - `runTaskOf` answers the named sessions, the approved revision, the review cutoff and why the task needs the owner in one read.
   - A task done any other way (the owner's own edit, or in another project) doesn't complete the run until the owner approves it as it stands.
 
@@ -111,8 +111,12 @@ A run is the owner's goal for one project (`src/team-runs.ts`, migration 40). On
 - A held delivery is refused with the reason. Nothing is queued to send later.
 - The owner's own messages work. No running turn is stopped, and what it records still counts. Stop stays where the agent supports it.
 - A held message the owner approves while paused stays held, with the pause as its reason. It is sent when the owner approves it after resuming.
-- **A pause set after a turn was reserved.** The engine looks again right before it hands a message to the recipient's client. If a pause was set since, the message is not handed over: it is recorded as failed with the pause as its reason, and its turn is given back. Once the handoff has begun it finishes, and its turn stays used.
-- **The last look comes after the billing check.** A delivery can wait for its billing check before the handoff. The look is repeated after that wait, as the last thing before the client's own delivery is called (`lastLook` in `Delivery.dispatch`). Any delivery that wraps another and waits must do the same.
+- **The last look decides by what stands now.** The engine looks again right before it hands a message to the recipient's client. It reads Pause all, the run in the recipient's project as it is then (whichever run that is), its pause and its limit.
+  - If a pause was set since, the message is not handed over: it is recorded as failed with the pause as its reason, and its turn is given back.
+  - If a run was started or replaced since, the message reserves a turn of the run that exists now, or is refused at that run's limit. A turn it held of the earlier run is settled the same way as the new one.
+  - Once the handoff has begun it finishes, and its turn stays used.
+- **The last look comes after the billing check.** A delivery can wait for its billing check before the handoff. The look is repeated after that wait and before billing reserves anything, with nothing awaited from there to the client's own delivery (`lastLook` in `Delivery.dispatch`). A message stopped there leaves no money reserved. Any delivery that wraps another and waits must do the same.
+- **Not re-checked at the last look:** the recipient's access. A recipient revoked between the decision and the handoff still receives that one message, as before Team.
 
 With no run and nothing paused, the engine reads two rows per delivery and writes nothing: every delivery is decided and journaled as before.
 
