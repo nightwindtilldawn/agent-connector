@@ -1127,7 +1127,7 @@ test("the last look decides by the run as it is now: one started, paused or repl
   {
     const { s, hold } = waiting();
     s.claims.setSettings(s.ids.P1, { mode: "ask", team: "ask" });
-    const leader = (await s.claims.designate(s.ids.P1, "alpha:a1", "leader")).designation;
+    const leader = (await s.claims.designate(s.ids.P1, "alpha:a1", "leader-2")).designation;
     const open = hold();
     const sending = s.send(A2, toB2, "allowed before any run");
     await tick();
@@ -1143,7 +1143,7 @@ test("the last look decides by the run as it is now: one started, paused or repl
   {
     const { s, hold } = waiting();
     s.claims.setSettings(s.ids.P1, { mode: "ask", team: "ask" });
-    const leader = (await s.claims.designate(s.ids.P1, "alpha:a1", "leader")).designation;
+    const leader = (await s.claims.designate(s.ids.P1, "alpha:a1", "leader-2")).designation;
     const open = hold();
     const sending = s.send(A2, toB2, "allowed before any run");
     await tick();
@@ -1193,7 +1193,7 @@ test("the last look decides by the run as it is now: one started, paused or repl
   {
     const s = setup();
     s.claims.setSettings(s.ids.P1, { mode: "ask", team: "ask" });
-    const leader = (await s.claims.designate(s.ids.P1, "alpha:a1", "leader")).designation;
+    const leader = (await s.claims.designate(s.ids.P1, "alpha:a1", "leader-2")).designation;
     let run: { id: string } | undefined;
     s.messenger.on("message", (e: MessageEvent) => {
       if (e.type !== "accepted" || run) return;
