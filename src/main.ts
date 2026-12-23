@@ -425,12 +425,17 @@ function begin() {
     },
   });
   const turnChanges = new TurnChanges(db, engine, config.dataDir);
-  const turnMoved = (move: TurnMove) =>
-    move.endedAt === null ? turnChanges.begin(move.session, move.startedAt) : turnChanges.end(move.session, move.startedAt, move.endedAt);
+  const turnMoved = (move: TurnMove) => {
+    if (move.endedAt === null) turnChanges.begin(move.session, move.startedAt);
+    else if (move.endedAt === move.startedAt) turnChanges.drop(move.session, move.startedAt);
+    else turnChanges.end(move.session, move.startedAt, move.endedAt);
+  };
   engine.on("turn", (e) => {
     // Inside the engine's read of a log: a failure here must not stop the log from being read.
     try {
-      for (const move of turnRecords.onTurn(e)) turnMoved(move);
+      // A mark with no time of its own is not a record's to place: the tracker takes it as it always has.
+      if (e.at === undefined) turnChanges.onTurn(e);
+      else for (const move of turnRecords.onTurn(e)) turnMoved(move);
     } catch (error) {
       logOnce("turns:record", "[turns] couldn't record a turn mark", error);
     }
