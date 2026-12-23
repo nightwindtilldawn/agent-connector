@@ -218,6 +218,19 @@ export class Projects {
     }
   }
 
+  /**
+   * The id of the project a folder is in now, for the Team rules (docs/adr/0007-team-coordination-loop.md): null when
+   * there is no folder or it is in no project, undefined when that couldn't be read. "Couldn't be read" is never "no
+   * project", nor the project around it: an unreadable or broken boundary (a linked worktree's .git file, or what it
+   * points to) answers undefined, where `place` looks further up. Read now: `place`'s short memory isn't used or changed.
+   * A caller must decide what undefined means for it, and not by treating it as null.
+   */
+  projectNow(folder: string | null): string | null | undefined {
+    if (!folder) return null;
+    const placed = this.contactPlacement(folder);
+    return placed ? (placed.project?.id ?? null) : undefined;
+  }
+
   /** Common metadata for an ordinary repository or a submodule with a gitdir file. */
   commonDirectory(root: string): string | null {
     try {
