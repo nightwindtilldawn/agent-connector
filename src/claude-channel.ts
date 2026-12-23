@@ -76,6 +76,22 @@ export class ClaudeChannel {
     return out;
   }
 
+  /**
+   * What a session's plugin last wrote of it: when it checked in, and with which process, or when it said the session
+   * ended. Undefined when it wrote nothing that can be read.
+   */
+  lastCheckIn(sessionId: string): { at: number; pid?: number } | { ended: number } | undefined {
+    if (!validId(sessionId)) return undefined;
+    try {
+      const v = JSON.parse(readFileSync(join(this.dir, "sessions", `${sessionId}.json`), "utf8"));
+      if (typeof v.ended === "number") return { ended: v.ended };
+      if (typeof v.at !== "number") return undefined;
+      return { at: v.at, ...(Number.isSafeInteger(v.host) && v.host > 0 && { pid: v.host }) };
+    } catch {
+      return undefined;
+    }
+  }
+
   canReach(id: string, now = Date.now()) {
     return this.reachable(now).has(id);
   }
