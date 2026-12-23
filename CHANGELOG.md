@@ -18,6 +18,10 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Added
 
+- A review helper for the first supervised Grok trial, `experiments/grok-acp/review-trial.mjs`, and the
+  trial folder's start script as a template. The helper shows the sign-in's account without any token,
+  runs the build's own measurement, asks the reviewer for each of the five decisions and imports them
+  only after the reviewer types RECORD. It writes no verdict of its own. `experiments/grok-acp/cleanup-account.ps1` retires the trial account afterwards from an administrator window, in the order of the trial guide's cleanup checklist. It first matches the machine, SID, name, profile and exclusive trial use and changes nothing on a mismatch or a failed inspection. Then it disables the account, replaces the password with a random value that is never shown, ends that account's processes, waits for zero logon sessions, zero processes and an unloaded profile, removes the trial's sign-in file and marks the run closed. A reading that fails stays unknown and keeps the result incomplete: it is never taken as absent, zero or unloaded, and a process whose owner Windows will not tell is reported, not assumed to be someone else's. The closed mark counts only when this run wrote it and read the same contents back. `-CheckOnly` looks without changing anything. Its tests, `experiments/grok-acp/cleanup-account.test.ps1`, run in CI through `test/grok-trial-cleanup.test.ts`. `experiments/grok-acp/inspect-signin-file.ps1` is a read-only check for when the sign-in file could not be removed: it shows the file's owner, permissions, attributes and whether another program holds it open, and never its contents or size. Its tests check from the syntax tree that it only reads and prints.
 - **MCP readiness at session startup.** The relay now tells the engine, unasked, how far its client's MCP startup
   got (started, initialized, tools listed, closed) and repeats it every 30 seconds. No agent is prompted and no
   tool is called. The engine ties a report to a session only through that agent's own identity check, so a
