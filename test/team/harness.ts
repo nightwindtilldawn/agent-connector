@@ -17,7 +17,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { mock } from "node:test";
 import { appBearer } from "../../app/engine.mjs";
-import type { TeamPlan, TeamRun, TeamRunTask } from "../../src/api-types.ts";
+import type { TeamPlan, TeamRun, TeamRunTask, TeamTaskView } from "../../src/api-types.ts";
 import { Billing } from "../../src/billing.ts";
 import { composeEngine, type EngineParts as ComposedParts, watchTurns } from "../../src/compose.ts";
 import { Integrations } from "../../src/messaging/integration.ts";
@@ -51,6 +51,9 @@ export interface EngineParts extends ComposedParts {
   server: Server;
   port: number;
 }
+
+/** A run as the owner's page is given it. */
+export type ShownRun = TeamRun & { tasks: TeamRunTask[]; work: TeamTaskView[]; leaderLacks: string[] };
 
 export interface OwnerAction {
   phase: "setup" | "run";
@@ -222,13 +225,17 @@ export class Harness {
     if (this.ownsRoot) rmSync(this.root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 
-  /** The engine reads what the agents' logs gained, and measures the turns that ended (main.ts does this every 2 s). */
+  /**
+   * The engine reads what the agents' logs gained, and measures the turns that ended (main.ts does this every 2 s).
+   * What that lets the engine do by itself for a run's tasks is waited for, not called: it starts it.
+   */
   async read() {
     const parts = this.current;
     if (!parts) return;
     parts.engine.discover();
     parts.engine.poll();
     await parts.turns.turnChanges.settled();
+    await parts.workClaims.teamSettled();
   }
 
   /** One pass of what src/main.ts runs on timers: logs read, deliveries settled, housekeeping. */
@@ -242,6 +249,7 @@ export class Harness {
       await parts.messenger.followPulls();
       await parts.sweep();
       await parts.turns.reconcile();
+      await parts.workClaims.teamSettled();
     } finally {
       this.ticking = false;
     }
@@ -397,8 +405,14 @@ export class Owner {
     return (await this.ws("start-run", "runs", { action: "start", project, goal, leader, turnLimit })).result;
   }
 
-  async runs(project: string): Promise<Array<TeamRun & { tasks: TeamRunTask[]; leaderLacks: string[] }>> {
-    return (await this.read(`/api/v1/working-state/runs?project=${encodeURIComponent(project)}`)).runs;
+  /** The project's runs, newest first, each with its tasks and where each stands with the engine (`work`). */
+  async runs(project: string): Promise<ShownRun[]> {
+    return (await this.runsPage(project)).runs;
+  }
+
+  /** The same with whether everything is paused: all the page is given. */
+  runsPage(project: string): Promise<{ pausedAll: { paused: boolean; at: number }; runs: ShownRun[] }> {
+    return this.read(`/api/v1/working-state/runs?project=${encodeURIComponent(project)}`);
   }
 
   /** A run's plans, newest first, and the card of the one that waits for the owner, if one does. */
@@ -409,6 +423,46 @@ export class Owner {
   /** Approves exactly the revision the owner was shown. */
   async approvePlan(shown: TeamPlan): Promise<TeamPlan> {
     return (await this.ws("approve-plan", "plans", { action: "approve", plan: shown.id, revision: shown.revision })).result;
+  }
+
+  /** The app's messaging policy: whether agents may message each other, and whether a first contact asks the owner. */
+  messagingPolicy(change: Record<string, unknown>) {
+    return this.act("messaging-policy", "PUT", "/api/v1/policy", change);
+  }
+
+  private run(action: string, body: Record<string, unknown>) {
+    return this.ws(action, "runs", { action, ...body }).then((r) => r.result);
+  }
+
+  pauseRun(run: string) {
+    return this.run("pause", { run });
+  }
+
+  resumeRun(run: string) {
+    return this.run("resume", { run });
+  }
+
+  pauseAll() {
+    return this.run("pause-all", {});
+  }
+
+  resumeAll() {
+    return this.run("resume-all", {});
+  }
+
+  /** Sets a run's turn limit. */
+  limitRun(run: string, turnLimit: number) {
+    return this.run("limit", { run, turnLimit });
+  }
+
+  /** Offers a run's task again, after the engine's one offer or its claim ended without completing it. */
+  offerAgain(task: string) {
+    return this.run("offer-again", { task });
+  }
+
+  /** Clears what marked a run's task as needing the owner, as the page showed it. */
+  clearMark(shown: TeamTaskView) {
+    return this.run("clear-mark", { task: shown.task, mark: shown.mark });
   }
 
   /** The owner's own words to a session, through the composer's route. They start a turn of that session. */

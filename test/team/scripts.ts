@@ -1,7 +1,7 @@
 // The roles a test agent can play (test/team/agents.ts): leader, worker and reviewer, each a small script. A script
 // starts every turn by calling list_tasks and acts only on what its own view shows, as a real agent is told to. It
 // keeps nothing between turns: what it did before is read back from the view and from its own folder.
-import type { PlanProposal } from "../../src/api-types.ts";
+import type { PlanProposal, WaitingLoop } from "../../src/api-types.ts";
 import type { LeaderRunView } from "../../src/team-plans.ts";
 import type { AgentDesignation, AgentTask } from "../../src/working-claims.ts";
 import type { Script, TurnContext } from "./agents.ts";
@@ -13,6 +13,8 @@ interface Listed {
   tasks: AgentTask[];
   /** Only for the session that leads the project's run: the owner's goal, and whether the run needs a plan. */
   run?: LeaderRunView;
+  /** Only for that session, when there are any: the run's sessions that wait on each other. */
+  waitingLoops?: WaitingLoop[];
 }
 
 /** The caller's view, or null when the engine didn't answer (the turn then has nothing to act on). */
@@ -38,7 +40,7 @@ export interface WorkerOptions {
   claimsReady?: boolean;
   /** Tasks whose first attempt leaves out the last criterion, so a careful reviewer sends it back once. By id, or by key in a plan. */
   sloppyFirst?: readonly string[];
-  /** Tasks it reports as blocked on another task instead of doing, by id or key. */
+  /** Tasks it first reports as blocked on another task, by id or key. Woken again, it does them. */
   blockedOn?: Readonly<Record<string, string>>;
   /** Extra files it changes while doing a task, by id or key: for a task whose changes need the owner. */
   alsoChanges?: Readonly<Record<string, readonly string[]>>;
@@ -54,9 +56,9 @@ export function worker(options: WorkerOptions = {}): Script {
   return async (turn) => {
     const view = await listed(turn);
     if (!view) return;
-    const work = async (task: AgentTask, claim: string) => {
+    const work = async (task: AgentTask, claim: string, reportedBlocked = false) => {
       const waitsOn = told(options.blockedOn, task);
-      if (waitsOn) {
+      if (waitsOn && !reportedBlocked) {
         const blockedOn = view.tasks.find((t) => isTask(t, waitsOn))?.id ?? waitsOn;
         await turn.call("report_progress", { claim, progress: "blocked", blocker: "Waits on another task.", blockedOn });
         return;
@@ -87,7 +89,7 @@ export function worker(options: WorkerOptions = {}): Script {
       const claim = task.claim && "id" in task.claim ? task.claim : null;
       if (claim) {
         const proposal = claim.proposal;
-        if (!proposal) await work(task, claim.id);
+        if (!proposal) await work(task, claim.id, claim.progress === "blocked");
         else if (proposal.verdicts.at(-1)?.verdict === "changes-requested") await work(task, claim.id);
         continue;
       }
@@ -136,29 +138,32 @@ export function reviewer(): Script {
 }
 
 /**
- * What a leader tells propose_plan: the run it answers and the designation it leads it under, both from its own
- * view, and the plan. The one place that knows the tool's arguments. It gives those the tool says it takes.
+ * What a leader tells propose_plan: the run it answers and the designation it leads it under, both as its own view of
+ * the run names them, and the plan. The one place that knows the tool's arguments.
  */
-async function proposal(turn: TurnContext, run: LeaderRunView, designations: readonly AgentDesignation[], plan: PlanProposal) {
-  const leads = designations.find((d) => d.actions.some((a) => a.action === "propose" && a.usable));
-  const takes = await turn.takes("propose_plan");
-  return Object.fromEntries(
-    Object.entries({ run: run.id, designation: leads?.id, plan }).filter(([name, value]) => value !== undefined && takes.includes(name)),
-  );
-}
+const proposal = (run: LeaderRunView, plan: PlanProposal) => ({ run: run.id, designation: run.designation, plan });
 
 /**
  * A leader. While its view shows a run that needs a plan, it proposes the one it makes of the owner's goal, once a
- * turn. Everything after the owner's approval (offers, wake-ups, completion) is the engine's own work under
+ * turn. When its view shows sessions of the run waiting on each other, it writes to each of them to go on. Everything
+ * else after the owner's approval (offers, wake-ups, completion) is the engine's own work under
  * docs/adr/0007-team-coordination-loop.md, so its other turns only read.
  */
 export function leader(options: { plan: (goal: string) => PlanProposal }): Script {
   return async (turn) => {
     const view = await listed(turn);
-    if (!view?.run?.needsPlan) return;
-    await turn.call("propose_plan", await proposal(turn, view.run, view.designations, options.plan(view.run.goal)));
+    if (view?.run?.needsPlan) await turn.call("propose_plan", proposal(view.run, options.plan(view.run.goal)));
+    for (const { session, task } of (view?.waitingLoops ?? []).flatMap((loop) => loop.steps))
+      if (session) await turn.call("send_message", { to: session, text: `You and another session wait on each other. Go on with ${task} without waiting.` });
   };
 }
+
+/** A session that writes the same words to each of these sessions, once a turn, and keeps what it was answered. */
+export const courier =
+  (to: readonly string[], answers: Array<{ state: string; reason?: string }>): Script =>
+  async (turn) => {
+    for (const session of to) answers.push((await turn.call("send_message", { to: session, text: "Please look at your tasks." })).result);
+  };
 
 /** A session that only looks: one list_tasks a turn. */
 export const onlooker: Script = async (turn) => {

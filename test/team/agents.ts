@@ -55,10 +55,13 @@ export interface TestAgentSpec {
   billing?: "included" | "unknown";
 }
 
-/** What woke a turn. A script may count and name these, and never acts on their text. */
+/**
+ * What woke a turn. A script may count and name these, and never acts on their text. "nudge" is the test itself, in
+ * the place of a wake-up the engine doesn't send yet (test/team/nudges.ts): no engine and no owner is behind it.
+ */
 export interface Arrival {
   id: string;
-  via: "delivery" | "owner";
+  via: "delivery" | "owner" | "nudge";
   text: string;
 }
 
@@ -237,6 +240,26 @@ export class TestAgents {
     return [...this.sessions.keys()];
   }
 
+  /** Whether a session is in a turn now. */
+  inTurn(key: string): boolean {
+    return this.session(key).running;
+  }
+
+  /** Whether another session is in a turn now in the folder this one works in. */
+  folderBusy(key: string): boolean {
+    const { workspace } = this.session(key);
+    return [...this.sessions.values()].some((s) => s.key !== key && s.running && s.workspace === workspace);
+  }
+
+  /** Queues a turn of an open session with nothing behind it but the test. False for a closed one: nothing opens it. */
+  nudge(key: string, id: string): boolean {
+    const s = this.session(key);
+    if (!s.open) return false;
+    s.inbox.push({ id, via: "nudge", text: "" });
+    this.enqueue(s);
+    return true;
+  }
+
   /** The turns waiting to run, by session key, in order. */
   queued(): readonly string[] {
     return this.queue;
@@ -265,9 +288,12 @@ export class TestAgents {
     this.onQueued?.();
   }
 
-  /** Runs queued turns one at a time, in order, until none is queued. Returns how many ran. */
-  async run(): Promise<number> {
-    if (this.running) return 0;
+  /**
+   * Runs queued turns one at a time, in order, until none is queued. Returns how many ran. `inside`: called from
+   * inside a running turn (a fault), so that two sessions are at work at once; otherwise a second call does nothing.
+   */
+  async run({ inside = false }: { inside?: boolean } = {}): Promise<number> {
+    if (this.running !== inside) return 0;
     this.running = true;
     let ran = 0;
     try {
@@ -278,7 +304,7 @@ export class TestAgents {
         ran++;
       }
     } finally {
-      this.running = false;
+      this.running = inside;
     }
     return ran;
   }
