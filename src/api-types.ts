@@ -1546,10 +1546,11 @@ export interface TeamRun {
 
 /**
  * Why one of a run's tasks waits for the owner's own confirmation: the plan marked it, the owner marked it, a
- * holder's turn changed something that always needs the owner, those changes couldn't be assessed, or two proposals
- * in a row on one claim were sent back. Stored with the task, and cleared only by the owner.
+ * holder's turn changed something that always needs the owner, those changes couldn't be assessed, two proposals
+ * in a row on one claim were sent back, or its offer couldn't be made to the session the plan names (nobody can claim
+ * it until the owner offers or releases it). Stored with the task, and cleared only by the owner.
  */
-export const NEEDS_OWNER_REASONS = ["plan", "owner", "sensitive-change", "unassessed", "disagreement"] as const;
+export const NEEDS_OWNER_REASONS = ["plan", "owner", "sensitive-change", "unassessed", "disagreement", "unassignable"] as const;
 export type NeedsOwnerReason = (typeof NEEDS_OWNER_REASONS)[number];
 
 /** One task of a run: created by the run's approved plan. The Team rules apply to these tasks and no others. */

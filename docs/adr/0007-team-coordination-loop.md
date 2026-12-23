@@ -18,7 +18,7 @@ A rule below applies to a task only when all of these hold, each read inside the
 
 1. the project's `team` setting is not `off`;
 2. the task is one of a run's tasks: it was created by the plan the owner approved for that run, in the task's own project;
-3. the task is at the revision the owner approved. The run records that revision when the plan's approval creates the task. A later edit of the task, by anyone, takes it out of the Team rules until the owner approves the task as it now stands, which is one action on the page and records the new revision;
+3. the task is at the revision the owner approved. The run records that revision when the plan's approval creates the task. A later edit of the task, by anyone, takes it out of the Team rules until the owner approves the task as it now stands, which is one action on the page and records the new revision. Completing a task inside the run is not such an edit: the completing transaction records the revision it produces, and a done task stays one of the run's tasks;
 4. that run has not ended.
 
 Any other task, in any project, is decided by the rules of 12 December, whoever offered or claimed it. So are a run's tasks once the run ends or the setting returns to `off`.
@@ -75,7 +75,8 @@ Turn records are not a Team rule. They describe turns whatever the setting, hold
 
 ## Assignment and completion
 
-- **Offers.** For each Ready task of an approved plan that names a session, and that is still at its approved revision, the engine makes one offer to that session, recorded as made for the plan. It passes the checks the owner's own offer passes. The engine makes it once: an offer that is declined, expires or ends is shown to the leader and the owner, and is not made again.
+- **Offers.** For each task of an approved plan that names a session, and that is still at its approved revision, the engine makes one offer to that session, recorded as made for the plan. It passes the checks the owner's own offer passes. The engine makes it once: an offer that is declined, expires or ends is shown to the leader and the owner, and is not made again.
+- **The offer is made in the transaction that makes the task Ready:** the plan's approval, for a task with nothing to wait for, and the transaction that completes its last unfinished dependency, for the others. No moment exists in which the task is Ready and unreserved, so no other session's claim can take it first, under Allow or otherwise. If the offer can't be made then (the named session isn't listed, or its access is revoked), the task is held for the owner in that same transaction and nobody can claim it until the owner offers it or releases it.
 - **Accepting.** `claim_task` naming such an offer creates the claim at once, with no card, under Ask as well as Allow and at any identity trust, for the offered session only. The claim records `plan-offer` as its authorization, and stands as an owner-approved claim does, after the run ends too. Agent claims Off still refuses it.
   - **What this trusts.** The owner's approval of a plan that names the session stands in place of that session's card. For a session at routing trust the engine cross-checks the session id its client asserts and can't prove which thread of that client called. So another thread of the same client could accept in its name, which a card would not have stopped either. The plan's card says which named sessions are at routing trust before the owner approves.
 - **Completing.** The engine confirms a pending proposal when all of these hold in one transaction:
@@ -128,6 +129,8 @@ A new action, `oversee`, needs corroborated identity. It is used only under the 
   - When the outstanding one settles, the waiting one is checked like any other. A cause the recipient's own `list_tasks` call has shown since it arose is dropped: the recipient has seen it.
 - **Sent at most once.** The send, its turn reservation and the journal entry are one transaction, before delivery. An engine that stops after that leaves the wake-up uncertain. An uncertain wake-up is never sent again by the engine: it is shown to the owner.
 - **Checked again right before sending:** pause, the turn limit, billing, the recipient's access, and each cause by itself (the offer pending, the proposal reviewable, the designation live). A cause that went away is dropped from the list and the rest stay. The wake-up is sent for the causes that still stand, and cancelled only when none remain. So an offer withdrawn while its worker was busy never takes another offer's wake-up with it.
+- **A leader's cause stands by itself.** "Finished" stands while the run hasn't ended, its leader designation is live and the leader hasn't read its tasks since. It doesn't depend on the finished task's revision, which completing has advanced.
+- **A run that ends sends nothing more.** Its waiting wake-ups are cancelled, the leader's included: when the last task completes, the page tells the owner, and no turn is spent telling the leader.
 - **A closed session is not opened.** The wake-up waits and the page offers Open. A busy session is woken when its turn ends.
 - **Subscription Only.** Where billing would refuse a provider's deliveries, the owner is told before the run starts, and wake-ups to that provider wait with that reason.
 
@@ -136,7 +139,6 @@ A new action, `oversee`, needs corroborated identity. It is used only under the 
 | If the engine stops | Then |
 |---|---|
 | During a plan's approval | Nothing was created: approval is one transaction |
-| After approval, before offers | Offers are made from records on the next pass, once per task |
 | After a send was allowed, before the result | The wake-up is uncertain, its turn stays used, and the owner sees it |
 | After an approving verdict, before the change assessment | The proposal stays pending. It completes on the pass that finds the assessment, with every condition read again |
 | While paused | Still paused |
