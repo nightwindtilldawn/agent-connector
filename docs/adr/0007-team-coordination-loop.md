@@ -40,7 +40,7 @@ Everything else in the two increments is unchanged, including for these tasks: o
 | Record | Holds | Written from |
 |---|---|---|
 | Run | Project, leader, goal, state, turn limit, turns used | M2 |
-| Run task | Run, task, the task's revision the owner approved, the sessions the plan named for it, and why it needs the owner, if it does | M2 (the table), M4 (its rows) |
+| Run task | Run, task, the task's revision the owner approved, the sessions named for it, its review cutoff, and why it needs the owner, if it does | M2 (the table), M4 (its rows) |
 | Plan | Run, revision, state, workstream, proposed tasks, and after approval the tasks created | M4 |
 | Wake-up | Run, recipient, reason, state, message id | M6 |
 | Turn record | Session, start, end, how it ended, every task claim the session held during it, branch, commit | M1 |
@@ -83,14 +83,18 @@ Turn records are not a Team rule. They describe turns whatever the setting, hold
 - **Accepting.** `claim_task` naming such an offer creates the claim at once, with no card, under Ask as well as Allow and at any identity trust, for the offered session only. The claim records `plan-offer` as its authorization, and stands as an owner-approved claim does, after the run ends too. Agent claims Off still refuses it.
   - **What this trusts.** The owner's approval of a plan that names the session stands in place of that session's card. For a session at routing trust the engine cross-checks the session id its client asserts and can't prove which thread of that client called. So another thread of the same client could accept in its name, which a card would not have stopped either. The plan's card says which named sessions are at routing trust before the owner approves.
 - **A proposal on a task that names a reviewer is reserved for that reviewer.** While the Team rules apply to the task, only the named session can take its proposals for review with `review_task`. Any other session is answered as it is today for a proposal it may not review, and learns nothing more. The owner can name another reviewer for the task, or none, on the page.
-  - **Naming another reviewer ends the earlier one's part, in that transaction.** An active review of the task by any session other than the newly named one ends, as a review the owner ends does today. No verdict given before the change satisfies completion by the rule: condition 5 below reads only verdicts by the reviewer the task names now, given since it was named. The earlier verdicts stay in the history and the owner sees them. If the proposal is still pending, it is ready for review by the new reviewer, which is a cause for it.
+  - **Changing the reviewer starts the review over, in that transaction.** This holds whether the owner names another session or clears the name. The run's task records the time of the change as its review cutoff, and the cutoff only ever moves forward.
+    - An active review of the task by any session other than a newly named one ends, as a review the owner ends does today.
+    - No verdict given before the cutoff satisfies completion by the rule, whoever gave it and whatever the task names later. Condition 5 below reads only verdicts given after the cutoff. Earlier verdicts stay in the history and the owner sees them.
+    - A proposal's limit on verdicts counts only verdicts given after the cutoff, so a reviewer named after an earlier one used the limit can still review.
+    - If the proposal is still pending, it is ready for review by a newly named reviewer, which is a cause for it.
 - A task that names no reviewer is reviewed as today, by any session whose designation allows it, and the engine wakes nobody for it.
 - **Completing.** The engine confirms a pending proposal when all of these hold in one transaction:
   1. the four conditions above;
   2. the proposal is pending, its claim live, and the proposal made for the task's approved revision;
   3. every dependency is done;
   4. the proposal carries a completion report that marks every criterion `met`, each with its evidence. A criterion reported `not-applicable` is for the owner to judge: the rule completes nothing, and the owner confirms or declines as today;
-  5. every check the owner's own confirmation makes under `owner-after-review` holds now: among the verdicts that count under the project's trust setting, and for a task that names a reviewer only those by that reviewer since it was named, the latest is `approved`; that reviewer's session and integration are not revoked; and that reviewer is still separate from every holder under the project's separation setting;
+  5. every check the owner's own confirmation makes under `owner-after-review` holds now: among the verdicts that count under the project's trust setting and were given after the task's review cutoff, and for a task that names a reviewer only those by that reviewer, the latest is `approved`; that reviewer's session and integration are not revoked; and that reviewer is still separate from every holder under the project's separation setting;
   6. the task is not marked as needing the owner;
   7. the change assessment for the task is complete and found nothing that needs the owner (below).
 
