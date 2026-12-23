@@ -166,10 +166,14 @@ test("with nothing built on it, a project set to ask is decided exactly as one l
   const ask = await through("ask");
   assert.deepEqual(ask, off);
   assert.deepEqual([off.cards, off.claims], [1, 0]);
-  // No tool's answer, argument or description shows or takes the setting.
+  // No tool's answer or argument shows or takes the setting.
   assert.ok(Array.isArray(ask.listed.tasks) && ask.listed.tasks.length === 1, "list_tasks answered with the task");
   for (const text of [JSON.stringify(ask.listed), JSON.stringify(ask.claimed), JSON.stringify(ask.declared.map((d) => d.inputSchema))])
     assert.ok(!/"team"/i.test(text), "no tool carries a team field");
+  // And nothing a client is told about a tool mentions Team, whatever the setting: nothing is built for an agent yet.
+  for (const d of ask.declared)
+    for (const text of [d.name, d.description, d.guidance ?? "", JSON.stringify(d.inputSchema)])
+      assert.ok(!/\bteams?\b|wake-?ups?\b|propose_plan|\bturn limit/i.test(text), `${d.name} says nothing about Team`);
 });
 
 test("upgrading a ledger from before Team keeps every project's settings and triggers, and reads each as off", () => {

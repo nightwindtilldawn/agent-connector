@@ -92,9 +92,10 @@ Turn records are not a Team rule. They describe turns whatever the setting, hold
   - by the plan, for a task its leader or the owner marked. A leader can set it and can't clear it;
   - when a holder's turn changed a file that concerns migrations, billing, authorization or a release, or deleted a file;
   - when the changes of a holder's turn can't be assessed;
-  - when two proposals in a row on one claim each got `changes-requested`. The mark is written in the second verdict's transaction, so a later approval by any reviewer completes nothing.
+  - when two proposals in a row on one claim were each sent back by a verdict that counts under the project's trust setting. The mark is written in the second such verdict's transaction, so a later approval by any reviewer completes nothing.
+- **Only a counting verdict has a Team consequence.** A verdict that doesn't count under the project's trust setting is advisory, as today: the worker reads it in its own view. It completes nothing, marks nothing, wakes nobody and stops nothing. So a reviewer at routing trust can't halt a run, or spend its turns, in a project that hasn't chosen to count such reviews.
 - **The change assessment.** It covers every turn of the holder's session from the claim's start to the moment of deciding, so a change made after the proposal counts too. It is complete when each of those turns has ended and has its measured file-change record. While a turn is open or its record isn't written yet, the proposal waits: an approving verdict is recorded and completes nothing until the record arrives. The task is marked as needing the owner when a turn's changes weren't or can't be measured fully (no baseline, a late baseline, an engine that wasn't running, changes in a shared folder that aren't attributed to it), and when the proposal was made outside any recorded turn, as for an agent whose log marks no turns.
-- **Changes requested** leaves the claim with the same worker, who is woken. After the second in a row the engine sends nothing more for that task.
+- **Changes requested,** by a counting verdict, leaves the claim with the same worker, who is woken. After the second in a row the engine sends nothing more for that task.
 - **A routing-level reviewer's verdict counts only where the owner opted the project in** (D8b, unchanged).
 
 ## The leader's view
@@ -114,15 +115,15 @@ A new action, `oversee`, needs corroborated identity. It is used only under the 
 | The run started and needs a plan | The leader |
 | Task offered | The named worker |
 | Work ready for review | The reviewer the plan names |
-| Changes requested | The worker |
+| Changes requested, by a counting verdict | The worker |
 | Blocked, finished or plan decided | The leader, in one grouped wake-up (60 seconds by default) |
 | Progress note | Nobody |
 
 - **A wake-up is a short fixed message** with its id and "call `list_tasks`". It never carries an agent's words, a task's text or the goal. The recipient reads its work through its own view.
 - **It is a message from Agent Connector itself,** sent through the messenger's journal, guards and limits and the billing gate. No gate is skipped.
-- **At most one outstanding per recipient.** Later events for that session join it.
+- **At most one waiting per recipient, and it keeps a list of its causes.** Each cause is one event with the record it is about: this offer, this proposal, this plan. A later event for that session joins the waiting wake-up as another cause. One that arrives after the send was allowed starts a new wake-up.
 - **Sent at most once.** The send, its turn reservation and the journal entry are one transaction, before delivery. An engine that stops after that leaves the wake-up uncertain. An uncertain wake-up is never sent again by the engine: it is shown to the owner.
-- **Checked again right before sending:** pause, the turn limit, billing, the recipient's access and that its cause still stands (the offer pending, the proposal reviewable, the designation live). A cause that went away cancels it.
+- **Checked again right before sending:** pause, the turn limit, billing, the recipient's access, and each cause by itself (the offer pending, the proposal reviewable, the designation live). A cause that went away is dropped from the list and the rest stay. The wake-up is sent for the causes that still stand, and cancelled only when none remain. So an offer withdrawn while its worker was busy never takes another offer's wake-up with it.
 - **A closed session is not opened.** The wake-up waits and the page offers Open. A busy session is woken when its turn ends.
 - **Subscription Only.** Where billing would refuse a provider's deliveries, the owner is told before the run starts, and wake-ups to that provider wait with that reason.
 

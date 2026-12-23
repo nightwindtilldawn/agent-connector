@@ -1616,14 +1616,28 @@ export interface TeamPlan {
   decidedAt: number | null;
 }
 
-export const WAKE_REASONS = ["plan-requested", "task-offered", "review-ready", "changes-requested", "leader-digest"] as const;
+/**
+ * What a wake-up can be for. The first is for a run's leader when it needs a plan. The next three are for the worker
+ * or the reviewer a task names. The last three are gathered for the leader.
+ */
+export const WAKE_REASONS = ["plan-requested", "task-offered", "review-ready", "changes-requested", "task-blocked", "task-done", "plan-decided"] as const;
 export type WakeReason = (typeof WAKE_REASONS)[number];
+
+/** One event a wake-up stands for, with the record it is about. Each is checked by itself before the send. */
+export interface WakeCause {
+  reason: WakeReason;
+  /** The id of the offer, proposal, claim, plan or run it is about. */
+  subject: string;
+  /** The task it concerns, or null for a plan or a run. */
+  task: string | null;
+  at: number;
+}
 /**
  * `waiting`: not sent yet, with why in `hold` when something holds it. `sending`: the send was allowed and its turn
  * reserved; an engine that stops here leaves it `uncertain`. `sent`: the recipient's client took it. `answered`: the
  * recipient read its tasks afterwards. `unanswered`: it didn't, in time. `uncertain`: it may or may not have arrived,
- * and is never sent again by the engine. `refused`: it definitely did not arrive. `cancelled`: its cause went away
- * before it was sent.
+ * and is never sent again by the engine. `refused`: it definitely did not arrive. `cancelled`: every one of its causes
+ * went away before it was sent.
  */
 export const WAKE_STATES = ["waiting", "sending", "sent", "answered", "unanswered", "uncertain", "refused", "cancelled"] as const;
 export type WakeState = (typeof WAKE_STATES)[number];
@@ -1637,13 +1651,15 @@ export interface TeamWake {
   run: string;
   /** The session woken, as "<agent>:<session id>". */
   recipient: string;
-  reason: WakeReason;
+  /**
+   * The events it stands for, oldest first. While it waits, a later event for the same recipient joins the list, and
+   * one that no longer stands leaves it. It is cancelled only when none remain.
+   */
+  causes: WakeCause[];
   state: WakeState;
   hold: WakeHold | null;
   /** The messaging journal's id for it, once a send was allowed. */
   messageId: string | null;
-  /** How many events it stands for: one, or every event gathered for the leader. */
-  events: number;
   createdAt: number;
   sentAt: number | null;
   settledAt: number | null;
