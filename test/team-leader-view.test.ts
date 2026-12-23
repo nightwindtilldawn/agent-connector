@@ -668,6 +668,40 @@ test("a task edited after its approval leaves the view until the owner approves 
   assert.ok(s.listed(s.caller("lead"), "a").overseen);
 });
 
+test("a run's task edited since its approval shows the leader nothing of the work on it, though it stays reserved as one of the run's tasks", async () => {
+  const s = setup();
+  s.open();
+  s.tasks("a", "b");
+  s.run(await s.designate("lead", TEAM_LEADER), "a", "b");
+  s.edit("a", { objective: "Do a, and more." });
+  // The restriction still holds for the edited task: that lookup answers at any revision, and isn't this view's.
+  assert.equal(runTaskOf(s.db, "a")?.approved, false);
+  // The edited task is worked on before the owner approves it as it stands, by a session waiting on the other's.
+  const a = s.claim("w1", "a");
+  const b = s.claim("w2", "b");
+  s.report("w1", { claim: a, note: "On the edited task.", progress: "blocked", blocker: "Waiting.", blockedOn: "b" });
+  s.report("w2", { claim: b, progress: "blocked", blocker: "Waiting too.", blockedOn: "a" });
+  const before = await s.listTasks(s.caller("lead"));
+  assert.deepEqual(
+    before.tasks.map((t) => [t.id, t.overseen?.holder]),
+    [
+      ["a", undefined],
+      ["b", "claude:w2"],
+    ],
+  );
+  assert.equal(before.tasks.find((t) => t.id === "a")?.overseen, undefined);
+  assert.equal("waitingLoops" in before, false, "a loop through a task the leader isn't shown isn't shown either");
+  assert.ok(!/claude:w1|On the edited task/.test(JSON.stringify(before)));
+  // Approved as it stands, it is shown, and so is the loop.
+  s.runs.approveTask("a", s.ws.task("a")!.revision);
+  const after = await s.listTasks(s.caller("lead"));
+  assert.deepEqual(
+    after.tasks.map((t) => t.overseen?.holder),
+    ["claude:w1", "claude:w2"],
+  );
+  assert.equal((after.waitingLoops as WaitingLoop[]).length, 1);
+});
+
 test("a replaced leader loses the view and the new leader gains it; a run with no leader gives it to nobody", async () => {
   const s = setup();
   s.open();

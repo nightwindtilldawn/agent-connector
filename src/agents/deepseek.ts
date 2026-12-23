@@ -29,6 +29,20 @@ export function words(content: unknown): string {
 
 const at = (v: unknown) => (typeof v === "number" ? v : typeof v === "string" ? Date.parse(v) || undefined : undefined);
 
+/**
+ * The name of the turn a line's number stands for: the number itself. The numbers go up through a session. One that
+ * isn't above all before it is used again, for a turn of its own (a session taken back to an earlier turn, or a turn
+ * begun afresh after a crash), so that turn's name has its time too. The same start written twice is one turn's.
+ */
+function turnName(s: Record<string, any>, kind: string, n: number, time: number): string {
+  const last = s.turn;
+  if (kind === "turn/start" && !(last?.n === n && last.open && time - last.at < 2000))
+    s.turn = { n, at: time, open: true, top: Math.max(n, last?.top ?? n), name: last && n <= last.top ? `${n}@${time}` : String(n) };
+  if (s.turn?.n !== n) return String(n);
+  if (kind === "turn/end") s.turn.open = false;
+  return s.turn.name;
+}
+
 export const deepseek: Agent = {
   id: "deepseek",
   name: "DeepSeek Harness",
@@ -68,12 +82,15 @@ export const deepseek: Agent = {
     if (s.seed === Infinity && s.seedMarker !== undefined && time >= (s.createdAt ?? Infinity)) s.seed = s.seedMarker;
     if (seq < (s.seed === Infinity ? Number.MAX_SAFE_INTEGER : (s.seed ?? 0))) return; // the parent's history
 
-    if (kind !== "session/title") sink.session({ sessionId: s.id, at: time });
-    if (kind === "turn/start") sink.turn?.({ sessionId: s.id, phase: "start", at: time });
+    // Each line names the file: a session has two while its compressed copy stands beside its log.
+    if (kind !== "session/title") sink.session({ sessionId: s.id, file: line.path, at: time });
+    // The Harness numbers a session's turns, and an end carries its own turn's number.
+    const turn = typeof d.turn === "number" ? { turn: turnName(s, kind, d.turn, time) } : {};
+    if (kind === "turn/start") sink.turn?.({ sessionId: s.id, phase: "start", at: time, ...turn });
     // A turn's end gives its reason. "completed" is a turn that ran to its end, the one reason seen in the
     // Harness's logs so far. Any other, or none, says only that the turn ended.
     else if (kind === "turn/end")
-      sink.turn?.({ sessionId: s.id, phase: "end", at: time, ...(d.reason?.kind === "completed" && { ended: "finished" as const }) });
+      sink.turn?.({ sessionId: s.id, phase: "end", at: time, ...(d.reason?.kind === "completed" && { ended: "finished" as const }), ...turn });
     if (kind === "session/title" && typeof d.title === "string") {
       const title = titleFrom(d.title);
       if (title) sink.session({ sessionId: s.id, title: { text: title, rank: 1 } });
