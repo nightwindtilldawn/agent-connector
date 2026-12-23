@@ -166,6 +166,38 @@ app
       await openTeam();
     };
 
+    // ---- the keyboard's parts ----
+    const keyed = async (on) => {
+      if (!on) return w.webContents.debugger.detach();
+      w.webContents.debugger.attach("1.3");
+      await w.webContents.debugger.sendCommand("Emulation.setFocusEmulationEnabled", { enabled: true });
+    };
+    const key = async (keyCode, modifiers = []) => {
+      w.webContents.sendInputEvent({ type: "keyDown", keyCode, modifiers });
+      // Enter activates a button or a disclosure on its character, as a keyboard sends it.
+      if (keyCode === "Return") w.webContents.sendInputEvent({ type: "char", keyCode: "\r", modifiers });
+      w.webContents.sendInputEvent({ type: "keyUp", keyCode, modifiers });
+      await sleep(60);
+    };
+    /** Tab from the page's first button to its end: each control named here is reached, and every one shows a focus outline. */
+    const walk = async (wanted) => {
+      await run(`document.querySelector(".team button").focus(); void 0`);
+      const seen = [];
+      let unringed = 0;
+      for (let i = 0; i < 120; i++) {
+        const at = await run(`(() => { const el = document.activeElement; if (!el || !el.closest(".team")) return null;
+          const s = getComputedStyle(el); const label = el.id && document.querySelector('label[for="' + el.id + '"]');
+          return { name: (el.getAttribute("aria-label") || label?.textContent || el.textContent || el.tagName).trim().slice(0, 60), ring: s.outlineStyle !== "none" && parseFloat(s.outlineWidth) > 0 }; })()`);
+        if (!at) break;
+        seen.push(at.name);
+        if (!at.ring) unringed++;
+        await key("Tab");
+      }
+      for (const name of wanted) if (!seen.some((s) => s.startsWith(name))) failures.push(`Keyboard: Tab never reached "${name}" (reached: ${seen.join(" | ")})`);
+      if (unringed) failures.push(`Keyboard: ${unringed} focused controls showed no focus outline`);
+      return seen;
+    };
+
     // ---- Team off ----
     if (ONLY.includes("off")) {
       /** The same pages in each build: the project, its details with every part opened but the policies, and the plan. */
@@ -337,7 +369,10 @@ app
       await click(button("Save as the next revision", ".team"), "Save as the next revision");
       await wait(says("Approve revision 4 of the plan?", ".team-main"), "the revision in the existing workstream");
       await click(button("Approve", ".team-main"), "Approve");
-      await wait(says("1 task is ready to start"), "the approved plan's tasks");
+      // The engine offers the first task by itself: nobody is told to start it.
+      await tab("Tasks and rubrics");
+      await wait(says("Offered", ".team-tasks"), "the approved plan's first task, offered");
+      await tab("Conversation");
 
       await ask({ step: "work" });
       await wait(says("Changed after approval"), "the work under way");
@@ -353,7 +388,9 @@ app
       if (ONLY.includes("keys")) await keyboard();
 
       await ask({ step: "fixed" });
-      await wait(says("A reviewer approved it. Completing it is yours."), "the approved work");
+      // A turn of its worker didn't finish and what it changed wasn't measured, so the review doesn't complete it.
+      await wait(says("A reviewer approved it."), "the approved work");
+      await wait(says("What a turn of Codex · Auth changed wasn't measured.", ".team-side"), "why it is the owner's");
       await click(button("Pause this run", ".team"), "Pause this run");
       await wait(says("This run is paused"), "the paused run");
       await click(button("Resume this run", ".team"), "Resume this run");
@@ -391,37 +428,95 @@ app
       console.log("Team page: Team on, a leader, a run, an edited plan, its approval, a pause, a new leader and a stop were all pressed in the page.");
     }
 
+    // ---- what the engine does with a run's tasks by itself, and what it leaves to the owner ----
+    if (ONLY.includes("work")) {
+      await open({ web: "this" });
+      await ask({ step: "rules-run" });
+      await load("", "light");
+      await openTeam();
+      const card = (title) => `[...document.querySelectorAll(".team-side .ui-card")].find((c) => c.textContent.includes(${JSON.stringify(title)}))`;
+      const inCard = (title, text) => `[...(${card(title)}?.querySelectorAll("button") ?? [])].find((b) => b.textContent.trim() === ${JSON.stringify(text)} && !b.disabled)`;
+      const state = (title) => `[...document.querySelectorAll(".team-task")].find((t) => t.querySelector(".team-task-title").textContent.includes(${JSON.stringify(title)}))?.querySelector(".ui-badge").textContent`;
+      await wait(says("A wake-up may not have arrived"), "the uncertain wake-up under Needs you");
+      const shown = { sessions: "Yours to confirm", form: "Sent back twice", reset: "Done, after its review", hint: "In review", tablet: "Couldn't be offered", texts: "Nobody is acting on it", mail: "Offer declined" };
+      const titles = { sessions: "Keep people signed in", form: "Shorten the sign-in form", reset: "Fix the reset email bug", hint: "strong password", tablet: "tablet layout", texts: "Translate the new texts", mail: "in the person's language" };
+      await tab("Tasks and rubrics");
+      for (const [key, label] of Object.entries(shown)) if ((await run(state(titles[key]))) !== label) failures.push(`${titles[key]} reads "${await run(state(titles[key]))}", not "${label}"`);
+      for (const text of ["db/migrations/0007_sessions.sql (migrations)", "src/mail/links.ts", "Gathering events for the leader"]) if (!(await run(says(text)))) failures.push(`The page doesn't show "${text}"`);
+      await real("yours");
+      await real("yours-tasks", async () => {
+        await tab("Tasks and rubrics");
+        await run(`for (const d of document.querySelectorAll(".team-task")) d.open = true; void 0`);
+      });
+      await tab("Tasks and rubrics");
+
+      // Every control that settles something is reached with Tab.
+      await keyed(true);
+      await walk(["Offer it again", "Confirm it's done", "Let its review complete it", "Decline it", "Let them go on", "Open its worker's conversation", "Accept the change", "Dismiss, and wake it again if needed", "Open its conversation", "View task and rubric", "Open in Plan"]);
+      await keyed(false);
+
+      // What can't be taken back is asked first, and Cancel does nothing.
+      await click(inCard(titles.sessions, "Decline it"), "Decline it");
+      await wait(`${card(titles.sessions)}.querySelector(".ui-confirm")`, "the question before declining");
+      await shot("real-yours-decline-light-1440");
+      await click(inCard(titles.sessions, "Cancel"), "Cancel");
+      // Each is settled by its own card's control, and the card goes.
+      const settles = async (title, text, then) => {
+        await click(inCard(title, text), `${text}, for ${title}`);
+        await wait(`!(${card(title)})`, `the card of ${title} gone`);
+        if (then) await wait(`${state(title)} === ${JSON.stringify(then)}`, `${title} as ${then}`);
+      };
+      await settles("A wake-up may not have arrived", "Dismiss, and wake it again if needed");
+      await settles(titles.sessions, "Confirm it's done", "Done");
+      await settles(titles.form, "Let them go on", "Changes requested");
+      await settles(titles.reset, "Accept the change", "Done, after its review");
+      await settles(titles.mail, "Offer it again", "Offered");
+      await ask({ step: "held-by-billing" });
+      await wait(says("Billing holds some agents"), "what billing holds");
+      await wait(says("Billing would refuse it", ".team-run"), "the wake-up billing holds");
+      await real("settled");
+
+      await ask({ step: "hidden-run" });
+      await wait(says("The leader can't propose a plan"), "the run whose workstream is hidden");
+      await real("hidden");
+      await click(button("Show Login fixes to agents", ".team-side"), "Show Login fixes to agents");
+      await wait(`!${says("The leader can't propose a plan")}`, "the workstream shown again");
+      await wait(says("This run needs a plan"), "the leader asked for a plan");
+
+      // Agent messaging off, the app's default: said while a run is open and before one starts, and turned on in Settings only.
+      await ask({ step: "messaging-off" });
+      await wait(card("Agent messaging is off"), "agent messaging off under Needs you");
+      await real("messaging-off");
+      await click(button("Stop run", ".team"), "Stop run");
+      await click(`[...document.querySelectorAll(".team .ui-confirm button")].find((b) => b.textContent.trim() === "Stop run")`, "Stop run, confirmed");
+      const before = `[...document.querySelectorAll(".team-run .ui-notice")].find((n) => n.textContent.includes("Agent messaging is off"))`;
+      await wait(before, "agent messaging off, before a run starts");
+      await run(`${before}.scrollIntoView({ block: "center" }); void 0`);
+      await real("messaging-off-start");
+      await click(button("Open Messaging settings", ".team-run"), "Open Messaging settings");
+      await wait(`document.querySelector("#ms-enabled")`, "Settings, at Messaging");
+      if (await run(`document.querySelector('[role=switch][aria-labelledby="ms-enabled"]').getAttribute("aria-checked") === "true"`)) failures.push("Opening Settings turned agent messaging on");
+      await sleep(200);
+      await shot("real-messaging-settings-light-1440", false);
+      await click(`document.querySelector('[role=switch][aria-labelledby="ms-enabled"]')`, "the setting");
+      await wait(`!${before}`, "the notice gone once agent messaging is on");
+      // The button at the foot of the sidebar names no part of Settings: it opens on one all the same.
+      await load("", "light");
+      await click(`document.querySelector('button[aria-label="Settings and theme"]')`, "Settings and theme");
+      await wait(`document.querySelector("#settings-panel")`, "Settings, by the button in the sidebar");
+      if (!(await run(`document.querySelector("#settings-panel").childElementCount > 0 && Boolean(document.querySelector('.settings-panel[aria-labelledby="settings-tab-general"]'))`))) failures.push("Settings and theme opens Settings with nothing in it");
+      console.log("Team page: a dismissed wake-up, a confirmed task, a settled disagreement, an accepted late change, a second offer, a hidden workstream and agent messaging were all pressed in the page.");
+    }
+
     // ---- the keyboard, on the engine's own data ----
     async function keyboard() {
       w.setSize(1440, HEIGHT);
       await load("", "light");
       await openTeam();
-      w.webContents.debugger.attach("1.3");
-      await w.webContents.debugger.sendCommand("Emulation.setFocusEmulationEnabled", { enabled: true });
-      const key = async (keyCode, modifiers = []) => {
-        w.webContents.sendInputEvent({ type: "keyDown", keyCode, modifiers });
-        // Enter activates a button or a disclosure on its character, as a keyboard sends it.
-        if (keyCode === "Return") w.webContents.sendInputEvent({ type: "char", keyCode: "\r", modifiers });
-        w.webContents.sendInputEvent({ type: "keyUp", keyCode, modifiers });
-        await sleep(60);
-      };
-      await run(`document.querySelector(".team button").focus(); void 0`);
-      const seen = [];
-      let unringed = 0;
-      for (let i = 0; i < 80; i++) {
-        const at = await run(`(() => { const el = document.activeElement; if (!el || !el.closest(".team")) return null;
-          const s = getComputedStyle(el); const label = el.id && document.querySelector('label[for="' + el.id + '"]');
-          return { name: (el.getAttribute("aria-label") || label?.textContent || el.textContent || el.tagName).trim().slice(0, 60), ring: s.outlineStyle !== "none" && parseFloat(s.outlineWidth) > 0 }; })()`);
-        if (!at) break;
-        seen.push(at.name);
-        if (!at.ring) unringed++;
-        await key("Tab");
-      }
+      await keyed(true);
       // "Make leader" and "Set limit" are disabled until the choice or the number changes, so Tab passes them by.
       const wanted = ["Pause all", "All workstreams", "Change leader", "What leaders can read", "Conversation", "View rubric", "Findings", "Reply in the leader's conversation"];
-      for (const name of [...wanted, "Approve as it now stands", "View task and rubric", "Open in Plan", "Turn limit", "Pause this run", "Stop run", "Not in this version yet"])
-        if (!seen.some((s) => s.startsWith(name))) failures.push(`Keyboard: Tab never reached "${name}" (reached: ${seen.join(" | ")})`);
-      if (unringed) failures.push(`Keyboard: ${unringed} focused controls showed no focus outline`);
+      const seen = await walk([...wanted, "Approve as it now stands", "View task and rubric", "Turn limit", "Pause this run", "Stop run", "Wake-ups"]);
       // Arrow keys move the workstream filter, and the heading follows.
       const heading = (text) => `document.querySelector(".team-main-head h2").textContent === ${JSON.stringify(text)}`;
       await run(`document.querySelector(".team-streams [role=radio][aria-checked=true]").focus(); void 0`);
@@ -464,7 +559,7 @@ app
       w.setSize(1440, HEIGHT);
       await load("", "light");
       await openTeam();
-      w.webContents.debugger.detach();
+      await keyed(false);
       console.log(`Team page: Tab reached ${seen.length} controls, each with a focus outline; arrows, Enter and Escape work.`);
     }
 

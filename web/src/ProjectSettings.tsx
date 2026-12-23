@@ -98,6 +98,7 @@ export function ProjectSettings({
   const offers = offersSupported(board);
   const reviews = reviewsSupported(board);
   const returning = offersEffect(board, id);
+  const onlyYou = (settings?.team ?? "off") === "off" ? "Only you confirm completion" : "Outside a team run, only you confirm completion";
   const required = settings?.acceptance === "owner-after-review";
   const shortPath = id.replace(/^.+([\\/][^\\/]+[\\/][^\\/]+)$/, "…$1");
   return (
@@ -137,10 +138,13 @@ export function ProjectSettings({
         {mode === "off" ? (
           <small>Agent claims are Off. Policies stay saved. In Edit policies, set Ask or Allow to change the rest.</small>
         ) : reviews && required ? (
-          <small>Only you confirm completion. A proposal needs an approving review that counts.</small>
+          <small>{`${onlyYou}. A proposal needs an approving review that counts.`}</small>
         ) : reviews ? (
-          <small>Reviews advise you. Only you confirm completion.</small>
+          <small>{`Reviews advise you. ${onlyYou}.`}</small>
         ) : null}
+        {reviews && mode !== "off" && (settings?.team ?? "off") !== "off" && (
+          <small>In a team run, the review its plan names completes a task by itself, unless something about it needs you.</small>
+        )}
         <details className="policyEditor">
           <summary>Edit policies</summary>
           <ModeSetting project={id} board={board} act={act} />

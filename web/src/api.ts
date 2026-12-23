@@ -344,6 +344,9 @@ export const api = {
     get<import("./team-contract.ts").TeamPlansAnswer>("/api/v1/working-state/plans?" + new URLSearchParams({ run }), signal),
   teamWorkstreams: (project: string, signal?: AbortSignal) =>
     get<import("./team-contract.ts").TeamWorkstreamsAnswer>("/api/v1/working-state/plans?" + new URLSearchParams({ project }), signal),
+  teamWakes: (about: { run: string } | { project: string }, signal?: AbortSignal) =>
+    get<import("./team-contract.ts").TeamWakesAnswer>("/api/v1/working-state/wakes?" + new URLSearchParams(about), signal),
+  changeTeamWake: (change: { action: "dismiss"; wake: string }) => post<{ ok: true; result: unknown }>("/api/v1/working-state/wakes", change),
   changeTeamRun: (change: import("./team-contract.ts").TeamRunChange) => post<{ ok: true; result: unknown }>("/api/v1/working-state/runs", change),
   changeTeamPlan: (change: import("./team-contract.ts").TeamPlanChange) => post<{ ok: true; result: unknown }>("/api/v1/working-state/plans", change),
   /** Who may offer a project's tasks, and the owner's own offers and decisions on them (docs/working-state-teams.md §4). */

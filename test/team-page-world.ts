@@ -1,18 +1,24 @@
-// A private engine with Team for the Team page: the real claims, runs, plans and workstreams on an in-memory ledger,
-// one made-up project, four made-up sessions, and the owner's routes on a port of its own. The page's tests
-// (test/team-requests.test.ts) and its screenshots (experiments/team-page/capture.mjs) use the same one, so what a
-// picture shows is what the engine answered. No agent runs: a session's part is played through the agent tools' own
-// handlers, and its conversation is a transcript this file writes in a temporary folder.
+// A private engine with Team for the Team page: the real claims, runs, plans, workstreams, messenger and wake-ups on
+// an in-memory ledger, joined as src/compose.ts joins them, with one made-up project, four made-up sessions, and the
+// owner's routes on a port of its own. The page's tests (test/team-requests.test.ts) and its screenshots
+// (experiments/team-page/capture.mjs) use the same one, so what a picture shows is what the engine answered. No agent
+// runs: a session's part is played through the agent tools' own handlers, a wake-up is handed to a script here, and a
+// session's conversation is a transcript this file writes in a temporary folder.
 import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { claude } from "../src/agents/claude.ts";
-import { PLAN_SCHEMA, type PlanProposal, type PlanTask } from "../src/api-types.ts";
+import { PLAN_SCHEMA, type PlanProposal, type PlanTask, WAKE_REASONS } from "../src/api-types.ts";
 import { openDb } from "../src/db.ts";
 import { Engine } from "../src/engine.ts";
 import { AgentAccess } from "../src/messaging/access.ts";
 import { offeredTool } from "../src/messaging/agent-api.ts";
 import { AgentTools } from "../src/messaging/agent-tools.ts";
-import { type AgentIntegration, Integrations } from "../src/messaging/integration.ts";
+import { type AgentIntegration, type Delivery, type Eligibility, Integrations } from "../src/messaging/integration.ts";
+import { exchangeBudget, sessionRate } from "../src/messaging/limiters.ts";
+import { Messenger } from "../src/messaging/messenger.ts";
+import { BindLimiter } from "../src/messaging/grants.ts";
+import { Grants } from "../src/messaging/grants.ts";
+import { PolicyStore } from "../src/messaging/policy.ts";
 import type { AgentSessionPrincipal, TrustLevel } from "../src/messaging/principal.ts";
 import { Projects } from "../src/messaging/projects.ts";
 import { Requests } from "../src/requests.ts";
@@ -20,6 +26,8 @@ import { ledgerOwners } from "../src/session-hierarchy.ts";
 import { startServer } from "../src/server.ts";
 import { TeamPlans } from "../src/team-plans.ts";
 import { TeamRuns } from "../src/team-runs.ts";
+import { TeamWakes } from "../src/team-wakes.ts";
+import { teamShows, teamStands, type TurnLogs } from "../src/team-work.ts";
 import { WorkClaims } from "../src/working-claims.ts";
 import { WORKING_STATE_TOOLS, workingStateTools } from "../src/working-claims-tools.ts";
 import { roleTemplates } from "../src/working-roles.ts";
@@ -88,7 +96,51 @@ export function teamWorld(dir: string, server: { port: number; webDir: string; w
 
   // Each agent declares the working-state tools, as the real integrations do: the plan's card reads that.
   const declares = { identity: {} as AgentIntegration["identity"], tools: WORKING_STATE_TOOLS };
-  const integrations = new Integrations().register({ id: "codex", name: "Codex", ...declares }).register({ id: "claude", name: "Claude Code", ...declares });
+  /** What each session's client does with a wake-up, and whether it says it is in a turn. */
+  const takes = new Map<Player, "queued" | "refused" | "uncertain">();
+  const inTurn = new Set<Player>();
+  const woken: Array<{ to: Player; text: string }> = [];
+  /** An agent whose deliveries billing would refuse now, with why. */
+  const refused = new Map<string, string>();
+  const integration = (id: string, name: string): AgentIntegration => {
+    const mine = (sessionId: string) => players.find((p) => p === sessionId && titles[p][0] === id);
+    const info = (p: Player) => ({ agent: id, sessionId: p, title: titles[p][1], workspace: folder });
+    const delivery: Delivery = {
+      get nativeBlocked() {
+        return refused.get(id);
+      },
+      availability: (session) => {
+        const p = mine(session);
+        return p && !closed.has(p) ? { ok: true, needsWake: false } : { ok: false, reason: "The session isn't open." };
+      },
+      async dispatch(session, message, opts) {
+        const p = mine(session)!;
+        const stopped = opts.lastLook?.();
+        if (stopped) return { state: "refused", reason: stopped };
+        const answer = takes.get(p) ?? "queued";
+        if (answer === "refused") return { state: "refused", reason: "The client refused it." };
+        woken.push({ to: p, text: message.text });
+        return answer === "queued" ? { state: "queued", receipt: message.id } : { state: "uncertain", reason: "The client didn't say." };
+      },
+      observe: (_session, message) => (message.receipt ? "pending" : "unknown"),
+      turnActive: async (session) => inTurn.has(mine(session)!),
+    };
+    return {
+      id,
+      name,
+      ...declares,
+      sessions: {
+        async eligibility(sessionId): Promise<Eligibility> {
+          const p = mine(sessionId);
+          return p && !closed.has(p) ? { ok: true, session: info(p) } : { ok: false, reason: "No such session." };
+        },
+        folderNow: (sessionId) => (mine(sessionId) ? folder : undefined),
+        list: () => players.filter((p) => titles[p][0] === id && !closed.has(p)).map(info),
+      },
+      delivery,
+    };
+  };
+  const integrations = new Integrations().register(integration("codex", "Codex")).register(integration("claude", "Claude Code"));
   const registry = new AgentTools();
   const access = new AgentAccess(db);
   const engine = new Engine(db, [claude]);
@@ -103,7 +155,14 @@ export function teamWorld(dir: string, server: { port: number; webDir: string; w
     const player = players.find((x) => x === p.sessionId);
     return player && !closed.has(player) ? { workspace: folder } : null;
   };
-  const runs: TeamRuns = new TeamRuns(db, { settings: (id) => claims.settings(id), onChange: changed });
+  const runs: TeamRuns = new TeamRuns(db, {
+    settings: (id) => claims.settings(id),
+    reviewerChanged: (change) => claims.reviewerChanged(change),
+    agentChanged: (change) => claims.agentChanged(change),
+    acted: () => claims.runActed(),
+    onChange: changed,
+  });
+  const offered = (agent: string, tool: string) => offeredTool(registry, integrations.get(agent), integrations.get(agent), tool);
   const plans: TeamPlans = new TeamPlans(db, {
     state,
     runs,
@@ -114,9 +173,43 @@ export function teamWorld(dir: string, server: { port: number; webDir: string; w
     sessionNow,
     delegate: (id, scope, folder, at) => claims.delegateWithin(id, scope, folder, at),
     review: () => claims.planReview(),
-    offered: (agent, tool) => offeredTool(registry, integrations.get(agent), integrations.get(agent), tool),
+    offered,
+    decided: (decision) => claims.planDecided(decision),
     onChange: changed,
   });
+  // Agent messaging is off until the owner turns it on. Here they have.
+  const policy = new PolicyStore(dataDir);
+  policy.update({ enabled: true });
+  const messenger = new Messenger(db, integrations, {
+    projects,
+    access,
+    policy: () => policy.get(),
+    limiters: (ledger, exchanges) => [exchangeBudget(exchanges), sessionRate(ledger), runs.limiter],
+  });
+  const wakes: TeamWakes = new TeamWakes(db, {
+    runs,
+    integrations,
+    access,
+    projectOf,
+    send: messenger.engineSender("team-wakes"),
+    settings: (id) => claims.settings(id),
+    // The same answer on every machine, whatever else runs on it.
+    freeMemoryMb: () => 100_000,
+    onChange: changed,
+  });
+  const [stands, shows] = [teamStands(db), teamShows(db)];
+  for (const reason of WAKE_REASONS) {
+    wakes.stands.register(reason, stands[reason]);
+    wakes.shows.register(reason, shows[reason]);
+  }
+  /** Every session's log is read to its end whenever it is asked: the turns are the ones a test records. */
+  const readLogs: TurnLogs = {
+    refresh: async () => {},
+    look(sessions) {
+      for (const each of sessions)
+        db.prepare("INSERT INTO turn_logs_read(session, at) VALUES (?, ?) ON CONFLICT(session) DO UPDATE SET at = excluded.at").run(each, Date.now());
+    },
+  };
   const claims: WorkClaims = new WorkClaims(db, state, {
     access,
     projectOf,
@@ -130,9 +223,18 @@ export function teamWorld(dir: string, server: { port: number; webDir: string; w
     scopeProject: projectOf,
     team: runs,
     plans,
+    teamWork: {
+      completed: (task, from, at) => runs.taskCompleted(task, from, at),
+      causes: wakes,
+      logs: () => readLogs,
+      offered,
+      failed: (error) => {
+        throw error;
+      },
+    },
     onChange: changed,
   });
-  const tools = new Map(workingStateTools(claims).map((t) => [t.name, t]));
+  const tools = new Map(workingStateTools(claims).map((t) => [t.name, t.name === "list_tasks" ? wakes.watching(t) : t]));
   for (const tool of tools.values()) registry.register(tool);
   const requests = new Requests();
   let n = 0;
@@ -149,6 +251,8 @@ export function teamWorld(dir: string, server: { port: number; webDir: string; w
       grantExpiresAt: 0,
     } as unknown as Parameters<typeof tool.run>[0])) as Answer;
     if (answer.ok === false) throw new Error(`${name} by ${p}: ${JSON.stringify(answer)}`);
+    // What the engine does next by itself, after the answer.
+    await claims.teamSettled();
     return answer;
   };
   const http = startServer({
@@ -162,7 +266,17 @@ export function teamWorld(dir: string, server: { port: number; webDir: string; w
     workingState: state,
     workClaims: claims,
     workstreams: streams,
-    ...(server.team === false ? {} : { teamRuns: runs, teamPlans: plans }),
+    ...(server.team === false ? {} : { teamRuns: runs, teamPlans: plans, teamWakes: wakes }),
+    messaging: {
+      policy,
+      grants: new Grants(),
+      access,
+      bindLimiter: new BindLimiter(),
+      projects,
+      tools: registry,
+      messenger,
+      agentKey: () => "no-agent-signs-in-here",
+    },
     launchers: [],
     workbenchKey: server.workbenchKey,
     instance: server.instance,
@@ -184,6 +298,30 @@ export function teamWorld(dir: string, server: { port: number; webDir: string; w
     keyOf,
     call,
     changed,
+    wakes,
+    woken,
+    /** The engine has done whatever follows by itself from what happened. */
+    settled: () => claims.teamSettled(),
+    /** One pass over the wake-ups, as the engine makes on its timer. */
+    async wake() {
+      await wakes.tick();
+      changed();
+    },
+    /** What the session's client does with the next wake-ups it is given. */
+    takes: (p: Player, answer: "queued" | "refused" | "uncertain") => void takes.set(p, answer),
+    /** The session's client says it is in a turn, or no longer. */
+    inTurn: (p: Player, on: boolean) => void (on ? inTurn.add(p) : inTurn.delete(p)),
+    /** The owner turns agent messaging on or off, as in Settings. */
+    messaging(on: boolean) {
+      policy.update({ enabled: on });
+      changed();
+    },
+    /** Billing would refuse this agent's deliveries now, for this reason. */
+    refuses(agent: string, reason: string | null) {
+      if (reason === null) refused.delete(agent);
+      else refused.set(agent, reason);
+      changed();
+    },
     ready: () => (http.listening ? Promise.resolve() : new Promise<void>((done) => http.once("listening", () => done()))),
     /** Adds one message to a session's own conversation, as its agent's log would hold it. */
     say(p: Player, by: "owner" | "agent", text: string, at = Date.now()) {
@@ -195,6 +333,12 @@ export function teamWorld(dir: string, server: { port: number; webDir: string; w
     close(p: Player) {
       closed.add(p);
       db.prepare("UPDATE sessions SET updated_at = ? WHERE key = ?").run(Date.now() - 7_200_000, keyOf(p));
+      changed();
+    },
+    /** The session is open again, and its agent lists it. */
+    open(p: Player) {
+      closed.delete(p);
+      db.prepare("UPDATE sessions SET updated_at = ? WHERE key = ?").run(Date.now(), keyOf(p));
       changed();
     },
     stream: (name: string) => streams.apply({ action: "create", expectedRevision: streams.snapshot().revision, project, name }).workstream as string,
@@ -230,15 +374,36 @@ export function teamWorld(dir: string, server: { port: number; webDir: string; w
     async unscoped(designation: string, workstream: string) {
       await claims.applyScope(claims.previewScope({ project, kind: "remove", scope: workstream, designation }).token);
     },
-    /** A turn of a session, as the turn records hold it. `ended` null is one still running. */
-    turn(p: Player, startedAt: number, ended: string | null) {
-      db.prepare("INSERT INTO turn_records(session, started_at, ended_at, ended, closed_by) VALUES (?, ?, ?, ?, ?)").run(
+    /**
+     * A turn of a session, as the turn records hold it. `ended` null is one still running. With `files`, what it
+     * changed was measured in full.
+     */
+    async turn(p: Player, startedAt: number, ended: string | null, files?: Array<{ path: string; status: string }>) {
+      const endedAt = ended ? Math.max(startedAt, Date.now()) : null;
+      const measured = files
+        ? Number(
+            db
+              .prepare("INSERT INTO turn_changes(session, turn_at, end_at, status, files) VALUES (?, ?, ?, 'complete', ?)")
+              .run(keyOf(p), startedAt, endedAt, JSON.stringify(files.map((f) => ({ ...f, attributed: true })))).lastInsertRowid,
+          )
+        : null;
+      db.prepare("INSERT INTO turn_records(session, started_at, ended_at, ended, closed_by, changes, changes_id) VALUES (?, ?, ?, ?, ?, ?, ?)").run(
         keyOf(p),
         startedAt,
-        ended ? startedAt + 5 : null,
+        endedAt,
         ended,
         ended ? "log" : null,
+        measured === null ? "none" : "recorded",
+        measured,
       );
+      claims.turnsChanged();
+      await claims.teamSettled();
+      changed();
+    },
+    /** The engine's housekeeping, as it runs once a minute. */
+    async housekeeping() {
+      claims.sweep();
+      await claims.teamSettled();
       changed();
     },
     /** One more task of the project, which no plan made. */
@@ -264,6 +429,8 @@ export function teamWorld(dir: string, server: { port: number; webDir: string; w
       return (await claims.decideRequest(request, true)).claim as string;
     },
     async stop() {
+      // What the engine still had to do by itself is done before its ledger closes.
+      await claims.teamSettled();
       http.closeAllConnections?.();
       await new Promise<void>((done) => http.close(() => done()));
       db.close();

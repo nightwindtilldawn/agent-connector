@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { type ProjectWorkSettings, TEAM_MODES, WAKE_HOLDS, NEEDS_OWNER_REASONS } from "../src/api-types.ts";
+import { type ProjectWorkSettings, TEAM_MODES, type TeamTaskView, type TeamWake, WAKE_HOLDS, WAKE_REASONS, NEEDS_OWNER_REASONS } from "../src/api-types.ts";
 import type { PlanSessionFacts, TeamEntry, TeamPageData } from "../web/src/team-contract.ts";
 import { SAMPLE_STATES, isSampleState, teamSample } from "../web/src/team-sample.ts";
 import { SAMPLE_ONLY, act, loadTeam, sampleState } from "../web/src/team-source.ts";
@@ -20,11 +20,11 @@ import {
   criterionClaims,
   describeChange,
   firstLines,
-  heldWakes,
   leaderChange,
   leaderMode,
   leaderState,
   needs,
+  needsOwner,
   notices,
   pageParts,
   pageState,
@@ -34,13 +34,17 @@ import {
   sessionFacts,
   sessionName,
   startLeaders,
+  stoppedAs,
   streamRows,
+  taskActs,
   taskState,
   teamShown,
   troubledTurns,
   turnsCounted,
   updateText,
   wakeFor,
+  wakeHold,
+  wakeRows,
   when,
 } from "../web/src/team-view.ts";
 
@@ -146,7 +150,9 @@ test("each state the page must show is told apart, with what the owner is told a
   assert.deepEqual(titles("limit"), ["The turn limit is reached"]);
   assert.deepEqual(titles("nothing"), ["Nothing to do right now"]);
   assert.deepEqual(titles("ended"), ["This run has ended"]);
-  assert.deepEqual(titles("subscription-only"), ["Subscription Only holds some agents"]);
+  assert.deepEqual(titles("subscription-only"), ["Billing holds some agents"]);
+  // With no run open there is nothing to hold: the form that starts one says it.
+  assert.deepEqual(notices({ ...teamSample("no-run"), billingHeld: teamSample("subscription-only").billingHeld }), []);
   assert.match(notices(teamSample("subscription-only"))[0].text, /deliveries to Codex now, so wake-ups to it wait/);
   // Pause all outranks the run's own pause and the limit: it holds every project.
   const both = { ...teamSample("limit"), pausedAll: true };
@@ -229,8 +235,8 @@ test("Needs you lists plans, permissions, blockers, changed tasks, disagreements
   );
   // A waiting wake-up is not a decision: it shows under the run's status with why it waits.
   assert.deepEqual(
-    heldWakes(data).map((w) => [w.id, WAKE_HOLD[w.hold ?? "paused"]]),
-    [["wake-held", "An earlier wake-up to this session hasn't settled"]],
+    wakeRows(data).map((w) => [w.id, w.label, w.value, w.note]),
+    [["wake-held", "Claude Code · Docs and reviews", "An earlier wake-up to this session hasn't settled", "A wake-up about work ready for review."]],
   );
   const wake = data.wakes![0];
   assert.equal(wakeFor(wake), "about work ready for review");
@@ -274,16 +280,25 @@ test("a task that changed after approval says so before anything else about it",
   assert.equal(taskState(data, { ...task("t-reset"), moved: true, revision: 9 }).label, "Not in this project now");
   // What the run's rules did with a ready task is said only where the engine reports it.
   const ready = { ...task("t-stay"), column: "ready" as const };
-  const told = (state: "reserved" | "offered" | "stalled") => ({ ...data, taskStates: { "t-stay": { state, lastTurn: null } } });
+  const told = (more: Partial<TeamTaskView>) => ({ ...data, taskStates: { "t-stay": { ...data.taskStates!["t-stay"], ...more } } });
+  const listed = (reason: string) => told({ phase: "owner", queued: false, listed: { reason, at: 1, last: null } });
   assert.deepEqual(
     [
-      taskState(told("reserved"), ready),
-      taskState(told("offered"), ready),
-      taskState(told("stalled"), ready),
-      taskState({ ...data, taskStates: null }, ready),
-    ].map((s) => s.label),
-    ["Reserved", "Offered", "Nobody is acting on it", "Ready"],
+      told({ queued: true }),
+      told({ queued: false, phase: "offered" }),
+      listed("stalled"),
+      listed("offer-expired"),
+      listed("claim-lapsed"),
+      // An ending or a reason without words of its own still says what it is, and never shows a code.
+      listed("offer-withdrawn"),
+      listed("claim-superseded"),
+      listed("a-later-reason"),
+      { ...data, taskStates: null },
+    ].map((d) => taskState(d, ready).label),
+    ["Waits for its session", "Offered", "Nobody is acting on it", "Offer expired", "Claim lapsed", "Offer ended", "Claim ended", "Waits for you", "Ready"],
   );
+  for (const reason of ["offer-withdrawn", "claim-superseded", "a-later-reason"])
+    assert.doesNotMatch(stoppedAs(listed(reason), ready)!.says, /[a-z]-[a-z]+ed\b/);
   // Who does a task can be named until it is finished, gone, or its run has ended.
   assert.deepEqual([canReassign(data, ready), canReassign(data, task("t-guide")), canReassign(teamSample("ended"), ready)], [true, false, false]);
 });
@@ -402,7 +417,7 @@ test("a plan's card says whom it names, what is known of them, and only what app
     [
       "Whether its agent lists it isn't known",
       "Its project isn't known",
-      "Identity not seen yet",
+      "No call from it on record in the last 90 days",
       "Access revoked",
       "Hasn't the role to review here",
       "Whether its verdict would count isn't known",
@@ -419,7 +434,7 @@ test("what this engine doesn't report is named once, and nothing stands in for i
   assert.equal(absentParts(real).length, 4);
   assert.match(absentParts(real)[0], /Wake-ups\. Agent Connector starts no session's turn by itself/);
   assert.doesNotMatch(absentParts(real).join(" "), /counts no turns/, "agents' messages are counted whether or not anything is woken");
-  assert.deepEqual([heldWakes(real), troubledTurns(real)], [[], []]);
+  assert.deepEqual([wakeRows(real), troubledTurns(real)], [[], []]);
   assert.ok(!needs(real, null).some((n) => n.kind === "wake"));
   // Without a wake-up, the owner is told to ask for the plan; with them, that the engine does.
   const waiting = { ...real, needsPlan: true, card: null };
@@ -531,6 +546,81 @@ test("the page's parts are written in the order they are shown, at every width",
   assert.doesNotMatch(css, /[\s{;]order\s*:/);
   assert.match(css, /@container team \(min-width: 720px\)/);
   assert.doesNotMatch(css, /@container team \(max-width/);
+});
+
+test("every wake-up that waits has its reason in words, also one a later engine adds", () => {
+  const data = teamSample("run");
+  const [, held] = data.wakes!;
+  const rows = (...wakes: Array<Partial<TeamWake>>) =>
+    wakeRows({ ...data, wakes: wakes.map((w, i) => ({ ...held, id: `w${i}`, ...w })) }).map((r) => [r.value, r.tone]);
+  for (const hold of WAKE_HOLDS) assert.deepEqual(rows({ hold })[0][0], WAKE_HOLD[hold]);
+  assert.deepEqual(rows({ hold: "folder-busy" as never }), [["Another session is in a turn in the same folder", "neutral"]]);
+  assert.equal(wakeHold("a-later-hold"), "Waits, for a reason this page has no words for");
+  // Only what nothing but the owner lifts is marked for them: a closed session, tools not loaded, billing, permission.
+  assert.deepEqual(
+    WAKE_HOLDS.filter((hold) => rows({ hold })[0][1] === "warning"),
+    ["closed", "not-ready", "billing", "not-permitted"],
+  );
+  const reasons = [...WAKE_REASONS, "work-open", "a-later-reason"].map((reason) => wakeFor({ causes: [{ ...held.causes[0], reason: reason as never }] }));
+  assert.equal(new Set(reasons).size, reasons.length);
+  assert.deepEqual(reasons.slice(-2), ["about unfinished work", "about something this page has no words for"]);
+  for (const words of reasons) assert.doesNotMatch(words, /undefined/);
+  assert.equal(needsOwner("a-later-mark"), "Agent Connector marked it as yours to decide.");
+  // Sent ones stay in view until they are answered; an unanswered one until a later one goes to the same session.
+  assert.deepEqual(rows({ hold: null }, { state: "sent", hold: null, sentAt: 1 }, { state: "answered", hold: null }), [
+    ["Goes out next", "neutral"],
+    ["Sent, not read yet", "info"],
+  ]);
+  const unanswered = { state: "unanswered" as const, hold: null, sentAt: 1 };
+  assert.deepEqual(rows(unanswered), [["Not answered", "warning"]]);
+  assert.deepEqual(rows({ state: "answered", hold: null }, unanswered), []);
+  // Several events for one session are one line, as they will be one wake-up.
+  const cause = (reason: string) => ({ ...held.causes[0], reason: reason as never });
+  const unsent = [
+    { recipient: null, cause: cause("task-done") },
+    { recipient: null, cause: cause("plan-decided") },
+    { recipient: held.recipient, cause: cause("review-ready") },
+  ];
+  assert.deepEqual(
+    wakeRows({ ...data, wakes: [], unsent }).map((r) => [r.label, r.value, r.note]),
+    [
+      ["The run's leader", "No leader to tell", "A wake-up about a finished task and about your decision on the plan."],
+      ["Claude Code · Docs and reviews", "Not sent yet", "A wake-up about work ready for review."],
+    ],
+  );
+});
+
+test("a task's controls are what the engine says the owner can do now, each made for what the page shows", () => {
+  const data = teamSample("run");
+  const task = (id: string) => data.tasks.find((t) => t.id === id)!;
+  const acts = (id: string) => taskActs(data, task(id)).map((a) => [a.act, a.label, a.subject]);
+  assert.deepEqual(acts("t-sessions"), [
+    ["confirm", "Confirm it's done", "proposal-sessions"],
+    ["clear-mark", "Let its review complete it", "mark-t-sessions"],
+    ["decline", "Decline it", "proposal-sessions"],
+    ["end-claim", "End its claim", "claim-sessions"],
+  ]);
+  assert.deepEqual(acts("t-progress"), [["approve-task", "Approve as it now stands", "2"]]);
+  assert.deepEqual(acts("t-guide"), []);
+  // What can't be taken back is asked first, and says what it does and doesn't do.
+  for (const a of taskActs(data, task("t-sessions"))) assert.equal(a.danger === true, a.question !== undefined, a.act);
+  // Nothing the engine doesn't name is offered, and from an engine that names nothing only what every one takes.
+  const none = { ...data, taskStates: { "t-sessions": { ...data.taskStates!["t-sessions"], can: [] } } };
+  assert.deepEqual(taskActs(none, task("t-sessions")), []);
+  assert.deepEqual(
+    data.tasks.flatMap((t) => taskActs({ ...data, taskStates: null }, t).map((a) => [t.id, a.act])),
+    [["t-progress", "approve-task"]],
+  );
+  // Each reason the engine marks a task with has a control that settles it.
+  for (const reason of NEEDS_OWNER_REASONS) {
+    const can = reason === "unassignable" ? ["offer-again", "clear-mark"] : ["clear-mark"];
+    const marked = { ...data, taskStates: { "t-stay": { ...data.taskStates!["t-stay"], needsOwner: [reason], mark: "m", can } } };
+    assert.deepEqual(
+      taskActs(marked, task("t-stay")).map((a) => a.act),
+      [reason === "unassignable" ? "offer-again" : "clear-mark"],
+      reason,
+    );
+  }
 });
 
 // The page composes web/src/ui: no control, notice or colour of its own (docs/ui-components.md).

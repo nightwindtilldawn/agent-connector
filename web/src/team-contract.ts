@@ -1,6 +1,6 @@
 // The Team page's shapes (docs/team.md, "The Team page"), types only.
 //
-// Three groups. What the engine's owner routes answer (src/server.ts: working-state/runs and working-state/plans),
+// Three groups. What the engine's owner routes answer (src/server.ts: working-state/runs, /plans and /wakes),
 // written again here because the page doesn't import engine modules: test/team-requests.test.ts holds them to the
 // engine's own types and answers. What the page can ask the engine to change, as the exact request bodies. And what
 // the page draws, composed from those answers and the board by web/src/team-compose.ts.
@@ -18,9 +18,10 @@ import type {
   TeamRun,
   TeamRunRecord,
   TeamRunTask,
+  TeamTaskView,
   TeamWake,
-  TurnEnding,
   TurnRecord,
+  WakeCause,
 } from "../../src/api-types.ts";
 import type { ConversationItem } from "./api.ts";
 
@@ -32,9 +33,28 @@ export interface TeamRunsAnswer {
   pausedAll: { paused: boolean; at: number };
   /**
    * Newest first. `leaderLacks`: the Team actions the run's leader designation doesn't grant. What the engine reads of
-   * a run beside its state (TeamRunRecord) is missing from one built before it: the page then says what it can't know.
+   * a run beside its state (TeamRunRecord, and `work` and `planBlocked`) is missing from one built before it: the page
+   * then says what it can't know. `work`: where each task stands with the engine, and what the owner can do about it.
+   * `planBlocked`: why no plan can be asked of the run's leader, or null.
    */
-  runs: Array<TeamRun & { tasks: TeamRunTask[]; leaderLacks: string[] } & Partial<TeamRunRecord>>;
+  runs: Array<
+    TeamRun & {
+      tasks: TeamRunTask[];
+      leaderLacks: string[];
+      work?: TeamTaskView[];
+      planBlocked?: { code: string; message: string } | null;
+    } & Partial<TeamRunRecord>
+  >;
+}
+
+/** GET /api/v1/working-state/wakes?run=… (or ?project=…, without `unsent`) */
+export interface TeamWakesAnswer {
+  /** Newest first. */
+  wakes: TeamWake[];
+  /** What no waiting wake-up of the run stands for yet, and the session each is for: null while the run has no leader. */
+  unsent: Array<{ recipient: string | null; cause: WakeCause }>;
+  /** Each agent that can be sent messages, and in billing's words why its deliveries would be refused now, or null. */
+  billing: Array<{ agent: string; name: string; refuses: string | null }>;
 }
 
 /** One session a plan names, as the engine could read it for the card. Every field is a reading, not a grant. */
@@ -109,6 +129,10 @@ export interface TeamAnswers {
   /** For the run that is shown; null when there is none. */
   plans: TeamPlansAnswer | null;
   workstreams: TeamWorkstreamsAnswer["workstreams"];
+  /** The run's wake-ups, or null from an engine without them. */
+  wakes: TeamWakesAnswer | null;
+  /** Whether agent messaging is on, the owner's setting for the whole app, or null when it couldn't be read. */
+  messaging: boolean | null;
   /** The sessions the engine places in the project now, or null when they couldn't be read. */
   candidates: DesignationCandidate[] | null;
   /** For each session that led the shown run: the newest part of its own conversation, or null when it can't be read. */
@@ -128,6 +152,10 @@ export type TeamRunChange =
   /** A session's key, or null for nobody. */
   | { action: "set-reviewer"; task: string; reviewer: string | null }
   | { action: "set-agent"; task: string; agent: string | null }
+  /** The engine offers a plan's task once. This has it offer the task again, to the session named for it. */
+  | { action: "offer-again"; task: string }
+  /** `mark` names what the page showed: the engine refuses when more was found since. */
+  | { action: "clear-mark"; task: string; mark: string }
   | { action: "pause-all" | "resume-all" };
 
 /** The bodies of POST /api/v1/working-state/plans. */
@@ -140,6 +168,11 @@ export type TeamPlanChange =
 export type TeamAction =
   | { to: "runs"; change: TeamRunChange }
   | { to: "plans"; change: TeamPlanChange }
+  /** The one thing to do with a wake-up: stop waiting for an uncertain one. */
+  | { to: "wakes"; change: { action: "dismiss"; wake: string } }
+  /** The owner's decision on a task's completion proposal, and ending a claim, by the routes the board uses. */
+  | { to: "proposal"; proposal: string; decision: "confirm" | "decline" }
+  | { to: "claim"; claim: string }
   /**
    * Designates a session with a role the board names (POST /api/v1/working-state/designations). With `run`, it also
    * becomes that run's leader: one decision of the engine's, so a run that can't take it leaves everything as it was.
@@ -223,6 +256,8 @@ export interface TeamTask {
   agent: string | null;
   reviewer: string | null;
   holder: string | null;
+  /** Whether the reviewer named has the role to review where this task is. Null with none named. */
+  reviewerMay: boolean | null;
   /** Why it waits for the owner's own confirmation. */
   needsOwner: NeedsOwnerReason[];
   /** Two proposals in a row were sent back. */
@@ -296,6 +331,8 @@ export interface TeamPageData {
   run: TeamRun | null;
   /** The part of the project the open run is led for, as the engine says: one workstream, or null for all of it. Null itself with no open run, and when the engine doesn't say. */
   runScope: { workstream: string | null } | null;
+  /** In the engine's words, why no plan can be asked of the open run's leader, or null. */
+  planBlocked: string | null;
   /** The designation that leads the open run; with no open run, the project's own leader. */
   leader: TeamLeader | null;
   /** Every live designation that may lead a run here, the project's own first. */
@@ -321,18 +358,16 @@ export interface TeamPageData {
 
   // Parts of Team that this engine doesn't report yet are null. The page says so where they would be, and never
   // draws a guess in their place.
-  /** Milestone 5: what the engine is doing with each task by the run's rules. */
-  taskStates: Record<string, TeamTaskState> | null;
-  /** Milestone 6: the run's wake-ups that are waiting, uncertain or unanswered. */
+  /** By task id: where each task stands with the engine, why the owner is shown it, and what they can do about it. */
+  taskStates: Record<string, TeamTaskView> | null;
+  /** The run's wake-ups, newest first. */
   wakes: TeamWake[] | null;
+  /** Events that no waiting wake-up stands for yet, and the session each is for: null while the run has no leader. */
+  unsent: TeamWakesAnswer["unsent"];
   /** The last turn of each of the run's sessions since it began. Null from an engine that doesn't answer it. */
   turns: TurnRecord[] | null;
-  /** Agents whose deliveries billing would refuse now, with why. No route answers it. */
+  /** Whether agent messaging is on. While it is off no wake-up is sent. Null when it couldn't be read. */
+  messaging: boolean | null;
+  /** Agents this run uses (or, with none open, could) whose deliveries billing would refuse now, with why. */
   billingHeld: Array<{ agent: string; agentName: string; reason: string }> | null;
-}
-
-/** Where a task stands under the run's rules (milestone 5), with the holder's last turn. A place for it: no engine answers this yet. */
-export interface TeamTaskState {
-  state: "reserved" | "offered" | "stalled" | "completed-by-rule" | "needs-owner";
-  lastTurn: TurnEnding | "running" | null;
 }

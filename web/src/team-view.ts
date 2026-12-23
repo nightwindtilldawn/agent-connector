@@ -6,9 +6,11 @@ import type {
   ProjectWorkSettings,
   TeamPlan,
   TeamPlanState,
+  TeamTaskView,
   TeamWake,
   TurnEnding,
   TurnRecord,
+  WakeCause,
   WakeHold,
   WakeReason,
 } from "../../src/api-types.ts";
@@ -164,9 +166,13 @@ export function startLeaders(data: TeamPageData): { leaders: TeamLeader[]; why: 
   return { leaders, why: leaders.length ? null : "A run needs a leader. Choose one under Leader first." };
 }
 
-/** A leader as the start form lists it: who it is, and what part of the project it leads. */
-export const leaderLabel = (data: TeamPageData, leader: TeamLeader): string =>
-  `${sessionName(data, leader.session)}${leader.scope === null ? "" : ` · ${partName(data, leader.scope)} only`}`;
+/** A leader as the start form lists it: who it is, and what part of the project it leads. No run starts in a part hidden from agents. */
+export function leaderLabel(data: TeamPageData, leader: TeamLeader): string {
+  const name = sessionName(data, leader.session);
+  if (leader.scope === null) return name;
+  const hidden = data.workstreams.find((w) => w.id === leader.scope)?.hiddenFromAgents;
+  return `${name} · ${partName(data, leader.scope)} only${hidden ? ", hidden from agents" : ""}`;
+}
 
 /** What the owner changed of a workstream here, unsaved. A field they didn't touch isn't in it. */
 export interface StreamDraft {
@@ -252,6 +258,7 @@ export function pageState(data: TeamPageData): PageState {
     !data.needsPlan &&
     data.leader &&
     !needs(data, null).length &&
+    !(data.wakes ?? []).some((w) => w.state === "waiting" || w.state === "sending" || w.state === "sent") &&
     !data.tasks.some((t) => t.column === "in_progress" || t.column === "ready") &&
     !data.sessions.some((s) => s.working)
   )
@@ -263,12 +270,13 @@ export function pageState(data: TeamPageData): PageState {
 export function notices(data: TeamPageData): PageNotice[] {
   const out: PageNotice[] = [];
   const state = pageState(data);
-  const held = data.billingHeld ?? [];
+  // With no run open there is nothing to hold: the form that starts one says it instead.
+  const held = runOpen(data) ? (data.billingHeld ?? []) : [];
   if (held.length)
     out.push({
       id: "billing",
       tone: "warning",
-      title: "Subscription Only holds some agents",
+      title: "Billing holds some agents",
       text: `Billing would refuse deliveries to ${list(held.map((b) => b.agentName))} now, so wake-ups to ${held.length === 1 ? "it" : "them"} wait. ${held[0].reason}`,
     });
   if (state === "paused-all")
@@ -295,8 +303,8 @@ export function notices(data: TeamPageData): PageNotice[] {
   if (state === "ended") out.push({ id: "ended", tone: "neutral", title: "This run has ended", text: ENDED[data.run?.reason ?? ""] ?? "It ended." });
   if (state === "nothing")
     out.push({ id: "nothing", tone: "neutral", title: "Nothing to do right now", text: "No task is ready or being worked on, and nothing waits for you." });
-  // Not while its role can't propose one: the page asks for that to be put right first.
-  if (state === "running" && data.leader && !data.leader.lacks.length && data.needsPlan)
+  // Not while it can't propose one: the page asks for that to be put right first.
+  if (state === "running" && data.leader && !data.leader.lacks.length && !data.planBlocked && data.needsPlan)
     out.push({
       id: "needs-plan",
       tone: "info",
@@ -304,7 +312,7 @@ export function notices(data: TeamPageData): PageNotice[] {
       text:
         data.wakes === null
           ? "This version doesn't ask the leader by itself. Tell it in its own conversation to read its tasks and propose a plan."
-          : "The leader is asked for one.",
+          : "The leader is asked for one by a wake-up. Run status says when that waits, and why.",
     });
   // Only where nothing assigns tasks by itself: a task that waits for its session needs the owner to offer it.
   const idle = data.tasks.filter((t) => t.column === "ready" && !t.moved);
@@ -330,17 +338,182 @@ export function absentParts(data: TeamPageData): string[] {
 
 // ---- what needs the owner ----
 
+/** Why a task is marked as needing the owner, each in a sentence with what settles it. */
 export const NEEDS_OWNER: Record<NeedsOwnerReason, string> = {
-  plan: "The plan marked it as yours to confirm.",
-  owner: "You marked it as yours to confirm.",
-  "sensitive-change": "A turn changed migrations, billing, authorization or a release, or deleted a file.",
-  unassessed: "What a turn changed couldn't be measured.",
-  disagreement: "Two verdicts in a row asked for changes.",
-  unassignable: "It couldn't be offered to the session the plan names. Nobody can claim it until you assign it.",
-  "late-change": "A turn that began before it was completed was recorded afterwards, and what it changed wasn't checked. The task stays done.",
+  plan: "The plan marked it as yours to confirm. Confirm it, or let its review complete it.",
+  owner: "You marked it as yours to confirm. Confirm it, or let its review complete it.",
+  "sensitive-change":
+    "A turn changed migrations, billing, authorization or a release, or deleted a file. Look at what changed, then confirm it or let its review complete it.",
+  unassessed: "What a turn changed isn't known in full. Look at the work yourself, then confirm it or let its review complete it.",
+  disagreement: "Two reviews in a row asked for changes, so Agent Connector tells its worker nothing more. Settle it with them, then let them go on.",
+  unassignable:
+    "Its session couldn't be offered it: it isn't listed in this project, or can't take tasks. Open that session and offer it again, or name another.",
+  "late-change": "A turn that began before it was completed was recorded afterwards. The task stays done. Look at what changed, then accept it.",
+};
+export const needsOwner = (reason: string): string => (NEEDS_OWNER as Record<string, string>)[reason] ?? "Agent Connector marked it as yours to decide.";
+
+/** Why a task that isn't marked is listed for the owner, by the engine's code for it: the state in short, and the sentence. */
+const LISTED: Record<string, { label: string; says: string }> = {
+  "offer-declined": { label: "Offer declined", says: "Its session declined it. Offer it again, or name another session." },
+  "offer-expired": { label: "Offer expired", says: "Its session didn't answer the offer in time. Offer it again, or name another session." },
+  "claim-released": { label: "Given back", says: "Its session gave it back before it was done. Offer it again, or name another session." },
+  "claim-lapsed": { label: "Claim lapsed", says: "Its session reported nothing for too long, so its claim ended. Offer it again, or name another session." },
+  "claim-revoked": { label: "Claim ended", says: "Its claim was ended before it was done. Offer it again, or name another session." },
+  stalled: { label: "Nobody is acting on it", says: "It can start, and no session holds it or was offered it. Name the session that does it." },
+  "advisory-review": {
+    label: "Yours to confirm",
+    says: "Its reviewer's verdict is advice only here, by this project's review trust. Confirm it yourself, or name another reviewer.",
+  },
+};
+/** The same for a code without words of its own: an offer or a claim that ended some other way, or one a later engine adds. */
+function listedAs(reason: string): { label: string; says: string } {
+  if (LISTED[reason]) return LISTED[reason];
+  if (reason.startsWith("offer-"))
+    return { label: "Offer ended", says: "Its offer ended before its session took it. Offer it again, or name another session." };
+  if (reason.startsWith("claim-")) return { label: "Claim ended", says: "Its claim ended before it was done. Offer it again, or name another session." };
+  return { label: "Waits for you", says: "Agent Connector does nothing more with it by itself. Look at it, and offer it again or name another session." };
+}
+
+/** What the engine says of a task's place in the run, or undefined where it says nothing. */
+export const workOf = (data: TeamPageData, task: Pick<TeamTask, "id">): TeamTaskView | undefined => data.taskStates?.[task.id];
+
+/** Why a task waits for the owner because nobody is acting on it, or null. A mark, an edit or a late change has its own words. */
+export function stoppedAs(data: TeamPageData, task: TeamTask): { label: string; says: string } | null {
+  const listed = workOf(data, task)?.listed;
+  if (!listed || listed.reason === "advisory-review" || listed.reason === "late-change" || listed.reason === "unassignable" || changedAfterApproval(task))
+    return null;
+  return listedAs(listed.reason);
+}
+
+/**
+ * Why a task's proposed work is the owner's to decide, each reason a sentence; none while its review is on its way or
+ * completes it by itself. These are the cases the engine's own rule leaves (TeamWork.complete): a mark, a verdict that
+ * counts for nothing here, nobody who could review it, and a report that doesn't meet every criterion. Where no rule
+ * runs, every proposal the owner could confirm now is theirs.
+ */
+export function whyYours(data: TeamPageData, task: TeamTask): string[] {
+  const p = task.proposal;
+  if (!p) return [];
+  const out = task.needsOwner.filter((r) => r === "plan" || r === "owner" || r === "sensitive-change" || r === "unassessed").map(needsOwner);
+  const work = workOf(data, task);
+  if (!work?.applies) return out.length || !p.confirmable ? out : ["Nothing completes it by itself. Confirm it, or decline it."];
+  if (work.listed?.reason === "advisory-review") out.push(LISTED["advisory-review"].says);
+  else if (p.verdict === null && !task.reviewer) out.push("Nobody is named to review it. Confirm it yourself, or name a reviewer.");
+  else if (p.verdict === null && task.reviewerMay === false)
+    out.push(
+      `${sessionName(data, task.reviewer)} hasn't the role to review here, so it can't take this review. Give it that role in Project roles, name another reviewer, or confirm it yourself.`,
+    );
+  else if (p.verdict === "approved" && work.rubric.some((r) => r.reported?.status !== "met"))
+    out.push("A review approved it, but its worker didn't report every criterion as met, so the review doesn't complete it. Confirm it, or decline it.");
+  return out;
+}
+
+// ---- what the owner can do with a task ----
+
+/** One thing the owner can press for a task. */
+export interface TaskAct {
+  /** The engine's name for it (TeamTaskView.can). */
+  act: string;
+  label: string;
+  action: TeamAction;
+  /** What is asked first, for what can't be taken back. */
+  question?: string;
+  danger?: true;
+  /** What it is done to, as the page shows it now: a control made for one is never pressed for another. */
+  subject: string;
+}
+
+/** What clearing a mark means for the task, by what it was marked with. */
+const clearLabel = (reasons: readonly string[]): string =>
+  reasons.includes("late-change") ? "Accept the change" : reasons.includes("disagreement") ? "Let them go on" : "Let its review complete it";
+
+/**
+ * What the owner can press for a task, in the order to offer it: only what the engine says they can do now (`can`).
+ * Naming sessions isn't here: that is a choice, made in the task's own form. With no word from the engine, only
+ * approving an edited task, which every engine with runs takes.
+ */
+export function taskActs(data: TeamPageData, task: TeamTask): TaskAct[] {
+  const work = workOf(data, task);
+  const can = work ? work.can : runOpen(data) && changedAfterApproval(task) ? ["approve-task"] : [];
+  const out: TaskAct[] = [];
+  const holder = work?.claim ? sessionName(data, work.claim.session) : "Its worker";
+  if (can.includes("approve-task"))
+    out.push({
+      act: "approve-task",
+      label: "Approve as it now stands",
+      action: { to: "runs", change: { action: "approve-task", task: task.id, revision: task.revision } },
+      subject: String(task.revision),
+    });
+  const proposal = work?.proposal?.state === "pending" ? work.proposal.id : null;
+  if (proposal && can.includes("confirm"))
+    out.push({ act: "confirm", label: "Confirm it's done", action: { to: "proposal", proposal, decision: "confirm" }, subject: proposal });
+  // An unassignable mark goes when the task is offered again or another session is named: clearing it alone leaves the task where it was.
+  if (can.includes("offer-again"))
+    out.push({
+      act: "offer-again",
+      label: "Offer it again",
+      action: { to: "runs", change: { action: "offer-again", task: task.id } },
+      subject: `${work?.reservedFor}:${work?.listed?.at}`,
+    });
+  if (work?.mark && can.includes("clear-mark") && work.needsOwner.some((r) => r !== "unassignable"))
+    out.push({
+      act: "clear-mark",
+      label: clearLabel(work.needsOwner),
+      action: { to: "runs", change: { action: "clear-mark", task: task.id, mark: work.mark } },
+      subject: work.mark,
+    });
+  if (proposal && can.includes("decline"))
+    out.push({
+      act: "decline",
+      label: "Decline it",
+      danger: true,
+      question: `Decline this work? ${holder} keeps the task and can propose again. Agent Connector doesn't tell it: say why in its own conversation.`,
+      action: { to: "proposal", proposal, decision: "decline" },
+      subject: proposal,
+    });
+  if (work?.claim && can.includes("end-claim"))
+    out.push({
+      act: "end-claim",
+      label: "End its claim",
+      danger: true,
+      question: `End this claim? ${holder} stops holding the task. What it did in its folder stays. You can then offer the task again, or name another session.`,
+      action: { to: "claim", claim: work.claim.id },
+      subject: work.claim.id,
+    });
+  return out;
+}
+
+const changed = (files: ReadonlyArray<{ path: string; status: string; concern?: string | null }>): string => {
+  const [gone, kept] = [files.filter((f) => f.status === "D"), files.filter((f) => f.status !== "D")];
+  const names = (some: typeof files) => list(some.map((f) => (f.concern && f.concern !== "deleted" ? `${f.path} (${f.concern})` : f.path)));
+  return [kept.length ? `changed ${names(kept)}` : "", gone.length ? `deleted ${names(gone)}` : ""].filter(Boolean).join(" and ");
 };
 
-const WAKE_REASON: Record<WakeReason, string> = {
+/** What the engine found in a task's turns that needs the owner, or recorded after its completion: one line for each. */
+export function foundLines(data: TeamPageData, task: TeamTask): string[] {
+  const work = workOf(data, task);
+  const out = (work?.found ?? []).map((f): string => {
+    const who = f.session === null ? "A session" : sessionName(data, f.session);
+    if (f.why === "files") return `${who} ${changed(f.files)}.`;
+    if (f.why === "shared-folder") return `In a folder ${who} shared with another session, someone ${changed(f.files)}.`;
+    if (f.why === "not-measured") return `What a turn of ${who} changed wasn't measured.`;
+    if (f.why === "measured-late") return `A turn of ${who} was measured only from partway through.`;
+    if (f.why === "no-turns") return `${who} held it, and no turn of that time is recorded.`;
+    if (f.why === "log-unread") return `The log of ${who} couldn't be read to its end.`;
+    return `Something about ${who}'s work needs you.`;
+  });
+  if (work?.needsOwner.includes("late-change"))
+    for (const l of work.late ?? [])
+      out.push(
+        `${sessionName(data, l.session)}'s turn from ${clock(l.startedAt)} ${l.files === null ? "changed files that weren't measured" : changed(l.files) || "changed no file"}.`,
+      );
+  return out;
+}
+
+// ---- wake-ups ----
+
+/** `work-open`: a later engine's, for work a session left unfinished. */
+const WAKE_REASON: Record<WakeReason | "work-open", string> = {
   "plan-requested": "asking for a plan",
   "task-offered": "about a task offered",
   "review-ready": "about work ready for review",
@@ -349,14 +522,18 @@ const WAKE_REASON: Record<WakeReason, string> = {
   "task-stalled": "about a task nobody is acting on",
   "task-done": "about a finished task",
   "plan-decided": "about your decision on the plan",
+  "work-open": "about unfinished work",
 };
+const wakeReason = (reason: string): string => (WAKE_REASON as Record<string, string>)[reason] ?? "about something this page has no words for";
 
-export const WAKE_HOLD: Record<WakeHold, string> = {
+/** `folder-busy`: a later engine's, for another session's turn in the same folder. */
+export const WAKE_HOLD: Record<WakeHold | "folder-busy", string> = {
   grouping: "Gathering events for the leader",
   outstanding: "An earlier wake-up to this session hasn't settled",
   paused: "Paused",
   "turn-limit": "The turn limit is reached",
   busy: "Its session is in a turn",
+  "folder-busy": "Another session is in a turn in the same folder",
   closed: "Its session is closed",
   "not-ready": "Its session hasn't loaded the task tools yet",
   "sessions-working": "Too many sessions are working",
@@ -364,27 +541,86 @@ export const WAKE_HOLD: Record<WakeHold, string> = {
   billing: "Billing would refuse it",
   "not-permitted": "Messaging permissions don't allow it",
 };
+export const wakeHold = (hold: string): string => (WAKE_HOLD as Record<string, string>)[hold] ?? "Waits, for a reason this page has no words for";
+/** Holds that nothing but the owner lifts. The others pass by themselves, or are the owner's own pause or limit. */
+const YOURS_TO_LIFT = new Set<string>(["closed", "not-ready", "billing", "not-permitted"]);
+
+/** What agent messaging being off means for a run, before one starts and while one is open. Null while it is on, or where that isn't known. */
+export const messagingOff = (data: TeamPageData): string | null =>
+  data.messaging === false
+    ? "Agent messaging is off, so no session of a run is sent anything until you turn it on: its leader isn't asked for a plan, and nobody is told of a task or a review."
+    : null;
 
 /** What a wake-up was for, by its causes: "about a task offered and about work ready for review". */
-export function wakeFor(wake: TeamWake): string {
-  const reasons = [...new Set(wake.causes.map((c) => WAKE_REASON[c.reason]))];
+export function wakeFor(wake: Pick<TeamWake, "causes">): string {
+  const reasons = [...new Set(wake.causes.map((c) => wakeReason(c.reason)))];
   return reasons.length ? list(reasons) : "with no cause left";
 }
 
-/** The wake-ups that wait with a reason, for the run's status: not what needs the owner, but why nothing moves. */
-export const heldWakes = (data: TeamPageData): TeamWake[] =>
-  (data.wakes ?? []).filter((w) => w.state === "waiting" && w.hold !== null && w.hold !== "grouping");
+export interface WakeLine {
+  id: string;
+  /** The session it is for. */
+  label: string;
+  value: string;
+  note: string;
+  tone: Tone;
+}
+
+/**
+ * The run's wake-ups for its status, so nothing waits unseen: each that waits with why, each that was sent and isn't
+ * answered, and each event no wake-up stands for yet. A settled one says nothing. An uncertain one is under Needs you.
+ */
+export function wakeRows(data: TeamPageData): WakeLine[] {
+  const out: WakeLine[] = [];
+  const wakes = data.wakes ?? [];
+  const line = (w: TeamWake, value: string, tone: Tone, more = "") =>
+    out.push({
+      id: w.id,
+      label: sessionName(data, w.recipient),
+      value,
+      tone,
+      note: `A wake-up ${wakeFor(w)}${w.sentAt ? `, sent at ${clock(w.sentAt)}` : ""}.${more}`,
+    });
+  for (const w of wakes) {
+    if (w.state === "waiting") {
+      const hold = !w.hold ? "Goes out next" : w.hold === "not-permitted" && messagingOff(data) ? "Agent messaging is off" : wakeHold(w.hold);
+      line(w, hold, w.hold && YOURS_TO_LIFT.has(w.hold) ? "warning" : "neutral");
+    } else if (w.state === "sending" || w.state === "sent") line(w, "Sent, not read yet", "info");
+    // Until a later one to the same session: that one says how things stand now.
+    else if (w.state === "unanswered" && wakes.find((x) => x.recipient === w.recipient) === w)
+      line(w, "Not answered", "warning", " Its session didn't read its tasks in time. Agent Connector sends nothing again for it.");
+  }
+  // Events for one session are one wake-up once it goes, so they are one line here.
+  const unsent = new Map<string | null, WakeCause[]>();
+  for (const u of data.unsent) unsent.set(u.recipient, [...(unsent.get(u.recipient) ?? []), u.cause]);
+  for (const [recipient, causes] of unsent)
+    out.push({
+      id: `unsent:${recipient ?? ""}`,
+      label: recipient === null ? "The run's leader" : sessionName(data, recipient),
+      value: recipient === null ? "No leader to tell" : "Not sent yet",
+      note: `A wake-up ${wakeFor({ causes })}.`,
+      tone: recipient === null ? "warning" : "neutral",
+    });
+  return out;
+}
 
 export type Need =
   /** An open run that nobody leads, or whose leader's role can't lead a team run: it goes nowhere until the owner acts. */
   | { kind: "leading"; id: "leading"; workstream: null }
+  /** Agent messaging is off, so no wake-up of the run is sent. */
+  | { kind: "messaging"; id: "messaging"; workstream: null }
+  /** A run whose leader can't be asked for a plan, because the owner hid the workstream it is for. */
+  | { kind: "hidden"; id: "hidden"; workstream: Filter }
   | { kind: "plan"; id: string; workstream: Filter; plan: string }
   | { kind: "permission"; id: string; workstream: Filter; permission: string }
   /** Sessions that wait on each other: none of them can go on. */
   | { kind: "loop"; id: string; workstream: Filter; loop: string }
   | { kind: "wake"; id: string; workstream: Filter; wake: string }
-  /** `changed`: the task isn't as the owner approved it, so the engine does nothing for it by itself. `asks`: a claim or an offer waits. */
-  | { kind: "blocker" | "changed" | "unassignable" | "disagreement" | "confirm" | "asks" | "late"; id: string; workstream: Filter; task: string };
+  /**
+   * `changed`: the task isn't as the owner approved it, so the engine does nothing for it by itself. `stopped`: its offer
+   * or claim ended, or nobody took it. `asks`: a claim or an offer waits.
+   */
+  | { kind: "blocker" | "changed" | "unassignable" | "stopped" | "disagreement" | "confirm" | "asks" | "late"; id: string; workstream: Filter; task: string };
 
 /** The workstream a plan's tasks are placed in, or null for one it would create. */
 const planStream = (p: TeamPlan): Filter => p.workstream ?? ("existing" in p.proposal.workstream ? p.proposal.workstream.existing : null);
@@ -417,6 +653,8 @@ export function needs(data: TeamPageData, filter: Filter): Need[] {
   const streamOf = (id: string | null) => data.tasks.find((t) => t.id === id)?.workstream ?? null;
   const live = runOpen(data);
   if (live && (!data.leader || data.leader.lacks.length)) out.push({ kind: "leading", id: "leading", workstream: null });
+  if (live && messagingOff(data)) out.push({ kind: "messaging", id: "messaging", workstream: null });
+  if (live && data.planBlocked) out.push({ kind: "hidden", id: "hidden", workstream: data.runScope?.workstream ?? null });
   if (live && data.card) out.push({ kind: "plan", id: `plan:${data.card.plan.id}`, workstream: planStream(data.card.plan), plan: data.card.plan.id });
   for (const p of data.permissions) out.push({ kind: "permission", id: `permission:${p.id}`, workstream: streamHeldBy(data, p.session), permission: p.id });
   const add = (kind: Extract<Need, { task: string }>["kind"], t: TeamTask) => out.push({ kind, id: `${kind}:${t.id}`, workstream: t.workstream, task: t.id });
@@ -426,16 +664,17 @@ export function needs(data: TeamPageData, filter: Filter): Need[] {
   for (const l of data.loops) out.push({ kind: "loop", id: `loop:${l.id}`, workstream: streamOf(l.steps[0].task), loop: l.id });
   for (const t of open) if (live && changedAfterApproval(t)) add("changed", t);
   for (const t of open) if (t.needsOwner.includes("unassignable")) add("unassignable", t);
+  for (const t of open) if (live && stoppedAs(data, t)) add("stopped", t);
   for (const t of open) {
     if (t.disagreement) add("disagreement", t);
-    // Before its work is proposed there is nothing to confirm. Without a rule that completes tasks, every proposal
-    // the owner could confirm now is theirs.
-    else if (t.proposal && (t.needsOwner.length || (data.taskStates === null && t.proposal.confirmable))) add("confirm", t);
+    // Before its work is proposed there is nothing to confirm.
+    else if (whyYours(data, t).length) add("confirm", t);
   }
   for (const t of open) if (t.asks) add("asks", t);
   for (const t of here) if (t.needsOwner.includes("late-change")) add("late", t);
   for (const w of data.wakes ?? [])
-    if (w.state === "uncertain") out.push({ kind: "wake", id: `wake:${w.id}`, workstream: streamOf(w.causes.find((c) => c.task)?.task ?? null), wake: w.id });
+    if (w.state === "uncertain" && w.settledAt === null)
+      out.push({ kind: "wake", id: `wake:${w.id}`, workstream: streamOf(w.causes.find((c) => c.task)?.task ?? null), wake: w.id });
   return filter === null ? out : out.filter((n) => n.workstream === filter);
 }
 
@@ -489,19 +728,20 @@ const COLUMN: Record<TeamTask["column"], [string, Tone]> = {
 /** A task's state in a few words: what the board says, sharpened by a review, a wait for the owner or the run's rules. */
 export function taskState(data: TeamPageData, task: TeamTask): { label: string; tone: Tone } {
   if (task.moved) return { label: "Not in this project now", tone: "neutral" };
-  const rule = data.taskStates?.[task.id]?.state;
-  if (task.column === "done" && rule === "completed-by-rule") return { label: "Done, after its review", tone: "success" };
+  const work = workOf(data, task);
+  if (task.column === "done" && work?.completed?.by === "rule") return { label: "Done, after its review", tone: "success" };
   if (task.column !== "done" && task.column !== "cancelled") {
     if (changedAfterApproval(task)) return { label: "Changed after approval", tone: "warning" };
     if (task.needsOwner.includes("unassignable")) return { label: "Couldn't be offered", tone: "warning" };
     if (task.disagreement) return { label: "Sent back twice", tone: "warning" };
-    if (task.proposal && task.needsOwner.length) return { label: "Yours to confirm", tone: "warning" };
+    if (whyYours(data, task).length) return { label: "Yours to confirm", tone: "warning" };
     if (task.proposal?.verdict === "changes-requested") return { label: "Changes requested", tone: "warning" };
     if (task.proposal?.verdict === "approved") return { label: "Approved in review", tone: "info" };
     if (task.proposal) return { label: "In review", tone: "info" };
-    if (rule === "stalled") return { label: "Nobody is acting on it", tone: "warning" };
-    if (task.column === "ready" && rule === "offered") return { label: "Offered", tone: "info" };
-    if (task.column === "ready" && rule === "reserved") return { label: "Reserved", tone: "neutral" };
+    const stopped = stoppedAs(data, task);
+    if (stopped) return { label: stopped.label, tone: "warning" };
+    if (task.column === "ready" && work?.phase === "offered") return { label: "Offered", tone: "info" };
+    if (task.column === "ready" && work?.queued) return { label: "Waits for its session", tone: "neutral" };
   }
   const [label, tone] = COLUMN[task.column];
   return { label, tone };
@@ -529,6 +769,28 @@ export const tasksIn = (data: TeamPageData, filter: Filter): TeamTask[] => data.
 export const canReassign = (data: TeamPageData, task: TeamTask): boolean =>
   runOpen(data) && !task.moved && task.column !== "done" && task.column !== "cancelled";
 
+/** Why another session can't be named to do it now, or null: a claim is ended first, by its own control. */
+export function heldFirst(data: TeamPageData, task: TeamTask): string | null {
+  const work = workOf(data, task);
+  if (!work || work.can.includes("name-worker") || work.claim?.state !== "active") return null;
+  return `${sessionName(data, work.claim.session)} holds it now. End its claim to name another session.`;
+}
+
+/** What was said of one criterion beside its state: the worker's evidence, note or reason, and each reviewer's finding. Agent-reported. */
+export function criterionSaid(data: TeamPageData, task: TeamTask, index: number): Array<{ by: string; text: string }> {
+  const work = workOf(data, task);
+  const row = work?.rubric[index];
+  if (!row) return [];
+  const said = row.reported;
+  const text = !said
+    ? ""
+    : [said.status === "met" ? said.evidence.map((e) => `${e.label}: ${e.ref}`).join("\n") : said.reason, said.note ?? ""].filter(Boolean).join("\n");
+  return [
+    ...(text && work.claim ? [{ by: sessionName(data, work.claim.session), text }] : []),
+    ...row.findings.map((f) => ({ by: sessionName(data, f.reviewer), text: f.text })),
+  ];
+}
+
 /** The sessions a select can name: those placed in the project, and whichever is named already. */
 export const sessionChoices = (data: TeamPageData, ...named: Array<string | null>): string[] => [
   ...new Set([...named.filter((s): s is string => !!s), ...(data.candidates ?? [])]),
@@ -545,7 +807,13 @@ const ENDING: Record<TurnEnding | "running", string> = {
   unknown: "ended, and how isn't known",
   running: "is running",
 };
-export const turnEnding = (ended: TurnEnding | "running" | null): string => (ended ? ENDING[ended] : "none recorded");
+export const turnEnding = (ended: TurnEnding | "running" | null): string => (ended ? (ENDING[ended] ?? ENDING.unknown) : "none recorded");
+
+/** How the last turn of a task's holder stands, or null where none is recorded. */
+export function lastTurn(data: TeamPageData, task: TeamTask): TurnEnding | "running" | null {
+  const turn = task.holder ? (data.turns ?? []).filter((t) => t.session === task.holder).sort((a, b) => b.startedAt - a.startedAt)[0] : undefined;
+  return turn ? (turn.ended ?? "running") : null;
+}
 
 /** The turns the owner should look at: those that didn't finish, newest first. An open turn is not one of them. */
 export const troubledTurns = (data: TeamPageData): TurnRecord[] =>
@@ -690,7 +958,7 @@ export function sessionFacts(f: PlanSessionFacts): string[] {
   const lines = [
     { yes: "Listed by its agent", no: "Not listed by its agent now", unknown: "Whether its agent lists it isn't known" }[f.listed],
     f.inProject === null ? "Its project isn't known" : f.inProject ? "In this project" : "In another project",
-    f.trust === null ? "Identity not seen yet" : `${TRUST[f.trust]}${f.trustAt === null ? "" : `, last seen ${when(f.trustAt)}`}`,
+    f.trust === null ? "No call from it on record in the last 90 days" : `${TRUST[f.trust]}${f.trustAt === null ? "" : `, last seen ${when(f.trustAt)}`}`,
   ];
   if (f.accessRevoked) lines.push("Access revoked");
   if (f.reviews.length)
@@ -705,10 +973,12 @@ export function sessionFacts(f: PlanSessionFacts): string[] {
   return lines;
 }
 
-/** What approving does, true for the engine that answered: nothing is offered by itself until it says what it does with each task. */
+/** What approving does, true for the engine that answered: one that doesn't say what it does with each task offers none by itself. */
 export const approvalText = (data: TeamPageData): string =>
   `Approving creates every task above, or nothing, for exactly this revision. It gives nobody a role.${
-    data.taskStates === null ? " This version offers no task by itself: you assign each one in Plan." : ""
+    data.taskStates === null
+      ? " This version offers no task by itself: you assign each one in Plan."
+      : " A task that names a session is offered to it once it can start. One that names nobody waits until a session takes it or you name one."
   }`;
 
 /** A moment that may be on another day. */

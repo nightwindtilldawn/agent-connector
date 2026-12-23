@@ -1,0 +1,513 @@
+// The Team page's tasks and wake-ups on the engine's own answers (docs/team.md, "The Team page"): each reason a run's
+// task can wait for the owner, in one sentence, with a control that settles it; and each wake-up, with why it waits.
+// Every state here is made by the engine from what a session or the owner did. No agent runs.
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, test } from "node:test";
+import type { Board, NeedsOwnerReason, PlanTask, TeamTaskView } from "../src/api-types.ts";
+import { api } from "../web/src/api.ts";
+import { composeTeam } from "../web/src/team-compose.ts";
+import type { TeamAction, TeamPageData } from "../web/src/team-contract.ts";
+import { act, loadTeam } from "../web/src/team-source.ts";
+import {
+  absentParts,
+  approvalText,
+  foundLines,
+  leaderLabel,
+  messagingOff,
+  leaderChange,
+  needs,
+  notices,
+  pageState,
+  taskActs,
+  taskState,
+  turnsCounted,
+  wakeRows,
+  whyYours,
+} from "../web/src/team-view.ts";
+import { type Player, planTask, ROLE, teamWorld } from "./team-page-world.ts";
+import { freePort, WORKBENCH_INSTANCE, WORKBENCH_KEY, wb } from "./workbench-client.ts";
+
+const root = mkdtempSync(join(tmpdir(), "ac-team-work-page-"));
+const real = globalThis.fetch;
+// The page's requests read the workbench's key from here, as in a browser. The test's own client adds it.
+const kept = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+Object.defineProperty(globalThis, "localStorage", { configurable: true, value: { getItem: () => null, setItem() {}, removeItem() {} } });
+after(() => {
+  globalThis.fetch = real;
+  if (kept) Object.defineProperty(globalThis, "localStorage", kept);
+  rmSync(root, { recursive: true, force: true, maxRetries: 5 });
+});
+
+/** A run of one approved plan, with a reviewer who may review, and the page reading it over the owner's routes. */
+async function started(
+  name: string,
+  tasks: (key: (p: Player) => string) => PlanTask[],
+  more: { reviewer?: boolean; before?: (w: ReturnType<typeof teamWorld>) => void } = {},
+) {
+  const port = await freePort();
+  const world = teamWorld(mkdtempSync(join(root, `${name}-`)), { port, webDir: join(root, "none"), workbenchKey: WORKBENCH_KEY, instance: WORKBENCH_INSTANCE });
+  await world.ready();
+  const base = `http://127.0.0.1:${port}`;
+  const sent: Array<{ method: string; path: string; body: unknown }> = [];
+  globalThis.fetch = (input, init = {}) => {
+    const method = init.method ?? "GET";
+    sent.push({ method, path: String(input), body: init.body === undefined ? null : JSON.parse(String(init.body)) });
+    return real(base + String(input), wb({ ...init, headers: { ...(init.headers as Record<string, string>), ...(method === "POST" && { origin: base }) } }));
+  };
+  world.claims.setSettings(world.project, { mode: "ask", team: "ask" });
+  const leader = (await world.claims.designate(world.project, world.keyOf("lead"), ROLE.lead)).designation;
+  if (more.reviewer !== false) await world.claims.designate(world.project, world.keyOf("docs"), ROLE.review);
+  const run = world.runs.start(world.project, { goal: "Get login stable.", leader });
+  await world.propose("lead", { workstream: { create: { name: "Login fixes", purpose: "" } }, tasks: tasks(world.keyOf) });
+  more.before?.(world);
+  const plan = world.plans.waitingFor(run.id)!;
+  await world.claims.readWaiting(world.plans.named(plan.id));
+  world.plans.approve(plan.id, plan.revision);
+  await world.settled();
+  const page = async (): Promise<TeamPageData> => {
+    await world.settled();
+    const load = await loadTeam(world.project, undefined, "");
+    assert.ok(load.state === "ready", JSON.stringify(load));
+    const board = (await (await real(`${base}/api/v1/working-state/board?context=workbench`, wb())).json()) as Board;
+    return composeTeam(load.answers, {
+      project: world.project,
+      board,
+      sessions: (await api.sessions()).map((s) => ({ key: s.key, agent: s.agent, title: s.title, state: s.state, working: false })),
+      placed: new Map(world.streams.snapshot().tasks.map((t) => [t.task, t.workstream])),
+      requests: [],
+      agentName: (id) => ({ claude: "Claude Code", codex: "Codex" })[id] ?? id,
+    });
+  };
+  const id = (key: string) => world.runs.tasks(run.id).find((t) => t.key === key)!.task;
+  const task = (data: TeamPageData, key: string) => data.tasks.find((t) => t.key === key)!;
+  const label = (data: TeamPageData, key: string) => taskState(data, task(data, key)).label;
+  const needsOf = (data: TeamPageData, key: string) => needs(data, null).flatMap((n) => ("task" in n && n.task === id(key) ? [n.kind] : []));
+  /** The owner presses a control the page draws for this task: it must be there, and the engine must accept it. */
+  const press = async (data: TeamPageData, key: string, what: string) => {
+    const found = taskActs(data, task(data, key)).find((a) => a.act === what);
+    assert.ok(found, `${key} has "${what}": ${taskActs(data, task(data, key)).map((a) => a.act)}`);
+    sent.length = 0;
+    assert.deepEqual(await act(found.action, ""), { ok: true });
+    await world.settled();
+    return sent.splice(0);
+  };
+  /** The named session takes the plan's offer it was made. */
+  const accept = async (p: Player, key: string): Promise<string> => {
+    const offer = (await world.call(p, "list_tasks")).tasks.find((t: { id: string }) => t.id === id(key))?.offer;
+    assert.ok(offer, `${p} sees an offer of ${key}`);
+    return (await world.call(p, "claim_task", { task: id(key), offer: offer.id })).claim;
+  };
+  const propose = async (p: Player, key: string, claim: string, not: "met" | "not-applicable" = "met") => {
+    const revision = world.state.task(id(key))!.revision;
+    const second = not === "met" ? { index: 1, status: "met", evidence: [0] } : { index: 1, status: "not-applicable", reason: "There is no new account here." };
+    await world.call(p, "report_progress", {
+      claim,
+      proposal: {
+        revision,
+        evidence: [{ label: "tests", ref: "npm test" }],
+        report: { revision, criteria: [{ index: 0, status: "met", evidence: [0] }, second], summary: "Done.", limitations: "None." },
+      },
+    });
+  };
+  const review = async (key: string, verdict: "approved" | "changes-requested") => {
+    const designation = (await world.call("docs", "list_tasks")).designations[0].id;
+    const taken = await world.call("docs", "review_task", { designation, proposal: (await page()).taskStates![id(key)].proposal!.id });
+    const findings = verdict === "approved" ? [] : [{ blocking: true, criterion: 0, text: "It fails for an old account." }];
+    await world.call("docs", "review_task", { review: taken.review, verdict, findings, summary: "Looked." });
+  };
+  return { world, run, leader, page, id, task, label, needsOf, press, accept, propose, review, sent };
+}
+
+const one =
+  (more: Partial<PlanTask> = {}) =>
+  (key: (p: Player) => string) => [planTask("reset", "Fix the reset email", { agent: key("auth"), reviewer: key("docs"), ...more })];
+const RUNS = "/api/v1/working-state/runs";
+const posted = (path: string, body: unknown) => ({ method: "POST", path, body });
+
+test("a plan's tasks are offered, held, reviewed and completed by the engine, and the page says each without asking the owner for anything", async () => {
+  const s = await started("through", (key) => [
+    planTask("reset", "Fix the reset email", { agent: key("auth"), reviewer: key("docs") }),
+    planTask("stay", "Keep people signed in", { agent: key("mobile"), reviewer: key("docs"), dependencies: ["reset"] }),
+  ]);
+  try {
+    let data = await s.page();
+    assert.deepEqual(absentParts(data), [], "everything Team does is reported");
+    assert.deepEqual([s.label(data, "reset"), s.label(data, "stay")], ["Offered", "Waiting on another task"]);
+    assert.deepEqual(notices(data), [], "nobody is told to assign what the engine offers by itself");
+    assert.match(approvalText(data), /A task that names a session is offered to it once it can start/);
+    assert.doesNotMatch(approvalText(data), /assign each one in Plan/);
+    const before = Date.now();
+    const claim = await s.accept("auth", "reset");
+    data = await s.page();
+    assert.deepEqual([s.label(data, "reset"), s.task(data, "reset").holder, needs(data, null)], ["Working", s.world.keyOf("auth"), []]);
+    await s.propose("auth", "reset", claim);
+    data = await s.page();
+    // A review that is on its way is not the owner's to do.
+    assert.deepEqual([s.label(data, "reset"), whyYours(data, s.task(data, "reset")), needs(data, null)], ["In review", [], []]);
+    await s.world.turn("auth", before, "finished", [{ path: "src/reset.ts", status: "M" }]);
+    await s.review("reset", "approved");
+    data = await s.page();
+    assert.deepEqual([s.label(data, "reset"), s.label(data, "stay")], ["Done, after its review", "Offered"]);
+    assert.deepEqual(needs(data, null), []);
+  } finally {
+    await s.world.stop();
+  }
+});
+
+test("an offer or a claim that ended waits for the owner, who offers it again with one press", async () => {
+  const s = await started("again", one());
+  try {
+    // The session gives the offer back.
+    const offer = (await s.world.call("auth", "list_tasks")).tasks.find((t: { id: string }) => t.id === s.id("reset")).offer.id;
+    await s.world.call("auth", "release_task", { offer });
+    let data = await s.page();
+    assert.deepEqual([s.label(data, "reset"), s.needsOf(data, "reset")], ["Offer declined", ["stopped"]]);
+    assert.deepEqual(await s.press(data, "reset", "offer-again"), [posted(RUNS, { action: "offer-again", task: s.id("reset") })]);
+    data = await s.page();
+    assert.deepEqual([s.label(data, "reset"), needs(data, null)], ["Offered", []]);
+
+    // The owner ends the claim of the session that took it.
+    const claim = await s.accept("auth", "reset");
+    data = await s.page();
+    const end = taskActs(data, s.task(data, "reset")).find((a) => a.act === "end-claim")!;
+    assert.ok(end.danger && /stops holding/.test(end.question ?? "") && end.subject === claim, "asked first, about that claim");
+    assert.deepEqual(await s.press(data, "reset", "end-claim"), [posted("/api/v1/working-state/claims", { action: "revoke", claim })]);
+    data = await s.page();
+    assert.deepEqual([s.label(data, "reset"), s.needsOf(data, "reset")], ["Claim ended", ["stopped"]]);
+    await s.press(data, "reset", "offer-again");
+    assert.equal(s.label(await s.page(), "reset"), "Offered");
+  } finally {
+    await s.world.stop();
+  }
+});
+
+test("a task whose session can't be offered it says so, and offering it again after that session is back works", async () => {
+  const s = await started("unassignable", one(), { before: (w) => w.close("auth") });
+  try {
+    const data = await s.page();
+    assert.deepEqual([s.label(data, "reset"), s.needsOf(data, "reset")], ["Couldn't be offered", ["unassignable"]]);
+    s.world.open("auth");
+    await s.press(data, "reset", "offer-again");
+    assert.deepEqual([s.label(await s.page(), "reset"), needs(await s.page(), null)], ["Offered", []]);
+  } finally {
+    await s.world.stop();
+  }
+});
+
+test("a change that needs the owner is shown with the files, and either confirming or letting the review stand settles it", async () => {
+  const s = await started("sensitive", (key) => [
+    planTask("reset", "Fix the reset email", { agent: key("auth"), reviewer: key("docs") }),
+    planTask("stay", "Keep people signed in", { agent: key("mobile"), reviewer: key("docs") }),
+  ]);
+  try {
+    for (const [p, key, path] of [
+      ["auth", "reset", "src/billing/price.ts"],
+      ["mobile", "stay", "src/old.ts"],
+    ] as const) {
+      const at = Date.now();
+      await s.propose(p, key, await s.accept(p, key));
+      await s.world.turn(p, at, "finished", [{ path, status: key === "stay" ? "D" : "M" }]);
+      await s.review(key, "approved");
+    }
+    let data = await s.page();
+    for (const key of ["reset", "stay"]) assert.deepEqual([s.label(data, key), s.needsOf(data, key)], ["Yours to confirm", ["confirm"]], key);
+    assert.deepEqual(foundLines(data, s.task(data, "reset")), ["Codex · Auth changed src/billing/price.ts (billing)."]);
+    assert.deepEqual(foundLines(data, s.task(data, "stay")), ["Codex · Mobile deleted src/old.ts."]);
+    assert.match(whyYours(data, s.task(data, "reset")).join(" "), /migrations, billing, authorization or a release, or deleted a file/);
+
+    // Clearing the mark names what the page showed, and the review that approved it then completes it.
+    const { mark } = data.taskStates![s.id("reset")];
+    assert.ok(mark);
+    assert.deepEqual(await s.press(data, "reset", "clear-mark"), [posted(RUNS, { action: "clear-mark", task: s.id("reset"), mark })]);
+    // Confirming is the owner's own completion.
+    const proposal = data.taskStates![s.id("stay")].proposal!.id;
+    assert.deepEqual(await s.press(data, "stay", "confirm"), [posted("/api/v1/working-state/proposals", { action: "confirm", proposal })]);
+    data = await s.page();
+    assert.deepEqual([s.label(data, "reset"), s.label(data, "stay")], ["Done, after its review", "Done"]);
+    assert.equal(data.run?.state, "ended");
+  } finally {
+    await s.world.stop();
+  }
+});
+
+test("a mark that changed since the page showed it isn't cleared, and the engine's words say to look again", async () => {
+  const s = await started("mark", one({ ownerOnly: true }));
+  try {
+    const at = Date.now();
+    await s.propose("auth", "reset", await s.accept("auth", "reset"));
+    const shown = await s.page();
+    assert.match(whyYours(shown, s.task(shown, "reset")).join(" "), /The plan marked it as yours to confirm/);
+    const clear = taskActs(shown, s.task(shown, "reset")).find((a) => a.act === "clear-mark")!;
+    // Meanwhile the review approves it, and the change assessment finds a deleted file.
+    await s.world.turn("auth", at, "finished", [{ path: "src/reset.ts", status: "D" }]);
+    await s.review("reset", "approved");
+    const answer = await act(clear.action, "");
+    assert.ok(!answer.ok && /changed since the page showed it\. Look again/.test(answer.message));
+    const now = await s.page();
+    assert.equal(s.label(now, "reset"), "Yours to confirm");
+    assert.notEqual(taskActs(now, s.task(now, "reset")).find((a) => a.act === "clear-mark")!.subject, clear.subject, "a new mark is a new button");
+  } finally {
+    await s.world.stop();
+  }
+});
+
+test("two change requests in a row are the owner's to settle, and the page says its worker isn't told", async () => {
+  const s = await started("disagreement", one());
+  try {
+    const claim = await s.accept("auth", "reset");
+    for (let i = 0; i < 2; i++) {
+      await s.propose("auth", "reset", claim);
+      await s.review("reset", "changes-requested");
+    }
+    const data = await s.page();
+    assert.deepEqual([s.label(data, "reset"), s.needsOf(data, "reset")], ["Sent back twice", ["disagreement"]]);
+    await s.press(data, "reset", "clear-mark");
+    const after = await s.page();
+    assert.deepEqual([s.label(after, "reset"), needs(after, null)], ["Changes requested", []]);
+  } finally {
+    await s.world.stop();
+  }
+});
+
+test("work that no review will complete is the owner's, whatever the reason, and says which", async () => {
+  // Nobody is named to review it.
+  const nobody = await started("nobody", one({ reviewer: null }));
+  try {
+    await nobody.propose("auth", "reset", await nobody.accept("auth", "reset"));
+    const data = await nobody.page();
+    assert.deepEqual([nobody.label(data, "reset"), nobody.needsOf(data, "reset")], ["Yours to confirm", ["confirm"]]);
+    assert.deepEqual(whyYours(data, nobody.task(data, "reset")), ["Nobody is named to review it. Confirm it yourself, or name a reviewer."]);
+  } finally {
+    await nobody.world.stop();
+  }
+  // Its reviewer has no role to review with, so it never sees the work.
+  const roleless = await started("roleless", one(), { reviewer: false });
+  try {
+    await roleless.propose("auth", "reset", await roleless.accept("auth", "reset"));
+    let data = await roleless.page();
+    assert.deepEqual(roleless.needsOf(data, "reset"), ["confirm"]);
+    assert.match(whyYours(data, roleless.task(data, "reset"))[0], /^Claude Code · Docs and reviews hasn't the role to review here/);
+    await roleless.world.claims.designate(roleless.world.project, roleless.world.keyOf("docs"), ROLE.review);
+    data = await roleless.page();
+    assert.deepEqual([roleless.label(data, "reset"), needs(data, null)], ["In review", []]);
+  } finally {
+    await roleless.world.stop();
+  }
+  // A criterion its worker calls not applicable: the rule never completes that, approved or not.
+  const partly = await started("partly", one());
+  try {
+    const at = Date.now();
+    await partly.propose("auth", "reset", await partly.accept("auth", "reset"), "not-applicable");
+    await partly.world.turn("auth", at, "finished", [{ path: "src/reset.ts", status: "M" }]);
+    await partly.review("reset", "approved");
+    const data = await partly.page();
+    assert.deepEqual([partly.label(data, "reset"), partly.needsOf(data, "reset")], ["Yours to confirm", ["confirm"]]);
+    assert.match(whyYours(data, partly.task(data, "reset"))[0], /didn't report every criterion as met/);
+    // What a confirmation can't do is said in words, and nothing is claimed to have happened.
+    const proposal = data.taskStates![partly.id("reset")].proposal!.id;
+    partly.world.claims.setSettings(partly.world.project, { acceptance: "owner-after-review" });
+    partly.world.claims.removeDesignation((await partly.world.call("docs", "list_tasks")).designations[0].id);
+    await act({ to: "proposal", proposal, decision: "decline" }, "");
+    const late = await act({ to: "proposal", proposal, decision: "confirm" }, "");
+    assert.ok(!late.ok && /^Not confirmed\./.test(late.message), JSON.stringify(late));
+  } finally {
+    await partly.world.stop();
+  }
+});
+
+test("a turn recorded after its task was completed is shown with what it changed, and accepting it settles it", async () => {
+  const s = await started("late", (key) => [
+    planTask("reset", "Fix the reset email", { agent: key("auth"), reviewer: key("docs") }),
+    planTask("stay", "Keep people signed in", { agent: key("mobile"), reviewer: key("docs") }),
+  ]);
+  try {
+    const at = Date.now();
+    await s.propose("auth", "reset", await s.accept("auth", "reset"));
+    await s.world.turn("auth", at, "finished", [{ path: "src/reset.ts", status: "M" }]);
+    await s.review("reset", "approved");
+    assert.equal(s.label(await s.page(), "reset"), "Done, after its review");
+    await s.world.turn("auth", at + 1, "finished", [{ path: "src/other.ts", status: "M" }]);
+    await s.world.housekeeping();
+    let data = await s.page();
+    assert.deepEqual(s.needsOf(data, "reset"), ["late"]);
+    assert.match(foundLines(data, s.task(data, "reset")).join(" "), /^Codex · Auth's turn from .* changed src\/other\.ts\.$/);
+    await s.press(data, "reset", "clear-mark");
+    data = await s.page();
+    assert.deepEqual([s.label(data, "reset"), s.needsOf(data, "reset")], ["Done, after its review", []]);
+  } finally {
+    await s.world.stop();
+  }
+});
+
+test("a task nobody is named for is listed when nobody takes it, and one the owner edited is only theirs to approve", async () => {
+  const s = await started("stalled", (key) => [
+    planTask("reset", "Fix the reset email", { reviewer: key("docs") }),
+    planTask("stay", "Keep people signed in", { agent: key("mobile"), reviewer: key("docs") }),
+  ]);
+  try {
+    await s.world.housekeeping();
+    let data = await s.page();
+    assert.deepEqual([s.label(data, "reset"), s.needsOf(data, "reset")], ["Nobody is acting on it", ["stopped"]]);
+    // It names nobody, so there is no offer to make again: the page offers naming a session instead.
+    assert.deepEqual(
+      taskActs(data, s.task(data, "reset")).map((a) => a.act),
+      [],
+    );
+    const { schema: _s, revision, createdAt: _c, updatedAt: _u, ...stored } = s.world.state.task(s.id("stay"))!;
+    s.world.state.update({ ...stored, title: "Keep people signed in, always" }, revision);
+    await s.world.housekeeping();
+    data = await s.page();
+    assert.deepEqual([s.label(data, "stay"), s.needsOf(data, "stay")], ["Changed after approval", ["changed"]], "one card for one thing");
+    assert.deepEqual(await s.press(data, "stay", "approve-task"), [
+      posted(RUNS, { action: "approve-task", task: s.id("stay"), revision: s.world.state.task(s.id("stay"))!.revision }),
+    ]);
+    // The engine offers a task once, and the edit ended that offer: offering it again is the owner's.
+    data = await s.page();
+    assert.deepEqual([s.label(data, "stay"), s.needsOf(data, "stay")], ["Offer ended", ["stopped"]]);
+    await s.press(data, "stay", "offer-again");
+    assert.equal(s.label(await s.page(), "stay"), "Offered");
+  } finally {
+    await s.world.stop();
+  }
+});
+
+test("wake-ups on the engine's answers: what waits and why, who each unsent event is for, and an uncertain one the owner dismisses", async () => {
+  const s = await started("wakes", one());
+  const rows = async () => wakeRows(await s.page()).map((r) => [r.label, r.value]);
+  try {
+    // Before a pass, each event is listed with the session it is for.
+    assert.deepEqual(await rows(), [
+      ["Claude Code · Lead the login work", "Not sent yet"],
+      ["Codex · Auth", "Not sent yet"],
+    ]);
+    s.world.inTurn("auth", true);
+    await s.world.wake();
+    let data = await s.page();
+    assert.deepEqual(wakeRows(data).find((r) => r.label === "Codex · Auth")?.value, "Its session is in a turn");
+    assert.match(wakeRows(data).find((r) => r.label === "Codex · Auth")!.note, /about a task offered/);
+    s.world.inTurn("auth", false);
+    s.world.takes("auth", "uncertain");
+    await s.world.wake();
+    data = await s.page();
+    const uncertain = needs(data, null).find((n) => n.kind === "wake");
+    assert.ok(uncertain?.kind === "wake");
+    assert.match(turnsCounted(data), /so does each wake-up/);
+    assert.equal(data.run!.turnsUsed, 1, "its turn stays counted");
+    s.sent.length = 0;
+    assert.deepEqual(await act({ to: "wakes", change: { action: "dismiss", wake: uncertain.wake } }, ""), { ok: true });
+    assert.deepEqual(s.sent, [posted("/api/v1/working-state/wakes", { action: "dismiss", wake: uncertain.wake })]);
+    data = await s.page();
+    assert.ok(!needs(data, null).some((n) => n.kind === "wake"), "a dismissed one is settled");
+    const twice = await act({ to: "wakes", change: { action: "dismiss", wake: uncertain.wake } }, "");
+    assert.ok(!twice.ok && /Only an uncertain wake-up can be dismissed/.test(twice.message));
+  } finally {
+    await s.world.stop();
+  }
+});
+
+test("agent messaging that is off is said before a run starts and while one is open, and the page never turns it on", async () => {
+  const s = await started("messaging", one());
+  try {
+    assert.deepEqual([(await s.page()).messaging, messagingOff(await s.page())], [true, null]);
+    s.world.messaging(false);
+    s.sent.length = 0;
+    let data = await s.page();
+    assert.ok(
+      s.sent.every((r) => r.method === "GET"),
+      "reading it changes nothing",
+    );
+    assert.equal(needs(data, null)[0].kind, "messaging", "nothing else in the run moves by itself until it is on");
+    assert.match(messagingOff(data)!, /^Agent messaging is off, so [^.]+\.$/);
+    await s.world.wake();
+    data = await s.page();
+    // The engine's own hold says only that it isn't permitted. The page knows why.
+    const auth = wakeRows(data).find((r) => r.label === "Codex · Auth")!;
+    assert.deepEqual([auth.value, auth.tone], ["Agent messaging is off", "warning"]);
+    // With no run open there is nothing under Needs you: the form that starts one says it.
+    s.world.runs.stop(s.run.id);
+    data = await s.page();
+    assert.ok(!needs(data, null).some((n) => n.kind === "messaging") && messagingOff(data));
+    s.world.messaging(true);
+    assert.equal(messagingOff(await s.page()), null);
+    // One that couldn't be read is not said to be off.
+    assert.equal(messagingOff({ ...data, messaging: null }), null);
+  } finally {
+    await s.world.stop();
+  }
+});
+
+test("a leader's event waits for a leader, a refusal by billing names only agents this run uses, and a closed session is said to be closed", async () => {
+  const s = await started("holds", one());
+  try {
+    s.world.claims.removeDesignation(s.leader);
+    let data = await s.page();
+    const unsent = wakeRows(data).find((r) => r.label === "The run's leader");
+    assert.deepEqual([unsent?.value, unsent?.tone], ["No leader to tell", "warning"]);
+    assert.equal(data.billingHeld?.length, 0);
+    s.world.refuses("codex", "Subscription Only has nothing left to use for Codex.");
+    s.world.refuses("claude", "Nothing left for Claude Code either.");
+    await s.world.wake();
+    data = await s.page();
+    assert.deepEqual(data.billingHeld, [
+      { agent: "codex", agentName: "Codex", reason: "Subscription Only has nothing left to use for Codex." },
+      { agent: "claude", agentName: "Claude Code", reason: "Nothing left for Claude Code either." },
+    ]);
+    assert.match(notices(data).find((n) => n.id === "billing")!.text, /Codex and Claude Code now, so wake-ups to them wait/);
+    assert.equal(wakeRows(data).find((r) => r.label === "Codex · Auth")?.value, "Billing would refuse it");
+    s.world.refuses("codex", null);
+    s.world.refuses("claude", null);
+    s.world.close("auth");
+    await s.world.wake();
+    data = await s.page();
+    assert.equal(wakeRows(data).find((r) => r.label === "Codex · Auth")?.value, "Its session is closed");
+    assert.notEqual(pageState(data), "nothing");
+  } finally {
+    await s.world.stop();
+  }
+});
+
+test("a run whose workstream the owner hid can't get a plan: the page says so with the control that shows it again, and a new run there is refused in words", async () => {
+  const s = await started("hidden", one());
+  try {
+    s.world.runs.stop(s.run.id);
+    const lane = s.world.streams.snapshot().workstreams.find((w) => w.name === "Login fixes")!.id;
+    const leader = await s.world.scoped("lead", ROLE.lead, lane);
+    const run = s.world.runs.start(s.world.project, { goal: "Tidy the lane.", leader });
+    s.world.plans.describeWorkstream(lane, { hideFromAgents: true });
+    let data = await s.page();
+    const [first] = needs(data, null);
+    assert.equal(first.kind, "hidden");
+    assert.match(data.planBlocked ?? "", /workstream "Login fixes", which you hid from agents/);
+    assert.ok(!notices(data).some((n) => n.id === "needs-plan"), "the leader isn't said to be asked for one");
+    // Stopped and started again: the engine refuses that leader, and the list says why beforehand.
+    s.world.runs.stop(run.id);
+    data = await s.page();
+    assert.match(leaderLabel(data, data.leaders.find((l) => l.designation === leader)!), /Login fixes only, hidden from agents$/);
+    const refused = await act({ to: "runs", change: { action: "start", project: s.world.project, goal: "Again.", leader, turnLimit: 5 } }, "");
+    assert.ok(!refused.ok && /hid/.test(refused.message), JSON.stringify(refused));
+    const show: TeamAction = { to: "plans", change: { action: "describe-workstream", workstream: lane, hideFromAgents: false } };
+    assert.deepEqual(await act(show, ""), { ok: true });
+    assert.deepEqual(await act({ to: "runs", change: { action: "start", project: s.world.project, goal: "Again.", leader, turnLimit: 5 } }, ""), { ok: true });
+    data = await s.page();
+    assert.deepEqual([data.planBlocked, needs(data, null)], [null, []]);
+    assert.equal(leaderChange(data, s.world.keyOf("lead")), null);
+  } finally {
+    await s.world.stop();
+  }
+});
+
+// Held here so that a reason or a state the engine adds is given its words before this passes again.
+const everyReason: Record<NeedsOwnerReason, true> = {
+  plan: true,
+  owner: true,
+  "sensitive-change": true,
+  unassessed: true,
+  disagreement: true,
+  unassignable: true,
+  "late-change": true,
+};
+const phases: Record<TeamTaskView["phase"], true> = { waiting: true, offered: true, claimed: true, owner: true };
+void [everyReason, phases];

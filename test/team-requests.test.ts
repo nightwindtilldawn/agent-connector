@@ -18,6 +18,7 @@ import {
   absentParts,
   conversation,
   describeChange,
+  foundLines,
   leaderChange,
   leaderState,
   loopLines,
@@ -95,11 +96,12 @@ async function opened(name: string, opts: { team?: boolean } = {}) {
     assert.deepEqual(await act(action, ""), { ok: true });
     return sent.splice(0);
   };
-  return { world, sent, page, press };
+  return { world, sent, page, press, context };
 }
 
 const RUNS = "/api/v1/working-state/runs";
 const PLANS = "/api/v1/working-state/plans";
+const WAKES = "/api/v1/working-state/wakes";
 const DESIGNATIONS = "/api/v1/working-state/designations";
 const posted = (path: string, body: unknown): Sent => ({ method: "POST", path, body });
 
@@ -131,7 +133,7 @@ test("an engine without the Team routes is said to have none, and nothing is mad
 });
 
 test("the owner turns Team on, appoints a leader, starts a run and approves its plan, each by one request in the engine's own shape", async () => {
-  const { world, sent, page, press } = await opened("through");
+  const { world, sent, page, press, context } = await opened("through");
   try {
     world.claims.setSettings(world.project, { mode: "allow" });
     // The setting, by the route every project setting uses.
@@ -144,11 +146,17 @@ test("the owner turns Team on, appoints a leader, starts a run and approves its 
     assert.deepEqual([data.run, data.leader, data.leaders, data.card, pageState(data)], [null, null, [], null, "no-run"]);
     assert.deepEqual(data.candidates, [world.keyOf("lead"), world.keyOf("auth"), world.keyOf("mobile"), world.keyOf("docs")]);
     assert.equal(startLeaders(data).why, "A run needs a leader. Choose one under Leader first.");
-    // Reading asked for the runs, the workstreams and the sessions of this project, and for no plan: there is no run.
+    // Reading asked for the runs, the workstreams, the sessions, what billing holds and whether agent messaging is on, of this project, and for no plan: there is no run.
     const query = `?project=${encodeURIComponent(world.project).replaceAll("%20", "+")}`;
     sent.length = 0;
     await loadTeam(world.project, undefined, "");
-    assert.deepEqual(sent.map((r) => r.path).sort(), [`${DESIGNATIONS}/candidates?project=${encodeURIComponent(world.project)}`, PLANS + query, RUNS + query]);
+    assert.deepEqual(sent.map((r) => r.path).sort(), [
+      "/api/v1/messaging/policy",
+      `${DESIGNATIONS}/candidates?project=${encodeURIComponent(world.project)}`,
+      PLANS + query,
+      RUNS + query,
+      WAKES + query,
+    ]);
 
     const choose = leaderChange(data, world.keyOf("lead"))!;
     assert.ok(choose.label === "Make leader");
@@ -221,10 +229,39 @@ test("the owner turns Team on, appoints a leader, starts a run and approves its 
       conversation(data, null).map((b) => (b.kind === "entry" ? (b.entry.kind === "run" ? b.entry.event : b.entry.kind) : b.kind)),
       ["owner", "started", "plan-proposed", "plan-edited", "plan-approved"],
     );
+    // The first task went to its session by itself, so nobody is told to start it.
+    assert.deepEqual([taskState(data, data.tasks[0]).label, notices(data)], ["Offered", []]);
+
+    // The same run as an earlier engine answers it, without wake-ups or where its tasks stand: that stays unsaid, and
+    // the owner is told what is theirs to start.
+    const load = await loadTeam(world.project, undefined, "");
+    assert.ok(load.state === "ready");
+    const answers = structuredClone(load.answers);
+    for (const r of answers.runs.runs) for (const key of ["work", "planBlocked"] as const) delete r[key];
+    const earlier = composeTeam({ ...answers, wakes: null }, await context());
+    assert.deepEqual([earlier.taskStates, earlier.wakes, earlier.billingHeld, earlier.planBlocked], [null, null, null, null]);
     assert.deepEqual(
-      notices(data).map((n) => n.title),
+      notices(earlier).map((n) => n.title),
       ["1 task is ready to start"],
     );
+    assert.match(absentParts(earlier).join(" "), /wake-ups/i);
+  } finally {
+    await world.stop();
+  }
+});
+
+test("wake-ups the engine doesn't have are missing from the page; wake-ups that couldn't be read fail the read", async () => {
+  const { world } = await opened("no-wakes");
+  const through = globalThis.fetch;
+  const answering = (status: number) => {
+    globalThis.fetch = (input, init) => (String(input).startsWith(WAKES) ? Promise.resolve(new Response("{}", { status })) : through(input, init));
+  };
+  try {
+    answering(404);
+    const load = await loadTeam(world.project, undefined, "");
+    assert.ok(load.state === "ready" && load.answers.wakes === null);
+    answering(500);
+    assert.deepEqual(await loadTeam(world.project, undefined, ""), { state: "failed" });
   } finally {
     await world.stop();
   }
@@ -414,9 +451,10 @@ test("what the sessions did is told from the records: reports, a blocker, a revi
       task("reset").criteria.map((c) => c.reviewer),
       ["approved", "approved"],
     );
-    // Nothing in this engine completes a task by itself, so an approved proposal is the owner's to confirm.
+    // No turn of its worker is recorded, so nothing says what it changed: the approved work is the owner's to confirm.
+    assert.deepEqual(task("reset").needsOwner, ["unassessed"]);
+    assert.deepEqual(foundLines(data, task("reset")), ["Codex · Auth held it, and no turn of that time is recorded."]);
     assert.ok(needs(data, null).some((n) => n.kind === "confirm" && n.task === id("reset")));
-    assert.deepEqual([data.taskStates, data.wakes, data.billingHeld], [null, null, null], "what the engine doesn't answer stays unsaid");
     const updates = data.conversation.filter((e) => e.kind === "update");
     assert.deepEqual(
       updates.sort((a, b) => a.at - b.at).map((e) => [e.did, e.summary, e.original?.split("\n").length ?? 0]),
@@ -610,7 +648,7 @@ test("a turn of the run's sessions that didn't finish is shown", async () => {
   const { world, page, run } = await running("turns");
   try {
     assert.deepEqual((await page()).turns, []);
-    world.turn("lead", run.startedAt + 1_000, "interrupted");
+    await world.turn("lead", run.startedAt + 1_000, "interrupted");
     const data = await page();
     assert.deepEqual(
       troubledTurns(data).map((t) => [t.session, t.ended]),

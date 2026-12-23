@@ -180,6 +180,9 @@ export function composeTeam(answers: TeamAnswers, context: TeamContext, now = Da
     const placed = context.placed.get(task);
     return answers.workstreams.some((w) => w.id === placed) ? (placed ?? null) : null;
   };
+  // Tasks the engine acts on by the run's rules now. There its mark says whether two reviews disagree with the work:
+  // the reviews themselves still do after the owner has settled it.
+  const ruled = new Set((run?.work ?? []).flatMap((w) => (w.applies ? [w.task] : [])));
   const tasks = (run?.tasks ?? []).map((rt): TeamTask => {
     const t = byId.get(rt.task);
     const verdict = t?.proposal ? countingVerdict(t.proposal.reviews)?.review?.verdict : undefined;
@@ -197,8 +200,12 @@ export function composeTeam(answers: TeamAnswers, context: TeamContext, now = Da
       agent: rt.agent,
       reviewer: rt.reviewer,
       holder: t?.claim?.holder ?? null,
+      reviewerMay:
+        rt.reviewer === null
+          ? null
+          : live.some(({ d, scope }) => d.session === rt.reviewer && grants(d, REVIEW) && (scope === null || scope === streamOf(rt.task))),
       needsOwner: rt.needsOwner,
-      disagreement: !!t?.reviewDisagreement || rt.needsOwner.includes("disagreement"),
+      disagreement: rt.needsOwner.includes("disagreement") || (!ruled.has(rt.task) && !!t?.reviewDisagreement),
       criteria: t ? criteriaOf(t) : [],
       blocker: t?.claim?.blocker ?? null,
       proposal: t?.proposal ? { id: t.proposal.id, verdict: verdict ?? null, confirmable: t.proposal.confirmationNeeds === null } : null,
@@ -272,6 +279,10 @@ export function composeTeam(answers: TeamAnswers, context: TeamContext, now = Da
   for (const t of tasks) for (const s of [t.agent, t.reviewer, t.holder]) if (s) named.add(s);
   for (const e of conversation) for (const s of ["session" in e && e.session, "to" in e && e.to, "of" in e && e.of]) if (s) named.add(s);
   for (const l of loops) for (const s of l.steps) if (s.session) named.add(s.session);
+  for (const w of answers.wakes?.wakes ?? []) named.add(w.recipient);
+  for (const u of answers.wakes?.unsent ?? []) if (u.recipient) named.add(u.recipient);
+  for (const w of run?.work ?? [])
+    for (const s of [w.offer?.to, w.claim?.session, ...w.found.map((f) => f.session), ...(w.late ?? []).map((l) => l.session)]) if (s) named.add(s);
   const inRun = new Set<string>([
     ...(leader && open ? [leader.session] : []),
     ...tasks.flatMap((t) => [t.agent, t.reviewer, t.holder].filter((s): s is string => !!s)),
@@ -291,6 +302,9 @@ export function composeTeam(answers: TeamAnswers, context: TeamContext, now = Da
     };
   });
 
+  // Whose deliveries matter here: the open run's sessions, or without one those that could be in the next.
+  const agents = new Set((open ? [...inRun] : (answers.candidates ?? []).map((c) => c.session)).map((key) => sessions.find((s) => s.session === key)?.agent));
+
   return {
     at: now,
     project,
@@ -299,6 +313,7 @@ export function composeTeam(answers: TeamAnswers, context: TeamContext, now = Da
     pausedAll: answers.runs.pausedAll.paused,
     run,
     runScope: open && run.leaderScope !== undefined ? { workstream: run.leaderScope } : null,
+    planBlocked: (open && run.planBlocked?.message) || null,
     leader,
     leaders: leading.filter((l) => l.leads).sort((a, b) => Number(a.scope !== null) - Number(b.scope !== null)),
     roles: { lead: role(LEAD), review: role(REVIEW) },
@@ -321,9 +336,13 @@ export function composeTeam(answers: TeamAnswers, context: TeamContext, now = Da
     permissions: context.requests
       .map((r) => ({ id: r.id, session: `${r.agent}:${r.sessionId}`, title: r.toolName }))
       .filter((r) => open && inRun.has(r.session)),
-    taskStates: null,
-    wakes: null,
+    taskStates: !run ? {} : run.work ? Object.fromEntries(run.work.map((w) => [w.task, w])) : null,
+    wakes: answers.wakes?.wakes ?? null,
+    unsent: answers.wakes?.unsent ?? [],
+    messaging: answers.messaging,
     turns: run ? (run.turns ?? null) : [],
-    billingHeld: null,
+    billingHeld:
+      answers.wakes?.billing.flatMap((b) => (b.refuses !== null && agents.has(b.agent) ? [{ agent: b.agent, agentName: b.name, reason: b.refuses }] : [])) ??
+      null,
   };
 }

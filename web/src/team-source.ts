@@ -1,11 +1,12 @@
 // Where the Team page gets its data and sends the owner's changes: the one module between the page and the engine.
 //
-// - A normal page reads and changes only the engine's own owner routes: working-state/runs, working-state/plans and
-//   working-state/designations (docs/team.md). Nothing here makes anything up.
+// - A normal page reads and changes only the engine's own owner routes: working-state/runs, /plans, /wakes and
+//   /designations (docs/team.md), and for a task's proposal and claim the board's own. Nothing here makes anything up.
 // - An engine without the Team routes answers 404: the page then says Team isn't in this build.
 // - With `?team-sample=<state>` in the address, the page shows made-up data instead (web/src/team-sample.ts, loaded
 //   only then), reads nothing and sends nothing. That switch is for screenshots of states no engine answers yet.
-import { api, ApiReadError, ApiWriteError } from "./api.ts";
+import { api, ApiReadError, ApiWriteError, messaging } from "./api.ts";
+import { confirmationNeed } from "./confirmation.ts";
 import type { LeaderTalk, TeamAction, TeamAnswers, TeamPageData } from "./team-contract.ts";
 
 export type TeamLoad =
@@ -29,6 +30,13 @@ const optional = <T>(read: Promise<T>, signal?: AbortSignal): Promise<T | null> 
   read.catch((error) => {
     if (signal?.aborted) throw error;
     return null;
+  });
+
+/** A part an engine may not have yet: null when it answers 404. Any other failure is a failure of the page's read. */
+const built = <T>(read: Promise<T>): Promise<T | null> =>
+  read.catch((error) => {
+    if (error instanceof ApiReadError && error.status === 404) return null;
+    throw error;
   });
 
 /** The most items read of one leader's conversation: more than a pane shows, since it may have led some time ago. */
@@ -56,21 +64,31 @@ export async function loadTeam(project: string, signal?: AbortSignal, search?: s
     return { state: "sample", data: teamSample(state), sample: state };
   }
   try {
-    const [runs, streams, candidates] = await Promise.all([
+    const [runs, streams, candidates, policy] = await Promise.all([
       api.teamRuns(project, signal),
       api.teamWorkstreams(project, signal),
       optional(api.designationCandidates(project, signal), signal),
+      optional(messaging.get<{ policy: { enabled: boolean } }>("policy", signal), signal),
     ]);
     // The one that hasn't ended, or the newest: the page shows how the last run went until another starts.
     const run = runs.runs.find((r) => r.state !== "ended") ?? runs.runs[0];
     const led = [...new Set((run?.leaders ?? []).flatMap((l) => l.session ?? []))];
-    const [plans, talks] = await Promise.all([
+    const [plans, wakes, talks] = await Promise.all([
       run ? api.teamPlans(run.id, signal) : null,
+      built(api.teamWakes(run ? { run: run.id } : { project }, signal)),
       Promise.all(led.map(async (session) => [session, await optional(talkOf(session, signal), signal)] as const)),
     ]);
     return {
       state: "ready",
-      answers: { runs, plans, workstreams: streams.workstreams, candidates: candidates?.candidates ?? null, talks: Object.fromEntries(talks) },
+      answers: {
+        runs,
+        plans,
+        wakes,
+        messaging: policy?.policy.enabled ?? null,
+        workstreams: streams.workstreams,
+        candidates: candidates?.candidates ?? null,
+        talks: Object.fromEntries(talks),
+      },
     };
   } catch (error) {
     if (signal?.aborted) throw error;
@@ -80,10 +98,31 @@ export async function loadTeam(project: string, signal?: AbortSignal, search?: s
 
 export type TeamResult = { ok: true } | { ok: false; message: string };
 
+/** Why a decision on a proposal wasn't applied, where it isn't something the confirmation still needs. */
+const NOT_APPLIED: Record<string, string> = {
+  ...Object.fromEntries(
+    ["confirmed", "declined", "superseded", "stale", "ended"].map((s) => [
+      `proposal-${s}`,
+      "This proposal was settled already. The page shows what is true now.",
+    ]),
+  ),
+  "task-changed": "The task was changed since this was proposed.",
+  "dependency-not-done": "A task it comes after isn't done.",
+  "evidence-full": "The task holds as much evidence as it can.",
+  "scope-unavailable": "Its workstream couldn't be read just now.",
+};
+
 async function send(a: TeamAction): Promise<TeamResult> {
   if (a.to === "runs") await api.changeTeamRun(a.change);
   else if (a.to === "plans") await api.changeTeamPlan(a.change);
-  else await api.designate(a.project, a.session, a.role, a.run ?? undefined);
+  else if (a.to === "wakes") await api.changeTeamWake(a.change);
+  else if (a.to === "claim") await api.revokeClaim(a.claim);
+  else if (a.to === "proposal") {
+    // This route answers what became of the proposal, and refuses nothing: one it didn't apply says why.
+    const { state, reason } = (await api.decideProposal(a.proposal, a.decision)).result;
+    const [wanted, not] = a.decision === "confirm" ? ["confirmed", "Not confirmed"] : ["declined", "Not declined"];
+    if (state !== wanted) return { ok: false, message: `${not}. ${NOT_APPLIED[reason ?? ""] ?? `It needs ${confirmationNeed(reason ?? "")}.`}` };
+  } else await api.designate(a.project, a.session, a.role, a.run ?? undefined);
   return { ok: true };
 }
 

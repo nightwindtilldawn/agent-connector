@@ -20,7 +20,8 @@ import { AGENTS, api, messaging, type Session, type PendingRequest } from "./api
 import { watchQuery } from "./watchQuery.ts";
 import { guidelineDrafts, useGuidelinesList } from "./BoardGuidelines.tsx";
 import { canOffer } from "./BoardOffers.tsx";
-import { SEPARATION, confirmationNeed } from "./BoardReviews.tsx";
+import { SEPARATION } from "./BoardReviews.tsx";
+import { confirmationNeed } from "./confirmation.ts";
 import { TaskCard, TaskEvidenceList } from "./TaskCard.tsx";
 import { GroupingPreview, SUGGEST } from "./GroupingPreview.tsx";
 import { ProjectSettings } from "./ProjectSettings.tsx";
@@ -77,7 +78,7 @@ type Props = {
   inbox: React.ReactNode;
   onLanding?: (empty: boolean) => void;
   onSessions: () => void;
-  onSettings: () => void;
+  onSettings: (section?: "messaging") => void;
   disconnected: boolean;
 };
 const IMPORT = "Import this browser's grouping";
@@ -1503,7 +1504,7 @@ export function Workspace({
           <button type="button" className="wb-btn" onClick={onSessions}>
             All sessions · {sessions.length}
           </button>
-          <Tool name="moon" hint="Settings and theme" action={onSettings} />
+          <Tool name="moon" hint="Settings and theme" action={() => onSettings()} />
         </div>{" "}
       </>
     );
@@ -1945,6 +1946,7 @@ export function Workspace({
                 agentName: (id) => AGENTS[id]?.name ?? id,
               }}
               changes={changes}
+              openMessaging={() => onSettings("messaging")}
               hasTask={(id) => tasks.some((q) => q.id === id && q.project === project.id)}
               openTask={(id) => {
                 const q = tasks.find((x) => x.id === id && x.project === project.id);

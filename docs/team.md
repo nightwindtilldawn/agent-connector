@@ -654,10 +654,10 @@ The page reads and changes everything through the owner's routes described above
 | Conversation | One conversation: the goal, what the owner and each leader said in that leader's own conversation while it led the run, the run's events, and updates from agents. A change of leader is marked, and so is a time without one. Where a leader's words can't be shown, or not all of them, the page says so. Text Agent Connector or another agent put there is left out, so nobody's words appear as someone else's. |
 | Updates from agents | Each note, completion proposal and review of the run's tasks. It shows the report's summary, or the first two lines when there is none, with the full text underneath. No model is called. |
 | Plan | The revision that waits, with its tasks, everything the card says about each session it names, its notes and its conflicts. Approve, Edit and Decline. Earlier revisions underneath. |
-| Tasks and rubrics | Each task's criteria, what the worker claims for each and what the reviewer found. Who does it and who reviews it can be changed here. |
+| Tasks and rubrics | Where each task stands with the engine. Its criteria, what the worker claims for each with its evidence, and what the reviewer found. Everything the owner can do with it now, and who does and reviews it. |
 | Workstreams | A filter over the same conversation and tasks, with each workstream's progress and the count that needs the owner. |
-| Needs you | A run without a usable leader, plans to approve, permission requests, blockers, sessions that wait on each other, tasks changed after approval, disagreements and work to confirm. |
-| Run status | Turns used of the limit and what counts as one, turns of the run's sessions that didn't finish, the limit, pause or stop this run, and starting a run with a goal and a limit. "Not in this version yet" names what the engine doesn't report. |
+| Needs you | A run without a usable leader, or whose workstream is hidden from agents. Agent messaging that is off. Plans to approve, permission requests, blockers and sessions that wait on each other. Each task the engine leaves to the owner, and each uncertain wake-up. Every card says why in a sentence and has the control that settles it. |
+| Run status | Turns used of the limit and what counts as one, turns of the run's sessions that didn't finish, the run's wake-ups, the limit, pause or stop this run, and starting a run with a goal and a limit. "Not in this version yet" names what an earlier engine doesn't report. |
 
 Text an agent wrote is shown as a quotation with its author's name. It is never rendered as a control or a link.
 
@@ -683,29 +683,47 @@ The page's parts are written in the order they are shown, so the keyboard follow
 
 An edit of a plan is kept in the page until it is saved or discarded, also while the page reads its data again. Saving names the revision it began from, so it can't replace a revision the owner hasn't seen.
 
-### What it doesn't show yet
+### What the owner is asked
 
-These parts of `TeamPageData` are `null` until the engine reports them. The page then says "This version offers no task by itself" and "This version starts no turn by itself", and shows no placeholder.
+A task is under "Needs you" when the engine does nothing more with it by itself. The page takes the reasons from `work` in the runs route (`TeamTaskView`) and offers only what its `can` list names.
 
-| Field | Filled by |
+| Why | What settles it |
 |---|---|
-| `taskStates` | M5: whether a run's task is reserved, offered or stalled. Until then a task shows its board state, and the owner assigns ready tasks in Plan. |
-| `wakes` | M6: wake-ups that wait or are uncertain. |
-| `billingHeld` | M6: agents whose wake-ups billing would refuse. |
+| It changed after approval | "Approve as it now stands", at the revision shown |
+| Its offer or claim ended | "Offer it again", or name another session in the task |
+| Nobody took it | Name a session in the task |
+| Its session couldn't be offered it | Open that session and "Offer it again", or name another |
+| Its work needs the owner: the plan or the owner said so, a sensitive or unassessed change, a verdict that is advice only, no reviewer, a reviewer without the role, or a criterion not reported as met | "Confirm it's done" or "Decline it". Where a mark is the reason, "Let its review complete it" clears it |
+| Two reviews in a row asked for changes | "Let them go on", after settling it with them |
+| A turn was recorded after it was completed | "Accept the change" |
 
-When a milestone adds one, `composeTeam` fills the field and the matching sentence goes away by itself.
+Clearing a mark sends back the mark the page showed. The engine refuses it when more was found since. Decline and "End its claim" ask first.
+
+A reviewer that is named and can't review is one reason the engine doesn't list: the page works it out from the project's roles. The same goes for an approved proposal with a criterion its worker didn't report as met.
+
+### Wake-ups and agent messaging
+
+"Wake-ups" in Run status lists each one that waits with why, each that was sent and not read, the last unanswered one of each session, and each event no wake-up stands for yet, with the session it is for. What only the owner can lift is marked. A hold or a reason the page has no words for still says that it waits.
+
+An uncertain wake-up is under "Needs you" until the owner dismisses it or its session reads its tasks.
+
+While agent messaging is off, the app's default, the engine sends nothing for a run. The page says so in the form that starts a run and under "Needs you" while one is open. Both open Settings at Messaging. The page never turns it on.
+
+### With an earlier engine
+
+`taskStates`, `wakes`, `billingHeld` and `planBlocked` in `TeamPageData` are `null` when the engine doesn't report them. The page then names what is missing, says "This version offers no task by itself", and tells the owner which tasks are ready to start.
 
 The conversation shows only the pause that stands now. Earlier pauses are in the run's history, and no route answers them yet.
 
 ### Sample data
 
-`?team-sample=<state>` in the address shows invented data, for screenshots of what no engine reports yet. The states are `run`, `no-run`, `no-leader`, `leader-closed`, `reappoint`, `subscription-only`, `paused`, `paused-all`, `limit`, `nothing` and `ended`. The page is then titled "Sample project", carries a "Made-up data" badge and a border, and says nothing on it is real. A control pressed there sends nothing. The sample module is loaded only when the switch is present, and it shows nothing where Team is off.
+`?team-sample=<state>` in the address shows invented data, for screenshots of many states at once. The states are `run`, `no-run`, `no-leader`, `leader-closed`, `reappoint`, `subscription-only`, `paused`, `paused-all`, `limit`, `nothing` and `ended`. The page is then titled "Sample project", carries a "Made-up data" badge and a border, and says nothing on it is real. A control pressed there sends nothing. The sample module is loaded only when the switch is present, and it shows nothing where Team is off.
 
 ### Checking it
 
-`test/team-requests.test.ts` runs the page's modules against a real server on a private in-memory ledger, and checks each request the page sends. `test/team-run-record.test.ts` checks what the routes say of a run's leaders and turns, and that appointing its leader is one decision. `test/team-page-render.test.ts` checks the plan card, the setting and the pause as rendered.
+`test/team-requests.test.ts` runs the page's modules against a real server on a private in-memory ledger, and checks each request the page sends. `test/team-page-work.test.ts` brings a run's tasks and wake-ups into each state that needs the owner, on the same server, and presses the control that settles it. `test/team-run-record.test.ts` checks what the routes say of a run's leaders and turns, and that appointing its leader is one decision. `test/team-page-render.test.ts` checks the plan card, the setting and the pause as rendered.
 
-`node experiments/team-page/capture.mjs --out <folder>` opens the built page in a hidden window on the same private engine. It presses the owner's part of a whole run in the page. It checks that nothing is wider than the page, that Tab, the arrow keys, Enter and Escape work, that Tab goes down a narrow page and never back up, that a Decline opened on one revision doesn't decline the next, and that Pause all can be lifted with Team off. It saves each state in light and dark at 1440, 1024 and 390 pixels. With `--against <dist>`, a build of the page from another commit, it also checks that a project with Team off looks the same in both, pixel for pixel. That includes "Edit policies" when it is open, with the Team control taken out: it is the one thing added. Run `npm run build:web` first.
+`node experiments/team-page/capture.mjs --out <folder>` opens the built page in a hidden window on the same private engine. It presses the owner's part of a whole run in the page, and settles one task of each kind the engine leaves to the owner. It checks that nothing is wider than the page, that Tab, the arrow keys, Enter and Escape work, that Tab goes down a narrow page and never back up, that a Decline opened on one revision doesn't decline the next, and that Pause all can be lifted with Team off. It saves each state in light and dark at 1440, 1024 and 390 pixels. With `--against <dist>`, a build of the page from another commit, it also checks that a project with Team off looks the same in both, pixel for pixel. That includes "Edit policies" when it is open, with the Team control taken out: it is the one thing added. Run `npm run build:web` first.
 
 ### Not built
 

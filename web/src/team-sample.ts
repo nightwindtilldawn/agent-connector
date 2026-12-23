@@ -1,9 +1,8 @@
 // Made-up data for the Team page, one set for each state it has to show. Used only by the development switch
 // (`?team-sample=<state>`, web/src/team-source.ts) and by tests: a page opened without the switch never loads this
-// module. Every name, title and sentence here is invented. It exists for the states no engine reports yet (the
-// per-task states of milestone 5, the wake-ups of milestone 6) and for tests of the wording; everything the engine does
-// report is shown from the engine.
-import type { PlanTask, TeamPlan, TeamRun, TeamWake, TurnRecord } from "../../src/api-types.ts";
+// module. Every name, title and sentence here is invented. It exists for pictures of many states at once and for
+// tests of the wording; what the page shows of a project is always from the engine.
+import type { PlanTask, TeamPlan, TeamRun, TeamTaskView, TeamWake, TurnRecord } from "../../src/api-types.ts";
 import type { CriterionClaim, CriterionFinding, PlanCard, TeamEntry, TeamLeader, TeamPageData, TeamSession, TeamTask } from "./team-contract.ts";
 
 export const SAMPLE_STATES = [
@@ -62,6 +61,7 @@ const task = (id: string, title: string, workstream: string, extra: Partial<Team
   agent: extra.holder ?? null,
   holder: null,
   reviewer: null,
+  reviewerMay: extra.reviewer ? true : null,
   needsOwner: [],
   disagreement: extra.needsOwner?.includes("disagreement") ?? false,
   criteria: [],
@@ -200,6 +200,58 @@ const tasks: TeamTask[] = [
     criteria: [criterion("Every step works on a clean computer.", "met", "approved"), criterion("Commands match the current app.", "met", "approved")],
   }),
 ];
+
+/** What the engine would say of such a task: enough of it for what the page draws. */
+function workFor(t: TeamTask, open: boolean): TeamTaskView {
+  const live = open && t.column !== "done";
+  const marked = t.needsOwner.length > 0;
+  const can = [
+    ...(live && t.revision !== t.approvedRevision ? ["approve-task"] : []),
+    ...(live && t.proposal ? [...(t.proposal.confirmable ? ["confirm"] : []), "decline"] : []),
+    ...(live ? (t.holder ? ["end-claim"] : ["name-worker", ...(t.agent ? ["release"] : [])]) : []),
+    ...(live ? ["name-reviewer"] : []),
+    ...(marked ? ["clear-mark"] : []),
+  ];
+  return {
+    run: "run-sample",
+    task: t.id,
+    key: t.key,
+    title: t.title,
+    status: t.column === "done" ? "done" : "open",
+    revision: t.revision,
+    approvedRevision: t.approvedRevision,
+    applies: open,
+    reservedFor: t.agent,
+    reviewer: t.reviewer,
+    needsOwner: t.needsOwner,
+    mark: marked ? `mark-${t.id}` : null,
+    found: t.needsOwner.includes("sensitive-change")
+      ? [
+          {
+            reason: "sensitive-change",
+            why: "files",
+            session: t.holder,
+            files: [{ path: "db/migrations/0007_sessions.sql", status: "A", concern: "migrations" }],
+          },
+        ]
+      : [],
+    phase: t.holder ? "claimed" : "waiting",
+    queued: live && !t.holder && t.agent !== null,
+    listed: null,
+    offer: null,
+    claim: t.holder ? { id: `claim-${t.key}`, session: t.holder, state: "active", progress: t.blocker ? "blocked" : "in_progress", basis: "plan-offer" } : null,
+    proposal: t.proposal ? { id: t.proposal.id, state: "pending", revision: t.revision, at: min(-18), confirmNeeds: null } : null,
+    rubric: t.criteria.map((c) => ({
+      criterion: c.text,
+      reported: c.worker === "met" ? { status: "met", evidence: [], note: null } : null,
+      findings: [],
+    })),
+    reviews: [],
+    completed: t.column === "done" ? { by: "rule", at: min(-10) } : null,
+    late: null,
+    can,
+  };
+}
 
 const conversation: TeamEntry[] = [
   { kind: "owner", id: "c1", at: min(-48), text: "Get login stable by Friday, and keep the mobile build moving." },
@@ -343,6 +395,7 @@ function base(): TeamPageData {
     pausedAll: false,
     run: run(),
     runScope: { workstream: null },
+    planBlocked: null,
     leader: LEADS,
     leaders: [LEADS],
     roles: { lead: { id: "sample-lead-role", label: "Team leader" }, review: { id: "sample-review-role", label: "Reviewer" } },
@@ -366,19 +419,13 @@ function base(): TeamPageData {
     tasks: structuredClone(tasks),
     conversation: structuredClone(conversation),
     wakes: structuredClone(wakes),
+    unsent: [],
+    messaging: true,
     turns: structuredClone(turns),
     loops: [],
     moreLoops: false,
     permissions: [{ id: "permission-camera", session: MOBILE, title: "Bash" }],
-    taskStates: {
-      "t-reset": { state: "reserved", lastTurn: "finished" },
-      "t-stay": { state: "reserved", lastTurn: null },
-      "t-sessions": { state: "needs-owner", lastTurn: "finished" },
-      "t-upload": { state: "reserved", lastTurn: "finished" },
-      "t-progress": { state: "reserved", lastTurn: null },
-      "t-retry": { state: "needs-owner", lastTurn: "interrupted" },
-      "t-guide": { state: "completed-by-rule", lastTurn: "finished" },
-    },
+    taskStates: {},
     billingHeld: [],
   };
 }
@@ -401,33 +448,25 @@ function quiet(data: TeamPageData): TeamPageData {
 
 /** The page's data in one of its states. Each call returns a fresh copy. */
 export function teamSample(state: SampleState): TeamPageData {
+  const data = inState(state);
+  const open = data.run !== null && data.run.state !== "ended";
+  return { ...data, taskStates: Object.fromEntries(data.tasks.map((t) => [t.id, workFor(t, open)])) };
+}
+
+function inState(state: SampleState): TeamPageData {
   const data = base();
   switch (state) {
     case "run":
       return data;
     case "no-run":
-      return { ...data, run: null, runScope: null, plans: [], card: null, tasks: [], conversation: [], wakes: [], turns: [], permissions: [], taskStates: {} };
+      return { ...data, run: null, runScope: null, plans: [], card: null, tasks: [], conversation: [], wakes: [], turns: [], permissions: [] };
     case "no-leader":
       return {
         ...data,
         leader: null,
         leaders: [],
         run: run({ leader: null, leaderSession: null }),
-        wakes: [
-          ...(data.wakes ?? []),
-          {
-            id: "wake-leader",
-            run: "run-sample",
-            recipient: LEADER,
-            causes: [{ reason: "task-blocked", subject: "claim-upload", task: "t-upload", at: min(-16) }],
-            state: "waiting",
-            hold: "not-permitted",
-            messageId: null,
-            createdAt: min(-16),
-            sentAt: null,
-            settledAt: null,
-          },
-        ],
+        unsent: [{ recipient: null, cause: { reason: "task-blocked", subject: "claim-upload", task: "t-upload", at: min(-16) } }],
       };
     case "leader-closed":
       return { ...data, sessions: data.sessions.map((s) => (s.session === LEADER ? { ...s, open: false, working: false } : s)) };
