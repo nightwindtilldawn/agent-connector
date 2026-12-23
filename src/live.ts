@@ -373,15 +373,69 @@ export const processEvidence = new ProcessEvidence();
 export const STRICT_EVIDENCE_MS = 30_000;
 
 /**
- * Whether the process that had the number `pid` at `at` still runs, for evidence that a turn was cut off
- * (src/turn-records.ts). "gone": no process has the number, or the one that has it began later (Windows uses numbers
- * again), a second's rounding aside. "unknown": Windows didn't say, now or for a process of another user.
+ * Whether the process that had the number `pid` at `at` still runs, and since when. "gone": no process has the
+ * number, or the one that has it began later (Windows uses numbers again), a second's rounding aside. "unknown":
+ * Windows didn't say, now or for a process of another user.
  */
-export async function processSince(evidence: ProcessEvidence, pid: number, at: number): Promise<"running" | "gone" | "unknown"> {
+async function processSince(evidence: ProcessEvidence, pid: number, at: number): Promise<{ start: number } | "gone" | "unknown"> {
   const e = (await evidence.get([pid], STRICT_EVIDENCE_MS)).get(pid);
   if (!evidence.runs(pid)) return "gone";
   if (e?.kind !== "start") return "unknown";
-  return fileTimeMs(e.start) > at + 1000 ? "gone" : "running";
+  const start = fileTimeMs(e.start);
+  return start > at + 1000 ? "gone" : { start };
+}
+
+/** A log that goes on this long after its session's process was last known alive is written by another one. */
+const ELSEWHERE_MS = 60_000;
+
+/**
+ * The process each session runs in, for clients that write down which it is and can leave that behind when they die:
+ * evidence that a turn was cut off (src/turn-records.ts).
+ *
+ * What is written down counts only for a turn that began while that process was known alive with the session open in
+ * it: at or after its start, as Windows gave it, and no later than when it was last seen running. A session can run
+ * on in a process nobody wrote down, so a process that was already gone when first looked at, or was last seen
+ * before the turn began, says nothing about the turn.
+ */
+export class SessionProcesses {
+  private known = new Map<string, { pid: number; at: number; start?: number; until: number }>();
+  private evidence: ProcessEvidence;
+  private now: () => number;
+
+  constructor(evidence: ProcessEvidence = processEvidence, now: () => number = Date.now) {
+    this.evidence = evidence;
+    this.now = now;
+  }
+
+  /**
+   * `said`: the process the client names for the session, and a time at which it had the session open in it; `open`:
+   * it says so now. Left out, it says nothing now, and the process it named last is asked about. `wroteAt`: the time
+   * of the last line of the session's log. "gone" only of the process the turn that began at `turnAt` began in.
+   */
+  async look(
+    session: string,
+    turnAt: number,
+    said: { pid: number; at: number; open: boolean } | undefined,
+    wroteAt: number | null,
+  ): Promise<"running" | "gone" | "unknown"> {
+    let known = this.known.get(session);
+    if (said && said.pid !== known?.pid) this.known.set(session, (known = { pid: said.pid, at: said.at, until: Number.NEGATIVE_INFINITY }));
+    if (!known) return "unknown";
+    if (said) known.at = Math.max(known.at, said.at);
+    const found = await processSince(this.evidence, known.pid, known.at);
+    if (found === "unknown") return "unknown";
+    if (found !== "gone") {
+      if (known.start !== undefined && Math.abs(found.start - known.start) > 1000) known.until = Number.NEGATIVE_INFINITY; // another process, with the same number
+      known.start = found.start;
+      if (said?.open) known.until = this.now();
+      return "running";
+    }
+    if (known.start === undefined) return "unknown"; // never seen alive
+    // Its last word can be later than the last look at it.
+    if (said) known.until = Math.max(known.until, said.at);
+    if (turnAt < known.start || turnAt > known.until) return "unknown";
+    return wroteAt !== null && wroteAt > known.until + ELSEWHERE_MS ? "unknown" : "gone";
+  }
 }
 
 /** Whether a FILETIME the registry recorded is this running process's start (within a second). */
