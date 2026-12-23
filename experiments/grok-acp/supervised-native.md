@@ -107,7 +107,7 @@ The trial declines every request and closes on any tool notice. These settings a
 
 ## What the message decision requires
 
-**Amended by the owner on 22 December 2026, for the first supervised Grok trial only.** The decision used to require zero effective inference retries. This route cannot meet that: after a dropped connection the client opens a second model request before Connector can close it. The owner accepted that the client may send the synthetic prompt again after a connection failure, and that those requests and the session title request can be charged.
+**Amended by the owner on 22 December 2026, for the first supervised Grok trial only.** The decision used to require zero effective inference retries. This route cannot meet that: after a dropped connection the client opens a second model request before Connector can close it. The owner accepted that the client may send the synthetic prompt again after a connection failure, and that those requests and the session title request can be charged. On 23 December 2026 the owner accepted the same for the [owner, coding and collaboration session types](after-first-exchange.md#qualification-and-selection).
 
 | Still required | How it is established |
 | --- | --- |

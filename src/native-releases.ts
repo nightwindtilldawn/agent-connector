@@ -43,11 +43,11 @@ export function selectionId(release: InstalledGrokSelection, mode?: NativeConver
   return mode ? fingerprint([trialProtocol, id, mode]) : id;
 }
 type Choice = { release: InstalledGrokSelection; mode?: NativeConversation };
-// The same gate for recording evidence and selecting a session. After the supervised exchange
-// succeeded on 22 December 2026 the owner directed that owner conversations go live next. Being
-// listed here grants nothing by itself: each release still needs its own reviewed record for this
-// session type, a desktop selection and fresh consent. Coding and collaboration stay closed.
-export const enabledConversations: readonly NativeConversation[] = Object.freeze(["owner"]);
+// The same gate for recording evidence and selecting a session. The supervised exchange succeeded
+// on 22 December 2026, and on 23 December the owner directed that owner conversations, coding and
+// collaboration be completed. Being listed here grants nothing by itself: each release still needs
+// its own reviewed record for that session type, a desktop selection and fresh consent.
+export const enabledConversations: readonly NativeConversation[] = Object.freeze(["owner", "coding", "collaboration"]);
 export function nativeReleases(
   db: Db,
   registry: Registry,
