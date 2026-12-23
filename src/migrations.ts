@@ -2115,6 +2115,38 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
     },
   },
   {
+    version: 39,
+    description:
+      "turn records (docs/adr/0007-team-coordination-loop.md): one row per turn of a session, saved at its start and closed with how it ended, so a restart no longer loses open turns. No prompt or reply text. Private columns: who closed it and when the runtime was first seen idle",
+    up(db) {
+      // A session has at most one open turn, and a turn is named by its session and start (the pair turn_changes
+      // has). `changes` says where the turn's turn_changes row stands. That an ended turn stays ended is the
+      // writer's rule (src/turn-records.ts closes only a turn that is open), not a trigger's.
+      db.exec(`
+        CREATE TABLE turn_records (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          session TEXT NOT NULL,
+          started_at INTEGER NOT NULL,
+          ended_at INTEGER,
+          ended TEXT CHECK (ended IS NULL OR ended IN ('finished', 'stopped', 'error', 'usage-limit', 'interrupted', 'unknown')),
+          claims TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(claims) AND json_type(claims) = 'array' AND length(claims) <= 1024),
+          branch TEXT,
+          commit_sha TEXT,
+          changes TEXT NOT NULL DEFAULT 'none' CHECK (changes IN ('pending', 'recorded', 'none')),
+          changes_id INTEGER,
+          closed_by TEXT CHECK (closed_by IS NULL OR closed_by IN ('log', 'next-start', 'evidence')),
+          idle_at INTEGER,
+          CHECK ((ended IS NULL) = (ended_at IS NULL)),
+          CHECK ((ended IS NULL) = (closed_by IS NULL)),
+          CHECK ((changes = 'recorded') = (changes_id IS NOT NULL))
+        );
+        CREATE UNIQUE INDEX turn_records_turn ON turn_records(session, started_at);
+        CREATE UNIQUE INDEX turn_records_open ON turn_records(session) WHERE ended IS NULL;
+        CREATE INDEX turn_records_ended ON turn_records(ended_at);
+      `);
+    },
+  },
+  {
     version: 40,
     description: "Team: runs, their tasks, the turns they used and the app-wide pause",
     up(db) {

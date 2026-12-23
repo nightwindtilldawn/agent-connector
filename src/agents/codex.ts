@@ -205,7 +205,18 @@ export const codex: Agent = {
 
     if (!inherited && v.type === "event_msg") {
       if (payload.type === "task_started") sink.turn?.({ sessionId: s.sessionId, phase: "start", at });
-      else if (payload.type === "task_complete" || payload.type === "turn_aborted") sink.turn?.({ sessionId: s.sessionId, phase: "end", at });
+      // How a turn ends in a rollout. A completed task that carries an error failed (its codex_error_info names
+      // the kind; "usage_limit_exceeded" is Codex's name for the plan's limit). An aborted turn gives its reason:
+      // "interrupted" is someone stopping it. Any other reason says only that the turn ended.
+      else if (payload.type === "task_complete")
+        sink.turn?.({
+          sessionId: s.sessionId,
+          phase: "end",
+          at,
+          ended: !payload.error ? "finished" : payload.error.codex_error_info === "usage_limit_exceeded" ? "usage-limit" : "error",
+        });
+      else if (payload.type === "turn_aborted")
+        sink.turn?.({ sessionId: s.sessionId, phase: "end", at, ...(payload.reason === "interrupted" && { ended: "stopped" as const }) });
       let words: string | undefined;
       if (payload.type === "user_message") words = payload.message;
       else if (payload.type === "item_completed" && payload.item?.type === "UserMessage") {

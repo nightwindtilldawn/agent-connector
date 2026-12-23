@@ -8,6 +8,7 @@ import type { AgentSessionPrincipal, Principal } from "./principal.ts";
 import type { LiveState, ReplyFooter, SessionView } from "../api-types.ts";
 import type { ReplyStatus } from "../claude-channel.ts";
 import type { ClaudeProcess } from "../live.ts";
+import type { TurnEvidence } from "../turn-records.ts";
 import { validIntegrationId } from "../agents/types.ts";
 import { guardSessions, type OwnerLookup, participation } from "../session-hierarchy.ts";
 
@@ -173,6 +174,12 @@ export interface AgentIntegration {
   replies?: WorkbenchReplies;
   workbench?: WorkbenchSessionSource;
   interrupt?: Interrupt;
+  /**
+   * What the session's runtime shows now, for a turn whose log never marked its end (src/turn-records.ts). "gone"
+   * only when its process or thread is known to be no longer there: a turn is marked interrupted on that alone.
+   * An integration without it has no turn closed on evidence.
+   */
+  turnEvidence?(sessionId: string): TurnEvidence | Promise<TurnEvidence>;
   /** The tools this integration may use, by name. Default-deny: omitted or empty enables none. */
   tools?: readonly string[];
 }

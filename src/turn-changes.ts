@@ -18,6 +18,7 @@
 import type { Db } from "./db.ts";
 import type { Engine, TurnEvent } from "./engine.ts";
 import { conversation } from "./queries.ts";
+import { markTurnChanges } from "./turn-records.ts";
 import { WorkspaceSnapshots, type FileChange } from "./workspace-snapshots.ts";
 
 export type TurnStatus = "complete" | "partial" | "shared";
@@ -71,7 +72,7 @@ export class TurnChanges {
         if (at - prev.turnAt < 2000) return; // the same turn's prompt in several parts
         // A new turn with no end mark for the last: the last ended here.
         this.open.delete(key);
-        this.track(key, this.finish(key, prev, at));
+        this.track(key, prev, this.finish(key, prev, at));
       }
       const row = this.db.prepare("SELECT cwd FROM sessions WHERE key = ?").get(key) as { cwd?: string } | undefined;
       const cwd = row?.cwd;
@@ -79,17 +80,26 @@ export class TurnChanges {
       const base = this.shots.snapshot(cwd);
       base.catch((error) => console.log(`[changes] ${key.slice(0, 20)}: no baseline (${(error as Error).message})`));
       this.open.set(key, { cwd, turnAt: at, baselineAt: Date.now(), base });
+      // The turn's record (turn-records.ts) says a measurement is under way. A turn that got no baseline above,
+      // or was read as history, keeps `none`: it will never have a row here.
+      markTurnChanges(this.db, key, at, "pending");
       return;
     }
     const turn = this.open.get(key);
     if (!turn) return;
     this.open.delete(key);
-    this.track(key, this.finish(key, turn, at));
+    this.track(key, turn, this.finish(key, turn, at));
   }
 
   /** A turn being finished in the background: logged if it fails, and waited for by settled(). */
-  private track(key: string, work: Promise<void>) {
-    const done = work.catch((error) => console.log(`[changes] ${key.slice(0, 20)}: ${(error as Error).message}`)).finally(() => this.finishing.delete(done));
+  private track(key: string, turn: Open, work: Promise<void>) {
+    const done = work
+      .catch((error) => {
+        console.log(`[changes] ${key.slice(0, 20)}: ${(error as Error).message}`);
+        // No baseline, or the comparison failed: this turn will have no row.
+        markTurnChanges(this.db, key, turn.turnAt, "none");
+      })
+      .finally(() => this.finishing.delete(done));
     this.finishing.add(done);
   }
 
@@ -150,9 +160,10 @@ export class TurnChanges {
         : status === "shared"
           ? `Another session in this folder was active during this turn (${[...new Set([...others, ...othersOpen])].length}); only files this turn's own tool calls named are attributed to it.`
           : undefined;
-    this.db
+    const row = this.db
       .prepare("INSERT INTO turn_changes (session, turn_at, end_at, status, note, files) VALUES (?, ?, ?, ?, ?, ?)")
       .run(key, turn.turnAt, endAt, status, note ?? null, JSON.stringify(files));
+    markTurnChanges(this.db, key, turn.turnAt, "recorded", row.lastInsertRowid);
     if (files.length) console.log(`[changes] ${key.slice(0, 20)}: ${files.length} file(s) changed (${status})`);
     this.engine.emit("change");
     // Older snapshot data can go once no turn in this folder still needs it.

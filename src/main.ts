@@ -30,6 +30,7 @@ import { channelDir } from "./plugin-install.ts";
 import { dshChannelDir } from "./dsh-plugin-install.ts";
 import { DeepSeekAsks } from "./deepseek-asks.ts";
 import { CodexQuestions } from "./agents/codex-questions.ts";
+import { TurnRecords } from "./turn-records.ts";
 import { TurnChanges } from "./turn-changes.ts";
 import { Quotas, type QuotaReading } from "./quotas.ts";
 import { claudeQuota } from "./agents/claude-quota.ts";
@@ -415,9 +416,30 @@ function begin() {
   tidy();
   setInterval(tidy, 24 * 60 * 60 * 1000).unref();
 
-  // What each live turn changes in its workspace (snapshots before and after).
+  // Each turn, saved at its start and closed with how it ended (turn-records.ts), and what each live turn changes
+  // in its workspace (snapshots before and after). Both get the same mark with the same time, the record first:
+  // the file-change tracker writes on it where its measurement stands.
+  const turnRecords = new TurnRecords(db, {
+    evidence(session) {
+      const split = session.indexOf(":");
+      return integrations.get(session.slice(0, split))?.turnEvidence?.(session.slice(split + 1)) ?? "unknown";
+    },
+  });
   const turnChanges = new TurnChanges(db, engine, config.dataDir);
-  engine.on("turn", (e) => turnChanges.onTurn(e));
+  engine.on("turn", (e) => {
+    const mark = { ...e, at: e.at ?? Date.now() };
+    turnRecords.onTurn(mark);
+    turnChanges.onTurn(mark);
+  });
+  // A turn whose process or thread is gone, with no end in its log, is closed soon after (never on a timer's
+  // guess), and its file changes are measured then.
+  const reconcileTurns = async () => {
+    for (const turn of await turnRecords.reconcile()) {
+      const split = turn.session.indexOf(":");
+      turnChanges.onTurn({ agent: turn.session.slice(0, split), sessionId: turn.session.slice(split + 1), phase: "end", at: turn.endedAt ?? Date.now() });
+    }
+  };
+  setInterval(() => void reconcileTurns().catch((error) => logOnce("turns:reconcile", "[turns] couldn't check the open turns", error)), 20_000).unref();
 
   const t0 = Date.now();
   const found = engine.discover();

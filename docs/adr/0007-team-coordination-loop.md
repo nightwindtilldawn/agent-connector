@@ -18,7 +18,7 @@ A rule below applies to a task only when all of these hold, each read inside the
 
 1. the project's `team` setting is not `off`;
 2. the task is one of a run's tasks: it was created by the plan the owner approved for that run, in the task's own project;
-3. the task is at the revision the owner approved. The run records that revision when the plan's approval creates the task. A later edit of the task, by anyone, takes it out of the Team rules until the owner approves the task as it now stands, which is one action on the page and records the new revision;
+3. the task is at the revision the owner approved. The run records that revision when the plan's approval creates the task. A later edit of the task, by anyone, takes it out of the Team rules until the owner approves the task as it now stands, which is one action on the page and records the new revision. Completing a task inside the run is not such an edit: the completing transaction records the revision it produces, and a done task stays one of the run's tasks;
 4. that run has not ended.
 
 Any other task, in any project, is decided by the rules of 12 December, whoever offered or claimed it. So are a run's tasks once the run ends or the setting returns to `off`.
@@ -75,7 +75,8 @@ Turn records are not a Team rule. They describe turns whatever the setting, hold
 
 ## Assignment and completion
 
-- **Offers.** For each Ready task of an approved plan that names a session, and that is still at its approved revision, the engine makes one offer to that session, recorded as made for the plan. It passes the checks the owner's own offer passes. The engine makes it once: an offer that is declined, expires or ends is shown to the leader and the owner, and is not made again.
+- **Offers.** For each task of an approved plan that names a session, and that is still at its approved revision, the engine makes one offer to that session, recorded as made for the plan. It passes the checks the owner's own offer passes. The engine makes it once: an offer that is declined, expires or ends is shown to the leader and the owner, and is not made again.
+- **The offer is made in the transaction that makes the task Ready:** the plan's approval, for a task with nothing to wait for, and the transaction that completes its last unfinished dependency, for the others. No moment exists in which the task is Ready and unreserved, so no other session's claim can take it first, under Allow or otherwise. If the offer can't be made then (the named session isn't listed, or its access is revoked), the task is held for the owner in that same transaction and nobody can claim it until the owner offers it or releases it.
 - **Accepting.** `claim_task` naming such an offer creates the claim at once, with no card, under Ask as well as Allow and at any identity trust, for the offered session only. The claim records `plan-offer` as its authorization, and stands as an owner-approved claim does, after the run ends too. Agent claims Off still refuses it.
   - **What this trusts.** The owner's approval of a plan that names the session stands in place of that session's card. For a session at routing trust the engine cross-checks the session id its client asserts and can't prove which thread of that client called. So another thread of the same client could accept in its name, which a card would not have stopped either. The plan's card says which named sessions are at routing trust before the owner approves.
 - **Completing.** The engine confirms a pending proposal when all of these hold in one transaction:
@@ -85,17 +86,17 @@ Turn records are not a Team rule. They describe turns whatever the setting, hold
   4. the proposal carries a completion report that marks every criterion `met`, each with its evidence. A criterion reported `not-applicable` is for the owner to judge: the rule completes nothing, and the owner confirms or declines as today;
   5. every check the owner's own confirmation makes under `owner-after-review` holds now: among the verdicts that count under the project's trust setting, the latest is `approved`; that reviewer's session and integration are not revoked; and that reviewer is still separate from every holder under the project's separation setting;
   6. the task is not marked as needing the owner;
-  7. the change assessment for the claim is complete and found nothing that needs the owner (below).
+  7. the change assessment for the task is complete and found nothing that needs the owner (below).
 
   Every condition is read again in the transaction that completes, whenever that is: a reviewer revoked while an assessment was awaited completes nothing. The history names the project's rule as the decider, never the owner.
 - **When it is tried.** In the transaction of an `approved` verdict. Again when a change assessment the claim waited for arrives, when a task it depends on becomes done, and when the owner clears its mark. And for every pending proposal of a run's task at each housekeeping pass, so a proposal whose conditions come to hold later, by any path, doesn't wait for an event nobody sends.
 - **Needing the owner is a stored mark on a run's task,** with its reasons. Only the owner clears it. While it is set, no review completes the task: the owner confirms or declines, as under `owner-after-review`. It is set:
   - by the plan, for a task its leader or the owner marked. A leader can set it and can't clear it;
-  - when a holder's turn changed a file that concerns migrations, billing, authorization or a release, or deleted a file;
-  - when the changes of a holder's turn can't be assessed;
+  - when a turn of any holder, past or present, changed a file that concerns migrations, billing, authorization or a release, or deleted a file;
+  - when the changes of such a turn can't be assessed;
   - when two proposals in a row on one claim were each sent back by a verdict that counts under the project's trust setting. The mark is written in the second such verdict's transaction, so a later approval by any reviewer completes nothing.
 - **Only a counting verdict has a Team consequence.** A verdict that doesn't count under the project's trust setting is advisory, as today: the worker reads it in its own view. It completes nothing, marks nothing, wakes nobody and stops nothing. So a reviewer at routing trust can't halt a run, or spend its turns, in a project that hasn't chosen to count such reviews.
-- **The change assessment.** It covers every turn of the holder's session from the claim's start to the moment of deciding, so a change made after the proposal counts too. It is complete when each of those turns has ended and has its measured file-change record. While a turn is open or its record isn't written yet, the proposal waits: an approving verdict is recorded and completes nothing until the record arrives. The task is marked as needing the owner when a turn's changes weren't or can't be measured fully (no baseline, a late baseline, an engine that wasn't running, changes in a shared folder that aren't attributed to it), and when the proposal was made outside any recorded turn, as for an agent whose log marks no turns.
+- **The change assessment.** It covers every claim there has been on the task since the plan created it, not only the live one: for each, every turn of that holder's session that overlaps the time it held the claim, up to the moment of deciding for the live claim. So a holder that changed something and released the task is assessed as the current holder is, and a change made after the proposal counts too. A turn in which the session held several claims is assessed for each of those tasks. It is complete when each of those turns has ended and has its measured file-change record. While a turn is open or its record isn't written yet, the proposal waits: an approving verdict is recorded and completes nothing until the record arrives. The task is marked as needing the owner when a turn's changes weren't or can't be measured fully (no baseline, a late baseline, an engine that wasn't running, changes in a shared folder that aren't attributed to it), and when the proposal was made outside any recorded turn, as for an agent whose log marks no turns.
 - **Changes requested,** by a counting verdict, leaves the claim with the same worker, who is woken. After the second in a row the engine sends nothing more for that task.
 - **A routing-level reviewer's verdict counts only where the owner opted the project in** (D8b, unchanged).
 
@@ -128,6 +129,8 @@ A new action, `oversee`, needs corroborated identity. It is used only under the 
   - When the outstanding one settles, the waiting one is checked like any other. A cause the recipient's own `list_tasks` call has shown since it arose is dropped: the recipient has seen it.
 - **Sent at most once.** The send, its turn reservation and the journal entry are one transaction, before delivery. An engine that stops after that leaves the wake-up uncertain. An uncertain wake-up is never sent again by the engine: it is shown to the owner.
 - **Checked again right before sending:** pause, the turn limit, billing, the recipient's access, and each cause by itself (the offer pending, the proposal reviewable, the designation live). A cause that went away is dropped from the list and the rest stay. The wake-up is sent for the causes that still stand, and cancelled only when none remain. So an offer withdrawn while its worker was busy never takes another offer's wake-up with it.
+- **A leader's cause stands by itself.** "Finished" stands while the run hasn't ended, its leader designation is live and the leader hasn't read its tasks since. It doesn't depend on the finished task's revision, which completing has advanced.
+- **A run that ends sends nothing more.** Its waiting wake-ups are cancelled, the leader's included: when the last task completes, the page tells the owner, and no turn is spent telling the leader.
 - **A closed session is not opened.** The wake-up waits and the page offers Open. A busy session is woken when its turn ends.
 - **Subscription Only.** Where billing would refuse a provider's deliveries, the owner is told before the run starts, and wake-ups to that provider wait with that reason.
 
@@ -136,7 +139,6 @@ A new action, `oversee`, needs corroborated identity. It is used only under the 
 | If the engine stops | Then |
 |---|---|
 | During a plan's approval | Nothing was created: approval is one transaction |
-| After approval, before offers | Offers are made from records on the next pass, once per task |
 | After a send was allowed, before the result | The wake-up is uncertain, its turn stays used, and the owner sees it |
 | After an approving verdict, before the change assessment | The proposal stays pending. It completes on the pass that finds the assessment, with every condition read again |
 | While paused | Still paused |

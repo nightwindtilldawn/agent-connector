@@ -18,6 +18,7 @@ import { channelDelivery, channelReplies } from "../channel-delivery.ts";
 import { claudeToolName } from "../../relay/names.ts";
 import { PROJECT_MEMORY_TOOLS } from "../agent-tools.ts";
 import { claudeSessionsVerified, type ClaudeProcess, type ClaudeSessionsView } from "../../live.ts";
+import type { TurnEvidence } from "../../turn-records.ts";
 import { HELD_AFTER_STOP_NOTE, type ClaudeChannel } from "../../claude-channel.ts";
 import type { AgentIntegration, CallContext, Delivery, IdentityResolver, Interrupt, Resolution, SessionSource, Unavailable } from "../integration.ts";
 import { ancestry, connectionOwnerAsync, processTableAsync, type OwnerLookup, type ProcessInfo } from "../process-tree.ts";
@@ -204,6 +205,19 @@ export function claudeDelivery(channel: ClaudeChannel, sessions: ClaudeSessionsS
   };
 }
 
+/**
+ * What Claude Code's own registry shows for a session now, for turn records (src/turn-records.ts): the same
+ * evidence turnActive reads. Gone only when the registry was read whole and no longer holds the session.
+ */
+export function claudeTurnEvidence(sessions: ClaudeSessionsSource = () => claudeSessionsVerified()) {
+  return async (sessionId: string): Promise<TurnEvidence> => {
+    const view = await viewOf(sessions);
+    const p = view.live.get(sessionId);
+    if (p) return p.status === "running" || p.status === "waiting" ? "busy" : "idle";
+    return view.unavailable.has(sessionId) || view.incomplete ? "unknown" : "gone";
+  };
+}
+
 /** Stopping a running turn: the plugin aborts it with Claude Code's own $.turn.abort, if it started before the request. */
 export function claudeInterrupt(channel: ClaudeChannel): Interrupt {
   return {
@@ -281,4 +295,5 @@ export const claudeIntegration = (channel?: ClaudeChannel, deps?: ClaudeIdentity
   replies: channel && channelReplies(channel),
   delivery: channel && claudeDelivery(channel, deps?.sessions),
   interrupt: channel && claudeInterrupt(channel),
+  turnEvidence: claudeTurnEvidence(deps?.sessions),
 });
