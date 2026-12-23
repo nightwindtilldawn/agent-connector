@@ -88,3 +88,27 @@ The `record` command and the desktop selector use the same list in `src/native-r
 The current Cursor login can resend a prompt on a dropped connection. On 22 December 2026 the owner accepted that for the first supervised trial, see [what the message decision requires](supervised-native.md#what-the-message-decision-requires). On 23 December 2026 the owner accepted the same for the owner, coding and collaboration session types, and that their turns can be charged. Each of those sessions states it in its disclosure. Connector still sends each prompt once, and a `retry_state` report from the client still closes the session.
 
 In the offline preview, Settings → Agents shows a separate release choice for each permitted mode. Remove the previous selection, check the account, installation, model and workspace, then make a fresh trust decision. Collaboration requires a separate checkbox for potentially billable peer turns. Confirm startup separately. Closing ends consent. Before activation, verify each contract on the actual client under separate authorization and review the integrated tree.
+
+## Everyday setup on the owner's account
+
+On 23 December 2026 the owner chose to run these sessions in the ordinary app under their own Windows account. [`grok-setup.mjs`](grok-setup.mjs) prepares that, from the checkout the app runs from:
+
+```powershell
+node experiments/grok-acp/grok-setup.mjs check
+node experiments/grok-acp/grok-setup.mjs login
+node experiments/grok-acp/grok-setup.mjs models
+node experiments/grok-acp/grok-setup.mjs review
+```
+
+| Command | What it does |
+| --- | --- |
+| `check` | Creates the sign-in folder and default workspace under `%LOCALAPPDATA%\AgentConnector\GrokSessions`, apart from the ordinary Grok CLI's, writes the reviewed settings once and verifies the configured client build. |
+| `login` | The owner's private sign-in with that client. Only a fixed list of environment names is passed on. |
+| `models` | Lists the models the signed-in account offers, with the environment a session gets. |
+| `review` | With Agent Connector closed, measures the setup and records the owner's decision for each session type. Name types to limit it, and `--workspace <folder>` to review another workspace. |
+
+**A person types the review.** Piped input is refused, and each session type needs a typed `pass` and a final `RECORD`. The tool shows the account, route and expiry of the sign-in and nothing else of it. It states that no session of these types has run on the setup, and records that in the evidence text with the reference to the supervised exchange. It selects no release, trusts nothing and changes no billing setting.
+
+**One release per client, sign-in folder, workspace, model and account.** Another model or workspace is another review. A review lasts under 24 hours, because the trial's limit applies to every session type today. A sitting within that time adds a skipped type under the same expiry. Restarting the app clears the selection in Settings.
+
+[`test/grok-setup.test.ts`](../../test/grok-setup.test.ts) rehearses the review with an invented sign-in and a stand-in client. The rehearsal switch works only with that invented account.
