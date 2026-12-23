@@ -84,13 +84,6 @@ export type Stands = (cause: WakeCause, recipient: string, run: TeamRun) => bool
 export type Shows = (cause: WakeCause, recipient: string, run: TeamRun, answer: Readonly<Record<string, unknown>>) => boolean;
 
 /**
- * Whether a run needs a plan from its leader. Until plans exist (milestone 4) this reads only what a run has: it
- * hasn't ended and a live designation leads it. Milestone 4 passes its own as `TeamWakesDeps.needsPlan`: no plan
- * proposed or approved.
- */
-export const needsPlan = (run: TeamRun): boolean => run.state !== "ended" && run.leaderSession !== null;
-
-/**
  * What arise() did. `repeat`: this recipient, reason and record already has its cause, and nothing but the
  * recipient's own refused attempt renews one. `standing`: it is already waiting or out. `attempt-used`: that attempt
  * already renewed it once.
@@ -106,8 +99,6 @@ export interface TeamWakesDeps {
   send: EngineSender;
   /** The project's settings as they stand now (src/working-claims.ts): nothing goes where Team or agents are off. */
   settings: (project: string) => { mode: AgentWriteMode; team: TeamMode };
-  /** Whether a run needs a plan now. Milestone 4 supplies its own. */
-  needsPlan?: (run: TeamRun) => boolean;
   /** Sessions in the middle of a turn now. Default: open turn records. */
   workingSessions?: () => number;
   /** Free memory now, in megabytes. Default: the operating system's own reading (src/team-runs.ts). */
@@ -222,8 +213,6 @@ export class TeamWakes {
     this.db = db;
     this.deps = deps;
     this.clock = deps.clock ?? Date.now;
-    const needs = deps.needsPlan ?? needsPlan;
-    this.stands.register("plan-requested", (_cause, _recipient, run) => needs(run));
   }
 
   /** Joins the caller's open transaction, or runs its own. */

@@ -200,14 +200,21 @@ Each event a session should hear of is one cause: a reason, and the id of the re
 - **Each cause is checked by itself before a send.** The owning module registers one predicate per reason in the `stands` registry. A cause that no longer stands is dropped and the rest are sent. The wake-up is cancelled only when none remain. A reason with no predicate never sends. A predicate for the worker's or the reviewer's reasons asks `approvedRunTaskOf`, because a wake-up is something the engine does by itself: an edited task wakes nobody until the owner approves it.
 - **A read settles a cause only if its answer showed it.** The owning module also registers one predicate per reason in the `shows` registry. It is given the whole `list_tasks` answer and says whether the cause's record is in it. A reason with no predicate counts as not shown, so its cause still gets its wake-up.
 
-What is wired today:
+Every reason is raised by the event itself (`src/team-work.ts`, and storage for a run's start). `teamStands` and `teamShows` there hold the two predicates of each, and `src/compose.ts` registers them:
 
-| | Raised | `stands` | `shows` |
-|---|---|---|---|
-| `plan-requested` | Yes, by storage when a run starts | `needsPlan` in `src/team-wakes.ts`: the run hasn't ended and has a leader. Milestone 4 replaces it with "no plan proposed or approved". | No. `list_tasks` doesn't show the run yet; milestone 4 adds that. |
-| Every other reason | No | No | No |
+| Reason | Raised when | Subject | Stands while | Shown by an answer with |
+|---|---|---|---|---|
+| `plan-requested` | A run starts (migration 44). A plan was declined, or went stale because the leader changed, and none has replaced it | The run, or `after:<plan>` | The run has a leader and no plan proposed or approved | The caller's `run` with `mayPropose` |
+| `task-offered` | The engine offers a task to its worker. Room returned after that worker's own refused attempt | The offer | The offer is pending for that worker on a task at its approved revision | That offer on the task |
+| `review-ready` | A completion proposal is made on a task that names a reviewer. The owner names another reviewer while one waits | The proposal, or `<proposal>:<naming>` | The proposal is pending, that session is the named reviewer and its verdict since the naming isn't in | That proposal under `review` |
+| `changes-requested` | A counting verdict asks for changes, unless it is the second in a row | The review | The claim is live, the proposal is its latest and the task isn't marked `disagreement` | That verdict on the caller's own proposal |
+| `task-blocked` | A holder reports it is blocked | `<claim>:<note>` | That claim is live and still blocked | The task `overseen` with progress `blocked` |
+| `task-stalled` | A task is listed for the owner: its offer or claim ended, it can't be offered, nobody is on it, or a change came after its completion | `held:<event>` | It is still listed | The task `overseen`, open, with no claim |
+| `task-done` | A task is confirmed done, by the owner or the rule, and the run goes on | `<task>:<revision>` | The task is still done and the run's, whatever was edited in it since | The task with status `done` |
+| `plan-decided` | The owner approves or declines a plan | The plan | It is the run's newest revision | `run.plan` with that revision and decision |
 
-So today a leader is woken once for the plan even if it called `list_tasks` earlier, and nothing else wakes anyone. Milestones 3 to 5 add the rest.
+- A leader's cause also needs the run to have a leader. No cause is raised for a task that isn't at its approved revision, and after two change requests in a row only `task-done` is.
+- The leader's answer doesn't say that a completed task was listed for a late change. No read settles that cause, so the leader is always woken for it, once.
 
 ### States and holds
 
@@ -583,7 +590,7 @@ Clearing sends back `mark`, which names what the page showed. If more was found 
 
 ### What wake-ups read
 
-The engine raises a cause in the transaction that made it (`TeamCauses.arise`): `task-offered`, `review-ready` and `changes-requested` for the named session; `plan-requested`, `plan-decided`, `task-blocked`, `task-done` and `task-stalled` for the leader. `teamStands` says whether one still holds. Nothing listens until wake-ups are built.
+The engine raises a cause in the transaction that made it (`TeamCauses.arise`): `task-offered`, `review-ready` and `changes-requested` for the named session; `plan-requested`, `plan-decided`, `task-blocked`, `task-done` and `task-stalled` for the leader. "Causes" above says when, and what each needs to stand.
 
 ### What the page reads and does
 
@@ -608,5 +615,5 @@ The engine raises a cause in the transaction that made it (`TeamCauses.arise`): 
 | M2 | Runs, the turn limit, the pause of one run and Pause all, with the owner's routes. No page, no agent tool, and nothing gives a run tasks yet. |
 | M3 | The leader's view and the loops of waiting sessions, and the rule that only a Team leader leads a run. The view is read-only, and nothing changes where Team is off. Migration 41 records where a task joined its run. Nothing gives a run tasks yet, so a leader sees them only in tests. The page parts are left to the page milestone ("What the page needs"). |
 | M4 | Plans. A run's leader proposes with `propose_plan`, and the owner approves, edits or declines through the owner's routes. Approval creates the workstream and the tasks in one transaction. No page yet. What happens to those tasks then is M5. |
-| M5 | Assignment and completion. An approved plan's tasks are reserved, offered once and claimed without a card, reviewed by the session the plan names, and completed by the project's rule or marked for the owner. The engine is wired for it. Nothing wakes a session yet: it finds its offer or review in `list_tasks`. No page yet. |
-| M6 | Wake-ups, with the owner's routes. Built beside M3 to M5: the only cause raised so far is the plan request when a run starts. The causes of plans, offers and reviews are raised by those milestones through `arise`, with their `stands` and `shows` predicates. No page yet. |
+| M5 | Assignment and completion. An approved plan's tasks are reserved, offered once and claimed without a card, reviewed by the session the plan names, and completed by the project's rule or marked for the owner. The engine is wired for it. No page yet. |
+| M6 | Wake-ups, with the owner's routes. Every reason is raised by its own event and wired in `src/compose.ts`. No page yet. |

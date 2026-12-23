@@ -27,18 +27,9 @@ import { Grants } from "../src/messaging/grants.ts";
 import { MIGRATIONS, migrate } from "../src/migrations.ts";
 import { Requests } from "../src/requests.ts";
 import { startServer } from "../src/server.ts";
+import { needsPlan } from "../src/team-plans.ts";
 import { TeamRuns } from "../src/team-runs.ts";
-import {
-  LEADER_REASONS,
-  needsPlan,
-  REFUSED_RETRY_MS,
-  TeamWakes,
-  type TeamWakesDeps,
-  UNANSWERED_MS,
-  WAKE_TEXT,
-  wakeText,
-  openTurns,
-} from "../src/team-wakes.ts";
+import { LEADER_REASONS, REFUSED_RETRY_MS, TeamWakes, type TeamWakesDeps, UNANSWERED_MS, WAKE_TEXT, wakeText, openTurns } from "../src/team-wakes.ts";
 import { WorkClaims } from "../src/working-claims.ts";
 import { workingStateTools } from "../src/working-claims-tools.ts";
 import { ClaimError } from "../src/working-errors.ts";
@@ -134,8 +125,9 @@ let setups = 0;
 
 /**
  * alpha (a1, a2 in project one) and beta (b2 in project one; b1 in project two), messaging on, Team wired as the
- * engine wires it. The owning modules of later milestones are stood in for by sets: an offer, a proposal or an event
- * stands while its id isn't in `gone`. `task-stalled` and `plan-decided` are left to nobody.
+ * engine wires it. The modules that raise causes are stood in for by sets: an offer, a proposal or an event stands
+ * while its id isn't in `gone`. `task-stalled` and `plan-decided` are left to nobody, for the rule about such a
+ * reason. What the engine itself registers is in test/team-wakes-engine.test.ts.
  */
 function setup(
   opts: {
@@ -207,7 +199,8 @@ function setup(
     // unless the test hides the record.
     wakes.shows.register(reason, (cause, _recipient, run, answer) => (answer as { project?: unknown }).project === run.project && !hidden.has(cause.subject));
   }
-  // Milestone 4 will show the run in its leader's answer. Until then nothing shows a plan request, as in the engine.
+  wakes.stands.register("plan-requested", (_cause, _recipient, run) => needsPlan(db, run.id));
+  // These claims are given no plans, so no answer here shows the run. A test that needs one that does says so.
   if (opts.showsPlan) wakes.shows.register("plan-requested", (_cause, _recipient, run, answer) => (answer as { project?: unknown }).project === run.project);
   const listTasks = wakes.watching(workingStateTools(claims).find((t) => t.name === "list_tasks")!);
   let n = 0;
@@ -483,7 +476,7 @@ test("a run's start asks its leader for a plan: one fixed text with the wake-up'
   assert.deepEqual([answered.state, answered.settledAt !== null, answered.causes], ["answered", true, [cause]]);
   await s.tick();
   assert.deepEqual([s.alpha.dispatched.length, s.used(run.id), s.wakes.list().length], [1, 1, 1]);
-  assert.equal(needsPlan(s.runs.run(run.id)!), true);
+  assert.equal(needsPlan(s.db, run.id), true);
   assert.deepEqual(LEADER_REASONS, ["plan-requested", "task-blocked", "task-stalled", "task-done", "plan-decided"]);
   assert.ok(LEADER_REASONS.every((r) => WAKE_REASONS.includes(r)));
 });
@@ -2020,7 +2013,7 @@ test("causes that no longer stand in one run don't keep the session's wake-up fr
 test("a read settles a cause only if that answer showed it: a leader that reads before the first pass is still asked for the plan", async () => {
   const s = setup();
   const { run } = await s.started();
-  // Today list_tasks shows a leader nothing of the run: no run, no goal, no plan request.
+  // These claims are given no plans, so the answer shows nothing of the run: no run, no goal, no plan request.
   const answer = await s.read(A1);
   assert.ok(!JSON.stringify(answer).includes(run.id) && !JSON.stringify(answer).includes("zebra"));
   assert.deepEqual(
@@ -2049,7 +2042,7 @@ test("a read settles a cause only if that answer showed it: a leader that reads 
   await s.read(B2);
   await s.tick();
   assert.deepEqual([s.of("beta:b2"), s.beta.dispatched.length], [[["sent", null, "task-offered:o2"]], 1]);
-  // Once milestone 4 shows the run to its leader, that answer settles the plan request.
+  // Where the answer shows the run to its leader, it settles the plan request.
   const later = setup({ showsPlan: true });
   const next = await later.started();
   await later.read(A1);

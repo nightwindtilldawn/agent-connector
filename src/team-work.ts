@@ -33,7 +33,7 @@ import {
 } from "./api-types.ts";
 import { type Db, TURN_CHANGES_KEEP_MS } from "./db.ts";
 import type { AgentSessionPrincipal } from "./messaging/principal.ts";
-import { needsPlan } from "./team-plans.ts";
+import { type LeaderRunView, needsPlan } from "./team-plans.ts";
 import { runTaskOf } from "./team-runs.ts";
 import { sensitiveConcern } from "./team-sensitive.ts";
 import { readThrough, turnsBetween } from "./turn-records.ts";
@@ -221,49 +221,91 @@ export function changesRequestedStands(db: Db, review: string, session: string):
   return latest === v.proposal;
 }
 
+/** What wake-ups ask of each reason: whether the cause still stands now. A leader's cause follows the run, so it is asked about whoever leads it. */
+type StandsNow = (cause: WakeCause, recipient: string | null, run: { id: string }) => boolean;
+
 /**
- * The predicates of the reasons this milestone raises, one per reason, in the shape the wake-ups' `stands`
- * registry takes: whether a cause still stands now. A leader's cause is asked with no session: it follows the run.
- * `plan-requested` is the wake-ups' own, given `runNeedsPlan`.
+ * Whether each reason's cause still stands, one predicate per reason, for the `stands` registry of the wake-ups
+ * (src/team-wakes.ts). Each reads the ledger as it is when it is asked.
  */
-export function teamStands(db: Db): Partial<Record<WakeReason, (cause: WakeCause, recipient: string | null, run: { id: string }) => boolean>> {
+export function teamStands(db: Db): Record<WakeReason, StandsNow> {
   const led = (run: string) => db.prepare("SELECT 1 FROM team_runs WHERE id = ? AND state <> 'ended' AND leader IS NOT NULL").get(run) !== undefined;
-  // The leader's own: each stands by itself while the run hasn't ended and somebody leads it, and the engine still
-  // acts for its task.
-  const leaders = (cause: WakeCause, run: { id: string }) => led(run.id) && cause.task !== null && teamTask(db, cause.task)?.approved === true;
+  // A task the engine still acts for, in a run somebody leads.
+  const acted = (cause: WakeCause, run: { id: string }) => led(run.id) && cause.task !== null && teamTask(db, cause.task)?.approved === true;
   return {
+    "plan-requested": (_cause, _recipient, run) => needsPlan(db, run.id),
     "task-offered": (cause, recipient) => recipient !== null && offerStands(db, cause.subject, recipient),
-    "review-ready": (cause, recipient) => recipient !== null && proposalReviewableBy(db, cause.subject, recipient),
+    "review-ready": (cause, recipient) => recipient !== null && proposalReviewableBy(db, recordOf(cause), recipient),
     "changes-requested": (cause, recipient) => recipient !== null && changesRequestedStands(db, cause.subject, recipient),
     "task-blocked": (cause, _recipient, run) =>
-      leaders(cause, run) &&
-      db.prepare("SELECT 1 FROM work_claims WHERE id = ? AND state = 'active' AND progress = 'blocked'").get(cause.subject.split(":")[0]) !== undefined,
+      acted(cause, run) &&
+      db.prepare("SELECT 1 FROM work_claims WHERE id = ? AND state = 'active' AND progress = 'blocked'").get(recordOf(cause)) !== undefined,
     "task-stalled": (cause, _recipient, run) =>
-      leaders(cause, run) && db.prepare("SELECT 1 FROM team_task_work WHERE task = ? AND listed IS NOT NULL").get(cause.task) !== undefined,
-    "task-done": (cause, _recipient, run) => leaders(cause, run),
-    "plan-decided": (_cause, _recipient, run) => led(run.id),
+      acted(cause, run) && db.prepare("SELECT 1 FROM team_task_work WHERE task = ? AND listed IS NOT NULL").get(cause.task) !== undefined,
+    // It finished, whatever the owner edits in it since: only a task that is no longer done, or no longer the run's,
+    // has nothing left to tell.
+    "task-done": (cause, _recipient, run) =>
+      led(run.id) &&
+      cause.task !== null &&
+      teamTask(db, cause.task)?.run === run.id &&
+      db.prepare("SELECT 1 FROM work_tasks WHERE id = ? AND json_extract(body, '$.status') = 'done'").get(cause.task) !== undefined,
+    // The decision on the run's newest revision. One that a later revision has overtaken tells the leader nothing.
+    "plan-decided": (cause, _recipient, run) => led(run.id) && newestPlan(db, run.id)?.id === cause.subject,
   };
 }
 
-/** Whether a run needs a plan from its leader now (milestone 4's rule): what the plan request stands on. */
-export const runNeedsPlan = needsPlan;
+/** The record a cause is about, where its subject names the event as well: "<record>:<event>". */
+const recordOf = (cause: Pick<WakeCause, "subject">) => cause.subject.split(":")[0];
+
+const newestPlan = (db: Db, run: string) =>
+  db.prepare("SELECT id, revision, state FROM team_plans WHERE run = ? ORDER BY revision DESC LIMIT 1").get(run) as
+    | { id: string; revision: number; state: string }
+    | undefined;
+
+/** What wake-ups ask of each reason: whether this very `list_tasks` answer showed its caller what the cause is about. */
+type ShowsIt = (cause: WakeCause, recipient: string, run: { id: string; leader: string | null }, answer: Readonly<Record<string, unknown>>) => boolean;
 
 /**
- * Whether a `list_tasks` answer showed its caller what a cause is about, one per reason: the offer, the proposal to
- * review, its own proposal's verdicts, or the leader's view of the task or of the run's plan. A cause the answer
- * didn't show hasn't been seen, whatever else the caller read.
+ * Whether a `list_tasks` answer showed its caller what a cause is about, one predicate per reason, for the `shows`
+ * registry of the wake-ups. The offer itself, the proposal itself, the verdict on the caller's own proposal, the
+ * run's plan as it was decided, the task as blocked, held by nobody or done. A cause the answer didn't show hasn't
+ * been seen, whatever else the caller read, and keeps its wake-up.
  */
-export const teamShown: Record<WakeReason, (cause: Pick<WakeCause, "subject" | "task">, answer: { tasks: AgentTask[]; run?: unknown }) => boolean> = {
-  "plan-requested": (_cause, answer) => answer.run !== undefined,
-  "plan-decided": (_cause, answer) => answer.run !== undefined,
-  "task-offered": (cause, answer) => answer.tasks.some((t) => t.offer?.id === cause.subject),
-  "review-ready": (cause, answer) => answer.tasks.some((t) => t.review?.proposal.id === cause.subject),
-  "changes-requested": (cause, answer) =>
-    answer.tasks.some((t) => t.id === cause.task && t.claim !== null && "id" in t.claim && t.claim.proposal !== undefined),
-  "task-blocked": (cause, answer) => answer.tasks.some((t) => t.id === cause.task && t.overseen !== undefined),
-  "task-stalled": (cause, answer) => answer.tasks.some((t) => t.id === cause.task && t.overseen !== undefined),
-  "task-done": (cause, answer) => answer.tasks.some((t) => t.id === cause.task && t.overseen !== undefined),
-};
+export function teamShows(db: Db): Record<WakeReason, ShowsIt> {
+  type Answer = { tasks?: AgentTask[]; run?: LeaderRunView };
+  const taskOf = (cause: WakeCause, answer: Answer) => answer.tasks?.find((t) => t.id === cause.task);
+  /** The run the answer shows its leader, when it is this one, under the designation that leads it. */
+  const led = (run: { id: string; leader: string | null }, answer: Answer) =>
+    answer.run?.id === run.id && answer.run.designation === run.leader ? answer.run : undefined;
+  return {
+    "plan-requested": (_cause, _recipient, run, answer) => led(run, answer)?.mayPropose === true,
+    "plan-decided": (cause, _recipient, run, answer) => {
+      const plan = led(run, answer)?.plan;
+      const row = db.prepare("SELECT revision, state FROM team_plans WHERE id = ?").get(cause.subject) as { revision: number; state: string } | undefined;
+      return !!plan && !!row && plan.revision === Number(row.revision) && plan.state === row.state;
+    },
+    "task-offered": (cause, _recipient, _run, answer) => taskOf(cause, answer)?.offer?.id === cause.subject,
+    "review-ready": (cause, _recipient, _run, answer) => taskOf(cause, answer)?.review?.proposal.id === recordOf(cause),
+    "changes-requested": (cause, _recipient, _run, answer) => {
+      const claim = taskOf(cause, answer)?.claim;
+      const own = claim && "id" in claim ? claim.proposal : undefined;
+      const v = db.prepare("SELECT proposal, verdict_at FROM work_reviews WHERE id = ?").get(cause.subject) as
+        | { proposal: string; verdict_at: number | null }
+        | undefined;
+      if (!own || !v || v.verdict_at === null || own.id !== v.proposal) return false;
+      const at = new Date(Number(v.verdict_at)).toISOString();
+      return own.verdicts.some((given) => given.verdict === "changes-requested" && given.at === at);
+    },
+    "task-blocked": (cause, _recipient, _run, answer) => taskOf(cause, answer)?.overseen?.progress === "blocked",
+    // Open, and nobody holds it. A completed task listed for a change made late isn't shown as that anywhere in the
+    // answer, so no read settles it.
+    "task-stalled": (cause, _recipient, _run, answer) => {
+      const t = taskOf(cause, answer);
+      return t?.overseen !== undefined && t.status === "open" && t.claim === null;
+    },
+    "task-done": (cause, _recipient, _run, answer) => taskOf(cause, answer)?.status === "done",
+  };
+}
 
 // ---- the engine's record of each task ----
 
@@ -724,7 +766,8 @@ export class TeamWork {
     const t = teamTask(this.db, change.task);
     if (!t?.approved || !change.to) return;
     const p = this.pendingProposal(change.task);
-    if (p && Number(p.revision) === t.revision) this.raise(t, "review-ready", p.id, change.to, at);
+    // The naming is its own event: a session named again, after another was, is asked again.
+    if (p && Number(p.revision) === t.revision) this.raise(t, "review-ready", `${p.id}:${change.cutoff}`, change.to, at);
   }
 
   /** A name for a task's mark as it stands: its reasons and what was found. The owner clears the mark the page showed, and no other. */

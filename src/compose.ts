@@ -2,6 +2,7 @@
 // ones with test agents. What differs between the two is given in the options; everything else is here. It starts no
 // server, timer or process of its own.
 import type { Agent } from "./agents/types.ts";
+import { WAKE_REASONS } from "./api-types.ts";
 import { openDb, type Db } from "./db.ts";
 import { Engine } from "./engine.ts";
 import { sameGrokConversation } from "./grok-recovery.ts";
@@ -26,7 +27,7 @@ import { Contact } from "./messaging/contact.ts";
 import { TeamPlans } from "./team-plans.ts";
 import { TeamRuns } from "./team-runs.ts";
 import { TeamWakes } from "./team-wakes.ts";
-import type { TurnLogs } from "./team-work.ts";
+import { teamShows, teamStands, type TurnLogs } from "./team-work.ts";
 import { WorkClaims } from "./working-claims.ts";
 import { callerOf, workingStateTools } from "./working-claims-tools.ts";
 import { WorkGuidelines } from "./working-guidelines.ts";
@@ -179,6 +180,13 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
     freeMemoryMb,
     onChange: () => engine.emit("change"),
   });
+  // Every reason a wake-up can have is decided by the module that raises it: whether it still stands, and whether a
+  // list_tasks answer showed it.
+  const [stands, shows] = [teamStands(db), teamShows(db)];
+  for (const reason of WAKE_REASONS) {
+    teamWakes.stands.register(reason, stands[reason]);
+    teamWakes.shows.register(reason, shows[reason]);
+  }
   const workClaims = new WorkClaims(db, workingState, {
     scopeIdentity: (project) => nativeRoot(projects, project),
     scopeProject: (folder) => (folder ? (projects.contactPlacement(folder)?.project?.id ?? null) : null),
@@ -211,6 +219,7 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
     plans: teamPlans,
     teamWork: {
       completed: (task, from, at) => teamRuns.taskCompleted(task, from, at),
+      causes: teamWakes,
       logs: () => turnLogs.now,
       offered,
       failed: (error) => logOnce("team:work", "[team] couldn't do a run's next step: tried again at the next housekeeping pass", error),
