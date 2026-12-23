@@ -589,9 +589,29 @@ export class TeamWakes {
     return turn !== null && turn.endedAt === null;
   }
 
-  private resources(): WakeHold | null {
+  /**
+   * Sessions a wake-up went to that may be about to work: outstanding, and its session hasn't begun a turn since. One
+   * whose turn is open is counted as working, so it isn't counted here as well. Only for as long as an answer may
+   * take: an uncertain wake-up can stay outstanding for good, and that must not use up the limit for every session.
+   */
+  private awaited(now: number): number {
+    const { n } = this.db
+      .prepare(
+        `SELECT COUNT(*) AS n FROM team_wakes WHERE ${OUTSTANDING} AND coalesce(sent_at, sending_at) > ?
+           AND NOT EXISTS (SELECT 1 FROM turn_records t WHERE t.session = team_wakes.recipient AND (t.ended_at IS NULL OR t.started_at >= team_wakes.sending_at))`,
+      )
+      .get(now - (this.deps.unansweredMs ?? UNANSWERED_MS)) as { n: number };
+    return Number(n);
+  }
+
+  /**
+   * The machine's own holds. Read again in the transaction that allows a send, where every wake-up allowed before it,
+   * in this pass or an earlier one, is already recorded: so wake-ups decided together can't pass the limit together.
+   */
+  private resources(now: number): WakeHold | null {
+    const working = this.deps.workingSessions ? this.deps.workingSessions() : openTurns(this.db);
     const readings: WakeReadings = {
-      workingSessions: this.deps.workingSessions ? this.deps.workingSessions() : openTurns(this.db),
+      workingSessions: working + this.awaited(now),
       freeMemoryMb: (this.deps.freeMemoryMb ?? freeMemoryMb)(),
     };
     return wakeHold(readings, this.deps.limits?.());
@@ -636,6 +656,7 @@ export class TeamWakes {
   private async sessionNow(
     recipient: string,
     id: string,
+    now: number,
   ): Promise<{ hold: WakeHold } | { to: { agent: string; sessionId: string }; workspace: string | null }> {
     const to = endpointOf(recipient);
     const integration = to ? this.deps.integrations.get(to.agent) : undefined;
@@ -662,7 +683,7 @@ export class TeamWakes {
     } catch {
       return { hold: "closed" };
     }
-    const resources = this.resources();
+    const resources = this.resources(now);
     if (resources) return { hold: resources };
     if (delivery.nativeBlocked) return { hold: "billing" };
     return { to, workspace: session.workspace };
@@ -693,7 +714,7 @@ export class TeamWakes {
     if (!wake) return first.wrote;
     let session: Awaited<ReturnType<TeamWakes["sessionNow"]>> | null = null;
     if (found.some((c) => c.hold === null)) {
-      session = await this.sessionNow(recipient, wake.id);
+      session = await this.sessionNow(recipient, wake.id, now);
       for (const c of found.filter((c) => c.hold === null)) {
         if ("hold" in session) c.hold = session.hold;
         else if (!this.permitted(session.to, session.workspace, c.run) || this.retrying(recipient, c.run.id, now)) c.hold = "not-permitted";
@@ -774,7 +795,7 @@ export class TeamWakes {
             const hold =
               this.earlyHold(recipient, run, send, now) ??
               (this.turnOpen(recipient) ? "busy" : null) ??
-              this.resources() ??
+              this.resources(now) ??
               (!this.permitted(to, workspace, run) || this.retrying(recipient, runId, now) ? "not-permitted" : null);
             if (hold) {
               this.hold(id, hold);

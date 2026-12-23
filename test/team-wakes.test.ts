@@ -25,8 +25,8 @@ import { Projects } from "../src/messaging/projects.ts";
 import { MIGRATIONS, migrate } from "../src/migrations.ts";
 import { Requests } from "../src/requests.ts";
 import { startServer } from "../src/server.ts";
-import { TeamRuns, type WakeReadings } from "../src/team-runs.ts";
-import { LEADER_REASONS, needsPlan, REFUSED_RETRY_MS, TeamWakes, UNANSWERED_MS, WAKE_TEXT, wakeText } from "../src/team-wakes.ts";
+import { TeamRuns } from "../src/team-runs.ts";
+import { LEADER_REASONS, needsPlan, REFUSED_RETRY_MS, TeamWakes, UNANSWERED_MS, WAKE_TEXT, wakeText, openTurns } from "../src/team-wakes.ts";
 import { WorkClaims } from "../src/working-claims.ts";
 import { workingStateTools } from "../src/working-claims-tools.ts";
 import { ClaimError } from "../src/working-errors.ts";
@@ -162,7 +162,8 @@ function setup(opts: { db?: Db; time?: { now: number }; wakes?: boolean; showsPl
   const gone = new Set<string>();
   /** Records a list_tasks answer wouldn't show its caller, by id. */
   const hidden = new Set<string>();
-  const readings: WakeReadings = { workingSessions: 0, freeMemoryMb: 100_000 };
+  /** Sessions working is what a test says, or with null the engine's own count of open turn records. */
+  const readings: { workingSessions: number | null; freeMemoryMb: number } = { workingSessions: 0, freeMemoryMb: 100_000 };
   let changes = 0;
   const wakes = new TeamWakes(db, {
     runs,
@@ -171,7 +172,7 @@ function setup(opts: { db?: Db; time?: { now: number }; wakes?: boolean; showsPl
     projectOf,
     send: opts.wakes === false ? async () => ({ heldBack: "test", reason: "off" }) : messenger.engineSender("team-wakes"),
     settings: (project) => claims.settings(project),
-    workingSessions: () => readings.workingSessions,
+    workingSessions: () => readings.workingSessions ?? openTurns(db),
     freeMemoryMb: () => readings.freeMemoryMb,
     clock,
     onChange: () => changes++,
@@ -897,6 +898,56 @@ test("too many sessions working, low memory, billing and access each hold a wake
   s.wakes.arise(offer("o2"), "beta:b1", run.id);
   await s.tick();
   assert.deepEqual([s.of("beta:b1"), s.beta.dispatched.length], [[["waiting", "not-permitted", "task-offered:o2"]], 1]);
+});
+
+test("the limit on working sessions holds across one pass: a wake-up already allowed counts until its session is seen working, then as that", async () => {
+  const s = setup();
+  const { run } = await s.settled();
+  s.readings.workingSessions = null;
+  const names = ["b2", "b3", "b4", "b5", "b6", "b7"];
+  for (const name of names) {
+    s.beta.sessions[name] = P1;
+    s.wakes.arise(offer(`for-${name}`), `beta:${name}`, run.id);
+  }
+  const begin = (session: string) => s.db.prepare("INSERT INTO turn_records(session, started_at) VALUES (?, ?)").run(session, ++s.time.now);
+  const end = (session: string) =>
+    s.db
+      .prepare("UPDATE turn_records SET ended_at = ?, ended = 'finished', closed_by = 'log' WHERE session = ? AND ended_at IS NULL")
+      .run(++s.time.now, session);
+  const now = () => names.map((name) => s.of(`beta:${name}`).at(-1)!.slice(0, 2).join(" ").trim());
+  const held = "waiting sessions-working";
+  assert.equal(TEAM_DEFAULTS.workingSessions, 4);
+  // One session is working already, so one pass allows three more, whatever it read when it began.
+  begin("codex:someone");
+  await s.tick();
+  assert.deepEqual([now(), s.beta.dispatched.length, s.used(run.id)], [["sent", "sent", "sent", held, held, held], 3, 4]);
+  // Nor does the next pass, though none of the three has begun its turn.
+  await s.tick();
+  assert.equal(s.beta.dispatched.length, 3);
+  // One begins: it is counted as working now, not twice and not less.
+  begin("beta:b2");
+  await s.tick();
+  assert.equal(s.beta.dispatched.length, 3);
+  // It ends without reading its tasks. It isn't working and is no longer awaited, so one more goes.
+  end("beta:b2");
+  await s.tick();
+  assert.deepEqual([now(), s.beta.dispatched.length], [["sent", "sent", "sent", "sent", held, held], 4]);
+  // One reads its tasks: answered, and its place is free.
+  s.beta.state.next = "uncertain";
+  await s.read(who("beta", "b3", P1));
+  await s.tick();
+  assert.deepEqual([now(), s.beta.dispatched.length], [["sent", "answered", "sent", "sent", "uncertain", held], 5]);
+  // One that may have arrived may be about to work, so it counts too. It doesn't for good: after the time an answer
+  // may take it holds only its own session's later wake-ups, as before.
+  s.beta.state.next = "queued";
+  await s.read(who("beta", "b4", P1));
+  await s.read(who("beta", "b5", P1));
+  for (const session of ["codex:x", "codex:y"]) begin(session);
+  await s.tick();
+  assert.deepEqual([now().slice(4), s.beta.dispatched.length], [["uncertain", held], 5]);
+  s.time.now += UNANSWERED_MS;
+  await s.tick();
+  assert.deepEqual([now().slice(4), s.beta.dispatched.length], [["uncertain", "sent"], 6]);
 });
 
 test("a reason nobody decides never sends: its cause waits, and the causes beside it go without it", async () => {
