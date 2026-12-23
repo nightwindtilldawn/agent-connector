@@ -8,18 +8,19 @@ import type { Exchanges } from "./exchanges.ts";
 import type { MessagingPolicy } from "./policy.ts";
 import type { Principal } from "./principal.ts";
 
-/** The delivery a decision would allow: which message, to which session, and the project messaging placed that session in for this decision. */
+/** The delivery a decision would allow: which message, to which session, and which project that session is in. */
 export interface DeliveryRequest {
   /** The messaging journal's id for the message. */
   messageId: string;
   from: Principal;
   to: { agent: string; sessionId: string };
   /**
-   * The recipient's project as messaging's guards read it for this decision, by id: null when its session has no
-   * folder or the folder is in no project, undefined when that couldn't be read. One reading decides for the guards
-   * and for every limiter: a limiter never places the recipient again for itself.
+   * The recipient's project, by id: null when its session has no folder or the folder is in no project, undefined
+   * when that couldn't be read (`Projects.projectNow`). Read when a limiter first asks and once per decision, so a
+   * limiter that doesn't need it costs nothing. It is stricter than what messaging's guards go by: they may still
+   * remember a folder that doesn't answer now, or take an unreadable worktree for part of the folder around it.
    */
-  toProject: string | null | undefined;
+  toProject(): string | null | undefined;
   now: number;
 }
 
@@ -29,8 +30,8 @@ export interface DeliveryRequest {
  */
 export interface LastLookRequest extends Omit<DeliveryRequest, "toProject"> {
   /**
-   * The recipient's project as it is at this look, in the terms of `toProject`. Placed when a limiter first asks and
-   * once per look, so a limiter that doesn't need it costs nothing.
+   * The recipient's project as it is at this look, in the terms of `toProject`. Read when a limiter first asks and
+   * once per look.
    */
   projectNow(): string | null | undefined;
 }
