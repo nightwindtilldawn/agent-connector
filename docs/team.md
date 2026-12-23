@@ -182,6 +182,10 @@ A recipient has at most one wake-up waiting and at most one outstanding. Storage
 
 An engine that stops while a wake-up is `sending` records it as `uncertain` when it starts again.
 
+A pause set after the send was allowed is seen at the messenger's last look, which runs after any wait for billing and right before the handoff. That wake-up is `refused`, not `uncertain`, and its turn comes back.
+
+Before the send is decided, the engine asks the session's client whether it is in a turn and whether it is there. That takes time, so everything read from the ledger is read again inside the deciding transaction: the run, what is outstanding, the pauses, the limit, the session's open turn record, the machine's readings and each cause. A wake-up is sent only if a turn of its own run was reserved for it.
+
 The holds are checked in this order, and the first that applies is recorded:
 
 | Hold | When |

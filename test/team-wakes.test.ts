@@ -56,6 +56,8 @@ function fakeAgent(id: string, sessions: Record<string, string>) {
     shut: new Set<string>(),
     blocked: undefined as string | undefined,
     hung: 0,
+    /** Runs inside the handoff, where a wrapping delivery waits (the billing check), before its last look. */
+    during: null as (() => void) | null,
   };
   const delivery: Delivery = {
     get nativeBlocked() {
@@ -68,6 +70,10 @@ function fakeAgent(id: string, sessions: Record<string, string>) {
         return new Promise(() => {});
       }
       if (state.next === "refused") return { state: "refused", reason: "no" };
+      // As the billing gate does after its own wait: the engine's last look, then the handoff with nothing between.
+      state.during?.();
+      const stopped = opts.lastLook?.();
+      if (stopped) return { state: "refused", reason: stopped };
       dispatched.push({ session, id: message.id, text: message.text, mayWake: opts.mayWake });
       return state.next === "queued" ? { state: "queued", receipt: message.id } : { state: "uncertain", reason: "maybe" };
     },
@@ -435,10 +441,29 @@ test("Team off and no run: a pass writes nothing, reads answer nothing, and a de
     assert.deepEqual([sent.state, each.beta.dispatched.length, each.beta.dispatched[0]!.mayWake], ["queued", 1, false]);
   }
   assert.equal(s.beta.dispatched[0]!.text.replace(/m-[0-9a-f]{12}/g, "m"), plain.beta.dispatched[0]!.text.replace(/m-[0-9a-f]{12}/g, "m"));
+  const journaled = (each: typeof s) =>
+    each.db
+      .prepare("SELECT from_principal, to_agent, to_session, text, state, reason FROM agent_messages ORDER BY created_at")
+      .all()
+      .map((r) => ({ ...r }));
+  assert.deepEqual(journaled(s), journaled(plain));
+  // list_tasks, watched and not: the same answer byte for byte, and the same writes, for a placed session and for one
+  // in a project with claims on.
+  s.claims.setSettings(s.ids.P1, { mode: "ask" });
+  const unwatched = workingStateTools(s.claims).find((t) => t.name === "list_tasks")!;
+  for (const principal of [B2, A1, who("beta", "b1", P2)]) {
+    const call = (key: string) => ({ principal, idempotencyKey: key, args: {} }) as ToolCall;
+    const at = s.written();
+    const plainAnswer = JSON.stringify(await unwatched.run(call(`cmp-a-${principal.sessionId}`)));
+    const plainWrites = s.written() - at;
+    const mid = s.written();
+    const watchedAnswer = JSON.stringify(await s.read(principal));
+    assert.equal(watchedAnswer, plainAnswer);
+    assert.ok(s.written() - mid <= plainWrites, "watching list_tasks writes nothing of its own");
+  }
   const before = s.written();
   await s.tick();
   await s.tick();
-  await s.read(B2);
   s.wakes.reconcile();
   assert.equal(s.written(), before);
   assert.deepEqual(
@@ -446,7 +471,7 @@ test("Team off and no run: a pass writes nothing, reads answer nothing, and a de
     [[], 0, 0, 0],
   );
   // Team on with no run is the same.
-  s.claims.setSettings(s.ids.P1, { mode: "ask", team: "ask" });
+  s.claims.setSettings(s.ids.P1, { team: "ask" });
   const on = s.written();
   await s.tick();
   assert.equal(s.written(), on);
@@ -653,6 +678,86 @@ test("a definite refusal never arrived: the turn comes back, and the same causes
     ["sent", null, "task-offered:o1"],
   ]);
   assert.deepEqual([s.used(run.id), s.beta.dispatched.length], [2, 1]);
+});
+
+test("a pause set while the delivery waits is seen at the last look: the wake-up is refused, never uncertain, and its turn comes back", async () => {
+  const s = setup();
+  const { run } = await s.started();
+  // The owner pauses the run after the send was allowed and its turn reserved, while the billing check is waiting.
+  s.alpha.state.during = () => {
+    assert.deepEqual([s.used(run.id), s.wakes.list()[0]!.state], [1, "sending"]);
+    s.runs.pause(run.id);
+  };
+  await s.tick();
+  s.alpha.state.during = null;
+  assert.deepEqual(s.of("alpha:a1")[0], ["refused", null, `plan-requested:${run.id}`]);
+  assert.deepEqual([s.alpha.dispatched.length, s.used(run.id), s.count("SELECT COUNT(*) AS n FROM team_wakes WHERE state = 'uncertain'")], [0, 0, 0]);
+  assert.equal(s.messenger.journal.get(s.wakes.list().at(-1)!.messageId!)!.state, "failed");
+  // The request waits again, and says why: the run is paused.
+  await s.tick();
+  assert.deepEqual(s.of("alpha:a1")[1], ["waiting", "paused", `plan-requested:${run.id}`]);
+  s.runs.resume(run.id);
+  s.time.now += REFUSED_RETRY_MS;
+  await s.tick();
+  assert.deepEqual([s.of("alpha:a1")[1], s.alpha.dispatched.length, s.used(run.id)], [["sent", null, `plan-requested:${run.id}`], 1, 1]);
+  // Pause all, the same way.
+  s.wakes.arise(offer("o1"), "beta:b2", run.id);
+  s.beta.state.during = () => s.runs.pauseAll();
+  await s.tick();
+  s.beta.state.during = null;
+  assert.deepEqual([s.of("beta:b2")[0], s.beta.dispatched.length, s.used(run.id)], [["refused", null, "task-offered:o1"], 0, 1]);
+  assert.equal(s.count("SELECT COUNT(*) AS n FROM team_wakes WHERE state = 'uncertain'"), 0);
+});
+
+test("what the pass read before it waited is read again in the deciding transaction: a turn that began, a pause, or a session placed elsewhere holds the wake-up", async () => {
+  const s = setup();
+  const { run } = await s.settled();
+  const eligibility = s.beta.integration.sessions!.eligibility;
+  /** Runs `change` while the messenger looks the session up: after the pass's own checks, before the decision. */
+  const meanwhile = (change: () => void) => {
+    let looked = 0;
+    s.beta.integration.sessions!.eligibility = async (id) => {
+      if (++looked === 2) change();
+      return eligibility(id);
+    };
+  };
+  const state = async () => {
+    await s.tick();
+    s.beta.integration.sessions!.eligibility = eligibility;
+    return [s.of("beta:b2").at(-1), s.beta.dispatched.length, s.used(run.id), s.count("SELECT COUNT(*) AS n FROM agent_messages")];
+  };
+  s.wakes.arise(offer("o1"), "beta:b2", run.id);
+  // The session's turn began.
+  meanwhile(() => s.db.prepare("INSERT INTO turn_records(session, started_at) VALUES ('beta:b2', ?)").run(s.time.now));
+  assert.deepEqual(await state(), [["waiting", "busy", "task-offered:o1"], 0, 1, 1]);
+  s.db.prepare("UPDATE turn_records SET ended_at = ?, ended = 'finished', closed_by = 'log' WHERE session = 'beta:b2'").run(s.time.now + 1);
+  // The owner paused the run.
+  meanwhile(() => s.runs.pause(run.id));
+  assert.deepEqual(await state(), [["waiting", "paused", "task-offered:o1"], 0, 1, 1]);
+  s.runs.resume(run.id);
+  // The machine got busy.
+  meanwhile(() => (s.readings.workingSessions = TEAM_DEFAULTS.workingSessions));
+  assert.deepEqual(await state(), [["waiting", "sessions-working", "task-offered:o1"], 0, 1, 1]);
+  s.readings.workingSessions = 0;
+  // The run ended.
+  const other = setup();
+  const started = await other.settled();
+  other.wakes.arise(offer("o1"), "beta:b2", started.run.id);
+  const lookup = other.beta.integration.sessions!.eligibility;
+  let looked = 0;
+  other.beta.integration.sessions!.eligibility = async (id) => {
+    if (++looked === 2) other.runs.stop(started.run.id);
+    return lookup(id);
+  };
+  await other.tick();
+  assert.deepEqual([other.of("beta:b2"), other.beta.dispatched.length, other.used(started.run.id)], [[["cancelled", null, ""]], 0, 1]);
+  // The session is now placed in another project: no turn of this run would pay for the wake-up, so it isn't sent,
+  // and nothing of the attempt is left in the journal.
+  meanwhile(() => (s.beta.sessions.b2 = P2));
+  assert.deepEqual(await state(), [["waiting", "not-permitted", "task-offered:o1"], 0, 1, 1]);
+  assert.equal(s.count("SELECT COUNT(*) AS n FROM team_turns"), 1);
+  s.beta.sessions.b2 = P1;
+  assert.deepEqual(await state(), [["sent", null, "task-offered:o1"], 1, 2, 2]);
 });
 
 test("a sent wake-up nobody answers is unanswered after the time limit, and what waited behind it then goes", async () => {
@@ -873,6 +978,9 @@ test("an event that arrives while a wake-up is out is held and spends no turn; t
   s.wakes.seen("beta:b2", s.ids.P1, mark);
   await s.tick();
   assert.deepEqual(s.of("beta:b2").at(-1), ["sent", null, "task-offered:o3"]);
+  // That wake-up went for a cause the earlier read never showed: a read that began before the cause arose doesn't answer it.
+  s.wakes.seen("beta:b2", s.ids.P1, mark);
+  assert.equal(s.of("beta:b2").at(-1)![0], "sent");
   // A read of another project's tasks settles nothing here.
   s.wakes.seen("beta:b2", s.ids.P2, s.wakes.mark());
   assert.equal(s.of("beta:b2").at(-1)![0], "sent");
@@ -1155,6 +1263,32 @@ test("the workbench routes: the owner reads wake-ups with their causes, holds an
     assert.equal(s.wakes.wake(uncertain!.id)!.settledAt, null);
     const dismissed = await post({ action: "dismiss", wake: uncertain!.id });
     assert.deepEqual([dismissed.status, dismissed.body.result?.state, dismissed.body.result?.settledAt !== null], [200, "uncertain", true]);
+    // A server that was never given wake-ups answers the owner's existing run route with the same bytes, and has no
+    // wake-up route at all.
+    const otherPort = await freePort();
+    const without = startServer({
+      db: s.db,
+      engine: new Engine(s.db, []),
+      requests: new Requests(),
+      webDir: join(root, "no-web"),
+      dataDir,
+      port: otherPort,
+      integrations: new Integrations(),
+      workingState: s.ws,
+      workClaims: s.claims,
+      teamRuns: s.runs,
+      workbenchKey: WORKBENCH_KEY,
+      instance: WORKBENCH_INSTANCE,
+    });
+    await new Promise((done) => without.once("listening", done));
+    try {
+      const runs = (at: string) => fetch(`${at}/api/v1/working-state/runs`, wb()).then((r) => r.text());
+      assert.equal(await runs(base), await runs(`http://127.0.0.1:${otherPort}`));
+      const missing = await fetch(`http://127.0.0.1:${otherPort}/api/v1/working-state/wakes`, wb());
+      assert.ok(missing.status === 404 || missing.status === 405, `no wake-up route (${missing.status})`);
+    } finally {
+      await new Promise((done) => without.close(done));
+    }
     // No agent tool reads or changes a wake-up.
     assert.deepEqual(
       workingStateTools(s.claims)

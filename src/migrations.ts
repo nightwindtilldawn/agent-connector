@@ -2450,8 +2450,9 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
             VALUES (NEW.id, NULL, 'plan-requested', NEW.id, NULL, 'waiting', (SELECT coalesce(MAX(armed), 0) + 1 FROM team_wake_causes), NEW.started_at, NEW.started_at);
         END;
         -- A change of leader, in the statement that makes it. A waiting leader's cause already follows the run. One
-        -- an earlier leader was sent or saw, or that had stopped standing, waits again for the new leader. An earlier
-        -- leader's waiting wake-up that held nothing else is cancelled; one that holds a cause of that session's
+        -- an earlier leader was sent or saw waits again for the new leader, which hasn't seen it, and is sent only
+        -- if it still stands then. One that had stopped standing stays dropped. An earlier leader's waiting
+        -- wake-up that held nothing else is cancelled; one that holds a cause of that session's
         -- own (a review it was asked for) stays, and no other session's cause is touched.
         CREATE TRIGGER team_wakes_leader_changed AFTER UPDATE OF leader ON team_runs
           WHEN NEW.leader IS NOT OLD.leader AND NEW.state <> 'ended' BEGIN
@@ -2459,7 +2460,7 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
              SET state = 'waiting', why = NULL, wake = NULL, leader = NULL, settled_at = NULL, raised = raised + 1,
                  armed = (SELECT coalesce(MAX(armed), 0) + 1 FROM team_wake_causes)
            WHERE NEW.leader IS NOT NULL AND run = NEW.id AND recipient IS NULL
-             AND ((state IN ('sent', 'seen') AND leader IS NOT NEW.leader) OR (state = 'dropped' AND why = 'gone' AND leader IS NOT NEW.leader));
+             AND state IN ('sent', 'seen') AND leader IS NOT NEW.leader;
           UPDATE team_wakes SET state = 'cancelled', hold = NULL, settled_at = CAST(unixepoch('subsec') * 1000 AS INTEGER)
            WHERE run = NEW.id AND state = 'waiting'
              AND NOT EXISTS (SELECT 1 FROM team_wake_causes c WHERE c.run = NEW.id AND c.state = 'waiting' AND c.recipient = team_wakes.recipient);

@@ -81,6 +81,8 @@ const SKIPPED_FOR_NATIVE = new Set(["return-channel", "reply-delivery"]);
  * request, so only the check of a requesting sender is left out. Every other guard runs, and every limiter.
  */
 const SKIPPED_FOR_ENGINE = new Set(["identified-sender"]);
+/** Thrown inside the limiters' savepoint when a notice's own sender takes it back: the savepoint undoes the rest. */
+const WITHDRAWN = new Error("The notice was taken back by its sender.");
 
 /** The engine's own modules that may send a notice as Agent Connector itself. */
 export const ENGINE_SENDERS = ["team-wakes"] as const;
@@ -97,8 +99,11 @@ export interface EngineNotice {
    * (nothing is journaled); what it wrote itself is kept.
    */
   before?: () => string | null;
-  /** Inside the deciding transaction, once every guard and limiter allowed it and the journal holds the message. */
-  accepted?: (messageId: string) => void;
+  /**
+   * Inside the deciding transaction, once every guard and limiter allowed it and the journal holds the message. A
+   * string takes it back: the journal entry and what the limiters reserved are undone, and the notice is held back.
+   */
+  accepted?: (messageId: string) => string | undefined;
 }
 
 /** A notice that was journaled, with its state after the handoff; or one held back, with nothing journaled. */
@@ -745,27 +750,35 @@ export class Messenger extends EventEmitter {
       const id = newMessageId();
       let accepted: JournalMessage | undefined;
       // The limiters get the project the guards placed the recipient in: one reading decides for both.
-      const refused = this.reserveAll({ messageId: id, from, to, toProject: this.projectIn(facts), exchangeId: id, policy, now, delivers: true }, () => {
-        accepted = this.journal.insert({
-          id,
-          exchangeId: id,
-          idempotencyKey: notice.key,
-          grantSession: scope,
-          originIntegration: null,
-          from,
-          to,
-          text: notice.text,
-          replyTo: null,
-          resendOf: null,
-          requireReply: false,
-          replyDelivery: null,
-          state: "accepted",
-          createdAt: now,
+      let withdrawn: string | undefined;
+      let refused: LimitRefusal | null;
+      try {
+        refused = this.reserveAll({ messageId: id, from, to, toProject: this.projectIn(facts), exchangeId: id, policy, now, delivers: true }, () => {
+          accepted = this.journal.insert({
+            id,
+            exchangeId: id,
+            idempotencyKey: notice.key,
+            grantSession: scope,
+            originIntegration: null,
+            from,
+            to,
+            text: notice.text,
+            replyTo: null,
+            resendOf: null,
+            requireReply: false,
+            replyDelivery: null,
+            state: "accepted",
+            createdAt: now,
+          });
+          this.recordParticipants(id, from, to);
+          this.audit.record(from, "send", id, "accepted", null, now);
+          withdrawn = notice.accepted?.(id);
+          if (withdrawn) throw WITHDRAWN;
         });
-        this.recordParticipants(id, from, to);
-        this.audit.record(from, "send", id, "accepted", null, now);
-        notice.accepted?.(id);
-      });
+      } catch (error) {
+        if (error !== WITHDRAWN || !withdrawn) throw error;
+        return { heldBack: withdrawn, reason: "The sender held it back." };
+      }
       if (refused) return { heldBack: "limit", reason: refused.reason };
       return { message: accepted!, changed: true };
     });

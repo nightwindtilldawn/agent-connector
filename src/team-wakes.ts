@@ -50,6 +50,7 @@ export const LEADER_REASONS: readonly WakeReason[] = ["plan-requested", "task-bl
 /** The ones gathered for TEAM_DEFAULTS.leaderDigestMs before the leader is woken. */
 const GROUPED: readonly WakeReason[] = ["task-blocked", "task-stalled", "task-done", "plan-decided"];
 const TOOL = "list_tasks";
+const NO_TURN = "team-wakes:no-turn";
 
 /** Whether a cause still stands for this recipient now: the offer pending, the proposal reviewable, the plan needed. */
 export type Stands = (cause: WakeCause, recipient: string, run: TeamRun) => boolean;
@@ -118,6 +119,8 @@ interface WakeRow {
   dismissed_at: number | null;
 }
 
+/** A wake-up this read answers: none of the causes it went for arose after the read began. */
+const SHOWN = "NOT EXISTS (SELECT 1 FROM team_wake_causes c WHERE c.wake = team_wakes.id AND c.state = 'sent' AND c.armed > ?)";
 const OUTSTANDING = "(state IN ('sending', 'sent') OR (state = 'uncertain' AND dismissed_at IS NULL))";
 const isReason = (v: unknown): v is WakeReason => (WAKE_REASONS as readonly unknown[]).includes(v);
 const causeOf = (r: CauseRow): WakeCause => ({ reason: r.reason, subject: r.subject, task: r.task, at: Number(r.at) });
@@ -350,7 +353,8 @@ export class TeamWakes {
   /**
    * The recipient read its tasks in `project`. What was outstanding to it is answered, and every cause of its own
    * that arose up to `mark` (taken before the read) is settled: it has seen that work. A cause that arose during the
-   * read keeps waiting. A waiting wake-up left with no cause is cancelled.
+   * read keeps waiting, and a wake-up that went for such a cause isn't answered by this read. A waiting wake-up left
+   * with no cause is cancelled.
    */
   seen(recipient: string, project: string, mark: number, now = this.clock()): void {
     if (mark <= 0) return;
@@ -368,11 +372,14 @@ export class TeamWakes {
         n += Number(
           this.db
             .prepare(
-              `UPDATE team_wakes SET state = 'answered', settled_at = ? WHERE run = ? AND recipient = ? AND (state = 'sent' OR (state = 'uncertain' AND dismissed_at IS NULL))`,
+              `UPDATE team_wakes SET state = 'answered', settled_at = ? WHERE run = ? AND recipient = ? AND (state = 'sent' OR (state = 'uncertain' AND dismissed_at IS NULL)) AND ${SHOWN}`,
             )
-            .run(now, id, recipient).changes,
+            .run(now, id, recipient, mark).changes,
         );
-        n += Number(this.db.prepare("UPDATE team_wakes SET read_at = ? WHERE run = ? AND recipient = ? AND state = 'sending'").run(now, id, recipient).changes);
+        n += Number(
+          this.db.prepare(`UPDATE team_wakes SET read_at = ? WHERE run = ? AND recipient = ? AND state = 'sending' AND ${SHOWN}`).run(now, id, recipient, mark)
+            .changes,
+        );
         if (run.state === "ended") continue;
         n += Number(
           this.db
@@ -502,6 +509,28 @@ export class TeamWakes {
     if (changed) this.deps.onChange?.();
   }
 
+  /** The holds read from the ledger alone, in their order: nothing here waits for anything. */
+  private earlyHold(recipient: string, run: TeamRun, send: CauseRow[], now: number): WakeHold | null {
+    // Nothing that can be sent: every cause left is one nobody decides.
+    if (!send.length) return "not-permitted";
+    if (send.every((c) => GROUPED.includes(c.reason)) && Math.min(...send.map((c) => Number(c.at))) + TEAM_DEFAULTS.leaderDigestMs > now) return "grouping";
+    if (this.outstanding(recipient)) return "outstanding";
+    if (this.deps.runs.pausedAll().paused || run.state === "paused") return "paused";
+    if (run.turnsUsed >= run.turnLimit) return "turn-limit";
+    return null;
+  }
+
+  /** Whether the session's last turn record is open (src/turn-records.ts). */
+  private turnOpen(recipient: string): boolean {
+    const turn = lastTurn(this.db, recipient);
+    return turn !== null && turn.endedAt === null;
+  }
+
+  private resources(): WakeHold | null {
+    const readings = this.deps.readings?.() ?? { workingSessions: openTurns(this.db), freeMemoryMb: freeMemoryMb() };
+    return wakeHold(readings, this.deps.limits?.());
+  }
+
   /**
    * One recipient: its causes, then why its wake-up waits, in the order of WAKE_HOLDS, then the send. Returns whether
    * anything was written.
@@ -526,13 +555,8 @@ export class TeamWakes {
     const wake = first.wake;
     if (!wake || wake.run !== run.id) return first.wrote;
     const held = (hold: WakeHold) => this.hold(wake.id, hold) > 0 || first.wrote;
-    // Nothing that can be sent: every cause left is one nobody decides.
-    if (!first.send.length) return held("not-permitted");
-    if (first.send.every((c) => GROUPED.includes(c.reason)) && Math.min(...first.send.map((c) => Number(c.at))) + TEAM_DEFAULTS.leaderDigestMs > now)
-      return held("grouping");
-    if (this.outstanding(recipient)) return held("outstanding");
-    if (this.deps.runs.pausedAll().paused || run.state === "paused") return held("paused");
-    if (run.turnsUsed >= run.turnLimit) return held("turn-limit");
+    const early = this.earlyHold(recipient, run, first.send, now);
+    if (early) return held(early);
     const to = endpointOf(recipient);
     const integration = to ? this.deps.integrations.get(to.agent) : undefined;
     const delivery = integration?.delivery;
@@ -543,8 +567,7 @@ export class TeamWakes {
     } catch {
       active = "unknown";
     }
-    const turn = lastTurn(this.db, recipient);
-    if (active === true || (turn && turn.endedAt === null)) return held("busy");
+    if (active === true || this.turnOpen(recipient)) return held("busy");
     let session: { workspace: string | null } | null = null;
     try {
       const eligible = await integration.sessions?.eligibility(to.sessionId);
@@ -560,8 +583,7 @@ export class TeamWakes {
       return held("closed");
     }
     if (!available.ok || available.needsWake) return held("closed");
-    const readings = this.deps.readings?.() ?? { workingSessions: openTurns(this.db), freeMemoryMb: freeMemoryMb() };
-    const resources = wakeHold(readings, this.deps.limits?.());
+    const resources = this.resources();
     if (resources) return held(resources);
     if (delivery.nativeBlocked) return held("billing");
     const principal = { kind: "agent-session" as const, agent: to.agent, sessionId: to.sessionId, workspace: null, evidence: [], trust: "routing" as const };
@@ -599,15 +621,22 @@ export class TeamWakes {
             if (!row || row.state !== "waiting") return "team-wakes:settled";
             const run = this.deps.runs.run(runId);
             if (!run || run.state === "ended") return "team-wakes:run-ended";
-            if (this.outstanding(recipient)) {
-              this.hold(id, "outstanding");
-              return "team-wakes:outstanding";
-            }
             const { send, kept } = this.standing(recipient, run, now);
-            if (!send.length) {
-              if (kept) this.hold(id, "not-permitted");
-              else this.cancel(id, now);
+            if (!send.length && !kept) {
+              this.cancel(id, now);
               return "team-wakes:no-cause";
+            }
+            // Everything the pass read before it waited for the session's client, read again here, where nothing
+            // can change between the reading and the decision: the run, what is outstanding, the pauses, the
+            // limit, the session's open turn, the machine, and the delay after a refusal.
+            const hold =
+              this.earlyHold(recipient, run, send, now) ??
+              (this.turnOpen(recipient) ? "busy" : null) ??
+              this.resources() ??
+              (row.retry_at !== null && Number(row.retry_at) > now ? "not-permitted" : null);
+            if (hold) {
+              this.hold(id, hold);
+              return "team-wakes:held";
             }
             going = send;
             leader = run.leader;
@@ -621,6 +650,10 @@ export class TeamWakes {
               "UPDATE team_wake_causes SET state = 'sent', wake = ?, leader = ?, settled_at = ? WHERE seq = ? AND state = 'waiting'",
             );
             for (const c of going) sent.run(id, c.recipient === null ? leader : null, now, c.seq);
+            // A wake-up always costs a turn of its own run. If the limiters placed the session elsewhere and
+            // reserved none here, it isn't sent: this takes the message back, and the wake-up waits.
+            const turn = this.db.prepare("SELECT 1 FROM team_turns WHERE message = ? AND run = ? AND state = 'reserved'").get(messageId, runId);
+            return turn ? undefined : NO_TURN;
           },
         },
         now,
@@ -634,6 +667,7 @@ export class TeamWakes {
       this.inFlight.delete(id);
     }
     if ("heldBack" in result) {
+      if (result.heldBack === NO_TURN) this.hold(id, "not-permitted");
       if (result.heldBack.startsWith("team-wakes:")) return;
       this.hold(id, holdOf(result));
       return;
