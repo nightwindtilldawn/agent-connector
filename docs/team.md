@@ -70,7 +70,7 @@ A turn closed because its process is gone has its file changes measured at that 
 
 A run is the owner's goal for one project (`src/team-runs.ts`, migration 40). Only the owner starts or changes one. No agent tool reads or changes a run.
 
-- **Starting.** The owner gives a goal, the designation that leads the run and a turn limit (30 by default, at most 1,000). It needs the project's `team` setting and agent claims on, and that designation live in the project. A project has one run that hasn't ended.
+- **Starting.** The owner gives a goal, the designation that leads the run and a turn limit (30 by default, at most 1,000). It needs the project's `team` setting and agent claims on, and that designation live in the project and granting `propose` (see Plans). A project has one run that hasn't ended.
 - **Ending.** The owner stops it, or the owner turns `team` or agent claims off for the project: storage ends the run in the statement that records that settings decision, and the run carries the decision. Ended is final. A run also ends as completed when it has tasks and every one is done as one of its tasks; nothing gives a run tasks until plans are built.
 - **The leader.** The run records one designation.
   - When the owner replaces that designation with another in the same project and scope, the run follows it in the same decision.
@@ -134,7 +134,7 @@ All are the owner's, on the workbench, beside the other working-state routes.
 
 A plan is what a run's leader proposes and the owner approves (`src/team-plans.ts`, migration 42). A proposal creates nothing. Only the owner's approval creates tasks.
 
-**The role.** A team run's leader is appointed with the role `leader-2` ("Team leader"), which grants `offer` and `propose`. The earlier `leader` role is unchanged, because a recorded role never changes. A session appointed with it keeps `offer` only. It can still lead a run, and the owner appoints it again as team leader to let it propose. Both roles grant `offer`, so appointing either replaces the other in the same part of the project. `propose` needs routing trust, the same as `review`.
+**The role.** A team run's leader is appointed with the role `leader-2` ("Team leader"), which grants `offer` and `propose`. The earlier `leader` role is unchanged, because a recorded role never changes. A session appointed with it keeps `offer` only. It can't propose, so it can't lead a run: starting a run under it, or naming it to lead one, is refused as `run-leader-role` until the owner appoints the session as Team leader. Storage holds the same rule. Both roles grant `offer`, so appointing either replaces the other in the same part of the project. `propose` needs routing trust, the same as `review`.
 
 **What a plan holds** (`plan/1`): one workstream, existing or new, and 1 to 20 tasks. Each task has a key, a title, an objective, 1 to 20 acceptance criteria, dependencies on other keys of the same plan with no loop, and optionally a named agent, a named reviewer and an owner-only mark. A plan is at most 64 KB.
 
@@ -187,7 +187,14 @@ A refused decision answers 409 with a code, such as `plan-approved`, `plan-super
 - No plan or workstream note is written for the project.
 - Every other agent call is answered exactly as by an engine with no Team code wired in. A test compares the two byte for byte.
 
-One difference is visible whatever the setting: the tool list names `propose_plan`. A relay asks for the list once per integration, before any session is known, so the list can't follow a project's setting.
+**The tool list.** A relay asks the engine for its tools before any session is known, so the list can't follow one project's setting. `propose_plan` is offered only while at least one project has Team on and agent claims on (`AgentTool.listed`, `WorkClaims.teamAnywhere`). With Team off in every project:
+
+- The tool is in no list, and the list's digest and instructions are what they were before it existed. A test compares the discovery route's answer byte for byte.
+- A call to it is answered as a call to a tool that doesn't exist.
+
+While some project has Team on, a session in another project also sees the tool's name, and gets the fixed refusal.
+
+**Known limit.** A relay that listed its tools before the owner turned Team on doesn't list `propose_plan` until its client asks again. The relay asks the engine each time its client lists tools. A relay that reports its startup also compares the list's digest at each report, about every heartbeat, and tells its client the list changed. A client that ignores that notice lists the tool after it reconnects.
 
 `needsPlan` says whether a run has a leader and no proposed or approved plan. Nothing calls it until wake-ups are built.
 

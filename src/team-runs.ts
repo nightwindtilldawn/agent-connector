@@ -33,11 +33,11 @@ import { ClaimError } from "./working-errors.ts";
 export const TURN_LIMIT_MAX = 1000;
 
 /**
- * The actions a designation must grant one of to lead a run: making offers (increment 3), and the leader's view and
- * plans that later Team milestones add to the Leader role. Read from the designation's own recorded actions, never
- * from a role's name.
+ * The action a designation must grant to lead a run: proposing its plan. A leader appointed before Team existed
+ * can offer and can't propose, so it can't lead a run until the owner appoints it again. Read from the
+ * designation's own recorded actions, never from a role's name.
  */
-const LEADING_ACTIONS: readonly string[] = ["offer", "oversee", "propose"];
+const LEADING_ACTION = "propose";
 /** A session as the working state names it: "<agent>:<session id>". */
 const SESSION_NAME = /^[\w-]{1,40}:[\w-]{1,128}$/;
 
@@ -623,8 +623,14 @@ export class TeamRuns {
   private leading(designation: unknown, project: string): LeaderRow {
     const d =
       typeof designation === "string" ? (this.db.prepare("SELECT * FROM work_designations WHERE id = ?").get(designation) as LeaderRow | undefined) : undefined;
-    if (!d || d.project !== project || d.state !== "live" || !leads(d))
+    if (!d || d.project !== project || d.state !== "live" || !offers(d))
       throw new ClaimError("run-leader", "Choose a session that is designated as leader in this project now.");
+    // Said apart, so the page can tell the owner what to do about it.
+    if (!leads(d))
+      throw new ClaimError(
+        "run-leader-role",
+        "That session was appointed as leader before Team, so it can't propose a plan. Appoint it as Team leader, then choose it to lead the run.",
+      );
     return d;
   }
 
@@ -667,7 +673,10 @@ export class TeamRuns {
   }
 }
 
-const leads = (d: { actions: string }) => (JSON.parse(d.actions) as unknown[]).some((a) => LEADING_ACTIONS.includes(a as string));
+const grants = (d: { actions: string }, action: string) => (JSON.parse(d.actions) as unknown[]).includes(action);
+const leads = (d: { actions: string }) => grants(d, LEADING_ACTION);
+/** A leader of any kind: one the owner appointed to offer, before Team or since. */
+const offers = (d: { actions: string }) => grants(d, "offer") || leads(d);
 
 // ---- before a wake-up (milestone 6 calls this) ----
 

@@ -12,6 +12,9 @@ import { PLAN_SCHEMA, type PlanProposal, type PlanTask, TEAM_LIMITS, WORKSTREAM_
 import { type Db, openDb } from "../src/db.ts";
 import { Engine } from "../src/engine.ts";
 import { AgentAccess } from "../src/messaging/access.ts";
+import { handleAgentApi, listedTools } from "../src/messaging/agent-api.ts";
+import { AgentTools } from "../src/messaging/agent-tools.ts";
+import { Grants } from "../src/messaging/grants.ts";
 import { Integrations } from "../src/messaging/integration.ts";
 import type { AgentSessionPrincipal, TrustLevel } from "../src/messaging/principal.ts";
 import { Projects } from "../src/messaging/projects.ts";
@@ -278,6 +281,74 @@ test("a plan's dependencies name tasks of the same plan and form no loop", () =>
   // A diamond is no loop.
   const diamond = [task("a"), task("b", { dependencies: ["a"] }), task("c", { dependencies: ["a"] }), task("d", { dependencies: ["b", "c"] })];
   assert.equal(planProposal(plan({ tasks: diamond })).tasks.length, 4);
+});
+
+// ---- what agents are told the tools are ----
+
+test("propose_plan is offered only while some project has Team on: with Team off everywhere, discovery answers byte for byte as without it", async () => {
+  const s = setup();
+  s.claims.setSettings(s.ids.P1, { mode: "ask" });
+  const NAMES = ["list_tasks", "claim_task", "report_progress", "release_task", "assign_task", "review_task"];
+  /** A relay's integration and the registry it is served from: as built now, or as before propose_plan existed. */
+  const engine = (withPlans: boolean) => {
+    const tools = new AgentTools();
+    for (const tool of workingStateTools(s.claims)) if (withPlans || tool.name !== "propose_plan") tools.register(tool);
+    const integrations = new Integrations().register({
+      id: "alpha",
+      tools: withPlans ? [...NAMES, "propose_plan"] : NAMES,
+      identity: { resolve: () => ({ ok: false, reason: "unused" }), stillMatches: () => true, grantContextKey: () => "ctx" },
+      sessions: { list: () => [], eligibility: (sessionId: string) => ({ ok: true, session: { id: sessionId } }) },
+    } as never);
+    const ask = async (path: string, method: string, headers: Record<string, string>) => {
+      let answer: { status: number; body: Record<string, unknown> } | undefined;
+      const handled = await handleAgentApi({ headers: { "x-agent-key": "k", ...headers }, socket: {} } as never, {} as never, path, method, {
+        integrations,
+        grants: new Grants({ idleMs: 60_000, lifetimeMs: 600_000 }),
+        access: s.access,
+        tools,
+        agentKey: () => "k",
+        readBody: async () => ({ integration: "alpha", relayId: "relay-1", idempotencyKey: "k1", arguments: { plan: plan() } }),
+        json: (_res: unknown, status: number, body: unknown) => {
+          answer = { status, body: body as Record<string, unknown> };
+        },
+      } as never);
+      assert.equal(handled, true);
+      return answer!;
+    };
+    return {
+      tools,
+      integrations,
+      discovery: async () => JSON.stringify(await ask("/api/v1/agent/tools", "GET", { "x-agent-integration": "alpha" })),
+      call: () => ask("/api/v1/agent/tools/propose_plan", "POST", {}),
+    };
+  };
+  const now = engine(true);
+  const before = engine(false);
+  // Team off everywhere: the list, its digest and the instructions are what they were, and a call to the tool is
+  // answered as a call to a tool that doesn't exist.
+  const off = await now.discovery();
+  assert.equal(off, await before.discovery());
+  assert.ok(off.includes('"list_tasks"') && !off.includes("propose_plan"));
+  assert.deepEqual(await now.call(), await before.call());
+  assert.deepEqual(await now.call(), { status: 404, body: { error: "No tool propose_plan." } });
+  assert.equal(JSON.stringify(listedTools(now.tools, now.integrations, undefined)), JSON.stringify(listedTools(before.tools, before.integrations, undefined)));
+  assert.equal(now.tools.instructions([...NAMES, "propose_plan"]), before.tools.instructions(NAMES));
+  // Team on in one project: the tool is listed, and the digest a relay compares at its next report has changed, so
+  // a relay that reports tells its client the list changed.
+  s.claims.setSettings(s.ids.P1, { team: "ask" });
+  const on = JSON.parse(await now.discovery()) as { body: { tools: Array<{ name: string }>; catalog: string } };
+  assert.deepEqual(
+    on.body.tools.map((t) => t.name),
+    [...NAMES, "propose_plan"],
+  );
+  assert.notEqual(on.body.catalog, (JSON.parse(off) as typeof on).body.catalog);
+  assert.notEqual((await now.call()).status, 404);
+  // Team on with agent claims off can start no run, so nothing is offered; and off again is as it was.
+  s.claims.setSettings(s.ids.P1, { mode: "off" });
+  assert.equal(await now.discovery(), off);
+  s.claims.setSettings(s.ids.P1, { mode: "ask", team: "off" });
+  assert.equal(await now.discovery(), off);
+  assert.equal(await now.discovery(), await before.discovery());
 });
 
 // ---- proposing ----
@@ -1002,7 +1073,7 @@ test("the team leader role is a role of its own: the role from before Team keeps
   assert.deepEqual([roleTemplate(OLD_LEADER)?.exclusive, roleTemplate(TEAM_LEADER)?.exclusive], [true, true]);
 });
 
-test("an old ledger with the earlier leader role and a live designation of it still starts and still offers; it can't propose until appointed again", async (t) => {
+test("an old ledger with the earlier leader role and a live designation of it still starts and still offers; it can't propose or lead a run until appointed again", async (t) => {
   const dir = mkdtempSync(join(root, "old-ledger-"));
   const file = join(dir, "ledger.db");
   const old = openDb(
@@ -1058,29 +1129,52 @@ test("an old ledger with the earlier leader role and a live designation of it st
     { designation: oldLeader, task: "ready", revision: 1, to: "alpha:a2" },
   );
   assert.equal(offered.ok, true, JSON.stringify(offered));
-  // It can lead a run, and can't propose: its designation keeps the actions it was appointed with.
+  // It can't propose, so it can't lead a run: the refusal says what the owner can do, and no run is started.
   s.claims.setSettings(s.ids.P1, { team: "ask" });
-  const run = s.runs.start(s.ids.P1, { goal: "Ship it.", leader: oldLeader });
-  assert.equal(run.leader, oldLeader);
+  assert.throws(
+    () => s.runs.start(s.ids.P1, { goal: "Ship it.", leader: oldLeader }),
+    (error) => error instanceof ClaimError && error.code === "run-leader-role" && /Appoint it as Team leader/.test(error.message),
+  );
+  assert.equal(s.runs.openRun(s.ids.P1), null);
   assert.deepEqual(await s.propose(A1), REFUSED);
   assert.equal("run" in (await s.call(A1, "list_tasks")), false);
-  assert.equal(s.count("SELECT count(*) AS n FROM team_plans"), 0);
-  // Appointing a team leader replaces the live earlier designation (both may offer, and one session may), and the
-  // run passes to the new one, which can propose.
+  // Storage holds the same rule, whatever writes.
+  assert.throws(
+    () =>
+      db
+        .prepare(
+          "INSERT INTO team_runs(id, project, leader, leader_scope, goal, state, turn_limit, turns_used, started_at) VALUES ('raw', ?, ?, '', 'g', 'running', 30, 0, 1)",
+        )
+        .run(project, oldLeader),
+    /may propose its plan/,
+  );
+  // Appointing a team leader replaces the live earlier designation (both may offer, and one session may), and
+  // that one leads a run and proposes.
   const next = await s.claims.designate(s.ids.P1, "alpha:a2", TEAM_LEADER);
   assert.deepEqual(next.replaced, [oldLeader]);
   assert.deepEqual(
     { ...(db.prepare("SELECT state, reason FROM work_designations WHERE id = ?").get(oldLeader) as object) },
     { state: "ended", reason: "replaced" },
   );
-  assert.equal(s.runs.run(run.id)!.leader, next.designation);
+  const run = s.runs.start(s.ids.P1, { goal: "Ship it.", leader: next.designation });
   assert.deepEqual(await s.propose(A2), { ok: true, state: "received" });
-  // The same session appointed again under the new role: its earlier designation is replaced, not kept beside it.
+  // The earlier role appointed again replaces the team leader, and the run is left without a leader: that
+  // designation can't lead it, by replacement or by the owner naming it.
   const again = await s.claims.designate(s.ids.P1, "alpha:a1", OLD_LEADER);
   assert.deepEqual(again.replaced, [next.designation]);
+  assert.equal(s.runs.run(run.id)!.leader, null);
+  assert.equal(
+    code(() => s.runs.setLeader(run.id, again.designation)),
+    "run-leader-role",
+  );
+  assert.throws(() => db.prepare("UPDATE team_runs SET leader = ? WHERE id = ?").run(again.designation, run.id), /may propose its plan/);
+  // The same session appointed as team leader: its earlier designation is replaced, not kept beside it, and the
+  // owner names it to lead.
   const reappointed = await s.claims.designate(s.ids.P1, "alpha:a1", TEAM_LEADER);
   assert.deepEqual(reappointed.replaced, [again.designation]);
   assert.equal(s.count("SELECT count(*) AS n FROM work_designations WHERE project = ? AND state = 'live'", s.ids.P1), 1);
+  assert.equal(s.runs.setLeader(run.id, reappointed.designation).leader, reappointed.designation);
+  assert.deepEqual(await s.propose(A1), { ok: true, state: "received" });
 });
 
 // ---- upgrade and routes ----

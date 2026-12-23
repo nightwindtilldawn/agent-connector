@@ -2367,6 +2367,17 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
         CREATE TRIGGER team_plans_kept BEFORE DELETE ON team_plans
           BEGIN SELECT RAISE(ABORT, 'A plan revision is kept.'); END;
 
+        -- A run is led by a designation that may propose its plan: one appointed before Team existed can't lead one.
+        -- (Whether the designation exists, is live and is the project's own is migration 40's rule, said in its words.)
+        CREATE TRIGGER team_runs_led_to_plan BEFORE INSERT ON team_runs
+          WHEN EXISTS (SELECT 1 FROM work_designations d WHERE d.id IS NEW.leader)
+            AND NOT EXISTS (SELECT 1 FROM work_designations d, json_each(d.actions) a WHERE d.id IS NEW.leader AND a.atom = 'propose')
+          BEGIN SELECT RAISE(ABORT, 'A run is led by a designation that may propose its plan.'); END;
+        CREATE TRIGGER team_runs_leader_plans BEFORE UPDATE OF leader ON team_runs
+          WHEN NEW.leader IS NOT NULL AND NEW.leader IS NOT OLD.leader AND EXISTS (SELECT 1 FROM work_designations d WHERE d.id IS NEW.leader)
+            AND NOT EXISTS (SELECT 1 FROM work_designations d, json_each(d.actions) a WHERE d.id IS NEW.leader AND a.atom = 'propose')
+          BEGIN SELECT RAISE(ABORT, 'A run is led by a designation that may propose its plan.'); END;
+
         -- A leader's proposal lasts as long as its designation leads the run. The time is the designation's end when
         -- that is what changed the leader; the owner naming another leader states its own time first (src/team-runs.ts).
         CREATE TRIGGER team_plans_leader_changed AFTER UPDATE OF leader ON team_runs WHEN NEW.leader IS NOT OLD.leader BEGIN

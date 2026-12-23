@@ -457,6 +457,8 @@ export function workingStateTools(claims: WorkClaims, guidelines?: GuidelinesVer
       },
       // The trust the propose action needs (src/working-roles.ts). The engine checks it again inside the write.
       requiredTrust: "routing",
+      // Offered only while some project has Team on: with Team off everywhere, no agent is told the tool exists.
+      listed: () => claims.teamAnywhere(),
       async run(call) {
         return claims.proposePlan(callerOf(call), planArgs(call.args));
       },

@@ -10,12 +10,12 @@ import { TEAM_MODES } from "../src/api-types.ts";
 import { openDb } from "../src/db.ts";
 import { Engine } from "../src/engine.ts";
 import { AgentAccess } from "../src/messaging/access.ts";
+import { AgentTools } from "../src/messaging/agent-tools.ts";
 import { Integrations } from "../src/messaging/integration.ts";
 import type { AgentSessionPrincipal, TrustLevel } from "../src/messaging/principal.ts";
 import { MIGRATIONS, migrate, SCHEMA_VERSION } from "../src/migrations.ts";
 import { Requests } from "../src/requests.ts";
 import { startServer } from "../src/server.ts";
-import { NO_PLAN_REQUEST } from "../src/team-plans.ts";
 import { type AgentCaller, WorkClaims } from "../src/working-claims.ts";
 import { workingStateTools } from "../src/working-claims-tools.ts";
 import { WorkingState } from "../src/working-state.ts";
@@ -130,7 +130,11 @@ test("with nothing built on it, a project set to ask is decided exactly as one l
     const s = setup();
     s.claims.setSettings(P, { mode: "ask", team });
     s.task("a");
-    const tools = new Map(workingStateTools(s.claims).map((t) => [t.name, t]));
+    // The tools as a client is given them: a tool that isn't offered now (AgentTool.listed) is in no list. With no
+    // Team module built on the claims, as here, none is added whatever the setting.
+    const registry = new AgentTools();
+    for (const tool of workingStateTools(s.claims)) registry.register(tool);
+    const tools = new Map(registry.list().map((t) => [t.name, registry.get(t.name)!]));
     let key = 0;
     /** One call through a tool's own handler, as the relay's dispatcher makes it. */
     const call = (name: string, args: Record<string, unknown>) => {
@@ -148,13 +152,9 @@ test("with nothing built on it, a project set to ask is decided exactly as one l
     // Under Ask a claim still waits for the owner's card, Team or not (D4b holds until a plan is approved).
     const claimed = ids(await call("claim_task", { task: "a" }));
     const listed = ids(await call("list_tasks", {}));
-    // propose_plan (milestone 4) is declared whatever the setting, as every tool is. Where nothing lets this session
-    // propose, it refuses in fixed words.
-    const proposed = await call("propose_plan", { plan: { schema: "plan/1", workstream: { create: { name: "W" } }, tasks: [] } });
     return {
       claimed,
       listed,
-      proposed,
       // Everything a client is told about each tool: its name, words, arguments and the trust it needs.
       declared: [...tools.values()].map((t) => ({
         name: t.name,
@@ -173,22 +173,12 @@ test("with nothing built on it, a project set to ask is decided exactly as one l
   assert.deepEqual([off.cards, off.claims], [1, 0]);
   // No tool's answer or argument shows or takes the setting.
   assert.ok(Array.isArray(ask.listed.tasks) && ask.listed.tasks.length === 1, "list_tasks answered with the task");
-  for (const text of [
-    JSON.stringify(ask.listed),
-    JSON.stringify(ask.claimed),
-    JSON.stringify(ask.proposed),
-    JSON.stringify(ask.declared.map((d) => d.inputSchema)),
-  ])
+  for (const text of [JSON.stringify(ask.listed), JSON.stringify(ask.claimed), JSON.stringify(ask.declared.map((d) => d.inputSchema))])
     assert.ok(!/"team"/i.test(text), "no tool carries a team field");
-  // The one tool built for Team since exists whatever the setting, and with Team off it answers only the fixed
-  // refusal every session that may not propose gets: nothing about the setting, a run, or what exists.
-  assert.deepEqual(off.proposed, { ok: false, code: "no-plan-request", refused: NO_PLAN_REQUEST });
-  // And nothing a client is told about a tool mentions Team, whatever the setting. Only propose_plan's own name is
-  // new: no other tool names it, and its own words and arguments say nothing of the setting either.
+  // And nothing a client is told about a tool mentions Team, whatever the setting: nothing is built for an agent yet.
   for (const d of ask.declared)
-    for (const text of [d.name === "propose_plan" ? "" : d.name, d.description, d.guidance ?? "", JSON.stringify(d.inputSchema)])
+    for (const text of [d.name, d.description, d.guidance ?? "", JSON.stringify(d.inputSchema)])
       assert.ok(!/\bteams?\b|wake-?ups?\b|propose_plan|\bturn limit/i.test(text), `${d.name} says nothing about Team`);
-  assert.ok(!/\bteams?\b|wake-?ups?\b|propose_plan|\bturn limit/i.test(NO_PLAN_REQUEST));
 });
 
 test("upgrading a ledger from before Team keeps every project's settings and triggers, and reads each as off", (t) => {

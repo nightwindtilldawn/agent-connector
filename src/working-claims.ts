@@ -1044,6 +1044,14 @@ export class WorkClaims {
   }
 
   /**
+   * Whether Team is on in any project, with plans wired in: the one thing a tool list can know of Team, since tools
+   * are listed before any session is known (propose_plan's `listed`). A plain read. It names no project.
+   */
+  teamAnywhere(): boolean {
+    return !!this.deps.plans && !!this.row("SELECT 1 FROM work_project_settings WHERE team <> 'off' AND mode <> 'off' LIMIT 1");
+  }
+
+  /**
    * propose_plan (docs/adr/0007-team-coordination-loop.md, "Plans"), one agent write. The session whose own live
    * designation leads its project's run, and grants proposing at this call's trust, proposes that run's plan. Any
    * other call gets one fixed refusal, whatever the reason. A plan that was taken is answered only as received: what
