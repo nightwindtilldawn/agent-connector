@@ -114,34 +114,62 @@ test("storage holds the setting to its three words", () => {
   assert.equal(s.claims.settings(P).team, "ask");
 });
 
-test("with nothing built on it, a project set to ask is decided exactly as one left off", () => {
-  const view = (team: "off" | "ask") => {
+test("with nothing built on it, a project set to ask is decided exactly as one left off, through the tools agents call", async () => {
+  const ids = (value: unknown) =>
+    JSON.parse(
+      JSON.stringify(value, (k, v) =>
+        (k === "id" || k === "request") && typeof v === "string" && v.length > 20
+          ? "<id>"
+          : k === "request" && v && typeof v === "object"
+            ? { ...v, id: "<id>" }
+            : v,
+      ),
+    );
+  const through = async (team: "off" | "ask") => {
     const s = setup();
     s.claims.setSettings(P, { mode: "ask", team });
     s.task("a");
-    const worker = s.caller("w", "routing");
+    const tools = new Map(workingStateTools(s.claims).map((t) => [t.name, t]));
+    let key = 0;
+    /** One call through a tool's own handler, as the relay's dispatcher makes it. */
+    const call = (name: string, args: Record<string, unknown>) => {
+      const tool = tools.get(name)!;
+      const base = {
+        principal: s.caller("w", "routing").principal,
+        integration: "claude",
+        args,
+        idempotencyKey: `k${++key}`,
+        meta: undefined,
+        grantExpiresAt: 0,
+      };
+      return tool.run(base as Parameters<typeof tool.run>[0]);
+    };
     // Under Ask a claim still waits for the owner's card, Team or not (D4b holds until a plan is approved).
-    const claimed = s.claims.claim(worker, "a") as Record<string, unknown>;
-    const tools = workingStateTools(s.claims);
-    const listed = s.claims.view(s.caller("w", "routing"));
+    const claimed = ids(await call("claim_task", { task: "a" }));
+    const listed = ids(await call("list_tasks", {}));
     return {
-      claimed: { ok: claimed.ok, state: claimed.state, hasCard: typeof claimed.request === "string" },
-      tools: tools.map((t) => t.name),
-      listed: JSON.parse(
-        JSON.stringify(listed, (k, v) =>
-          k === "id" && typeof v === "string" && v.length > 20 ? "<id>" : k === "request" && v && typeof v === "object" ? { ...v, id: "<id>" } : v,
-        ),
-      ),
+      claimed,
+      listed,
+      // Everything a client is told about each tool: its name, words, arguments and the trust it needs.
+      declared: [...tools.values()].map((t) => ({
+        name: t.name,
+        description: t.description,
+        guidance: t.guidance ?? null,
+        inputSchema: t.inputSchema,
+        requiredTrust: t.requiredTrust,
+      })),
       cards: Number((s.db.prepare("SELECT COUNT(*) AS n FROM work_claim_requests WHERE state = 'pending'").get() as { n: number }).n),
       claims: Number((s.db.prepare("SELECT COUNT(*) AS n FROM work_claims").get() as { n: number }).n),
     };
   };
-  const off = view("off");
-  const ask = view("ask");
+  const off = await through("off");
+  const ask = await through("ask");
   assert.deepEqual(ask, off);
   assert.deepEqual([off.cards, off.claims], [1, 0]);
-  // No agent tool shows or takes the setting.
-  assert.ok(!JSON.stringify(off.listed).includes('"team"'));
+  // No tool's answer, argument or description shows or takes the setting.
+  assert.ok(Array.isArray(ask.listed.tasks) && ask.listed.tasks.length === 1, "list_tasks answered with the task");
+  for (const text of [JSON.stringify(ask.listed), JSON.stringify(ask.claimed), JSON.stringify(ask.declared.map((d) => d.inputSchema))])
+    assert.ok(!/"team"/i.test(text), "no tool carries a team field");
 });
 
 test("upgrading a ledger from before Team keeps every project's settings and triggers, and reads each as off", () => {

@@ -75,23 +75,25 @@ Turn records are not a Team rule. They describe turns whatever the setting, hold
 ## Assignment and completion
 
 - **Offers.** For each Ready task of an approved plan that names a session, the engine makes one offer to that session, recorded as made for the plan. It passes the checks the owner's own offer passes. The engine makes it once: an offer that is declined, expires or ends is shown to the leader and the owner, and is not made again.
-- **Accepting.** `claim_task` naming such an offer creates the claim at once, with no card, under Ask as well as Allow and at any identity trust, for the offered session only. The claim records `plan-offer` as its authorization. Agent claims Off still refuses it.
+- **Accepting.** `claim_task` naming such an offer creates the claim at once, with no card, under Ask as well as Allow and at any identity trust, for the offered session only. The claim records `plan-offer` as its authorization, and stands as an owner-approved claim does, after the run ends too. Agent claims Off still refuses it.
+  - **What this trusts.** The owner's approval of a plan that names the session stands in place of that session's card. For a session at routing trust the engine cross-checks the session id its client asserts and can't prove which thread of that client called. So another thread of the same client could accept in its name, which a card would not have stopped either. The plan's card says which named sessions are at routing trust before the owner approves.
 - **Completing.** The engine confirms a pending proposal when all of these hold in one transaction:
   1. the three conditions above;
   2. the proposal is pending, its claim live and the task at the proposal's revision;
   3. every dependency is done;
-  4. the proposal carries a completion report covering every criterion;
-  5. among the verdicts that count under the project's trust and separation settings as they are now, the latest is `approved`;
+  4. the proposal carries a completion report that marks every criterion `met`, each with its evidence. A criterion reported `not-applicable` is for the owner to judge: the rule completes nothing, and the owner confirms or declines as today;
+  5. every check the owner's own confirmation makes under `owner-after-review` holds now: among the verdicts that count under the project's trust setting, the latest is `approved`; that reviewer's session and integration are not revoked; and that reviewer is still separate from every holder under the project's separation setting;
   6. the task is not marked as needing the owner;
   7. the change assessment for the claim is complete and found nothing that needs the owner (below).
 
-  It is tried in the transaction of an `approved` verdict, and again when a change assessment the claim was waiting for arrives. Each time every condition is read again. The history names the project's rule as the decider, never the owner.
+  Every condition is read again in the transaction that completes, whenever that is: a reviewer revoked while an assessment was awaited completes nothing. The history names the project's rule as the decider, never the owner.
+- **When it is tried.** In the transaction of an `approved` verdict. Again when a change assessment the claim waited for arrives, when a task it depends on becomes done, and when the owner clears its mark. And for every pending proposal of a run's task at each housekeeping pass, so a proposal whose conditions come to hold later, by any path, doesn't wait for an event nobody sends.
 - **Needing the owner is a stored mark on a run's task,** with its reasons. Only the owner clears it. While it is set, no review completes the task: the owner confirms or declines, as under `owner-after-review`. It is set:
   - by the plan, for a task its leader or the owner marked. A leader can set it and can't clear it;
   - when a holder's turn changed a file that concerns migrations, billing, authorization or a release, or deleted a file;
   - when the changes of a holder's turn can't be assessed;
   - when two proposals in a row on one claim each got `changes-requested`. The mark is written in the second verdict's transaction, so a later approval by any reviewer completes nothing.
-- **The change assessment.** It covers every turn of the holder's session from the claim's start to its proposal. It is complete when each of those turns has ended and has its measured file-change record. While a turn is open or its record isn't written yet, the proposal waits: an approving verdict is recorded and completes nothing until the record arrives. A turn whose changes weren't or can't be measured fully (no baseline, a late baseline, an engine that wasn't running, changes in a shared folder that aren't attributed to it) marks the task as needing the owner.
+- **The change assessment.** It covers every turn of the holder's session from the claim's start to the moment of deciding, so a change made after the proposal counts too. It is complete when each of those turns has ended and has its measured file-change record. While a turn is open or its record isn't written yet, the proposal waits: an approving verdict is recorded and completes nothing until the record arrives. The task is marked as needing the owner when a turn's changes weren't or can't be measured fully (no baseline, a late baseline, an engine that wasn't running, changes in a shared folder that aren't attributed to it), and when the proposal was made outside any recorded turn, as for an agent whose log marks no turns.
 - **Changes requested** leaves the claim with the same worker, who is woken. After the second in a row the engine sends nothing more for that task.
 - **A routing-level reviewer's verdict counts only where the owner opted the project in** (D8b, unchanged).
 
