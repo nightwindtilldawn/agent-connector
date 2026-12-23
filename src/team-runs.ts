@@ -184,10 +184,10 @@ export class TeamRuns {
       id: "team",
       // A direct reply that waits for get_replies starts no turn: its requester's own running turn reads it. If it
       // goes natively later, `claim` reserves then.
-      reserve: (request) => (request.delivers ? this.admit(request) : { ok: true }),
-      claim: (request) => this.admit(request),
+      reserve: (request) => (request.delivers ? this.admit(request, () => request.toProject) : { ok: true }),
+      claim: (request) => this.admit(request, () => request.toProject),
       // The last look runs outside the messenger's transaction: its read and its reservation are one of its own.
-      recheck: (request) => this.tx(() => this.admit(request)),
+      recheck: (request) => this.tx(() => this.admit(request, () => request.projectNow())),
       settled: (message, outcome, now) => this.settleTurn(message, outcome, now),
     };
   }
@@ -541,19 +541,21 @@ export class TeamRuns {
   /**
    * Decides one delivery by what stands now, and reserves its turn: asked inside the transaction that allows the
    * delivery, and again as the last look before its handoff. Both times it reads the same things, as they are then:
-   * Pause all, the run in the recipient's project that hasn't ended (whichever run that is now), its pause and its
-   * limit. So a run started, paused or replaced while a delivery waited is not bypassed: a delivery that holds no
-   * turn of the run that exists now reserves one, or is refused. The owner's own messages are never counted or held.
-   * With nothing paused and no run that hasn't ended, nothing is read past two rows and nothing is written,
-   * wherever the recipient is.
+   * Pause all, the recipient's project, the run there that hasn't ended (whichever run that is now), its pause and
+   * its limit. So a run started, paused or replaced while a delivery waited is not bypassed, nor is the run of a
+   * project the recipient came to be in meanwhile: a delivery that holds no turn of the run that exists now reserves
+   * one, or is refused. The owner's own messages are never counted or held. With nothing paused and no run that
+   * hasn't ended, nothing is read past two rows, nothing is placed and nothing is written, wherever the recipient is.
+   *
+   * `projectOf` answers for the decision with the project messaging's guards read for it, and for the last look with
+   * the project as it is then: never a lookup of this limiter's own.
    */
-  private admit(request: DeliveryRequest): { ok: true } | LimitRefusal {
+  private admit(request: Pick<DeliveryRequest, "messageId" | "from" | "now">, projectOf: () => string | null | undefined): { ok: true } | LimitRefusal {
     if (request.from.kind === "user") return { ok: true };
     if (this.pausedAll().paused) return { ok: false, forNow: true, reason: TEAM_REFUSALS.pausedAll };
     if (!this.db.prepare("SELECT 1 FROM team_runs WHERE state <> 'ended' LIMIT 1").get()) return { ok: true };
-    // The recipient's project is the one messaging's guards read for this decision, never a second lookup of the
-    // folder. When it couldn't be read, the delivery can't be counted, or known to be outside every run: it waits.
-    const project = request.toProject;
+    // When the project couldn't be read, the delivery can't be counted, or known to be outside every run: it waits.
+    const project = projectOf();
     if (project === undefined) return { ok: false, forNow: true, reason: TEAM_REFUSALS.unplaced };
     const run = project ? (this.db.prepare("SELECT * FROM team_runs WHERE project = ? AND state <> 'ended'").get(project) as RunRow | undefined) : undefined;
     if (!run) return { ok: true };
@@ -567,19 +569,24 @@ export class TeamRuns {
   }
 
   /**
-   * How an allowed handoff went, in the transaction that records it. Only a definite refusal gives the turn back;
-   * an uncertain one keeps it. Once settled a turn isn't settled again, so a repeated call changes nothing. A
-   * delivery that waited through a run's replacement holds a turn of each run, and each is settled the same way.
+   * How an allowed handoff went, in the transaction that records it. Only a definite refusal gives the turn back,
+   * whether the client refused the message at the handoff or after taking it; an uncertain outcome keeps it, for
+   * good. A turn given back stays so, and a repeated call changes nothing. A delivery that waited through a run's
+   * replacement holds a turn of each run, and each is settled the same way.
    */
   private settleTurn(message: string, outcome: "queued" | "refused" | "uncertain", now: number): void {
-    const state = outcome === "refused" ? "returned" : outcome === "queued" ? "used" : "uncertain";
-    this.db.prepare("UPDATE team_turns SET state = ?, settled_at = ? WHERE message = ? AND state = 'reserved'").run(state, now, message);
+    if (outcome === "refused")
+      this.db.prepare("UPDATE team_turns SET state = 'returned', settled_at = ? WHERE message = ? AND state IN ('reserved', 'used')").run(now, message);
+    else
+      this.db
+        .prepare("UPDATE team_turns SET state = ?, settled_at = ? WHERE message = ? AND state = 'reserved'")
+        .run(outcome === "queued" ? "used" : "uncertain", now, message);
   }
 
   /**
    * Settles turns whose handoff was recorded without the messenger telling (an engine that stopped between
    * reserving and recording, a message the follower settled later), from the journal's own state. It never gives a
-   * turn back: only the handoff itself knows a refusal was definite. Run at start and with housekeeping.
+   * turn back: a definite refusal does that in the transaction that records it. Run at start and with housekeeping.
    */
   reconcile(now = this.clock()): number {
     return this.tx(() => {

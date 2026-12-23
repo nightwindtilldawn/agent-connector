@@ -99,10 +99,10 @@ A run is the owner's goal for one project (`src/team-runs.ts`, migration 40). On
 ### The turn limit
 
 - A turn is reserved for each delivery an agent starts to a session placed in a project with a run. It is reserved in the transaction that allows the delivery, so two deliveries can't both take the last turn.
-- The recipient's project is read once per decision. Messaging's own checks and the turn limit go by that one reading, so they can't disagree about where the recipient is.
+- The recipient's project is read once per decision. Messaging's own checks and the turn limit go by that one reading, so they can't disagree about where the recipient is. The last look before the handoff reads it again (see Pausing).
 - If that project can't be read while any run hasn't ended, the delivery is refused for now. It is never let through uncounted.
 - The owner's own messages are never counted or held.
-- A turn is given back only when the delivery was definitely refused: the recipient's client refused it, or it was stopped before the handoff. A delivery that may or may not have arrived keeps its turn.
+- A turn is given back only when the delivery was definitely refused: the recipient's client refused it, or it was stopped before the handoff. That includes a client that took the message and then says it never ran it, such as Claude Code refusing a prompt that expired in its queue. A delivery that may or may not have arrived keeps its turn, for good.
 - At the limit, those deliveries are refused with the reason, and the run doesn't end. The owner raises the limit or stops the run.
 - A direct reply that waits for `get_replies` uses no turn. If it goes to its requester as a message later, it reserves one then, and keeps waiting while it can't.
 - An engine that stopped between reserving and recording the handoff keeps the turn used. Nothing is sent again.
@@ -117,11 +117,20 @@ A run is the owner's goal for one project (`src/team-runs.ts`, migration 40). On
 - A held delivery is refused with the reason. Nothing is queued to send later.
 - The owner's own messages work. No running turn is stopped, and what it records still counts. Stop stays where the agent supports it.
 - A held message the owner approves while paused stays held, with the pause as its reason. It is sent when the owner approves it after resuming.
-- **The last look decides by what stands now.** The engine looks again right before it hands a message to the recipient's client. It reads Pause all, the run in the recipient's project as it is then (whichever run that is), its pause and its limit.
+- **The last look decides by what stands now.** The engine looks again right before it hands a message to the recipient's client. It reads Pause all, the recipient's project, the run there (whichever run that is), its pause and its limit, all as they are then.
   - If a pause was set since, the message is not handed over: it is recorded as failed with the pause as its reason, and its turn is given back.
   - If a run was started or replaced since, the message reserves a turn of the run that exists now, or is refused at that run's limit. A turn it held of the earlier run is settled the same way as the new one.
+  - The recipient is placed again: in the folder its session works in now, and the project that folder is in now. So a project registered or unregistered while the message waited, or a session that moved, can't carry it past a pause. If that can't be told, the message is refused as above.
   - Once the handoff has begun it finishes, and its turn stays used.
-- **The last look comes after the billing check.** A delivery can wait for its billing check before the handoff. The look is repeated after that wait and before billing reserves anything, with nothing awaited from there to the client's own delivery (`lastLook` in `Delivery.dispatch`). A message stopped there leaves no money reserved. Any delivery that wraps another and waits must do the same.
+- **The last look comes after every wait.** A delivery can wait before its handoff, and each one that does asks again after its last wait, with nothing awaited from there to the handoff (`lastLook` in `Delivery.dispatch`):
+
+  | Waits for | Looks again |
+  |---|---|
+  | The billing check, for any client | Before billing reserves anything, so a message stopped there leaves no money reserved |
+  | Codex: its app-server starting | Right before the message is queued in the thread |
+  | Grok (managed): its usage check | Right before the prompt, and before the owner's one-time confirmation is spent |
+  | Claude Code, DeepSeek Harness, Muse Code | They wait for nothing: the message leaves in the call itself |
+- **After the handoff** a pause doesn't recall a message. One that Codex has queued in a thread, or that waits for Claude Code to be idle, still runs there.
 - **Not re-checked at the last look:** the recipient's access. A recipient revoked between the decision and the handoff still receives that one message, as before Team.
 
 With no run and nothing paused, the engine reads two rows per delivery and writes nothing: every delivery is decided and journaled as before.

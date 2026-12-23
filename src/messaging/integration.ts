@@ -104,11 +104,18 @@ export interface SessionSource {
    * For a bound caller, compare any process identity in the anchor with this same eligibility observation.
    */
   eligibility(sessionId: string, anchor?: Readonly<Record<string, unknown>>): Eligibility | Promise<Eligibility>;
+  /**
+   * The folder the session works in now, read without waiting: null when it has none, undefined when that can't be
+   * told now. For the last look before a handoff, which can't wait for `eligibility`. It decides nothing about
+   * access. A source whose sessions never change folder leaves it out: the folder `eligibility` gave still holds.
+   */
+  folderNow?(sessionId: string): string | null | undefined;
   /** The sessions eligible now (visible and live), for the session view; an agent without it lists none. */
   list?(): SessionInfo[] | Promise<SessionInfo[]>;
 }
 
 export type DispatchResult = { state: "queued"; receipt?: string } | { state: "refused"; reason: string } | { state: "uncertain"; reason: string };
+/** `failed` is a definite refusal: the client says it did not run the message. Anything less certain is `unknown`. */
 export type Observation = "observed" | "pending" | { failed: string } | "unknown";
 
 export interface Delivery {
@@ -124,9 +131,10 @@ export interface Delivery {
    * Hands over one message under its journal id. The engine never retries it on its own.
    *
    * `lastLook` is the engine's final check (a pause or a run's limit, as they stand now): it answers a reason to
-   * refuse now, or nothing. The engine asks it before calling. A delivery that wraps another and waits before
-   * calling it (the billing check) asks again after its last wait and before it reserves anything of its own, with
-   * nothing awaited from there to that call, and refuses with the reason given.
+   * refuse now, or nothing. The engine asks it before calling. Every delivery that waits for anything before the
+   * message leaves for the client (a client's own start-up or usage check, or a wrapper's billing check) asks again
+   * after its last wait and before it reserves or spends anything of its own, with nothing awaited from there to the
+   * handoff, and refuses with the reason given. One that hands over without waiting has nothing to ask again.
    */
   dispatch(
     sessionId: string,

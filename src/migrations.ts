@@ -2313,9 +2313,10 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
         CREATE TRIGGER team_turns_counted AFTER INSERT ON team_turns
           BEGIN UPDATE team_runs SET turns_used = turns_used + 1 WHERE id = NEW.run; END;
         CREATE TRIGGER team_turns_moves BEFORE UPDATE OF state ON team_turns
-          WHEN NEW.state IS NOT OLD.state AND NOT (OLD.state = 'reserved' OR (OLD.state = 'uncertain' AND NEW.state = 'used'))
-          BEGIN SELECT RAISE(ABORT, 'A turn that was used or given back stays so.'); END;
-        CREATE TRIGGER team_turns_returned AFTER UPDATE OF state ON team_turns WHEN OLD.state = 'reserved' AND NEW.state = 'returned'
+          WHEN NEW.state IS NOT OLD.state AND NOT (OLD.state = 'reserved' OR (OLD.state = 'uncertain' AND NEW.state = 'used')
+            OR (OLD.state = 'used' AND NEW.state = 'returned'))
+          BEGIN SELECT RAISE(ABORT, 'A turn given back stays so, and one that was used is only ever given back.'); END;
+        CREATE TRIGGER team_turns_returned AFTER UPDATE OF state ON team_turns WHEN OLD.state IN ('reserved', 'used') AND NEW.state = 'returned'
           BEGIN UPDATE team_runs SET turns_used = turns_used - 1 WHERE id = NEW.run; END;
         CREATE TRIGGER team_turns_fixed BEFORE UPDATE OF message, run, reserved_at ON team_turns
           BEGIN SELECT RAISE(ABORT, 'A turn stays with its message and its run.'); END;

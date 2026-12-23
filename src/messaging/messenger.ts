@@ -108,9 +108,11 @@ export interface EngineNotice {
   /**
    * Right before the handoff, after everything the delivery waited for (the billing check): the module's own look at
    * whether the notice may still go. A string stops it, and it is recorded as definitely not delivered. It must
-   * answer at once, from what stands now. It may be asked more than once for one notice.
+   * answer at once, from what stands now. It is asked after each wait, so more than once for some notices, and the
+   * message leaves for the client after the last time. `projectNow`: the recipient's project as it is at this look
+   * (null: none; undefined: it can't be told), the same reading the limiters then go by.
    */
-  lastLook?: () => string | undefined;
+  lastLook?: (at: { projectNow: () => string | null | undefined }) => string | undefined;
 }
 
 /** A notice that was journaled, with its state after the handoff; or one held back, with nothing journaled. */
@@ -230,14 +232,16 @@ const isEndpoint = (v: unknown): v is Endpoint =>
   AGENT_ID.test((v as Endpoint).agent) &&
   SESSION_ID.test((v as Endpoint).sessionId);
 
-/** What the transaction decided. */
+/** The recipient's folder as its source listed it; undefined when it wasn't listed. */
+const folderOf = (f: { recipient: Eligibility | null }): string | null | undefined => (f.recipient?.ok ? f.recipient.session.workspace : undefined);
+
 /**
  * What the transaction decided. `changed`: this call wrote the message's current state (only then is an event
  * emitted, and an accepted message dispatched, so an earlier request's message is never dispatched again).
- * `forNow`: refused without writing anything.
+ * `forNow`: refused without writing anything. `folder`: the recipient's folder as its source listed it for an
+ * accepting decision; the last look places it again.
  */
-/** `toProject`: the recipient's project as an accepting decision read it, for the last look before the handoff. */
-type Decision = { message: JournalMessage; changed: boolean; capped?: Exchange; toProject?: string | null } | { forNow: SendResult };
+type Decision = { message: JournalMessage; changed: boolean; capped?: Exchange; folder?: string | null } | { forNow: SendResult };
 
 /**
  * Requests (any outcome) one agent session may have journaled per minute. Denials and holds are journaled before
@@ -397,6 +401,26 @@ export class Messenger extends EventEmitter {
       }
     }
     return placed ? (placed.project?.id ?? null) : undefined;
+  }
+
+  /**
+   * The recipient's project as it is now, for the last look before a handoff, in projectIn's terms. Nothing the
+   * decision read is reused where it can be read again without waiting: the folder is the one the session's source
+   * gives now (`listed`, the decision's, only for a source whose sessions never change folder), and it is placed
+   * now, past the short cache. A folder that doesn't answer now is where a new decision would have it: where
+   * messaging still remembers it, which any change of the registered projects clears.
+   */
+  private projectNow(to: Endpoint, listed: string | null | undefined): string | null | undefined {
+    try {
+      const source = this.integrations.get(to.agent)?.sessions;
+      const folder = source?.folderNow ? source.folderNow(to.sessionId) : listed;
+      if (folder === undefined) return undefined;
+      if (!folder) return null;
+      const placed = this.deps.projects.placeUncached(folder) ?? this.deps.projects.place(folder);
+      return placed ? (placed.project?.id ?? null) : undefined;
+    } catch {
+      return undefined;
+    }
   }
 
   /** Runs `body` as one immediate transaction. */
@@ -698,7 +722,7 @@ export class Messenger extends EventEmitter {
         this.audit.record(original ? { kind: "user" } : req.from, original ? "send-again" : "send", id, "accepted", facts.contact?.basis ?? null, now);
       });
       if (refused) return denied(refused.reason, refused.reason);
-      return { message: accepted!, changed: true, capped: this.cappedAfter(exchangeId, before), toProject };
+      return { message: accepted!, changed: true, capped: this.cappedAfter(exchangeId, before), folder: folderOf(judged) };
     });
 
     return this.afterDecision(decided, { fromTitle: req.fromTitle ?? null, fromAgentName: req.fromAgentName });
@@ -745,19 +769,19 @@ export class Messenger extends EventEmitter {
     // must still hold then. The owner's switch, the recipient's place among the sessions that may take part, every
     // guard (the recipient's access among them) and the module's own look, each from what stands now.
     // A look that fails stops it: nothing was handed over yet, and that is certain.
-    const lastLook = (): string | undefined => {
+    const lastLook = (projectNow: () => string | null | undefined): string | undefined => {
       try {
         const policy = this.currentPolicy();
         if (!policy.enabled) return MESSAGING_OFF;
         const placed = this.placeNow(from, to);
         if (placed) return placed.verdict.reason;
         const { verdict } = judge(policy, Date.now());
-        return verdict.kind === "allow" ? notice.lastLook?.() : verdict.reason;
+        return verdict.kind === "allow" ? notice.lastLook?.({ projectNow }) : verdict.reason;
       } catch (error) {
         return `Whether it may still be sent couldn't be checked: ${(error as Error).message}`;
       }
     };
-    const decided = this.transaction((): { message: JournalMessage; changed: boolean; toProject?: string | null } | { heldBack: string; reason: string } => {
+    const decided = this.transaction((): { message: JournalMessage; changed: boolean; folder?: string | null } | { heldBack: string; reason: string } => {
       const earlier = this.journal.byIdempotencyKey(scope, notice.key);
       if (earlier) return { message: earlier, changed: false };
       // The owner's switch for agent messaging stops these too: a notice is a delivery nobody at the keyboard started.
@@ -803,12 +827,12 @@ export class Messenger extends EventEmitter {
         return { heldBack: withdrawn, reason: "The sender held it back." };
       }
       if (refused) return { heldBack: "limit", reason: refused.reason };
-      return { message: accepted!, changed: true, toProject };
+      return { message: accepted!, changed: true, folder: folderOf(facts) };
     });
     if ("heldBack" in decided) return decided;
     if (decided.changed) {
       this.emitState(decided.message);
-      await this.dispatch(decided.message, { fromTitle: null }, decided.toProject, lastLook);
+      await this.dispatch(decided.message, { fromTitle: null }, decided.folder, lastLook);
     }
     return journaled(this.journal.get(decided.message.id)!);
   }
@@ -832,7 +856,7 @@ export class Messenger extends EventEmitter {
     const current = this.journal.get(d.message.id)!;
     if (current.text === null) {
       this.settleHandoff(current.id, "failed", "refused", { reason: "Content was cleared before dispatch.", from: ["accepted"] });
-    } else await this.dispatch(current, framing, d.toProject);
+    } else await this.dispatch(current, framing, d.folder);
     return resultOf(this.journal.get(d.message.id)!);
   }
 
@@ -993,7 +1017,6 @@ export class Messenger extends EventEmitter {
     if (isUnavailable(gathered)) return false; // checked again next pass
     const system = { kind: "system", component: "messenger" } as const;
     let claimed: JournalMessage | undefined;
-    let toProject: string | null | undefined;
     const changed = this.transaction(() => {
       const current = this.journal.get(id);
       if (current?.state !== "retrievable") return false;
@@ -1012,8 +1035,7 @@ export class Messenger extends EventEmitter {
       }
       // What a native handoff costs beyond the reply's acceptance (a team run's turn, a pause): refused, it keeps
       // waiting for get_replies or a later pass, until its content's retention ends.
-      toProject = v.toProject;
-      const refused = this.claimAll({ messageId: id, from: current.from, to: current.to, toProject, now }, () => {
+      const refused = this.claimAll({ messageId: id, from: current.from, to: current.to, toProject: v.toProject, now }, () => {
         this.journal.setState(id, "accepted", { from: ["retrievable"] }, now);
         this.audit.record(system, "deliver", id, "accepted", `native fallback: ${why}`, now);
       });
@@ -1023,7 +1045,7 @@ export class Messenger extends EventEmitter {
     });
     if (!changed) return false;
     this.emitState(this.journal.get(id)!);
-    if (claimed) await this.dispatch(claimed, { fromTitle: gathered.title }, toProject);
+    if (claimed) await this.dispatch(claimed, { fromTitle: gathered.title }, folderOf(gathered));
     return true;
   }
 
@@ -1183,15 +1205,16 @@ export class Messenger extends EventEmitter {
   }
 
   /**
-   * Step 6, outside the transaction. Whatever happens is journaled; nothing is retried. `toProject` is the
-   * recipient's project as the decision that accepted the message read it (undefined: it couldn't be read). `stopped`
-   * is a sender's own part of the last look (an engine notice), asked before the limiters', which may reserve.
+   * Step 6, outside the transaction. Whatever happens is journaled; nothing is retried. `folder` is the recipient's
+   * folder as its source listed it for the decision that accepted the message (undefined: it wasn't listed).
+   * `stopped` is a sender's own part of the last look (an engine notice), given the recipient's project as it is at
+   * that look. It is asked before the limiters, which may reserve.
    */
   private async dispatch(
     message: JournalMessage,
     framing: { fromTitle: string | null; fromAgentName?: string },
-    toProject: string | null | undefined,
-    stopped?: () => string | undefined,
+    folder: string | null | undefined,
+    stopped?: (projectNow: () => string | null | undefined) => string | undefined,
   ) {
     const delivery = this.integrations.get(message.to.agent)?.delivery;
     this.dispatching.add(message.id);
@@ -1201,16 +1224,18 @@ export class Messenger extends EventEmitter {
         return;
       }
       const framed = this.framed(message, framing);
-      // The last look: the limiters decide again by what stands now (a pause, a run started or replaced, its limit),
-      // so what the owner changed since the transaction allowed this message is not bypassed. It is asked here, and
-      // given to the delivery, because a delivery may wait before its handoff (the billing check): one that does
-      // asks again after its last wait, so nothing is awaited between the final look and the handoff. Once the
-      // handoff has begun, it is finished and counted.
+      // The last look: the limiters decide again by what stands now (a pause, the recipient's project, a run started
+      // or replaced there, its limit), so what the owner changed since the transaction allowed this message is not
+      // bypassed. It is asked here, and given to the delivery, because a delivery may wait before its handoff (the
+      // billing check, a client's own start-up): one that does asks again after its last wait, so nothing is awaited
+      // between the final look and the handoff. Once the handoff has begun, it is finished and counted.
       const lastLook = () => {
-        const reason = stopped?.();
+        let placed: { project: string | null | undefined } | undefined;
+        const projectNow = () => (placed ??= { project: this.projectNow(message.to, folder) }).project;
+        const reason = stopped?.(projectNow);
         if (reason) return reason;
         for (const limiter of this.limiters) {
-          const still = limiter.recheck?.({ messageId: message.id, from: message.from, to: message.to, toProject, now: Date.now() });
+          const still = limiter.recheck?.({ messageId: message.id, from: message.from, to: message.to, projectNow, now: Date.now() });
           if (still && !still.ok) return still.reason;
         }
         return undefined;
@@ -1360,7 +1385,8 @@ export class Messenger extends EventEmitter {
       if (verdict.kind === "hold") return { message: m, changed: false }; // still waiting on something only the user can give
       const before = this.exchanges.get(m.exchangeId);
       const waits = this.waitForReplyDelivery(m.replyTo, m.to);
-      const toProject = this.projectIn(placedFacts || facts);
+      const judged = placedFacts || facts;
+      const toProject = this.projectIn(judged);
       const refused = this.reserveAll({ messageId: id, from: m.from, to: m.to, toProject, exchangeId: m.exchangeId, policy, now, delivers: !waits }, () => {
         this.journal.setState(id, waits ? "retrievable" : "accepted", { clearReason: true, from: ["held"] }, now);
         this.recordParticipants(m.exchangeId, m.from, m.to);
@@ -1373,7 +1399,7 @@ export class Messenger extends EventEmitter {
         this.journal.setState(id, "denied", { reason: refused.reason, clearText: true, from: ["held"] }, now);
         this.audit.record(user, "release", id, "denied", refused.reason, now);
       }
-      return { message: this.journal.get(id)!, changed: true, capped: refused ? undefined : this.cappedAfter(m.exchangeId, before), toProject };
+      return { message: this.journal.get(id)!, changed: true, capped: refused ? undefined : this.cappedAfter(m.exchangeId, before), folder: folderOf(judged) };
     });
     if ("forNow" in decided && decided.forNow.unavailable) this.emitState(this.journal.get(id)!);
     const title = sender?.ok ? sender.session.title : null;
@@ -1430,7 +1456,8 @@ export class Messenger extends EventEmitter {
     }
     const from = [m.state];
     if (seen === "observed") this.settle(m.id, "observed", { from });
-    else if (typeof seen === "object") this.settle(m.id, "failed", { reason: seen.failed, from });
+    // A definite refusal, also of a message its client had taken: what the limiters reserved for it is given back.
+    else if (typeof seen === "object") this.settleHandoff(m.id, "failed", "refused", { reason: seen.failed, from });
     else if (seen === "pending") {
       if (m.state !== "accepted") return false;
       this.settle(m.id, "queued", { from });

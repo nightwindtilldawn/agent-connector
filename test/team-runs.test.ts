@@ -4,15 +4,19 @@
 // that the owner's own messages are never counted or held, and that with no run and nothing paused every delivery is
 // decided exactly as it was before.
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
+import { codexEnqueue } from "../src/agents/codex-send.ts";
+import { ClaudeChannel } from "../src/claude-channel.ts";
 import { type Db, openDb } from "../src/db.ts";
 import { Billing, type BillingProof } from "../src/billing.ts";
 import type { Meter } from "../src/billing-meter.ts";
 import { Engine } from "../src/engine.ts";
 import { AgentAccess } from "../src/messaging/access.ts";
+import { channelDelivery } from "../src/messaging/channel-delivery.ts";
+import { codexDelivery } from "../src/messaging/integrations/codex.ts";
 import { type AgentIntegration, type Delivery, type Eligibility, Integrations, type Observation } from "../src/messaging/integration.ts";
 import { exchangeBudget, sessionRate } from "../src/messaging/limiters.ts";
 import { type MessageEvent, Messenger } from "../src/messaging/messenger.ts";
@@ -61,10 +65,17 @@ function fakeAgent(id: string, sessions: Record<string, string>) {
     turn: {} as Record<string, boolean>,
     gate: null as Promise<void> | null,
     during: null as (() => void) | null,
+    /** The client's own preparation before its handoff: it waits for this, then asks the engine's last look. */
+    preparing: null as Promise<void> | null,
   };
   const delivery: Delivery = {
     availability: () => ({ ok: true, needsWake: false }),
-    async dispatch(session, message) {
+    async dispatch(session, message, opts) {
+      if (state.preparing) {
+        await state.preparing;
+        const stopped = opts.lastLook?.();
+        if (stopped) return { state: "refused", reason: stopped };
+      }
       state.during?.();
       if (state.next === "throw") throw new Error("crashed");
       if (state.next === "refused") return { state: "refused", reason: "no" };
@@ -87,7 +98,7 @@ function fakeAgent(id: string, sessions: Record<string, string>) {
     },
     delivery,
   };
-  return { integration, dispatched, evidence, state };
+  return { integration, dispatched, evidence, state, sessions };
 }
 
 const who = (agent: string, sessionId: string, workspace: string): AgentSessionPrincipal => ({
@@ -364,14 +375,27 @@ test("storage holds a run's rules whatever writes: one open run, an ended run st
   // Past the limit the count's own check refuses the turn.
   assert.throws(() => turn("m3"), /CHECK constraint failed/);
   assert.throws(() => turn("m1"), /UNIQUE|PRIMARY/);
-  // Given back once, from reserved only; a used turn stays used.
+  // Given back once: from reserved, or from used (the client definitely refused it after taking it). Given back
+  // stays so, a used turn becomes nothing else, and an uncertain one is never given back.
   s.db.prepare("UPDATE team_turns SET state = 'returned', settled_at = 2 WHERE message = 'm1'").run();
   assert.equal(s.runs.run(run.id)?.turnsUsed, 1);
   assert.throws(() => s.db.prepare("UPDATE team_turns SET state = 'used' WHERE message = 'm1'").run(), /stays so/);
   s.db.prepare("UPDATE team_turns SET state = 'used', settled_at = 2 WHERE message = 'm2'").run();
-  assert.throws(() => s.db.prepare("UPDATE team_turns SET state = 'returned' WHERE message = 'm2'").run(), /stays so/);
+  assert.throws(() => s.db.prepare("UPDATE team_turns SET state = 'uncertain' WHERE message = 'm2'").run(), /stays so/);
+  assert.throws(() => s.db.prepare("UPDATE team_turns SET state = 'reserved', settled_at = NULL WHERE message = 'm2'").run(), /stays so/);
+  turn("m2b");
+  s.db.prepare("UPDATE team_turns SET state = 'used', settled_at = 2 WHERE message = 'm2b'").run();
+  assert.equal(s.runs.run(run.id)?.turnsUsed, 2);
+  s.db.prepare("UPDATE team_turns SET state = 'returned', settled_at = 3 WHERE message = 'm2b'").run();
+  assert.equal(s.runs.run(run.id)?.turnsUsed, 1, "given back once");
+  assert.throws(() => s.db.prepare("UPDATE team_turns SET state = 'used' WHERE message = 'm2b'").run(), /stays so/);
+  turn("m2c");
+  s.db.prepare("UPDATE team_turns SET state = 'uncertain', settled_at = 2 WHERE message = 'm2c'").run();
+  assert.throws(() => s.db.prepare("UPDATE team_turns SET state = 'returned' WHERE message = 'm2c'").run(), /stays so/);
+  s.db.prepare("UPDATE team_turns SET state = 'used' WHERE message = 'm2c'").run();
   assert.throws(() => s.db.prepare("DELETE FROM team_turns").run(), /kept/);
-  assert.equal(s.runs.run(run.id)?.turnsUsed, 1);
+  assert.equal(s.runs.run(run.id)?.turnsUsed, 2);
+  s.runs.setLimit(run.id, 3);
   // No turn for a paused run, or while everything is paused.
   s.runs.pause(run.id);
   assert.throws(() => turn("m4"), /only for a running run/);
@@ -386,7 +410,7 @@ test("storage holds a run's rules whatever writes: one open run, an ended run st
   assert.throws(() => s.db.prepare("UPDATE team_runs SET turn_limit = 9 WHERE id = ?").run(run.id), /stays ended/);
   assert.throws(() => turn("m5"), /only for a running run/);
   s.db.prepare("UPDATE team_turns SET state = 'returned', settled_at = 3 WHERE message = 'm4'").run();
-  assert.equal(s.runs.run(run.id)?.turnsUsed, 1);
+  assert.equal(s.runs.run(run.id)?.turnsUsed, 2);
   assert.throws(() => s.db.prepare("UPDATE team_run_events SET action = 'x'").run(), /only added to/);
   assert.throws(() => s.db.prepare("DELETE FROM team_run_events").run(), /kept/);
   assert.throws(() => s.db.prepare("DELETE FROM team_pause").run(), /kept/);
@@ -787,9 +811,95 @@ test("a reply that waits for get_replies uses no turn; its native fallback reser
 
 // ---- Team off changes nothing ----
 
+/**
+ * What `main` did with the script below before Team existed (commit 4a9d09b: its own src/, run with this file's
+ * fake agents and the same sends). Written out, not computed: a change that both a Team-off and a Team-on messenger
+ * share still shows against it.
+ */
+const BEFORE_TEAM = {
+  out: [
+    ["held", "This pair needs approval. The user is asked first."],
+    ["queued", null],
+    ["queued", null],
+    ["failed", "no"],
+    ["uncertain", "maybe"],
+    ["denied", "That session isn't one this session can reach."],
+    ["queued", null],
+    ["queued", null],
+    ["retrievable", null],
+    1,
+    ["held", "This pair needs approval. The user is asked first."],
+    ["denied", "A message from this session to that one is already waiting for the user's approval."],
+    ["denied", "A message from this session to that one is already waiting for the user's approval."],
+  ],
+  // from_agent, from_session, to_agent, to_session, state, reason, text cleared, no reply_to, no receipt
+  journal: [
+    ["alpha", "a2", "beta", "b2", "queued", null, 0, 1, 0],
+    ["alpha", "a2", "beta", "b2", "queued", null, 0, 1, 0],
+    ["alpha", "a2", "beta", "b2", "failed", "no", 0, 1, 1],
+    ["alpha", "a2", "beta", "b2", "uncertain", "maybe", 0, 1, 1],
+    ["alpha", "a2", "beta", "nobody", "denied", "That session isn't one this session can reach.", 1, 1, 1],
+    [null, null, "beta", "b2", "queued", null, 0, 1, 0],
+    ["alpha", "a2", "beta", "b2", "observed", null, 0, 1, 0],
+    ["beta", "b2", "alpha", "a2", "queued", null, 0, 0, 0],
+    ["alpha", "a1", "beta", "b2", "held", "This pair needs approval. The user is asked first.", 0, 1, 1],
+    ["alpha", "a1", "beta", "b2", "denied", "A message from this session to that one is already waiting for the user's approval.", 1, 1, 1],
+    ["alpha", "a1", "beta", "b2", "denied", "A message from this session to that one is already waiting for the user's approval.", 1, 1, 1],
+  ],
+  // Newest first.
+  audit: [
+    ["send", "denied", "pair-approval: A message from this session to that one is already waiting for the user's approval."],
+    ["send", "denied", "pair-approval: A message from this session to that one is already waiting for the user's approval."],
+    ["send", "held", "pair-approval: This pair needs approval. The user is asked first."],
+    ["deliver", "accepted", "native fallback: the requester's turn is over"],
+    ["send", "accepted", "explicit pair"],
+    ["send", "accepted", "explicit pair"],
+    ["send", "accepted", null],
+    ["send", "denied", "recipient-visible: No such session."],
+    ["send", "accepted", "explicit pair"],
+    ["send", "accepted", "explicit pair"],
+    ["send", "accepted", "explicit pair"],
+    ["release", "accepted", "explicit pair"],
+    ["approve-pair", "approved", null],
+    ["send", "held", "pair-approval: This pair needs approval. The user is asked first."],
+  ],
+  events: [
+    "held",
+    "accepted",
+    "queued",
+    "accepted",
+    "queued",
+    "accepted",
+    "failed",
+    "accepted",
+    "uncertain",
+    "denied",
+    "accepted",
+    "queued",
+    "accepted",
+    "queued",
+    "observed",
+    "retrievable",
+    "accepted",
+    "queued",
+    "held",
+    "denied",
+    "denied",
+  ],
+  handed: [1, 5],
+  exchanges: [
+    { budget: 6, used: 1, state: "open" },
+    { budget: 6, used: 1, state: "open" },
+    { budget: 6, used: 1, state: "open" },
+    { budget: 6, used: 1, state: "open" },
+    { budget: 6, used: 0, state: "open" },
+    { budget: 6, used: 2, state: "open" },
+  ],
+};
+
 test("with Team off, and with Team on and no run, every delivery is decided exactly as before Team", async () => {
-  const script = async (kind: "before" | "off" | "on-no-run" | "run-ended") => {
-    const s = setup({ team: kind !== "before", policy: { firstContactApproval: true } });
+  const script = async (kind: "no-team-limiter" | "off" | "on-no-run" | "run-ended") => {
+    const s = setup({ team: kind !== "no-team-limiter", policy: { firstContactApproval: true } });
     if (kind === "on-no-run" || kind === "run-ended") {
       const { run } = await s.started(1);
       // Team on and no run: the one it had was stopped. Or Team turned off again, which ended it.
@@ -817,7 +927,7 @@ test("with Team off, and with Team on and no run, every delivery is decided exac
     note(reply);
     s.alpha.state.turn.a2 = false;
     out.push(await s.messenger.followPulls());
-    // Past the session's own rate: messaging's limiter refuses as it always did.
+    // A second pair, never approved: held once, then refused while that one waits.
     for (let i = 0; i < 3; i++) note(await s.send(A1, toB2, `burst ${i}`));
     const journal = (
       s.db
@@ -825,7 +935,7 @@ test("with Team off, and with Team on and no run, every delivery is decided exac
           "SELECT from_agent, from_session, to_agent, to_session, state, reason, text IS NULL AS cleared, reply_to IS NULL AS root, receipt IS NULL AS unreceipted FROM agent_messages ORDER BY created_at, rowid",
         )
         .all() as Array<Record<string, unknown>>
-    ).map((r) => ({ ...r }));
+    ).map((r) => Object.values(r).map((v) => (typeof v === "bigint" ? Number(v) : v)));
     return {
       out,
       journal,
@@ -843,15 +953,13 @@ test("with Team off, and with Team on and no run, every delivery is decided exac
         .map((r) => ({ ...(r as object) })),
     };
   };
-  const before = await script("before");
   // The script does reach each kind of decision: held, released, queued, observed, failed, uncertain, denied and waiting.
-  assert.deepEqual([...new Set(before.journal.map((r) => r.state))].sort(), ["denied", "failed", "held", "observed", "queued", "uncertain"]);
-  assert.ok(before.out.some((o) => Array.isArray(o) && o[0] === "held"));
-  assert.ok(before.out.some((o) => Array.isArray(o) && o[0] === "retrievable"));
-  for (const kind of ["off", "on-no-run", "run-ended"] as const) {
-    const now = await script(kind);
-    assert.deepEqual(now, before, kind);
-    assert.equal(now.turns, 0);
+  assert.deepEqual([...new Set(BEFORE_TEAM.journal.map((r) => r[4]))].sort(), ["denied", "failed", "held", "observed", "queued", "uncertain"]);
+  assert.ok(BEFORE_TEAM.out.some((o) => Array.isArray(o) && o[0] === "retrievable"));
+  for (const kind of ["no-team-limiter", "off", "on-no-run", "run-ended"] as const) {
+    const { turns, ...now } = await script(kind);
+    assert.deepEqual(now, BEFORE_TEAM, kind);
+    assert.equal(turns, 0, kind);
   }
 });
 
@@ -1247,6 +1355,277 @@ test("a pause during a paid delivery's billing check reserves no money: nothing 
   // The budget is whole: the next delivery reserves its 60 cents and is handed over.
   const next = await s.send(A2, toB2, "after resuming");
   assert.deepEqual([next.state, s.beta.dispatched.length, beta().reserved, s.runs.run(run.id)!.turnsUsed], ["queued", 1, 60, 1]);
+});
+
+// ---- the review of 23 December (round 3) ----
+
+test("the last look places the recipient again: a project unregistered during the billing wait can't carry a delivery past its parent's run", async () => {
+  const included = { source: "subscription", paidFallback: false } as const;
+  for (const parent of ["paused", "running"] as const) {
+    let wait: Promise<void> | null = null;
+    const s = setup({
+      betaProof: async () => {
+        const held = wait;
+        wait = null;
+        if (held) await held;
+        return included;
+      },
+    });
+    // A project nested in project one, with a session of each agent in it.
+    const nested = folder(join("project-one", `nested-${parent}`));
+    assert.ok(s.projects.register(nested).ok);
+    s.alpha.sessions.a9 = nested;
+    s.beta.sessions.b9 = nested;
+    const A9 = who("alpha", "a9", nested);
+    const toB9 = { agent: "beta", sessionId: "b9" };
+    // Team is on in project one only, with a run.
+    const { run } = await s.started(5);
+    if (parent === "paused") s.runs.pause(run.id);
+    // Allowed inside the nested project, which has no run: nothing is reserved.
+    const g = gate();
+    wait = g.promise;
+    const sending = s.send(A9, toB9, "allowed in the nested project");
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(s.count("SELECT COUNT(*) AS n FROM team_turns"), 0);
+    // While it waits for billing the owner unregisters the nested project: its sessions are in project one now.
+    assert.equal(s.projects.unregister(nested), true);
+    assert.equal(s.projects.placeUncached(nested)?.project?.id, s.ids.P1);
+    g.open();
+    const result = await sending;
+    if (parent === "paused") {
+      assert.deepEqual([result.state, result.reason], ["failed", TEAM_REFUSALS.runPaused]);
+      assert.deepEqual([s.beta.dispatched.length, s.runs.run(run.id)!.turnsUsed], [0, 0]);
+      // Exactly as a message sent now is decided.
+      const fresh = await s.send(A9, toB9, "sent after the move");
+      assert.deepEqual([fresh.state, fresh.reason], ["denied", TEAM_REFUSALS.runPaused]);
+    } else {
+      assert.deepEqual([result.state, s.beta.dispatched.length, s.runs.run(run.id)!.turnsUsed], ["queued", 1, 1]);
+      assert.deepEqual(s.turns(), { [result.id!]: "used" });
+    }
+  }
+
+  // A folder that stops answering during the wait is where messaging still remembers it, as for a new message: the
+  // run there counts the delivery. Once the registered projects change, that memory is gone: where the recipient is
+  // can't be told, so the message is not handed over, and the turn its decision reserved is given back.
+  for (const changed of [false, true]) {
+    let wait: Promise<void> | null = null;
+    let failing = false;
+    const s = setup({
+      lookupsFail: () => failing,
+      betaProof: async () => {
+        const held = wait;
+        wait = null;
+        if (held) await held;
+        return included;
+      },
+    });
+    const { run } = await s.started(5);
+    const g = gate();
+    wait = g.promise;
+    const sending = s.send(A2, toB2, "the folder answers at the decision");
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(s.runs.run(run.id)!.turnsUsed, 1);
+    if (changed) assert.ok(s.projects.register(folder("project-three")).ok);
+    failing = true;
+    g.open();
+    const result = await sending;
+    if (changed) {
+      assert.deepEqual([result.state, result.reason], ["failed", TEAM_REFUSALS.unplaced]);
+      assert.deepEqual([s.beta.dispatched.length, s.runs.run(run.id)!.turnsUsed, s.turns()], [0, 0, { [result.id!]: "returned" }]);
+    } else {
+      assert.equal(result.state, "queued");
+      assert.deepEqual([s.beta.dispatched.length, s.runs.run(run.id)!.turnsUsed, s.turns()], [1, 1, { [result.id!]: "used" }]);
+    }
+  }
+});
+
+test("the last look reads the folder the recipient works in now: a session that moved during the billing wait is held by the run where it is", async () => {
+  const included = { source: "subscription", paidFallback: false } as const;
+  for (const moved of ["paused run", "no run", "unknown"] as const) {
+    let wait: Promise<void> | null = null;
+    const s = setup({
+      betaProof: async () => {
+        const held = wait;
+        wait = null;
+        if (held) await held;
+        return included;
+      },
+    });
+    // A source that can say without waiting where a session works now (Claude Code's registry, Codex's ledger row).
+    let gone = false;
+    s.beta.integration.sessions!.folderNow = (id) => (gone ? undefined : (s.beta.sessions[id] ?? null));
+    const { run } = await s.started(5);
+    const g = gate();
+    wait = g.promise;
+    if (moved === "paused run") {
+      // Allowed in project two, which has no run; the session is in project one, whose run is paused, when it would go.
+      s.runs.pause(run.id);
+      const sending = s.send(A3, toB1, "to project two");
+      await new Promise((r) => setTimeout(r, 20));
+      s.beta.sessions.b1 = P1;
+      g.open();
+      const stopped = await sending;
+      assert.deepEqual([stopped.state, stopped.reason], ["failed", TEAM_REFUSALS.runPaused]);
+      assert.deepEqual([s.beta.dispatched.length, s.runs.run(run.id)!.turnsUsed], [0, 0]);
+    } else {
+      const sending = s.send(A2, toB2, "to project one");
+      await new Promise((r) => setTimeout(r, 20));
+      if (moved === "no run") {
+        s.beta.sessions.b2 = P2;
+        s.runs.pause(run.id); // the run it left: no longer this delivery's
+      } else gone = true;
+      g.open();
+      const result = await sending;
+      if (moved === "no run") assert.deepEqual([result.state, s.beta.dispatched.length], ["queued", 1]);
+      else assert.deepEqual([result.state, result.reason, s.beta.dispatched.length], ["failed", TEAM_REFUSALS.unplaced, 0]);
+    }
+  }
+});
+
+test("the engine's last look goes to the client's own handoff: a pause during a client's own preparation is honoured", async () => {
+  for (const pause of ["run", "all"] as const) {
+    const s = setup();
+    const { run } = await s.started(5);
+    const g = gate();
+    s.beta.state.preparing = g.promise;
+    const sending = s.send(A2, toB2, "paused while the client prepares");
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(s.runs.run(run.id)!.turnsUsed, 1);
+    if (pause === "run") s.runs.pause(run.id);
+    else s.runs.pauseAll();
+    g.open();
+    const stopped = await sending;
+    assert.deepEqual([stopped.state, stopped.reason], ["failed", pause === "run" ? TEAM_REFUSALS.runPaused : TEAM_REFUSALS.pausedAll]);
+    assert.deepEqual([s.beta.dispatched.length, s.runs.run(run.id)!.turnsUsed], [0, 0]);
+  }
+});
+
+test("Codex: a pause while its app-server starts is honoured: nothing is queued in the thread, and the turn is given back", async () => {
+  const THREAD = "01a225f8-4741-7b73-8ac1-9409658f1793";
+  for (const pause of ["none", "run", "all"] as const) {
+    const dir = folder(`codex-${pause}`);
+    const [methods, go] = [join(dir, "methods.txt"), join(dir, "go")];
+    const fake = join(dir, "fake-codex.mjs");
+    // An app-server that answers `initialize` only once the test says so, and writes down every method it is asked.
+    writeFileSync(
+      fake,
+      `import { appendFileSync, existsSync } from "node:fs";
+let buf = "";
+const answer = (m, result) => process.stdout.write(JSON.stringify({ id: m.id, result }) + "\\n");
+process.stdin.on("data", (d) => {
+  buf += d;
+  let i;
+  while ((i = buf.indexOf("\\n")) >= 0) {
+    const m = JSON.parse(buf.slice(0, i)); buf = buf.slice(i + 1);
+    appendFileSync(${JSON.stringify(methods)}, m.method + "\\n");
+    if (m.method === "initialize") {
+      const wait = setInterval(() => { if (existsSync(${JSON.stringify(go)})) { clearInterval(wait); answer(m, {}); } }, 5);
+    } else if (m.method === "thread/queue/add")
+      answer(m, { queuedSubmission: { id: "q1", threadId: m.params.threadId, clientUserMessageId: m.params.clientUserMessageId } });
+  }
+});`,
+    );
+    const asked = () => (existsSync(methods) ? readFileSync(methods, "utf8").trim().split("\n") : []);
+    const s = setup();
+    s.beta.sessions[THREAD] = P1;
+    s.beta.integration.delivery = {
+      ...codexDelivery(s.db, {
+        threadOpen: () => true,
+        canSend: () => true,
+        enqueue: (thread, text, _command, _wake, opts) => codexEnqueue(thread, text, [process.execPath, fake], () => assert.fail("never wakes"), opts),
+      }),
+      availability: () => ({ ok: true, needsWake: false }),
+    };
+    const { run } = await s.started(5);
+    const sending = s.send(A2, { agent: "beta", sessionId: THREAD }, "for the Codex thread");
+    for (let i = 0; i < 1000 && !asked().includes("initialize"); i++) await new Promise((r) => setTimeout(r, 10));
+    assert.deepEqual([asked(), s.runs.run(run.id)!.turnsUsed], [["initialize"], 1], "Codex is starting; the turn is reserved");
+    if (pause === "run") s.runs.pause(run.id);
+    if (pause === "all") s.runs.pauseAll();
+    writeFileSync(go, "");
+    const result = await sending;
+    if (pause === "none") {
+      assert.deepEqual([result.state, asked()], ["queued", ["initialize", "initialized", "thread/queue/add"]]);
+      assert.deepEqual([s.runs.run(run.id)!.turnsUsed, s.turns()], [1, { [result.id!]: "used" }]);
+    } else {
+      assert.deepEqual([result.state, result.reason], ["failed", pause === "run" ? TEAM_REFUSALS.runPaused : TEAM_REFUSALS.pausedAll]);
+      assert.ok(!asked().includes("thread/queue/add"), asked().join());
+      assert.deepEqual([s.runs.run(run.id)!.turnsUsed, s.turns()], [0, { [result.id!]: "returned" }]);
+    }
+  }
+});
+
+test("Codex: a refusal by the last look is a refusal whatever its words, never an uncertain handoff", async () => {
+  const s = setup();
+  const delivery = codexDelivery(s.db, {
+    enqueue: async (_thread, _text, _command, _wake, opts) => ({ error: opts!.lastLook!()! }),
+  });
+  const reason = "It's unclear where that session is; its folder didn't answer.";
+  assert.deepEqual(await delivery.dispatch("t", { id: "m-1", text: "x" }, { mayWake: false, lastLook: () => reason }), { state: "refused", reason });
+});
+
+test("Claude Code and DeepSeek Harness: the prompt is left for the session before the delivery waits for anything", async () => {
+  // Both use the plugin channel. A delivery that waits for nothing before its handoff needs no look of its own: the
+  // engine asks right before calling it. This holds that it stays so.
+  const dir = folder("channel");
+  mkdirSync(join(dir, "sessions"), { recursive: true });
+  writeFileSync(join(dir, "sessions", "c1.json"), JSON.stringify({ at: Date.now() }));
+  const delivery = channelDelivery(new ClaudeChannel(dir), "Claude Code");
+  const handing = delivery.dispatch("c1", { id: "m-0123456789ab", text: "hello" }, { mayWake: false });
+  assert.deepEqual(readdirSync(join(dir, "prompts", "c1")), ["m-0123456789ab.json"], "left in the call itself");
+  assert.equal((await handing).state, "queued");
+});
+
+test("a delivery its client definitely refuses after taking it gives the turn back; the run's allowance is not spent on it", async () => {
+  const s = setup();
+  const { run } = await s.started(1);
+  const taken = await s.send(A2, toB2, "taken, then refused by the client");
+  assert.deepEqual([taken.state, s.runs.run(run.id)!.turnsUsed, s.turns()], ["queued", 1, { [taken.id!]: "used" }]);
+  assert.equal((await s.send(A2, toB2, "past the limit")).reason, TEAM_REFUSALS.turnLimit);
+  // The recipient's client says it never ran it (Claude Code refuses a prompt that expired before it was submitted).
+  s.beta.evidence.set(taken.id!, { failed: "expired" });
+  assert.equal(s.messenger.follow(), 1);
+  const row = s.messenger.journal.get(taken.id!)!;
+  assert.deepEqual([row.state, row.reason], ["failed", "expired"]);
+  assert.deepEqual([s.runs.run(run.id)!.turnsUsed, s.turns()], [0, { [taken.id!]: "returned" }]);
+  // Said again, by the follower, the limiter's own interface or housekeeping: nothing more is given back.
+  s.messenger.follow();
+  s.runs.limiter.settled!(taken.id!, "refused", 9);
+  assert.equal(s.runs.reconcile(), 0);
+  assert.equal(s.runs.run(run.id)!.turnsUsed, 0);
+  // The run's one turn is there for the next delivery.
+  const next = await s.send(A2, toB2, "the turn that was given back");
+  assert.deepEqual([next.state, s.runs.run(run.id)!.turnsUsed], ["queued", 1]);
+  // Seen by the recipient: used for good.
+  s.seen(s.beta, next.id!);
+  assert.deepEqual([s.runs.run(run.id)!.turnsUsed, s.turns()[next.id!]], [1, "used"]);
+
+  // An uncertain handoff keeps its turn: the follower never learns a refusal for it.
+  s.runs.setLimit(run.id, 3);
+  s.beta.state.next = "uncertain";
+  const unsure = await s.send(A2, toB2, "may have arrived");
+  s.beta.state.next = "queued";
+  s.beta.evidence.set(unsure.id!, { failed: "expired" });
+  s.messenger.follow();
+  assert.deepEqual([s.messenger.journal.get(unsure.id!)!.state, s.runs.run(run.id)!.turnsUsed, s.turns()[unsure.id!]], ["uncertain", 2, "uncertain"]);
+
+  // An engine that stopped mid-handoff: after the restart the client's refusal is as definite, and gives the turn back.
+  s.beta.integration.delivery!.dispatch = () => new Promise(() => {});
+  void s.send(A2, toB2, "in flight when the engine stopped");
+  await new Promise((r) => setTimeout(r, 20));
+  const flying = Object.entries(s.turns()).find(([, state]) => state === "reserved")![0];
+  assert.equal(s.runs.run(run.id)!.turnsUsed, 3);
+  s.beta.evidence.set(flying, { failed: "expired" });
+  const restarted = new TeamRuns(s.db, { settings: (p) => s.claims.settings(p) });
+  const messenger = new Messenger(s.db, s.integrations, {
+    projects: s.projects,
+    access: s.access,
+    policy: () => ({ ...DEFAULT_POLICY, enabled: true, firstContactApproval: false }),
+    limiters: (ledger, exchanges) => [exchangeBudget(exchanges), sessionRate(ledger), restarted.limiter],
+  });
+  assert.equal(messenger.follow(), 1);
+  assert.deepEqual([messenger.journal.get(flying)!.state, restarted.run(run.id)!.turnsUsed, s.turns()[flying]], ["failed", 2, "returned"]);
+  assert.equal(restarted.reconcile(), 0);
 });
 
 test("the owner names another reviewer or worker for a run's task: a changed or cleared reviewer moves the review cutoff forward, in the caller's transaction", async () => {

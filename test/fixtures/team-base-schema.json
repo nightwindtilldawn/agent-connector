@@ -1,5 +1,5 @@
 {
-  "base": "1110377",
+  "base": "19f3cec",
   "after": 38,
   "version": 40,
   "statements": [
@@ -40,8 +40,8 @@
     "CREATE TRIGGER team_turns_new BEFORE INSERT ON team_turns WHEN NEW.state IS NOT 'reserved'\n          BEGIN SELECT RAISE(ABORT, 'A turn is reserved when it is recorded.'); END",
     "CREATE TRIGGER team_turns_running BEFORE INSERT ON team_turns\n          WHEN NOT EXISTS (SELECT 1 FROM team_runs WHERE id IS NEW.run AND state = 'running') OR (SELECT paused FROM team_pause WHERE id = 1) = 1\n          BEGIN SELECT RAISE(ABORT, 'A turn is reserved only for a running run, while nothing is paused.'); END",
     "CREATE TRIGGER team_turns_counted AFTER INSERT ON team_turns\n          BEGIN UPDATE team_runs SET turns_used = turns_used + 1 WHERE id = NEW.run; END",
-    "CREATE TRIGGER team_turns_moves BEFORE UPDATE OF state ON team_turns\n          WHEN NEW.state IS NOT OLD.state AND NOT (OLD.state = 'reserved' OR (OLD.state = 'uncertain' AND NEW.state = 'used'))\n          BEGIN SELECT RAISE(ABORT, 'A turn that was used or given back stays so.'); END",
-    "CREATE TRIGGER team_turns_returned AFTER UPDATE OF state ON team_turns WHEN OLD.state = 'reserved' AND NEW.state = 'returned'\n          BEGIN UPDATE team_runs SET turns_used = turns_used - 1 WHERE id = NEW.run; END",
+    "CREATE TRIGGER team_turns_moves BEFORE UPDATE OF state ON team_turns\n          WHEN NEW.state IS NOT OLD.state AND NOT (OLD.state = 'reserved' OR (OLD.state = 'uncertain' AND NEW.state = 'used')\n            OR (OLD.state = 'used' AND NEW.state = 'returned'))\n          BEGIN SELECT RAISE(ABORT, 'A turn given back stays so, and one that was used is only ever given back.'); END",
+    "CREATE TRIGGER team_turns_returned AFTER UPDATE OF state ON team_turns WHEN OLD.state IN ('reserved', 'used') AND NEW.state = 'returned'\n          BEGIN UPDATE team_runs SET turns_used = turns_used - 1 WHERE id = NEW.run; END",
     "CREATE TRIGGER team_turns_fixed BEFORE UPDATE OF message, run, reserved_at ON team_turns\n          BEGIN SELECT RAISE(ABORT, 'A turn stays with its message and its run.'); END",
     "CREATE TRIGGER team_turns_kept BEFORE DELETE ON team_turns\n          BEGIN SELECT RAISE(ABORT, 'A turn''s record is kept.'); END",
     "CREATE TABLE team_run_events (\n          seq INTEGER PRIMARY KEY, run TEXT, action TEXT NOT NULL, actor TEXT NOT NULL CHECK (actor IN ('owner', 'engine')),\n          detail TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(detail)), at INTEGER NOT NULL\n        )",
