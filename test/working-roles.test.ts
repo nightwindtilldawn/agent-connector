@@ -167,6 +167,8 @@ test("the registries: role templates are role/1 data, an action names the trust 
     roles.map((r) => [r.schema, r.id, r.actions, r.exclusive]),
     [
       ["role/1", "leader", ["offer"], true],
+      // The leader of a team run (docs/team.md): a role of its own, since a recorded role never changes.
+      ["role/1", "leader-2", ["offer", "oversee", "propose"], true],
       ["role/1", "reviewer", ["review"], false],
     ],
   );
@@ -176,7 +178,10 @@ test("the registries: role templates are role/1 data, an action names the trust 
     // Every action a template grants is one the engine defines.
     for (const action of role.actions) assert.notEqual(actionTrust(action), null, `${role.id}: ${action}`);
   }
-  assert.deepEqual([actionTrust("offer"), actionTrust("review"), actionTrust("approve")], ["corroborated", "routing", null]);
+  assert.deepEqual(
+    [actionTrust("offer"), actionTrust("review"), actionTrust("oversee"), actionTrust("propose"), actionTrust("approve")],
+    ["corroborated", "routing", "corroborated", "routing", null],
+  );
   assert.equal(roleTemplate("leader")?.label, "Leader");
   for (const unknown of ["Leader", "owner", "", null, undefined, 7, { id: "leader" }]) assert.equal(roleTemplate(unknown), null);
   // A caller can't change the registry through what it was handed.
@@ -2079,7 +2084,12 @@ test("the board carries the role templates, every live designation and each proj
   try {
     // The task records' own board knows no designations.
     assert.deepEqual([s.ws.board().roles, s.ws.board().designations], [[], []]);
-    assert.deepEqual(s.claims.board().roles, roleTemplates());
+    // Team is off in every project here, so the picker gets the roles that need no Team (test/team-leader-view.test.ts
+    // holds the rest: a Team role is listed once a project has Team on).
+    assert.deepEqual(
+      s.claims.board().roles,
+      roleTemplates().filter((r) => !r.team),
+    );
     assert.deepEqual(s.claims.board().designations, []);
     s.claims.setSettings(P, { mode: "ask" });
     s.claims.setSettings(OTHER, { mode: "ask" });
@@ -2192,7 +2202,11 @@ test("the workbench route: the owner designates and removes through it; a refusa
       board.designations.map((d) => [d.id, d.session, d.role, d.state]),
       [[id, "claude:one", "leader", "live"]],
     );
-    assert.deepEqual(board.roles, roleTemplates());
+    // Team is off here: the roles that need no Team.
+    assert.deepEqual(
+      board.roles,
+      roleTemplates().filter((r) => !r.team),
+    );
     const again = await post({ action: "designate", project: P, session: "claude:one", role: "leader" });
     assert.deepEqual([again.status, again.body.error], [409, "That session already has this role in this project."]);
     assert.equal((await post({ action: "designate", project: P, session: "claude:one", role: "owner" })).status, 409);

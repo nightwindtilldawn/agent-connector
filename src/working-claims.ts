@@ -43,6 +43,8 @@ import {
   OFFER_POLICIES,
   type OfferPolicy,
   type OfferState,
+  OVERSEE_LIMITS,
+  type OverseenTask,
   type ProgressReport,
   type ProjectWorkSettings,
   type ProposalView,
@@ -59,13 +61,27 @@ import {
   type TaskContext,
   TEAM_MODES,
   type TeamMode,
+  type WaitingLoop,
 } from "./api-types.ts";
+import { type LeaderRunView, NO_PLAN_REQUEST, type PlanCaller } from "./team-plans.ts";
+import { runTaskOf } from "./team-runs.ts";
+import { lastEndedTurn, lastTurn } from "./turn-records.ts";
 import { ClaimError } from "./working-errors.ts";
+import { waitingLoops } from "./working-loops.ts";
 import { type OfferContact, type ReservationReading, reserved, WorkOffers } from "./working-offers.ts";
 import { storedReview, WorkReviews, type ReviewRow } from "./working-reviews.ts";
-import { actionTrust, exclusivityConflict, ROLE_SCHEMA, roleTemplate, roleTemplates } from "./working-roles.ts";
-import { agentText, completionReport, progressReport, ReportError, storedCompletionReport, storedProgressReport } from "./working-reports.ts";
+import { actionTrust, exclusivityConflict, ROLE_SCHEMA, roleTemplate, roleTemplates, teamAction } from "./working-roles.ts";
+import { agentText, completionReport, progressReport, REPORT_LIMITS, ReportError, storedCompletionReport, storedProgressReport } from "./working-reports.ts";
 import { TASK_LIMITS, type WorkingState } from "./working-state.ts";
+
+export { OVERSEE_LIMITS };
+
+/** A text cut to at most `max` characters, one per code point as a report's text is counted, so no character is split. */
+function cutTo(text: string, max: number): { text: string; cut: boolean } {
+  if (text.length <= max) return { text, cut: false };
+  const characters = [...text];
+  return characters.length <= max ? { text, cut: false } : { text: characters.slice(0, max).join(""), cut: true };
+}
 
 /** Per-project defaults (docs/working-state-claiming.md, "Configurable defaults"). The owner can change each. */
 export const DEFAULT_CLAIM_LIMITS: Readonly<ClaimLimits> = Object.freeze({
@@ -144,6 +160,20 @@ export interface ClaimDeps {
    * `unknown` is not a verdict. Without it no review is let through.
    */
   related?: (a: string, b: string) => "none" | "related" | "unknown";
+  /**
+   * Team runs (src/team-runs.ts), told inside this module's transaction when the owner replaces a designation, so a
+   * run it leads is handed to the new one in the same decision. Called with the designations about to end as
+   * replaced; its answer is called with the one that replaced them. Without it no run exists to tell.
+   */
+  team?: { replacing(designations: readonly string[]): (by: string, at: number) => void };
+  /**
+   * Team plans (src/team-plans.ts): what propose_plan stores, inside this module's agent write, and what the session
+   * leading a run reads in list_tasks. Without it no plan can be proposed and list_tasks shows no run.
+   */
+  plans?: {
+    propose(caller: PlanCaller, project: string | null, args: { plan?: unknown }, at: number): AgentOutcome;
+    leaderView(project: string, session: string, mayPropose: (designation: string) => boolean): LeaderRunView | null;
+  };
   /** Called after a committed change the board shows. */
   onChange?: () => void;
   clock?: () => number;
@@ -231,6 +261,12 @@ export interface AgentTask {
     /** This session's last verdict via this integration on this exact pending proposal. */
     myVerdict?: Review["verdict"];
   };
+  /**
+   * For the session of the designation that leads a team run, on one of that run's tasks its designation covers
+   * (docs/adr/0007-team-coordination-loop.md, "What the leader sees"): who holds it, what the holder last reported,
+   * and how the holder's last turn ended. No other caller has this field, and no other task.
+   */
+  overseen?: OverseenTask;
 }
 
 /** One of the caller's own live designations, as list_tasks shows it. A designated call names its id. */
@@ -605,6 +641,24 @@ export class WorkClaims {
         .run(t.id, t.schema, t.label, JSON.stringify(t.actions), t.exclusive ? 1 : 0);
   }
 
+  /**
+   * The actions a stored designation grants now, or null when this engine can't read it as a grant. A Team action
+   * counts only while the designation's project has Team on: where it is off, the designation is read without it, so
+   * a Team leader there is a leader as before Team, with what it could do then and nothing else. Every check and
+   * every listing of a designation's actions reads them here.
+   */
+  private granted(d: DesignationRow): string[] | null {
+    const actions = grantedActions(d);
+    return actions?.some(teamAction) && this.settings(d.project).team === "off" ? actions.filter((action) => !teamAction(action)) : actions;
+  }
+
+  /** Why a role that is part of Team can't be designated in this project now, or null: Team is off there. */
+  private teamRoleRefusal(project: string, role: { label: string; team?: true }): ClaimError | null {
+    return role.team && this.settings(project).team === "off"
+      ? new ClaimError("team-off", `Team is Off in this project, and the role "${role.label}" is part of Team. Turn Team on before you designate it.`)
+      : null;
+  }
+
   // ---- the owner's settings ----
 
   settings(project: string): ProjectWorkSettings {
@@ -659,9 +713,10 @@ export class WorkClaims {
    * verdict is given or counted, and a proposal is confirmed, so every verdict's class follows the trust recorded
    * with it at once, and none is discarded.
    *
-   * The team setting (docs/adr/0007-team-coordination-loop.md) is one more word in the same decision. It is read by
-   * the Team milestones that follow; changing it here ends nothing, because nothing is built on it yet. `auto` is
-   * refused until a plan that starts without the owner's approval is built.
+   * The team setting (docs/adr/0007-team-coordination-loop.md) is one more word in the same decision. Turning it off,
+   * or turning the project Off, ends the project's run: storage ends it in the statement that records this decision,
+   * and the run carries the decision (migration 40, src/team-runs.ts). `auto` is refused until a plan that starts
+   * without the owner's approval is built.
    */
   setSettings(
     project: unknown,
@@ -764,6 +819,10 @@ export class WorkClaims {
     tasks: AgentTask[];
     counts: Record<BoardColumn, number>;
     designations: AgentDesignation[];
+    /** Only for the session whose own live designation leads this project's run and may propose its plan. */
+    run?: LeaderRunView;
+    /** For the leader of a run only, and only when there are any: loops of sessions waiting on each other among the run's tasks it sees. */
+    waitingLoops?: WaitingLoop[];
   } {
     const counts = Object.fromEntries(BOARD_COLUMNS.map((c) => [c, 0])) as Record<BoardColumn, number>;
     const at = this.clock();
@@ -790,12 +849,17 @@ export class WorkClaims {
         settings.mode !== "off" &&
         grants.some((d) => {
           if (d.scope && this.deps.scopeProject?.(caller.principal.workspace) !== project) return false;
-          const actions = grantedActions(d);
+          const actions = this.granted(d);
           return this.covers(task, d.id, caller.integration) && actions !== null && actionRefusal(actions, "review", caller.principal.trust) === null;
         });
       const me = { session, integration: caller.integration };
+      // The leader's view: null for every caller but the session whose designation leads this project's run.
+      const oversees = this.overseer(caller, project, settings);
+      const overseenTasks = new Set<string>();
       const tasks = visible.map((t): AgentTask => {
         const reviewing = canReview(t.id);
+        const run = oversees?.(t.id) ?? null;
+        if (run) overseenTasks.add(t.id);
         const claim = active.get(t.id);
         const offer = offered.get(t.id);
         const unmet = t.dependencies.filter((d) => byId.get(d)?.status !== "done");
@@ -839,10 +903,46 @@ export class WorkClaims {
               ? { offer: { id: offer.id, from: offer.maker, expiresAt: iso(offer.expires_at as number) } }
               : { reservedForAnotherSession: true as const })),
           ...(reviewing && claim && this.reviewableBy(me, project, t, claim)),
+          ...(run && { overseen: this.overseenTask(run, t, claim, reviewing, inView) }),
         };
       });
       const mode = this.settings(project).mode;
-      return { project, mode, tasks, counts, designations: this.ownDesignations(caller, project, mode, at) };
+      // The designated write's own check, read for this very call: a plain read that records and settles nothing.
+      const run = this.deps.plans?.leaderView(project, session, (designation) => {
+        try {
+          this.readDesignation(caller, project, designation, "propose");
+          return true;
+        } catch (error) {
+          if (error instanceof ClaimError) return false;
+          throw error;
+        }
+      });
+      // Loops among the run's tasks the leader sees, and no others: a wait that leaves them is in no loop here.
+      const loops = oversees
+        ? waitingLoops(
+            [...active.values()]
+              .filter((c) => overseenTasks.has(c.task))
+              .map((c) => ({
+                project,
+                session: c.session,
+                task: c.task,
+                blockedOn: c.blocked_on !== null && overseenTasks.has(c.blocked_on) ? c.blocked_on : null,
+              })),
+          ).map((loop) => ({
+            project: loop.project,
+            // Where the leader could also review a task, it isn't told who holds it: here as in the task's own entry.
+            steps: loop.steps.map((step) => (canReview(step.task) ? { task: step.task, waitsOn: step.waitsOn } : step)),
+          }))
+        : [];
+      return {
+        project,
+        mode,
+        tasks,
+        counts,
+        designations: this.ownDesignations(caller, project, mode, at),
+        ...(run && { run }),
+        ...(loops.length > 0 && { waitingLoops: loops }),
+      };
     });
   }
 
@@ -1013,6 +1113,57 @@ export class WorkClaims {
         args.withdraw === undefined ? this.offers.assign(caller, project, args, at, seen.toNow) : this.offers.withdraw(caller, project, args, at),
       (at) => this.offers.settle(seen.reading, at),
     );
+  }
+
+  /**
+   * Whether Team is on in any project, with plans wired in: the one thing a tool list can know of Team, since tools
+   * are listed before any session is known (propose_plan's `listed`). A plain read. It names no project.
+   */
+  teamAnywhere(): boolean {
+    return !!this.deps.plans && !!this.row("SELECT 1 FROM work_project_settings WHERE team <> 'off' AND mode <> 'off' LIMIT 1");
+  }
+
+  /**
+   * propose_plan (docs/adr/0007-team-coordination-loop.md, "Plans"), one agent write. The session whose own live
+   * designation leads its project's run, and grants proposing at this call's trust, proposes that run's plan. Any
+   * other call gets one fixed refusal, whatever the reason. A plan that was taken is answered only as received: what
+   * it names, whom it names and what it would conflict with are the owner's to see (src/team-plans.ts).
+   */
+  proposePlan(caller: AgentCaller, args: { plan?: unknown }): AgentOutcome {
+    return this.agentWrite(caller, "propose", args, (at, project) => {
+      if (!this.deps.plans) throw new ClaimError("no-plan-request", NO_PLAN_REQUEST);
+      const session = sessionKey(caller.principal);
+      const outcome = this.deps.plans.propose(
+        {
+          session,
+          mayPropose: (designation) => {
+            this.checkDesignation(caller, project, designation, "propose");
+          },
+        },
+        project,
+        args,
+        at,
+      );
+      this.event(
+        { kind: "session", session, integration: caller.integration, trust: caller.principal.trust },
+        { action: "propose", outcome: "received", request: caller.request },
+        at,
+      );
+      this.changed = true;
+      return outcome;
+    });
+  }
+
+  /**
+   * Delegates a task a plan's approval has just created to the workstream its run is led for, inside that approval's
+   * transaction: the owner's own delegation (changeScope), under the project identity read now. For src/team-plans.ts.
+   */
+  delegateWithin(task: string, scope: string, at: number): void {
+    if (!this.db.isTransaction) throw new Error("delegateWithin is called inside the approval's transaction.");
+    const project = this.state.task(task)?.project;
+    const identity = project ? this.identity(project) : null;
+    if (!identity) throw new ClaimError("scope-unavailable", "Agent Connector can't verify this project's folder now, so the plan's tasks can't be delegated.");
+    this.changeScope(task, scope, identity, "delegate", at);
   }
 
   /**
@@ -1450,6 +1601,9 @@ export class WorkClaims {
       this.settleDue(at);
       if (this.settings(project).mode === "off")
         throw new ClaimError("project-off", "Agents are Off in this project. Set it to Ask or Allow before you designate a session.");
+      // Before anything is read or ended: with Team off, designating is exactly what it was.
+      const teamOff = this.teamRoleRefusal(project, template);
+      if (teamOff) throw teamOff;
       if (listed === null) throw new ClaimError("session-ineligible", "That session isn't listed by its agent now, so it can't be designated.");
       // Not a verdict on the session: nothing is designated, and the owner is told why.
       if ("unavailable" in listed) throw new ClaimError("session-unknown", "Agent Connector couldn't check that session now. Nothing changed. Try again.");
@@ -1471,18 +1625,22 @@ export class WorkClaims {
       )
         throw new ClaimError("designated", "That session already has this role in this project.");
       const replaced: string[] = [];
-      if (template.exclusive)
-        for (const d of this.rows<DesignationRow>(
-          `SELECT d.* FROM work_designations d WHERE d.project = ? AND d.scope=? AND d.state = 'live'
+      const ending = template.exclusive
+        ? this.rows<DesignationRow>(
+            `SELECT d.* FROM work_designations d WHERE d.project = ? AND d.scope=? AND d.state = 'live'
              AND EXISTS (SELECT 1 FROM json_each(d.actions) held WHERE held.atom IN (SELECT atom FROM json_each(?)))
            ORDER BY d.created_at, d.id`,
-          project,
-          scope,
-          JSON.stringify(template.actions),
-        )) {
-          this.endDesignation(d, "replaced", { kind: "owner" }, at);
-          replaced.push(d.id);
-        }
+            project,
+            scope,
+            JSON.stringify(template.actions),
+          )
+        : [];
+      // A run one of them leads is read before they end, and handed to the new designation once it is made.
+      const handOver = ending.length ? this.deps.team?.replacing(ending.map((d) => d.id)) : undefined;
+      for (const d of ending) {
+        this.endDesignation(d, "replaced", { kind: "owner" }, at);
+        replaced.push(d.id);
+      }
       const id = randomUUID();
       this.db
         .prepare(
@@ -1504,6 +1662,7 @@ export class WorkClaims {
           evidence,
         );
       this.event({ kind: "owner" }, { action: "designate", outcome: "live", designation: id }, at);
+      handOver?.(id, at);
       return { state: "live", designation: id, replaced };
     });
   }
@@ -1613,7 +1772,7 @@ export class WorkClaims {
           this.identity(project) !== d.scope_identity))
     )
       throw noDesignation();
-    const actions = grantedActions(d);
+    const actions = this.granted(d);
     if (!actions) throw noDesignation();
     const refused = actionRefusal(actions, action, caller.principal.trust);
     if (refused) throw refused;
@@ -1742,13 +1901,25 @@ export class WorkClaims {
       return card;
     });
     const projects = this.rows<{ project: string }>("SELECT project FROM work_project_settings ORDER BY project").map((r) => this.settings(r.project));
+    const teamProjects = new Set(projects.filter((p) => p.team !== "off").map((p) => p.project));
     return {
       ...board,
       tasks,
       counts,
       projects,
-      roles: roleTemplates(),
+      // A role that is part of Team is offered only once a project has Team on: with Team off everywhere, the picker's
+      // roles are what they were. The engine refuses such a role in a project where Team is off, whatever is listed.
+      roles: roleTemplates().filter((role) => !role.team || teamProjects.size > 0),
       designations: this.boardDesignations(),
+      // Sessions waiting on each other, from the task each blocked holder names, in the projects with Team on: shown
+      // to the owner, and it changes nothing. With Team off everywhere the board has no such field.
+      ...(teamProjects.size > 0 && {
+        waitingLoops: waitingLoops(
+          [...claims.values()]
+            .filter((c) => teamProjects.has(c.project))
+            .map((c) => ({ project: c.project, session: c.session, task: c.task, blockedOn: c.blocked_on })),
+        ),
+      }),
       ...(this.deps.scopeIdentity && { roleScopes: this.roleScopes() }),
     };
   }
@@ -1831,6 +2002,8 @@ export class WorkClaims {
     const role = kind === "grant" ? roleTemplate(request.role) : null;
     if (kind === "grant" && (!role || typeof request.session !== "string" || !SESSION_KEY.test(request.session)))
       throw new ClaimError("invalid", "Select a valid role and session.");
+    const teamOff = role ? this.teamRoleRefusal(project, role) : null;
+    if (teamOff) throw teamOff;
     const ends = grants.filter(
       (d) =>
         kind === "suspend" ||
@@ -2543,7 +2716,7 @@ export class WorkClaims {
             this.identity(project) === d.scope_identity),
       )
       .map((d) => {
-        const actions = grantedActions(d);
+        const actions = this.granted(d);
         // A designation that can offer now shows its own open offers, held or pending, each with the session it named.
         const offers =
           actions && mode !== "off" && actionRefusal(actions, "offer", trust) === null
@@ -2609,7 +2782,7 @@ export class WorkClaims {
   }
 
   private designationView(d: DesignationRow): DesignationView {
-    const actions = grantedActions(d);
+    const actions = this.granted(d);
     // Whether the session could use each action at the trust last seen: unknown until it is seen, never once ended,
     // and never for a designation this engine can't read as a grant.
     const usable = (action: string) =>
@@ -2753,6 +2926,97 @@ export class WorkClaims {
       report: storedCompletionReport(p.report),
       reviews: this.reviews.of(p.id).map((r) => this.reviews.view(r, settings)),
       confirmationNeeds: this.reviews.confirmationNeeds(p, settings),
+    };
+  }
+
+  /**
+   * The leader's view (docs/adr/0007-team-coordination-loop.md, "What the leader sees"): for this call, which of the
+   * project's tasks the caller oversees, as a lookup that answers a task with its run's id, or null when the caller
+   * oversees nothing.
+   *
+   * The caller oversees a task when all of these hold, each read now: agents and Team are on in the project; the
+   * project has a run that hasn't ended; the designation that run records as its leader is live, is this caller's
+   * own, and grants "oversee" at this call's trust, by the predicate every designated write applies; the task is one
+   * of that run's tasks at the revision the owner approved (runTaskOf); and the designation covers the task's scope.
+   * A leader for the whole project and a leader for one workstream are told apart by that last check, as an offer is.
+   */
+  private overseer(caller: AgentCaller, project: string, settings: ProjectWorkSettings): ((task: string) => string | null) | null {
+    if (settings.mode === "off" || settings.team === "off") return null;
+    const run = this.row<{ id: string; leader: string | null }>("SELECT id, leader FROM team_runs WHERE project = ? AND state <> 'ended'", project);
+    if (!run?.leader) return null;
+    try {
+      this.readDesignation(caller, project, run.leader, "oversee");
+    } catch (error) {
+      if (error instanceof ClaimError) return null;
+      throw error;
+    }
+    const leader = run.leader;
+    return (task) => (runTaskOf(this.db, task)?.run.id === run.id && this.covers(task, leader, caller.integration) ? run.id : null);
+  }
+
+  /**
+   * One of a run's tasks as its leader sees it. With no live claim it says which run the task is in and, for a task
+   * completed in the run, the completion that was confirmed. With one: the holder, its progress and what it waits
+   * on, the holder's own words under `agentReported`, and the holder's most recent turn. The words are bounded: a blocker and a report by
+   * the limits they were stored under, a note by OVERSEE_LIMITS.
+   *
+   * `hideHolder`: the caller holds a designation that lets it review this task. It isn't told who holds the task, as
+   * a reviewer isn't today, and from the moment it could review rather than from the proposal: a name learned before
+   * the proposal would still be known after it.
+   */
+  private overseenTask(run: string, task: TaskRecord, claim: ClaimRow | undefined, hideHolder: boolean, inView: Set<string>): OverseenTask {
+    // Each text is bounded here as well as where it was written: this is the one place another session's words are
+    // handed to an agent that may act on them, and a ledger can hold rows written under other limits.
+    const stored = (json: string | null) => (json !== null && Buffer.byteLength(json, "utf8") <= REPORT_LIMITS.bytes ? json : null);
+    const completion = (p: ProposalRow, state: "pending" | "confirmed") => ({
+      proposal: p.id,
+      revision: p.revision,
+      state,
+      evidence: (JSON.parse(p.evidence) as TaskEvidence[]).slice(0, TASK_LIMITS.evidence),
+      report: storedCompletionReport(stored(p.report)),
+    });
+    if (!claim) {
+      // Nobody holds it. A task completed in the run is still one of its tasks: the leader keeps the completion
+      // report of the proposal that completed it. A task done some other way has no such proposal.
+      const confirmed =
+        task.status === "done"
+          ? this.row<ProposalRow>("SELECT * FROM work_proposals WHERE task = ? AND state = 'confirmed' ORDER BY decided_at DESC, at DESC, id LIMIT 1", task.id)
+          : undefined;
+      return { run, ...(confirmed && { agentReported: { completion: completion(confirmed, "confirmed") } }) };
+    }
+    // The latest note and the latest structured report, each by itself: a plain note after a report doesn't hide the
+    // report, and a report sent without a note doesn't hide the note before it.
+    const note = this.row<{ at: number; text: string }>(
+      "SELECT at, text FROM work_claim_notes WHERE claim = ? AND text IS NOT NULL ORDER BY seq DESC LIMIT 1",
+      claim.id,
+    );
+    const reportRow = this.row<{ at: number; report: string }>(
+      "SELECT at, report FROM work_claim_notes WHERE claim = ? AND report IS NOT NULL ORDER BY seq DESC LIMIT 1",
+      claim.id,
+    );
+    const report = reportRow ? storedProgressReport(stored(reportRow.report)) : null;
+    const text = note ? cutTo(note.text, OVERSEE_LIMITS.noteChars) : null;
+    const blocker = claim.blocker === null ? null : cutTo(claim.blocker, TASK_LIMITS.blocker);
+    const proposal = this.row<ProposalRow>("SELECT * FROM work_proposals WHERE claim = ? AND state = 'pending'", claim.id);
+    const reported: NonNullable<OverseenTask["agentReported"]> = {
+      ...(blocker && { blocker: blocker.text }),
+      ...(blocker?.cut && { blockerTruncated: true as const }),
+      ...(note && text && { latestNote: { at: iso(note.at), text: text.text, ...(text.cut && { truncated: true as const }) } }),
+      ...(reportRow && report && { latestReport: { at: iso(reportRow.at), report } }),
+      ...(proposal && { completion: completion(proposal, "pending") }),
+    };
+    const turn = lastTurn(this.db, claim.session);
+    // While that turn still runs, the one before it that ended: how it ended isn't lost behind the running one.
+    const before = turn && turn.ended === null ? lastEndedTurn(this.db, claim.session) : null;
+    return {
+      run,
+      ...(!hideHolder && { holder: claim.session }),
+      progress: claim.progress,
+      ...(claim.blocked_on !== null && (inView.has(claim.blocked_on) ? { blockedOn: claim.blocked_on } : { blockedOnTaskOutsideView: true as const })),
+      ...(Object.keys(reported).length > 0 && { agentReported: reported }),
+      ...(turn && { lastTurn: { startedAt: iso(turn.startedAt), endedAt: turn.endedAt === null ? null : iso(turn.endedAt), ended: turn.ended } }),
+      ...(before?.ended &&
+        before.endedAt !== null && { lastEndedTurn: { startedAt: iso(before.startedAt), endedAt: iso(before.endedAt), ended: before.ended } }),
     };
   }
 

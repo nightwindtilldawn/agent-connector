@@ -566,7 +566,7 @@ test("the tools pass the engine's verified caller through and return refusals as
   try {
     const { workingStateTools } = await import("../src/working-claims-tools.ts");
     const tools = new Map(workingStateTools(s.claims).map((t) => [t.name, t]));
-    assert.deepEqual([...tools.keys()], ["list_tasks", "claim_task", "report_progress", "release_task", "assign_task", "review_task"]);
+    assert.deepEqual([...tools.keys()], ["list_tasks", "claim_task", "report_progress", "release_task", "assign_task", "review_task", "propose_plan"]);
     s.ws.create([task("a")]);
     s.claims.setSettings(P, { mode: "allow" });
     const c = s.caller("one");

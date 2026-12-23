@@ -49,6 +49,8 @@ import { EnrollmentError, KnowledgeEnrollment } from "./knowledge/enrollment.ts"
 import { OwnerCuration } from "./knowledge/curation.ts";
 import type { SessionMemory } from "./knowledge/session-memory.ts";
 import { TaskError, WorkingState } from "./working-state.ts";
+import type { TeamPlans } from "./team-plans.ts";
+import type { TeamRuns } from "./team-runs.ts";
 import { ClaimError, type WorkClaims } from "./working-claims.ts";
 import { GUIDELINES_SCHEMA, GuidelinesError, type WorkGuidelines } from "./working-guidelines.ts";
 import { OperationError, Operations } from "./operations.ts";
@@ -176,6 +178,10 @@ export interface ServerOptions {
   /** Shared Working State's records, and agents' claims on them (docs/working-state-claiming.md). */
   workingState?: WorkingState;
   workClaims?: WorkClaims;
+  /** Team runs, their turn limit and the pauses (docs/team.md); without it, their routes are off. */
+  teamRuns?: TeamRuns;
+  /** A run's plans and the owner's decisions on them (docs/team.md); without it, their routes are off. */
+  teamPlans?: TeamPlans;
   /** The owner's guidelines for each project (docs/working-state-teams.md §8); without it, their routes are off. */
   workGuidelines?: WorkGuidelines;
   /** The owner's workstreams and placements (docs/workbench-workstreams-and-board-transition.md); without it, their route is off. */
@@ -218,6 +224,8 @@ export function startServer({
   integrations,
   workingState = new WorkingState(db),
   workClaims,
+  teamRuns,
+  teamPlans,
   workGuidelines,
   workstreams,
   initiativeIntake,
@@ -677,6 +685,83 @@ export function startServer({
               return json(res, 200, { ok: true, result });
             } catch (error) {
               if (error instanceof ClaimError || error instanceof TaskError) return json(res, 409, { error: error.message });
+              throw error;
+            }
+          }
+          // Team runs (docs/team.md): the owner starts, pauses, resumes and stops a project's run, sets its turn limit
+          // and its leader, and pauses or resumes every delivery agents start. Only the owner's page calls these: no
+          // agent tool reads or changes a run.
+          if (teamRuns && path === "/api/v1/working-state/runs" && method === "GET") {
+            const project = url.searchParams.get("project");
+            return json(res, 200, {
+              pausedAll: teamRuns.pausedAll(),
+              runs: teamRuns.list(project).map((run) => ({ ...run, tasks: teamRuns.tasks(run.id), leaderLacks: teamRuns.leaderLacks(run.id) })),
+            });
+          }
+          if (teamRuns && path === "/api/v1/working-state/runs" && method === "POST") {
+            try {
+              const body = await readBody(req);
+              let result: unknown;
+              // The exact project id from the board, as for a setting; the run's own id for everything after.
+              if (body?.action === "start") result = teamRuns.start(body.project, { goal: body.goal, leader: body.leader, turnLimit: body.turnLimit });
+              else if (body?.action === "pause") result = teamRuns.pause(body.run);
+              else if (body?.action === "resume") result = teamRuns.resume(body.run);
+              else if (body?.action === "stop") result = teamRuns.stop(body.run);
+              else if (body?.action === "limit") result = teamRuns.setLimit(body.run, body.turnLimit);
+              else if (body?.action === "set-leader") result = teamRuns.setLeader(body.run, body.leader);
+              else if (body?.action === "approve-task") result = teamRuns.approveTask(body.task, body.revision);
+              else if (body?.action === "set-reviewer") result = teamRuns.setReviewer(body.task, body.reviewer);
+              else if (body?.action === "set-agent") result = teamRuns.setAgent(body.task, body.agent);
+              else if (body?.action === "pause-all") result = teamRuns.pauseAll();
+              else if (body?.action === "resume-all") result = teamRuns.resumeAll();
+              else return json(res, 400, { error: "Unsupported run action." });
+              notify();
+              return json(res, 200, { ok: true, result });
+            } catch (error) {
+              if (error instanceof ClaimError) return json(res, 409, { error: error.message, code: error.code });
+              throw error;
+            }
+          }
+          // A run's plans (docs/team.md): the owner reads each revision with the card's facts, and approves, edits or
+          // declines the one that waits. Only the owner's page calls these: an agent proposes with propose_plan, and
+          // is told nothing these routes show.
+          if (teamPlans && path === "/api/v1/working-state/plans" && method === "GET") {
+            try {
+              const plan = url.searchParams.get("plan");
+              if (plan) return json(res, 200, { card: await teamPlans.card(plan) });
+              const run = url.searchParams.get("run");
+              if (run) {
+                const waiting = teamPlans.waitingFor(run);
+                return json(res, 200, {
+                  run,
+                  needsPlan: teamPlans.needsPlan(run),
+                  plans: teamPlans.list(run),
+                  card: waiting ? await teamPlans.card(waiting.id) : null,
+                });
+              }
+              const project = url.searchParams.get("project");
+              if (project) return json(res, 200, { project, workstreams: teamPlans.workstreams(project) });
+              return json(res, 400, { error: "Name a plan, a run or a project." });
+            } catch (error) {
+              if (error instanceof ClaimError) return json(res, 404, { error: error.message, code: error.code });
+              throw error;
+            }
+          }
+          if (teamPlans && path === "/api/v1/working-state/plans" && method === "POST") {
+            try {
+              const body = await readBody(req);
+              let result: unknown;
+              // Each decision names the plan and the revision the owner was shown: any other revision changes nothing.
+              if (body?.action === "approve") result = teamPlans.approve(body.plan, body.revision);
+              else if (body?.action === "decline") result = teamPlans.decline(body.plan, body.revision);
+              else if (body?.action === "edit") result = teamPlans.edit(body.plan, body.revision, body.proposal);
+              else if (body?.action === "describe-workstream")
+                result = teamPlans.describeWorkstream(body.workstream, { purpose: body.purpose, hideFromAgents: body.hideFromAgents });
+              else return json(res, 400, { error: "Unsupported plan action." });
+              notify();
+              return json(res, 200, { ok: true, result });
+            } catch (error) {
+              if (error instanceof ClaimError) return json(res, error.code === "invalid" ? 400 : 409, { error: error.message, code: error.code });
               throw error;
             }
           }

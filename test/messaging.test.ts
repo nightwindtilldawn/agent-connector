@@ -1072,7 +1072,7 @@ test("shipped declarations keep tool permissions independent of reply channels",
     const messaging = ["whoami", "list_sessions", "send_message", "get_replies"];
     // publish_plan (src/plan-reports.ts), the task tools (src/working-claims-tools.ts) and get_guidelines
     // (src/working-guidelines-tools.ts) need an identity, as messaging does; none is a reply channel.
-    const work = ["list_tasks", "claim_task", "report_progress", "release_task", "assign_task", "review_task", "get_guidelines"];
+    const work = ["list_tasks", "claim_task", "report_progress", "release_task", "assign_task", "review_task", "propose_plan", "get_guidelines"];
     const memory = ["project_memory_status", "project_memory_request", "project_memory_search", "project_memory_get", "project_memory_contribute"];
     assert.deepEqual(claudeIntegration({} as ClaudeChannel).tools, [...messaging, "publish_plan", ...work, ...memory]);
     assert.deepEqual(codexIntegration(db).tools, [...messaging, "publish_plan", ...work, ...memory]);

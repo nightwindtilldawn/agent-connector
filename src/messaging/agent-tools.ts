@@ -55,6 +55,12 @@ export interface AgentTool {
   guidance?: string;
   /** The least trust a caller needs (§7.1). */
   requiredTrust: TrustLevel;
+  /**
+   * Whether the tool is offered at all now. Asked with no caller: tools are listed before a relay binds, so this is
+   * a fact about the engine, never about a session. While it answers false the tool is in no list, no instructions
+   * mention it, and a call to it is answered as a call to a tool that doesn't exist. Absent: always offered.
+   */
+  listed?(): boolean;
   /** Optional cost hint only. A skipped probe never establishes automatic access. */
   wantsProjectProfile?(principal: AgentSessionPrincipal): boolean;
   /** Clear last observed inherited access when a binding fails verification before dispatch. */
@@ -67,6 +73,8 @@ export interface AgentTool {
   refused?(call: Pick<ToolCall, "principal" | "integration" | "idempotencyKey" | "args">, why?: "access" | "identity"): void;
 }
 
+const offered = (tool: AgentTool) => !tool.listed || tool.listed();
+
 export class AgentTools {
   private readonly byName = new Map<string, AgentTool>();
 
@@ -76,18 +84,20 @@ export class AgentTools {
     return this;
   }
 
+  /** The tool with this name, while it is offered (`AgentTool.listed`): every list, instruction and call reads this. */
   get(name: string): AgentTool | undefined {
-    return this.byName.get(name);
+    const tool = this.byName.get(name);
+    return tool && offered(tool) ? tool : undefined;
   }
 
   list(): Array<Pick<AgentTool, "name" | "description" | "inputSchema">> {
-    return [...this.byName.values()].map(({ name, description, inputSchema }) => ({ name, description, inputSchema }));
+    return [...this.byName.values()].filter(offered).map(({ name, description, inputSchema }) => ({ name, description, inputSchema }));
   }
 
   /** The guidance of the named tools, as one text, or undefined when none has any. */
   instructions(names: string[]): string | undefined {
     const text = names
-      .map((name) => this.byName.get(name)?.guidance)
+      .map((name) => this.get(name)?.guidance)
       .filter(Boolean)
       .join(" ");
     return text || undefined;

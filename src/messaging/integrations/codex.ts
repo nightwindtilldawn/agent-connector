@@ -184,6 +184,17 @@ export function codexIntegration(db: Db, deps?: CodexDeps): AgentIntegration {
   return {
     id: "codex",
     name: "Codex",
+    // For turn records (src/turn-records.ts), the evidence turnActive reads: Codex holds a thread's lock while the
+    // thread is loaded, and a Codex that crashed or closed has released it. Held, the rollout says whether a turn is open.
+    turnEvidence(thread) {
+      if (!UUID.test(thread)) return "unknown";
+      const held = deps?.threadOpen ? deps.threadOpen(thread) : toOpen(codexThreadState(thread));
+      if (held === "unknown") return "unknown";
+      if (!held) return "gone";
+      const file = threadFile(db, thread);
+      const open = file ? (deps?.turnOpen ?? codexTurnOpen)(file) : null;
+      return open === null ? "unknown" : open ? "busy" : "idle";
+    },
     projectTrust: {
       profile: "codex-local-thread-v1",
       recipient:
@@ -215,6 +226,7 @@ export function codexIntegration(db: Db, deps?: CodexDeps): AgentIntegration {
       "release_task",
       "assign_task",
       "review_task",
+      "propose_plan",
       "get_guidelines",
       ...PROJECT_MEMORY_TOOLS,
     ],

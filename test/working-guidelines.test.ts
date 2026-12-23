@@ -1051,7 +1051,7 @@ test("list_tasks carries the current guidelines version of the caller's project,
     // The guidelines tool is registered on its own: the task tools are the claims' own, with no guidelines tool among them.
     assert.deepEqual(
       tools.map((t) => t.name),
-      ["list_tasks", "claim_task", "report_progress", "release_task", "assign_task", "review_task"],
+      ["list_tasks", "claim_task", "report_progress", "release_task", "assign_task", "review_task", "propose_plan"],
     );
     const list = tools[0];
     const get = guidelinesTool(guidelines);
