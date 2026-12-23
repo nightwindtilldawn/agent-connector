@@ -20,3 +20,19 @@ test("the trial account cleanup keeps unknown readings unknown and writes its ma
   assert.ok(lines.includes("all cleanup-account tests passed"));
   assert.ok(lines.filter((line) => line.startsWith("ok - ")).length >= 60);
 });
+
+test("the sign-in file inspection is read-only and shows no contents", { skip: process.platform !== "win32", timeout: 120_000 }, () => {
+  const tests = fileURLToPath(new URL("../experiments/grok-acp/inspect-signin-file.test.ps1", import.meta.url));
+  const run = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", tests], {
+    encoding: "utf8",
+    windowsHide: true,
+  });
+  const lines = run.stdout.split(/\r?\n/);
+  assert.deepEqual(
+    lines.filter((line) => line.startsWith("FAIL")),
+    [],
+  );
+  assert.equal(run.status, 0, run.stderr);
+  assert.ok(lines.includes("all inspect-signin-file tests passed"));
+  assert.ok(lines.filter((line) => line.startsWith("ok - ")).length >= 50);
+});
