@@ -228,6 +228,7 @@ const workClaims = new WorkClaims(db, workingState, {
   scopeProject: (folder) => (folder ? (projects.contactPlacement(folder)?.project?.id ?? null) : null),
   access,
   projectOf,
+  projectNow: (workspace) => projects.projectNow(workspace),
   // For the owner's approval of a request, or designation of a session.
   sessionNow,
   // For the owner's picker of sessions to designate: what each integration's session source lists now, as the

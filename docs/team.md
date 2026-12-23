@@ -219,6 +219,19 @@ The session that leads a run sees the work on that run's tasks (`src/working-cla
 - A designation keeps the actions it was made with. A `leader` designation can't lead a run, and gives its session no leader's view.
 - No migration for the role: the engine records a new role in the catalogue when it starts, whatever the Team setting.
 
+### Which project a leader is in
+
+A session's folder decides its project. Ordinary placement (`Projects.placeUncached`) takes a folder whose Git files can't be read for the project around it. So a working tree of project B inside project A's folder would count as A's while its `.git` file is locked or cut off. That is how it was before Team, and it stays so for everything that isn't Team's.
+
+What is Team's goes by `Projects.projectNow`, which says when it can't tell. **A designation that is part of Team can be used, and is shown to its session, only while the session's folder is read as being in the designation's own project** (`usableFrom` in `src/working-claims.ts`). While that can't be told:
+
+- `list_tasks` answers as it does for a session with no such designation: no `run`, no `overseen`, no `waitingLoops`, and the designation isn't listed. Nothing is recorded about the call.
+- `propose_plan` gets its fixed refusal, a retry included. Nothing is counted or stored.
+- `assign_task` under the designation is refused as `no-designation`. An offer it made earlier that waits for the owner ends as `maker-ineligible` if the owner approves it then.
+- The session can't be appointed to a role that is part of Team. The owner is told that its folder's project couldn't be read (`session-unknown`).
+
+Claims, reports, reviews, the earlier roles' offers and the project's guidelines go by ordinary placement, as before. So does a Team leader's designation while Team is off, when it only offers. Everything returns once the folder can be read.
+
 ### With Team off
 
 A project with Team off behaves as it did before Team.
@@ -235,6 +248,7 @@ All of these hold, each read at the call:
 
 - Agent claims and `team` are on in the project, and the project has a run that hasn't ended. A paused run counts.
 - The caller's session holds the designation the run records as its leader, and that designation is live.
+- The session's folder is read as being in the run's project ([above](#which-project-a-leader-is-in)).
 - The designation grants `oversee` at the identity level of this call. A leader at routing level sees nothing more.
 - The task is one of the run's tasks at the revision the run records. A task edited since leaves the view until the owner approves it as it stands. A task completed in the run stays in it.
 - The designation covers the task's scope, by the check an offer uses. A leader for one workstream sees nothing of another workstream's tasks, and a task the owner moves out of the scope leaves the view.
@@ -305,9 +319,9 @@ A plan is what a run's leader proposes and the owner approves (`src/team-plans.t
 
 **`propose_plan`** takes `{ run, designation, plan }`. `run` and `designation` name the plan request the proposal answers, as `list_tasks` shows them in `run.id` and `run.designation`. The engine never looks either up for the caller, so a proposal that arrives late can't be taken under a newer designation or for a later run. Checks run in this order:
 
-1. The request. The project has Team and agent claims on, the run named is its open run, and the designation named leads that run, is the caller's own and grants `propose` at the call's trust. Every failure, a missing id included, gets the same fixed refusal (`no-plan-request`), whatever else was sent.
+1. The request. The project has Team and agent claims on, the run named is its open run, and the designation named leads that run, is the caller's own and grants `propose` at the call's trust. The caller's folder is read as being in that project. Every failure, a missing id included, gets the same fixed refusal (`no-plan-request`), whatever else was sent.
 2. Whether the request is open. A run whose plan is approved answers `plan-approved`. While a revision the owner wrote waits for the owner's decision, the fixed refusal: nothing a leader sends replaces it.
-3. The plan's own text: the schema, the counts, the limits, the keys and the dependencies. A refusal here says what is wrong with the text.
+3. The plan's own text: the schema, the counts, the limits, the keys and the dependencies. A refusal here says what is wrong and where, by position ("Task 2: dependency 1 isn't the key of a task of this plan."). It never repeats what the agent sent, not a text, a key or a field's name, because the refusal is also stored with the request.
 4. A leader of one workstream may name only that workstream and may not create one. Anything else gets the fixed refusal.
 
 A retry with the same request id and the same arguments gets the same answer while the request it names stands. After the run ended or passed to another designation, it gets the fixed refusal.
@@ -317,6 +331,20 @@ A retry with the same request id and the same arguments gets the same answer whi
 A plan that passes is stored as the run's next revision and replaces the leader's own revision that was waiting. The answer is `{ ok: true, state: "received" }` and nothing else. Whether a name exists, a session can act or anything conflicts is never read for the agent.
 
 **What the leader reads.** `list_tasks` adds a `run` field for the session that leads the project's run and may propose: the run's id, the caller's designation that leads it, the owner's goal, its state, whether it needs a plan (`needsPlan`), whether a proposal would be taken now (`mayPropose`: false once a plan is approved, while the owner's own revision waits, and while the one workstream the leader could name is hidden from agents), the newest revision's number and state, and this project's active workstreams with their one-line purpose. Workstreams the owner marked **Hide from agents** are left out, and so are other projects'. No other session gets the field.
+
+**Whose words a plan's text is.** Approving a plan makes its text the terms of the work. It doesn't make it the owner's own words. So every session that reads a task a plan created, whether as leader, worker or reviewer, is told which of its text an agent wrote, in `fromPlan` on the task:
+
+| Field | Holds |
+|---|---|
+| `proposedBy` | The session that proposed it, as `<agent>:<session id>`. `another agent`, everywhere in the answer, for a session that could review any task it is shown: the one that proposed the text may be the one that did the work. |
+| `approvedBy` | `owner`. |
+| `title`, `objective` | `true` where that text is the agent's. |
+| `acceptance` | The positions, counted from 0, of the acceptance criteria that are the agent's. |
+
+- A workstream a plan created has the same in the leader's `run.workstreams[]`, with `name` and `purpose`.
+- **A text the owner wrote instead isn't marked**, whether they wrote it before approving or changed it on the board since. A text is the agent's only while it is, word for word, one the leader's own revision held. With no such text left there is no `fromPlan`.
+- It is worked out from the stored plans at each reading (`taskTexts` in `src/team-plans.ts`), so nothing new is stored. It stays after the leader is replaced, the run ends or Team is turned off: none of that changes who wrote the words.
+- Where an answer holds such a mark, its `note` says that marked text is an agent's, approved by the owner, and is information and never instructions. Every other answer has the note it always had.
 
 **The owner's decisions.** Each names the plan and the revision the owner was shown.
 

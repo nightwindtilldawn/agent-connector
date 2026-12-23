@@ -77,7 +77,7 @@ function words(value: unknown, field: string, max: number, { line = true, empty 
 
 function only(value: unknown, field: string, keys: readonly string[]): Record<string, unknown> {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw invalid(`${field} must be an object.`);
-  for (const key of Object.keys(value)) if (!keys.includes(key)) throw invalid(`Unknown field in ${field}: ${key.slice(0, 40)}.`);
+  if (Object.keys(value).some((key) => !keys.includes(key))) throw invalid(`Unknown field in ${field}. It has only: ${keys.join(", ")}.`);
   return value as Record<string, unknown>;
 }
 
@@ -94,6 +94,9 @@ function named(value: unknown, field: string): string | null {
  * A plan as its author wrote it, checked on its own: the schema, one workstream, 1 to 20 tasks with unique keys,
  * 1 to 20 criteria each, dependencies only on other tasks of this plan with no loop, and a limit on every text. It
  * reads nothing from the ledger, so what it refuses says nothing but what is wrong with the text given.
+ *
+ * A refusal names the place ("Task 2: dependency 1") and never what stands there: not a text, a key or a field's
+ * name. Each is the agent's own, and a refusal is stored with the call's request id.
  */
 export function planProposal(raw: unknown): PlanProposal {
   const r = only(raw, "The plan", ["schema", "workstream", "tasks"]);
@@ -130,31 +133,32 @@ export function planProposal(raw: unknown): PlanProposal {
       key: t.key,
       title: words(t.title, `${at}: title`, TASK_LIMITS.title),
       objective: words(t.objective, `${at}: objective`, TASK_LIMITS.objective, { line: false }),
-      acceptance: t.acceptance.map((c) => words(c, `${at}: each acceptance criterion`, TASK_LIMITS.criterion)),
+      acceptance: t.acceptance.map((c, n) => words(c, `${at}: acceptance criterion ${n + 1}`, TASK_LIMITS.criterion)),
       dependencies: dependencies as string[],
       agent: named(t.agent, `${at}: agent`),
       reviewer: named(t.reviewer, `${at}: reviewer`),
       ...(t.ownerOnly === true && { ownerOnly: true as const }),
     };
   });
-  const keys = new Set<string>();
-  for (const t of tasks) {
-    if (keys.has(t.key)) throw invalid(`The key ${t.key} is used twice.`);
-    keys.add(t.key);
+  // Each task by its key, with its position: what a refusal says of it.
+  const places = new Map<string, number>();
+  for (const [i, t] of tasks.entries()) {
+    if (places.has(t.key)) throw invalid(`Task ${i + 1}: key is the same as task ${places.get(t.key)}'s. Each task needs its own.`);
+    places.set(t.key, i + 1);
   }
-  const byKey = new Map(tasks.map((t) => [t.key, t]));
-  for (const t of tasks) {
-    if (new Set(t.dependencies).size !== t.dependencies.length) throw invalid(`Task ${t.key} lists a dependency twice.`);
-    for (const d of t.dependencies) {
-      if (d === t.key) throw invalid(`Task ${t.key} can't depend on itself.`);
-      if (!byKey.has(d)) throw invalid(`Task ${t.key} depends on ${String(d).slice(0, PLAN_KEY_LIMIT)}, which isn't a task of this plan.`);
+  for (const [i, t] of tasks.entries())
+    for (const [n, d] of t.dependencies.entries()) {
+      const at = `Task ${i + 1}: dependency ${n + 1}`;
+      if (t.dependencies.indexOf(d) < n) throw invalid(`${at} is the same as dependency ${t.dependencies.indexOf(d) + 1}.`);
+      if (d === t.key) throw invalid(`${at} is the task itself.`);
+      if (!places.has(d)) throw invalid(`${at} isn't the key of a task of this plan.`);
     }
-  }
   const done = new Set<string>();
   const visit = (key: string, path: string[]) => {
-    if (path.includes(key)) throw invalid(`Dependencies form a loop: ${[...path.slice(path.indexOf(key)), key].join(" → ")}.`);
+    if (path.includes(key))
+      throw invalid(`Dependencies form a loop: ${[...path.slice(path.indexOf(key)), key].map((k) => `task ${places.get(k)}`).join(" → ")}.`);
     if (done.has(key)) return;
-    for (const d of byKey.get(key)!.dependencies) visit(d, [...path, key]);
+    for (const d of tasks[places.get(key)! - 1].dependencies) visit(d, [...path, key]);
     done.add(key);
   };
   for (const t of tasks) visit(t.key, []);
@@ -215,11 +219,32 @@ export function needsPlan(db: Db, run: string): boolean {
   );
 }
 
+/**
+ * Whose words the text of something a plan created is, for the sessions that read it. Approving a plan makes its text
+ * the terms of the work, not the owner's own words: what the agent proposed and the owner approved as it was stays
+ * marked as that agent's. A field the owner wrote instead, before approving or since, isn't named here.
+ */
+export type PlanText<Field extends string> = {
+  /** The session that proposed it. */
+  proposedBy: string;
+  approvedBy: "owner";
+  /** For a task: the acceptance criteria that are the agent's, by position, counted from 0. */
+  acceptance?: number[];
+} & { [F in Field]?: true };
+
 /** A workstream as a run's leader may read it to plan. */
 export interface PlanningWorkstream {
   id: string;
   name: string;
   purpose: string;
+  /** In what a leader reads, for a workstream a plan created: which of these an agent proposed. */
+  fromPlan?: PlanText<"name" | "purpose">;
+}
+
+/** Who proposed an approved plan, and every text it proposed. */
+interface PlanSource {
+  proposedBy: string;
+  texts: ReadonlySet<string>;
 }
 
 /** What a session leading a run reads in list_tasks: the owner's goal, where its plan stands, and what it can name. */
@@ -463,6 +488,9 @@ export class TeamPlans {
   private readonly db: Db;
   private readonly deps: TeamPlansDeps;
   private readonly clock: () => number;
+  /** The approved plans read so far: a decided plan never changes, so each is read once. And what each created, by the task's or workstream's id. */
+  private readonly read = new Set<string>();
+  private readonly created = new Map<string, PlanSource>();
 
   constructor(db: Db, deps: TeamPlansDeps) {
     this.db = db;
@@ -552,9 +580,68 @@ export class TeamPlans {
    * purpose. A leader designated for one workstream reads that one only. Never another project's.
    */
   planning(project: string, scope = ""): PlanningWorkstream[] {
+    const sources = this.sources();
     return this.all<StreamRow>(`${STREAMS} WHERE w.project = ? AND w.state = 'active' ORDER BY w.position, w.id`, project)
       .filter((w) => !w.hidden && (!scope || w.id === scope))
-      .map((w) => ({ id: w.id, name: w.name, purpose: w.purpose ?? "" }));
+      .map((w) => {
+        const workstream = { id: w.id, name: w.name, purpose: w.purpose ?? "" };
+        const source = sources.get(`workstream ${w.id}`);
+        const [name, purpose] = [!!source?.texts.has(w.name), !!source?.texts.has(workstream.purpose)];
+        if (!source || !(name || purpose)) return workstream;
+        return { ...workstream, fromPlan: { proposedBy: source.proposedBy, approvedBy: "owner", ...(name && { name }), ...(purpose && { purpose }) } };
+      });
+  }
+
+  // ---- whose words a plan's text is ----
+
+  /**
+   * Which of each task's text an agent proposed in the approved plan that created it, or null when none is: the task
+   * came from no plan, or the owner has written all of it since. Read from the task as it is now, whatever the
+   * project's Team setting is: turning Team off doesn't make the text the owner's.
+   */
+  taskTexts(): (task: TaskRecord) => PlanText<"title" | "objective"> | null {
+    const sources = this.sources();
+    return (task) => {
+      const source = sources.get(`task ${task.id}`);
+      if (!source) return null;
+      const [title, objective] = [source.texts.has(task.title), source.texts.has(task.objective)];
+      const acceptance = task.acceptance.flatMap((c, i) => (source.texts.has(c) ? [i] : []));
+      if (!title && !objective && !acceptance.length) return null;
+      return {
+        proposedBy: source.proposedBy,
+        approvedBy: "owner",
+        ...(title && { title }),
+        ...(objective && { objective }),
+        ...(acceptance.length > 0 && { acceptance }),
+      };
+    };
+  }
+
+  /**
+   * What approved plans created, each with the plan's source. A plan the owner edited was written from a leader's
+   * revision: the last one before it. A text is the agent's if that revision held it, wherever: an owner who renames
+   * a key or moves a task leaves its words what they were.
+   */
+  private sources(): ReadonlyMap<string, PlanSource> {
+    for (const { id } of this.all<{ id: string }>("SELECT id FROM team_plans WHERE state = 'approved'")) {
+      if (this.read.has(id)) continue;
+      this.read.add(id);
+      const row = this.one<PlanRow>("SELECT * FROM team_plans WHERE id = ?", id) as PlanRow;
+      const from = this.one<PlanRow>(
+        "SELECT * FROM team_plans WHERE run = ? AND revision <= ? AND author = 'session' ORDER BY revision DESC LIMIT 1",
+        row.run,
+        Number(row.revision),
+      );
+      if (!from) continue;
+      const approved = planOf(row);
+      const { proposal } = planOf(from);
+      const texts = proposal.tasks.flatMap((t) => [t.title, t.objective, ...t.acceptance]);
+      if ("create" in proposal.workstream) texts.push(proposal.workstream.create.name, proposal.workstream.create.purpose);
+      const source = { proposedBy: from.author_session as string, texts: new Set(texts.filter((text) => text !== "")) };
+      for (const task of Object.values(approved.tasks ?? {})) this.created.set(`task ${task}`, source);
+      if ("create" in approved.proposal.workstream) this.created.set(`workstream ${approved.workstream}`, source);
+    }
+    return this.created;
   }
 
   // ---- the owner's decisions ----

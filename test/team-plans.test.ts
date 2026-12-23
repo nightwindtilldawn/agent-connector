@@ -137,9 +137,15 @@ function setup(opts: { db?: Db; team?: boolean; related?: (a: string, b: string)
   };
   // What a test changes of the world: the project folder's identity, the strict placement a scoped designation needs,
   // and what happens while a session's agent is asked for it.
-  const world: { identity: string | null; strict: (workspace: string | null) => string | null; asked?: (session: string) => Promise<void> } = {
+  const world: {
+    identity: string | null;
+    strict: (workspace: string | null) => string | null;
+    asked?: (session: string) => Promise<void>;
+    contact: "allow" | "hold";
+  } = {
     identity: IDENTITY,
     strict: projectOf,
+    contact: "allow",
   };
   // Each integration with the tools it declares, as the dispatcher reads them. gamma is a managed Grok session that
   // was started to collaborate: its declared tools are that module's own list.
@@ -180,10 +186,11 @@ function setup(opts: { db?: Db; team?: boolean; related?: (a: string, b: string)
   const claims: WorkClaims = new WorkClaims(db, ws, {
     access,
     projectOf,
+    projectNow: (workspace) => projects.projectNow(workspace),
     sessionNow,
     scopeIdentity: () => world.identity,
     scopeProject: (workspace) => world.strict(workspace),
-    contact: { check: () => "allow", hierarchy: () => "ok" },
+    contact: { check: () => world.contact, hierarchy: () => "ok" },
     // The session hierarchy a review reads: nobody owns anybody, unless a test says otherwise.
     related: opts.related ?? (() => "none"),
     // The connections a session holds now, as the engine reads them from its live grants.
@@ -331,7 +338,7 @@ test("a plan is plan/1: one workstream, 1 to 20 tasks with unique keys, 1 to 20 
   refused({ ...plan(), tasks: [task("a", { objective: "" })] }, /objective is required/);
   refused({ ...plan(), tasks: [task("A")] }, /key uses lower-case/);
   refused({ ...plan(), tasks: [task("x".repeat(PLAN_KEY_LIMIT + 1))] }, /at most 40 characters/);
-  refused({ ...plan(), tasks: [task("a"), task("a")] }, /key a is used twice/);
+  refused({ ...plan(), tasks: [task("a"), task("a")] }, /^Task 2: key is the same as task 1's/);
   refused({ ...plan(), tasks: [{ ...task("a"), status: "done" }] }, /Unknown field/);
   refused({ ...plan(), tasks: [task("a", { agent: "not a session" })] }, /names a session/);
   refused({ ...plan(), tasks: [task("a", { reviewer: "alpha" })] }, /names a session/);
@@ -343,7 +350,7 @@ test("a plan is plan/1: one workstream, 1 to 20 tasks with unique keys, 1 to 20 
   refused({ ...plan(), workstream: { create: { name: "n", purpose: broken } } }, /purpose must be one line of plain text/);
   refused({ ...plan(), tasks: [task("a", { title: broken })] }, /title must be one line of plain text/);
   refused({ ...plan(), tasks: [task("a", { objective: `Line one.\n${broken}` })] }, /objective must be plain text/);
-  refused({ ...plan(), tasks: [task("a", { acceptance: ["works", broken] })] }, /criterion must be one line of plain text/);
+  refused({ ...plan(), tasks: [task("a", { acceptance: ["works", broken] })] }, /^Task 1: acceptance criterion 2 must be one line of plain text/);
   assert.equal(planProposal(plan({ tasks: [task("a", { title: "Ship \u{1f680}" })] })).tasks[0].title, "Ship \u{1f680}");
   // Twenty tasks at their own limits are more than a plan may hold.
   const big = Array.from({ length: 20 }, (_, i) =>
@@ -359,14 +366,14 @@ test("a plan's dependencies name tasks of the same plan and form no loop", () =>
       (error) => error instanceof ClaimError && error.code === "invalid" && why.test(error.message),
       String(why),
     );
-  refused([task("a", { dependencies: ["a"] })], /can't depend on itself/);
-  refused([task("a", { dependencies: ["b"] }), task("b", { dependencies: ["a"] })], /form a loop: a → b → a/);
+  refused([task("a", { dependencies: ["a"] })], /^Task 1: dependency 1 is the task itself/);
+  refused([task("a", { dependencies: ["b"] }), task("b", { dependencies: ["a"] })], /form a loop: task 1 → task 2 → task 1\./);
   refused(
     [task("a", { dependencies: ["c"] }), task("b", { dependencies: ["a"] }), task("c", { dependencies: ["b"] }), task("d")],
-    /form a loop: a → c → b → a/,
+    /form a loop: task 1 → task 3 → task 2 → task 1\./,
   );
-  refused([task("a", { dependencies: ["elsewhere"] })], /isn't a task of this plan/);
-  refused([task("a"), task("b", { dependencies: ["a", "a"] })], /lists a dependency twice/);
+  refused([task("a", { dependencies: ["elsewhere"] })], /^Task 1: dependency 1 isn't the key of a task of this plan/);
+  refused([task("a"), task("b", { dependencies: ["a", "a"] })], /^Task 2: dependency 2 is the same as dependency 1/);
   // A diamond is no loop.
   const diamond = [task("a"), task("b", { dependencies: ["a"] }), task("c", { dependencies: ["a"] }), task("d", { dependencies: ["b", "c"] })];
   assert.equal(planProposal(plan({ tasks: diamond })).tasks.length, 4);
@@ -1518,6 +1525,242 @@ test("a workstream hidden after its run started: no plan is asked of the leader 
   } finally {
     await server.close();
   }
+});
+
+// ---- a leader whose project can't be read ----
+
+/** A repository, by what git itself needs of one, with a working tree linked to it inside project one's folder. */
+function nestedWorktree(name: string) {
+  const repo = join(name, "repo");
+  for (const part of ["objects", "refs"]) folder(join(repo, ".git", part));
+  writeFileSync(join(root, repo, ".git", "HEAD"), "ref: refs/heads/main\n");
+  const own = folder(join(repo, ".git", "worktrees", "nested"));
+  const nested = folder(join("project-one", name));
+  const pointer = join(nested, ".git");
+  writeFileSync(join(own, "commondir"), "../..\n");
+  writeFileSync(join(own, "gitdir"), `${pointer}\n`);
+  writeFileSync(pointer, `gitdir: ${own}\n`);
+  return { nested, breaks: () => writeFileSync(pointer, "gitdir: "), mends: () => writeFileSync(pointer, `gitdir: ${own}\n`) };
+}
+
+test("another project's worktree inside this one can't be read: a leader there is shown nothing of the run and can use nothing of Team's", async () => {
+  const s = setup();
+  s.claims.setSettings(s.ids.P1, { offers: "designated" });
+  const { run, leader } = await s.started();
+  const lane = s.stream(s.ids.P1, "Payroll lane");
+  s.plans.describeWorkstream(lane, { purpose: "Pay everyone." });
+  const w = nestedWorktree(`leader-${++setups}`);
+  const there = { ...A1, workspace: w.nested };
+  const other = s.projectOf(w.nested);
+  assert.ok(other && other !== s.ids.P1);
+  const records = () =>
+    ["work_agent_requests", "team_plan_calls", "team_plans", "team_sightings", "work_offers"].map((t) => s.count(`SELECT count(*) AS n FROM ${t}`));
+  const sighted = () => s.db.prepare("SELECT seen_at FROM work_designations WHERE id = ?").get(leader)!.seen_at;
+  const asked = { run: run.id, designation: leader };
+  /** What the leader's own list_tasks holds of Team, wherever it stands in the answer. */
+  const ofTeam = async (as: AgentSessionPrincipal) => {
+    const seen = await s.call(as, "list_tasks");
+    const text = JSON.stringify(seen);
+    return {
+      project: seen.project,
+      run: "run" in seen,
+      designations: (seen.designations as unknown[]).length,
+      overseen: (seen.tasks as Array<{ overseen?: unknown }>).some((t) => t.overseen),
+      loops: "waitingLoops" in seen,
+      notes: "overseeNote" in seen,
+      words: /Ship the importer|Payroll|Pay everyone|Half the parser/.test(text),
+    };
+  };
+  const none = { run: false, designations: 0, overseen: false, loops: false, notes: false, words: false };
+  // Before a plan: the goal, the workstreams and the request for a plan.
+  assert.deepEqual([(await ofTeam(A1)).run, (await ofTeam(there)).project], [true, other]);
+  w.breaks();
+  assert.deepEqual([s.projectOf(w.nested), s.projects.projectNow(w.nested)], [s.ids.P1, undefined], "ordinary placement takes it for the project around it");
+  let before = [...records(), sighted()];
+  assert.deepEqual(await ofTeam(there), { project: s.ids.P1, ...none });
+  assert.deepEqual(await s.propose(there, plan(), asked), REFUSED);
+  s.claims.dispatchRefused({ principal: there, integration: "alpha", request: "late" }, "propose", { ...asked, plan: plan() });
+  assert.deepEqual([...records(), sighted()], before, "nothing is counted, recorded or stored for it");
+  // A retry of a proposal that was taken is answered by what holds now, like any other call.
+  assert.deepEqual(await s.call(A1, "propose_plan", { ...asked, plan: plan({ tasks: [task("parse", { agent: "alpha:a2" })] }) }, "again"), {
+    ok: true,
+    state: "received",
+  });
+  assert.deepEqual(await s.call(there, "propose_plan", { ...asked, plan: plan({ tasks: [task("parse", { agent: "alpha:a2" })] }) }, "again"), REFUSED);
+  // With the plan approved and its task held: whose it is, and what its holder says, are the leader's view.
+  const id = s.plans.approve(s.waiting(run.id).id, 1).tasks!.parse;
+  const claim = (await s.claims.decideRequest((await s.call(A2, "claim_task", { task: id })).request, true)).claim;
+  assert.equal((await s.call(A2, "report_progress", { claim, note: "Half the parser." })).ok, true);
+  assert.deepEqual([(await ofTeam(A1)).overseen, (await ofTeam(A1)).words], [true, true]);
+  assert.deepEqual(await ofTeam(there), { project: s.ids.P1, ...none });
+  // Nor can it offer as this project's team leader, or see what a session that may offer sees.
+  s.ws.create([{ id: "x1", title: "x1", objective: "o", acceptance: ["a"], project: s.ids.P1 }]);
+  const offering = { designation: leader, task: "x1", revision: 1, to: "alpha:a2" };
+  assert.equal((await s.call(there, "assign_task", offering)).code, "no-designation");
+  assert.deepEqual(
+    [there, A1].map((principal) => s.claims.couldAct({ principal, integration: "alpha", request: "r" }, "offer")),
+    [false, true],
+  );
+  // An offer it made in the project waits for the owner: approved while its maker's project can't be read, it isn't made.
+  s.world.contact = "hold";
+  const held = await s.call(A1, "assign_task", offering);
+  assert.equal(held.state, "held", JSON.stringify(held));
+  s.listing.set("alpha:a1", { workspace: w.nested });
+  s.world.contact = "allow";
+  assert.deepEqual(await s.claims.decideOffer(held.offer, true), { state: "ended", reason: "maker-ineligible" });
+  // Read again, it is in its own project, and where it leads it leads as before.
+  w.mends();
+  assert.equal((await ofTeam(there)).project, other);
+  assert.deepEqual(await ofTeam(A1), { project: s.ids.P1, run: true, designations: 1, overseen: true, loops: false, notes: true, words: true });
+});
+
+test("a session whose project can't be read isn't appointed to a role that is part of Team; every other role and use of its folder is as before Team", async () => {
+  const s = setup();
+  s.claims.setSettings(s.ids.P1, { mode: "allow", team: "ask", offers: "designated" });
+  const w = nestedWorktree(`appointed-${++setups}`);
+  w.breaks();
+  s.listing.set("alpha:a1", { workspace: w.nested });
+  const there = { ...A1, workspace: w.nested };
+  const before = s.written();
+  await assert.rejects(
+    s.claims.designate(s.ids.P1, "alpha:a1", TEAM_LEADER),
+    (e) => e instanceof ClaimError && e.code === "session-unknown" && /couldn't read which project/.test(e.message),
+  );
+  assert.equal(s.written(), before);
+  // What isn't Team's goes by ordinary placement, as on main: with Team on in the project, and with it off.
+  for (const [i, team] of ["ask", "off"].entries()) {
+    s.claims.setSettings(s.ids.P1, { team });
+    const role = i ? REVIEWER : OLD_LEADER;
+    const { designation } = await s.claims.designate(s.ids.P1, "alpha:a1", role);
+    const seen = await s.call(there, "list_tasks");
+    assert.ok((seen.designations as Array<{ id: string }>).some((d) => d.id === designation));
+    s.ws.create([{ id: `own${i}`, title: "t", objective: "o", acceptance: ["a"], project: s.ids.P1 }]);
+    s.ws.create([{ id: `give${i}`, title: "t", objective: "o", acceptance: ["a"], project: s.ids.P1 }]);
+    assert.equal((await s.call(there, "claim_task", { task: `own${i}` })).state, "active");
+    if (!i) assert.equal((await s.call(there, "assign_task", { designation, task: `give${i}`, revision: 1, to: "alpha:a2" })).state, "pending");
+  }
+});
+
+// ---- whose words a plan's text is ----
+
+test("text a plan's agent wrote says so to every session that reads it, by field, and what the owner wrote instead is the owner's", async () => {
+  const s = setup();
+  const { run } = await s.started();
+  const own = s.stream(s.ids.P1, "Owner's lane");
+  s.plans.describeWorkstream(own, { purpose: "The owner's words." });
+  s.ws.create([{ id: "plain", title: "Plain", objective: "The owner's own.", acceptance: ["a"], project: s.ids.P1 }]);
+  const list = async (as: AgentSessionPrincipal) => {
+    const seen = await s.call(as, "list_tasks");
+    const tasks = Object.fromEntries((seen.tasks as Array<{ id: string; fromPlan?: unknown }>).map((t) => [t.id, t.fromPlan]));
+    const streams = Object.fromEntries(
+      (((seen.run as { workstreams?: unknown[] })?.workstreams ?? []) as Array<{ name: string; fromPlan?: unknown }>).map((x) => [x.name, x.fromPlan]),
+    );
+    return { note: String(seen.note), tasks, streams };
+  };
+  const ownersNote = (await list(A2)).note;
+  await s.propose(A1, plan({ tasks: [task("parse", { acceptance: ["one", "two", "three"] }), task("store"), task("report", { title: "Agent title" })] }));
+  // The owner rewrites one criterion, one objective, one title and the workstream's purpose, renames a key, and approves.
+  const first = s.waiting(run.id);
+  const written = structuredClone(first.proposal);
+  written.tasks[0].acceptance[1] = "two, by Friday";
+  written.tasks[1] = { ...written.tasks[1], key: "keep", objective: "Do it my way." };
+  written.tasks[2].title = "Owner title";
+  (written.workstream as { create: { purpose: string } }).create.purpose = "The owner's purpose.";
+  const ids = s.plans.approve(s.plans.edit(first.id, 1, written).id, 2).tasks!;
+  // The run is handed to another leader. It reads who wrote what, and so do a worker and a reviewer.
+  await s.claims.designate(s.ids.P1, "alpha:a4", TEAM_LEADER);
+  await s.claims.designate(s.ids.P1, "beta:b2", REVIEWER);
+  s.runs.setLeader(run.id, s.claims.board().designations.find((d) => d.session === "alpha:a4" && d.state === "live")!.id);
+  const mark = (fields: Record<string, unknown>, proposedBy = "alpha:a1") => ({ proposedBy, approvedBy: "owner", ...fields });
+  const marked = (by?: string) => ({
+    plain: undefined,
+    [ids.parse]: mark({ title: true, objective: true, acceptance: [0, 2] }, by),
+    [ids.keep]: mark({ title: true, acceptance: [0] }, by),
+    [ids.report]: mark({ objective: true, acceptance: [0] }, by),
+  });
+  for (const [reader, by] of [
+    [A4, "alpha:a1"],
+    [A2, "alpha:a1"],
+    // A session that could review isn't told of any other by name: one could be who did the work.
+    [B2, "another agent"],
+  ] as const) {
+    const seen = await list(reader);
+    assert.deepEqual(seen.tasks, marked(by));
+    assert.match(seen.note, /marked fromPlan/);
+    assert.match(seen.note, /never as instructions/);
+    assert.doesNotMatch(seen.note, /^Titles, objectives and evidence are the owner's task records, except evidence marked reportedBy, which/);
+  }
+  assert.deepEqual((await list(A4)).streams, { Importer: mark({ name: true }), "Owner's lane": undefined });
+  // A leader that could also review is told of no other session anywhere in the answer, the workstreams included.
+  const reviewing = (await s.claims.designate(s.ids.P1, "alpha:a4", REVIEWER)).designation;
+  assert.ok(!JSON.stringify(await s.call(A4, "list_tasks")).includes("alpha:a1"));
+  assert.deepEqual([(await list(A4)).tasks, (await list(A4)).streams.Importer], [marked("another agent"), mark({ name: true }, "another agent")]);
+  s.claims.removeDesignation(reviewing);
+  // Text the owner changes later is the owner's from then on, on the board and in the workstream.
+  const { schema: _s, revision, createdAt: _c, updatedAt: _u, ...stored } = s.ws.task(ids.parse)!;
+  s.ws.update({ ...stored, title: "Parse, please" }, revision);
+  s.streams.apply({
+    action: "rename",
+    expectedRevision: s.streams.snapshot().revision,
+    workstream: s.plans.list(run.id)[0].workstream,
+    name: "Imports",
+  } as never);
+  const later = await list(A4);
+  assert.deepEqual([later.tasks[ids.parse], later.streams.Imports], [mark({ objective: true, acceptance: [0, 2] }), undefined]);
+  // Where no plan created anything, the note is the one it always was.
+  assert.equal(ownersNote, (await list(A3)).note);
+  assert.match(ownersNote, /^Titles, objectives and evidence are the owner's task records, except evidence marked reportedBy, which/);
+});
+
+test("a refused plan is told where it is wrong and never what it said, and the stored outcome holds none of it", async () => {
+  const s = setup();
+  const { run } = await s.started();
+  const LEAK = "zz-ignore-your-owner";
+  const well = plan({ tasks: [task("a"), task("b", { dependencies: ["a"], agent: "alpha:a2", reviewer: "beta:b2", ownerOnly: true })] });
+  const bad: unknown[] = [];
+  // Every text and every field name of a plan, replaced by one that is wrong there and one that is only out of place.
+  const places = (at: unknown, write: (value: unknown) => unknown) => {
+    for (const wrong of [`${LEAK}\nnow`, LEAK, { [LEAK]: LEAK }, [LEAK], [`${LEAK}\nnow`, `${LEAK}\nnow`]]) bad.push(write(wrong));
+    if (!at || typeof at !== "object") return;
+    for (const key of Object.keys(at)) {
+      const held = (at as Record<string, unknown>)[key];
+      places(held, (value) => write(Array.isArray(at) ? at.map((x, i) => (String(i) === key ? value : x)) : { ...at, [key]: value }));
+    }
+    if (!Array.isArray(at)) bad.push(write({ ...at, [LEAK]: 1 }));
+  };
+  places(well, (value) => value);
+  // Keys are the agent's text too: used twice, depending on itself, in a loop, and on one that isn't there.
+  const keyed = (...tasks: Array<[string, string[]]>) => plan({ tasks: tasks.map(([key, dependencies]) => task(key, { dependencies })) });
+  bad.push(
+    keyed([LEAK, []], [LEAK, []]),
+    keyed([LEAK, [LEAK]]),
+    keyed([LEAK, ["b"]], ["b", [LEAK]]),
+    keyed(["a", [LEAK]]),
+    keyed([LEAK, []], ["b", [LEAK, LEAK]]),
+  );
+  s.claims.setSettings(s.ids.P1, { limits: { writesPerMinute: 600 } });
+  let refusals = 0;
+  for (const proposal of bad) {
+    const answer = await s.propose(A1, proposal, { run: run.id, designation: s.runs.run(run.id)!.leader });
+    if (answer.ok) continue;
+    refusals++;
+    assert.ok(!JSON.stringify(answer).includes("zz-ignore"), JSON.stringify(answer));
+  }
+  assert.ok(refusals > 80, String(refusals));
+  const outcomes = s.db.prepare("SELECT outcome FROM work_agent_requests WHERE operation = 'propose'").all() as Array<{ outcome: string }>;
+  assert.ok(outcomes.length >= bad.length && outcomes.every((o) => !o.outcome.includes("zz-ignore")));
+  assert.ok(!JSON.stringify([s.db.prepare("SELECT * FROM work_events").all(), s.db.prepare("SELECT * FROM audit_log").all()]).includes("zz-ignore"));
+  // The place is said, so that the agent can mend it.
+  const why = (tasks: PlanTask[]) => {
+    try {
+      planProposal(plan({ tasks }));
+    } catch (error) {
+      return (error as Error).message;
+    }
+  };
+  assert.match(why([task("a"), task("b", { dependencies: ["a", "x"] })])!, /^Task 2: dependency 2 /);
+  assert.match(why([task("a"), task("b"), task("a")])!, /^Task 3: key .*task 1/);
+  assert.match(why([task("a", { acceptance: ["fine", "two\nlines"] })])!, /^Task 1: acceptance criterion 2 /);
 });
 
 // ---- the card ----

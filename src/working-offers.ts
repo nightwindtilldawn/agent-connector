@@ -72,6 +72,8 @@ export interface OfferHost {
   task(id: string): TaskRecord | null;
   /** The project a folder is placed in now, read uncached. */
   projectOf(workspace: string | null): string | null;
+  /** Whether this designation can be used by a session in this folder now: one that is part of Team needs the folder's project told for certain. */
+  usableFrom(designation: string, workspace: string | null): boolean;
   /** Whether a session's access to Agent Connector holds now. */
   access(principal: AgentSessionPrincipal, integration: string): boolean;
   /** Ready (rule 4 of increment 2): open, every dependency done, no active claim. Refuses otherwise. */
@@ -577,6 +579,7 @@ export class WorkOffers {
       !leaderNow ||
       !h.access(leader.principal, o.maker_integration as string) ||
       h.projectOf(leaderNow.workspace) !== o.project ||
+      !h.usableFrom(o.designation as string, leaderNow.workspace) ||
       (designation.scope && h.scopeProject?.(leaderNow.workspace) !== o.project)
     )
       return "maker-ineligible";

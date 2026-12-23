@@ -163,6 +163,7 @@ function setup(
   const claims: WorkClaims = new WorkClaims(db, ws, {
     access,
     projectOf,
+    projectNow: (workspace) => projects.projectNow(workspace),
     sessionNow: async (p) => {
       const listed = await integrations.get(p.agent)?.sessions?.eligibility(p.sessionId);
       return listed && "ok" in listed && listed.ok ? { workspace: listed.session.workspace } : null;
