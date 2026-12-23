@@ -30,6 +30,7 @@ import { readFileSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { randomUUID } from "node:crypto";
 import { AuditLog } from "./audit.ts";
+import { gitProject } from "./git-project.ts";
 import { ProjectConsents, contactWrite } from "./project-consent.ts";
 import type { Db } from "../db.ts";
 
@@ -220,15 +221,28 @@ export class Projects {
 
   /**
    * The id of the project a folder is in now, for the Team rules (docs/adr/0007-team-coordination-loop.md): null when
-   * there is no folder or it is in no project, undefined when that couldn't be read. "Couldn't be read" is never "no
-   * project", nor the project around it: an unreadable or broken boundary (a linked worktree's .git file, or what it
-   * points to) answers undefined, where `place` looks further up. Read now: `place`'s short memory isn't used or changed.
-   * A caller must decide what undefined means for it, and not by treating it as null.
+   * there is no folder or it is in no project, undefined when that can't be told. That is never "no project", nor the
+   * project around it, nor one of its own: a folder that doesn't answer, or git files that can't be read or make no
+   * sense (src/messaging/git-project.ts), where `place` may name another. Read now: `place`'s short memory isn't used
+   * or changed. A caller must decide what undefined means for it, and not by treating it as null.
    */
   projectNow(folder: string | null): string | null | undefined {
     if (!folder) return null;
-    const placed = this.contactPlacement(folder);
-    return placed ? (placed.project?.id ?? null) : undefined;
+    try {
+      const workspace = this.canonical(folder);
+      if (!workspace) return undefined;
+      let registered: string | null = null;
+      for (const { root } of this.registered()) {
+        if (!within(workspace, root)) continue;
+        if (this.canonical(root) !== root) return undefined;
+        if (!registered || depth(root) > depth(registered)) registered = root;
+      }
+      // Nothing above the deepest registered folder can change the answer, so nothing there is read.
+      const git = gitProject(workspace, registered, { canonical: (p) => this.canonical(p), isDir: this.deps.isDir, read: this.deps.read });
+      return git && (!registered || depth(git.worktree) > depth(registered)) ? git.project : registered;
+    } catch {
+      return undefined;
+    }
   }
 
   /** Common metadata for an ordinary repository or a submodule with a gitdir file. */
