@@ -18,6 +18,7 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Added
 
+- **Team, milestone 6: wake-ups.** When a team run needs a session to act, Agent Connector sends that session one short fixed message telling it to call `list_tasks`. The message carries the wake-up's id and nothing else: no task text, no goal, no agent's words. It goes through the same journal, guards, limits and billing gate as any message and uses one turn of the run. It is sent at most once. An engine that stops mid-send leaves it uncertain, and the owner can dismiss it. Right before the handoff, after any wait for billing, everything that allowed it is checked again, so a run stopped or a leader removed in between isn't woken. A session is never opened or interrupted: a wake-up for a closed or busy session waits, and so does one for a session whose client is known not to have loaded the tools yet. A leader is woken for a plan, a decided plan, and a blocked, finished or stalled task; a worker for an offer and for requested changes; a named reviewer for a proposal. What a session has already read in `list_tasks` doesn't wake it again. The ledger moves to version 44. Team stays off by default, and with no run nothing is written. See [docs/team.md](docs/team.md).
 - **Team, milestone 5: assignment and completion.** An approved plan's tasks now move by themselves
   (`src/team-work.ts`, migration 43). A task that names a session is reserved for it. The engine offers
   it once, when it is Ready and the session has room, and `claim_task` accepts with no card. Only the
