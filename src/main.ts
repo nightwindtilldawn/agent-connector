@@ -251,6 +251,8 @@ const workClaims = new WorkClaims(db, workingState, {
   // For a review: whether the reviewer owns, or works for, a session that held the task, as the ledger's session
   // hierarchy records it now. The same record messaging reads (src/messaging/integrations/index.ts).
   related: (a, b) => (sameGrokConversation(a, b) ? "related" : hierarchy(a, b)),
+  // For a plan's card: the grants a session's next call would be decided under. Read when a card is asked for.
+  connections: (session) => grants.held(session),
   team: teamRuns,
   plans: teamPlans,
   onChange: () => engine.emit("change"),

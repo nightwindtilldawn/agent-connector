@@ -341,16 +341,27 @@ A second approval, an earlier revision, a different revision number and a stale 
 | Its agent declares the tool (`offeredTool`, the dispatcher's own) | `cannotActYet` when it isn't offered `claim_task` for work or `review_task` for a review |
 | Its access isn't revoked | `accessRevoked` |
 | Its agent lists it now | `listed` |
-| Its identity trust is enough for the tool | `trust`, as last observed, and `trustAt`, when that was |
+| Its identity trust is enough for the tool | `trust`, with `trustFrom` and `trustAt`: see below |
 | Its folder is in the project now | `inProject` |
-| Claims: room for one more claim, or for one more request where the claim waits for the owner | `cannotActYet`, in the refusal's own words |
+| Claims: room for one more claim, or for one more request where the claim waits for the owner. What has run out by now, or what the session's own next call would end first, isn't counted, and the card ends nothing itself | `cannotActYet`, in the refusal's own words |
 | Reviews: a designation it can use from where it is, for this part of the project | `reviewRole`: `usable`, `not-usable`, `unknown` or `none`. `reviewerDesignated` is true for `usable` only |
 | Reviews: separate enough from the session named to do the work | the notes below |
-| Reviews: whether the verdict would count under the project's review trust | `verdictWouldCount` |
+| Reviews: whether the verdict would count under the project's review trust | `verdictWouldCount`: what `review_task` would answer as `wouldCount` now, or null when that can't be told |
 
 What belongs to one call can't be known in advance, and the card's `notKnown` says so: that the call comes from that session, over a connection it holds then, and within the limit on task writes in a minute. A task waiting on a dependency can't be claimed until the dependency is done, whoever is named.
 
-`trust` is the latest of three records: the session's last task write, the last time it listed tasks under a designation, and the last time it listed tasks in a project with Team on, designated or not (`team_sightings`, one row for each session). Calls to other tools leave no record, so `trustAt` says how old the reading is. A record older than 90 days isn't read: housekeeping removes some of that age and keeps others, so an older, higher reading could otherwise come back. `trust` is then null. With Team off nothing is recorded.
+**Which identity the card goes by.** A call is decided by the connection it comes over (its grant), so the card reads the connections the session holds now:
+
+| The session | The card |
+|---|---|
+| Holds a connection | `trustFrom` is `connection`, `trust` is that connection's, and `trustAt` is when it was last checked. An older record counts for nothing. If the last call on record came at a higher trust, `trustNote` says so |
+| Holds connections at two trusts, or its last call on record is newer than every check of the ones it holds and came at another | `trust` is the lowest of them and `cannotTell` names them. `verdictWouldCount` is null if the answer differs between them |
+| Holds none | `trustFrom` is `record` and `trust` is that of its last call on record. `cannotTell` says that it isn't connected and is checked again when it connects |
+| Holds none and has no record | `trust`, `trustFrom`, `trustAt` and `verdictWouldCount` are null |
+
+A refusal that depends on the identity names it: "At routing identity it couldn't claim a task now." It stands in `cannotTell`, or in `cannotActYet` when the last call on record came at that identity.
+
+The last call on record is the latest of three: the session's last task write, the last time it listed tasks under a designation, and the last time it listed tasks in a project with Team on, designated or not (`team_sightings`, one row for each session). Calls to other tools leave no record. A record older than 90 days isn't read: housekeeping removes some of that age and keeps others, so an older, higher reading could otherwise come back. With Team off nothing is recorded.
 
 The card's notes don't block approval either:
 

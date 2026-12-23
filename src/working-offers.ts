@@ -211,12 +211,21 @@ export class WorkOffers {
 
   // ---- inside a transaction: what is due ----
 
+  private expired(o: OfferRow, at: number): boolean {
+    return at >= (o.state === "pending" ? (o.expires_at as number) : (o.held_until as number));
+  }
+
+  /** Whether an offer that is still open has run out by now, so that the next write ends it. A plain read. */
+  isDue(offer: string, at: number): boolean {
+    const o = this.get(offer);
+    return !!o && (o.state === "pending" || o.state === "held") && this.expired(o, at);
+  }
+
   /** What is due now: an offer past its fixed expiry, a held offer the owner didn't answer, an offer whose session's access is revoked. */
   settleDue(at: number) {
     for (const o of this.rows("SELECT * FROM work_offers WHERE state IN ('held', 'pending') ORDER BY created_at, id")) {
       const to = named(o.session);
-      const due = o.state === "pending" ? (o.expires_at as number) : (o.held_until as number);
-      if (at >= due) this.end(o, "expired", "expired", ENGINE, at);
+      if (this.expired(o, at)) this.end(o, "expired", "expired", ENGINE, at);
       else if (!to || !this.host.access(to.principal, o.integration)) this.end(o, "ended", "revoked", ENGINE, at);
     }
   }

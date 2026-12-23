@@ -14,7 +14,7 @@ import { Engine } from "../src/engine.ts";
 import { AgentAccess } from "../src/messaging/access.ts";
 import { handleAgentApi, listedTools, offeredTool } from "../src/messaging/agent-api.ts";
 import { AgentTools } from "../src/messaging/agent-tools.ts";
-import { Grants } from "../src/messaging/grants.ts";
+import { BindLimiter, Grants } from "../src/messaging/grants.ts";
 import { type AgentIntegration, Integrations } from "../src/messaging/integration.ts";
 import { peerTools } from "../src/messaging/integrations/grok-peer-frames.ts";
 import type { AgentSessionPrincipal, TrustLevel } from "../src/messaging/principal.ts";
@@ -118,7 +118,7 @@ let setups = 0;
  * is on in project one. `listing` says what a session's agent reports now; a session missing there is listed in its
  * own folder.
  */
-function setup(opts: { db?: Db; team?: boolean; related?: (a: string, b: string) => "none" | "related" | "unknown" } = {}) {
+function setup(opts: { db?: Db; team?: boolean; related?: (a: string, b: string) => "none" | "related" | "unknown"; behind?: number } = {}) {
   const db = opts.db ?? openDb(":memory:");
   const projects = new Projects(db);
   projects.register(P1);
@@ -127,7 +127,7 @@ function setup(opts: { db?: Db; team?: boolean; related?: (a: string, b: string)
   const ids = { P1: projectOf(P1)!, P2: projectOf(P2)! };
   assert.ok(ids.P1 && ids.P2 && ids.P1 !== ids.P2);
   const access = new AgentAccess(db);
-  const folders: Record<string, string> = { "alpha:a1": P1, "alpha:a2": P1, "alpha:a3": P2, "alpha:a4": P1, "beta:b2": P1, "gamma:g1": P1 };
+  const folders: Record<string, string> = { "alpha:a1": P1, "alpha:a2": P1, "alpha:a3": P2, "alpha:a4": P1, "alpha:a5": P1, "beta:b2": P1, "gamma:g1": P1 };
   const listing = new Map<string, SessionNow>();
   const sessionNow = async (p: AgentSessionPrincipal): Promise<SessionNow> => {
     const key = `${p.agent}:${p.sessionId}`;
@@ -149,8 +149,15 @@ function setup(opts: { db?: Db; team?: boolean; related?: (a: string, b: string)
   integrations.register({ id: "gamma", identity, tools: peerTools });
   const registry = new AgentTools();
   const ws = new WorkingState(db);
-  let now = 1_700_000_000_000;
-  const clock = () => ++now;
+  // The engine's clock: a count of its own, or, with `behind`, the real one running that much late until the test
+  // catches it up. The dispatcher and the grants it issues go by the real one.
+  let now = opts.behind === undefined ? 1_700_000_000_000 : 0;
+  let behind = opts.behind ?? 0;
+  const clock = () => {
+    now = opts.behind === undefined ? now + 1 : Math.max(now + 1, Date.now() - behind);
+    return now;
+  };
+  const grants = new Grants();
   let announced = 0;
   const runs: TeamRuns = new TeamRuns(db, { settings: (project) => claims.settings(project), clock });
   const streams = new Workstreams(db, { projects, sessions: () => "top", clock });
@@ -179,6 +186,8 @@ function setup(opts: { db?: Db; team?: boolean; related?: (a: string, b: string)
     contact: { check: () => "allow", hierarchy: () => "ok" },
     // The session hierarchy a review reads: nobody owns anybody, unless a test says otherwise.
     related: opts.related ?? (() => "none"),
+    // The connections a session holds now, as the engine reads them from its live grants.
+    connections: (session) => grants.held(session, opts.behind === undefined ? now : Date.now()),
     // `team: false` builds the claims as they were before Team: with no run and no plan to tell.
     ...(opts.team === false ? {} : { team: runs, plans }),
     clock,
@@ -247,6 +256,15 @@ function setup(opts: { db?: Db; team?: boolean; related?: (a: string, b: string)
     streams,
     plans,
     claims,
+    clock,
+    last: () => now,
+    /** Puts another proposal in a stored revision, as one written before a check of this version holds it. */
+    stored: (id: string, proposal: PlanProposal) => {
+      const { sql } = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = 'team_plans_fixed'").get() as { sql: string };
+      db.exec("DROP TRIGGER team_plans_fixed");
+      db.prepare("UPDATE team_plans SET proposal = ? WHERE id = ?").run(JSON.stringify(proposal), id);
+      db.exec(sql);
+    },
     tools,
     call,
     propose,
@@ -258,8 +276,13 @@ function setup(opts: { db?: Db; team?: boolean; related?: (a: string, b: string)
     waiting,
     world,
     projectOf,
+    projects,
+    grants,
+    registry,
+    sessionNow,
     tick: (ms: number) => {
-      now += ms;
+      if (opts.behind === undefined) now += ms;
+      else behind -= ms;
     },
     announced: () => announced,
   };
@@ -313,6 +336,15 @@ test("a plan is plan/1: one workstream, 1 to 20 tasks with unique keys, 1 to 20 
   refused({ ...plan(), tasks: [task("a", { agent: "not a session" })] }, /names a session/);
   refused({ ...plan(), tasks: [task("a", { reviewer: "alpha" })] }, /names a session/);
   refused({ ...plan(), tasks: [{ ...task("a"), ownerOnly: "yes" }] }, /ownerOnly is true/);
+  // Half of a surrogate pair is no character: storage would keep another text than the owner was shown.
+  const broken = "a\ud800b";
+  refused({ ...plan(), workstream: { existing: broken } }, /workstream's id/);
+  refused({ ...plan(), workstream: { create: { name: broken } } }, /name must be one line of plain text/);
+  refused({ ...plan(), workstream: { create: { name: "n", purpose: broken } } }, /purpose must be one line of plain text/);
+  refused({ ...plan(), tasks: [task("a", { title: broken })] }, /title must be one line of plain text/);
+  refused({ ...plan(), tasks: [task("a", { objective: `Line one.\n${broken}` })] }, /objective must be plain text/);
+  refused({ ...plan(), tasks: [task("a", { acceptance: ["works", broken] })] }, /criterion must be one line of plain text/);
+  assert.equal(planProposal(plan({ tasks: [task("a", { title: "Ship \u{1f680}" })] })).tasks[0].title, "Ship \u{1f680}");
   // Twenty tasks at their own limits are more than a plan may hold.
   const big = Array.from({ length: 20 }, (_, i) =>
     task(`t${i}`, { objective: "x".repeat(2000), acceptance: Array.from({ length: 20 }, () => "y".repeat(300)) }),
@@ -797,6 +829,10 @@ test("the leader reads its run's goal and its own project's workstreams with the
     "invalid",
   );
   assert.equal(
+    code(() => s.plans.describeWorkstream(visible, { purpose: "half \udc00 a pair" })),
+    "invalid",
+  );
+  assert.equal(
     code(() => s.plans.describeWorkstream("nope", { purpose: "p" })),
     "unknown",
   );
@@ -1098,10 +1134,14 @@ test("the card's conflicts are the create's own refusals: a plan the card calls 
   for (let i = 0; i < WORKSTREAM_LIMITS.workstreams; i++) full.stream(full.ids.P1, `Lane ${i}`);
   assert.deepEqual(await full.propose(A1), { ok: true, state: "received" });
   assert.deepEqual(await both(full, first.run.id), ["workstream-refused"]);
-  // A name the owner's create doesn't store as written.
+  // A name the owner's create doesn't store as written. A proposal with one is refused; one stored before it was
+  // (or written by anything else) still meets the create's own refusal on the card and at approval.
   const odd = setup();
   const second = await odd.started();
-  assert.deepEqual(await odd.propose(A1, plan({ workstream: { create: { name: "Half \ud800", purpose: "" } } })), { ok: true, state: "received" });
+  const half = plan({ workstream: { create: { name: "Half \ud800", purpose: "" } } });
+  assert.equal((await odd.propose(A1, half)).code, "invalid");
+  assert.deepEqual(await odd.propose(A1), { ok: true, state: "received" });
+  odd.stored(odd.waiting(second.run.id).id, half);
   assert.deepEqual(await both(odd, second.run.id), ["workstream-refused"]);
   // A board with no room for all of the plan's tasks, and then with room for exactly them.
   const board = setup();
@@ -1729,6 +1769,340 @@ test("a trust reading housekeeping has removed never brings back an older, highe
   const now = await a2();
   assert.deepEqual([now.trust, now.trustAt, now.verdictWouldCount], [null, null, null]);
   assert.ok(now.cannotTell.some((why) => /90 days/.test(why)));
+});
+
+/**
+ * Relays of alpha and beta over the agent API's own handler: a session binds at the identity its evidence gives it
+ * then, and each of its calls is let through, placed and refused by the dispatcher, under a grant it issued.
+ */
+function relays(s: ReturnType<typeof setup>) {
+  const evidence = new Map<string, TrustLevel>();
+  const integrations = new Integrations();
+  for (const id of ["alpha", "beta"])
+    integrations.register({
+      id,
+      tools: WORKING_STATE_TOOLS,
+      identity: {
+        resolve: (c: { envSessionId: string; meta: { relay: string } }) => ({
+          ok: true,
+          principal: who(id, c.envSessionId, P1, evidence.get(`${id}:${c.envSessionId}@${c.meta.relay}`)),
+        }),
+        stillMatches: () => true,
+        grantContextKey: (c: { envSessionId: string }) => c.envSessionId,
+      },
+      sessions: {
+        list: () => [],
+        eligibility: async (sessionId: string) => {
+          const seen = await s.sessionNow({ agent: id, sessionId } as AgentSessionPrincipal);
+          if (seen && "unavailable" in seen) return { ok: false, unavailable: true, reason: "Not now." };
+          return seen ? { ok: true, session: { agent: id, sessionId, title: null, workspace: seen.workspace } } : { ok: false, reason: "Not listed." };
+        },
+      },
+    } as never);
+  const held = new Map<string, string>();
+  let calls = 0;
+  const ask = async (session: string, relay: string, path: string, args: Record<string, unknown>, token = "") => {
+    const [integration, envSessionId] = session.split(":");
+    let answer: { status: number; body: Record<string, unknown> } | undefined;
+    await handleAgentApi(
+      { headers: { "x-agent-key": "k", "x-agent-grants": token }, socket: { destroyed: false } } as never,
+      { setHeader: () => {}, once: () => {}, destroyed: false } as never,
+      path,
+      "POST",
+      {
+        integrations,
+        grants: s.grants,
+        access: s.access,
+        projects: s.projects,
+        tools: s.registry,
+        bindLimiter: new BindLimiter(),
+        agentKey: () => "k",
+        readBody: async () => ({ integration, relayId: relay, envSessionId, meta: { relay }, idempotencyKey: `call-${++calls}`, arguments: args }),
+        json: (_res: unknown, status: number, body: Record<string, unknown>) => {
+          answer = { status, body };
+        },
+      } as never,
+    );
+    return answer!;
+  };
+  /** The session connects over this relay at this identity. False when the dispatcher refuses it. */
+  const bind = async (session: string, relay: string, trust: TrustLevel) => {
+    // The engine's clock steps once for each reading, so it can be a moment ahead: this connection comes after it.
+    while (Date.now() <= s.last()) await new Promise((r) => setTimeout(r, 1));
+    evidence.set(`${session}@${relay}`, trust);
+    const answer = await ask(session, relay, "/api/v1/agent/bind", {});
+    if (answer.status !== 200) return false;
+    held.set(`${session}@${relay}`, String(answer.body.grant));
+    return true;
+  };
+  /** One call over this relay, as it is answered: the tool's own answer, or the dispatcher's refusal. */
+  const call = async (session: string, relay: string, name: string, args: Record<string, unknown> = {}): Promise<Record<string, unknown>> => {
+    const answer = await ask(session, relay, `/api/v1/agent/tools/${name}`, args, held.get(`${session}@${relay}`));
+    return answer.status === 200 ? (answer.body.result as Record<string, unknown>) : { ok: false, code: `http-${answer.status}`, refused: answer.body.error };
+  };
+  return { bind, call };
+}
+
+/** The worker's claim of a task, approved by the owner where the project asks, and its work proposed: the proposal's id. */
+async function proposedWork(s: ReturnType<typeof setup>, call: (name: string, args: Record<string, unknown>) => Promise<Record<string, unknown>>, id: string) {
+  const claimed = await call("claim_task", { task: id });
+  assert.equal(claimed.ok, true, JSON.stringify(claimed));
+  const claim = claimed.claim ?? (await s.claims.decideRequest(claimed.request, true)).claim;
+  const revision = s.ws.task(id)!.revision;
+  const proposed = await call("report_progress", {
+    claim,
+    proposal: { revision, evidence: [{ label: "PR", ref: "#1" }], report: { revision, criteria: [{ index: 0, status: "met", evidence: [0] }] } },
+  });
+  assert.equal(proposed.ok, true, JSON.stringify(proposed));
+  return proposed.proposal as string;
+}
+
+test("whether a named reviewer's verdict would count is what review_task says now, by the connection it holds, never by an older listing", async () => {
+  const s = setup({ behind: 0 });
+  const { run } = await s.started();
+  const designation = (await s.claims.designate(s.ids.P1, "beta:b2", REVIEWER)).designation;
+  await s.propose(A1, plan({ tasks: [task("parse", { agent: "alpha:a5", reviewer: "beta:b2" })] }));
+  const waiting = s.waiting(run.id);
+  const b2 = async () => (await s.plans.card(waiting.id)).sessions.find((f) => f.session === "beta:b2")!;
+  const { bind, call } = relays(s);
+  await bind("beta:b2", "one", "corroborated");
+  assert.equal((await call("beta:b2", "one", "list_tasks")).project, s.ids.P1);
+  let f = await b2();
+  assert.deepEqual([f.trust, f.verdictWouldCount, f.cannotTell], ["corroborated", true, []]);
+  assert.deepEqual([f.trustFrom, f.trustNote], ["connection", null]);
+  // It connects again and its identity is only asserted now. It has made no task call since, so the ledger still holds
+  // the listing from before. Its next call is decided by the connection it holds.
+  await bind("beta:b2", "one", "routing");
+  f = await b2();
+  assert.deepEqual([f.trust, f.verdictWouldCount, f.trustFrom, f.cannotTell], ["routing", false, "connection", []]);
+  assert.match(f.trustNote!, /last call on record came at corroborated identity.*now is at routing/);
+  // Two connections at two identities: which one the call comes over isn't known, so neither answer is given.
+  await bind("beta:b2", "two", "corroborated");
+  f = await b2();
+  assert.deepEqual([f.trust, f.trustFrom, f.verdictWouldCount], ["routing", "connection", null]);
+  assert.ok(f.cannotTell.some((why) => /routing and corroborated/.test(why)));
+  const mixed = f;
+  // None: what is left is the last call on record, and the card says that is what it goes by.
+  s.grants.revokeSession("beta:b2");
+  f = await b2();
+  assert.deepEqual([f.trust, f.trustFrom, f.verdictWouldCount], ["corroborated", "record", true]);
+  assert.ok(f.cannotTell.some((why) => /isn't connected now/.test(why) && /corroborated/.test(why)));
+  // What the review itself answers over each connection, once the plan is approved and the work proposed.
+  await bind("alpha:a5", "one", "corroborated");
+  const id = s.plans.approve(waiting.id, 1).tasks!.parse;
+  const proposal = await proposedWork(s, (name, args) => call("alpha:a5", "one", name, args), id);
+  await bind("beta:b2", "one", "routing");
+  const taken = await call("beta:b2", "one", "review_task", { designation, proposal });
+  assert.deepEqual([taken.ok, taken.wouldCount], [true, false]);
+  assert.equal(mixed.verdictWouldCount, null);
+});
+
+test("a call on record newer than every check of the connections held is weighed too, and one that is older isn't", async () => {
+  const s = setup();
+  const { run } = await s.started();
+  await s.claims.designate(s.ids.P1, "beta:b2", REVIEWER);
+  await s.propose(A1, plan({ tasks: [task("parse", { agent: "alpha:a5", reviewer: "beta:b2" })] }));
+  const b2 = async () => {
+    const f = (await s.plans.card(s.waiting(run.id).id)).sessions.find((x) => x.session === "beta:b2")!;
+    return [f.trust, f.verdictWouldCount];
+  };
+  const connect = (relay: string, trust: TrustLevel) => s.grants.issue("beta", relay, "b2", { ...B2, trust }, undefined, s.clock());
+  await s.call({ ...B2, trust: "routing" }, "list_tasks");
+  connect("one", "corroborated");
+  assert.deepEqual(await b2(), ["corroborated", true], "the listing at routing trust was before this connection was checked");
+  // A later call at routing trust came over a connection that is gone: the next one may come the same way.
+  await s.call({ ...B2, trust: "routing" }, "list_tasks");
+  assert.deepEqual(await b2(), ["routing", null]);
+  // Its connection is checked again after that.
+  connect("one", "corroborated");
+  assert.deepEqual(await b2(), ["corroborated", true]);
+  // A connection that ran out is none.
+  s.tick(11 * 60_000);
+  assert.deepEqual(await b2(), ["routing", false]);
+});
+
+test("the card leaves out claims and requests that have run out, as claim_task does, and writes nothing to do so", async () => {
+  const s = setup();
+  const { run } = await s.started();
+  s.ws.create(["x1", "x2", "x3"].map((id) => ({ id, title: id, objective: "o", acceptance: ["a"], project: s.ids.P1 })));
+  s.claims.setSettings(s.ids.P1, { mode: "allow", limits: { claimsPerSession: 1, pendingRequestsPerSession: 1 } });
+  await s.propose(A1, plan({ tasks: [task("parse", { agent: "alpha:a2" }), task("store", { agent: "alpha:a4" })] }));
+  const waiting = s.waiting(run.id);
+  const against = async (session: string) => (await s.plans.card(waiting.id)).sessions.find((f) => f.session === session)!.cannotActYet;
+  // a2 holds its one claim, and a4, at routing trust, its one request.
+  assert.equal((await s.call(A2, "claim_task", { task: "x1" })).state, "active");
+  assert.equal((await s.call({ ...A4, trust: "routing" }, "claim_task", { task: "x2" })).state, "pending-approval");
+  assert.deepEqual([(await against("alpha:a2")).length, (await against("alpha:a4")).length], [1, 1]);
+  // Seen at routing trust, a2 has lost a claim it got for being corroborated: its next call ends that claim first.
+  await s.call({ ...A2, trust: "routing" }, "list_tasks");
+  assert.deepEqual(await against("alpha:a2"), []);
+  await s.call(A2, "list_tasks");
+  assert.equal((await against("alpha:a2")).length, 1);
+  // A day later both have run out, and nothing has settled them yet.
+  s.tick(25 * 60 * 60_000);
+  const before = JSON.stringify([s.written(), s.db.prepare("SELECT * FROM work_claim_requests").all(), s.db.prepare("SELECT * FROM work_events").all()]);
+  assert.deepEqual([await against("alpha:a2"), await against("alpha:a4")], [[], []]);
+  assert.equal(JSON.stringify([s.written(), s.db.prepare("SELECT * FROM work_claim_requests").all(), s.db.prepare("SELECT * FROM work_events").all()]), before);
+  assert.equal(s.count("SELECT count(*) AS n FROM work_claims WHERE state = 'active'"), 1);
+  const ids = s.plans.approve(waiting.id, 1).tasks!;
+  assert.equal((await s.call(A2, "claim_task", { task: ids.parse })).state, "active");
+  assert.equal((await s.call({ ...A4, trust: "routing" }, "claim_task", { task: ids.store })).state, "pending-approval");
+});
+
+test("a request the session's next write would end with its offer, or with a replaced folder, isn't counted against it either", async () => {
+  const s = setup();
+  const { run } = await s.started();
+  const lane = s.stream(s.ids.P1, "Lane");
+  s.ws.create(["x1", "x2"].map((id) => ({ id, title: id, objective: "o", acceptance: ["a"], project: s.ids.P1 })));
+  s.claims.setSettings(s.ids.P1, { limits: { pendingRequestsPerSession: 1, offerExpiresAfterMs: 60_000 } });
+  await s.propose(A1, plan({ tasks: [task("parse", { agent: "alpha:a2" }), task("store", { agent: "alpha:a4" })] }));
+  const waiting = s.waiting(run.id);
+  const against = async (session: string) => (await s.plans.card(waiting.id)).sessions.find((f) => f.session === session)!.cannotActYet.length;
+  const pending = () => s.count("SELECT count(*) AS n FROM work_claim_requests WHERE state = 'pending'");
+  // a2 asked for a task under an offer the owner made to it; a4 for one delegated in the project's folder.
+  const { offer } = await s.claims.offer("x1", s.ws.task("x1")!.revision, "alpha:a2");
+  assert.equal((await s.call(A2, "claim_task", { task: "x1", offer })).state, "pending-approval");
+  s.ws.transaction(() => s.claims.delegateWithin("x2", lane, IDENTITY, s.clock()));
+  assert.equal((await s.call(A4, "claim_task", { task: "x2" })).state, "pending-approval");
+  assert.deepEqual([await against("alpha:a2"), await against("alpha:a4")], [1, 1]);
+  s.tick(61_000);
+  s.world.identity = "another-root";
+  assert.deepEqual([await against("alpha:a2"), await against("alpha:a4"), pending()], [0, 0, 2]);
+  const ids = s.plans.approve(waiting.id, 1).tasks!;
+  assert.equal((await s.call(A2, "claim_task", { task: ids.parse })).state, "pending-approval");
+  assert.equal((await s.call(A4, "claim_task", { task: ids.store })).state, "pending-approval");
+});
+
+/** A repeatable source of choices, for generated plans. */
+function choices(seed: number) {
+  let a = seed * 0x9e3779b1;
+  const next = () => {
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 2 ** 32;
+  };
+  return { pick: <T>(...of: T[]): T => of[Math.floor(next() * of.length)], chance: (p: number) => next() < p };
+}
+
+test("what the card says of each named session is what claim_task and review_task then do, over generated plans, connections and histories", async () => {
+  const DAY = 24 * 60 * 60_000;
+  const levels: TrustLevel[] = ["routing", "corroborated"];
+  const met = {
+    claimed: 0,
+    claimRefused: 0,
+    claimDepends: 0,
+    reviewed: 0,
+    reviewRefused: 0,
+    counts: 0,
+    countsNot: 0,
+    countsDepends: 0,
+    onRecord: 0,
+    scoped: 0,
+  };
+  for (let seed = 1; seed <= 160; seed++) {
+    const { pick, chance } = choices(seed);
+    const relation = chance(0.85) ? "none" : pick<"related" | "unknown">("related", "unknown");
+    const s = setup({ behind: 10 * DAY, related: () => relation });
+    const limits = { claimsPerSession: 1, pendingRequestsPerSession: 1, writesPerMinute: 600 };
+    s.claims.setSettings(s.ids.P1, {
+      mode: "ask",
+      team: "ask",
+      limits,
+      reviewTrust: pick("routing", "corroborated"),
+      reviewSeparation: pick("session", "session", "integration"),
+    });
+    // A run for the whole project, or for one workstream: then its tasks and the designations stand on its folder.
+    const scoped = chance(0.4);
+    const id = s.stream(s.ids.P1, "Lane");
+    const part = scoped ? { scope: id, verify: () => IDENTITY } : undefined;
+    const run = s.runs.start(s.ids.P1, { goal: "Go.", leader: (await s.claims.designate(s.ids.P1, "alpha:a1", TEAM_LEADER, part)).designation });
+    s.ws.create(Array.from({ length: 2 }, (_, i) => ({ id: `x${i}`, title: `x${i}`, objective: "o", acceptance: ["a"], project: s.ids.P1 })));
+    const { bind, call } = relays(s);
+    const [worker, reviewer] = ["alpha:a2", pick("beta:b2", "beta:b2", "alpha:a4")];
+    const principal = (session: string, trust: TrustLevel) => who(session.split(":")[0], session.split(":")[1], P1, trust);
+    const designation = chance(0.85) ? (await s.claims.designate(s.ids.P1, reviewer, REVIEWER, part)).designation : "none";
+    // What each did before: ten days ago, and lately. The worker may hold a claim or a request from either time.
+    for (const [x, lately] of [false, true].entries()) {
+      if (lately) s.tick(10 * DAY);
+      for (const session of [worker, reviewer])
+        for (let i = pick(0, 1, 2); i > 0; i--) {
+          const as = principal(session, pick(...levels));
+          if (chance(0.5)) await s.call(as, "list_tasks");
+          else await s.call(as, "claim_task", { task: "none" });
+        }
+      const holds = pick("nothing", "nothing", "claim", "approved claim", "request");
+      if (holds === "nothing") continue;
+      s.claims.setSettings(s.ids.P1, { mode: holds === "claim" ? "allow" : "ask" });
+      const got = await s.call(principal(worker, holds === "claim" ? "corroborated" : pick(...levels)), "claim_task", { task: `x${x}` });
+      if (holds === "approved claim" && got.request) await s.claims.decideRequest(got.request, true);
+    }
+    s.claims.setSettings(s.ids.P1, { mode: pick("ask", "allow", "allow") });
+    // How each is connected now, before its agent stops listing it, or moves it, or the owner ends its access.
+    const over = new Map<string, Map<string, TrustLevel>>();
+    for (const session of [worker, reviewer]) {
+      const held = new Map(pick<string[]>([], ["one"], ["one", "two"]).map((relay) => [relay, pick(...levels)]));
+      for (const [relay, trust] of held) assert.equal(await bind(session, relay, trust), true);
+      over.set(session, held);
+      const now = chance(0.75) ? "own" : pick<SessionNow>({ workspace: P1_SUB }, { workspace: P2 }, null, { unavailable: true });
+      if (now !== "own") s.listing.set(session, now);
+      if (chance(0.06)) s.access.revoke({ kind: "session", agent: session.split(":")[0], sessionId: session.split(":")[1] });
+    }
+    // Strict placement, which a designation for one workstream needs, can refuse a folder the project has.
+    s.world.strict = (workspace) => (workspace === P1_SUB ? null : s.projectOf(workspace));
+    await bind("alpha:a5", "one", "corroborated");
+    await s.propose(
+      A1,
+      plan({ ...(scoped && { workstream: { existing: id } }), tasks: [task("parse", { agent: worker }), task("store", { agent: "alpha:a5", reviewer })] }),
+    );
+    const card = await s.plans.card(s.waiting(run.id).id);
+    assert.equal(card.approvable, true, JSON.stringify(card.conflicts));
+    const ids = s.plans.approve(card.plan.id, 1).tasks!;
+    /** The session's next call: over a connection it holds, or over a new one at whatever identity it then has. */
+    const next = async (session: string, name: string, args: Record<string, unknown>) => {
+      const held = [...over.get(session)!];
+      const [relay, came] = held.length ? pick(...held) : (["new", pick(...levels)] as const);
+      const bound = held.length > 0 || (await bind(session, relay, came));
+      const answer = bound ? await call(session, relay, name, args) : { ok: false, code: "bind" };
+      const f = card.sessions.find((x) => x.session === session)!;
+      const detail = `seed ${seed}, ${came}: ${JSON.stringify({ f, answer })}`;
+      // Everything the card holds against a call at that identity, and nothing it only holds against another one.
+      const against = [
+        ...f.cannotActYet.filter((why) => !/^At \w+ identity/.test(why)),
+        ...[...f.cannotActYet, ...f.cannotTell].filter((why) => why.startsWith(`At ${came} identity`)),
+      ];
+      assert.equal(answer.ok, against.length === 0, detail);
+      // What it goes by is one of the connections, or a record of a call that is over, and it says so.
+      assert.equal(f.trustFrom === "connection", held.length > 0, detail);
+      if (!held.length)
+        assert.ok(
+          f.cannotTell.some((why) => /isn't connected now/.test(why)),
+          detail,
+        );
+      if (new Set(held.map(([, trust]) => trust)).size === 1) assert.equal(f.trust, came, detail);
+      if (f.trustFrom === "record") met.onRecord++;
+      return { f, came, answer, against, detail };
+    };
+    const claimed = await next(worker, "claim_task", { task: ids.parse });
+    const words = claimed.against.length === 1 ? /claim_task would answer: (.*)$/.exec(claimed.against[0]) : null;
+    if (words && (claimed.f.trustFrom !== "record" || claimed.f.trust === claimed.came)) assert.equal(claimed.answer.refused, words[1], claimed.detail);
+    if (claimed.f.cannotTell.some((why) => why.startsWith("At "))) met.claimDepends++;
+    met[claimed.answer.ok ? "claimed" : "claimRefused"]++;
+    const proposal = await proposedWork(s, (name, args) => call("alpha:a5", "one", name, args), ids.store);
+    const reviewed = await next(reviewer, "review_task", { designation, proposal });
+    met[reviewed.answer.ok ? "reviewed" : "reviewRefused"]++;
+    if (!reviewed.answer.ok) continue;
+    if (scoped) met.scoped++;
+    const { f, came, answer, detail } = reviewed;
+    // A session with no connection may come at another identity than its last call did: only that answer is open.
+    if (f.verdictWouldCount === null) met.countsDepends++;
+    else if (f.trustFrom === "connection" || f.trust === came) {
+      assert.equal(answer.wouldCount, f.verdictWouldCount, detail);
+      met[f.verdictWouldCount ? "counts" : "countsNot"]++;
+    }
+  }
+  // Every outcome was met, so the comparison isn't an empty one.
+  for (const [outcome, n] of Object.entries(met)) assert.ok(n >= 5, `${outcome}: ${n} of ${JSON.stringify(met)}`);
 });
 
 test("the card holds each named reviewer to the review's own separation rule, and says what the review itself would refuse", async () => {

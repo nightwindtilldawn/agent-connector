@@ -68,7 +68,10 @@ function words(value: unknown, field: string, max: number, { line = true, empty 
   const trimmed = value.trim();
   if (!trimmed && !empty) throw invalid(`${field} is required.`);
   if (trimmed.length > max) throw invalid(`${field} is longer than ${max} characters.`);
-  if (line ? hasControl(trimmed) : trimmed.includes("\0")) throw invalid(`${field} must be ${line ? "one line of plain text" : "plain text"}.`);
+  // Not half of a surrogate pair either, as a workstream's name may not (src/workstreams.ts): storage would keep
+  // another text than the owner was shown and approved.
+  if ((line ? hasControl(trimmed) : trimmed.includes("\0")) || !trimmed.isWellFormed())
+    throw invalid(`${field} must be ${line ? "one line of plain text" : "plain text"}.`);
   return trimmed;
 }
 
@@ -99,7 +102,7 @@ export function planProposal(raw: unknown): PlanProposal {
   if ((w.existing === undefined) === (w.create === undefined)) throw invalid("workstream names one existing workstream by id, or one to create, not both.");
   let workstream: PlanProposal["workstream"];
   if (w.existing !== undefined) {
-    if (typeof w.existing !== "string" || !w.existing || w.existing.length > 64 || hasControl(w.existing))
+    if (typeof w.existing !== "string" || !w.existing || w.existing.length > 64 || hasControl(w.existing) || !w.existing.isWellFormed())
       throw invalid("workstream.existing is a workstream's id, as list_tasks shows it.");
     workstream = { existing: w.existing };
   } else {
@@ -255,10 +258,18 @@ export interface PlanSessionFacts {
   /** Whether its folder is placed in the run's project now; null when it isn't listed or couldn't be told. */
   inProject: boolean | null;
   accessRevoked: boolean;
-  /** Its identity trust when the ledger last recorded a call of its, or null: none in the time such records are kept (90 days). */
+  /**
+   * The identity trust its next call would be decided at, as far as it can be told: that of the connection it holds
+   * now, or, with none, that of its last call on record. The lowest, where `cannotTell` says it could be one of
+   * several. Null when it has no connection and no call on record in the time such records are kept (90 days).
+   */
   trust: TrustLevel | null;
-  /** When that was: how old the reading is. A call the ledger keeps no record of may have come since. */
+  /** When `trust` was read: when that connection was last checked, or when that call came. */
   trustAt: number | null;
+  /** What `trust` was read from. A `record` is what is known of a call that is over: the next one can come at another. */
+  trustFrom: "connection" | "record" | null;
+  /** In the owner's words: that the connection it holds now is weaker evidence than its last call on record. Else null. */
+  trustNote: string | null;
   /**
    * Its designation to review in the plan's part of the project, by the check review_task makes: one it could use from
    * where it is now, one it holds and couldn't use, one that couldn't be checked now, or none.
@@ -266,7 +277,10 @@ export interface PlanSessionFacts {
   reviewRole: "usable" | "not-usable" | "unknown" | "none";
   /** Whether `reviewRole` is usable. */
   reviewerDesignated: boolean;
-  /** Whether a verdict given at that trust would count under the project's review trust now; null when its trust was never seen. */
+  /**
+   * Whether a verdict given at `trust` would count under the project's review trust now, as review_task says it. Null
+   * when no trust is known, or when its next call could come at another for which the answer differs.
+   */
   verdictWouldCount: boolean | null;
   /**
    * In the owner's words: why it couldn't act on the plan yet. Empty when nothing is known against it. That includes
@@ -275,6 +289,33 @@ export interface PlanSessionFacts {
   cannotActYet: string[];
   /** In the owner's words: what the card couldn't tell of it that would matter. See also the card's `notKnown`. */
   cannotTell: string[];
+}
+
+/** An identity trust a session was seen at, and when. */
+export interface SeenIdentity {
+  trust: TrustLevel;
+  at: number;
+}
+
+export interface SeenIdentities {
+  connections: readonly SeenIdentity[];
+  record: SeenIdentity | null;
+}
+
+/** The identities a call can come at when nothing says which: every check a named session meets asks for one of these. */
+const ANY_TRUST: readonly TrustLevel[] = ["routing", "corroborated"];
+
+/**
+ * The identities a session's next call could be decided at, lowest first, one entry for each. A call is decided by the
+ * connection it comes over, so those it holds now are the answer, and the ledger's record of an earlier call isn't:
+ * unless that call is newer than every check of them, and so came over a connection that is gone. With no connection,
+ * the record is all there is.
+ */
+function identitiesOf({ connections, record }: SeenIdentities): Array<SeenIdentity & { from: "connection" | "record" }> {
+  const found = new Map<TrustLevel, SeenIdentity & { from: "connection" | "record" }>();
+  for (const c of connections) if ((found.get(c.trust)?.at ?? 0) < c.at) found.set(c.trust, { trust: c.trust, at: c.at, from: "connection" });
+  if (record && !found.has(record.trust) && connections.every((c) => record.at > c.at)) found.set(record.trust, { ...record, from: "record" });
+  return [...found.values()].sort((a, b) => (meetsTrust(a.trust, b.trust) ? 1 : -1));
 }
 
 /** What no card can say in advance, in the owner's words: the checks that belong to each call when it is made. */
@@ -287,26 +328,24 @@ export const PLAN_CARD_NOT_KNOWN =
  * grants.
  */
 export interface PlanReviewReadings {
-  /** Each session's identity trust at the latest observation the ledger holds of it, and when. One with none within their retention is left out. */
-  observed(sessions: readonly string[]): Map<string, { trust: TrustLevel; at: number }>;
+  /**
+   * What is known of the identity each session's next call would be decided at: the connections it holds now, each
+   * with when it was last checked, and the latest call the ledger holds of it, if any within the records' retention.
+   */
+  observed(sessions: readonly string[]): Map<string, SeenIdentities>;
   /** Whether a verdict given at that trust counts toward a required review under the project's settings. */
   counts(trust: TrustLevel, settings: ProjectWorkSettings): boolean;
   /**
-   * What claim_task would refuse this session any claim with now, for the claims and requests it has already, or null.
-   * `unsure` is a refusal that depends on its trust, when that was never seen.
+   * What claim_task would refuse this session any claim with now, in a call at that trust, for the claims and
+   * requests it has already, or null. Those that call would end first don't count.
    */
-  claiming(session: string, settings: ProjectWorkSettings, trust: TrustLevel | null): { refused: string | null; unsure: string | null };
+  claiming(session: string, settings: ProjectWorkSettings, trust: TrustLevel): string | null;
   /**
-   * The session's designation to review tasks in this part of the project, as review_task reads it for a call from the
-   * folder the principal names, which is placed in the project `placed`: usable, held and not usable, or none.
+   * The session's designation to review tasks in this part of the project, as review_task reads it for a call at that
+   * trust from the folder the principal names, which is placed in the project `placed`: usable, held and not usable,
+   * or none.
    */
-  reviewing(
-    principal: AgentSessionPrincipal,
-    trust: TrustLevel | null,
-    placed: string | null,
-    project: string,
-    scope: string,
-  ): "usable" | "not-usable" | "none";
+  reviewing(principal: AgentSessionPrincipal, trust: TrustLevel, placed: string | null, project: string, scope: string): "usable" | "not-usable" | "none";
   /** Why the tasks of a plan written for that folder couldn't be delegated to a workstream of this project now, or null. */
   delegable(project: string, folder: string | null): { code: string; message: string } | null;
   /**
@@ -789,16 +828,62 @@ export class TeamPlans {
       const placed = this.deps.projectOf(workspace);
       const inProject = listed === "yes" ? placed === run.project : null;
       const accessRevoked = !this.deps.access(principal, principal.agent);
-      const { trust, at: trustAt } = observed.get(session) ?? { trust: null, at: null };
+      const evidence = observed.get(session) ?? { connections: [], record: null };
+      const seen = identitiesOf(evidence);
+      const { trust, at: trustAt, from: trustFrom } = seen[0] ?? { trust: null, at: null, from: null };
+      const connected = evidence.connections.length > 0;
+      // `likely` is what is known. Without a connection the next call can come at any, whatever the last one came at.
+      const likely = seen.length ? seen.map((i) => i.trust) : ANY_TRUST;
+      const possible = connected ? likely : [...new Set([...likely, ...ANY_TRUST])];
+      /** One answer for every identity known, or `otherwise` where they differ. */
+      const agreed = <T, U>(ask: (trust: TrustLevel) => T, otherwise: U): T | U => {
+        const answers = new Set(likely.map(ask));
+        return answers.size === 1 ? ([...answers][0] as T) : otherwise;
+      };
       const does = proposal.tasks.filter((t) => t.agent === session).map((t) => t.key);
       const reviews = proposal.tasks.filter((t) => t.reviewer === session).map((t) => t.key);
-      const role = review.reviewing({ ...principal, workspace }, trust, placed, run.project, scope);
+      const role = agreed((t) => review.reviewing({ ...principal, workspace }, t, placed, run.project, scope), "unknown" as const);
       const reviewRole = listed === "unknown" && role !== "none" ? "unknown" : role;
-      const verdictWouldCount = trust === null ? null : review.counts(trust, settings);
+      const verdictWouldCount = trust === null ? null : agreed((t) => review.counts(t, settings), null);
       const cannotActYet: string[] = [];
       const cannotTell: string[] = [];
+      /**
+       * A refusal that can depend on the identity a call comes at. At every one it could come at: it couldn't act. At
+       * some: which. That is still said as a reason it couldn't act when it is the one its last call on record came at.
+       */
+      const refusal = (ask: (trust: TrustLevel) => string | null, say: (words: string) => string) => {
+        const refused = possible.flatMap((t) => {
+          const words = ask(t);
+          return words === null ? [] : [{ trust: t, words }];
+        });
+        if (!refused.length) return;
+        const certain = refused.length === possible.length;
+        const last = connected ? undefined : refused.find((r) => r.trust === trust);
+        if (certain && (last || new Set(refused.map((r) => r.words)).size === 1)) cannotActYet.push(`It ${say((last ?? refused[0]).words)}`);
+        else for (const r of refused) (certain || r === last ? cannotActYet : cannotTell).push(`At ${r.trust} identity it ${say(r.words)}`);
+      };
       if (trust === null)
-        cannotTell.push("Agent Connector has no record of a call from it in the last 90 days, so how well its identity is established isn't known.");
+        cannotTell.push(
+          "It isn't connected now, and Agent Connector has no record of a call from it in the last 90 days, so how well its identity is established isn't known.",
+        );
+      else if (!connected)
+        cannotTell.push(
+          `It isn't connected now. This card goes by its last call on record, which came at ${trust} identity. How well its identity is established is checked again when it connects.`,
+        );
+      else if (seen.length > 1) {
+        const said = seen.map((i) => i.trust).join(" and ");
+        const gone = seen.find((i) => i.from === "record");
+        cannotTell.push(
+          gone
+            ? `Its last call on record came at ${gone.trust} identity, later than any connection it holds now was checked. Its next call could come at any of these: ${said}.`
+            : `It is connected more than once, at ${said} identity. Which connection its next call comes over isn't known.`,
+        );
+      }
+      const { record } = evidence;
+      const trustNote =
+        connected && record && seen.every((i) => !meetsTrust(i.trust, record.trust))
+          ? `Its last call on record came at ${record.trust} identity. The connection it holds now is at ${trust} identity, and its next call is decided by that.`
+          : null;
       if (listed === "no") cannotActYet.push("Its agent doesn't list this session now.");
       if (listed === "unknown") cannotActYet.push("Agent Connector couldn't check this session now.");
       if (inProject === false) cannotActYet.push("It isn't in this project now.");
@@ -811,17 +896,23 @@ export class TeamPlans {
         const tool = this.deps.offered(principal.agent, name);
         if (!tool)
           cannotActYet.push(`It isn't offered ${name}, so it can't ${act} ${keys.join(", ")}. Which tools a session has is set by how its agent connects.`);
-        else if (trust !== null && !meetsTrust(trust, tool.requiredTrust))
-          cannotActYet.push(`${name} needs ${tool.requiredTrust} identity, and it was last seen at ${trust}.`);
+        else
+          refusal(
+            (t) => (meetsTrust(t, tool.requiredTrust) ? null : tool.requiredTrust),
+            (needed) => `couldn't ${act} ${keys.join(", ")}: ${name} needs ${needed} identity.`,
+          );
       }
-      if (does.length) {
-        const { refused, unsure } = review.claiming(session, settings, trust);
-        if (refused) cannotActYet.push(`It couldn't claim a task now. claim_task would answer: ${refused}`);
-        if (unsure) cannotTell.push(`Unless its identity is corroborated, it couldn't claim a task now. claim_task would answer: ${unsure}`);
-      }
+      if (does.length)
+        refusal(
+          (t) => review.claiming(session, settings, t),
+          (words) => `couldn't claim a task now. claim_task would answer: ${words}`,
+        );
       if (reviews.length) {
         if (reviewRole === "none") cannotActYet.push("It isn't designated to review here. Approving the plan designates nobody.");
-        if (reviewRole === "unknown") cannotTell.push("It is designated to review here. Whether it could use that from where it is now couldn't be checked.");
+        if (reviewRole === "unknown")
+          cannotTell.push(
+            `It is designated to review here. ${listed === "unknown" ? "Whether it could use that from where it is now couldn't be checked." : "Whether it could use that depends on the identity its call comes at."}`,
+          );
         // Where it isn't in the project or has no access, that is said above and is the reason.
         if (reviewRole === "not-usable" && inProject && !accessRevoked)
           cannotActYet.push(
@@ -838,6 +929,8 @@ export class TeamPlans {
         accessRevoked,
         trust,
         trustAt,
+        trustFrom,
+        trustNote,
         reviewRole,
         reviewerDesignated: reviewRole === "usable",
         verdictWouldCount,

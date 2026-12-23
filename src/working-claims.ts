@@ -161,6 +161,12 @@ export interface ClaimDeps {
    */
   related?: (a: string, b: string) => "none" | "related" | "unknown";
   /**
+   * The connections a session holds now, by the identity each was established at and when that was last checked: its
+   * live grants (Grants.held), under which its next call would be decided. For a plan's card. Without it no session
+   * reads as connected.
+   */
+  connections?: (session: string) => ReadonlyArray<{ trust: TrustLevel; at: number }>;
+  /**
    * Team runs (src/team-runs.ts), told inside this module's transaction when the owner replaces a designation, so a
    * run it leads is handed to the new one in the same decision. Called with the designations about to end as
    * replaced; its answer is called with the one that replaced them. Without it no run exists to tell.
@@ -1235,19 +1241,34 @@ export class WorkClaims {
       }
     };
     const named = (session: string) => ({ session, integration: SESSION_KEY.exec(session)?.[1] ?? "" });
+    // What the session's next write ends before it is decided (tx, settleDue, settleCallerTrust): read here, so it
+    // isn't counted against the session, and ended by that write alone.
+    const ending = (trust: TrustLevel) => {
+      const at = this.clock();
+      return {
+        claim: (c: ClaimRow) => this.claimDue(c, at) !== null || this.trustDropped(c, trust),
+        request: (r: CardRow) =>
+          this.requestDue(r, at) !== null || (r.offer !== null && this.offers.isDue(r.offer, at)) || reading(() => this.delegationReplaced(r.task)),
+      };
+    };
     return {
-      observed: (sessions) => this.lastObserved(sessions),
+      observed: (sessions) => {
+        const records = this.lastObserved(sessions);
+        return new Map(sessions.map((s) => [s, { connections: [...(this.deps.connections?.(s) ?? [])], record: records.get(s) ?? null }]));
+      },
       counts: (trust, settings) => this.reviews.counts(trust, settings),
       claiming: (session, settings, trust) => {
-        const full = refusedBy(() => this.sessionRoom(session, settings.limits));
-        if (full) return { refused: full.message, unsure: null };
-        // A claim that waits for the owner is a request, and needs room for one. Whether it would be depends on the trust.
-        const waits = this.claimsAtOnce(settings, trust ?? "routing") ? null : refusedBy(() => this.requestRoom(session, settings.limits));
-        const unsure = waits !== null && trust === null && this.claimsAtOnce(settings, "corroborated");
-        return { refused: unsure ? null : (waits?.message ?? null), unsure: unsure ? waits.message : null };
+        const over = ending(trust);
+        return (
+          refusedBy(() => {
+            this.sessionRoom(session, settings.limits, over.claim);
+            // A claim that waits for the owner is a request, and needs room for one.
+            if (!this.claimsAtOnce(settings, trust)) this.requestRoom(session, settings.limits, over.request);
+          })?.message ?? null
+        );
       },
       reviewing: (principal, trust, placed, project, scope) => {
-        const caller: AgentCaller = { principal: { ...principal, trust: trust ?? "routing" }, integration: principal.agent, request: "" };
+        const caller: AgentCaller = { principal: { ...principal, trust }, integration: principal.agent, request: "" };
         const held = this.rows<DesignationRow>(
           "SELECT * FROM work_designations WHERE project = ? AND session = ? AND state = 'live'",
           project,
@@ -2420,16 +2441,28 @@ export class WorkClaims {
      UNION SELECT json_extract(t.body,'$.project'),s.identity FROM work_task_scopes s JOIN work_tasks t ON s.task=t.id WHERE s.scope<>'' AND s.suspended=0`);
   }
 
+  /** Whether the folder this stands on was replaced. */
+  private replaced({ project, identity }: { project: string; identity: string }): boolean {
+    const actual = this.identity(project);
+    if (!actual || actual === identity) return false;
+    // Require two concordant positive readings. Any outage or disagreement
+    // prevents new authority without terminating the recorded grants.
+    if (this.probe(project) === actual) return true;
+    this.probes?.set(project, null);
+    return false;
+  }
+
   private reconcileScopes() {
-    for (const { project, identity } of this.scopeRoots()) {
-      const actual = this.identity(project);
-      if (actual && actual !== identity) {
-        // Require two concordant positive readings. Any outage or disagreement
-        // prevents new authority without terminating the recorded grants.
-        if (this.probe(project) === actual) this.suspendProject(project, "identity-changed");
-        else this.probes?.set(project, null);
-      }
-    }
+    for (const root of this.scopeRoots()) if (this.replaced(root)) this.suspendProject(root.project, "identity-changed");
+  }
+
+  /** Whether the next write would suspend this task's delegation, and close the requests for it (reconcileScopes). */
+  private delegationReplaced(task: string): boolean {
+    const row = this.row<{ project: string }>(
+      `SELECT json_extract(t.body,'$.project') project FROM work_task_scopes s JOIN work_tasks t ON t.id=s.task WHERE s.task=? AND s.scope<>'' AND s.suspended=0`,
+      task,
+    );
+    return !!row && this.scopeRoots().some((root) => root.project === row.project && this.replaced(root));
   }
 
   private tx<T>(fn: () => T): T {
@@ -2471,12 +2504,12 @@ export class WorkClaims {
    */
   private settleDue(at: number) {
     for (const c of this.rows<ClaimRow>("SELECT * FROM work_claims WHERE state = 'active'")) {
-      if (!this.deps.access.check(JSON.parse(c.principal), c.integration).ok) this.endClaim(c, "revoked", "access-revoked", ENGINE_ACTOR, at);
-      else if (at >= c.renewed_at + this.settings(c.project).limits.lapseAfterMs) this.endClaim(c, "lapsed", "no-progress", ENGINE_ACTOR, at);
+      const due = this.claimDue(c, at);
+      if (due) this.endClaim(c, ...due, ENGINE_ACTOR, at);
     }
     for (const card of this.rows<CardRow>("SELECT * FROM work_claim_requests WHERE state = 'pending'")) {
-      if (at >= card.expires_at) this.closeCard(card, "expired", "expired", ENGINE_ACTOR, at);
-      else if (!this.deps.access.check(JSON.parse(card.principal), card.integration).ok) this.closeCard(card, "stale", "access-revoked", ENGINE_ACTOR, at);
+      const due = this.requestDue(card, at);
+      if (due) this.closeCard(card, ...due, ENGINE_ACTOR, at);
     }
     // Offers past their fixed expiry, and held offers the owner didn't answer: each end releases what it reserved.
     this.offers.settleDue(at);
@@ -2484,14 +2517,27 @@ export class WorkClaims {
     this.reviews.settleDue(at);
   }
 
+  /** How an active claim ends by now, and why, or null while it holds. Read by what settles it and by a plan's card. */
+  private claimDue(c: ClaimRow, at: number): ["revoked" | "lapsed", string] | null {
+    if (!this.deps.access.check(JSON.parse(c.principal), c.integration).ok) return ["revoked", "access-revoked"];
+    return at >= c.renewed_at + this.settings(c.project).limits.lapseAfterMs ? ["lapsed", "no-progress"] : null;
+  }
+
+  /** The same for a request that waits for the owner. */
+  private requestDue(card: CardRow, at: number): ["expired" | "stale", string] | null {
+    if (at >= card.expires_at) return ["expired", "expired"];
+    return this.deps.access.check(JSON.parse(card.principal), card.integration).ok ? null : ["stale", "access-revoked"];
+  }
+
   /** The caller's Allow claims end when it calls without the corroborated trust Allow required (rule 8). */
   private settleCallerTrust(caller: AgentCaller, at: number) {
-    if (meetsTrust(caller.principal.trust, "corroborated")) return;
-    for (const c of this.rows<ClaimRow>(
-      "SELECT * FROM work_claims WHERE session = ? AND state = 'active' AND basis = 'allow-corroborated'",
-      sessionKey(caller.principal),
-    ))
-      this.endClaim(c, "lapsed", "trust-dropped", ENGINE_ACTOR, at);
+    for (const c of this.rows<ClaimRow>("SELECT * FROM work_claims WHERE session = ? AND state = 'active'", sessionKey(caller.principal)))
+      if (this.trustDropped(c, caller.principal.trust)) this.endClaim(c, "lapsed", "trust-dropped", ENGINE_ACTOR, at);
+  }
+
+  /** Whether a call of its holder at this trust ends this claim. */
+  private trustDropped(c: ClaimRow, trust: TrustLevel): boolean {
+    return c.basis === "allow-corroborated" && !meetsTrust(trust, "corroborated");
   }
 
   /**
@@ -2768,13 +2814,14 @@ export class WorkClaims {
       throw new ClaimError("claimed", "Another session already holds this task.");
   }
 
-  private sessionRoom(session: string, limits: ClaimLimits) {
-    const held = this.count("SELECT count(*) AS n FROM work_claims WHERE session = ? AND state = 'active'", session);
+  /** `over` tells the claims a read leaves out, since the session's next write ends them. A write has ended them. */
+  private sessionRoom(session: string, limits: ClaimLimits, over?: (claim: ClaimRow) => boolean) {
+    const held = this.rows<ClaimRow>("SELECT * FROM work_claims WHERE session = ? AND state = 'active'", session).filter((c) => !over?.(c)).length;
     if (held >= limits.claimsPerSession) throw new ClaimError("session-cap", `This session already holds ${held} claims, the most it may.`);
   }
 
-  private requestRoom(session: string, limits: ClaimLimits) {
-    const pending = this.count("SELECT count(*) AS n FROM work_claim_requests WHERE session = ? AND state = 'pending'", session);
+  private requestRoom(session: string, limits: ClaimLimits, over?: (request: CardRow) => boolean) {
+    const pending = this.rows<CardRow>("SELECT * FROM work_claim_requests WHERE session = ? AND state = 'pending'", session).filter((r) => !over?.(r)).length;
     if (pending >= limits.pendingRequestsPerSession)
       throw new ClaimError("request-cap", `This session already has ${pending} claim requests waiting for the owner, the most it may.`);
   }
