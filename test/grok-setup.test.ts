@@ -2,21 +2,22 @@
 // an unexecutable stand-in client and piped answers. Nothing is started and no real sign-in is read.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import { openDb } from "../src/db.ts";
-import { releaseQualified } from "../src/grok-native-policy.ts";
-import { catalogAt, catalogPath, enabledConversations } from "../src/native-releases.ts";
+import { conversationMaxAge, releaseQualified, trialMaxAge } from "../src/grok-native-policy.ts";
+import { catalogAt, catalogPath, enabledConversations, nativeReleases } from "../src/native-releases.ts";
 import { Registry } from "../src/registry/registry.ts";
 
 const windows = { skip: process.platform !== "win32", timeout: 120_000 };
 const tool = fileURLToPath(new URL("../experiments/grok-acp/grok-setup.mjs", import.meta.url));
 
 function setup(t: TestContext, account = "auth0|user_SYNTHETIC") {
-  const root = mkdtempSync(join(tmpdir(), "grok-setup-"));
+  // The tool accepts folders only at their real path, and a runner's temporary folder can be a short alias.
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), "grok-setup-")));
   t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
   const data = join(root, "data");
   const profile = join(root, "local", "AgentConnector", "GrokSessions", "home", ".grok");
@@ -25,7 +26,7 @@ function setup(t: TestContext, account = "auth0|user_SYNTHETIC") {
   openDb(join(data, "ledger.db")).close();
   const client = join(root, "grok.exe");
   writeFileSync(client, "unexecutable test file");
-  const expires_at = Date.now() + 2 * 86_400_000;
+  const expires_at = Date.now() + 60 * 86_400_000;
   const login = {
     auth_mode: "oidc",
     user_id: account,
@@ -52,7 +53,12 @@ function setup(t: TestContext, account = "auth0|user_SYNTHETIC") {
     try {
       const registry = new Registry(db);
       const releases = catalogAt(catalogPath(data));
-      return { releases, modes: enabledConversations.filter((mode) => releases.length === 1 && releaseQualified(registry, releases[0], mode)) };
+      // What the app's own selector would offer after a restart, by session type. Nothing is prepared or started.
+      const offered = nativeReleases(db, registry, data, async () => assert.fail("a view prepares nothing"))
+        .view()
+        .choices.filter((c) => c.qualified)
+        .map((c) => c.mode ?? "trial");
+      return { releases, offered, modes: enabledConversations.filter((mode) => releases.length === 1 && releaseQualified(registry, releases[0], mode)) };
     } finally {
       db.close();
     }
@@ -78,7 +84,12 @@ test("the setup tool records the session types a person passes, and only those",
   const first = f.qualified();
   assert.deepEqual(first.modes, ["owner", "collaboration"]);
   assert.equal(first.releases[0].model, "grok-4.7");
-  assert.ok(first.releases[0].expires - Date.now() < 86_400_000);
+  // The review lasts as long as a conversation review may: far beyond the trial's day, under thirty days.
+  const lasts = first.releases[0].expires - Date.now();
+  assert.ok(lasts > conversationMaxAge - 2 * 3_600_000 && lasts < conversationMaxAge, String(lasts));
+  assert.ok(lasts > 29 * trialMaxAge);
+  // The product's own selector offers exactly the passed types for that long-lived release, and never the trial.
+  assert.deepEqual(first.offered, ["owner", "collaboration"]);
 
   // A later sitting adds the skipped type under the current review's expiry.
   const later = f.run(["review", "coding"], ["", "yes", "", "Rehearsal", "pass", "RECORD"]);
@@ -87,6 +98,7 @@ test("the setup tool records the session types a person passes, and only those",
   const second = f.qualified();
   assert.deepEqual(second.modes, ["owner", "coding", "collaboration"]);
   assert.equal(second.releases[0].expires, first.releases[0].expires);
+  assert.deepEqual(second.offered, ["owner", "coding", "collaboration"]);
   assert.equal(readdirSync(join(f.root, "local", "AgentConnector", "GrokSessions", "reviews")).length, 2);
 });
 
@@ -111,6 +123,6 @@ test("the setup tool records nothing without the typed confirmations", windows, 
   const other = setup(t, "auth0|user_OTHER");
   assert.match(other.run(["review"], ["", "yes", "", "Rehearsal", "pass", "pass", "pass", "RECORD"]).stderr, /only with the invented account/);
   assert.match(f.run(["review", "shell"], []).stderr, /unknown session type/);
-  assert.deepEqual(f.qualified(), { releases: [], modes: [] });
-  assert.deepEqual(other.qualified(), { releases: [], modes: [] });
+  assert.deepEqual(f.qualified(), { releases: [], offered: [], modes: [] });
+  assert.deepEqual(other.qualified(), { releases: [], offered: [], modes: [] });
 });

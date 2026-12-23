@@ -33,7 +33,7 @@ const flag = (name) => (args.includes(name) ? args[args.indexOf(name) + 1] : und
 
 const { config } = await source("config.ts");
 const { GROK_BUILD } = await source("grok-managed.ts");
-const { trialConfig, trialMaxAge, trialProtocol } = await source("grok-native-policy.ts");
+const { conversationMaxAge, trialConfig, trialProtocol } = await source("grok-native-policy.ts");
 const { plainGrokProfile, separateGrokFolders } = await source("grok-installed.ts");
 
 // The folders. The sign-in folder and the workspace are this setup's own, apart from the ordinary Grok CLI's.
@@ -195,13 +195,14 @@ async function review() {
   const reviewer = await askUntil("Your name, kept with the review:", (a) => a.length > 0 && a.length <= 60, "Type a name of up to 60 characters.");
 
   // One release per client, sign-in folder, workspace, model and account. A review that is still current keeps its expiry.
+  // A new one lasts as long as a conversation review may, less a margin for this sitting.
   const { catalogAt, catalogPath } = await source("native-releases.ts");
   const binding = { installation: CLIENT, home: HOME, workspace: WORKSPACE, version: GROK_BUILD.version, build: clientBuild, model, account: principal.account, tenant };
   let current;
   try {
     current = catalogAt(catalogPath(config.dataDir)).find((r) => r.expires > Date.now() + 600_000 && Object.entries(binding).every(([key, value]) => r[key] === value));
   } catch {}
-  const expires = current?.expires ?? Date.now() + trialMaxAge - 1_800_000;
+  const expires = current?.expires ?? Date.now() + conversationMaxAge - 3_600_000;
   const folder = join(ROOT, "reviews", new Date().toISOString().replace(/[:.]/g, "-"));
   mkdirSync(folder, { recursive: true });
   writeFileSync(join(folder, "candidate.json"), JSON.stringify({ ...binding, expires }, null, 2) + "\n", { flag: "wx" });

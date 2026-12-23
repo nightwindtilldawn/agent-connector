@@ -109,6 +109,6 @@ node experiments/grok-acp/grok-setup.mjs review
 
 **A person types the review.** Piped input is refused, and each session type needs a typed `pass` and a final `RECORD`. The tool shows the account, route and expiry of the sign-in and nothing else of it. It states that no session of these types has run on the setup, and records that in the evidence text with the reference to the supervised exchange. It selects no release, trusts nothing and changes no billing setting.
 
-**One release per client, sign-in folder, workspace, model and account.** Another model or workspace is another review. A review lasts under 24 hours, because the trial's limit applies to every session type today. A sitting within that time adds a skipped type under the same expiry. Restarting the app clears the selection in Settings.
+**One release per client, sign-in folder, workspace, model and account.** Another model or workspace is another review. A review lasts just under 30 days, the limit for a conversation review. A sitting within that time adds a skipped type under the same expiry. Restarting the app clears the selection in Settings.
 
 [`test/grok-setup.test.ts`](../../test/grok-setup.test.ts) rehearses the review with an invented sign-in and a stand-in client. The rehearsal switch works only with that invented account.
