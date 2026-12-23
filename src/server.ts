@@ -51,6 +51,7 @@ import type { SessionMemory } from "./knowledge/session-memory.ts";
 import { TaskError, WorkingState } from "./working-state.ts";
 import type { TeamPlans } from "./team-plans.ts";
 import type { TeamRuns } from "./team-runs.ts";
+import type { TeamWakes } from "./team-wakes.ts";
 import { ClaimError, type WorkClaims } from "./working-claims.ts";
 import { GUIDELINES_SCHEMA, GuidelinesError, type WorkGuidelines } from "./working-guidelines.ts";
 import { OperationError, Operations } from "./operations.ts";
@@ -180,6 +181,7 @@ export interface ServerOptions {
   workClaims?: WorkClaims;
   /** Team runs, their turn limit and the pauses (docs/team.md); without it, their routes are off. */
   teamRuns?: TeamRuns;
+  teamWakes?: TeamWakes;
   /** A run's plans and the owner's decisions on them (docs/team.md); without it, their routes are off. */
   teamPlans?: TeamPlans;
   /** The owner's guidelines for each project (docs/working-state-teams.md §8); without it, their routes are off. */
@@ -204,6 +206,15 @@ export interface ServerOptions {
   fx?: FxRates;
 }
 
+/** What each server this process published does on the way out. One hook runs them all, however many servers there were. */
+const goodbyes: Array<() => void> = [];
+function onExit(goodbye: () => void) {
+  if (goodbyes.push(goodbye) > 1) return;
+  process.on("exit", () => {
+    for (const each of goodbyes) each();
+  });
+}
+
 export function startServer({
   boundServer,
   externalShutdown = false,
@@ -225,6 +236,7 @@ export function startServer({
   workingState = new WorkingState(db),
   workClaims,
   teamRuns,
+  teamWakes,
   teamPlans,
   workGuidelines,
   workstreams,
@@ -654,6 +666,8 @@ export function startServer({
                 result = workClaims.revokeClaim(body.claim);
               } else if (path.endsWith("/proposals")) {
                 if (body?.action !== "confirm" && body?.action !== "decline") return json(res, 400, { error: "Unsupported proposal action." });
+                // A run's tasks that wait for this one are offered as it is confirmed: how their sessions are listed is read first.
+                if (body.action === "confirm") await workClaims.readWaiting();
                 result = workClaims.decideProposal(body.proposal, body.action === "confirm");
               } else if (path.endsWith("/designations")) {
                 // The exact project id from the board, as for a setting; the session and role are checked by the decision.
@@ -697,9 +711,15 @@ export function startServer({
             const project = url.searchParams.get("project");
             return json(res, 200, {
               pausedAll: teamRuns.pausedAll(),
-              runs: teamRuns
-                .list(project)
-                .map((run) => ({ ...run, ...teamRuns.record(run.id), tasks: teamRuns.tasks(run.id), leaderLacks: teamRuns.leaderLacks(run.id) })),
+              // `work`: where each task stands with the engine, why the owner is shown it, and what they can do.
+              runs: teamRuns.list(project).map((run) => ({
+                ...run,
+                ...teamRuns.record(run.id),
+                tasks: teamRuns.tasks(run.id),
+                work: workClaims?.runTasks(run.id) ?? [],
+                leaderLacks: teamRuns.leaderLacks(run.id),
+                planBlocked: teamRuns.planBlocked(run.id),
+              })),
             });
           }
           // Pause all by itself: the workbench shows it on every view while it is on, whatever any project's Team setting.
@@ -708,6 +728,9 @@ export function startServer({
             try {
               const body = await readBody(req);
               let result: unknown;
+              // Read first how the sessions waiting tasks name are listed now, so a task the act makes ready is offered with it.
+              if (body?.action === "approve-task" || body?.action === "set-agent")
+                await workClaims?.readWaiting(typeof body.agent === "string" ? [body.agent] : []);
               // The exact project id from the board, as for a setting; the run's own id for everything after.
               if (body?.action === "start") result = teamRuns.start(body.project, { goal: body.goal, leader: body.leader, turnLimit: body.turnLimit });
               else if (body?.action === "pause") result = teamRuns.pause(body.run);
@@ -718,9 +741,35 @@ export function startServer({
               else if (body?.action === "approve-task") result = teamRuns.approveTask(body.task, body.revision);
               else if (body?.action === "set-reviewer") result = teamRuns.setReviewer(body.task, body.reviewer);
               else if (body?.action === "set-agent") result = teamRuns.setAgent(body.task, body.agent);
+              else if (workClaims && body?.action === "offer-again") result = await workClaims.offerAgain(body.task);
+              // `mark` names what the page showed: anything found since is kept for the owner to see.
+              else if (workClaims && body?.action === "clear-mark") result = workClaims.clearMark(body.task, body.mark);
               else if (body?.action === "pause-all") result = teamRuns.pauseAll();
               else if (body?.action === "resume-all") result = teamRuns.resumeAll();
               else return json(res, 400, { error: "Unsupported run action." });
+              notify();
+              return json(res, 200, { ok: true, result });
+            } catch (error) {
+              if (error instanceof ClaimError) return json(res, 409, { error: error.message, code: error.code });
+              throw error;
+            }
+          }
+          // Team wake-ups (docs/team.md): the owner reads them with their causes, states and why each waits, and per
+          // provider whether billing would refuse deliveries now; and dismisses an uncertain one. No agent tool.
+          if (teamWakes && path === "/api/v1/working-state/wakes" && method === "GET") {
+            const run = url.searchParams.get("run");
+            const project = url.searchParams.get("project");
+            return json(res, 200, {
+              wakes: teamWakes.list({ run, project }),
+              unsent: run ? teamWakes.unsent(run) : [],
+              billing: teamWakes.billing(),
+            });
+          }
+          if (teamWakes && path === "/api/v1/working-state/wakes" && method === "POST") {
+            try {
+              const body = await readBody(req);
+              if (body?.action !== "dismiss") return json(res, 400, { error: "Unsupported wake-up action." });
+              const result = teamWakes.dismiss(String(body.wake ?? ""));
               notify();
               return json(res, 200, { ok: true, result });
             } catch (error) {
@@ -736,15 +785,7 @@ export function startServer({
               const plan = url.searchParams.get("plan");
               if (plan) return json(res, 200, { card: await teamPlans.card(plan) });
               const run = url.searchParams.get("run");
-              if (run) {
-                const waiting = teamPlans.waitingFor(run);
-                return json(res, 200, {
-                  run,
-                  needsPlan: teamPlans.needsPlan(run),
-                  plans: teamPlans.list(run),
-                  card: waiting ? await teamPlans.card(waiting.id) : null,
-                });
-              }
+              if (run) return json(res, 200, await teamPlans.ofRun(run));
               const project = url.searchParams.get("project");
               if (project) return json(res, 200, { project, workstreams: teamPlans.workstreams(project) });
               return json(res, 400, { error: "Name a plan, a run or a project." });
@@ -758,8 +799,11 @@ export function startServer({
               const body = await readBody(req);
               let result: unknown;
               // Each decision names the plan and the revision the owner was shown: any other revision changes nothing.
-              if (body?.action === "approve") result = teamPlans.approve(body.plan, body.revision);
-              else if (body?.action === "decline") result = teamPlans.decline(body.plan, body.revision);
+              if (body?.action === "approve") {
+                // How the sessions it names are listed now: approving offers them the tasks that are ready.
+                await workClaims?.readWaiting(teamPlans.named(body.plan));
+                result = teamPlans.approve(body.plan, body.revision);
+              } else if (body?.action === "decline") result = teamPlans.decline(body.plan, body.revision);
               else if (body?.action === "edit") result = teamPlans.edit(body.plan, body.revision, body.proposal);
               else if (body?.action === "describe-workstream")
                 result = teamPlans.describeWorkstream(body.workstream, { purpose: body.purpose, hideFromAgents: body.hideFromAgents });
@@ -805,7 +849,7 @@ export function startServer({
               }
               const body = await readBody(req);
               // The exact project id the owner chose on the board: never resolved again, which could pick another project.
-              // The store tells open pages of a save itself, once (its onChange, src/main.ts): no notify() here.
+              // The store tells open pages of a save itself, once (its onChange, src/compose.ts): no notify() here.
               const result = workGuidelines.save(body?.project, body?.text, body?.expectedVersion);
               return json(res, 200, { ok: true, result });
             } catch (error) {
@@ -817,7 +861,7 @@ export function startServer({
           // (docs/workbench-workstreams-and-board-transition.md). The owner's own credential, a paired browser's
           // included, as for every route here. It is for display: it authorizes nothing, and changes no task or session.
           // A refused write answers with the organization as it is now, so the page can show what changed. The store
-          // tells open pages of a committed change itself, once (its onChange, src/main.ts): no notify() here.
+          // tells open pages of a committed change itself, once (its onChange, src/compose.ts): no notify() here.
           if (workstreams && initiativeIntake && path === "/api/v1/workbench/workstreams/initiative/settings") {
             if (method !== "POST") return json(res, 405, { error: "Unsupported method." });
             const body = await readBody(req);
@@ -1247,7 +1291,7 @@ export function startServer({
       messaging.memoryIntegration = reads.memoryIntegration;
     }
     publishServerFile(dataDir, { port, hookKey, pid: process.pid, instance });
-    process.on("exit", () => {
+    onExit(() => {
       try {
         claudeReadPilot?.close();
       } catch {} // Process exit still invalidates the private relay binding.

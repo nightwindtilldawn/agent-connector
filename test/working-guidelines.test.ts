@@ -1859,7 +1859,7 @@ test("the guidelines module takes two constants from the deciding modules and to
   // module and its migration name the table.
   const files = sourceFiles(SRC);
   const importers = files.filter((f) => importsOf(f).some((i) => /working-guidelines(-tools)?\.ts$/.test(i))).map(named);
-  assert.deepEqual(importers.sort(), ["main.ts", "server.ts", "working-guidelines-tools.ts"]);
+  assert.deepEqual(importers.sort(), ["compose.ts", "server.ts", "working-guidelines-tools.ts"]);
   const tableUsers = files.filter((f) => /\bwork_guidelines\b/.test(readFileSync(f, "utf8"))).map(named);
   assert.deepEqual(tableUsers.sort(), ["migrations.ts", "working-guidelines.ts"]);
 });

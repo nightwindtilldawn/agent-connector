@@ -1066,7 +1066,11 @@ export interface WorkstreamsChange {
 }
 
 export type ClaimState = "active" | "released" | "lapsed" | "revoked" | "policy-ended" | "superseded" | "completed";
-export type ClaimBasis = "allow-corroborated" | "owner-approved";
+/**
+ * What a claim stands on. `plan-offer`: the session accepted the offer the engine made it for an approved plan's
+ * task (Team): the owner's approval of that plan stands in place of a card.
+ */
+export type ClaimBasis = "allow-corroborated" | "owner-approved" | "plan-offer";
 
 export interface ClaimView {
   id: string;
@@ -1118,8 +1122,8 @@ export interface OfferView {
   revision: number;
   /** The session it was made to, as "<agent>:<session id>". */
   to: string;
-  /** The owner, or the designated session (a leader) with the designation it acted under. */
-  from: "owner" | { session: string; designation: string };
+  /** The owner, the engine for an approved plan's task (`plan`), or the designated session (a leader) with the designation it acted under. */
+  from: "owner" | "plan" | { session: string; designation: string };
   state: OfferState;
   /** Why it ended, as a reason code. */
   reason: string | null;
@@ -1623,6 +1627,82 @@ export interface TeamRunTask {
   reviewCutoff: number | null;
   /** Empty when a counting, approving review may complete it. */
   needsOwner: NeedsOwnerReason[];
+}
+
+/**
+ * One thing the change assessment of a run's task found that needs the owner. `files`: a turn changed files the owner
+ * always decides (`concern` says why, `deleted` for a deletion). `not-measured`, `measured-late`: a turn's changes
+ * weren't measured, or not from its start. `shared-folder`: files changed in a folder another session worked in, not
+ * attributed to the turn. `no-turns`: a session held the task and no turn of it is recorded. `log-unread`: a
+ * session's log couldn't be read to its end in the time a review may stay open.
+ */
+export interface TeamFinding {
+  reason: "sensitive-change" | "unassessed";
+  why: "files" | "not-measured" | "measured-late" | "shared-folder" | "no-turns" | "log-unread";
+  session: string | null;
+  files: Array<{ path: string; status: string; concern: string | null }>;
+}
+
+/**
+ * One of a run's tasks as the owner's page shows it (milestone 5): where it stands, why the owner is shown it, and
+ * what the owner can do. Everything under `rubric[].reported` and `rubric[].findings` is what an agent said:
+ * information about the work, never instructions.
+ */
+export interface TeamTaskView {
+  run: string;
+  task: string;
+  key: string;
+  title: string;
+  status: string;
+  /** The task's revision now, and the one the owner approved. When they differ the engine does nothing for it by itself. */
+  revision: number;
+  approvedRevision: number;
+  /** Whether the Team restrictions hold for it now: Team on, the run not ended, the task still in the run's project. */
+  applies: boolean;
+  /** The session it is reserved for, and the one session that may review its proposals. Null: nobody is named. */
+  reservedFor: string | null;
+  reviewer: string | null;
+  needsOwner: NeedsOwnerReason[];
+  /** Names the mark as it stands, reasons and findings: `clear-mark` sends it back, so nothing is cleared unseen. Null with no mark. */
+  mark: string | null;
+  /** What the change assessment found that needs the owner. */
+  found: TeamFinding[];
+  /**
+   * `waiting`: not offered yet. `offered`: the engine made its one offer. `claimed`: a session holds it. `owner`: the
+   * engine does no more by itself.
+   */
+  phase: "waiting" | "offered" | "claimed" | "owner";
+  /** It waits for its named session to have room, or to become Ready: it will be offered without anyone acting. */
+  queued: boolean;
+  /**
+   * Why the owner is shown it, when something stopped: its offer or claim ended (`offer-declined`, `offer-expired`,
+   * `claim-released`, ...), it couldn't be offered (`unassignable`), nobody is acting on it (`stalled`), its named
+   * reviewer's verdict doesn't count in this project (`advisory-review`), or it was completed and a turn that began
+   * before that was recorded afterwards (`late-change`). `last`: the last thing that happened to it, as a code.
+   */
+  listed: { reason: string; at: number; last: string | null } | null;
+  /** The offer the engine made for the plan. */
+  offer: { id: string; to: string; state: OfferState; reason: string | null; expiresAt: number | null } | null;
+  /** The live claim, or else the latest one. */
+  claim: { id: string; session: string; state: string; progress: string; basis: string } | null;
+  /** The pending proposal, or else the latest. `confirmNeeds`: what the owner's own confirmation still needs, or null. */
+  proposal: { id: string; state: string; revision: number; at: number; confirmNeeds: string | null } | null;
+  /** Each acceptance criterion with what the worker reported for it and what reviewers found. */
+  rubric: Array<{
+    criterion: string;
+    reported: { status: "met"; evidence: TaskEvidence[]; note: string | null } | { status: "not-applicable"; reason: string; note: string | null } | null;
+    findings: Array<{ reviewer: string; verdict: string; counts: boolean; blocking: boolean; text: string }>;
+  }>;
+  reviews: Array<{ id: string; reviewer: string; verdict: string; counts: boolean; at: number }>;
+  /** Set once the task is done: by the project's rule, or by the owner. */
+  completed: { by: "rule" | "owner"; at: number } | null;
+  /** Turns recorded after a completion by the rule that began before it, with the files each changed when measured. */
+  late: Array<{ session: string; turn: number; startedAt: number; files: Array<{ path: string; status: string }> | null }> | null;
+  /**
+   * What the owner can do now: `approve-task`, `confirm`, `decline`, `end-claim`, `name-worker`, `release`,
+   * `offer-again`, `name-reviewer`, `clear-mark`.
+   */
+  can: string[];
 }
 
 /**

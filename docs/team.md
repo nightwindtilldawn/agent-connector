@@ -90,6 +90,8 @@ A run is the owner's goal for one project (`src/team-runs.ts`, migration 40). On
 - **Ending.** The owner stops it, or the owner turns `team` or agent claims off for the project: storage ends the run in the statement that records that settings decision, and the run carries the decision. Ended is final. A run also ends as completed when it has tasks and every one is done as one of its tasks. Approving its plan is what gives a run tasks (see [Plans](#plans)).
 - **The leader.** The run records one designation.
   - Only a designation that grants `propose` leads a run. Starting a run with a leader that only offers, or naming one to lead it, is refused with the code `run-leader-role`: "Appoint it as Team leader, then choose it to lead the run."
+  - A leader of one workstream leads a run only while agents may see that workstream: its plan must name it, and a workstream marked **Hide from agents** is never shown. Starting a run with such a leader, or naming one to lead it, is refused with the code `run-leader-hidden`, which tells the owner to show the workstream or choose another leader.
+  - Hiding the workstream after the run started doesn't end the run or change its leader. No plan is asked of the leader (`needsPlan` and `mayPropose` are false) and none is taken from it. The owner's run entry says why in `planBlocked` (`{ code: "workstream-hidden", message }`, otherwise null) until the workstream is shown, a plan is approved or the run ends.
   - When the owner replaces that designation with another that grants `propose`, in the same project and scope, the run follows it in the same decision. A replacement that doesn't grant it leaves the run with no leader. The run goes on.
   - When the designation ends any other way (removed, access revoked), the run has no leader until the owner names one.
 - **A run's tasks** (`team_run_tasks`) are recorded in the plan's order, each with the task's revision the owner approved. Approving a plan writes them.
@@ -163,6 +165,8 @@ All are the owner's, on the workbench, beside the other working-state routes.
 | | `action: approve-task`, `task`, `revision` | Approves a run's task at the revision the owner read. Refused when the task has changed since, or left the run's project |
 | | `action: set-reviewer`, `task`, `reviewer` (a session, or null) | Names the session that reviews a run's task, or none, and moves its review cutoff |
 | | `action: set-agent`, `task`, `agent` (a session, or null) | Names the session that does a run's task, or releases it |
+| | `action: offer-again`, `task` | Offers a reserved task to its session once more, after the engine's one offer or a claim ended |
+| | `action: clear-mark`, `task`, `mark` | Clears why a task needs the owner, as the page showed it. Refused as `mark-changed` when more was found since |
 | | `action: pause-all` or `resume-all` | Pauses or resumes every delivery agents start |
 
 ### What a run records of its leaders and turns
@@ -177,7 +181,148 @@ Nothing here is stored a second time: the engine reads it from the run, its hist
 
 ### Before a wake-up
 
-`wakeHold` says whether a wake-up should wait: while 4 sessions are working, or less than 2 GB of memory is free (both defaults). Nothing calls it until wake-ups are built.
+`wakeHold` says whether a wake-up should wait: while 4 sessions are working, or less than 2 GB of memory is free (both defaults). Wake-ups call it before each send.
+
+A session counts as working while its turn record is open. A session that was sent a wake-up counts too, until it begins a turn or the wake-up settles, for at most 30 minutes. So several wake-ups decided in one pass stay within the limit together.
+
+## Wake-ups
+
+A wake-up is a short message from Agent Connector itself that tells one session to call `list_tasks`. The code is `src/team-wakes.ts`, and the rules are in the [decision record](adr/0007-team-coordination-loop.md), under "Wake-ups". Wake-ups exist only for a team run. With no run, the engine's pass is one read and writes nothing.
+
+The whole text is fixed:
+
+> Agent Connector team wake-up `<id>`: there is work waiting for this session. Call list_tasks.
+
+Only the wake-up's own id is put in. It never carries a task's text, the goal or any agent's words.
+
+### Causes
+
+Each event a session should hear of is one cause: a reason, and the id of the record it is about.
+
+| Reason | Who is woken |
+|---|---|
+| `plan-requested` | The run's leader |
+| `task-offered`, `changes-requested` | The worker the event names |
+| `review-ready` | The reviewer the event names |
+| `task-blocked`, `task-stalled`, `task-done`, `plan-decided` | The run's leader, gathered for 60 seconds into one wake-up |
+
+- **The module that owns an event raises its cause** by calling `arise(cause, recipient, run)` in the transaction that made the event possible. `arise` joins that transaction and only writes rows.
+- **A leader's cause names no session.** It belongs to whichever designation leads the run when the wake-up is sent. When the leader changes, storage moves the leader's own causes in the statement that makes the change, and no other session's cause is touched.
+- **One recipient, reason and record is one cause.** `arise` refuses a repeat, whatever any other session did. An event that can happen twice to one task needs its own record id each time.
+- **Only the recipient's own refused attempt renews a cause.** The owning module passes the id of that recorded attempt to `arise`. Each attempt renews the cause once. Storage refuses any other renewal.
+- **Each cause is checked by itself before a send.** The owning module registers one predicate per reason in the `stands` registry. A cause that no longer stands is dropped and the rest are sent. The wake-up is cancelled only when none remain. A reason with no predicate never sends. A predicate for the worker's or the reviewer's reasons asks `approvedRunTaskOf`, because a wake-up is something the engine does by itself: an edited task wakes nobody until the owner approves it.
+- **A read settles a cause only if its answer showed it.** The owning module also registers one predicate per reason in the `shows` registry. It is given the whole `list_tasks` answer and says whether the cause's record is in it. A reason with no predicate counts as not shown, so its cause still gets its wake-up.
+
+Every reason is raised by the event itself (`src/team-work.ts`, and storage for a run's start). `teamStands` and `teamShows` there hold the two predicates of each, and `src/compose.ts` registers them:
+
+| Reason | Raised when | Subject | Stands while | Shown by an answer with |
+|---|---|---|---|---|
+| `plan-requested` | A run starts (migration 44). A plan was declined, or went stale because the leader changed, and none has replaced it | The run, or `after:<plan>` | The run has a leader and no plan proposed or approved | The caller's `run` with `mayPropose` |
+| `task-offered` | The engine offers a task to its worker. Room returned after that worker's own refused attempt | The offer | The offer is pending for that worker on a task at its approved revision | That offer on the task |
+| `review-ready` | A completion proposal is made on a task that names a reviewer. The owner names another reviewer while one waits | The proposal, or `<proposal>:<naming>` | The proposal is pending, that session is the named reviewer and its verdict since the naming isn't in | That proposal under `review` |
+| `changes-requested` | A counting verdict asks for changes, unless it is the second in a row | The review | The claim is live, the proposal is its latest and the task isn't marked `disagreement` | That verdict on the caller's own proposal |
+| `task-blocked` | A holder reports it is blocked | `<claim>:<note>` | That claim is live and still blocked | The task `overseen` with progress `blocked` |
+| `task-stalled` | A task is listed for the owner: its offer or claim ended, it can't be offered, nobody is on it, or a change came after its completion | `held:<event>` | It is still listed | The task `overseen`, open, with no claim |
+| `task-done` | A task is confirmed done, by the owner or the rule, and the run goes on | `<task>:<revision>` | The task is still done and the run's, whatever was edited in it since | The task with status `done` |
+| `plan-decided` | The owner approves or declines a plan | The plan | It is the run's newest revision | `run.plan` with that revision and decision |
+
+- A leader's cause also needs the run to have a leader. No cause is raised for a task that isn't at its approved revision, and after two change requests in a row only `task-done` is.
+- The leader's answer doesn't say that a completed task was listed for a late change. No read settles that cause, so the leader is always woken for it, once.
+
+### States and holds
+
+A recipient has at most one wake-up waiting and at most one outstanding, across all runs. Storage holds both rules with unique indexes.
+
+A session can have work in more than one run. Its waiting wake-up then goes for the run whose cause has waited longest among those it can be woken for now. While it waits, it can move to another run. So a run that is paused, at its limit, or in a project the session has left never holds up another run's work.
+
+| State | Meaning |
+|---|---|
+| `waiting` | Not sent. `hold` says why. |
+| `sending` | The send was allowed, its turn reserved and the journal entry written, all in one transaction. The handoff follows. |
+| `sent` | The recipient's client took it. |
+| `answered` | The recipient called `list_tasks` after its client was given the message, also while that handoff was still running. |
+| `unanswered` | It didn't within 30 minutes. Nothing is sent again for it. |
+| `uncertain` | It may or may not have arrived. It is never sent again, and it holds later wake-ups to that session until the session reads its tasks or the owner dismisses it. |
+| `refused` | It definitely didn't arrive. Its causes wait again: 1 minute before the run's next try to that session, doubling up to 30 minutes. The turn comes back, also when the client refuses the message after taking it. |
+| `cancelled` | Every cause went away before it was sent, or the run ended. |
+
+An engine that stops while a wake-up is `sending` records it as `uncertain` when it starts again, whatever the session read meanwhile: nothing can say any more whether the message had left before that read. The session's next read answers it.
+
+#### The last look
+
+Between the decision to send and the handoff, a delivery can wait, for billing or for the client to start. After the last wait, everything that allowed the wake-up is read again:
+
+- agent messaging is on, and every guard still allows the message, including the recipient's access
+- the run hasn't ended, and Team and agents are on in its project
+- the session still takes part and hasn't begun a turn, and the folder it works in now is in the run's project
+- each cause still stands, and a leader's cause is still for the designation that leads the run
+- the run and all runs aren't paused, and the run's turn still fits
+
+A cause that went away leaves the wake-up, and the rest are sent. If anything else fails, or no cause is left, nothing is handed over: the wake-up is `refused`, never `uncertain`, and its turn comes back. A session that moved to another project is refused before the turn limit is asked, so a wake-up never uses another project's turn. The full look is for wake-ups. For an ordinary message only what "Pausing" lists is looked at again there.
+
+A read before the last look doesn't answer the wake-up: the session didn't have the message yet.
+
+#### Following the journal
+
+While a wake-up is outstanding, each pass reads its message's state in the message journal, which can still change:
+
+| The journal says | The wake-up becomes |
+|---|---|
+| `failed` | `refused` |
+| `uncertain` | `uncertain` |
+| `queued` or `observed`, after `uncertain` | `sent`, with 30 minutes from then to be answered |
+
+An `answered`, `unanswered` or dismissed wake-up doesn't change any more. If its message turns out `failed`, the causes no read has shown wait again.
+
+#### Before the decision
+
+Before the send is decided, the engine asks the session's client whether it is in a turn and whether it is there. That takes time, so everything read from the ledger is read again inside the deciding transaction: the run, what is outstanding, the pauses, the limit, the session's open turn record, the machine's readings and each cause. A wake-up is sent only if a turn of its own run was reserved for it.
+
+The holds are checked in this order, and the first that applies is recorded. The owner's page can show each one:
+
+| Hold | When |
+|---|---|
+| `grouping` | Every cause is one of the leader's gathered reasons and the oldest is under 60 seconds old |
+| `outstanding` | An earlier wake-up to the session hasn't settled |
+| `paused` | The run is paused, or Pause all is on |
+| `turn-limit` | The run has used its turns |
+| `busy` | The session is in a turn. Its client says so, or its last turn record is open. |
+| `closed` | The session isn't there or isn't open. Agent Connector never opens or starts one. |
+| `not-ready` | The session's client is known not to have `list_tasks` (see below) |
+| `sessions-working`, `low-memory` | See "Before a wake-up" |
+| `billing` | Billing would refuse the provider's deliveries now |
+| `not-permitted` | The session's access is revoked, it isn't placed in the run's project, its integration can't call `list_tasks`, agent messaging is off, the last try was refused and its delay isn't over, or no cause left has a predicate |
+
+#### Whether the session has the tools
+
+A wake-up is no use to a session whose client hasn't loaded `list_tasks`. The engine asks what [tool readiness](mcp-readiness.md) knows about that session. The wake-up waits as `not-ready` when that is a definite no: its relay started but its client never finished connecting, the client hasn't listed the tools, or its list didn't have `list_tasks`.
+
+When it isn't known, the wake-up is sent:
+
+| Client | What can be known |
+|---|---|
+| Claude Code, managed Grok Build | One relay per session, so the answer is known soon after the session starts |
+| Codex | Its threads share a relay. Nothing is known about a thread until it calls a tool. |
+| Grok | Its relay sends no reports. Nothing is known until the session calls a tool. |
+
+It is also unknown for up to 30 seconds after the engine starts, after a client's reports stop, and when the list of tools changed since the client read it.
+
+#### Sending
+
+The wake-up then goes through the messenger like any message: every guard except the one that identifies a requesting sender, every limiter (the run's turn and both pauses), the journal, and the delivery that the billing gate wraps. The sender is the engine itself. The messenger hands that sender out once, to this module, when the engine starts. A request that names the engine as its sender is refused.
+
+A session's own `list_tasks` call answers what is outstanding to it, for any run, because the session is awake and reading. It settles only the causes its answer showed, and none that arose after the call began.
+
+In a project with Team off, or with agents Off, `list_tasks` writes nothing about wake-ups. What an ended run left is closed by the engine's own pass, or by a read once Team is on again.
+
+### Routes
+
+Only the owner's page calls these. No agent tool reads or changes a wake-up.
+
+| Route | Body or query | Does |
+|---|---|---|
+| `GET /api/v1/working-state/wakes` | `run` or `project` (optional) | Wake-ups with their causes, states and holds, newest first. With `run`, also `unsent`: the causes that no waiting wake-up of that run holds, and the session each is for (none while the run has no leader). Per provider, whether billing would refuse its deliveries now. |
+| `POST /api/v1/working-state/wakes` | `action: dismiss`, `wake` | Dismisses an uncertain wake-up |
 
 ## The leader's view
 
@@ -267,7 +412,8 @@ Both role pickers follow `teamRoles` (`rolesFor` in `web/src/roles-view.ts`), an
 |---|---|
 | A role picker | `rolesFor(board, project)`: every role in `roles` that isn't marked `team`, and the marked ones `teamRoles[project]` names. Never `roles` itself, and never `projects[].team`: the engine says where a role can be designated. |
 | A refused designation | The 409 from `POST /api/v1/working-state/designations`. Its `error` says Team is Off in the project and names the role. |
-| A run that can't be led by the chosen session | The 409 from `POST /api/v1/working-state/runs` when it starts a run or names its leader. Its `code` is `run-leader-role`, and its `error` says to appoint the session as Team leader first. |
+| A run that can't be led by the chosen session | The 409 from `POST /api/v1/working-state/runs` when it starts a run or names its leader. Its `code` is `run-leader-role`, and its `error` says to appoint the session as Team leader first. Or it is `run-leader-hidden`: the chosen leader's one workstream is hidden from agents, and the `error` says to show it or choose another leader. |
+| A run whose leader can't plan | `runs[].planBlocked` from `GET /api/v1/working-state/runs`: null, or `{ code: "workstream-hidden", message }`. Show the message with the run. |
 | A run with no leader | `runs[].leader` is null while the run goes on: ask the owner to name one. This is what a replacement by the earlier `leader` role leaves. `runs[].leaderScope` says which part of the project the new one must be designated for: a workstream's id, or null for the whole project. |
 | Appointing a session and giving it the run | `POST /api/v1/working-state/designations` with `action: designate` and the run's id as `run`. One decision: when the run can't take the session, nobody is designated and nobody is replaced. |
 | "Appoint again as Team leader" | `runs[].leaderLacks` from `GET /api/v1/working-state/runs`: the Team actions the run's leader designation doesn't grant. Empty when it lacks none, when the run has no leader and when it has ended. No run started now has a leader that lacks any. Designating the session with a role from `teamRoles[project]` replaces its designation, and the run follows. |
@@ -294,7 +440,7 @@ A retry with the same request id and the same arguments gets the same answer whi
 
 A plan that passes is stored as the run's next revision and replaces the leader's own revision that was waiting. The answer is `{ ok: true, state: "received" }` and nothing else. Whether a name exists, a session can act or anything conflicts is never read for the agent.
 
-**What the leader reads.** `list_tasks` adds a `run` field for the session that leads the project's run and may propose: the run's id, the caller's designation that leads it, the owner's goal, its state, whether it needs a plan (`needsPlan`), whether a proposal would be taken now (`mayPropose`: false once a plan is approved, and while the owner's own revision waits), the newest revision's number and state, and this project's active workstreams with their one-line purpose. Workstreams the owner marked **Hide from agents** are left out, and so are other projects'. No other session gets the field.
+**What the leader reads.** `list_tasks` adds a `run` field for the session that leads the project's run and may propose: the run's id, the caller's designation that leads it, the owner's goal, its state, whether it needs a plan (`needsPlan`), whether a proposal would be taken now (`mayPropose`: false once a plan is approved, while the owner's own revision waits, and while the one workstream the leader could name is hidden from agents), the newest revision's number and state, and this project's active workstreams with their one-line purpose. Workstreams the owner marked **Hide from agents** are left out, and so are other projects'. No other session gets the field.
 
 **The owner's decisions.** Each names the plan and the revision the owner was shown.
 
@@ -310,7 +456,12 @@ A second approval, an earlier revision, a different revision number and a stale 
 
 **Stale.** A leader's undecided revision becomes `stale` in the statement that changes the run's leader, whether the owner named another, replaced the designation, removed it or revoked the session's access. A revision the owner wrote is not affected. Any undecided revision becomes stale when the run ends.
 
-**For a leader of one workstream**, approval also delegates each new task to that workstream, as the owner's own delegation does, so the leader's designation covers them. The run records the task at the revision that leaves it at. The project's folder must be the one the leader was designated for: if it was replaced since, or can't be verified now, the card shows the conflict `project-replaced` or `scope-unavailable`, approval is refused and nothing is created. A leader of the whole project is designated for no folder, so this doesn't apply.
+**For a leader of one workstream**, approval also delegates each new task to that workstream, as the owner's own delegation does, so the leader's designation covers them. The run records the task at the revision that leaves it at. A leader of the whole project is designated for no folder, so the rest of this doesn't apply to it.
+
+- **Each revision records the folder it was written for** (`team_plans.folder`): the identity of the project folder the leader was designated for. An edit keeps the folder of the revision it was made from. Storage holds both rules, and the record never changes.
+- **Approval compares that record with the folder that is there now**, and again as each task is delegated. If the folder was replaced, or can't be verified, the card shows the conflict `project-replaced` or `scope-unavailable`, approval is refused and nothing is created.
+- **It doesn't depend on what still stands.** After a folder is replaced, the next call that settles ends the designations made for the one before. The plan's own record remains, so a revision the owner wrote is still refused.
+- **To go on in the new folder**, the owner declines the plan, designates a leader again, names it to lead the run, and approves what it proposes there.
 
 **The card.** For each session a plan names, the card says what `claim_task` or `review_task` would find of that session now. Each check is asked of the function that makes it for a real call, never worked out again here. `cannotActYet` gives what stands against it in words, and `cannotTell` gives what couldn't be told. Neither blocks approval.
 
@@ -328,7 +479,7 @@ A second approval, an earlier revision, a different revision number and a stale 
 
 What belongs to one call can't be known in advance, and the card's `notKnown` says so: that the call comes from that session, over a connection it holds then, and within the limit on task writes in a minute. A task waiting on a dependency can't be claimed until the dependency is done, whoever is named.
 
-`trust` is the latest of three records: the session's last task write, the last time it listed tasks under a designation, and the last time it listed tasks in a project with Team on, designated or not (`team_sightings`, one row for each session). Calls to other tools leave no record, so `trustAt` says how old the reading is. With Team off nothing is recorded.
+`trust` is the latest of three records: the session's last task write, the last time it listed tasks under a designation, and the last time it listed tasks in a project with Team on, designated or not (`team_sightings`, one row for each session). Calls to other tools leave no record, so `trustAt` says how old the reading is. A record older than 90 days isn't read: housekeeping removes some of that age and keeps others, so an older, higher reading could otherwise come back. `trust` is then null. With Team off nothing is recorded.
 
 The card's notes don't block approval either:
 
@@ -345,7 +496,7 @@ The two separation notes also appear in the named reviewer's `cannotActYet`.
 
 | Route | Body or query | Does |
 |---|---|---|
-| `GET /api/v1/working-state/plans` | `run` | Whether the run needs a plan, every revision newest first, and the card of the one waiting |
+| `GET /api/v1/working-state/plans` | `run` | Whether the run needs a plan, every revision newest first, and the card of the one waiting. All of it is one reading, taken after the last named session was checked, so the list and the card agree |
 | | `plan` | That revision's card |
 | | `project` | The project's workstreams with purpose and `hiddenFromAgents` |
 | `POST /api/v1/working-state/plans` | `action: approve` or `decline`, `plan`, `revision` | Approves or declines that revision |
@@ -371,7 +522,109 @@ While some project has Team on, a session in another project also sees the tool'
 
 **Known limit.** A relay that listed its tools before the owner turned Team on doesn't list `propose_plan` until its client asks again. The relay asks the engine each time its client lists tools. A relay that reports its startup also compares the list's digest at each report, about every heartbeat, and tells its client the list changed. A client that ignores that notice lists the tool after it reconnects.
 
-`needsPlan` says whether a run has a leader and no proposed or approved plan. Nothing calls it until wake-ups are built.
+`needsPlan` says whether a run has a leader that could propose and no proposed or approved plan. It is false while the run's one workstream is hidden from agents, and true again once it is shown. After a plan is declined or goes stale, the engine reads it and raises one cause for the leader to plan again.
+
+## Assignment and completion
+
+What the engine does by itself for a run's tasks (`src/team-work.ts`, migration 43). It works inside the transactions of [claiming](working-state-claiming.md) and [reviews](working-state-teams.md), which stay the only place a claim, an offer or a completion is written.
+
+Two kinds of rule:
+
+- **Restrictions** hold for a run's task at any revision, while Team is on in its project and the run hasn't ended.
+- **What the engine does by itself** also needs the task to stand at the revision the owner approved. After an owner's edit the engine waits until the owner approves the task as it stands.
+
+Every lookup of a run's task is `runTaskOf` (a restriction) or its `approved` answer (what the engine does by itself). Claims that nobody wired for Team work (`teamWork` in `src/working-claims.ts`) hold the restrictions and do nothing by themselves.
+
+With Team off, after the run ends, or for a task no plan made, every call is decided as before. A test compares the answers and events with those of the code before this milestone, byte for byte.
+
+### Reserved for a session
+
+A task whose plan names a session can be claimed by that session only, under Allow too. Its only offer is the one the engine makes for the plan. `assign_task` and the owner's ordinary offer are refused for it, whoever they name. Storage refuses them as well.
+
+The owner names another session or nobody (`set-agent`). That ends the task's offers and its place in the queue. A live claim must be ended first.
+
+### Offered once
+
+The engine offers a task in the transaction that makes it Ready: the plan's approval, the completion of its last dependency, or the end of another claim or offer that leaves its session with room. Room counts live claims and pending plan offers against the claim limit, in the plan's order.
+
+The session accepts with `claim_task` naming the offer. The claim is active at once, with no card, under Ask and at any identity trust. It records `plan-offer` as its authorization.
+
+An offer needs the session's listing, read from its integration in the last 15 seconds. When there is none, the offer is made in a transaction of its own right after a reading.
+
+The engine offers a task once. After that the task is the owner's to offer again (`offer-again`), give to another session or release:
+
+| `listed.reason` | What happened |
+|---|---|
+| `offer-declined`, `offer-expired` and the like | The offer ended without a claim |
+| `claim-released`, `claim-lapsed` and the like | The claim ended without completing the task |
+| `unassignable` | The offer couldn't be made: the session isn't listed or isn't in the project, its access is revoked, or its agent isn't given `claim_task` |
+| `stalled` | Ready, and nobody holds it, is offered it or is queued for it. Found at the housekeeping pass, once a minute |
+| `advisory-review` | Its reviewer's verdict doesn't count under the project's review trust |
+| `late-change` | Completed by the rule, and a turn that began before that was recorded afterwards |
+
+A task that names no session is listed as `stalled` at the first pass while it is Ready and free.
+
+### Reserved for a reviewer
+
+Only the reviewer a task names can take its proposals. Any other session gets the answer it gets for a proposal that doesn't exist, and `list_tasks` doesn't offer it the review.
+
+Naming another reviewer, or none, starts the review over in that transaction. Active reviews by other sessions end. Verdicts from before the change stay in the history and count for nothing, by their place in the event sequence and never by a time. The limit on verdicts counts only later ones.
+
+### Completed by the project's rule
+
+An approving verdict completes nothing in its own transaction. The engine then makes an attempt:
+
+1. It reads the log of every session that ever held the task to its end.
+2. In one step nothing else can run inside, it looks at each of those logs again and decides, with every condition read in that transaction.
+3. If a log changed since it was read, the attempt starts over, up to 3 times. The next housekeeping pass tries again.
+
+An attempt is also made when a turn the task waits for ends or is measured, when a dependency is done, when the owner clears a mark, and for every approved proposal at each housekeeping pass. So an engine that stops after a verdict completes the task when it next runs.
+
+It completes the task only when:
+
+- the proposal is pending, its claim live, and made for the approved revision;
+- every dependency is done;
+- the report marks every criterion `met`, each with evidence;
+- the review stands as the owner's own confirmation would need it to: the latest counting verdict since the last change of reviewer approves, by the named reviewer where there is one, not revoked and still separate from every holder;
+- the task isn't marked as needing the owner;
+- every turn of every holder, in the time it held the task, has ended, was measured in full and changed nothing that needs the owner.
+
+The history names the engine as the decider, with the reason `team-rule`. The owner's own confirmation works as before, names the owner, and moves the run on in the same way. A task the owner reopens is no longer the rule's completion. Completing changes Agent Connector's records only. It merges, pushes and deploys nothing.
+
+### Needs the owner
+
+A mark on the task. While it is set, no review completes it. The owner confirms or declines, or clears the mark.
+
+| Reason | Set when |
+|---|---|
+| `plan` | The plan says the task's completion needs the owner |
+| `sensitive-change` | A holder's turn deleted a file, or changed one on the short list in `src/team-sensitive.ts`: migrations, billing, authorization and releases |
+| `unassessed` | A holder's changes can't be known in full: no turn recorded, not measured, measured late, changes in a shared folder that aren't its own, or a log that couldn't be read for as long as a review may stay open |
+| `unassignable` | As above. Naming a session or offering the task again clears it |
+| `disagreement` | Two counting change requests in a row on one claim. The engine sends nothing more for the task |
+| `late-change` | As above. The task stays done |
+
+The list matches whole words of a path and never reads a file. It errs toward the owner, and is no security boundary.
+
+Clearing sends back `mark`, which names what the page showed. If more was found since, it is refused as `mark-changed`. A finding the owner accepted doesn't mark the task again.
+
+### What wake-ups read
+
+The engine raises a cause in the transaction that made it (`TeamCauses.arise`): `task-offered`, `review-ready` and `changes-requested` for the named session; `plan-requested`, `plan-decided`, `task-blocked`, `task-done` and `task-stalled` for the leader. "Causes" above says when, and what each needs to stand.
+
+### What the page reads and does
+
+`GET /api/v1/working-state/runs` gives each run a `work` list (`TeamTaskView`). For each task it has the approved revision and the one now, the sessions it is reserved for, `phase`, `queued`, `listed`, the offer, the claim, the proposal, `needsOwner` with what was `found`, each criterion with the worker's report and the reviewer's findings, who completed it, and `can`: what the owner can do now.
+
+| `can` | Route |
+|---|---|
+| `approve-task`, `name-worker`, `release`, `name-reviewer` | `POST /api/v1/working-state/runs`: `approve-task`, `set-agent`, `set-reviewer` |
+| `offer-again` | `POST /api/v1/working-state/runs`: `offer-again`, `task` |
+| `clear-mark` | `POST /api/v1/working-state/runs`: `clear-mark`, `task`, `mark` |
+| `confirm`, `decline` | `POST /api/v1/working-state/proposals` |
+| `end-claim` | `POST /api/v1/working-state/claims`: `revoke` |
+
+**Known limit.** The descriptions of `claim_task`, `report_progress` and `review_task` are one text for every project, and still say that a claim follows the owner's setting and that only the owner marks a task done. Changing them would change the tool list where Team is off. In a run, each call's own answer says what holds: the claim is active at once, and the proposal waits for an approving review or the owner.
 
 ## Built so far
 
@@ -381,8 +634,10 @@ While some project has Team on, a session in another project also sees the tool'
 | M1 | Turn records. Each turn is saved when it starts and closed with how it ended. Nothing reads them yet except two small read functions for later milestones. |
 | M2 | Runs, the turn limit, the pause of one run and Pause all, with the owner's routes. No agent tool, and nothing gives a run tasks yet. |
 | M3 | The leader's view and the loops of waiting sessions, and the rule that only a Team leader leads a run. The view is read-only, and nothing changes where Team is off. Migration 41 records where a task joined its run. Nothing gives a run tasks yet, so a leader sees them only in tests. The Team page shows the loops and asks for the leader to be appointed again (M7). |
-| M4 | Plans. A run's leader proposes with `propose_plan`, and the owner approves, edits or declines through the owner's routes. Approval creates the workstream and the tasks in one transaction. Offers, claims and completion of those tasks follow the earlier rules until M5. |
-| M7 | [The Team page](#the-team-page), on the routes of M2 to M4. What M5 and M6 will report is named there as missing. |
+| M4 | Plans. A run's leader proposes with `propose_plan`, and the owner approves, edits or declines through the owner's routes. Approval creates the workstream and the tasks in one transaction. What happens to those tasks then is M5. |
+| M5 | Assignment and completion. An approved plan's tasks are reserved, offered once and claimed without a card, reviewed by the session the plan names, and completed by the project's rule or marked for the owner. The engine is wired for it. The Team page shows each task's state and what the owner can do about it (M7). |
+| M6 | Wake-ups, with the owner's routes. Every reason is raised by its own event and wired in `src/compose.ts`. The Team page shows what waits and what is uncertain (M7). |
+| M7 | [The Team page](#the-team-page), on the routes of M2 to M6. |
 
 ## The Team page
 

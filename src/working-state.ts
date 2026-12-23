@@ -6,6 +6,7 @@
 // docs/working-state-claiming.md), and an owner edit applies its effects on claims in the edit's own transaction.
 import type { Db } from "./db.ts";
 import { AuditLog } from "./messaging/audit.ts";
+import type { Principal } from "./messaging/principal.ts";
 import {
   BOARD_COLUMNS,
   TASK_SCHEMA,
@@ -14,6 +15,7 @@ import {
   type Board,
   type BoardColumn,
   type BoardTask,
+  type TaskEvidence,
   type TaskInput,
   type TaskRecord,
   type TaskStatus,
@@ -43,6 +45,12 @@ export const TASK_LIMITS = {
   /** Characters in a project id: a canonical folder path. */
   project: 500,
 };
+
+/** A task's evidence with what a stored completion proposal adds to it: a link already on the record isn't repeated. */
+export function evidenceWith(task: TaskRecord, proposed: string): TaskEvidence[] {
+  const have = new Set(task.evidence.map((e) => `${e.label}\n${e.ref}`));
+  return [...task.evidence, ...(JSON.parse(proposed) as TaskEvidence[]).filter((e) => !have.has(`${e.label}\n${e.ref}`))];
+}
 
 export class TaskError extends Error {}
 
@@ -265,8 +273,11 @@ export class WorkingState {
     return this.transaction(() => this.updateWithin(input, expectedRevision as number, at));
   }
 
-  /** `update`, inside a write transaction the caller holds: the owner's edit, with its effects on claims. */
-  updateWithin(input: TaskInput, expectedRevision: number, at: number): TaskRecord {
+  /**
+   * `update`, inside a write transaction the caller holds: the owner's edit, with its effects on claims. `by` is who
+   * the audit log names: the owner, unless a rule the owner approved completed the task (src/team-work.ts).
+   */
+  updateWithin(input: TaskInput, expectedRevision: number, at: number, by: Principal = { kind: "user" }): TaskRecord {
     {
       const current = this.task(input.id);
       if (!current) throw new TaskError(`Task ${input.id} doesn't exist.`);
@@ -279,7 +290,7 @@ export class WorkingState {
       if (current.project !== input.project && this.db.prepare("SELECT 1 FROM work_task_scopes WHERE task=? AND scope<>''").get(input.id))
         throw new TaskError("Return this task to Project scope before transferring it.");
       if (bodyOf(input) === bodyOf(stored)) return current;
-      return this.recordRevision(current, input, at, false);
+      return this.recordRevision(current, input, at, by);
     }
   }
 
@@ -289,23 +300,16 @@ export class WorkingState {
     const current = this.task(id);
     if (!this.db.isTransaction || current?.revision !== expectedRevision) throw new TaskError("Scope revision changed.");
     const { schema: _s, revision: _r, createdAt: _c, updatedAt: _u, ...stored } = current;
-    return this.recordRevision(current, stored, at, automatic);
+    return this.recordRevision(current, stored, at, automatic ? { kind: "system", component: "scope-identity" } : { kind: "user" });
   }
 
-  private recordRevision(current: TaskRecord, input: TaskInput, at: number, automatic: boolean) {
+  private recordRevision(current: TaskRecord, input: TaskInput, at: number, by: Principal) {
     const revision = current.revision + 1;
     this.db
       .prepare("UPDATE work_tasks SET schema = ?, body = ?, revision = ?, updated_at = ? WHERE id = ?")
       .run(TASK_SCHEMA, bodyOf(input), revision, at, input.id);
     this.keepHistory(input, revision, at);
-    this.audit.record(
-      automatic ? { kind: "system", component: "scope-identity" } : { kind: "user" },
-      "task-update",
-      input.id,
-      `revision ${revision}`,
-      null,
-      at,
-    );
+    this.audit.record(by, "task-update", input.id, `revision ${revision}`, null, at);
     const after = this.task(input.id) as TaskRecord;
     for (const observe of this.observers) observe(current, after, at);
     return after;

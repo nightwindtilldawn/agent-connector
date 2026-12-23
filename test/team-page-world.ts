@@ -112,7 +112,7 @@ export function teamWorld(dir: string, server: { port: number; webDir: string; w
     projectOf,
     access: (p, integration) => access.check(p, integration).ok,
     sessionNow,
-    delegate: (id, scope, at) => claims.delegateWithin(id, scope, at),
+    delegate: (id, scope, folder, at) => claims.delegateWithin(id, scope, folder, at),
     review: () => claims.planReview(),
     offered: (agent, tool) => offeredTool(registry, integrations.get(agent), integrations.get(agent), tool),
     onChange: changed,
