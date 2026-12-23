@@ -1114,6 +1114,61 @@ export class Workstreams {
   }
 
   /**
+   * The owner's create path and task placement for a write another module holds (a plan's approval,
+   * src/team-plans.ts): the same checks and records as the `create` and `place-tasks` actions, inside the caller's
+   * write transaction, so the workstream, the tasks' places and everything else that approval writes commit together
+   * or not at all. Every step takes the organization's next revision, read inside that transaction: the caller's
+   * own conditions are what the owner was looking at. `finish` records the revision if anything changed, and
+   * answers the announcement to make once the caller's transaction has committed.
+   */
+  ownerWithin(at: number): {
+    create(project: string, name: string): string;
+    place(workstream: string, tasks: Array<{ project: string; id: string; createdAt: number; expectedTaskRevision: number }>): void;
+    finish(): () => void;
+  } {
+    if (!this.db.isTransaction) throw new Error("ownerWithin is called inside the caller's write transaction.");
+    const revision = this.one<{ revision: number }>("SELECT revision FROM workstream_revision")!.revision;
+    const next = revision + 1;
+    let changed = false;
+    const unconfirmed: Confirm = () => "";
+    const act = (action: "create" | "place-tasks", fields: Record<string, unknown>) => {
+      const done = this.plan(action, fields)(next, at, unconfirmed);
+      if (!done) return null;
+      changed = true;
+      this.audit.record({ kind: "user" }, `workstream-${action}`, done.subject, `revision ${next}`, done.note ?? null, at);
+      return done;
+    };
+    return {
+      create: (project, name) => act("create", { project, name })!.workstream as string,
+      place: (workstream, tasks) => {
+        act("place-tasks", { workstream, tasks });
+      },
+      finish: () => {
+        if (changed) this.run("UPDATE workstream_revision SET revision = ?", next);
+        return () => {
+          if (changed) this.deps.onChange?.();
+        };
+      },
+    };
+  }
+
+  /**
+   * Why the owner's create would refuse this name in this project now, or null: the create's own checks, read
+   * without writing anything. For the card of a plan that proposes a new workstream (src/team-plans.ts).
+   */
+  createRefusal(project: string, name: string): { code: string; message: string } | null {
+    try {
+      const written = label(name, "name", WORKSTREAM_LIMITS.name);
+      if (!this.real(project)) throw new WorkstreamError("unknown-project", NOT_A_PROJECT);
+      this.admit(project, written);
+      return null;
+    } catch (error) {
+      if (error instanceof WorkstreamError) return { code: error.code, message: error.message };
+      throw error;
+    }
+  }
+
+  /**
    * The engine's look at the sessions it has just stored records for, named by their keys (`read`): each one's
    * recorded folder against the bound checkouts as they are verified now. The first look after a start, and the one
    * after a look that failed, takes every session instead. Which sessions are new is what the engine read, never the
@@ -2055,12 +2110,17 @@ export class Workstreams {
 
   /** Makes a workstream after the project's last active one. An archived one's saved position is not held for it. */
   private add(project: string, name: string, revision: number, at: number): string {
-    this.roomFor(project);
-    this.nameFree(project, name);
+    this.admit(project, name);
     const id = randomUUID();
     this.run(SQL.create, id, project, name, Math.max(0, ...this.positions(project)) + 1, revision, at, at);
     reserveName(this.db, project, id, name);
     return id;
+  }
+
+  /** What a new active workstream needs of its project: room, and a name no active one has. */
+  private admit(project: string, name: string) {
+    this.roomFor(project);
+    this.nameFree(project, name);
   }
 
   /** The positions the project's active workstreams hold. */

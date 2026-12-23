@@ -10,6 +10,7 @@ import { TEAM_MODES } from "../src/api-types.ts";
 import { openDb } from "../src/db.ts";
 import { Engine } from "../src/engine.ts";
 import { AgentAccess } from "../src/messaging/access.ts";
+import { AgentTools } from "../src/messaging/agent-tools.ts";
 import { Integrations } from "../src/messaging/integration.ts";
 import type { AgentSessionPrincipal, TrustLevel } from "../src/messaging/principal.ts";
 import { MIGRATIONS, migrate, SCHEMA_VERSION } from "../src/migrations.ts";
@@ -129,7 +130,11 @@ test("with nothing built on it, a project set to ask is decided exactly as one l
     const s = setup();
     s.claims.setSettings(P, { mode: "ask", team });
     s.task("a");
-    const tools = new Map(workingStateTools(s.claims).map((t) => [t.name, t]));
+    // The tools as a client is given them: a tool that isn't offered now (AgentTool.listed) is in no list. With no
+    // Team module built on the claims, as here, none is added whatever the setting.
+    const registry = new AgentTools();
+    for (const tool of workingStateTools(s.claims)) registry.register(tool);
+    const tools = new Map(registry.list().map((t) => [t.name, registry.get(t.name)!]));
     let key = 0;
     /** One call through a tool's own handler, as the relay's dispatcher makes it. */
     const call = (name: string, args: Record<string, unknown>) => {

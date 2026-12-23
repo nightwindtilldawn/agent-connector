@@ -267,6 +267,13 @@ export interface ReviewHost {
    * told, so no review is let through.
    */
   related?: (a: string, b: string) => "none" | "related" | "unknown";
+  /**
+   * Team (src/team-work.ts): what one of a run's tasks says of its review while Team is on and the run hasn't
+   * ended, or null for every other task. It names the one session that may review its proposals, or null when any
+   * may, and the number of the ledger event of the owner's last change of that name: no verdict recorded before it
+   * takes a place among a proposal's verdicts. `byRule`: an approving review that counts may complete it now.
+   */
+  named?: (task: string) => { reviewer: string | null; cutoff: number | null; byRule?: boolean } | null;
 }
 
 type Reviewer = { session: string; integration: string };
@@ -349,7 +356,14 @@ export class WorkReviews {
    * now. The hierarchy is read from the ledger at this moment, never cached.
    */
   independence(reviewer: Reviewer, task: string): Independence {
-    const holders = this.rows<Reviewer>("SELECT DISTINCT session, integration FROM work_claims WHERE task = ?", task);
+    return this.independenceFrom(reviewer, this.rows<Reviewer>("SELECT DISTINCT session, integration FROM work_claims WHERE task = ?", task));
+  }
+
+  /**
+   * The same reading against a given set of sessions: the ones that held a task, or, for a plan the owner hasn't
+   * approved yet, the session it names to do the work (src/team-plans.ts). One rule, whoever asks.
+   */
+  independenceFrom(reviewer: Reviewer, holders: readonly Reviewer[]): Independence {
     if (holders.some((h) => h.session === reviewer.session)) return "none";
     let unknown = false;
     for (const h of holders) {
@@ -366,10 +380,57 @@ export class WorkReviews {
    * `separation-unknown` when the hierarchy can't answer. Integrations are compared for equality only.
    */
   separate(reviewer: Reviewer, task: string, required: ReviewSeparation): "separation" | "separation-unknown" | null {
-    const found = this.independence(reviewer, task);
+    return this.separationOf(this.independence(reviewer, task), required);
+  }
+
+  /** What those conditions make of one reading of independence, under the separation a project requires. */
+  separationOf(found: Independence, required: ReviewSeparation): "separation" | "separation-unknown" | null {
     if (found === "none") return "separation";
     if (required === "integration" && found === "same-integration") return "separation";
     return found === "unknown" ? "separation-unknown" : null;
+  }
+
+  /** Whether `session` may review a task's proposals: always, unless a run's task names another session to (Team). */
+  mayReview(session: string, task: string): boolean {
+    const named = this.host.named?.(task)?.reviewer ?? null;
+    return named === null || named === session;
+  }
+
+  /** The place of a verdict in the ledger's ordered sequence of events: the number of the event that recorded it. */
+  verdictEvent(review: string): number | null {
+    const row = this.row<{ seq: number }>(
+      "SELECT max(seq) AS seq FROM work_events WHERE review = ? AND action = 'review-verdict' AND outcome <> 'refused'",
+      review,
+    );
+    return row?.seq == null ? null : Number(row.seq);
+  }
+
+  /**
+   * A proposal's verdicts that stand for the Team rules: all of them, unless its task is a run's task whose reviewer
+   * the owner changed or cleared, and then only those recorded after that change, by the ledger's event sequence.
+   */
+  standing(proposal: string): ReviewRow[] {
+    const all = this.verdicts(proposal);
+    const cutoff = all.length ? (this.host.named?.(all[0].task)?.cutoff ?? null) : null;
+    if (cutoff === null) return all;
+    return all.filter((v) => (this.verdictEvent(v.id) ?? 0) > cutoff);
+  }
+
+  /**
+   * What completion by a project's Team rule needs of a proposal's reviews that it doesn't have, or null: every
+   * check the owner's own confirmation makes under `owner-after-review`, whatever the project's completion setting,
+   * read over the verdicts that stand (`standing`) and, for a task that names a reviewer, only that reviewer's.
+   */
+  ruleNeeds(p: { id: string; task: string; report: string | null }, settings: ProjectWorkSettings): string | null {
+    if (p.report === null) return "needs-report";
+    const named = this.host.named?.(p.task)?.reviewer ?? null;
+    const latest = this.standing(p.id)
+      .filter((v) => this.counts(v.trust, settings) && (named === null || v.session === named))
+      .at(-1);
+    const task = latest && this.host.task(p.task);
+    if (!latest || !approves(latest, task && task.revision === latest.revision ? task.acceptance.length : null)) return "needs-approving-review";
+    if (!this.host.access(JSON.parse(latest.principal) as AgentSessionPrincipal, latest.integration)) return "reviewer-revoked";
+    return this.separate(latest, p.task, settings.reviewSeparation);
   }
 
   /**
@@ -437,7 +498,7 @@ export class WorkReviews {
     task: TaskRecord,
     claim: { id: string; session: string },
   ): { proposal: ProposalRow; mine?: ReviewRow; underReview?: true } | null {
-    if (claim.session === reviewer.session) return null;
+    if (claim.session === reviewer.session || !this.mayReview(reviewer.session, task.id)) return null;
     const p = this.row<ProposalRow>("SELECT * FROM work_proposals WHERE claim = ? AND state = 'pending'", claim.id);
     if (!p || p.revision !== task.revision) return null;
     if (this.separate(reviewer, task.id, this.host.settings(project).reviewSeparation) !== null) return null;
@@ -506,6 +567,8 @@ export class WorkReviews {
     const { p, task, settings } = this.pendingProposal(project, args.proposal);
     h.checkScope(task.id, grant.id, caller.integration);
     const me: Reviewer = { session: sessionKey(caller.principal), integration: caller.integration };
+    // A run's task that names a reviewer: any other session is answered as for a proposal it may not review.
+    if (!this.mayReview(me.session, task.id)) throw noProposal();
     this.requireSeparate(me, task.id, settings.reviewSeparation);
     const active = this.activeOn(p.id);
     // Its own review of this proposal, asked for again: the one it has, unchanged.
@@ -639,7 +702,9 @@ export class WorkReviews {
       verdict: review.verdict,
       counts,
       note: counts
-        ? "Recorded. It advises the owner, who alone confirms or declines the proposal."
+        ? this.host.named?.(r.task)?.byRule
+          ? "Recorded. It counts under this project's rule, which completes the task on an approving review when nothing about it needs the owner."
+          : "Recorded. It advises the owner, who alone confirms or declines the proposal."
         : "Recorded as advice. At this session's identity level it doesn't count toward a review this project requires.",
     };
   }
@@ -649,7 +714,7 @@ export class WorkReviews {
   /** Whether the class a verdict given with `trust` would fall in still has room on this proposal, under the setting now. */
   private room(proposal: string, trust: TrustLevel, settings: ProjectWorkSettings): boolean {
     const counting = this.counts(trust, settings);
-    const held = this.verdicts(proposal).filter((v) => this.counts(v.trust, settings) === counting).length;
+    const held = this.standing(proposal).filter((v) => this.counts(v.trust, settings) === counting).length;
     return held < settings.limits.verdictsPerClass;
   }
 

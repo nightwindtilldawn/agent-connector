@@ -196,7 +196,7 @@ function setup(
   /** Team on in project one, a1 its leader, and a run with this turn limit. */
   const started = async (turnLimit = 30) => {
     claims.setSettings(ids.P1, { mode: "ask", team: "ask" });
-    const leader = (await claims.designate(ids.P1, "alpha:a1", "leader")).designation;
+    const leader = (await claims.designate(ids.P1, "alpha:a1", "leader-2")).designation;
     return { leader, run: runs.start(ids.P1, { goal: "Ship the importer.", leader, turnLimit }) };
   };
   /** Each reserved turn's state, by the id of the message it was reserved for. */
@@ -271,7 +271,7 @@ test("the owner starts a run only where Team and agent claims are on, under a li
     code(() => s.runs.start(s.ids.P1, { goal: "g", leader: "none" })),
     "run-leader",
   );
-  const leader = (await s.claims.designate(s.ids.P1, "alpha:a1", "leader")).designation;
+  const leader = (await s.claims.designate(s.ids.P1, "alpha:a1", "leader-2")).designation;
   // A reviewer's designation leads nothing, and a leader of another project doesn't lead this one.
   const reviewer = (await s.claims.designate(s.ids.P1, "beta:b2", "reviewer")).designation;
   assert.equal(
@@ -279,7 +279,7 @@ test("the owner starts a run only where Team and agent claims are on, under a li
     "run-leader",
   );
   s.claims.setSettings(s.ids.P2, { mode: "ask", team: "ask" });
-  const elsewhere = (await s.claims.designate(s.ids.P2, "alpha:a3", "leader")).designation;
+  const elsewhere = (await s.claims.designate(s.ids.P2, "alpha:a3", "leader-2")).designation;
   assert.equal(
     code(() => s.runs.start(s.ids.P1, { goal: "g", leader: elsewhere })),
     "run-leader",
@@ -356,8 +356,10 @@ test("storage holds a run's rules whatever writes: one open run, an ended run st
       .run(id, project, lead, state);
   assert.throws(() => insert("r2", s.ids.P1, leader), /UNIQUE/);
   // Team off in project two, with a live leader there: storage refuses the run for the setting alone.
-  s.claims.setSettings(s.ids.P2, { mode: "ask" });
-  const there = (await s.claims.designate(s.ids.P2, "alpha:a3", "leader")).designation;
+  // A Team leader is designated only where Team is on, and stays the project's leader when Team is turned off.
+  s.claims.setSettings(s.ids.P2, { mode: "ask", team: "ask" });
+  const there = (await s.claims.designate(s.ids.P2, "alpha:a3", "leader-2")).designation;
+  s.claims.setSettings(s.ids.P2, { team: "off" });
   assert.throws(() => insert("r3", s.ids.P2, there), /Team and agent claims are on/);
   s.claims.setSettings(s.ids.P2, { team: "ask" });
   assert.throws(() => insert("r3", s.ids.P2, leader), /live designation of its own project/);
@@ -450,7 +452,7 @@ test("a run ends in the settings decision that turns Team or agent claims off, a
 
   // Storage ends the run in the statement that records the decision, whatever wrote it.
   s.claims.setSettings(s.ids.P1, { mode: "ask" });
-  const again = (await s.claims.designate(s.ids.P1, "alpha:a1", "leader")).designation;
+  const again = (await s.claims.designate(s.ids.P1, "alpha:a1", "leader-2")).designation;
   const third = s.runs.start(s.ids.P1, { goal: "g", leader: again });
   const record = (id: string, project: string, mode: string, changes: unknown) =>
     s.db
@@ -471,7 +473,7 @@ test("a run follows the owner's replacement of its leader, has no leader when th
   const s = setup();
   const { run, leader } = await s.started();
   // Replaced: the new designation leads the run, in the same decision.
-  const replaced = await s.claims.designate(s.ids.P1, "alpha:a2", "leader");
+  const replaced = await s.claims.designate(s.ids.P1, "alpha:a2", "leader-2");
   assert.deepEqual(replaced.replaced, [leader]);
   let now = s.runs.run(run.id)!;
   assert.deepEqual([now.leader, now.leaderSession, now.state], [replaced.designation, "alpha:a2", "running"]);
@@ -481,7 +483,7 @@ test("a run follows the owner's replacement of its leader, has no leader when th
   now = s.runs.run(run.id)!;
   assert.deepEqual([now.leader, now.leaderSession, now.state], [null, null, "running"]);
   // A designation made afterwards doesn't take the run by itself: the owner names it.
-  const next = (await s.claims.designate(s.ids.P1, "alpha:a1", "leader")).designation;
+  const next = (await s.claims.designate(s.ids.P1, "alpha:a1", "leader-2")).designation;
   assert.equal(s.runs.run(run.id)!.leader, null);
   assert.equal(
     code(() => s.runs.setLeader(run.id, replaced.designation)),
@@ -500,7 +502,7 @@ test("a run follows the owner's replacement of its leader, has no leader when th
   // An ended run keeps the designation that last led it, as history.
   const { db } = s;
   s.access.restore({ kind: "session", agent: "alpha", sessionId: "a1" });
-  const last = (await s.claims.designate(s.ids.P1, "alpha:a1", "leader")).designation;
+  const last = (await s.claims.designate(s.ids.P1, "alpha:a1", "leader-2")).designation;
   s.runs.setLeader(run.id, last);
   s.runs.stop(run.id);
   s.claims.removeDesignation(last);
@@ -1244,7 +1246,7 @@ test("the last look decides by the run as it is now: one started, paused or repl
   {
     const { s, hold } = waiting();
     s.claims.setSettings(s.ids.P1, { mode: "ask", team: "ask" });
-    const leader = (await s.claims.designate(s.ids.P1, "alpha:a1", "leader")).designation;
+    const leader = (await s.claims.designate(s.ids.P1, "alpha:a1", "leader-2")).designation;
     const open = hold();
     const sending = s.send(A2, toB2, "allowed before any run");
     await tick();
@@ -1260,7 +1262,7 @@ test("the last look decides by the run as it is now: one started, paused or repl
   {
     const { s, hold } = waiting();
     s.claims.setSettings(s.ids.P1, { mode: "ask", team: "ask" });
-    const leader = (await s.claims.designate(s.ids.P1, "alpha:a1", "leader")).designation;
+    const leader = (await s.claims.designate(s.ids.P1, "alpha:a1", "leader-2")).designation;
     const open = hold();
     const sending = s.send(A2, toB2, "allowed before any run");
     await tick();
@@ -1310,7 +1312,7 @@ test("the last look decides by the run as it is now: one started, paused or repl
   {
     const s = setup();
     s.claims.setSettings(s.ids.P1, { mode: "ask", team: "ask" });
-    const leader = (await s.claims.designate(s.ids.P1, "alpha:a1", "leader")).designation;
+    const leader = (await s.claims.designate(s.ids.P1, "alpha:a1", "leader-2")).designation;
     let run: { id: string } | undefined;
     s.messenger.on("message", (e: MessageEvent) => {
       if (e.type !== "accepted" || run) return;
@@ -1900,7 +1902,7 @@ test("upgrading a ledger from before runs keeps what it had, and starts with no 
 test("the workbench routes: the owner starts, pauses, resumes, limits and stops a run and pauses everything; a refusal says why", async () => {
   const s = setup();
   s.claims.setSettings(s.ids.P1, { mode: "ask", team: "ask" });
-  const leader = (await s.claims.designate(s.ids.P1, "alpha:a1", "leader")).designation;
+  const leader = (await s.claims.designate(s.ids.P1, "alpha:a1", "leader-2")).designation;
   const port = await freePort();
   const server = startServer({
     db: s.db,

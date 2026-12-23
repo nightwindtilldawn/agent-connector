@@ -6,6 +6,7 @@
 // docs/working-state-claiming.md), and an owner edit applies its effects on claims in the edit's own transaction.
 import type { Db } from "./db.ts";
 import { AuditLog } from "./messaging/audit.ts";
+import type { Principal } from "./messaging/principal.ts";
 import {
   BOARD_COLUMNS,
   TASK_SCHEMA,
@@ -14,6 +15,7 @@ import {
   type Board,
   type BoardColumn,
   type BoardTask,
+  type TaskEvidence,
   type TaskInput,
   type TaskRecord,
   type TaskStatus,
@@ -43,6 +45,12 @@ export const TASK_LIMITS = {
   /** Characters in a project id: a canonical folder path. */
   project: 500,
 };
+
+/** A task's evidence with what a stored completion proposal adds to it: a link already on the record isn't repeated. */
+export function evidenceWith(task: TaskRecord, proposed: string): TaskEvidence[] {
+  const have = new Set(task.evidence.map((e) => `${e.label}\n${e.ref}`));
+  return [...task.evidence, ...(JSON.parse(proposed) as TaskEvidence[]).filter((e) => !have.has(`${e.label}\n${e.ref}`))];
+}
 
 export class TaskError extends Error {}
 
@@ -187,6 +195,21 @@ export class WorkingState {
 
   /** Adds new tasks, all or none. Dependencies may name tasks in the same call or already stored. */
   create(raw: unknown[], at = Date.now()): TaskRecord[] {
+    const inputs = this.creating(raw);
+    return this.transaction(() => this.createChecked(inputs, at));
+  }
+
+  /**
+   * `create`, inside a write transaction the caller holds: the same checks and the same records, so tasks a plan's
+   * approval creates (src/team-plans.ts) are created by this one path and commit with everything else it writes.
+   */
+  createWithin(raw: unknown[], at: number): TaskRecord[] {
+    if (!this.db.isTransaction) throw new Error("createWithin is called inside the caller's write transaction.");
+    return this.createChecked(this.creating(raw), at);
+  }
+
+  /** The tasks of one create, each checked on its own. */
+  private creating(raw: unknown[]): TaskInput[] {
     if (!Array.isArray(raw) || raw.length === 0) throw new TaskError("Nothing to add.");
     if (raw.length > TASK_LIMITS.importTasks) throw new TaskError(`Add at most ${TASK_LIMITS.importTasks} tasks at once.`);
     const inputs = raw.map((r, i) => {
@@ -202,24 +225,45 @@ export class WorkingState {
       if (ids.has(t.id)) throw new TaskError(`Task ${t.id} is listed twice.`);
       ids.add(t.id);
     }
-    return this.transaction(() => {
-      const stored = new Set((this.db.prepare("SELECT id FROM work_tasks").all() as Array<{ id: string }>).map((r) => r.id));
-      for (const t of inputs) if (stored.has(t.id)) throw new TaskError(`Task ${t.id} already exists.`);
-      if (stored.size + inputs.length > TASK_LIMITS.tasks) throw new TaskError(`The board holds at most ${TASK_LIMITS.tasks} tasks.`);
-      const graph = new Map<string, string[]>(this.tasks().map((t) => [t.id, t.dependencies]));
-      for (const t of inputs) graph.set(t.id, t.dependencies);
-      checkGraph(
-        graph,
-        inputs.map((t) => t.id),
-      );
-      const insert = this.db.prepare("INSERT INTO work_tasks(id, schema, body, revision, created_at, updated_at) VALUES (?, ?, ?, 1, ?, ?)");
-      for (const t of inputs) {
-        insert.run(t.id, TASK_SCHEMA, bodyOf(t), at, at);
-        this.keepHistory(t, 1, at);
-        this.audit.record({ kind: "user" }, "task-create", t.id, "recorded", null, at);
-      }
-      return inputs.map((t) => this.task(t.id) as TaskRecord);
-    });
+    return inputs;
+  }
+
+  /**
+   * Why these tasks couldn't be created together now, or null: the create's own checks, read without writing
+   * anything. For the card of a plan the owner hasn't approved yet (src/team-plans.ts).
+   */
+  createRefusal(raw: unknown[]): string | null {
+    try {
+      this.admit(this.creating(raw));
+      return null;
+    } catch (error) {
+      if (error instanceof TaskError) return error.message;
+      throw error;
+    }
+  }
+
+  /** What a create needs of the board: ids nobody has, room for every task, and dependencies that hold together. */
+  private admit(inputs: TaskInput[]) {
+    const stored = new Set((this.db.prepare("SELECT id FROM work_tasks").all() as Array<{ id: string }>).map((r) => r.id));
+    for (const t of inputs) if (stored.has(t.id)) throw new TaskError(`Task ${t.id} already exists.`);
+    if (stored.size + inputs.length > TASK_LIMITS.tasks) throw new TaskError(`The board holds at most ${TASK_LIMITS.tasks} tasks.`);
+    const graph = new Map<string, string[]>(this.tasks().map((t) => [t.id, t.dependencies]));
+    for (const t of inputs) graph.set(t.id, t.dependencies);
+    checkGraph(
+      graph,
+      inputs.map((t) => t.id),
+    );
+  }
+
+  private createChecked(inputs: TaskInput[], at: number): TaskRecord[] {
+    this.admit(inputs);
+    const insert = this.db.prepare("INSERT INTO work_tasks(id, schema, body, revision, created_at, updated_at) VALUES (?, ?, ?, 1, ?, ?)");
+    for (const t of inputs) {
+      insert.run(t.id, TASK_SCHEMA, bodyOf(t), at, at);
+      this.keepHistory(t, 1, at);
+      this.audit.record({ kind: "user" }, "task-create", t.id, "recorded", null, at);
+    }
+    return inputs.map((t) => this.task(t.id) as TaskRecord);
   }
 
   /** Replaces one task's record. `expectedRevision` must be its current revision, so a stale edit is refused. */
@@ -229,8 +273,11 @@ export class WorkingState {
     return this.transaction(() => this.updateWithin(input, expectedRevision as number, at));
   }
 
-  /** `update`, inside a write transaction the caller holds: the owner's edit, with its effects on claims. */
-  updateWithin(input: TaskInput, expectedRevision: number, at: number): TaskRecord {
+  /**
+   * `update`, inside a write transaction the caller holds: the owner's edit, with its effects on claims. `by` is who
+   * the audit log names: the owner, unless a rule the owner approved completed the task (src/team-work.ts).
+   */
+  updateWithin(input: TaskInput, expectedRevision: number, at: number, by: Principal = { kind: "user" }): TaskRecord {
     {
       const current = this.task(input.id);
       if (!current) throw new TaskError(`Task ${input.id} doesn't exist.`);
@@ -243,7 +290,7 @@ export class WorkingState {
       if (current.project !== input.project && this.db.prepare("SELECT 1 FROM work_task_scopes WHERE task=? AND scope<>''").get(input.id))
         throw new TaskError("Return this task to Project scope before transferring it.");
       if (bodyOf(input) === bodyOf(stored)) return current;
-      return this.recordRevision(current, input, at, false);
+      return this.recordRevision(current, input, at, by);
     }
   }
 
@@ -253,23 +300,16 @@ export class WorkingState {
     const current = this.task(id);
     if (!this.db.isTransaction || current?.revision !== expectedRevision) throw new TaskError("Scope revision changed.");
     const { schema: _s, revision: _r, createdAt: _c, updatedAt: _u, ...stored } = current;
-    return this.recordRevision(current, stored, at, automatic);
+    return this.recordRevision(current, stored, at, automatic ? { kind: "system", component: "scope-identity" } : { kind: "user" });
   }
 
-  private recordRevision(current: TaskRecord, input: TaskInput, at: number, automatic: boolean) {
+  private recordRevision(current: TaskRecord, input: TaskInput, at: number, by: Principal) {
     const revision = current.revision + 1;
     this.db
       .prepare("UPDATE work_tasks SET schema = ?, body = ?, revision = ?, updated_at = ? WHERE id = ?")
       .run(TASK_SCHEMA, bodyOf(input), revision, at, input.id);
     this.keepHistory(input, revision, at);
-    this.audit.record(
-      automatic ? { kind: "system", component: "scope-identity" } : { kind: "user" },
-      "task-update",
-      input.id,
-      `revision ${revision}`,
-      null,
-      at,
-    );
+    this.audit.record(by, "task-update", input.id, `revision ${revision}`, null, at);
     const after = this.task(input.id) as TaskRecord;
     for (const observe of this.observers) observe(current, after, at);
     return after;

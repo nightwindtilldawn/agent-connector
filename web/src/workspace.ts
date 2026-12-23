@@ -358,7 +358,7 @@ export function activityOf(tasks: Task[], reviews: Review[]) {
       rows.push({
         ...base,
         id: o.id,
-        actor: o.from === "owner" ? "owner" : o.from.session,
+        actor: o.from === "owner" || o.from === "plan" ? o.from : o.from.session,
         at: o.createdAt,
         text: "Offer to " + o.to + " · " + o.state,
         revision: o.revision,

@@ -34,13 +34,20 @@ import { ClaimError } from "./working-errors.ts";
 export const TURN_LIMIT_MAX = 1000;
 
 /**
- * The actions a designation must grant one of to lead a run: making offers (increment 3), and the leader's view and
- * plans that later Team milestones add to the Leader role. Read from the designation's own recorded actions, never
- * from a role's name.
+ * The action a designation must grant to lead a run: proposing its plan. A leader appointed before Team existed
+ * can offer and can't propose, so it can't lead a run until the owner appoints it again. Read from the
+ * designation's own recorded actions, never from a role's name.
  */
-const LEADING_ACTIONS: readonly string[] = ["offer", "oversee", "propose"];
+const LEADING_ACTION = "propose";
 /** A session as the working state names it: "<agent>:<session id>". */
 const SESSION_NAME = /^[\w-]{1,40}:[\w-]{1,128}$/;
+
+/**
+ * What leading a team run adds to offering, as actions a designation may or may not grant. A designation made before
+ * Team grants none of them and still leads: the owner's page says what it lacks, and the owner appoints the session
+ * again to give it the rest.
+ */
+const TEAM_LEADING_ACTIONS: readonly string[] = ["oversee", "propose"];
 
 /** What a refused sender is told. The same words whichever project the recipient is in. */
 export const TEAM_REFUSALS = {
@@ -61,6 +68,11 @@ export interface TeamRunsDeps {
   reviewerChanged?: (change: { run: string; task: string; from: string | null; to: string | null; cutoff: number }) => void;
   /** The same for the session named to do the task: no cutoff moves. */
   agentChanged?: (change: { run: string; task: string; from: string | null; to: string | null }) => void;
+  /**
+   * Inside the transaction of an owner's act after which the engine may have something to do for the run's tasks: a
+   * task approved as it stands, another leader named. Milestone 5 does it there. A throw undoes the act.
+   */
+  acted?: (run: string) => void;
   /** Called after a committed change the owner's pages show. */
   onChange?: () => void;
   clock?: () => number;
@@ -304,8 +316,17 @@ export class TeamRuns {
       const leader = this.leading(designation, r.project);
       if (leader.scope !== r.leader_scope) throw new ClaimError("run-leader", "Choose a leader of the same part of the project this run was started for.");
       if (leader.id !== r.leader) {
+        // The plan the leader before this one proposed, and the owner hasn't decided, no longer stands (migration 42
+        // holds the same rule in storage). Said here first, so it is recorded at this decision's own time.
+        this.db
+          .prepare(
+            `UPDATE team_plans SET state = 'stale', reason = 'leader-changed', decided_at = ?
+              WHERE run = ? AND state = 'proposed' AND author = 'session' AND author_designation IS NOT ?`,
+          )
+          .run(at, r.id, leader.id);
         this.db.prepare("UPDATE team_runs SET leader = ? WHERE id = ?").run(leader.id, r.id);
         this.event(r.id, "set-leader", "owner", { from: r.leader, to: leader.id }, at);
+        this.deps.acted?.(r.id);
       }
       return this.must(r.id);
     });
@@ -357,6 +378,7 @@ export class TeamRuns {
         this.db.prepare("UPDATE team_run_tasks SET revision = ? WHERE task = ?").run(revision, row.task);
         this.event(row.run, "approve-task", "owner", { task: row.task, from: Number(row.revision), to: revision }, at);
         this.endIfComplete(row.run, at);
+        this.deps.acted?.(row.run);
       }
       return taskOf(this.db.prepare("SELECT * FROM team_run_tasks WHERE task = ?").get(row.task) as unknown as RunTaskRow);
     });
@@ -461,6 +483,12 @@ export class TeamRuns {
       .run(task.task, run, task.key, run, task.revision, task.agent ?? null, task.reviewer ?? null, JSON.stringify(task.needsOwner ?? []), this.clock());
   }
 
+  /** Adds the owner's decision on a run's plan to the run's history, inside that decision's transaction (src/team-plans.ts). */
+  recordOwnerAct(run: string, action: "plan-approve" | "plan-edit" | "plan-decline", detail: Record<string, unknown>, at: number): void {
+    if (!this.db.isTransaction) throw new Error("recordOwnerAct is called inside the decision's transaction.");
+    this.event(run, action, "owner", detail, at);
+  }
+
   /**
    * A run's tasks as recorded, in the plan's order: every one, whether or not the Team rules apply to it now. Before
    * deciding anything about one of them, ask `runTaskOf` (a restriction) or `approvedRunTaskOf` (an automatic action).
@@ -545,6 +573,26 @@ export class TeamRuns {
       ? this.db.prepare("SELECT * FROM team_runs WHERE project = ? ORDER BY started_at DESC, id LIMIT ?").all(project, limit)
       : this.db.prepare("SELECT * FROM team_runs ORDER BY started_at DESC, id LIMIT ?").all(limit)) as unknown as RunRow[];
     return rows.map((r) => runOf(this.db, r));
+  }
+
+  /**
+   * The Team actions the designation leading this run doesn't grant, for the owner's page: with any, the page asks
+   * the owner to appoint the session again. Empty when it grants them all, when the run has no leader, and for a run
+   * that has ended. Read from the designation's own recorded actions, never from a role.
+   */
+  leaderLacks(run: string): string[] {
+    const r = this.db.prepare("SELECT * FROM team_runs WHERE id = ?").get(run) as RunRow | undefined;
+    if (!r?.leader || r.state === "ended") return [];
+    const d = this.db.prepare("SELECT actions FROM work_designations WHERE id = ? AND state = 'live'").get(r.leader) as { actions: string } | undefined;
+    if (!d) return [];
+    let granted: unknown[] = [];
+    try {
+      const parsed: unknown = JSON.parse(d.actions);
+      if (Array.isArray(parsed)) granted = parsed;
+    } catch {
+      // Unreadable actions grant nothing.
+    }
+    return TEAM_LEADING_ACTIONS.filter((action) => !granted.includes(action));
   }
 
   pausedAll(): { paused: boolean; at: number } {
@@ -643,8 +691,14 @@ export class TeamRuns {
   private leading(designation: unknown, project: string): LeaderRow {
     const d =
       typeof designation === "string" ? (this.db.prepare("SELECT * FROM work_designations WHERE id = ?").get(designation) as LeaderRow | undefined) : undefined;
-    if (!d || d.project !== project || d.state !== "live" || !leads(d))
+    if (!d || d.project !== project || d.state !== "live" || !offers(d))
       throw new ClaimError("run-leader", "Choose a session that is designated as leader in this project now.");
+    // Said apart, so the page can tell the owner what to do about it.
+    if (!leads(d))
+      throw new ClaimError(
+        "run-leader-role",
+        "That session was appointed as leader before Team, so it can't propose a plan. Appoint it as Team leader, then choose it to lead the run.",
+      );
     return d;
   }
 
@@ -687,7 +741,10 @@ export class TeamRuns {
   }
 }
 
-const leads = (d: { actions: string }) => (JSON.parse(d.actions) as unknown[]).some((a) => LEADING_ACTIONS.includes(a as string));
+const grants = (d: { actions: string }, action: string) => (JSON.parse(d.actions) as unknown[]).includes(action);
+const leads = (d: { actions: string }) => grants(d, LEADING_ACTION);
+/** A leader of any kind: one the owner appointed to offer, before Team or since. */
+const offers = (d: { actions: string }) => grants(d, "offer") || leads(d);
 
 // ---- before a wake-up (milestone 6 calls this) ----
 

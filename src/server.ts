@@ -49,6 +49,7 @@ import { EnrollmentError, KnowledgeEnrollment } from "./knowledge/enrollment.ts"
 import { OwnerCuration } from "./knowledge/curation.ts";
 import type { SessionMemory } from "./knowledge/session-memory.ts";
 import { TaskError, WorkingState } from "./working-state.ts";
+import type { TeamPlans } from "./team-plans.ts";
 import type { TeamRuns } from "./team-runs.ts";
 import type { TeamWakes } from "./team-wakes.ts";
 import { ClaimError, type WorkClaims } from "./working-claims.ts";
@@ -181,6 +182,8 @@ export interface ServerOptions {
   /** Team runs, their turn limit and the pauses (docs/team.md); without it, their routes are off. */
   teamRuns?: TeamRuns;
   teamWakes?: TeamWakes;
+  /** A run's plans and the owner's decisions on them (docs/team.md); without it, their routes are off. */
+  teamPlans?: TeamPlans;
   /** The owner's guidelines for each project (docs/working-state-teams.md §8); without it, their routes are off. */
   workGuidelines?: WorkGuidelines;
   /** The owner's workstreams and placements (docs/workbench-workstreams-and-board-transition.md); without it, their route is off. */
@@ -201,6 +204,15 @@ export interface ServerOptions {
   instance?: string;
   /** Exchange rates for approximate summaries; by default the ECB's, kept in the data folder. */
   fx?: FxRates;
+}
+
+/** What each server this process published does on the way out. One hook runs them all, however many servers there were. */
+const goodbyes: Array<() => void> = [];
+function onExit(goodbye: () => void) {
+  if (goodbyes.push(goodbye) > 1) return;
+  process.on("exit", () => {
+    for (const each of goodbyes) each();
+  });
 }
 
 export function startServer({
@@ -225,6 +237,7 @@ export function startServer({
   workClaims,
   teamRuns,
   teamWakes,
+  teamPlans,
   workGuidelines,
   workstreams,
   initiativeIntake,
@@ -653,6 +666,8 @@ export function startServer({
                 result = workClaims.revokeClaim(body.claim);
               } else if (path.endsWith("/proposals")) {
                 if (body?.action !== "confirm" && body?.action !== "decline") return json(res, 400, { error: "Unsupported proposal action." });
+                // A run's tasks that wait for this one are offered as it is confirmed: how their sessions are listed is read first.
+                if (body.action === "confirm") await workClaims.readWaiting();
                 result = workClaims.decideProposal(body.proposal, body.action === "confirm");
               } else if (path.endsWith("/designations")) {
                 // The exact project id from the board, as for a setting; the session and role are checked by the decision.
@@ -692,12 +707,24 @@ export function startServer({
           // agent tool reads or changes a run.
           if (teamRuns && path === "/api/v1/working-state/runs" && method === "GET") {
             const project = url.searchParams.get("project");
-            return json(res, 200, { pausedAll: teamRuns.pausedAll(), runs: teamRuns.list(project).map((run) => ({ ...run, tasks: teamRuns.tasks(run.id) })) });
+            return json(res, 200, {
+              pausedAll: teamRuns.pausedAll(),
+              // `work`: where each task stands with the engine, why the owner is shown it, and what they can do.
+              runs: teamRuns.list(project).map((run) => ({
+                ...run,
+                tasks: teamRuns.tasks(run.id),
+                work: workClaims?.runTasks(run.id) ?? [],
+                leaderLacks: teamRuns.leaderLacks(run.id),
+              })),
+            });
           }
           if (teamRuns && path === "/api/v1/working-state/runs" && method === "POST") {
             try {
               const body = await readBody(req);
               let result: unknown;
+              // Read first how the sessions waiting tasks name are listed now, so a task the act makes ready is offered with it.
+              if (body?.action === "approve-task" || body?.action === "set-agent")
+                await workClaims?.readWaiting(typeof body.agent === "string" ? [body.agent] : []);
               // The exact project id from the board, as for a setting; the run's own id for everything after.
               if (body?.action === "start") result = teamRuns.start(body.project, { goal: body.goal, leader: body.leader, turnLimit: body.turnLimit });
               else if (body?.action === "pause") result = teamRuns.pause(body.run);
@@ -708,6 +735,9 @@ export function startServer({
               else if (body?.action === "approve-task") result = teamRuns.approveTask(body.task, body.revision);
               else if (body?.action === "set-reviewer") result = teamRuns.setReviewer(body.task, body.reviewer);
               else if (body?.action === "set-agent") result = teamRuns.setAgent(body.task, body.agent);
+              else if (workClaims && body?.action === "offer-again") result = await workClaims.offerAgain(body.task);
+              // `mark` names what the page showed: anything found since is kept for the owner to see.
+              else if (workClaims && body?.action === "clear-mark") result = workClaims.clearMark(body.task, body.mark);
               else if (body?.action === "pause-all") result = teamRuns.pauseAll();
               else if (body?.action === "resume-all") result = teamRuns.resumeAll();
               else return json(res, 400, { error: "Unsupported run action." });
@@ -738,6 +768,52 @@ export function startServer({
               return json(res, 200, { ok: true, result });
             } catch (error) {
               if (error instanceof ClaimError) return json(res, 409, { error: error.message, code: error.code });
+              throw error;
+            }
+          }
+          // A run's plans (docs/team.md): the owner reads each revision with the card's facts, and approves, edits or
+          // declines the one that waits. Only the owner's page calls these: an agent proposes with propose_plan, and
+          // is told nothing these routes show.
+          if (teamPlans && path === "/api/v1/working-state/plans" && method === "GET") {
+            try {
+              const plan = url.searchParams.get("plan");
+              if (plan) return json(res, 200, { card: await teamPlans.card(plan) });
+              const run = url.searchParams.get("run");
+              if (run) {
+                const waiting = teamPlans.waitingFor(run);
+                return json(res, 200, {
+                  run,
+                  needsPlan: teamPlans.needsPlan(run),
+                  plans: teamPlans.list(run),
+                  card: waiting ? await teamPlans.card(waiting.id) : null,
+                });
+              }
+              const project = url.searchParams.get("project");
+              if (project) return json(res, 200, { project, workstreams: teamPlans.workstreams(project) });
+              return json(res, 400, { error: "Name a plan, a run or a project." });
+            } catch (error) {
+              if (error instanceof ClaimError) return json(res, 404, { error: error.message, code: error.code });
+              throw error;
+            }
+          }
+          if (teamPlans && path === "/api/v1/working-state/plans" && method === "POST") {
+            try {
+              const body = await readBody(req);
+              let result: unknown;
+              // Each decision names the plan and the revision the owner was shown: any other revision changes nothing.
+              if (body?.action === "approve") {
+                // How the sessions it names are listed now: approving offers them the tasks that are ready.
+                await workClaims?.readWaiting(teamPlans.named(body.plan));
+                result = teamPlans.approve(body.plan, body.revision);
+              } else if (body?.action === "decline") result = teamPlans.decline(body.plan, body.revision);
+              else if (body?.action === "edit") result = teamPlans.edit(body.plan, body.revision, body.proposal);
+              else if (body?.action === "describe-workstream")
+                result = teamPlans.describeWorkstream(body.workstream, { purpose: body.purpose, hideFromAgents: body.hideFromAgents });
+              else return json(res, 400, { error: "Unsupported plan action." });
+              notify();
+              return json(res, 200, { ok: true, result });
+            } catch (error) {
+              if (error instanceof ClaimError) return json(res, error.code === "invalid" ? 400 : 409, { error: error.message, code: error.code });
               throw error;
             }
           }
@@ -775,7 +851,7 @@ export function startServer({
               }
               const body = await readBody(req);
               // The exact project id the owner chose on the board: never resolved again, which could pick another project.
-              // The store tells open pages of a save itself, once (its onChange, src/main.ts): no notify() here.
+              // The store tells open pages of a save itself, once (its onChange, src/compose.ts): no notify() here.
               const result = workGuidelines.save(body?.project, body?.text, body?.expectedVersion);
               return json(res, 200, { ok: true, result });
             } catch (error) {
@@ -787,7 +863,7 @@ export function startServer({
           // (docs/workbench-workstreams-and-board-transition.md). The owner's own credential, a paired browser's
           // included, as for every route here. It is for display: it authorizes nothing, and changes no task or session.
           // A refused write answers with the organization as it is now, so the page can show what changed. The store
-          // tells open pages of a committed change itself, once (its onChange, src/main.ts): no notify() here.
+          // tells open pages of a committed change itself, once (its onChange, src/compose.ts): no notify() here.
           if (workstreams && initiativeIntake && path === "/api/v1/workbench/workstreams/initiative/settings") {
             if (method !== "POST") return json(res, 405, { error: "Unsupported method." });
             const body = await readBody(req);
@@ -1217,7 +1293,7 @@ export function startServer({
       messaging.memoryIntegration = reads.memoryIntegration;
     }
     publishServerFile(dataDir, { port, hookKey, pid: process.pid, instance });
-    process.on("exit", () => {
+    onExit(() => {
       try {
         claudeReadPilot?.close();
       } catch {} // Process exit still invalidates the private relay binding.

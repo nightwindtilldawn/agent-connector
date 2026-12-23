@@ -2338,7 +2338,221 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
     },
   },
   {
-    // 41 to 43 are the leader's view, plans and assignment (docs/adr/0007-team-coordination-loop.md, "Milestones").
+    version: 42,
+    description: "Team: a run's plans, and what a leader may read of a project's workstreams to plan",
+    up(db) {
+      // docs/adr/0007-team-coordination-loop.md, "Plans" (src/team-plans.ts). A plan row is one revision of a run's
+      // plan: what a leader proposed under the designation that leads the run, or what the owner wrote editing one.
+      // Storage holds the rules whatever writes: a revision takes the next number in its run and is never reused or
+      // deleted; a revision is proposed when it is written, in a run that hasn't ended and has no approved plan; a
+      // run has at most one revision awaiting the owner and at most one approved; a decided revision never changes;
+      // what was proposed never changes; a leader's undecided revision goes stale in the statement that changes the
+      // run's leader, and any undecided revision in the statement that ends the run.
+      db.exec(`
+        CREATE TABLE team_plans (
+          id TEXT PRIMARY KEY, run TEXT NOT NULL,
+          revision INTEGER NOT NULL CHECK (revision >= 1),
+          state TEXT NOT NULL CHECK (state IN ('proposed', 'approved', 'declined', 'superseded', 'stale')),
+          reason TEXT, -- why it is superseded or stale
+          author TEXT NOT NULL CHECK (author IN ('owner', 'session')),
+          author_session TEXT, author_designation TEXT, -- the leader's session and the designation it proposed under
+          proposal TEXT NOT NULL CHECK (json_valid(proposal) AND json_type(proposal) = 'object' AND length(CAST(proposal AS BLOB)) <= 65536),
+          workstream TEXT, -- once approved: the workstream its tasks were placed in
+          tasks TEXT CHECK (tasks IS NULL OR (json_valid(tasks) AND json_type(tasks) = 'object')), -- once approved: plan key to task id
+          proposed_at INTEGER NOT NULL, decided_at INTEGER,
+          UNIQUE (run, revision),
+          CHECK ((author = 'session') = (author_session IS NOT NULL)),
+          CHECK ((author = 'session') = (author_designation IS NOT NULL)),
+          CHECK ((state = 'proposed') = (decided_at IS NULL)),
+          CHECK ((state = 'approved') = (tasks IS NOT NULL)),
+          CHECK ((state = 'approved') = (workstream IS NOT NULL)),
+          CHECK ((state IN ('superseded', 'stale')) = (reason IS NOT NULL))
+        ) WITHOUT ROWID;
+        CREATE UNIQUE INDEX team_plans_one_proposed ON team_plans(run) WHERE state = 'proposed';
+        CREATE UNIQUE INDEX team_plans_one_approved ON team_plans(run) WHERE state = 'approved';
+        CREATE TRIGGER team_plans_new BEFORE INSERT ON team_plans WHEN NEW.state IS NOT 'proposed'
+          BEGIN SELECT RAISE(ABORT, 'A plan revision is proposed when it is written.'); END;
+        CREATE TRIGGER team_plans_next BEFORE INSERT ON team_plans
+          WHEN NEW.revision IS NOT (SELECT coalesce(max(revision), 0) + 1 FROM team_plans WHERE run IS NEW.run)
+          BEGIN SELECT RAISE(ABORT, 'A plan revision takes the next number in its run.'); END;
+        CREATE TRIGGER team_plans_of_run BEFORE INSERT ON team_plans
+          WHEN NOT EXISTS (SELECT 1 FROM team_runs r WHERE r.id IS NEW.run AND r.state <> 'ended')
+            OR EXISTS (SELECT 1 FROM team_plans p WHERE p.run IS NEW.run AND p.state = 'approved')
+          BEGIN SELECT RAISE(ABORT, 'A plan is proposed for a run that hasn''t ended and has no approved plan.'); END;
+        CREATE TRIGGER team_plans_by_leader BEFORE INSERT ON team_plans
+          WHEN NEW.author = 'session' AND NOT EXISTS (SELECT 1 FROM team_runs r JOIN work_designations d ON d.id = r.leader
+            WHERE r.id IS NEW.run AND r.leader IS NEW.author_designation AND d.state = 'live' AND d.session IS NEW.author_session)
+          BEGIN SELECT RAISE(ABORT, 'A leader''s plan is written by the session whose live designation leads the run.'); END;
+        CREATE TRIGGER team_plans_final BEFORE UPDATE ON team_plans WHEN OLD.state <> 'proposed'
+          BEGIN SELECT RAISE(ABORT, 'A decided plan revision never changes.'); END;
+        CREATE TRIGGER team_plans_fixed BEFORE UPDATE OF id, run, revision, author, author_session, author_designation, proposal, proposed_at ON team_plans
+          BEGIN SELECT RAISE(ABORT, 'What a plan revision proposed never changes.'); END;
+        CREATE TRIGGER team_plans_approved_open BEFORE UPDATE OF state ON team_plans
+          WHEN NEW.state = 'approved' AND NOT EXISTS (SELECT 1 FROM team_runs r WHERE r.id IS NEW.run AND r.state <> 'ended')
+          BEGIN SELECT RAISE(ABORT, 'A plan is approved only while its run hasn''t ended.'); END;
+        CREATE TRIGGER team_plans_kept BEFORE DELETE ON team_plans
+          BEGIN SELECT RAISE(ABORT, 'A plan revision is kept.'); END;
+
+        -- A run is led by a designation that may propose its plan: one appointed before Team existed can't lead one.
+        -- (Whether the designation exists, is live and is the project's own is migration 40's rule, said in its words.)
+        CREATE TRIGGER team_runs_led_to_plan BEFORE INSERT ON team_runs
+          WHEN EXISTS (SELECT 1 FROM work_designations d WHERE d.id IS NEW.leader)
+            AND NOT EXISTS (SELECT 1 FROM work_designations d, json_each(d.actions) a WHERE d.id IS NEW.leader AND a.atom = 'propose')
+          BEGIN SELECT RAISE(ABORT, 'A run is led by a designation that may propose its plan.'); END;
+        CREATE TRIGGER team_runs_leader_plans BEFORE UPDATE OF leader ON team_runs
+          WHEN NEW.leader IS NOT NULL AND NEW.leader IS NOT OLD.leader AND EXISTS (SELECT 1 FROM work_designations d WHERE d.id IS NEW.leader)
+            AND NOT EXISTS (SELECT 1 FROM work_designations d, json_each(d.actions) a WHERE d.id IS NEW.leader AND a.atom = 'propose')
+          BEGIN SELECT RAISE(ABORT, 'A run is led by a designation that may propose its plan.'); END;
+
+        -- A leader's proposal lasts as long as its designation leads the run. The time is the designation's end when
+        -- that is what changed the leader; the owner naming another leader states its own time first (src/team-runs.ts).
+        CREATE TRIGGER team_plans_leader_changed AFTER UPDATE OF leader ON team_runs WHEN NEW.leader IS NOT OLD.leader BEGIN
+          UPDATE team_plans SET state = 'stale', reason = 'leader-changed',
+            decided_at = coalesce((SELECT ended_at FROM work_designations WHERE id = OLD.leader), proposed_at)
+          WHERE run = NEW.id AND state = 'proposed' AND author = 'session' AND author_designation IS NOT NEW.leader;
+        END;
+        CREATE TRIGGER team_plans_run_ended AFTER UPDATE OF state ON team_runs WHEN NEW.state = 'ended' AND OLD.state <> 'ended' BEGIN
+          UPDATE team_plans SET state = 'stale', reason = 'run-ended', decided_at = NEW.ended_at WHERE run = NEW.id AND state = 'proposed';
+        END;
+
+        -- What the owner lets agents read of a workstream to plan: a one-line purpose, and whether it is hidden from
+        -- agents. No row means no purpose and not hidden. It decides nothing but what a run's leader is shown.
+        CREATE TABLE team_workstream_notes (
+          workstream TEXT PRIMARY KEY,
+          purpose TEXT NOT NULL DEFAULT '' CHECK (length(purpose) <= 200 AND instr(purpose, char(10)) = 0 AND instr(purpose, char(13)) = 0),
+          hidden INTEGER NOT NULL DEFAULT 0 CHECK (hidden IN (0, 1)),
+          updated_at INTEGER NOT NULL
+        ) WITHOUT ROWID;
+        CREATE TRIGGER team_workstream_notes_of BEFORE INSERT ON team_workstream_notes
+          WHEN NOT EXISTS (SELECT 1 FROM workstreams w WHERE w.id IS NEW.workstream)
+          BEGIN SELECT RAISE(ABORT, 'A note is about a workstream that exists.'); END;
+
+        -- One row for each propose_plan call of the last minute, where Team is on: that tool's own limit. The writes
+        -- of the other task tools are counted in work_agent_writes, and neither count touches the other.
+        CREATE TABLE team_plan_calls (seq INTEGER PRIMARY KEY AUTOINCREMENT, session TEXT NOT NULL, at INTEGER NOT NULL);
+        CREATE INDEX team_plan_calls_session ON team_plan_calls(session, at);
+
+        -- When a session last listed its tasks in a project with Team on, and at which identity trust, whether or not
+        -- it is designated. For the owner's card alone: it says how a session was last seen, and decides nothing.
+        CREATE TABLE team_sightings (
+          session TEXT PRIMARY KEY, trust TEXT NOT NULL CHECK (trust IN ('verified', 'corroborated', 'routing')), seen_at INTEGER NOT NULL
+        ) WITHOUT ROWID;
+      `);
+    },
+  },
+  {
+    version: 43,
+    description: "Team: offers made for a plan, tasks and proposals reserved for the sessions a plan names, and what the engine did for each task",
+    up(db) {
+      // Two CHECKs gain a value: an offer can be made for a plan, and a claim can stand on one. SQLite changes a
+      // CHECK only by rebuilding the table, so each is rebuilt from its own recorded definition, with every row,
+      // index and trigger it had, in this migration's transaction.
+      redefine(db, "work_offers", "maker IN ('owner', 'designated')", "maker IN ('owner', 'designated', 'plan')");
+      redefine(db, "work_claims", "basis IN ('allow-corroborated', 'owner-approved')", "basis IN ('allow-corroborated', 'owner-approved', 'plan-offer')");
+      db.exec(`
+        -- A plan's offer is made, pending at once, to the session a run's task names, at the revision the owner
+        -- approved, while the Team rules apply to the task.
+        CREATE TRIGGER team_offers_plan BEFORE INSERT ON work_offers
+          WHEN NEW.maker = 'plan' AND (NEW.state IS NOT 'pending' OR NOT EXISTS (
+            SELECT 1 FROM team_run_tasks rt
+               JOIN team_runs r ON r.id = rt.run AND r.state <> 'ended'
+               JOIN work_project_settings s ON s.project = r.project AND s.team <> 'off' AND s.mode <> 'off'
+               JOIN work_tasks t ON t.id = rt.task AND json_extract(t.body, '$.project') IS r.project
+             WHERE rt.task IS NEW.task AND rt.agent IS NEW.session AND rt.revision IS NEW.revision AND t.revision IS NEW.revision))
+          BEGIN SELECT RAISE(ABORT, 'An offer for a plan is made to the session a run''s approved task names.'); END;
+        -- A task that names a session is reserved for it while Team is on and its run hasn't ended, at any revision:
+        -- its only offer is the plan's, and only that session claims it. Whatever writes.
+        CREATE TRIGGER team_offers_reserved BEFORE INSERT ON work_offers
+          WHEN NEW.maker <> 'plan' AND EXISTS (SELECT 1 FROM team_run_tasks rt
+               JOIN team_runs r ON r.id = rt.run AND r.state <> 'ended'
+               JOIN work_project_settings s ON s.project = r.project AND s.team <> 'off' AND s.mode <> 'off'
+               JOIN work_tasks t ON t.id = rt.task AND json_extract(t.body, '$.project') IS r.project
+             WHERE rt.task IS NEW.task AND rt.agent IS NOT NULL)
+          BEGIN SELECT RAISE(ABORT, 'A task reserved for the session its plan names has only the offer made for the plan.'); END;
+        CREATE TRIGGER team_offers_let_through BEFORE UPDATE OF state ON work_offers
+          WHEN NEW.state = 'pending' AND OLD.state = 'held' AND EXISTS (SELECT 1 FROM team_run_tasks rt
+               JOIN team_runs r ON r.id = rt.run AND r.state <> 'ended'
+               JOIN work_project_settings s ON s.project = r.project AND s.team <> 'off' AND s.mode <> 'off'
+               JOIN work_tasks t ON t.id = rt.task AND json_extract(t.body, '$.project') IS r.project
+             WHERE rt.task IS NEW.task AND rt.agent IS NOT NULL)
+          BEGIN SELECT RAISE(ABORT, 'A task reserved for the session its plan names has only the offer made for the plan.'); END;
+        CREATE TRIGGER team_claims_reserved BEFORE INSERT ON work_claims
+          WHEN EXISTS (SELECT 1 FROM team_run_tasks rt
+               JOIN team_runs r ON r.id = rt.run AND r.state <> 'ended'
+               JOIN work_project_settings s ON s.project = r.project AND s.team <> 'off' AND s.mode <> 'off'
+               JOIN work_tasks t ON t.id = rt.task AND json_extract(t.body, '$.project') IS r.project
+             WHERE rt.task IS NEW.task AND rt.agent IS NOT NULL AND rt.agent IS NOT NEW.session)
+          BEGIN SELECT RAISE(ABORT, 'This task is reserved for the session its plan names.'); END;
+        -- A claim stands on a plan's offer only when it accepts one: pending, made for the plan, to this session.
+        CREATE TRIGGER team_claims_plan_offer BEFORE INSERT ON work_claims
+          WHEN NEW.basis = 'plan-offer' AND NOT EXISTS (
+            SELECT 1 FROM work_offers o WHERE o.id IS NEW.offer AND o.maker = 'plan' AND o.state = 'pending' AND o.session IS NEW.session AND o.task IS NEW.task)
+          BEGIN SELECT RAISE(ABORT, 'A claim stands on a plan''s offer only by accepting that pending offer.'); END;
+        -- A proposal on a task that names a reviewer is reviewed only by that session.
+        CREATE TRIGGER team_reviews_reserved BEFORE INSERT ON work_reviews
+          WHEN EXISTS (SELECT 1 FROM team_run_tasks rt
+               JOIN team_runs r ON r.id = rt.run AND r.state <> 'ended'
+               JOIN work_project_settings s ON s.project = r.project AND s.team <> 'off' AND s.mode <> 'off'
+               JOIN work_tasks t ON t.id = rt.task AND json_extract(t.body, '$.project') IS r.project
+             WHERE rt.task IS NEW.task AND rt.reviewer IS NOT NULL AND rt.reviewer IS NOT NEW.session)
+          BEGIN SELECT RAISE(ABORT, 'This task''s proposals are reviewed by the session its plan names.'); END;
+
+        -- What the engine has done for each of a run's tasks. waiting: not offered yet (it waits to be Ready and
+        -- for its session to have room). offered: the engine made its one offer. claimed: a session took it. owner:
+        -- the engine does no more by itself, and the owner offers it again, names another session or releases it.
+        -- listed says why the owner is shown the task, if it is, and last is the last thing that happened to it.
+        -- found: what the change assessment found that needs the owner (JSON), and accepted: the ones the owner
+        -- cleared, by key, so the same finding never marks the task twice. completed: what a completion by the
+        -- project's rule assessed (JSON: when, each claim's session and time, the turns). late: the turns recorded
+        -- afterwards that began before that completion (JSON).
+        CREATE TABLE team_task_work (
+          task TEXT PRIMARY KEY, run TEXT NOT NULL,
+          phase TEXT NOT NULL DEFAULT 'waiting' CHECK (phase IN ('waiting', 'offered', 'claimed', 'owner')),
+          offer TEXT, claim TEXT,
+          listed TEXT, listed_at INTEGER, last TEXT,
+          found TEXT NOT NULL DEFAULT '[]' CHECK (json_type(found) = 'array'),
+          accepted TEXT NOT NULL DEFAULT '[]' CHECK (json_type(accepted) = 'array'),
+          completed TEXT CHECK (completed IS NULL OR json_type(completed) = 'object'),
+          late TEXT CHECK (late IS NULL OR json_type(late) = 'array'),
+          updated_at INTEGER NOT NULL,
+          CHECK (phase <> 'offered' OR offer IS NOT NULL),
+          CHECK (phase <> 'claimed' OR claim IS NOT NULL),
+          CHECK ((listed IS NULL) = (listed_at IS NULL)),
+          CHECK (late IS NULL OR completed IS NOT NULL)
+        ) WITHOUT ROWID;
+        CREATE TRIGGER team_task_work_of BEFORE INSERT ON team_task_work
+          WHEN NOT EXISTS (SELECT 1 FROM team_run_tasks rt WHERE rt.task IS NEW.task AND rt.run IS NEW.run)
+          BEGIN SELECT RAISE(ABORT, 'The engine keeps this for a run''s task.'); END;
+        CREATE TRIGGER team_task_work_fixed BEFORE UPDATE OF task, run ON team_task_work
+          BEGIN SELECT RAISE(ABORT, 'A run''s task stays with its run.'); END;
+        CREATE TRIGGER team_task_work_kept BEFORE DELETE ON team_task_work
+          BEGIN SELECT RAISE(ABORT, 'A run''s task is kept with its run.'); END;
+        -- A run that ends takes the offers made for its plan with it, in the statement that ends it, whatever ended it.
+        CREATE TRIGGER team_offers_run_ended AFTER UPDATE OF state ON team_runs WHEN NEW.state = 'ended' AND OLD.state <> 'ended' BEGIN
+          INSERT INTO work_events(at, action, outcome, reason, actor, task, revision, offer)
+            SELECT max(NEW.ended_at, o.created_at), 'offer-end', 'ended', 'team-rules-ended', '{"kind":"engine","component":"team"}', o.task, o.revision, o.id
+            FROM work_offers o JOIN team_run_tasks rt ON rt.task = o.task AND rt.run = NEW.id WHERE o.maker = 'plan' AND o.state = 'pending';
+          INSERT INTO audit_log(at, actor, action, subject, outcome, reason)
+            SELECT max(NEW.ended_at, o.created_at), '{"kind":"system","component":"team"}', 'work-offer-end', o.task, 'ended', 'team-rules-ended'
+            FROM work_offers o JOIN team_run_tasks rt ON rt.task = o.task AND rt.run = NEW.id WHERE o.maker = 'plan' AND o.state = 'pending';
+          UPDATE work_offers SET state = 'ended', reason = 'team-rules-ended', ended_at = max(NEW.ended_at, created_at)
+            WHERE maker = 'plan' AND state = 'pending' AND task IN (SELECT rt.task FROM team_run_tasks rt WHERE rt.run = NEW.id);
+        END;
+
+        -- A session's own attempt to accept a plan's offer that was refused for room. When room returns with the
+        -- offer still pending, each recorded attempt renews the offer's wake-up cause once.
+        CREATE TABLE team_offer_attempts (
+          offer TEXT NOT NULL, seq INTEGER NOT NULL CHECK (seq >= 1), at INTEGER NOT NULL, renewed_at INTEGER,
+          PRIMARY KEY (offer, seq)
+        ) WITHOUT ROWID;
+
+        -- The plans that ended without approval (declined, or stale when the leader changed) after which the run's
+        -- leader was asked for another: once for each.
+        CREATE TABLE team_plan_asks (plan TEXT PRIMARY KEY, run TEXT NOT NULL, at INTEGER NOT NULL) WITHOUT ROWID;
+      `);
+    },
+  },
+  {
     version: 44,
     description: "Team: wake-ups and the causes they stand for",
     up(db) {
@@ -2501,6 +2715,38 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
     },
   },
 ];
+
+/**
+ * Rebuilds a table with one part of its definition replaced: SQLite has no other way to change a CHECK. The new
+ * table is made from the definition the ledger itself records (so columns added since are kept), takes every row in
+ * its order, and gets back each index and trigger exactly as recorded. Triggers on other tables that name it are
+ * text and are left as they are, which is why the rename runs in SQLite's legacy mode: the default mode refuses to
+ * rename while another table's trigger names a table that is, for that one statement, gone. For a migration's own
+ * transaction: a failure undoes all of it.
+ */
+function redefine(db: Db, table: string, from: string, to: string) {
+  const definition = (db.prepare("SELECT sql FROM sqlite_schema WHERE type = 'table' AND name = ?").get(table) as { sql: string } | undefined)?.sql;
+  if (!definition?.includes(from) || definition.split(from).length !== 2)
+    throw new Error(`The ledger's ${table} table isn't defined as this migration expects.`);
+  const rest = db
+    .prepare("SELECT sql FROM sqlite_schema WHERE tbl_name = ? AND type IN ('index', 'trigger') AND sql IS NOT NULL ORDER BY rowid")
+    .all(table) as Array<{ sql: string }>;
+  const head = /^CREATE TABLE\s+"?(\w+)"?/.exec(definition);
+  if (head?.[1] !== table) throw new Error(`The ledger's ${table} table isn't defined as this migration expects.`);
+  const count = () => Number((db.prepare(`SELECT count(*) AS n FROM ${table}`).get() as { n: number }).n);
+  const rows = count();
+  db.exec(`CREATE TABLE ${table}__rebuilt${definition.slice(head[0].length).replace(from, to)}`);
+  db.exec(`INSERT INTO ${table}__rebuilt SELECT * FROM ${table}${/WITHOUT\s+ROWID\s*$/i.test(definition) ? "" : " ORDER BY rowid"}`);
+  db.exec(`DROP TABLE ${table}`);
+  db.exec("PRAGMA legacy_alter_table = ON");
+  try {
+    db.exec(`ALTER TABLE ${table}__rebuilt RENAME TO ${table}`);
+  } finally {
+    db.exec("PRAGMA legacy_alter_table = OFF");
+  }
+  for (const r of rest) db.exec(r.sql);
+  if (count() !== rows) throw new Error(`Rebuilding ${table} lost rows.`);
+}
 
 /** The version this Agent Connector writes. */
 export const SCHEMA_VERSION = Math.max(1, ...MIGRATIONS.map((m) => m.version));

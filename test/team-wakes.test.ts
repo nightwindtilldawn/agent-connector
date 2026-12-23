@@ -218,7 +218,7 @@ function setup(
   /** Team on in project one, a1 its leader, and a run with this turn limit. Its start asks the leader for a plan. */
   const started = async (turnLimit = 30) => {
     claims.setSettings(ids.P1, { mode: "ask", team: "ask" });
-    const leader = (await claims.designate(ids.P1, "alpha:a1", "leader")).designation;
+    const leader = (await claims.designate(ids.P1, "alpha:a1", "leader-2")).designation;
     return { leader, run: runs.start(ids.P1, { goal: GOAL, leader, turnLimit }) };
   };
   /** The same, with the plan request sent to the leader and read by it: one turn used, nothing waiting. */
@@ -283,21 +283,21 @@ const code = (fn: () => unknown) => {
 
 // ---- storage ----
 
-test("migration 44 exactly, after a gap left for milestones 3 to 5, and an upgrade keeps a run it finds", async () => {
+test("migration 44 exactly, after every earlier milestone's, and an upgrade keeps a run it finds", async () => {
   assert.equal(WAKES.version, 44);
   assert.deepEqual(
-    MIGRATIONS.filter((m) => m.version > 40 && m.version < 44).map((m) => m.version),
-    [],
+    MIGRATIONS.filter((m) => m.version > TEAM_STEPS.after).map((m) => m.version),
+    [...TEAM_STEPS.steps.map((s) => s.version), 44],
   );
   const dir = mkdtempSync(join(root, "upgrade-"));
   const file = join(dir, "ledger.db");
-  // As the base branch's own migrations leave it, not as this branch's list would.
-  const old = baseLedger(file);
-  assert.equal(Number((old.prepare("PRAGMA user_version").get() as { user_version: number }).user_version), 40);
+  // As the milestones' own migrations leave it, not as this branch's list would.
+  const old = ledgerAt(file, 43);
+  assert.equal(Number((old.prepare("PRAGMA user_version").get() as { user_version: number }).user_version), 43);
   assert.equal(old.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'team_wakes'").get(), undefined);
   const s0 = setup({ db: old, wakes: false });
   s0.claims.setSettings(s0.ids.P1, { mode: "ask", team: "ask" });
-  const leader = (await s0.claims.designate(s0.ids.P1, "alpha:a1", "leader")).designation;
+  const leader = (await s0.claims.designate(s0.ids.P1, "alpha:a1", "leader-2")).designation;
   const run = s0.runs.start(s0.ids.P1, { goal: GOAL, leader });
   old.close();
 
@@ -338,7 +338,7 @@ test("storage: one waiting and one outstanding wake-up per recipient, a settled 
   assert.throws(() => s.db.prepare("UPDATE team_wakes SET recipient = 'alpha:a1' WHERE id = 'w-1'").run(), /stays with its recipient/);
   // Once it is sent it stays with its run. Only a waiting one may be given to another run, and only to one that hasn't ended.
   s.claims.setSettings(s.ids.P2, { mode: "ask", team: "ask" });
-  const second = s.runs.start(s.ids.P2, { goal: GOAL, leader: (await s.claims.designate(s.ids.P2, "beta:b1", "leader")).designation });
+  const second = s.runs.start(s.ids.P2, { goal: GOAL, leader: (await s.claims.designate(s.ids.P2, "beta:b1", "leader-2")).designation });
   const give = (id: string, to: string) => s.db.prepare("UPDATE team_wakes SET run = ? WHERE id = ?").run(to, id);
   assert.throws(() => give("w-1", second.id), /stays with its run once it is sent/);
   give("w-other", second.id);
@@ -1334,7 +1334,7 @@ test("removing the leader's role while its wake-up waits cancels it; the run sti
   await s.tick();
   assert.deepEqual([s.alpha.dispatched.length, s.used(run.id), s.wakes.list().length], [0, 0, 1]);
   // The owner names another leader: the same request, for that session.
-  const next = (await s.claims.designate(s.ids.P1, "alpha:a2", "leader")).designation;
+  const next = (await s.claims.designate(s.ids.P1, "alpha:a2", "leader-2")).designation;
   s.runs.setLeader(run.id, next);
   assert.deepEqual(
     s.wakes.unsent(run.id).map((u) => `${u.recipient}:${u.cause.reason}`),
@@ -1357,7 +1357,7 @@ test("a leader replaced with mixed causes: the leader's own pass to the new lead
   const [mine] = s.wakes.list().filter((w) => w.recipient === "alpha:a1");
   assert.deepEqual(s.of("alpha:a1"), [["waiting", "busy", `plan-requested:${run.id} review-ready:p1 task-done:t0`]]);
   // The owner replaces the leader. In that decision the leader's own causes leave a1's wake-up.
-  const replaced = await s.claims.designate(s.ids.P1, "alpha:a2", "leader");
+  const replaced = await s.claims.designate(s.ids.P1, "alpha:a2", "leader-2");
   assert.deepEqual(replaced.replaced, [leader]);
   assert.deepEqual(s.of("alpha:a1"), [["waiting", "busy", "review-ready:p1"]]);
   await s.tick();
@@ -1379,7 +1379,7 @@ test("a plan request sent to a leader that was then replaced is asked of the new
   const { run } = await s.started();
   await s.tick();
   assert.deepEqual(s.of("alpha:a1"), [["sent", null, `plan-requested:${run.id}`]]);
-  const second = (await s.claims.designate(s.ids.P1, "alpha:a2", "leader")).designation;
+  const second = (await s.claims.designate(s.ids.P1, "alpha:a2", "leader-2")).designation;
   assert.equal(s.runs.run(run.id)!.leader, second);
   await s.tick();
   assert.deepEqual([s.of("alpha:a2"), s.used(run.id)], [[["sent", null, `plan-requested:${run.id}`]], 2]);
@@ -1534,7 +1534,7 @@ test("a session that moves while its wake-up waits for billing isn't handed it: 
       let runB: string | null = null;
       if (other === "paused" || other === "running") {
         s.claims.setSettings(s.ids.P2, { mode: "ask", team: "ask" });
-        runB = s.runs.start(s.ids.P2, { goal: GOAL, leader: (await s.claims.designate(s.ids.P2, "beta:b1", "leader")).designation }).id;
+        runB = s.runs.start(s.ids.P2, { goal: GOAL, leader: (await s.claims.designate(s.ids.P2, "beta:b1", "leader-2")).designation }).id;
         s.beta.state.turn.b1 = true; // project two's own leader is busy, so nothing else is sent there
         if (other === "paused") s.runs.pause(runB);
       }
@@ -1918,7 +1918,7 @@ test("a wake-up that can't be sent never holds up one that can: a leader that mo
   // The session moves to project two, and the owner makes it the leader of a run there.
   s.alpha.sessions.a1 = P2;
   s.claims.setSettings(s.ids.P2, { mode: "ask", team: "ask" });
-  const leaderB = (await s.claims.designate(s.ids.P2, "alpha:a1", "leader")).designation;
+  const leaderB = (await s.claims.designate(s.ids.P2, "alpha:a1", "leader-2")).designation;
   const runB = s.runs.start(s.ids.P2, { goal: GOAL, leader: leaderB });
   assert.equal(s.runs.run(runA.id)!.leaderSession, "alpha:a1");
   await s.tick();
@@ -1984,7 +1984,7 @@ test("one run's pause, limit, grouping or refusals never hold another run's wake
     // The same session leads a run in project two, and is there now. Project one's request is the older of the two.
     s.alpha.sessions.a1 = P2;
     s.claims.setSettings(s.ids.P2, { mode: "ask", team: "ask" });
-    const leaderB = (await s.claims.designate(s.ids.P2, "alpha:a1", "leader")).designation;
+    const leaderB = (await s.claims.designate(s.ids.P2, "alpha:a1", "leader-2")).designation;
     const runB = s.runs.start(s.ids.P2, { goal: GOAL, leader: leaderB });
     await s.tick();
     assert.deepEqual(s.of("alpha:a1").at(-1), ["sent", null, `plan-requested:${runB.id}`], each.name);
@@ -2001,7 +2001,7 @@ test("causes that no longer stand in one run don't keep the session's wake-up fr
   assert.deepEqual(s.of("beta:b2"), [["waiting", "busy", "task-offered:o1"]]);
   s.claims.setSettings(s.ids.P2, { mode: "ask", team: "ask" });
   s.beta.sessions.b2 = P2;
-  const runB = s.runs.start(s.ids.P2, { goal: GOAL, leader: (await s.claims.designate(s.ids.P2, "beta:b1", "leader")).designation });
+  const runB = s.runs.start(s.ids.P2, { goal: GOAL, leader: (await s.claims.designate(s.ids.P2, "beta:b1", "leader-2")).designation });
   s.wakes.arise(offer("o2"), "beta:b2", runB.id);
   s.gone.add("o1");
   s.beta.state.turn.b2 = false;
@@ -2064,51 +2064,74 @@ const schemaOf = (db: Db): SchemaObject[] =>
   );
 
 /**
- * A ledger as the base branch's own migrations leave it: the released ones, then the statements 39 and 40 ran there,
- * kept in a file (test/fixtures/team-base-schema.ts). Built from this branch's list instead, a migration changed in
- * place here would make the old ledger as well, and the upgrade would look right.
+ * What each earlier milestone's own migration does, kept in a file made from that milestone's own source
+ * (test/fixtures/team-base-schema.ts). Built from this branch's list instead, a migration changed in place here would
+ * make the old ledger as well, and the upgrade would look right.
  */
-const baseLedger = (file: string) => {
-  const base = JSON.parse(readFileSync(join(import.meta.dirname, "fixtures", "team-base-schema.json"), "utf8")) as {
-    after: number;
-    version: number;
-    statements: string[];
-  };
+const TEAM_STEPS = JSON.parse(readFileSync(join(import.meta.dirname, "fixtures", "team-base-schema.json"), "utf8")) as {
+  after: number;
+  steps: Array<{ version: number; base: string; statements: string[] }>;
+};
+/** A ledger as the milestone whose migration has this number left it: the released migrations, then the milestones' own. */
+const ledgerAt = (file: string, version: number) => {
   const db = openDb(
     file,
-    MIGRATIONS.filter((m) => m.version <= base.after),
+    MIGRATIONS.filter((m) => m.version <= TEAM_STEPS.after),
   );
-  for (const sql of base.statements) db.exec(sql);
-  db.exec(`PRAGMA user_version = ${base.version}`);
+  for (const step of TEAM_STEPS.steps) if (step.version <= version) for (const sql of step.statements) db.exec(sql);
+  db.exec(`PRAGMA user_version = ${version}`);
   return db;
 };
 
-test("a ledger made by the base branch's own migrations upgrades to exactly what a new ledger is, and keeps what it holds", async () => {
-  const dir = mkdtempSync(join(root, "base-"));
-  const file = join(dir, "ledger.db");
-  const old = baseLedger(file);
-  const had = schemaOf(old);
-  assert.equal(old.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'team_wakes'").get(), undefined);
-  // A turn is open in it, and another begins in the same millisecond, each with its client's own id.
-  const turn = old.prepare("INSERT INTO turn_records(session, started_at, ended_at, ended, turn_id, closed_by) VALUES ('codex:x', 5, ?, ?, ?, ?)");
-  turn.run(6, "finished", "t-1", "log");
-  old.close();
+for (const { version } of TEAM_STEPS.steps) {
+  test(`a ledger made by the milestones' own migrations, up to ${version}, upgrades to exactly what a new ledger is, and keeps what it holds`, async () => {
+    const dir = mkdtempSync(join(root, `from-${version}-`));
+    const file = join(dir, "ledger.db");
+    const old = ledgerAt(file, version);
+    try {
+      assert.equal(old.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'team_wakes'").get(), undefined);
+      // A turn has ended in it, and another begins in the same millisecond, each with its client's own id.
+      old
+        .prepare("INSERT INTO turn_records(session, started_at, ended_at, ended, turn_id, closed_by) VALUES ('codex:x', 5, ?, ?, ?, ?)")
+        .run(6, "finished", "t-1", "log");
+      if (version >= 40) old.exec("UPDATE team_pause SET paused = 1, at = 7");
+    } finally {
+      old.close();
+    }
 
-  const db = openDb(file);
-  const upgraded = schemaOf(db);
-  assert.deepEqual(upgraded, schemaOf(openDb(":memory:")), "an upgraded ledger and a new one differ: a migration below this one was changed in place");
-  db.prepare("INSERT INTO turn_records(session, started_at, turn_id) VALUES ('codex:x', 5, 't-2')").run();
-  assert.equal(Number((db.prepare("SELECT COUNT(*) AS n FROM turn_records WHERE session = 'codex:x'").get() as { n: number }).n), 2);
-  // This milestone's own migration only adds: its tables, and three triggers on a run's table that write only them.
-  const added = upgraded.filter((o) => !had.some((h) => h.type === o.type && h.name === o.name));
+    const db = openDb(file);
+    try {
+      assert.equal(Number((db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version), WAKES.version);
+      assert.deepEqual(schemaOf(db), schemaOf(openDb(":memory:")), "an upgraded ledger and a new one differ: a migration below this one was changed in place");
+      db.prepare("INSERT INTO turn_records(session, started_at, turn_id) VALUES ('codex:x', 5, 't-2')").run();
+      assert.equal(Number((db.prepare("SELECT COUNT(*) AS n FROM turn_records WHERE session = 'codex:x'").get() as { n: number }).n), 2);
+      assert.equal(Number((db.prepare("SELECT paused FROM team_pause").get() as { paused: number }).paused), version >= 40 ? 1 : 0);
+      // And it works there: a run started after the upgrade asks its leader for a plan.
+      db.exec("UPDATE team_pause SET paused = 0, at = 8");
+      const s = setup({ db });
+      const { run } = await s.started();
+      await s.tick();
+      assert.deepEqual([s.of("alpha:a1"), s.used(run.id)], [[["sent", null, `plan-requested:${run.id}`]], 1]);
+    } finally {
+      db.close();
+    }
+  });
+}
+
+test("milestone 6's own migration only adds: its tables, and three triggers on a run's table that write only them", () => {
+  const db = ledgerAt(join(mkdtempSync(join(root, "adds-")), "ledger.db"), WAKES.version - 1);
+  const had = schemaOf(db);
+  assert.deepEqual(migrate(db), [WAKES.version]);
+  const now = schemaOf(db);
+  db.close();
+  const added = now.filter((o) => !had.some((h) => h.type === o.type && h.name === o.name));
   assert.deepEqual(
-    upgraded.filter((o) => !added.includes(o)),
+    now.filter((o) => !added.includes(o)),
     had,
   );
-  const mine = added.filter((o) => /^team_wake/.test(o.name));
-  assert.ok(mine.length > 0);
+  assert.ok(added.length > 0 && added.every((o) => /^team_wake/.test(o.name)));
   assert.deepEqual(
-    mine
+    added
       .filter((o) => o.type === "trigger" && !/^team_wake/.test(o.tbl_name))
       .map((o) => [o.name, o.tbl_name])
       .sort(),
@@ -2118,12 +2141,6 @@ test("a ledger made by the base branch's own migrations upgrades to exactly what
       ["team_wakes_run_started", "team_runs"],
     ],
   );
-  // And it works there: a run started after the upgrade asks its leader for a plan.
-  const s = setup({ db });
-  const { run } = await s.started();
-  await s.tick();
-  assert.deepEqual([s.of("alpha:a1"), s.used(run.id)], [[["sent", null, `plan-requested:${run.id}`]], 1]);
-  db.close();
 });
 
 // ---- the owner's routes ----
