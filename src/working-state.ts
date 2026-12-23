@@ -305,7 +305,7 @@ export class WorkingState {
         reportedEvidence: [],
       };
     });
-    return { schema: "board/1", at, tasks: out, counts, projects: [], roles: [], designations: [] };
+    return { schema: "board/1", at, tasks: out, counts, projects: [], roles: [], designations: [], waitingLoops: [] };
   }
 
   /** Tasks from an owner-curated file (`tasks/1`): adds them all or none. */

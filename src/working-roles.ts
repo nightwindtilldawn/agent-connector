@@ -25,6 +25,10 @@ const ACTIONS: readonly DesignatedAction[] = [
   // Review a completion proposal. A review advises the owner; whether it counts toward a required review is a
   // project setting, not this level.
   { id: "review", requiredTrust: "routing" },
+  // See the work of the tasks of the run a designation leads (docs/adr/0007-team-coordination-loop.md, "What the
+  // leader sees"): who holds each, its reports and blockers. It shows other sessions' words, so it needs an identity
+  // the engine derived itself.
+  { id: "oversee", requiredTrust: "corroborated" },
 ];
 
 const ROLES: readonly RoleTemplate[] = [
@@ -34,6 +38,18 @@ const ROLES: readonly RoleTemplate[] = [
     label: "Leader",
     summary: "Can offer a Ready task to a session. A project has at most one.",
     actions: ["offer"],
+    exclusive: true,
+  },
+  // The leader of a team run (docs/adr/0007-team-coordination-loop.md). A recorded role never changes, so what Team
+  // adds to leading is a role of its own, beside the one above: designations made from "leader" keep what they were
+  // appointed with, and the owner appoints a session again from this one to give it the rest. Both grant "offer", an
+  // exclusive action, so designating either replaces the other in the same project and scope: still one leader.
+  {
+    schema: ROLE_SCHEMA,
+    id: "leader-2",
+    label: "Team leader",
+    summary: "Can offer a Ready task to a session, and see the work on the tasks of a team run it leads. A project has at most one leader.",
+    actions: ["offer", "oversee"],
     exclusive: true,
   },
   {

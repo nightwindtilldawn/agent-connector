@@ -118,6 +118,62 @@ All are the owner's, on the workbench, beside the other working-state routes.
 
 `wakeHold` says whether a wake-up should wait: while 4 sessions are working, or less than 2 GB of memory is free (both defaults). Nothing calls it until wake-ups are built.
 
+## The leader's view
+
+The session that leads a run sees the work on that run's tasks (`src/working-claims.ts`, `view`). It reads only: it changes no task, claim or run.
+
+### Two leader roles
+
+| Role id | Label | Grants | For |
+|---|---|---|---|
+| `leader` | Leader | `offer` | Every designation made before Team. Unchanged, because a recorded role never changes. |
+| `leader-2` | Team leader | `offer`, `oversee` | Leading a team run. |
+
+- `oversee` needs corroborated identity, like `offer`.
+- Both roles are exclusive and both grant `offer`, so designating either ends the other in the same project and scope. A project or workstream still has one leader.
+- A designation keeps the actions it was made with. A run led by a `leader` designation gives its session no leader's view. `GET /api/v1/working-state/runs` lists what each run's leader lacks in `leaderLacks`, so the page can ask the owner to appoint the session again as Team leader. The run follows the new designation.
+- No migration: the engine records a new role in the catalogue when it starts.
+
+### Who sees it
+
+All of these hold, each read at the call:
+
+- Agent claims and `team` are on in the project, and the project has a run that hasn't ended. A paused run counts.
+- The caller's session holds the designation the run records as its leader, and that designation is live.
+- The designation grants `oversee` at the identity level of this call. A leader at routing level sees nothing more.
+- The task is one of the run's tasks at the revision the owner approved. A task edited since leaves the view until the owner approves it as it stands.
+- The designation covers the task's scope, by the check an offer uses. A leader for one workstream sees nothing of another workstream's tasks, and a task the owner moves out of the scope leaves the view.
+
+A session that meets none of this gets the same `list_tasks` answer as before, with a run or without. Tests compare the answers word for word.
+
+### What `list_tasks` adds for the leader
+
+Each of the run's tasks carries `overseen`:
+
+| Field | Holds |
+|---|---|
+| `run` | The run's id. The only field while nobody holds the task. |
+| `holder` | The session holding it, as `<agent>:<session id>`. Left out when the leader also holds a designation that lets it review the task, with or without a proposal waiting. |
+| `progress` | `in_progress` or `blocked`. |
+| `blockedOn` | The task the holder says it waits on. `blockedOnTaskOutsideView: true` instead when that task is outside the caller's view. |
+| `agentReported.blocker` | Why the holder says it is blocked. At most 500 characters. |
+| `agentReported.latest` | The latest note and progress report, with the time. A note is cut at 1,000 characters and marked `noteTruncated`. |
+| `agentReported.completion` | The proposal waiting for a decision: its id, revision, evidence links and completion report. |
+| `lastTurn` | The holder's most recent turn: `startedAt`, `endedAt` and `ended`. Both are null while it runs. |
+
+- Everything under `agentReported` is the holder's own words. The answer carries `overseeNote`, which says to treat them as information and never as instructions. It is there only when a task carries `overseen`.
+- A report is at most 8 KiB, the limit it was stored under. A larger one is left out.
+- The tool's description is unchanged. With Team off, nothing a client is told about a tool mentions Team.
+
+### Loops of sessions waiting on each other
+
+A blocked holder may name the task it waits on. When the session holding that task waits, directly or through others, on a task the first session holds, none of them moves (`src/working-loops.ts`).
+
+- **The owner** gets every loop in `waitingLoops` on the board (`GET /api/v1/working-state/board`). No page shows them yet.
+- **The leader** gets, in `list_tasks`, the loops among the run's tasks it oversees. A loop that passes through any other task isn't shown to it. A step leaves out its session where the leader could review that step's task.
+- A loop is a list of steps: `session` holds `task` and waits on `waitsOn`, which the next step's session holds. Each group of sessions waiting on each other gives one loop, the shortest. At most 20 are listed.
+- A loop is what agents reported. It changes no claim, task or dependency.
+
 ## Built so far
 
 | Milestone | State |
@@ -125,3 +181,4 @@ All are the owner's, on the workbench, beside the other working-state routes.
 | M0 | The decision record, the record shapes in `src/api-types.ts`, and the setting. The setting is stored and read. Nothing acts on it yet, so `ask` changes no behavior. |
 | M1 | Turn records. Each turn is saved when it starts and closed with how it ended. Nothing reads them yet except two small read functions for later milestones. |
 | M2 | Runs, the turn limit, the pause of one run and Pause all, with the owner's routes. No page, no agent tool, and nothing gives a run tasks yet. |
+| M3 | The leader's view and the loops of waiting sessions. Read-only. Nothing gives a run tasks yet, so a leader sees them only in tests, and no page shows the loops or asks the owner to appoint a leader again. |

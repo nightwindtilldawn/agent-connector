@@ -39,6 +39,13 @@ export const TURN_LIMIT_MAX = 1000;
  */
 const LEADING_ACTIONS: readonly string[] = ["offer", "oversee", "propose"];
 
+/**
+ * What leading a team run adds to offering, as actions a designation may or may not grant. A designation made before
+ * Team grants none of them and still leads: the owner's page says what it lacks, and the owner appoints the session
+ * again to give it the rest.
+ */
+const TEAM_LEADING_ACTIONS: readonly string[] = ["oversee"];
+
 /** What a refused sender is told. The same words whichever project the recipient is in. */
 export const TEAM_REFUSALS = {
   pausedAll: "The owner paused deliveries that agents start. Nothing was sent. Try again after the owner resumes.",
@@ -398,6 +405,26 @@ export class TeamRuns {
       ? this.db.prepare("SELECT * FROM team_runs WHERE project = ? ORDER BY started_at DESC, id LIMIT ?").all(project, limit)
       : this.db.prepare("SELECT * FROM team_runs ORDER BY started_at DESC, id LIMIT ?").all(limit)) as unknown as RunRow[];
     return rows.map((r) => runOf(this.db, r));
+  }
+
+  /**
+   * The Team actions the designation leading this run doesn't grant, for the owner's page: with any, the page asks
+   * the owner to appoint the session again. Empty when it grants them all, when the run has no leader, and for a run
+   * that has ended. Read from the designation's own recorded actions, never from a role.
+   */
+  leaderLacks(run: string): string[] {
+    const r = this.db.prepare("SELECT * FROM team_runs WHERE id = ?").get(run) as RunRow | undefined;
+    if (!r?.leader || r.state === "ended") return [];
+    const d = this.db.prepare("SELECT actions FROM work_designations WHERE id = ? AND state = 'live'").get(r.leader) as { actions: string } | undefined;
+    if (!d) return [];
+    let granted: unknown[] = [];
+    try {
+      const parsed: unknown = JSON.parse(d.actions);
+      if (Array.isArray(parsed)) granted = parsed;
+    } catch {
+      // Unreadable actions grant nothing.
+    }
+    return TEAM_LEADING_ACTIONS.filter((action) => !granted.includes(action));
   }
 
   pausedAll(): { paused: boolean; at: number } {

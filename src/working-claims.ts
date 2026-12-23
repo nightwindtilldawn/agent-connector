@@ -43,6 +43,8 @@ import {
   OFFER_POLICIES,
   type OfferPolicy,
   type OfferState,
+  OVERSEE_LIMITS,
+  type OverseenTask,
   type ProgressReport,
   type ProjectWorkSettings,
   type ProposalView,
@@ -59,13 +61,26 @@ import {
   type TaskContext,
   TEAM_MODES,
   type TeamMode,
+  type WaitingLoop,
 } from "./api-types.ts";
+import { runTaskOf } from "./team-runs.ts";
+import { lastTurn } from "./turn-records.ts";
 import { ClaimError } from "./working-errors.ts";
+import { waitingLoops } from "./working-loops.ts";
 import { type OfferContact, type ReservationReading, reserved, WorkOffers } from "./working-offers.ts";
 import { storedReview, WorkReviews, type ReviewRow } from "./working-reviews.ts";
 import { actionTrust, exclusivityConflict, ROLE_SCHEMA, roleTemplate, roleTemplates } from "./working-roles.ts";
-import { agentText, completionReport, progressReport, ReportError, storedCompletionReport, storedProgressReport } from "./working-reports.ts";
+import { agentText, completionReport, progressReport, REPORT_LIMITS, ReportError, storedCompletionReport, storedProgressReport } from "./working-reports.ts";
 import { TASK_LIMITS, type WorkingState } from "./working-state.ts";
+
+export { OVERSEE_LIMITS };
+
+/** A text cut to at most `max` characters, one per code point as a report's text is counted, so no character is split. */
+function cutTo(text: string, max: number): { text: string; cut: boolean } {
+  if (text.length <= max) return { text, cut: false };
+  const characters = [...text];
+  return characters.length <= max ? { text, cut: false } : { text: characters.slice(0, max).join(""), cut: true };
+}
 
 /** Per-project defaults (docs/working-state-claiming.md, "Configurable defaults"). The owner can change each. */
 export const DEFAULT_CLAIM_LIMITS: Readonly<ClaimLimits> = Object.freeze({
@@ -237,6 +252,12 @@ export interface AgentTask {
     /** This session's last verdict via this integration on this exact pending proposal. */
     myVerdict?: Review["verdict"];
   };
+  /**
+   * For the session of the designation that leads a team run, on one of that run's tasks its designation covers
+   * (docs/adr/0007-team-coordination-loop.md, "What the leader sees"): who holds it, what the holder last reported,
+   * and how the holder's last turn ended. No other caller has this field, and no other task.
+   */
+  overseen?: OverseenTask;
 }
 
 /** One of the caller's own live designations, as list_tasks shows it. A designated call names its id. */
@@ -771,6 +792,8 @@ export class WorkClaims {
     tasks: AgentTask[];
     counts: Record<BoardColumn, number>;
     designations: AgentDesignation[];
+    /** For the leader of a run only, and only when there are any: loops of sessions waiting on each other among the run's tasks it sees. */
+    waitingLoops?: WaitingLoop[];
   } {
     const counts = Object.fromEntries(BOARD_COLUMNS.map((c) => [c, 0])) as Record<BoardColumn, number>;
     const at = this.clock();
@@ -801,8 +824,13 @@ export class WorkClaims {
           return this.covers(task, d.id, caller.integration) && actions !== null && actionRefusal(actions, "review", caller.principal.trust) === null;
         });
       const me = { session, integration: caller.integration };
+      // The leader's view: null for every caller but the session whose designation leads this project's run.
+      const oversees = this.overseer(caller, project, settings);
+      const overseenTasks = new Set<string>();
       const tasks = visible.map((t): AgentTask => {
         const reviewing = canReview(t.id);
+        const run = oversees?.(t.id) ?? null;
+        if (run) overseenTasks.add(t.id);
         const claim = active.get(t.id);
         const offer = offered.get(t.id);
         const unmet = t.dependencies.filter((d) => byId.get(d)?.status !== "done");
@@ -846,10 +874,35 @@ export class WorkClaims {
               ? { offer: { id: offer.id, from: offer.maker, expiresAt: iso(offer.expires_at as number) } }
               : { reservedForAnotherSession: true as const })),
           ...(reviewing && claim && this.reviewableBy(me, project, t, claim)),
+          ...(run && { overseen: this.overseenTask(run, claim, reviewing, inView) }),
         };
       });
       const mode = this.settings(project).mode;
-      return { project, mode, tasks, counts, designations: this.ownDesignations(caller, project, mode, at) };
+      // Loops among the run's tasks the leader sees, and no others: a wait that leaves them is in no loop here.
+      const loops = oversees
+        ? waitingLoops(
+            [...active.values()]
+              .filter((c) => overseenTasks.has(c.task))
+              .map((c) => ({
+                project,
+                session: c.session,
+                task: c.task,
+                blockedOn: c.blocked_on !== null && overseenTasks.has(c.blocked_on) ? c.blocked_on : null,
+              })),
+          ).map((loop) => ({
+            project: loop.project,
+            // Where the leader could also review a task, it isn't told who holds it: here as in the task's own entry.
+            steps: loop.steps.map((step) => (canReview(step.task) ? { task: step.task, waitsOn: step.waitsOn } : step)),
+          }))
+        : [];
+      return {
+        project,
+        mode,
+        tasks,
+        counts,
+        designations: this.ownDesignations(caller, project, mode, at),
+        ...(loops.length > 0 && { waitingLoops: loops }),
+      };
     });
   }
 
@@ -1761,6 +1814,8 @@ export class WorkClaims {
       projects,
       roles: roleTemplates(),
       designations: this.boardDesignations(),
+      // Sessions waiting on each other, from the task each blocked holder names: shown to the owner, and it changes nothing.
+      waitingLoops: waitingLoops([...claims.values()].map((c) => ({ project: c.project, session: c.session, task: c.task, blockedOn: c.blocked_on }))),
       ...(this.deps.scopeIdentity && { roleScopes: this.roleScopes() }),
     };
   }
@@ -2765,6 +2820,85 @@ export class WorkClaims {
       report: storedCompletionReport(p.report),
       reviews: this.reviews.of(p.id).map((r) => this.reviews.view(r, settings)),
       confirmationNeeds: this.reviews.confirmationNeeds(p, settings),
+    };
+  }
+
+  /**
+   * The leader's view (docs/adr/0007-team-coordination-loop.md, "What the leader sees"): for this call, which of the
+   * project's tasks the caller oversees, as a lookup that answers a task with its run's id, or null when the caller
+   * oversees nothing.
+   *
+   * The caller oversees a task when all of these hold, each read now: agents and Team are on in the project; the
+   * project has a run that hasn't ended; the designation that run records as its leader is live, is this caller's
+   * own, and grants "oversee" at this call's trust, by the predicate every designated write applies; the task is one
+   * of that run's tasks at the revision the owner approved (runTaskOf); and the designation covers the task's scope.
+   * A leader for the whole project and a leader for one workstream are told apart by that last check, as an offer is.
+   */
+  private overseer(caller: AgentCaller, project: string, settings: ProjectWorkSettings): ((task: string) => string | null) | null {
+    if (settings.mode === "off" || settings.team === "off") return null;
+    const run = this.row<{ id: string; leader: string | null }>("SELECT id, leader FROM team_runs WHERE project = ? AND state <> 'ended'", project);
+    if (!run?.leader) return null;
+    try {
+      this.readDesignation(caller, project, run.leader, "oversee");
+    } catch (error) {
+      if (error instanceof ClaimError) return null;
+      throw error;
+    }
+    const leader = run.leader;
+    return (task) => (runTaskOf(this.db, task)?.run.id === run.id && this.covers(task, leader, caller.integration) ? run.id : null);
+  }
+
+  /**
+   * One of a run's tasks as its leader sees it. With no live claim it says only which run the task is in. With one:
+   * the holder, its progress and what it waits on, the holder's own
+   * words under `agentReported`, and the holder's most recent turn. The words are bounded: a blocker and a report by
+   * the limits they were stored under, a note by OVERSEE_LIMITS.
+   *
+   * `hideHolder`: the caller holds a designation that lets it review this task. It isn't told who holds the task, as
+   * a reviewer isn't today, and from the moment it could review rather than from the proposal: a name learned before
+   * the proposal would still be known after it.
+   */
+  private overseenTask(run: string, claim: ClaimRow | undefined, hideHolder: boolean, inView: Set<string>): OverseenTask {
+    if (!claim) return { run };
+    const note = this.row<{ at: number; text: string | null; report: string | null }>(
+      "SELECT at, text, report FROM work_claim_notes WHERE claim = ? AND (text IS NOT NULL OR report IS NOT NULL) ORDER BY seq DESC LIMIT 1",
+      claim.id,
+    );
+    // Each text is bounded here as well as where it was written: this is the one place another session's words are
+    // handed to an agent that may act on them, and a ledger can hold rows written under other limits.
+    const stored = (json: string | null) => (json !== null && Buffer.byteLength(json, "utf8") <= REPORT_LIMITS.bytes ? json : null);
+    const report = note ? storedProgressReport(stored(note.report)) : null;
+    const text = note?.text ? cutTo(note.text, OVERSEE_LIMITS.noteChars) : null;
+    const blocker = claim.blocker === null ? null : cutTo(claim.blocker, TASK_LIMITS.blocker);
+    const proposal = this.row<ProposalRow>("SELECT * FROM work_proposals WHERE claim = ? AND state = 'pending'", claim.id);
+    const reported: NonNullable<OverseenTask["agentReported"]> = {
+      ...(blocker && { blocker: blocker.text }),
+      ...(blocker?.cut && { blockerTruncated: true as const }),
+      ...(note && {
+        latest: {
+          at: iso(note.at),
+          ...(text && { note: text.text }),
+          ...(text?.cut && { noteTruncated: true as const }),
+          ...(report && { report }),
+        },
+      }),
+      ...(proposal && {
+        completion: {
+          proposal: proposal.id,
+          revision: proposal.revision,
+          evidence: (JSON.parse(proposal.evidence) as TaskEvidence[]).slice(0, TASK_LIMITS.evidence),
+          report: storedCompletionReport(stored(proposal.report)),
+        },
+      }),
+    };
+    const turn = lastTurn(this.db, claim.session);
+    return {
+      run,
+      ...(!hideHolder && { holder: claim.session }),
+      progress: claim.progress,
+      ...(claim.blocked_on !== null && (inView.has(claim.blocked_on) ? { blockedOn: claim.blocked_on } : { blockedOnTaskOutsideView: true as const })),
+      ...(Object.keys(reported).length > 0 && { agentReported: reported }),
+      ...(turn && { lastTurn: { startedAt: iso(turn.startedAt), endedAt: turn.endedAt === null ? null : iso(turn.endedAt), ended: turn.ended } }),
     };
   }
 

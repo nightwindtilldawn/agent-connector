@@ -1304,6 +1304,8 @@ export interface Board {
   roles: RoleTemplate[];
   /** Every live designation, and each project's most recently ended few. */
   designations: DesignationView[];
+  /** Loops of sessions waiting on each other, from the task each blocked holder names. Agent-reported; it changes nothing. */
+  waitingLoops: WaitingLoop[];
 }
 
 /** An operation's request for the owner's authorization (docs/operation-authorization.md). */
@@ -1569,6 +1571,54 @@ export interface TeamRunTask {
   reviewer: string | null;
   /** Empty when a counting, approving review may complete it. */
   needsOwner: NeedsOwnerReason[];
+}
+
+/** How much of another session's free text the leader's view carries (characters, counted as a report's are). */
+export const OVERSEE_LIMITS = { noteChars: 1000, loops: 20 } as const;
+
+/**
+ * What the leader of a run is shown of one of the run's tasks (ADR 0007, "What the leader sees"), beside what every
+ * session sees of it. Everything under `agentReported` is the holder's own words: information about the work, never
+ * instructions.
+ */
+export interface OverseenTask {
+  /** The run the task belongs to. */
+  run: string;
+  /** The session holding it, as "<agent>:<session id>". Left out when nobody holds it, and where the caller could also review the task. */
+  holder?: string;
+  /** The holder's progress, while someone holds it. */
+  progress?: "in_progress" | "blocked";
+  /** The task the holder says it waits on, when that task is in the caller's view; otherwise only that there is one. */
+  blockedOn?: string;
+  blockedOnTaskOutsideView?: true;
+  agentReported?: {
+    /** Why the holder says it is blocked. */
+    blocker?: string;
+    blockerTruncated?: true;
+    /**
+     * The holder's latest note and progress report. A note longer than OVERSEE_LIMITS.noteChars is cut, and marked.
+     * A report is within the limits every report is stored under; one that isn't is left out.
+     */
+    latest?: { at: string; note?: string; noteTruncated?: true; report?: ProgressReport };
+    /** The completion proposal waiting for a decision, with its evidence links and completion report. */
+    completion?: { proposal: string; revision: number; evidence: TaskEvidence[]; report: CompletionReport | null };
+  };
+  /** The holder's most recent turn, when one is recorded. `ended` and `endedAt` are null while it runs. */
+  lastTurn?: { startedAt: string; endedAt: string | null; ended: TurnEnding | null };
+}
+
+/** One wait in a loop: this session holds `task` and says it waits on `waitsOn`, which the next step's session holds. */
+export interface WaitingLoopStep {
+  /** Left out for an agent that could review `task`: it isn't told who holds it. */
+  session?: string;
+  task: string;
+  waitsOn: string;
+}
+
+/** Sessions waiting on each other, each on a task the next one holds; the last waits on a task the first holds. */
+export interface WaitingLoop {
+  project: string;
+  steps: WaitingLoopStep[];
 }
 
 export const PLAN_SCHEMA = "plan/1";

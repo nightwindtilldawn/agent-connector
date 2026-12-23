@@ -18,6 +18,17 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Added
 
+- **Team, milestone 3: the leader's view.** The session that leads a run now sees, in `list_tasks`, the work on
+  that run's tasks: who holds each, the holder's latest report, a blocker's reason, the completion report and how
+  the holder's last turn ended. It needs a new role, **Team leader** (`leader-2`), which adds the `oversee` action
+  to offering and needs corroborated identity. The earlier Leader role and every designation made from it are
+  unchanged and see nothing more; appointing a session as Team leader replaces its Leader designation. The view
+  covers only the run's tasks at the revision the owner approved and within the designation's scope, and ends with
+  the run or when Team is turned off. A leader that could also review a task isn't told who holds it. Reported
+  text is bounded and marked as information from another agent. Loops of sessions waiting on each other are now
+  found from the task each blocked holder names: the board data lists every loop for the owner, and the leader
+  gets the loops among its run's tasks. Every other session's `list_tasks` answer is the same as before. Nothing
+  gives a run tasks yet, and no page shows the loops ([docs/team.md](docs/team.md)).
 - **Team, milestone 2: runs, the turn limit and Pause all.** The owner starts one run per project with a goal, the designation that leads it and a turn limit (30 by default), and can pause, resume and stop it, change its limit and name another leader (`src/team-runs.ts`, `/api/v1/working-state/runs`, migration 40). A turn is reserved in the same transaction that allows a delivery an agent starts to a session in the run's project, and given back only when the delivery was definitely refused. A run's pause holds those deliveries for its project; **Pause all** holds them in every project. Both survive a restart, neither touches the owner's own messages or a running turn, and a pause set after a turn was reserved stops the message before it is handed over. A run ends in the settings decision that turns Team or agent claims off, follows the owner's replacement of its leader, and has no leader when the designation ends another way. The messenger's limiters gain what this needs (`src/messaging/limiters.ts`). With no run and nothing paused, every delivery is decided and journaled exactly as before (`test/team-runs.test.ts`). No page and no agent tool yet. [What is built so far](docs/team.md).
 - **Team, milestone 1: turn records.** Agent Connector now saves each turn when it starts, so a restart no
   longer loses the turns that were open, and records how each one ended: finished, stopped, error, usage limit,
