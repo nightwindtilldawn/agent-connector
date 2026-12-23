@@ -24,6 +24,7 @@
 .team h2 { font-size: var(--font-size-lg); font-weight: var(--font-weight-semibold); }
 .team h3 { font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); }
 .team ol, .team ul { padding: 0; list-style: none; }
+.team select { max-width: 100%; }
 
 .team-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2) var(--space-4); }
 .team-title { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); min-width: 0; }
@@ -100,8 +101,20 @@
 .team .team-plan-tasks { display: flex; flex-direction: column; gap: var(--space-2); padding-left: var(--space-5); list-style: decimal; font-size: var(--font-size-md); }
 .team-plan-tasks > li > :is(.team-agent-text, .team-meta) { display: block; }
 
-.team-side .ui-card { display: flex; flex-direction: column; gap: var(--space-2); }
-.team-side .ui-card-title { white-space: normal; overflow-wrap: anywhere; }
+:is(.team-side, .team-main) .ui-card { display: flex; flex-direction: column; gap: var(--space-2); min-width: 0; }
+.team .ui-card-title { white-space: normal; overflow-wrap: anywhere; }
+/* The plan: what it names, and the owner's edit of it. */
+.team-plan-tasks > li > .team-reasons { margin-top: var(--space-1); }
+.team-plan-tasks b { font-weight: var(--font-weight-semibold); }
+.team .team-named { display: flex; flex-direction: column; gap: var(--space-2); font-size: var(--font-size-md); }
+.team-named > li { display: flex; flex-direction: column; gap: var(--space-0-5); min-width: 0; }
+.team-earlier, .team-task-fields { display: flex; flex-direction: column; gap: var(--space-2); min-width: 0; }
+.team-pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: var(--gap-controls); }
+.team-pair > * { min-width: 0; }
+.team-after { display: flex; flex-direction: column; gap: var(--space-1); min-width: 0; margin: 0; padding: 0; border: 0; }
+.team-read .ui-disclosure-body { display: flex; flex-direction: column; gap: var(--space-2); }
+/* Made-up data is marked down the page's whole side, so no part of it can be taken for the project. */
+.team[data-sample] { padding-left: var(--space-3); border-left: var(--space-1) dashed var(--color-warning-fg); }
 .team-meter { display: flex; justify-content: space-between; gap: var(--space-3); font-size: var(--font-size-md); font-variant-numeric: tabular-nums; }
 .team-run progress { width: 100%; accent-color: var(--color-accent-fill); }
 .team[data-state="limit"] .team-run progress { accent-color: var(--color-warning-fg); }

@@ -1,16 +1,10 @@
 // Made-up data for the Team page, one set for each state it has to show. Used only by the development switch
 // (`?team-sample=<state>`, web/src/team-source.ts) and by tests: a page opened without the switch never loads this
-// module. Every name, title and sentence here is invented.
+// module. Every name, title and sentence here is invented. It exists for the states no engine reports yet (the
+// per-task states of milestone 5, the wake-ups of milestone 6) and for tests of the wording; everything the engine does
+// report is shown from the engine.
 import type { PlanTask, TeamPlan, TeamRun, TeamWake, TurnRecord } from "../../src/api-types.ts";
-import {
-  type CriterionClaim,
-  type CriterionFinding,
-  TEAM_PAGE_SCHEMA,
-  type TeamEntry,
-  type TeamPageData,
-  type TeamSession,
-  type TeamTask,
-} from "./team-contract.ts";
+import type { CriterionClaim, CriterionFinding, PlanCard, TeamEntry, TeamLeader, TeamPageData, TeamSession, TeamTask } from "./team-contract.ts";
 
 export const SAMPLE_STATES = [
   "run",
@@ -56,20 +50,24 @@ const criterion = (text: string, worker: CriterionClaim | null = null, reviewer:
 
 const task = (id: string, title: string, workstream: string, extra: Partial<TeamTask>): TeamTask => ({
   id,
+  key: id.slice(2),
   title,
   objective: `${title}.`,
   workstream,
   column: "waiting",
   revision: 1,
   approvedRevision: 1,
+  moved: false,
   dependencies: [],
+  agent: extra.holder ?? null,
   holder: null,
   reviewer: null,
   needsOwner: [],
+  disagreement: extra.needsOwner?.includes("disagreement") ?? false,
   criteria: [],
   blocker: null,
   proposal: null,
-  lastTurn: null,
+  asks: 0,
   ...extra,
 });
 
@@ -149,10 +147,9 @@ const tasks: TeamTask[] = [
     column: "in_progress",
     holder: AUTH,
     reviewer: DOCS,
-    proposal: { id: "proposal-reset", verdict: null },
-    lastTurn: "finished",
+    proposal: { id: "proposal-reset", verdict: null, confirmable: false },
     criteria: [
-      criterion("A reset link works for the full 60 minutes in any time zone.", "met", "confirmed"),
+      criterion("A reset link works for the full 60 minutes in any time zone.", "met", "approved"),
       criterion("An expired link shows a clear message.", "met"),
       criterion("New tests cover both cases, and all login tests pass.", "met"),
     ],
@@ -169,16 +166,14 @@ const tasks: TeamTask[] = [
     holder: AUTH,
     reviewer: DOCS,
     needsOwner: ["sensitive-change"],
-    proposal: { id: "proposal-sessions", verdict: "approved" },
-    lastTurn: "finished",
-    criteria: [criterion("Existing sessions survive the move.", "met", "confirmed"), criterion("The old table is no longer read.", "met", "confirmed")],
+    proposal: { id: "proposal-sessions", verdict: "approved", confirmable: true },
+    criteria: [criterion("Existing sessions survive the move.", "met", "approved"), criterion("The old table is no longer read.", "met", "approved")],
   }),
   task("t-upload", "Build the photo upload screen", "ws-mobile", {
     column: "blocked",
     holder: MOBILE,
     reviewer: DOCS,
     blocker: "Taking a new picture needs the camera package, and installing it needs your approval. I stopped there and made no other changes.",
-    lastTurn: "finished",
     criteria: [
       criterion("Someone can choose an existing photo and upload it.", "met"),
       criterion("Someone can take a new photo and upload it.", "in-progress"),
@@ -195,16 +190,14 @@ const tasks: TeamTask[] = [
     holder: MOBILE,
     reviewer: DOCS,
     needsOwner: ["disagreement"],
-    proposal: { id: "proposal-retry", verdict: "changes-requested" },
-    lastTurn: "interrupted",
+    proposal: { id: "proposal-retry", verdict: "changes-requested", confirmable: false },
     criteria: [criterion("A failed upload can be retried without choosing the photo again.", "met", "not-met")],
   }),
   task("t-guide", "Check the setup guide", "ws-docs", {
     column: "done",
     holder: null,
     reviewer: LEADER,
-    lastTurn: "finished",
-    criteria: [criterion("Every step works on a clean computer.", "met", "confirmed"), criterion("Commands match the current app.", "met", "confirmed")],
+    criteria: [criterion("Every step works on a clean computer.", "met", "approved"), criterion("Commands match the current app.", "met", "approved")],
   }),
 ];
 
@@ -217,7 +210,6 @@ const conversation: TeamEntry[] = [
     id: "c4",
     at: min(-46),
     session: LEADER,
-    workstream: null,
     text: "Login comes first. Mobile keeps going alongside it, and the docs only need a review.",
   },
   { kind: "run", id: "c5", at: min(-44), event: "plan-approved" },
@@ -226,6 +218,7 @@ const conversation: TeamEntry[] = [
     id: "c6",
     at: min(-18),
     session: AUTH,
+    did: "proposed",
     task: "t-reset",
     workstream: "ws-login",
     summary: "Reset email bug fixed. Ready for review.",
@@ -237,6 +230,7 @@ const conversation: TeamEntry[] = [
     id: "c7",
     at: min(-17),
     session: MOBILE,
+    did: "blocked",
     task: "t-upload",
     workstream: "ws-mobile",
     summary: null,
@@ -248,6 +242,7 @@ const conversation: TeamEntry[] = [
     id: "c8",
     at: min(-15),
     session: DOCS,
+    did: "approved",
     task: "t-guide",
     workstream: "ws-docs",
     summary: "Setup guide reviewed. Every step works.",
@@ -258,7 +253,6 @@ const conversation: TeamEntry[] = [
     id: "c9",
     at: min(-6),
     session: LEADER,
-    workstream: "ws-login",
     text: "The reset bug is fixed. Signup has the same time problem, so I propose two more tasks. One adds a column, so I marked it as yours to confirm.",
   },
 ];
@@ -291,19 +285,59 @@ const wakes: TeamWake[] = [
 ];
 
 const turns: TurnRecord[] = [
-  { id: 41, session: MOBILE, startedAt: min(-12), endedAt: min(-10), ended: "interrupted", claim: "claim-retry", branch: "mobile/retry", commit: "3f9c2ab" },
-  { id: 44, session: AUTH, startedAt: min(-3), endedAt: null, ended: null, claim: "claim-reset", branch: null, commit: null },
+  { id: 41, session: MOBILE, startedAt: min(-12), endedAt: min(-10), ended: "interrupted", claims: ["claim-retry"], branch: "mobile/retry", commit: "3f9c2ab" },
+  { id: 44, session: AUTH, startedAt: min(-3), endedAt: null, ended: null, claims: ["claim-reset"], branch: null, commit: null },
 ];
+
+const LEADS: TeamLeader = { designation: "designation-sample", session: LEADER, scope: null, lacks: [], leads: true, offers: true };
+
+const card: PlanCard = {
+  plan: secondPlan,
+  run: run(),
+  workstream: { kind: "existing", id: "ws-login", name: "Login fixes" },
+  taskIds: { signup: "rsample-signup", "signup-migration": "rsample-signup-migration" },
+  sessions: [
+    {
+      session: AUTH,
+      does: ["signup", "signup-migration"],
+      reviews: [],
+      listed: "yes",
+      inProject: true,
+      accessRevoked: false,
+      trust: "routing",
+      reviewerDesignated: false,
+      verdictWouldCount: false,
+      cannotActYet: [],
+    },
+    {
+      session: DOCS,
+      does: [],
+      reviews: ["signup", "signup-migration"],
+      listed: "yes",
+      inProject: true,
+      accessRevoked: false,
+      trust: "corroborated",
+      reviewerDesignated: true,
+      verdictWouldCount: true,
+      cannotActYet: [],
+    },
+  ],
+  notes: [],
+  conflicts: [],
+  approvable: true,
+};
 
 function base(): TeamPageData {
   return {
-    schema: TEAM_PAGE_SCHEMA,
     at: AT,
     project: "C:\\Example\\my-app",
     team: "ask",
+    mode: "ask",
     pausedAll: false,
     run: run(),
-    leader: { designation: "designation-sample", session: LEADER, actions: ["offer", "review", "propose", "oversee"] },
+    leader: LEADS,
+    leaders: [LEADS],
+    roles: { lead: { id: "sample-lead-role", label: "Team leader" }, review: { id: "sample-review-role", label: "Reviewer" } },
     candidates: [LEADER, AUTH, DOCS],
     sessions: [
       session(LEADER, "Claude Code", "Lead the login work"),
@@ -313,26 +347,30 @@ function base(): TeamPageData {
       session(OLD_LEADER, "Codex", "Earlier lead", { open: false }),
     ],
     workstreams: [
-      { id: "ws-login", name: "Login fixes", purpose: "Sign-in, sign-up and password reset", hiddenFromAgents: false, turns: 8 },
-      { id: "ws-mobile", name: "Mobile app", purpose: "The phone app's upload screens", hiddenFromAgents: false, turns: 4 },
-      { id: "ws-docs", name: "Docs cleanup", purpose: "Setup and install guides", hiddenFromAgents: false, turns: 2 },
-      { id: "ws-private", name: "Pricing ideas", purpose: null, hiddenFromAgents: true, turns: null },
+      { id: "ws-login", name: "Login fixes", purpose: "Sign-in, sign-up and password reset", hiddenFromAgents: false, archived: false },
+      { id: "ws-mobile", name: "Mobile app", purpose: "The phone app's upload screens", hiddenFromAgents: false, archived: false },
+      { id: "ws-docs", name: "Docs cleanup", purpose: "Setup and install guides", hiddenFromAgents: false, archived: false },
+      { id: "ws-private", name: "Pricing ideas", purpose: "", hiddenFromAgents: true, archived: false },
     ],
-    plans: [
-      { plan: firstPlan, warnings: [] },
-      {
-        plan: secondPlan,
-        warnings: [
-          { code: "routing-worker", subject: "Codex · Auth" },
-          { code: "reviews-advisory", subject: "Codex" },
-        ],
-      },
-    ],
+    needsPlan: false,
+    plans: [firstPlan, secondPlan],
+    card: structuredClone(card),
     tasks: structuredClone(tasks),
     conversation: structuredClone(conversation),
     wakes: structuredClone(wakes),
     turns: structuredClone(turns),
-    permissions: [{ id: "permission-camera", session: MOBILE, task: "t-upload", title: "Run a command: install the camera package" }],
+    loops: [],
+    moreLoops: false,
+    permissions: [{ id: "permission-camera", session: MOBILE, title: "Bash" }],
+    taskStates: {
+      "t-reset": { state: "reserved", lastTurn: "finished" },
+      "t-stay": { state: "reserved", lastTurn: null },
+      "t-sessions": { state: "needs-owner", lastTurn: "finished" },
+      "t-upload": { state: "reserved", lastTurn: "finished" },
+      "t-progress": { state: "reserved", lastTurn: null },
+      "t-retry": { state: "needs-owner", lastTurn: "interrupted" },
+      "t-guide": { state: "completed-by-rule", lastTurn: "finished" },
+    },
     billingHeld: [],
   };
 }
@@ -340,9 +378,10 @@ function base(): TeamPageData {
 /** A run with nothing left open: every task done, nothing proposed, nobody working. */
 function quiet(data: TeamPageData): TeamPageData {
   data.plans = data.plans.slice(0, 1);
+  data.card = null;
   data.tasks = data.tasks
     .filter((t) => t.workstream !== "ws-mobile")
-    .map((t) => ({ ...t, column: "done" as const, holder: null, proposal: null, needsOwner: [], lastTurn: "finished" as const }));
+    .map((t) => ({ ...t, column: "done" as const, holder: null, proposal: null, needsOwner: [], disagreement: false }));
   // One task still waits on the owner's next plan: the run isn't complete, and nothing can move.
   data.tasks.push(task("t-later", "Tidy the sign-in page copy", "ws-login", { column: "waiting", dependencies: ["t-outside"] }));
   data.permissions = [];
@@ -359,14 +398,15 @@ export function teamSample(state: SampleState): TeamPageData {
     case "run":
       return data;
     case "no-run":
-      return { ...data, run: null, plans: [], tasks: [], conversation: [], wakes: [], turns: [], permissions: [] };
+      return { ...data, run: null, plans: [], card: null, tasks: [], conversation: [], wakes: [], turns: [], permissions: [], taskStates: {} };
     case "no-leader":
       return {
         ...data,
         leader: null,
+        leaders: [],
         run: run({ leader: null, leaderSession: null }),
         wakes: [
-          ...data.wakes,
+          ...(data.wakes ?? []),
           {
             id: "wake-leader",
             run: "run-sample",
@@ -384,7 +424,7 @@ export function teamSample(state: SampleState): TeamPageData {
     case "leader-closed":
       return { ...data, sessions: data.sessions.map((s) => (s.session === LEADER ? { ...s, open: false, working: false } : s)) };
     case "reappoint":
-      return { ...data, leader: { designation: "designation-sample", session: LEADER, actions: ["offer", "review"] } };
+      return { ...data, leader: { ...LEADS, lacks: ["oversee", "propose"], leads: false }, leaders: [] };
     case "subscription-only":
       return {
         ...data,
@@ -405,8 +445,6 @@ export function teamSample(state: SampleState): TeamPageData {
       return {
         ...data,
         run: run({ turnsUsed: 30 }),
-        workstreams: data.workstreams.map((w) => (w.turns === null ? w : { ...w, turns: w.id === "ws-login" ? 18 : w.id === "ws-mobile" ? 9 : 3 })),
-        conversation: [...data.conversation, { kind: "run", id: "c10", at: min(-1), event: "limit-reached" }],
       };
     case "nothing":
       return quiet(data);

@@ -9,8 +9,9 @@ import { OffersSetting, offersSupported } from "./BoardOffers.tsx";
 import { ReviewSettings, reviewsSupported } from "./BoardReviews.tsx";
 import { BoardRoles } from "./BoardRoles.tsx";
 import type { GuidelinesListState } from "./guidelines-view.ts";
-import { MODES, modeEffects, offersEffect } from "./project-settings.ts";
+import { MODES, modeEffects, offersEffect, TEAM_SETTING } from "./project-settings.ts";
 import { ROLES_NEED_RESTART, rolesSupported } from "./roles-view.ts";
+import { TeamSetting, teamSupported } from "./TeamSetting.tsx";
 import { Action, useDraft } from "./Workstreams.tsx";
 
 type Act = (run: () => Promise<unknown>) => void;
@@ -125,6 +126,13 @@ export function ProjectSettings({
               <dd>{settings?.reviewTrust === "routing" ? "Routing or higher" : "Corroborated"}</dd>
             </>
           )}
+          {/* Named only once the owner turned it on: with Team off these are the policies they always were. */}
+          {settings?.team !== undefined && settings.team !== "off" && (
+            <>
+              <dt>Team</dt>
+              <dd>{TEAM_SETTING[settings.team].label}</dd>
+            </>
+          )}
         </dl>
         {mode === "off" ? (
           <small>Agent claims are Off. Policies stay saved. In Edit policies, set Ask or Allow to change the rest.</small>
@@ -139,6 +147,7 @@ export function ProjectSettings({
           {offers && <OffersSetting project={id} settings={settings} act={act} />}
           {offers && returning && <small>{returning}</small>}
           {reviews && <ReviewSettings project={id} settings={settings} act={act} />}
+          {teamSupported(board) && <TeamSetting project={id} settings={settings} act={act} />}
         </details>
       </section>
       <section>

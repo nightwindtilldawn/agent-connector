@@ -1,62 +1,194 @@
-// What the Team page shows, as one answer from the engine: `GET /api/v1/team/projects/:project` (proposed; the
-// engine lane serves it). Types only, built from the Team records in src/api-types.ts and what the board already
-// reports, so this file can move into src/api-types.ts unchanged when the route is built.
+// The Team page's shapes (docs/team.md, "The Team page"), types only.
+//
+// Three groups. What the engine's owner routes answer (src/server.ts: working-state/runs and working-state/plans),
+// written again here because the page doesn't import engine modules: test/team-requests.test.ts holds them to the
+// engine's own types and answers. What the page can ask the engine to change, as the exact request bodies. And what
+// the page draws, composed from those answers and the board by web/src/team-compose.ts.
 //
 // Everything an agent wrote (a leader's words, an update, a blocker's reason) is that agent's report: the page shows
 // it as inert text beside who said it, and decides nothing from it.
-import type { BoardColumn, NeedsOwnerReason, TeamMode, TeamPlan, TeamRun, TeamWake, TurnEnding, TurnRecord } from "../../src/api-types.ts";
+import type {
+  AgentWriteMode,
+  BoardColumn,
+  DesignationCandidate,
+  NeedsOwnerReason,
+  PlanProposal,
+  TeamMode,
+  TeamPlan,
+  TeamRun,
+  TeamRunTask,
+  TeamWake,
+  TurnEnding,
+  TurnRecord,
+} from "../../src/api-types.ts";
+import type { ConversationItem } from "./api.ts";
 
-export const TEAM_PAGE_SCHEMA = "team-page/1";
+// ---- what the engine answers ----
 
-/** One session in the project, as the page names it. */
+/** GET /api/v1/working-state/runs?project=… */
+export interface TeamRunsAnswer {
+  /** Pause all, for the whole app. */
+  pausedAll: { paused: boolean; at: number };
+  /** Newest first. `leaderLacks`: the Team actions the run's leader designation doesn't grant. */
+  runs: Array<TeamRun & { tasks: TeamRunTask[]; leaderLacks: string[] }>;
+}
+
+/** One session a plan names, as the engine could read it for the card. Every field is a reading, not a grant. */
+export interface PlanSessionFacts {
+  session: string;
+  /** The plan keys it is named to do, and to review. */
+  does: string[];
+  reviews: string[];
+  listed: "yes" | "no" | "unknown";
+  inProject: boolean | null;
+  accessRevoked: boolean;
+  trust: "verified" | "corroborated" | "routing" | null;
+  reviewerDesignated: boolean;
+  verdictWouldCount: boolean | null;
+  /** Why it couldn't act on the plan yet, in the engine's words. */
+  cannotActYet: string[];
+}
+
+export interface PlanRemark {
+  code: string;
+  message: string;
+  key?: string;
+}
+
+/** Everything the engine says about one revision before the owner decides it. `conflicts` block approval. */
+export interface PlanCard {
+  plan: TeamPlan;
+  run: TeamRun;
+  workstream: { kind: "existing"; id: string; name: string | null } | { kind: "create"; name: string; purpose: string };
+  /** The task id each key would be created with. */
+  taskIds: Record<string, string>;
+  sessions: PlanSessionFacts[];
+  notes: PlanRemark[];
+  conflicts: PlanRemark[];
+  approvable: boolean;
+}
+
+/** GET /api/v1/working-state/plans?run=… */
+export interface TeamPlansAnswer {
+  run: string;
+  needsPlan: boolean;
+  /** Newest first. */
+  plans: TeamPlan[];
+  /** The revision that waits for the owner, or null. */
+  card: PlanCard | null;
+}
+
+/** GET /api/v1/working-state/plans?project=… */
+export interface TeamWorkstreamsAnswer {
+  project: string;
+  workstreams: Array<{ id: string; name: string; purpose: string; state: "active" | "archived"; hiddenFromAgents: boolean }>;
+}
+
+/** One read of everything the page asks for itself. The board, the sessions and the requests come from the workbench. */
+export interface TeamAnswers {
+  runs: TeamRunsAnswer;
+  /** For the run that is shown; null when there is none. */
+  plans: TeamPlansAnswer | null;
+  workstreams: TeamWorkstreamsAnswer["workstreams"];
+  /** The sessions the engine places in the project now, or null when they couldn't be read. */
+  candidates: DesignationCandidate[] | null;
+  /** The newest part of the leader's own conversation, or null when it can't be read. */
+  talk: ConversationItem[] | null;
+}
+
+// ---- what the page can ask to change ----
+
+/** The bodies of POST /api/v1/working-state/runs. */
+export type TeamRunChange =
+  | { action: "start"; project: string; goal: string; leader: string; turnLimit: number }
+  | { action: "pause" | "resume" | "stop"; run: string }
+  | { action: "limit"; run: string; turnLimit: number }
+  /** The leader is named by its designation's id. */
+  | { action: "set-leader"; run: string; leader: string }
+  | { action: "approve-task"; task: string; revision: number }
+  /** A session's key, or null for nobody. */
+  | { action: "set-reviewer"; task: string; reviewer: string | null }
+  | { action: "set-agent"; task: string; agent: string | null }
+  | { action: "pause-all" | "resume-all" };
+
+/** The bodies of POST /api/v1/working-state/plans. */
+export type TeamPlanChange =
+  | { action: "approve" | "decline"; plan: string; revision: number }
+  | { action: "edit"; plan: string; revision: number; proposal: PlanProposal }
+  | { action: "describe-workstream"; workstream: string; purpose: string; hideFromAgents: boolean };
+
+export type TeamAction =
+  | { to: "runs"; change: TeamRunChange }
+  | { to: "plans"; change: TeamPlanChange }
+  /**
+   * Designates a session with a role the board names (POST /api/v1/working-state/designations). With `lead`, the run
+   * of that id is then given the new designation: a run that lost its leader follows no new one by itself.
+   */
+  | { to: "designate"; project: string; session: string; role: string; lead: string | null };
+
+// ---- what the page draws ----
+
+/** One session, as the page names it. */
 export interface TeamSession {
   /** "<agent>:<session id>". */
   session: string;
   agent: string;
   agentName: string;
   title: string | null;
-  /** Listed by its agent now. The engine never opens a closed session: the page offers Open. */
-  open: boolean;
+  /** Whether it is open now, or null when nothing lists it. The engine never opens a closed session. */
+  open: boolean | null;
   /** In the middle of a turn now. */
   working: boolean;
-  /** How far its identity is proven, or null when it hasn't been checked. */
-  trust: "corroborated" | "routing" | null;
+  /** The identity level last seen for it here, or null when it was never seen. */
+  trust: PlanSessionFacts["trust"];
 }
 
-/** The designation that leads the run, or with no run, the one that would. */
+/** A live designation that leads, or could lead. */
 export interface TeamLeader {
   designation: string;
   session: string;
-  /** The actions the designation was made with. One made before Team lacks the newer ones until the owner appoints it again. */
-  actions: string[];
+  /** The workstream it leads, or null for the whole project. */
+  scope: string | null;
+  /** The Team actions it doesn't grant: with any, the owner appoints the session again. */
+  lacks: string[];
+  /** Whether it may lead a run: it grants what proposing a plan needs. */
+  leads: boolean;
+  /** Whether it can offer tasks itself now: null until the session has been seen under this designation. */
+  offers: boolean | null;
+}
+
+/** A role the engine offers, by what the page needs it for. The page never names a role itself. */
+export interface TeamRole {
+  id: string;
+  label: string;
 }
 
 export interface TeamWorkstream {
   id: string;
   name: string;
-  purpose: string | null;
+  /** What the owner wrote for agents. */
+  purpose: string;
+  archived: boolean;
   /** The owner's "Hide from agents" mark: a leader never sees this name. */
   hiddenFromAgents: boolean;
-  /** Turns this run has used on its tasks, where the engine can tell. */
-  turns: number | null;
 }
 
 /** What a worker says of one criterion. */
 export type CriterionClaim = "in-progress" | "met" | "not-applicable";
-/** What a reviewer found for one criterion. */
-export type CriterionFinding = "confirmed" | "not-met";
+/** What the latest counting review says of one criterion: it approved the work, or a blocking finding names it. */
+export type CriterionFinding = "approved" | "not-met";
 
 /** One acceptance criterion of a task, with what its worker reported and what its reviewer found. */
 export interface TeamCriterion {
   text: string;
-  /** The worker's latest report on it, or null when it has reported nothing. */
   worker: CriterionClaim | null;
-  /** The latest counting review of it, or null when none has looked. */
   reviewer: CriterionFinding | null;
 }
 
 export interface TeamTask {
   id: string;
+  /** Its key in the approved plan. */
+  key: string;
   title: string;
   objective: string;
   workstream: string | null;
@@ -64,86 +196,116 @@ export interface TeamTask {
   /** The task's revision now, and the one the owner approved (`TeamRunTask.revision`). When they differ, the Team rules don't apply to it. */
   revision: number;
   approvedRevision: number;
+  /** It left the run's project (or the board), so it is no longer one of the run's tasks. */
+  moved: boolean;
   dependencies: string[];
-  /** Sessions, by their key in `sessions`. */
-  holder: string | null;
+  /** The sessions the owner approved to do it and to review it, and the one that holds it now. */
+  agent: string | null;
   reviewer: string | null;
-  /** Why it waits for the owner's own confirmation. Empty when a counting, approving review may complete it. */
+  holder: string | null;
+  /** Why it waits for the owner's own confirmation. */
   needsOwner: NeedsOwnerReason[];
+  /** Two proposals in a row were sent back. */
+  disagreement: boolean;
   criteria: TeamCriterion[];
   /** The holder's reason for being blocked. Agent-reported. */
   blocker: string | null;
-  /** Whether a completion proposal waits, and the latest counting verdict on it. */
-  proposal: { id: string; verdict: "approved" | "changes-requested" | null } | null;
-  /** How the holder's last turn ended, `running` while one is open, or null when none is recorded. */
-  lastTurn: TurnEnding | "running" | null;
+  /** The completion proposal that waits, with the latest counting verdict on it, and whether the owner could confirm it now. */
+  proposal: { id: string; verdict: "approved" | "changes-requested" | null; confirmable: boolean } | null;
+  /** Claim requests and held offers that wait for the owner. */
+  asks: number;
 }
+
+/** What an agent did when it sent an update: Agent Connector's own record, never the agent's words. */
+export type UpdateKind = "progress" | "blocked" | "proposed" | "approved" | "changes-requested";
+
+export type RunEvent = "started" | "paused" | "plan-proposed" | "plan-edited" | "plan-approved" | "plan-declined" | "plan-stale" | "ended";
 
 /** One line of the one conversation with the leader, oldest first. */
 export type TeamEntry =
   | { kind: "owner"; id: string; at: number; text: string }
   /** The leader's own words. Agent-reported. */
-  | { kind: "leader-said"; id: string; at: number; session: string; workstream: string | null; text: string }
-  /** A worker's or reviewer's report. `summary` is its report summary; `original` the reply it came with. Agent-reported. */
-  | { kind: "update"; id: string; at: number; session: string; task: string | null; workstream: string | null; summary: string | null; original: string | null }
+  | { kind: "leader-said"; id: string; at: number; session: string; text: string }
+  /** A worker's or reviewer's report. `summary` is its report summary; `original` the text it came with. Agent-reported. */
+  | {
+      kind: "update";
+      id: string;
+      at: number;
+      session: string;
+      did: UpdateKind;
+      task: string | null;
+      workstream: string | null;
+      summary: string | null;
+      original: string | null;
+    }
   /** The owner named another leader. What came before stays in the conversation. */
   | { kind: "leader-changed"; id: string; at: number; to: string }
   /** Something Agent Connector did or recorded, in its own fixed words. */
-  | { kind: "run"; id: string; at: number; event: "started" | "paused" | "resumed" | "limit-reached" | "plan-approved" | "plan-declined" | "ended" };
-
-/** What the owner should know about a plan before deciding it. The page words each code; `subject` names what it is about. */
-export interface PlanWarning {
-  code: "name-conflict" | "reviews-advisory" | "routing-worker" | "billing-held";
-  subject: string;
-}
+  | { kind: "run"; id: string; at: number; event: RunEvent };
 
 /** A permission one of the run's sessions waits for, answered in that session's own conversation. */
 export interface TeamPermission {
   id: string;
   session: string;
-  task: string | null;
-  /** What it asks for, in Agent Connector's words (a tool's name), never the agent's. */
+  /** The tool's name, as the engine recorded it. */
   title: string;
 }
 
+/** Sessions waiting on each other. `cut`: the engine listed only the first part of a longer loop, of `sessions` in all. */
+export interface TeamLoop {
+  id: string;
+  sessions: number;
+  /** `title`: of the task waited on, which may be outside the run; null when the board doesn't have it. */
+  steps: Array<{ session: string | null; task: string; waitsOn: string; title: string | null }>;
+  cut: boolean;
+}
+
 export interface TeamPageData {
-  schema: typeof TEAM_PAGE_SCHEMA;
   at: number;
   project: string;
   team: TeamMode;
-  /** Pause all, for the whole app. */
+  /** The project's agent setting. A run needs it on. */
+  mode: AgentWriteMode;
   pausedAll: boolean;
   /** The project's run that hasn't ended, or its latest ended one, or null when it never had one. */
   run: TeamRun | null;
+  /** The designation that leads the open run; with no open run, the project's own leader. */
   leader: TeamLeader | null;
-  /** Sessions of this project the owner may choose as leader, each also in `sessions`. */
-  candidates: string[];
+  /** Every live designation that may lead a run here, the project's own first. */
+  leaders: TeamLeader[];
+  /** The role that leads a team run, and the one that reviews, as the engine offers them now; null when it offers none. */
+  roles: { lead: TeamRole | null; review: TeamRole | null };
+  /** Sessions the engine places in this project now, each also in `sessions`; null when they couldn't be read. */
+  candidates: string[] | null;
   sessions: TeamSession[];
   workstreams: TeamWorkstream[];
+  needsPlan: boolean;
   /** The run's plan revisions, oldest first. */
-  plans: Array<{ plan: TeamPlan; warnings: PlanWarning[] }>;
-  /** The run's tasks. */
+  plans: TeamPlan[];
+  /** The revision that waits for the owner, with what the engine says about it. */
+  card: PlanCard | null;
+  /** The run's tasks, in the plan's order. */
   tasks: TeamTask[];
   conversation: TeamEntry[];
-  /** The run's wake-ups that are waiting, uncertain or unanswered. */
-  wakes: TeamWake[];
-  /** Turns of the run's sessions that are open or didn't finish. */
-  turns: TurnRecord[];
+  loops: TeamLoop[];
+  /** There are more loops than the engine lists. */
+  moreLoops: boolean;
   permissions: TeamPermission[];
-  /** Agents whose deliveries billing would refuse now (Subscription Only), with why. */
-  billingHeld: Array<{ agent: string; agentName: string; reason: string }>;
+
+  // Parts of Team that this engine doesn't report yet are null. The page says so where they would be, and never
+  // draws a guess in their place.
+  /** Milestone 5: what the engine is doing with each task by the run's rules. */
+  taskStates: Record<string, TeamTaskState> | null;
+  /** Milestone 6: the run's wake-ups that are waiting, uncertain or unanswered. */
+  wakes: TeamWake[] | null;
+  /** Turns of the run's sessions that are open or didn't finish. Recorded since milestone 1; no route answers them. */
+  turns: TurnRecord[] | null;
+  /** Agents whose deliveries billing would refuse now, with why. No route answers it. */
+  billingHeld: Array<{ agent: string; agentName: string; reason: string }> | null;
 }
 
-/** What the owner can change from the page. Each is one `POST /api/v1/team/…` (web/src/team-source.ts). */
-export type TeamAction =
-  | { action: "pause-all"; paused: boolean }
-  | { action: "start-run"; project: string; goal: string; turnLimit: number; leader: string }
-  | { action: "run"; run: string; change: "pause" | "resume" | "stop" }
-  | { action: "turn-limit"; run: string; turnLimit: number }
-  /** Names a session as leader: the engine designates it and, with a run, makes it that run's leader. */
-  | { action: "choose-leader"; project: string; session: string }
-  | { action: "plan"; plan: string; revision: number; decision: "approve" | "decline" }
-  /** The owner approves a run's task as it now stands, after it changed: the Team rules apply to it again. */
-  | { action: "task-revision"; task: string; revision: number }
-  /** An uncertain wake-up holds later ones to its recipient until that session reads its tasks or the owner dismisses it. */
-  | { action: "wake"; wake: string; decision: "dismiss" };
+/** Where a task stands under the run's rules (milestone 5), with the holder's last turn. A place for it: no engine answers this yet. */
+export interface TeamTaskState {
+  state: "reserved" | "offered" | "stalled" | "completed-by-rule" | "needs-owner";
+  lastTurn: TurnEnding | "running" | null;
+}

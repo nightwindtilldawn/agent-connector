@@ -1,0 +1,333 @@
+// The Team page's data, put together from what the engine answered (web/src/team-source.ts) and what the workbench
+// already holds: the board, the sessions, the owner's placements and the permission requests. One pure function, so
+// every join is tested without a window (test/team-compose.test.ts). It only joins by ids the engine gave. It makes
+// nothing up: what this engine doesn't answer is null, and the page says so.
+import type { Board, BoardTask, DesignationView, LiveState, NoteView, RequestView, ReviewView } from "../../src/api-types.ts";
+import type { ConversationItem } from "./api.ts";
+import { transcriptFrame } from "./transcriptFrame.ts";
+import type {
+  CriterionClaim,
+  CriterionFinding,
+  TeamAnswers,
+  TeamCriterion,
+  TeamEntry,
+  TeamLeader,
+  TeamPageData,
+  TeamRole,
+  TeamSession,
+  TeamTask,
+} from "./team-contract.ts";
+
+/** What the workbench gives the page beside the page's own reads. */
+export interface TeamContext {
+  project: string;
+  board: Board;
+  /** The workbench's session list, with the titles the owner gave. `working`: a turn is running now. */
+  sessions: ReadonlyArray<{ key: string; agent: string; title: string | null; state: LiveState; working: boolean }>;
+  /** The workstream each task is placed in by the owner, by task id. A task without a placement isn't in it. */
+  placed: ReadonlyMap<string, string>;
+  /** Permission requests waiting for the owner, whatever session asks. */
+  requests: ReadonlyArray<Pick<RequestView, "id" | "agent" | "sessionId" | "toolName">>;
+  agentName: (agent: string) => string;
+}
+
+/** What leading a run needs, and what assigning directly and reviewing need: read from what a role or a designation grants. */
+const LEAD = "propose";
+const OFFER = "offer";
+const REVIEW = "review";
+
+/** Fields the board gains with the next revision of milestone 3. Read when they are there, and never required. */
+interface LaterBoard {
+  /** The Team roles the owner can give, by project. */
+  teamRoles?: Record<string, string[]>;
+  /** More loops of waiting sessions exist than the board lists. */
+  waitingLoopsMore?: boolean;
+}
+interface LaterLoop {
+  /** How many sessions the whole loop has, and whether `steps` is only its first part. */
+  sessions?: number;
+  truncated?: boolean;
+}
+
+const grants = (d: DesignationView, action: string) => d.actions.some((a) => a.action === action);
+
+/** The board's review that counts most now: the latest counting verdict on this proposal, or null. */
+const countingVerdict = (reviews: readonly ReviewView[]): ReviewView | null =>
+  reviews.findLast((r) => r.counts === true && r.review !== null && r.review.verdict === r.state) ?? null;
+
+const same = (a: readonly string[] | null, b: readonly string[]) => a?.length === b.length && a.every((text, i) => text === b[i]);
+
+/** Each criterion of a task with the worker's latest claim and the latest counting verdict on it. */
+export function criteriaOf(t: BoardTask): TeamCriterion[] {
+  const proposal = t.proposal ?? t.context?.confirmed ?? null;
+  const worker = new Map<number, CriterionClaim>();
+  // Oldest first, so the newest word on a criterion stands. A report names criteria by position in its own revision:
+  // one written against another revision says nothing about these.
+  for (const n of [...t.notes].sort((a, b) => a.at - b.at))
+    if (n.report?.revision === t.revision) for (const c of n.report.criteria ?? []) worker.set(c.index, c.status);
+  // Confirming a proposal makes the task's next revision, so a confirmed one is about these criteria when the ones it
+  // was made against read the same.
+  const current = !!proposal && (t.proposal ? proposal.revision === t.revision : same(t.context?.confirmed?.snapshot ?? null, t.acceptance));
+  if (current) for (const c of proposal.report?.criteria ?? []) worker.set(c.index, c.status);
+  const verdict = current ? countingVerdict(proposal.reviews)?.review : null;
+  return t.acceptance.map((text, i) => {
+    let reviewer: CriterionFinding | null = null;
+    if (verdict?.findings.some((f) => f.blocking && f.criterion === i)) reviewer = "not-met";
+    else if (verdict?.verdict === "approved") reviewer = "approved";
+    return { text, worker: worker.get(i) ?? null, reviewer };
+  });
+}
+
+/** Text Agent Connector itself put into a conversation: another agent's message, or anything else under its own heading. */
+const framed = (text: string) => transcriptFrame(text) !== null || text.trimStart().startsWith("[Agent Connector ·");
+
+/**
+ * What was said in the leader's own conversation since the run began: the owner's messages, and the last thing the
+ * leader said in each turn. What it said between tool calls, its tool calls, and what Agent Connector put there are
+ * left out: the leader's conversation has them all.
+ */
+export function leaderTalk(items: readonly ConversationItem[], session: string, since: number): TeamEntry[] {
+  const out: TeamEntry[] = [];
+  let last: Extract<TeamEntry, { kind: "leader-said" }> | null = null;
+  const close = () => {
+    if (last) out.push(last);
+    last = null;
+  };
+  for (const item of items) {
+    if (item.at === undefined || item.at < since || !item.text?.trim()) continue;
+    if (item.role === "user") {
+      close();
+      if (!framed(item.text)) out.push({ kind: "owner", id: `talk:${item.id}`, at: item.at, text: item.text });
+    } else if (item.role === "assistant" && !item.tool && !item.planEvent)
+      last = { kind: "leader-said", id: `talk:${item.id}`, at: item.at, session, text: item.text };
+  }
+  close();
+  return out;
+}
+
+/** What the holders and reviewers of one task sent, as updates. */
+function updatesOf(t: BoardTask, workstream: string | null, since: number): TeamEntry[] {
+  const out: TeamEntry[] = [];
+  const add = (
+    id: string,
+    at: number,
+    session: string,
+    did: Extract<TeamEntry, { kind: "update" }>["did"],
+    summary: string | null,
+    original: string | null,
+  ) => {
+    if (at >= since) out.push({ kind: "update", id, at, session, did, task: t.id, workstream, summary, original });
+  };
+  // The board keeps the reason of the block that stands now with the claim, not with its note. A note with no words and
+  // no report says nothing: a completion proposal leaves one, and the proposal is its own update.
+  const note = (n: NoteView, session: string, blocker: string | null) => {
+    const blocked = n.progress === "blocked";
+    const text = n.text ?? (blocked ? blocker : null);
+    if (blocked || text || n.report) add(`note:${n.seq}`, n.at, session, blocked ? "blocked" : "progress", n.report?.summary ?? null, text);
+  };
+  if (t.claim) {
+    const { holder, blocker } = t.claim;
+    const last = t.notes.find((n) => n.progress === "blocked")?.seq;
+    for (const n of t.notes) note(n, holder, n.seq === last ? blocker : null);
+  }
+  for (const c of t.endedClaims) for (const n of c.notes) note(n, c.holder, null);
+  const confirmed = t.context?.confirmed ?? null;
+  const proposals = [t.proposal && t.claim ? { p: t.proposal, by: t.claim.holder } : null, confirmed ? { p: confirmed, by: confirmed.reportedBy } : null];
+  for (const x of proposals) if (x) add(`proposal:${x.p.id}`, x.p.at, x.by, "proposed", x.p.report?.summary ?? null, x.p.report?.limitations ?? null);
+  const reviews = new Map(
+    [...t.earlierReviews, ...(t.proposal?.reviews ?? []), ...(confirmed?.reviews ?? []), ...(t.context?.history ?? [])].map((r) => [r.id, r]),
+  );
+  for (const r of reviews.values())
+    if (r.review && r.verdictAt !== null)
+      add(`review:${r.id}`, r.verdictAt, r.reviewer, r.review.verdict, r.review.summary ?? null, r.review.findings.map((f) => f.text).join("\n") || null);
+  return out;
+}
+
+export function composeTeam(answers: TeamAnswers, context: TeamContext, now = Date.now()): TeamPageData {
+  const { project, board } = context;
+  const settings = board.projects.find((p) => p.project === project);
+  const run = answers.runs.runs.find((r) => r.state !== "ended") ?? answers.runs.runs[0] ?? null;
+  const open = run !== null && run.state !== "ended";
+
+  // ---- roles and leaders ----
+  const later = board as Board & LaterBoard;
+  // A Team role is offered only where the engine says so, project by project, when it says that at all.
+  const offered = board.roles.filter(
+    (r) => !r.team || !later.teamRoles || (Object.hasOwn(later.teamRoles, project) && later.teamRoles[project].includes(r.id)),
+  );
+  const role = (action: string): TeamRole | null => {
+    const found = offered.find((r) => r.actions.includes(action));
+    return found ? { id: found.id, label: found.label } : null;
+  };
+  const teamRole = offered.find((r) => r.actions.includes(LEAD));
+  const live = [
+    ...board.designations.map((d) => ({ d, scope: null as string | null })),
+    ...(board.roleScopes?.grants ?? []).map((d) => ({ d: d as DesignationView, scope: d.scope as string | null })),
+  ].filter(({ d }) => d.project === project && d.state === "live");
+  const leaderOf = ({ d, scope }: (typeof live)[number]): TeamLeader => {
+    const offer = d.actions.find((a) => a.action === OFFER);
+    return {
+      designation: d.id,
+      session: d.session,
+      scope,
+      lacks: (teamRole?.actions ?? []).filter((a) => !grants(d, a)),
+      leads: grants(d, LEAD),
+      // A leader offers tasks itself only where the owner lets a designated session offer.
+      offers: settings?.offers !== "designated" || !offer ? false : offer.usable,
+    };
+  };
+  const leading = live.filter(({ d }) => grants(d, OFFER) || grants(d, LEAD)).map(leaderOf);
+  // The engine says what an open run's leader lacks. A leader the board doesn't show yet is still the run's.
+  const runLeader = open && run.leader && run.leaderSession ? leading.find((l) => l.designation === run.leader) : undefined;
+  const leader: TeamLeader | null = open
+    ? run.leader && run.leaderSession
+      ? {
+          ...(runLeader ?? { designation: run.leader, session: run.leaderSession, scope: null, leads: true, offers: null }),
+          lacks: run.leaderLacks,
+        }
+      : null
+    : (leading.find((l) => l.scope === null) ?? null);
+
+  // ---- tasks ----
+  const byId = new Map(board.tasks.map((t) => [t.id, t]));
+  // The workbench also has a default place for tasks the owner put nowhere. That is no workstream of the project.
+  const streamOf = (task: string) => {
+    const placed = context.placed.get(task);
+    return answers.workstreams.some((w) => w.id === placed) ? (placed ?? null) : null;
+  };
+  const tasks = (run?.tasks ?? []).map((rt): TeamTask => {
+    const t = byId.get(rt.task);
+    const verdict = t?.proposal ? countingVerdict(t.proposal.reviews)?.review?.verdict : undefined;
+    return {
+      id: rt.task,
+      key: rt.key,
+      title: t?.title ?? rt.key,
+      objective: t?.objective ?? "",
+      workstream: streamOf(rt.task),
+      column: t?.column ?? "waiting",
+      revision: t?.revision ?? rt.revision,
+      approvedRevision: rt.revision,
+      moved: !t || t.project !== project,
+      dependencies: t?.dependencies ?? [],
+      agent: rt.agent,
+      reviewer: rt.reviewer,
+      holder: t?.claim?.holder ?? null,
+      needsOwner: rt.needsOwner,
+      disagreement: !!t?.reviewDisagreement || rt.needsOwner.includes("disagreement"),
+      criteria: t ? criteriaOf(t) : [],
+      blocker: t?.claim?.blocker ?? null,
+      proposal: t?.proposal ? { id: t.proposal.id, verdict: verdict ?? null, confirmable: t.proposal.confirmationNeeds === null } : null,
+      asks: t ? t.requests.length + t.offers.filter((o) => o.state === "held").length : 0,
+    };
+  });
+
+  // ---- the conversation ----
+  const conversation: TeamEntry[] = [];
+  const line = (id: string, at: number, event: Extract<TeamEntry, { kind: "run" }>["event"]) => conversation.push({ kind: "run", id, at, event });
+  const plans = [...(answers.plans?.plans ?? [])].sort((a, b) => a.revision - b.revision);
+  if (run) {
+    conversation.push({ kind: "owner", id: "goal", at: run.startedAt, text: run.goal });
+    line("started", run.startedAt, "started");
+    for (const p of plans) {
+      line(`plan:${p.id}`, p.proposedAt, p.author === "owner" ? "plan-edited" : "plan-proposed");
+      if (p.decidedAt !== null && (p.state === "approved" || p.state === "declined" || p.state === "stale"))
+        line(`plan:${p.id}:decided`, p.decidedAt, `plan-${p.state}`);
+    }
+    if (run.state === "paused" && run.pausedAt !== null) line("paused", run.pausedAt, "paused");
+    if (run.endedAt !== null) line("ended", run.endedAt, "ended");
+    for (const rt of tasks) {
+      const t = byId.get(rt.id);
+      if (t && !rt.moved) conversation.push(...updatesOf(t, rt.workstream, run.startedAt));
+    }
+    if (run.leaderSession && answers.talk) conversation.push(...leaderTalk(answers.talk, run.leaderSession, run.startedAt));
+  }
+
+  // ---- loops among this project's tasks ----
+  const loops = (board.waitingLoops ?? [])
+    .filter((l) => l.project === project && l.steps.length > 0)
+    .map((l) => {
+      const { sessions, truncated } = l as typeof l & LaterLoop;
+      const steps = l.steps.map((s) => ({ session: s.session ?? null, task: s.task, waitsOn: s.waitsOn, title: byId.get(s.waitsOn)?.title ?? null }));
+      return {
+        id: steps.map((s) => `${s.task}>${s.waitsOn}`).join("|"),
+        sessions: sessions ?? steps.length,
+        steps,
+        // A whole loop ends on a task its first session holds. Anything else is the first part of a longer one.
+        cut: truncated ?? (byId.get(steps.at(-1)?.waitsOn ?? "")?.claim?.holder ?? null) !== steps[0].session,
+      };
+    });
+
+  // ---- everyone the page names ----
+  const card = answers.plans?.card ?? null;
+  const known = new Map(context.sessions.map((s) => [s.key, s]));
+  const placed = new Map((answers.candidates ?? []).map((c) => [c.session, c]));
+  const facts = new Map((card?.sessions ?? []).map((f) => [f.session, f]));
+  const trustOf = (key: string): TeamSession["trust"] => {
+    const seen = live.filter(({ d }) => d.session === key && d.lastTrust !== null).sort((a, b) => (b.d.lastSeenAt ?? 0) - (a.d.lastSeenAt ?? 0))[0];
+    const trust = facts.get(key)?.trust ?? seen?.d.lastTrust ?? null;
+    return trust === "verified" || trust === "corroborated" || trust === "routing" ? trust : null;
+  };
+  const named = new Set<string>(answers.candidates?.map((c) => c.session) ?? []);
+  for (const l of leading) named.add(l.session);
+  if (leader) named.add(leader.session);
+  for (const p of plans) {
+    if (p.author !== "owner") named.add(p.author.session);
+    for (const t of p.proposal.tasks) for (const s of [t.agent, t.reviewer]) if (s) named.add(s);
+  }
+  for (const t of tasks) for (const s of [t.agent, t.reviewer, t.holder]) if (s) named.add(s);
+  for (const e of conversation) if ("session" in e) named.add(e.session);
+  for (const l of loops) for (const s of l.steps) if (s.session) named.add(s.session);
+  const inRun = new Set<string>([
+    ...(leader && open ? [leader.session] : []),
+    ...tasks.flatMap((t) => [t.agent, t.reviewer, t.holder].filter((s): s is string => !!s)),
+  ]);
+  const sessions = [...named].sort().map((key): TeamSession => {
+    const s = known.get(key);
+    const c = placed.get(key);
+    const agent = s?.agent ?? c?.agent ?? key.split(":")[0];
+    return {
+      session: key,
+      agent,
+      agentName: context.agentName(agent),
+      title: s?.title ?? c?.title ?? null,
+      open: s ? s.state !== "closed" : c ? true : null,
+      working: s?.working ?? false,
+      trust: trustOf(key),
+    };
+  });
+
+  return {
+    at: now,
+    project,
+    team: settings?.team ?? "off",
+    mode: settings?.mode ?? "off",
+    pausedAll: answers.runs.pausedAll.paused,
+    run,
+    leader,
+    leaders: leading.filter((l) => l.leads).sort((a, b) => Number(a.scope !== null) - Number(b.scope !== null)),
+    roles: { lead: role(LEAD), review: role(REVIEW) },
+    candidates: answers.candidates?.map((c) => c.session) ?? null,
+    sessions,
+    workstreams: answers.workstreams.map((w) => ({
+      id: w.id,
+      name: w.name,
+      purpose: w.purpose,
+      archived: w.state === "archived",
+      hiddenFromAgents: w.hiddenFromAgents,
+    })),
+    needsPlan: answers.plans?.needsPlan ?? false,
+    plans,
+    card,
+    tasks,
+    conversation,
+    loops,
+    moreLoops: later.waitingLoopsMore === true,
+    permissions: context.requests
+      .map((r) => ({ id: r.id, session: `${r.agent}:${r.sessionId}`, title: r.toolName }))
+      .filter((r) => open && inRun.has(r.session)),
+    taskStates: null,
+    wakes: null,
+    turns: null,
+    billingHeld: null,
+  };
+}

@@ -5,25 +5,32 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { TEAM_MODES, WAKE_HOLDS, NEEDS_OWNER_REASONS } from "../src/api-types.ts";
-import { TEAM_PAGE_SCHEMA, type TeamEntry, type TeamPageData } from "../web/src/team-contract.ts";
+import type { PlanSessionFacts, TeamEntry, TeamPageData } from "../web/src/team-contract.ts";
 import { SAMPLE_STATES, isSampleState, teamSample } from "../web/src/team-sample.ts";
 import { SAMPLE_ONLY, act, loadTeam, sampleState } from "../web/src/team-source.ts";
 import {
   NEEDS_OWNER,
   WAKE_HOLD,
+  absentParts,
+  approvalText,
+  canReassign,
   changedAfterApproval,
   conversation,
   criterionClaims,
   firstLines,
   heldWakes,
+  leaderChange,
   leaderMode,
   leaderState,
   needs,
   notices,
   pageState,
-  planWarning,
+  planBy,
+  planTarget,
   runMeter,
+  sessionFacts,
   sessionName,
+  startLeaders,
   streamRows,
   taskState,
   teamShown,
@@ -67,35 +74,35 @@ test("sample data shows only behind the switch, and is loaded only then", async 
   assert.equal(isSampleState("made-up"), false);
   assert.equal(isSampleState(null), false);
   // The page and the workbench never import the samples: only the source does, lazily, when the switch is there.
-  for (const file of ["web/src/TeamPage.tsx", "web/src/Workbench.tsx", "web/src/team-view.ts", "web/src/api.ts"])
+  for (const file of ["TeamPage.tsx", "TeamPlan.tsx", "TeamParts.tsx", "Workbench.tsx", "team-view.ts", "team-compose.ts", "api.ts"].map((f) => `web/src/${f}`))
     assert.doesNotMatch(read(file), /team-sample/, `${file} names the sample data`);
   const source = read("web/src/team-source.ts");
   assert.doesNotMatch(source, /^import .*team-sample/m, "the source imports the samples up front");
   assert.match(source, /await import\("\.\/team-sample\.ts"\)/);
   const shown = await loadTeam("C:\\synthetic\\alpha", undefined, "?team-sample=limit");
-  assert.ok(shown.state === "ready" && shown.sample === "limit" && shown.data.project === "C:\\synthetic\\alpha");
+  // It is a state of its own, never "ready", and it says nothing of the project it was asked for.
+  assert.ok(shown.state === "sample" && shown.sample === "limit" && !JSON.stringify(shown.data).includes("synthetic"));
   // An unknown state name shows the ordinary run, never an error and never real data.
   const other = await loadTeam("C:\\synthetic\\alpha", undefined, "?team-sample=nonsense");
-  assert.ok(other.state === "ready" && other.sample === "run");
+  assert.ok(other.state === "sample" && other.sample === "run");
   // Nothing is sent from a sample page.
-  assert.deepEqual(await act({ action: "pause-all", paused: true }, "?team-sample=run"), { ok: false, message: SAMPLE_ONLY });
+  assert.deepEqual(await act({ to: "runs", change: { action: "pause-all" } }, "?team-sample=run"), { ok: false, message: SAMPLE_ONLY });
 });
 
 test("every sample is a whole page of data in the contract's shape", () => {
   for (const state of SAMPLE_STATES) {
     const data = teamSample(state);
-    assert.equal(data.schema, TEAM_PAGE_SCHEMA);
     const sessions = new Set(data.sessions.map((s) => s.session));
     const streams = new Set(data.workstreams.map((w) => w.id));
     const tasks = new Set(data.tasks.map((t) => t.id));
-    for (const c of data.candidates) assert.ok(sessions.has(c), `${state}: candidate ${c}`);
+    for (const c of data.candidates ?? []) assert.ok(sessions.has(c), `${state}: candidate ${c}`);
     if (data.leader) assert.ok(sessions.has(data.leader.session), `${state}: the leader's session`);
     for (const t of data.tasks) {
       assert.ok(t.workstream === null || streams.has(t.workstream), `${state}: ${t.id}'s workstream`);
-      for (const s of [t.holder, t.reviewer]) assert.ok(s === null || sessions.has(s), `${state}: ${t.id}'s session ${s}`);
+      for (const s of [t.holder, t.agent, t.reviewer]) assert.ok(s === null || sessions.has(s), `${state}: ${t.id}'s session ${s}`);
       for (const r of t.needsOwner) assert.ok(NEEDS_OWNER_REASONS.includes(r));
     }
-    for (const w of data.wakes) {
+    for (const w of data.wakes ?? []) {
       assert.ok(sessions.has(w.recipient), `${state}: wake ${w.id}'s recipient`);
       for (const c of w.causes) assert.ok(c.task === null || tasks.has(c.task), `${state}: wake ${w.id}'s task`);
     }
@@ -143,20 +150,23 @@ test("the leader's line says who leads, how it assigns, and what to do when it c
   const state = (s: (typeof SAMPLE_STATES)[number]) => leaderState(teamSample(s));
   assert.deepEqual([state("run").state, state("run").label, state("run").note], ["ready", "Ready", null]);
   assert.equal(state("no-leader").state, "none");
-  assert.match(state("no-leader").note ?? "", /Choose a session to lead/);
-  assert.match(leaderState({ ...teamSample("no-leader"), candidates: [] }).note ?? "", /No session of this project is open/);
+  assert.match(state("no-leader").note ?? "", /This run lost its leader/);
+  assert.match(leaderState({ ...teamSample("no-leader"), run: null }).note ?? "", /Choose a session to lead/);
+  assert.match(leaderState({ ...teamSample("no-leader"), candidates: [] }).note ?? "", /No session of this project is listed/);
+  assert.match(leaderState({ ...teamSample("no-leader"), candidates: null }).note ?? "", /couldn't be read/);
   assert.equal(state("leader-closed").state, "closed");
   assert.match(state("leader-closed").note ?? "", /doesn't open a closed session/);
   // A leader appointed before Team keeps the actions it was given, so the page asks the owner to appoint it again.
   assert.equal(state("reappoint").state, "reappoint");
-  assert.match(state("reappoint").note ?? "", /Choose it again/);
-  // Offering needs corroborated identity and the action: anything less proposes, and the owner assigns.
-  assert.equal(leaderMode({ trust: "corroborated" }, ["offer", "propose", "oversee"]), "Assigns directly");
-  assert.equal(leaderMode({ trust: "corroborated" }, ["propose"]), "Proposes for approval");
-  assert.equal(leaderMode({ trust: "routing" }, ["offer", "propose"]), "Proposes for approval");
-  assert.equal(leaderMode({ trust: null }), "Proposes for approval");
-  assert.equal(leaderMode(undefined), "Proposes for approval");
+  assert.match(state("reappoint").note ?? "", /doesn't let it see its team's work and propose a plan\. Appoint it again as Team leader/);
+  // Whether it assigns directly is the engine's own word on its offer action, and unknown stays unknown.
+  assert.equal(leaderMode({ offers: true }), "Assigns directly");
+  assert.equal(leaderMode({ offers: false }), "Proposes for approval");
+  assert.match(leaderMode({ offers: null }), /isn't known/);
   const data = teamSample("run");
+  // A session its agent doesn't list is not called closed: the page doesn't know that.
+  const gone = { ...data, sessions: data.sessions.map((s) => ({ ...s, open: null })) };
+  assert.equal(leaderState(gone).label, "Leader not listed");
   assert.equal(sessionName(data, "codex:sample-auth"), "Codex · Auth");
   assert.equal(sessionName(data, "grok:unknown"), "grok:unknown");
 });
@@ -183,25 +193,38 @@ test("Needs you lists plans, permissions, blockers, changed tasks, disagreements
   assert.deepEqual(needs(data, "ws-docs"), []);
   // An approved, declined or superseded plan needs nothing, and only the newest proposed one can be decided.
   assert.ok(!needs(data, null).some((n) => n.kind === "plan" && n.plan === "plan-1"));
-  const two = structuredClone(data);
-  two.plans.push({ plan: { ...two.plans[1].plan, id: "plan-3", revision: 3 }, warnings: [] });
-  assert.deepEqual(
-    needs(two, null)
-      .filter((n) => n.kind === "plan")
-      .map((n) => n.id),
-    ["plan:plan-3"],
-  );
+  assert.ok(!needs({ ...data, card: null }, null).some((n) => n.kind === "plan"));
   // A task marked for the owner needs them only once its work is proposed.
   const early = structuredClone(data);
   for (const t of early.tasks) if (t.id === "t-sessions") t.proposal = null;
   assert.ok(!needs(early, null).some((n) => n.id === "confirm:t-sessions"));
+  // Where no rule completes tasks, every proposal the owner could confirm now is theirs, marked or not.
+  const plain = structuredClone(data);
+  for (const t of plain.tasks) if (t.id === "t-sessions") t.needsOwner = [];
+  assert.ok(!needs(plain, null).some((n) => n.id === "confirm:t-sessions"));
+  assert.ok(needs({ ...plain, taskStates: null }, null).some((n) => n.id === "confirm:t-sessions"));
+  // Claims and offers that wait, an offer that couldn't be made, and a change recorded after completion.
+  const more = structuredClone(data);
+  for (const t of more.tasks) {
+    if (t.id === "t-stay") Object.assign(t, { asks: 2, needsOwner: ["unassignable"] });
+    if (t.id === "t-guide") t.needsOwner = ["late-change"];
+  }
+  const kinds = needs(more, null).map((n) => n.id);
+  for (const id of ["asks:t-stay", "unassignable:t-stay", "late:t-guide"]) assert.ok(kinds.includes(id), id);
+  // A task the owner moved out of the project asks for nothing here.
+  for (const t of more.tasks) t.moved = true;
+  assert.deepEqual(
+    needs(more, null).map((n) => n.kind),
+    ["plan", "permission", "wake"],
+  );
   // A waiting wake-up is not a decision: it shows under the run's status with why it waits.
   assert.deepEqual(
     heldWakes(data).map((w) => [w.id, WAKE_HOLD[w.hold ?? "paused"]]),
     [["wake-held", "An earlier wake-up to this session hasn't settled"]],
   );
-  assert.equal(wakeFor(data.wakes[0]), "about work ready for review");
-  assert.equal(wakeFor({ ...data.wakes[0], causes: [] }), "with no cause left");
+  const wake = data.wakes![0];
+  assert.equal(wakeFor(wake), "about work ready for review");
+  assert.equal(wakeFor({ ...wake, causes: [] }), "with no cause left");
   // An ended run asks for nothing about its plan or its changed tasks.
   const ended = { ...structuredClone(data), run: { ...data.run!, state: "ended" as const, reason: "stopped" as const } };
   assert.ok(!needs(ended, null).some((n) => n.kind === "plan" || n.kind === "changed"));
@@ -216,7 +239,7 @@ test("a task that changed after approval says so before anything else about it",
   assert.equal(changedAfterApproval(task("t-progress")), true);
   assert.equal(changedAfterApproval(task("t-reset")), false);
   assert.deepEqual(
-    data.tasks.map((t) => [t.id, taskState(t).label]),
+    data.tasks.map((t) => [t.id, taskState(data, t).label]),
     [
       ["t-reset", "In review"],
       ["t-stay", "Waiting on another task"],
@@ -224,12 +247,28 @@ test("a task that changed after approval says so before anything else about it",
       ["t-upload", "Blocked"],
       ["t-progress", "Changed after approval"],
       ["t-retry", "Sent back twice"],
-      ["t-guide", "Done"],
+      ["t-guide", "Done, after its review"],
     ],
   );
   // A done task is done, whatever it was marked with.
-  assert.equal(taskState({ ...task("t-retry"), column: "done" }).label, "Done");
-  assert.equal(taskState({ ...task("t-reset"), proposal: { id: "p", verdict: "changes-requested" } }).label, "Changes requested");
+  assert.equal(taskState(data, { ...task("t-retry"), column: "done" }).label, "Done");
+  const proposal = { id: "p", verdict: "changes-requested" as const, confirmable: false };
+  assert.equal(taskState(data, { ...task("t-reset"), proposal }).label, "Changes requested");
+  assert.equal(taskState(data, { ...task("t-reset"), moved: true, revision: 9 }).label, "Not in this project now");
+  // What the run's rules did with a ready task is said only where the engine reports it.
+  const ready = { ...task("t-stay"), column: "ready" as const };
+  const told = (state: "reserved" | "offered" | "stalled") => ({ ...data, taskStates: { "t-stay": { state, lastTurn: null } } });
+  assert.deepEqual(
+    [
+      taskState(told("reserved"), ready),
+      taskState(told("offered"), ready),
+      taskState(told("stalled"), ready),
+      taskState({ ...data, taskStates: null }, ready),
+    ].map((s) => s.label),
+    ["Reserved", "Offered", "Nobody is acting on it", "Ready"],
+  );
+  // Who does a task can be named until it is finished, gone, or its run has ended.
+  assert.deepEqual([canReassign(data, ready), canReassign(data, task("t-guide")), canReassign(teamSample("ended"), ready)], [true, false, false]);
 });
 
 test("workstreams show progress and how many items need the owner", () => {
@@ -252,24 +291,26 @@ test("workstreams show progress and how many items need the owner", () => {
 });
 
 test("a criterion shows the worker's claim and the reviewer's, in words", () => {
-  assert.deepEqual(criterionClaims({ text: "x", worker: "met", reviewer: "confirmed" }), { worker: "says met", reviewer: "confirmed", tone: "success" });
+  assert.deepEqual(criterionClaims({ text: "x", worker: "met", reviewer: "approved" }), { worker: "says met", reviewer: "approved the work", tone: "success" });
   assert.deepEqual(criterionClaims({ text: "x", worker: "met", reviewer: "not-met" }), { worker: "says met", reviewer: "not met", tone: "warning" });
-  assert.deepEqual(criterionClaims({ text: "x", worker: null, reviewer: null }), { worker: "nothing reported", reviewer: "not checked", tone: "neutral" });
+  assert.deepEqual(criterionClaims({ text: "x", worker: null, reviewer: null }), { worker: "nothing reported", reviewer: "no verdict yet", tone: "neutral" });
   assert.equal(criterionClaims({ text: "x", worker: "not-applicable", reviewer: null }).worker, "says not applicable");
 });
 
 test("an update shows its report summary, or the first lines of the reply, and never a rewritten one", () => {
   const update = (summary: string | null, original: string | null) =>
-    updateText({ kind: "update", id: "u", at: 1, session: "s", task: null, workstream: null, summary, original });
-  assert.deepEqual(update("Fixed. Ready for review.", "The long reply."), { summary: "Fixed. Ready for review.", original: "The long reply." });
+    updateText({ kind: "update", id: "u", at: 1, session: "s", did: "progress", task: null, workstream: null, summary, original });
+  const more = "Full note";
+  assert.deepEqual(update("Fixed. Ready for review.", "The long reply."), { summary: "Fixed. Ready for review.", original: "The long reply.", more });
   // No summary: the reply's own first two lines, joined, and the whole reply on request.
   assert.deepEqual(update(null, "Line one.\n\n  Line two.  \nLine three."), {
     summary: "Line one. Line two.",
     original: "Line one.\n\n  Line two.  \nLine three.",
+    more,
   });
   // Nothing more to open when the original says the same.
-  assert.deepEqual(update(null, "One line."), { summary: "One line.", original: null });
-  assert.deepEqual(update(null, null), { summary: "Sent an update with no text.", original: null });
+  assert.deepEqual(update(null, "One line."), { summary: "One line.", original: null, more });
+  assert.deepEqual(update(null, null), { summary: "It wrote nothing with it.", original: null, more });
   const long = firstLines(`${"word ".repeat(100)}end`);
   assert.ok(long.length <= 241 && long.endsWith("…") && !long.includes("  "), "a long first line is cut at a word");
   assert.equal(firstLines("x".repeat(500)).length, 241);
@@ -280,14 +321,14 @@ test("one conversation: updates gathered, a filter over the same lines, and the 
   const shape = (filter: string | null) =>
     conversation(data, filter).map((b) => (b.kind === "updates" ? `updates:${b.entries.map((e) => e.id).join("+")}` : `${b.entry.kind}:${b.entry.id}`));
   assert.deepEqual(shape(null), ["owner:c1", "run:c2", "leader-changed:c3", "leader-said:c4", "run:c5", "updates:c6+c7+c8", "leader-said:c9"]);
-  // Filtered: the owner's words, the leader change and the run's lines stay; other workstreams' lines go.
-  assert.deepEqual(shape("ws-mobile"), ["owner:c1", "run:c2", "leader-changed:c3", "run:c5", "updates:c7"]);
-  assert.deepEqual(shape("ws-login"), ["owner:c1", "run:c2", "leader-changed:c3", "run:c5", "updates:c6", "leader-said:c9"]);
+  // Filtered: what was said and the run's own lines are about the whole run, so they stay; other workstreams' updates go.
+  assert.deepEqual(shape("ws-mobile"), ["owner:c1", "run:c2", "leader-changed:c3", "leader-said:c4", "run:c5", "updates:c7", "leader-said:c9"]);
+  assert.deepEqual(shape("ws-login"), ["owner:c1", "run:c2", "leader-changed:c3", "leader-said:c4", "run:c5", "updates:c6", "leader-said:c9"]);
   // Out-of-order entries are shown oldest first, and updates apart in time by another line stay apart.
   const mixed: TeamEntry[] = [
-    { kind: "update", id: "b", at: 30, session: "s", task: null, workstream: null, summary: "b", original: null },
+    { kind: "update", id: "b", at: 30, session: "s", did: "progress", task: null, workstream: null, summary: "b", original: null },
     { kind: "owner", id: "o", at: 20, text: "go on" },
-    { kind: "update", id: "a", at: 10, session: "s", task: null, workstream: null, summary: "a", original: null },
+    { kind: "update", id: "a", at: 10, session: "s", did: "progress", task: null, workstream: null, summary: "a", original: null },
   ];
   const page: TeamPageData = { ...data, conversation: mixed };
   assert.deepEqual(
@@ -301,19 +342,101 @@ test("one conversation: updates gathered, a filter over the same lines, and the 
   );
 });
 
-test("a plan's card says what the owner should know before approving", () => {
-  assert.match(planWarning({ code: "name-conflict", subject: "Login fixes" }), /already exists/);
-  assert.match(planWarning({ code: "reviews-advisory", subject: "Codex" }), /Codex's reviews don't count in this project/);
-  assert.match(planWarning({ code: "routing-worker", subject: "Codex · Auth" }), /without a card from you/);
-  assert.match(planWarning({ code: "billing-held", subject: "Codex" }), /Billing would refuse/);
+test("a plan's card says whom it names, what is known of them, and only what approving does in this engine", () => {
+  const data = teamSample("run");
+  const plan = data.card!.plan;
+  assert.equal(planBy(data, plan), "Proposed by Claude Code · Lead the login work");
+  assert.equal(planBy(data, { author: "owner" }), "Edited by you");
+  assert.equal(planTarget(data, plan.proposal.workstream), "In Login fixes");
+  assert.equal(planTarget(data, { create: { name: "Billing", purpose: "" } }), "In a new workstream, Billing");
+  const base: PlanSessionFacts = {
+    session: "codex:a",
+    does: ["x"],
+    reviews: [],
+    listed: "yes",
+    inProject: true,
+    accessRevoked: false,
+    trust: "routing",
+    reviewerDesignated: false,
+    verdictWouldCount: false,
+    cannotActYet: [],
+  };
+  assert.deepEqual(sessionFacts(base), ["Listed by its agent", "In this project", "Identity by session id only"]);
+  // Reviewing is spoken of only for a session the plan names to review.
+  assert.deepEqual(sessionFacts({ ...base, reviews: ["y"], trust: "corroborated", reviewerDesignated: true, verdictWouldCount: true }).slice(3), [
+    "May review here",
+    "Its verdict would count",
+  ]);
+  // What isn't known is said to be unknown, never left out.
+  assert.deepEqual(sessionFacts({ ...base, listed: "unknown", inProject: null, trust: null, accessRevoked: true, reviews: ["y"], verdictWouldCount: null }), [
+    "Whether its agent lists it isn't known",
+    "Its project isn't known",
+    "Identity not seen yet",
+    "Access revoked",
+    "Hasn't the role to review here",
+    "Whether its verdict would count isn't known",
+  ]);
+  assert.doesNotMatch(approvalText(data), /This version offers no task/);
+  assert.match(approvalText({ ...data, taskStates: null }), /This version offers no task by itself: you assign each one in Plan/);
+});
+
+test("what this engine doesn't report is named once, and nothing stands in for it", () => {
+  const data = teamSample("run");
+  assert.deepEqual(absentParts(data), []);
+  const real = { ...data, wakes: null, taskStates: null, turns: null, billingHeld: null };
+  assert.equal(absentParts(real).length, 4);
+  assert.match(absentParts(real)[0], /Wake-ups\. Agent Connector starts no session's turn by itself/);
+  assert.deepEqual([heldWakes(real), troubledTurns(real)], [[], []]);
+  assert.ok(!needs(real, null).some((n) => n.kind === "wake"));
+  // Without a wake-up, the owner is told to ask for the plan; with them, that the engine does.
+  const waiting = { ...real, needsPlan: true, card: null };
+  assert.match(notices(waiting).find((n) => n.id === "needs-plan")?.text ?? "", /doesn't ask the leader by itself/);
+  assert.match(notices({ ...waiting, wakes: [] }).find((n) => n.id === "needs-plan")?.text ?? "", /The leader is asked/);
+});
+
+test("choosing a leader sends what makes that session lead, and nothing when it does or can't", () => {
+  const data = teamSample("run");
+  const [LEAD, AUTH] = ["claude:sample-lead", "codex:sample-auth"];
+  const role = data.roles.lead!.id;
+  assert.equal(leaderChange(data, LEAD), null);
+  // The run's leader is replaced: the run follows, so nothing more is sent. A run without one is given the new one.
+  assert.deepEqual(leaderChange(data, AUTH), {
+    label: "Make leader",
+    action: { to: "designate", project: data.project, session: AUTH, role, lead: null },
+  });
+  const lost = teamSample("no-leader");
+  assert.deepEqual(leaderChange(lost, AUTH), {
+    label: "Make leader",
+    action: { to: "designate", project: lost.project, session: AUTH, role, lead: "run-sample" },
+  });
+  // A session that may lead already is given the run it doesn't lead.
+  const able = { designation: "d-auth", session: AUTH, scope: null, lacks: [], leads: true, offers: true };
+  assert.deepEqual(leaderChange({ ...lost, leaders: [able] }, AUTH), {
+    label: "Let it lead this run",
+    action: { to: "runs", change: { action: "set-leader", run: "run-sample", leader: "d-auth" } },
+  });
+  assert.equal(leaderChange({ ...lost, run: null, leaders: [able] }, AUTH), null, "with no run it is the project's leader already");
+  assert.equal(leaderChange(teamSample("reappoint"), LEAD)?.label, "Appoint again as Team leader");
+  // A run led for one workstream takes only a leader of that workstream, and the page can't designate one there.
+  const scoped = { ...data, leader: { ...data.leader!, scope: "ws-login" } };
+  const refused = leaderChange(scoped, AUTH);
+  assert.ok(refused && refused.label === null && /led for Login fixes only/.test(refused.why));
+  assert.deepEqual(leaderChange({ ...scoped, leaders: [{ ...able, scope: "ws-login" }] }, AUTH)?.label, "Let it lead this run");
+  assert.equal(leaderChange({ ...lost, roles: { lead: null, review: null } }, AUTH)?.label, null);
+  // A run starts only with a leader that may lead, in a project whose agents are on.
+  assert.equal(startLeaders(data).why, null);
+  assert.match(startLeaders({ ...data, mode: "off" }).why ?? "", /Agent claims are Off/);
+  assert.match(startLeaders(teamSample("reappoint")).why ?? "", /A run needs a leader/);
 });
 
 // The page composes web/src/ui: no control, notice or colour of its own (docs/ui-components.md).
 test("the Team page draws no control of its own, and its stylesheet uses only tokens and colour roles", () => {
-  const page = read("web/src/TeamPage.tsx");
-  for (const tag of ["button", "select", "textarea", "input", "details", "dialog"])
-    assert.doesNotMatch(page, new RegExp(`<${tag}\\b`), `TeamPage draws its own <${tag}>`);
-  assert.doesNotMatch(page, /\bstyle=\{/, "TeamPage sets an inline style");
+  for (const file of ["TeamPage.tsx", "TeamPlan.tsx", "TeamParts.tsx", "TeamSetting.tsx"]) {
+    const page = read(`web/src/${file}`);
+    for (const tag of ["button", "select", "textarea", "input", "details", "dialog"])
+      assert.doesNotMatch(page, new RegExp(`<${tag}\\b`), `${file} draws its own <${tag}>`);
+    assert.doesNotMatch(page, /\bstyle=\{/, `${file} sets an inline style`);
+  }
   const css = read("web/src/team.css").replace(/\/\*[\s\S]*?\*\//g, "");
   assert.deepEqual(css.match(/#[0-9a-f]{3,8}\b/gi) ?? [], [], "a literal colour in team.css");
   assert.deepEqual(css.match(/\brgba?\(|\bhsla?\(/gi) ?? [], []);

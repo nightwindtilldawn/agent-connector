@@ -1,7 +1,7 @@
 // What a change of a project's settings would do to the work under way, said before the owner makes it. The engine
 // decides what ends (src/working-claims.ts, setSettings); this counts what the board shows now, and changes nothing.
 // A board from an engine older than this page can leave out offers, roles and reviews: what is missing counts as none.
-import type { AgentWriteMode, Board } from "../../src/api-types.ts";
+import type { AgentWriteMode, Board, TeamMode } from "../../src/api-types.ts";
 import { counted } from "./taskForms.ts";
 
 /** Each choice of the setting, and what agents may do under it. */
@@ -77,4 +77,27 @@ export function offersEffect(board: Board, project: string): string | null {
   const open = board.tasks.filter((t) => t.project === project).flatMap((t) => (t.offers ?? []).filter((o) => o.from !== "owner")).length;
   const ending = open ? `the ${counted(open, "open offer")} such a session made.` : "the offers such a session has open. It has none now.";
   return "Returning offers to you alone ends " + ending;
+}
+
+/** Each choice of the Team setting (docs/team.md), and what it means. */
+export const TEAM_SETTING: Record<TeamMode, { label: string; says: string }> = {
+  off: { label: "Off", says: "No team runs here. Everything works as it does without Team." },
+  ask: { label: "Ask", says: "This project has a Team page. A leader proposes a plan there, and nothing in it is created before you approve it." },
+  auto: { label: "Auto", says: "Set by another version. This page can only change it to Off or Ask." },
+};
+/** What the owner can set it to: the engine refuses the third word until plans can start without an approval. */
+export const TEAM_CHOICES = ["off", "ask"] as const;
+
+/** What changing the Team setting to `next` does, one line each. The engine decides it; the board doesn't show runs. */
+export function teamEffects(next: TeamMode, mode: AgentWriteMode): string[] {
+  if (next === "off")
+    return [
+      "A run that is open here ends, and can't be started again. Its tasks stay as they are.",
+      "The Team page is no longer shown for this project. What it recorded is kept.",
+    ];
+  return [
+    "This project's page gets a Team view beside Workstreams, where you choose a leader and start a run.",
+    "It starts nothing by itself, and gives no session a role.",
+    ...(mode === "off" ? ["Agent claims are Off here. A run also needs them on Ask or Allow."] : []),
+  ];
 }

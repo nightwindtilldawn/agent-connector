@@ -1937,6 +1937,13 @@ export function Workspace({
             <TeamPage
               key={project.id}
               project={project}
+              context={{
+                board,
+                sessions: sessions.map((x) => ({ key: x.key, agent: x.agent, title: x.title, state: x.state, working: running(x.key) })),
+                placed: new Map(tasks.map((t) => [t.id, t.stream])),
+                requests,
+                agentName: (id) => AGENTS[id]?.name ?? id,
+              }}
               changes={changes}
               hasTask={(id) => tasks.some((q) => q.id === id && q.project === project.id)}
               openTask={(id) => {

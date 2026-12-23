@@ -1,7 +1,32 @@
 // What the Team page says about its data (web/src/TeamPage.tsx): pure functions, so each sentence, count and state
 // is tested without a window (test/team-view.test.ts). Nothing here reads an agent's text to decide anything.
-import type { NeedsOwnerReason, ProjectWorkSettings, TeamWake, TurnEnding, TurnRecord, WakeHold, WakeReason } from "../../src/api-types.ts";
-import type { CriterionClaim, CriterionFinding, PlanWarning, TeamCriterion, TeamEntry, TeamPageData, TeamSession, TeamTask } from "./team-contract.ts";
+import type {
+  NeedsOwnerReason,
+  PlanProposal,
+  ProjectWorkSettings,
+  TeamPlan,
+  TeamPlanState,
+  TeamWake,
+  TurnEnding,
+  TurnRecord,
+  WakeHold,
+  WakeReason,
+} from "../../src/api-types.ts";
+import { counted } from "./taskForms.ts";
+import type {
+  CriterionClaim,
+  CriterionFinding,
+  PlanSessionFacts,
+  TeamAction,
+  TeamCriterion,
+  TeamEntry,
+  TeamLeader,
+  TeamLoop,
+  TeamPageData,
+  TeamSession,
+  TeamTask,
+  UpdateKind,
+} from "./team-contract.ts";
 
 export type Tone = "neutral" | "info" | "success" | "warning" | "danger";
 
@@ -22,15 +47,21 @@ export function sessionName(data: TeamPageData, key: string | null): string {
 
 export const streamName = (data: TeamPageData, id: string | null): string => data.workstreams.find((w) => w.id === id)?.name ?? "No workstream";
 
+const list = (names: string[]) => (names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`);
+
+/** Whether the shown run is one that hasn't ended. */
+export const runOpen = (data: TeamPageData): boolean => data.run !== null && data.run.state !== "ended";
+
 // ---- the leader ----
 
-/** `offer` needs corroborated identity: a leader without it, or without the action, proposes and the owner assigns. */
-export function leaderMode(session: Pick<TeamSession, "trust"> | undefined, actions?: string[]): "Assigns directly" | "Proposes for approval" {
-  return session?.trust === "corroborated" && (!actions || actions.includes("offer")) ? "Assigns directly" : "Proposes for approval";
+/** How a leader's tasks get to their sessions: `offers` is what the engine says of its offer action now. */
+export function leaderMode(leader: Pick<TeamLeader, "offers">): string {
+  if (leader.offers === null) return "Not seen under this role yet, so whether it can assign directly isn't known";
+  return leader.offers ? "Assigns directly" : "Proposes for approval";
 }
 
-/** The actions a leader needs for a run. One appointed before Team keeps what it was given, so the owner appoints it again. */
-export const LEADER_ACTIONS = ["propose", "oversee"] as const;
+/** What each Team action lets a leader do, for a leader that lacks it. */
+const LEADER_CAN: Record<string, string> = { propose: "propose a plan", oversee: "see its team's work", offer: "offer a task" };
 
 export interface LeaderState {
   state: "none" | "closed" | "reappoint" | "ready";
@@ -47,27 +78,75 @@ export function leaderState(data: TeamPageData): LeaderState {
       state: "none",
       tone: "warning",
       label: "No leader",
-      note: data.candidates.length
-        ? "Choose a session to lead. Nothing is sent to a leader until you do."
-        : "No session of this project is open. Open one in its agent, then choose it here.",
+      note:
+        data.candidates === null
+          ? "The sessions of this project couldn't be read just now."
+          : !data.candidates.length && !data.leaders.length
+            ? "No session of this project is listed. Open one in its agent, then choose it here."
+            : runOpen(data)
+              ? "This run lost its leader. Its tasks stay as they are, and nobody can propose a plan until you choose who leads it."
+              : "Choose a session to lead. A run needs one.",
+    };
+  if (leader.lacks.length)
+    return {
+      state: "reappoint",
+      tone: "warning",
+      label: "Appoint again",
+      note: `Its role doesn't let it ${list(leader.lacks.map((a) => LEADER_CAN[a] ?? a))}. Appoint it again${data.roles.lead ? ` as ${data.roles.lead.label}` : ""}, and the run keeps going.`,
     };
   const session = sessionOf(data, leader.session);
   if (!session?.open)
     return {
       state: "closed",
       tone: "warning",
-      label: "Leader closed",
-      note: "Agent Connector doesn't open a closed session. Open it in its agent, or choose another leader. Wake-ups for the leader wait.",
-    };
-  if (LEADER_ACTIONS.some((a) => !leader.actions.includes(a)))
-    return {
-      state: "reappoint",
-      tone: "warning",
-      label: "Appoint again",
-      note: "This leader was appointed before Team, so it can't propose a plan or see its team's work. Choose it again to appoint it with today's role.",
+      label: session?.open === false ? "Leader closed" : "Leader not listed",
+      note: "Agent Connector doesn't open a closed session. Open it in its agent, or choose another leader.",
     };
   return { state: "ready", tone: "success", label: session.working ? "Working" : "Ready", note: null };
 }
+
+/** Every session the owner can choose to lead: those placed in the project, and those that may lead already. */
+export const leaderChoices = (data: TeamPageData): string[] => [
+  ...new Set([...(data.leader ? [data.leader.session] : []), ...data.leaders.map((l) => l.session), ...(data.candidates ?? [])]),
+];
+
+/**
+ * What choosing a session to lead sends, or null when it already leads or the page has no way to make it lead. A
+ * session whose designation may already lead is given the open run; any other is designated with the role that leads.
+ * A run led for one workstream takes only a leader designated for that workstream.
+ */
+export function leaderChange(data: TeamPageData, session: string): { label: string; action: TeamAction } | { label: null; why: string } | null {
+  const run = runOpen(data) ? data.run : null;
+  const scope = run && data.leader ? data.leader.scope : null;
+  const able = data.leaders.filter((l) => l.session === session && !l.lacks.length);
+  if (run) {
+    if (data.leader?.session === session && !data.leader.lacks.length) return null;
+    const existing = able.find((l) => (data.leader ? l.scope === scope : true) && l.designation !== data.leader?.designation);
+    if (existing) return { label: "Let it lead this run", action: { to: "runs", change: { action: "set-leader", run: run.id, leader: existing.designation } } };
+    if (scope !== null)
+      return {
+        label: null,
+        why: `This run is led for ${streamName(data, scope)} only. Give the session its role for that workstream first, in the workstream's details.`,
+      };
+  } else if (able.some((l) => l.scope === null)) return null;
+  if (!data.roles.lead) return { label: null, why: "This engine offers no role that leads a team run here." };
+  return {
+    label: data.leader?.session === session ? `Appoint again as ${data.roles.lead.label}` : "Make leader",
+    // A run follows when its own leader is replaced. One without a leader has to be given the new one.
+    action: { to: "designate", project: data.project, session, role: data.roles.lead.id, lead: run && !data.leader ? run.id : null },
+  };
+}
+
+/** The designations a new run can be led by, and why none can when that is so. */
+export function startLeaders(data: TeamPageData): { leaders: TeamLeader[]; why: string | null } {
+  const leaders = data.leaders.filter((l) => !l.lacks.length);
+  if (data.mode === "off") return { leaders, why: "Agent claims are Off in this project. Set them to Ask or Allow in Project details first." };
+  return { leaders, why: leaders.length ? null : "A run needs a leader. Choose one under Leader first." };
+}
+
+/** A leader as the start form lists it: who it is, and what part of the project it leads. */
+export const leaderLabel = (data: TeamPageData, leader: TeamLeader): string =>
+  `${sessionName(data, leader.session)}${leader.scope === null ? "" : ` · ${streamName(data, leader.scope)} only`}`;
 
 // ---- the run ----
 
@@ -114,48 +193,82 @@ export function pageState(data: TeamPageData): PageState {
   if (data.pausedAll) return "paused-all";
   if (run.state === "paused") return "paused";
   if (run.turnsUsed >= run.turnLimit) return "limit";
-  if (!needs(data, null).length && !data.tasks.some((t) => t.column === "in_progress" || t.column === "ready") && !data.sessions.some((s) => s.working))
+  if (
+    !data.needsPlan &&
+    data.leader &&
+    !needs(data, null).length &&
+    !data.tasks.some((t) => t.column === "in_progress" || t.column === "ready") &&
+    !data.sessions.some((s) => s.working)
+  )
     return "nothing";
   return "running";
 }
-
-const list = (names: string[]) => (names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`);
 
 /** What the owner is told at the top of the page, most pressing first. A state that is fine says nothing. */
 export function notices(data: TeamPageData): PageNotice[] {
   const out: PageNotice[] = [];
   const state = pageState(data);
-  if (data.billingHeld.length)
+  const held = data.billingHeld ?? [];
+  if (held.length)
     out.push({
       id: "billing",
       tone: "warning",
       title: "Subscription Only holds some agents",
-      text: `Billing would refuse deliveries to ${list(data.billingHeld.map((b) => b.agentName))} now, so wake-ups to ${data.billingHeld.length === 1 ? "it" : "them"} wait. ${data.billingHeld[0].reason}`,
+      text: `Billing would refuse deliveries to ${list(held.map((b) => b.agentName))} now, so wake-ups to ${held.length === 1 ? "it" : "them"} wait. ${held[0].reason}`,
     });
   if (state === "paused-all")
     out.push({
       id: "paused-all",
       tone: "info",
       title: "Everything is paused",
-      text: "No agent or wake-up starts a turn in any project. Your own messages still go through, and turns already running finish.",
+      text: "Agent Connector starts no agent's turn in any project. Your own messages still go through, and turns already running finish.",
     });
   if (state === "paused")
     out.push({
       id: "paused",
       tone: "info",
       title: "This run is paused",
-      text: "Nothing is sent for it until you resume. Your own messages still go through, and turns already running finish.",
+      text: "Agent Connector starts no turn for it until you resume. Your own messages still go through, and turns already running finish.",
     });
   if (state === "limit")
     out.push({
       id: "limit",
       tone: "warning",
       title: "The turn limit is reached",
-      text: `This run used ${data.run?.turnsUsed} of ${data.run?.turnLimit} turns, so wake-ups wait. Raise the limit to go on, or stop the run.`,
+      text: `This run used ${data.run?.turnsUsed} of ${data.run?.turnLimit} turns, so nothing more is started for it. Raise the limit to go on, or stop the run.`,
     });
   if (state === "ended") out.push({ id: "ended", tone: "neutral", title: "This run has ended", text: ENDED[data.run?.reason ?? ""] ?? "It ended." });
   if (state === "nothing")
     out.push({ id: "nothing", tone: "neutral", title: "Nothing to do right now", text: "No task is ready or being worked on, and nothing waits for you." });
+  if (state === "running" && data.leader && data.needsPlan)
+    out.push({
+      id: "needs-plan",
+      tone: "info",
+      title: "This run needs a plan",
+      text:
+        data.wakes === null
+          ? "This version doesn't ask the leader by itself. Tell it in its own conversation to read its tasks and propose a plan."
+          : "The leader is asked for one.",
+    });
+  // Only where nothing assigns tasks by itself: a task that waits for its session needs the owner to offer it.
+  const idle = data.tasks.filter((t) => t.column === "ready" && !t.moved);
+  if (state === "running" && data.taskStates === null && idle.length)
+    out.push({
+      id: "ready",
+      tone: "info",
+      title: `${counted(idle.length, "task")} ${idle.length === 1 ? "is" : "are"} ready to start`,
+      text: "This version doesn't offer a plan's tasks by itself. Assign each one in Plan, or tell its session to claim it.",
+    });
+  return out;
+}
+
+/** Parts of Team this engine reports nothing about: said once, plainly, and never drawn as if they were empty. */
+export function absentParts(data: TeamPageData): string[] {
+  const out: string[] = [];
+  if (data.wakes === null) out.push("Wake-ups. Agent Connector starts no session's turn by itself, and counts no turns yet.");
+  if (data.taskStates === null) out.push("What it does with a task by your rules: reserve it, offer it, notice that it stalled, complete it after a review.");
+  if (data.turns === null) out.push("How each turn of a session ended.");
+  if (data.billingHeld === null) out.push("Which agents your billing setting would hold back now.");
   return out;
 }
 
@@ -166,7 +279,9 @@ export const NEEDS_OWNER: Record<NeedsOwnerReason, string> = {
   owner: "You marked it as yours to confirm.",
   "sensitive-change": "A turn changed migrations, billing, authorization or a release, or deleted a file.",
   unassessed: "What a turn changed couldn't be measured.",
-  disagreement: "Two proposals in a row were sent back.",
+  disagreement: "Two verdicts in a row asked for changes.",
+  unassignable: "It couldn't be offered to the session the plan names. Nobody can claim it until you assign it.",
+  "late-change": "A turn that began before it was completed was recorded afterwards, and what it changed wasn't checked. The task stays done.",
 };
 
 const WAKE_REASON: Record<WakeReason, string> = {
@@ -175,6 +290,7 @@ const WAKE_REASON: Record<WakeReason, string> = {
   "review-ready": "about work ready for review",
   "changes-requested": "about changes requested",
   "task-blocked": "about a blocked task",
+  "task-stalled": "about a task nobody is acting on",
   "task-done": "about a finished task",
   "plan-decided": "about your decision on the plan",
 };
@@ -199,54 +315,67 @@ export function wakeFor(wake: TeamWake): string {
 }
 
 /** The wake-ups that wait with a reason, for the run's status: not what needs the owner, but why nothing moves. */
-export const heldWakes = (data: TeamPageData): TeamWake[] => data.wakes.filter((w) => w.state === "waiting" && w.hold !== null && w.hold !== "grouping");
+export const heldWakes = (data: TeamPageData): TeamWake[] =>
+  (data.wakes ?? []).filter((w) => w.state === "waiting" && w.hold !== null && w.hold !== "grouping");
 
 export type Need =
   | { kind: "plan"; id: string; workstream: Filter; plan: string }
-  | { kind: "blocker"; id: string; workstream: Filter; task: string }
   | { kind: "permission"; id: string; workstream: Filter; permission: string }
+  /** Sessions that wait on each other: none of them can go on. */
+  | { kind: "loop"; id: string; workstream: Filter; loop: string }
   | { kind: "wake"; id: string; workstream: Filter; wake: string }
-  /** A run's task changed after the owner approved it: the Team rules don't apply until the owner approves it as it stands. */
-  | { kind: "changed"; id: string; workstream: Filter; task: string }
-  | { kind: "disagreement"; id: string; workstream: Filter; task: string }
-  | { kind: "confirm"; id: string; workstream: Filter; task: string };
+  /** `changed`: the task isn't as the owner approved it, so the Team rules don't apply. `asks`: a claim or an offer waits. */
+  | { kind: "blocker" | "changed" | "unassignable" | "disagreement" | "confirm" | "asks" | "late"; id: string; workstream: Filter; task: string };
 
-/** The existing workstream a plan names, or null for one it would create. */
-function planStream(data: TeamPageData, plan: string): Filter {
-  const p = data.plans.find((x) => x.plan.id === plan)?.plan;
-  if (!p) return null;
-  return p.workstream ?? ("existing" in p.proposal.workstream ? p.proposal.workstream.existing : null);
-}
+/** The workstream a plan's tasks are placed in, or null for one it would create. */
+const planStream = (p: TeamPlan): Filter => p.workstream ?? ("existing" in p.proposal.workstream ? p.proposal.workstream.existing : null);
 
 /** Whether a run's task stands at another revision than the one the owner approved. */
-export const changedAfterApproval = (task: TeamTask): boolean => task.revision !== task.approvedRevision;
+export const changedAfterApproval = (task: TeamTask): boolean => !task.moved && task.revision !== task.approvedRevision;
+
+/** The workstream of everything a session holds in the run, or null when that isn't one workstream. */
+function streamHeldBy(data: TeamPageData, session: string): Filter {
+  const streams = new Set(data.tasks.filter((t) => t.holder === session).map((t) => t.workstream));
+  return streams.size === 1 ? [...streams][0] : null;
+}
 
 /**
- * Everything that waits for the owner, in the order to deal with it: the plan (nothing is assigned before it),
- * permissions and blockers (a session is stopped), then tasks changed after approval, disagreements and
- * confirmations (a task is stopped), then uncertain wake-ups. With a filter, only what belongs to that workstream.
+ * Everything that waits for the owner, in the order to deal with it: the plan (nothing is created before it),
+ * permissions, blockers and loops (a session is stopped), then what stops a task, then uncertain wake-ups. With a
+ * filter, only what belongs to that workstream.
  */
 export function needs(data: TeamPageData, filter: Filter): Need[] {
   const out: Need[] = [];
-  const taskOf = (id: string | null) => data.tasks.find((t) => t.id === id);
-  const live = data.run !== null && data.run.state !== "ended";
-  // Only the newest proposed revision can be decided.
-  const proposed = live ? data.plans.filter((p) => p.plan.state === "proposed").at(-1) : undefined;
-  if (proposed) out.push({ kind: "plan", id: `plan:${proposed.plan.id}`, workstream: planStream(data, proposed.plan.id), plan: proposed.plan.id });
-  for (const p of data.permissions)
-    out.push({ kind: "permission", id: `permission:${p.id}`, workstream: taskOf(p.task)?.workstream ?? null, permission: p.id });
-  const open = data.tasks.filter((t) => t.column !== "done" && t.column !== "cancelled");
-  for (const t of open) if (t.column === "blocked") out.push({ kind: "blocker", id: `blocker:${t.id}`, workstream: t.workstream, task: t.id });
-  for (const t of open) if (live && changedAfterApproval(t)) out.push({ kind: "changed", id: `changed:${t.id}`, workstream: t.workstream, task: t.id });
+  const streamOf = (id: string | null) => data.tasks.find((t) => t.id === id)?.workstream ?? null;
+  const live = runOpen(data);
+  if (live && data.card) out.push({ kind: "plan", id: `plan:${data.card.plan.id}`, workstream: planStream(data.card.plan), plan: data.card.plan.id });
+  for (const p of data.permissions) out.push({ kind: "permission", id: `permission:${p.id}`, workstream: streamHeldBy(data, p.session), permission: p.id });
+  const add = (kind: Extract<Need, { task: string }>["kind"], t: TeamTask) => out.push({ kind, id: `${kind}:${t.id}`, workstream: t.workstream, task: t.id });
+  const here = data.tasks.filter((t) => !t.moved);
+  const open = here.filter((t) => t.column !== "done" && t.column !== "cancelled");
+  for (const t of open) if (t.column === "blocked") add("blocker", t);
+  for (const l of data.loops) out.push({ kind: "loop", id: `loop:${l.id}`, workstream: streamOf(l.steps[0].task), loop: l.id });
+  for (const t of open) if (live && changedAfterApproval(t)) add("changed", t);
+  for (const t of open) if (t.needsOwner.includes("unassignable")) add("unassignable", t);
   for (const t of open) {
-    if (t.needsOwner.includes("disagreement")) out.push({ kind: "disagreement", id: `disagreement:${t.id}`, workstream: t.workstream, task: t.id });
-    // A task marked for the owner needs them once its work is proposed: before that there is nothing to confirm.
-    else if (t.needsOwner.length && t.proposal) out.push({ kind: "confirm", id: `confirm:${t.id}`, workstream: t.workstream, task: t.id });
+    if (t.disagreement) add("disagreement", t);
+    // Before its work is proposed there is nothing to confirm. Without a rule that completes tasks, every proposal
+    // the owner could confirm now is theirs.
+    else if (t.proposal && (t.needsOwner.length || (data.taskStates === null && t.proposal.confirmable))) add("confirm", t);
   }
-  for (const w of data.wakes)
-    if (w.state === "uncertain")
-      out.push({ kind: "wake", id: `wake:${w.id}`, workstream: taskOf(w.causes.find((c) => c.task)?.task ?? null)?.workstream ?? null, wake: w.id });
+  for (const t of open) if (t.asks) add("asks", t);
+  for (const t of here) if (t.needsOwner.includes("late-change")) add("late", t);
+  for (const w of data.wakes ?? [])
+    if (w.state === "uncertain") out.push({ kind: "wake", id: `wake:${w.id}`, workstream: streamOf(w.causes.find((c) => c.task)?.task ?? null), wake: w.id });
   return filter === null ? out : out.filter((n) => n.workstream === filter);
+}
+
+/** A loop as sentences, one per session: who waits, on which task. A loop listed in part says so. */
+export function loopLines(data: TeamPageData, loop: TeamLoop): string[] {
+  const lines = loop.steps.map((s) => `${sessionName(data, s.session)} waits on “${s.title ?? s.waitsOn}”.`);
+  const rest = loop.sessions - loop.steps.length;
+  if (loop.cut) lines.push(rest > 0 ? `And ${counted(rest, "more session")} in the same loop.` : "The loop goes on: only its first part is listed.");
+  return lines;
 }
 
 // ---- workstreams ----
@@ -264,7 +393,7 @@ export interface StreamRow {
 /** The filter's rows: every workstream first, then each one that has a task of the run or is named by its plan. */
 export function streamRows(data: TeamPageData): StreamRow[] {
   const row = (id: Filter, name: string): StreamRow => {
-    const tasks = data.tasks.filter((t) => t.column !== "cancelled" && (id === null || t.workstream === id));
+    const tasks = data.tasks.filter((t) => !t.moved && t.column !== "cancelled" && (id === null || t.workstream === id));
     const done = tasks.filter((t) => t.column === "done").length;
     const blocked = tasks.filter((t) => t.column === "blocked").length;
     const review = tasks.filter((t) => t.proposal && t.column !== "done").length;
@@ -273,7 +402,8 @@ export function streamRows(data: TeamPageData): StreamRow[] {
       : [`${done} of ${tasks.length} done`, blocked ? `${blocked} blocked` : "", review ? `${review} in review` : ""].filter(Boolean).join(", ");
     return { id, name, note, done, total: tasks.length, needs: needs(data, id).length };
   };
-  const used = new Set<Filter>([...data.tasks.map((t) => t.workstream), ...data.plans.map((p) => planStream(data, p.plan.id))]);
+  const waiting = data.card ? planStream(data.card.plan) : null;
+  const used = new Set<Filter>([...data.tasks.map((t) => t.workstream), waiting]);
   return [row(null, "All workstreams"), ...data.workstreams.filter((w) => used.has(w.id)).map((w) => row(w.id, w.name))];
 }
 
@@ -288,14 +418,22 @@ const COLUMN: Record<TeamTask["column"], [string, Tone]> = {
   cancelled: ["Cancelled", "neutral"],
 };
 
-/** A task's state in a few words: what the board says, sharpened by a review in progress or a wait for the owner. */
-export function taskState(task: TeamTask): { label: string; tone: Tone } {
+/** A task's state in a few words: what the board says, sharpened by a review, a wait for the owner or the run's rules. */
+export function taskState(data: TeamPageData, task: TeamTask): { label: string; tone: Tone } {
+  if (task.moved) return { label: "Not in this project now", tone: "neutral" };
+  const rule = data.taskStates?.[task.id]?.state;
+  if (task.column === "done" && rule === "completed-by-rule") return { label: "Done, after its review", tone: "success" };
   if (task.column !== "done" && task.column !== "cancelled") {
     if (changedAfterApproval(task)) return { label: "Changed after approval", tone: "warning" };
-    if (task.needsOwner.includes("disagreement")) return { label: "Sent back twice", tone: "warning" };
+    if (task.needsOwner.includes("unassignable")) return { label: "Couldn't be offered", tone: "warning" };
+    if (task.disagreement) return { label: "Sent back twice", tone: "warning" };
     if (task.proposal && task.needsOwner.length) return { label: "Yours to confirm", tone: "warning" };
     if (task.proposal?.verdict === "changes-requested") return { label: "Changes requested", tone: "warning" };
+    if (task.proposal?.verdict === "approved") return { label: "Approved in review", tone: "info" };
     if (task.proposal) return { label: "In review", tone: "info" };
+    if (rule === "stalled") return { label: "Nobody is acting on it", tone: "warning" };
+    if (task.column === "ready" && rule === "offered") return { label: "Offered", tone: "info" };
+    if (task.column === "ready" && rule === "reserved") return { label: "Reserved", tone: "neutral" };
   }
   const [label, tone] = COLUMN[task.column];
   return { label, tone };
@@ -306,18 +444,27 @@ const WORKER: Record<CriterionClaim, string> = {
   met: "says met",
   "not-applicable": "says not applicable",
 };
-const REVIEWER: Record<CriterionFinding, string> = { confirmed: "confirmed", "not-met": "not met" };
+const FOUND: Record<CriterionFinding, string> = { approved: "approved the work", "not-met": "not met" };
 
 /** One criterion's two claims in words, and the tone of the reviewer's: never colour alone. */
 export function criterionClaims(c: TeamCriterion): { worker: string; reviewer: string; tone: Tone } {
   return {
     worker: c.worker ? WORKER[c.worker] : "nothing reported",
-    reviewer: c.reviewer ? REVIEWER[c.reviewer] : "not checked",
-    tone: c.reviewer === "confirmed" ? "success" : c.reviewer === "not-met" ? "warning" : "neutral",
+    reviewer: c.reviewer ? FOUND[c.reviewer] : "no verdict yet",
+    tone: c.reviewer === "approved" ? "success" : c.reviewer === "not-met" ? "warning" : "neutral",
   };
 }
 
 export const tasksIn = (data: TeamPageData, filter: Filter): TeamTask[] => data.tasks.filter((t) => filter === null || t.workstream === filter);
+
+/** Whether the owner can still name who does or reviews a task: the run is open and the task isn't finished or gone. */
+export const canReassign = (data: TeamPageData, task: TeamTask): boolean =>
+  runOpen(data) && !task.moved && task.column !== "done" && task.column !== "cancelled";
+
+/** The sessions a select can name: those placed in the project, and whichever is named already. */
+export const sessionChoices = (data: TeamPageData, ...named: Array<string | null>): string[] => [
+  ...new Set([...named.filter((s): s is string => !!s), ...(data.candidates ?? [])]),
+];
 
 // ---- turns ----
 
@@ -334,7 +481,7 @@ export const turnEnding = (ended: TurnEnding | "running" | null): string => (end
 
 /** The turns the owner should look at: those that didn't finish, newest first. An open turn is not one of them. */
 export const troubledTurns = (data: TeamPageData): TurnRecord[] =>
-  data.turns.filter((t) => t.ended !== null && t.ended !== "finished" && t.ended !== "stopped").sort((a, b) => b.startedAt - a.startedAt);
+  (data.turns ?? []).filter((t) => t.ended !== null && t.ended !== "finished" && t.ended !== "stopped").sort((a, b) => b.startedAt - a.startedAt);
 
 // ---- the conversation ----
 
@@ -360,20 +507,38 @@ export function firstLines(text: string): string {
   return `${cut.slice(0, space >= FIRST_CHARS - 40 ? space : FIRST_CHARS).trimEnd()}…`;
 }
 
-/** What an update shows closed, and what opening it adds: null when the original says nothing more. */
-export function updateText(entry: Extract<TeamEntry, { kind: "update" }>): { summary: string; original: string | null } {
-  const summary = entry.summary?.trim() || (entry.original ? firstLines(entry.original) : "") || "Sent an update with no text.";
-  const original = entry.original?.trim() ?? null;
-  return { summary, original: original && original !== summary ? original : null };
+/** What Agent Connector recorded that the agent did. */
+export const DID: Record<UpdateKind, string> = {
+  progress: "Reported progress",
+  blocked: "Is blocked",
+  proposed: "Proposed its work as done",
+  approved: "Approved the work",
+  "changes-requested": "Asked for changes",
+};
+/** What opening an update adds. */
+const MORE: Record<UpdateKind, string> = {
+  progress: "Full note",
+  blocked: "Full note",
+  proposed: "Limits it named",
+  approved: "Findings",
+  "changes-requested": "Findings",
+};
+
+/** What an update shows closed, and what opening it adds: null when the rest says nothing more. */
+export function updateText(entry: Extract<TeamEntry, { kind: "update" }>): { summary: string; original: string | null; more: string } {
+  const summary = entry.summary?.trim() || (entry.original ? firstLines(entry.original) : "") || "It wrote nothing with it.";
+  const original = entry.original?.trim() || null;
+  return { summary, original: original && original !== summary ? original : null, more: MORE[entry.did] };
 }
 
 const RUN_EVENT: Record<Extract<TeamEntry, { kind: "run" }>["event"], string> = {
   started: "The run started.",
   paused: "You paused the run.",
-  resumed: "You resumed the run.",
-  "limit-reached": "The turn limit was reached. Wake-ups wait.",
+  "plan-proposed": "The leader proposed a plan.",
+  "plan-edited": "You edited the plan.",
   "plan-approved": "You approved the plan. Its tasks were created.",
   "plan-declined": "You declined the plan.",
+  "plan-stale": "The plan's leader changed, so that plan can't be approved any more.",
   ended: "The run ended.",
 };
 export const runEvent = (event: Extract<TeamEntry, { kind: "run" }>["event"]): string => RUN_EVENT[event];
@@ -385,13 +550,13 @@ export type Block =
 
 /**
  * The conversation as the page draws it: one list, oldest first, with neighbouring updates gathered. A workstream
- * filter keeps the owner's words, the leader changes and the run's own lines, and drops what is about another
- * workstream. A leader's line about every workstream shows only unfiltered.
+ * filter drops the updates about other workstreams. What the owner and the leader said, and the run's own lines, are
+ * about the whole run, so they stay.
  */
 export function conversation(data: TeamPageData, filter: Filter): Block[] {
   const out: Block[] = [];
   for (const entry of [...data.conversation].sort((a, b) => a.at - b.at)) {
-    if (filter !== null && (entry.kind === "leader-said" || entry.kind === "update") && entry.workstream !== filter) continue;
+    if (filter !== null && entry.kind === "update" && entry.workstream !== filter) continue;
     if (entry.kind !== "update") {
       out.push({ kind: "entry", entry });
       continue;
@@ -405,19 +570,56 @@ export function conversation(data: TeamPageData, filter: Filter): Block[] {
   return out;
 }
 
-// ---- a plan's card ----
+// ---- a plan ----
 
-export function planWarning(w: PlanWarning): string {
-  switch (w.code) {
-    case "name-conflict":
-      return `A workstream named “${w.subject}” already exists. Approving would create a second one with that name.`;
-    case "reviews-advisory":
-      return `${w.subject}'s reviews don't count in this project, so its approval completes nothing: you would confirm those tasks yourself.`;
-    case "routing-worker":
-      return `${w.subject}'s identity is checked by session id only. Approving lets it accept its tasks without a card from you.`;
-    case "billing-held":
-      return `Billing would refuse deliveries to ${w.subject} now, so its tasks wait until that changes.`;
-  }
+/** Where a plan's tasks would go: "In Login fixes", or the new workstream it asks for. */
+export const planTarget = (data: TeamPageData, workstream: PlanProposal["workstream"]): string =>
+  "existing" in workstream ? `In ${streamName(data, workstream.existing)}` : `In a new workstream, ${workstream.create.name}`;
+
+export const planBy = (data: TeamPageData, plan: Pick<TeamPlan, "author">): string =>
+  plan.author === "owner" ? "Edited by you" : `Proposed by ${sessionName(data, plan.author.session)}`;
+
+export const PLAN_STATE: Record<TeamPlanState, string> = {
+  proposed: "Waits for you",
+  approved: "Approved",
+  declined: "Declined",
+  superseded: "Replaced by a later revision",
+  stale: "Its leader changed",
+};
+
+const TRUST: Record<NonNullable<PlanSessionFacts["trust"]>, string> = {
+  verified: "Verified identity",
+  corroborated: "Corroborated identity",
+  routing: "Identity by session id only",
+};
+
+/**
+ * What the engine could read about one session a plan names, in words. Each line is what is known now, and a thing
+ * that isn't known says so. `cannotActYet` comes beside these, in the engine's own words.
+ */
+export function sessionFacts(f: PlanSessionFacts): string[] {
+  const lines = [
+    { yes: "Listed by its agent", no: "Not listed by its agent now", unknown: "Whether its agent lists it isn't known" }[f.listed],
+    f.inProject === null ? "Its project isn't known" : f.inProject ? "In this project" : "In another project",
+    f.trust === null ? "Identity not seen yet" : TRUST[f.trust],
+  ];
+  if (f.accessRevoked) lines.push("Access revoked");
+  if (f.reviews.length)
+    lines.push(
+      f.reviewerDesignated ? "May review here" : "Hasn't the role to review here",
+      f.verdictWouldCount === null
+        ? "Whether its verdict would count isn't known"
+        : f.verdictWouldCount
+          ? "Its verdict would count"
+          : "Its verdict would be advice only",
+    );
+  return lines;
 }
+
+/** What approving does, true for the engine that answered: nothing is offered by itself until it says what it does with each task. */
+export const approvalText = (data: TeamPageData): string =>
+  `Approving creates every task above, or nothing, for exactly this revision. It gives nobody a role.${
+    data.taskStates === null ? " This version offers no task by itself: you assign each one in Plan." : ""
+  }`;
 
 export const clock = (at: number): string => new Date(at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });

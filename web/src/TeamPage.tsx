@@ -1,34 +1,45 @@
-// The Team page: one project's leader, its one conversation, its workstreams, tasks with their rubrics, what waits
-// for the owner, and the run's status (docs/team.md, "The Team page"). It appears only where the owner turned Team
-// on for the project, and it is not the default view.
+// The Team page: one project's leader, its one conversation, its plan, its workstreams, tasks with their rubrics, what
+// waits for the owner, and the run's status (docs/team.md, "The Team page"). It appears only where the owner turned
+// Team on for the project, and it is not the default view.
 //
-// Everything it shows comes as one TeamPageData (web/src/team-contract.ts) through web/src/team-source.ts, and every
-// sentence and count is computed in web/src/team-view.ts. Controls are the shared components of web/src/ui/.
-// An agent's words are always shown as inert text beside who wrote them.
-import { useCallback, useEffect, useId, useState, type ReactNode } from "react";
+// It reads the engine's owner routes through web/src/team-source.ts, joins them with what the workbench holds in
+// web/src/team-compose.ts, and computes every sentence and count in web/src/team-view.ts. Controls are the shared
+// components of web/src/ui/. An agent's words are always shown as inert text beside who wrote them.
+import { useCallback, useEffect, useId, useState } from "react";
 import { TEAM_DEFAULTS, TEAM_LIMITS } from "../../src/api-types.ts";
-import { AgentLogo } from "./AgentLogo.tsx";
-import type { TeamAction, TeamPageData, TeamTask } from "./team-contract.ts";
-import { act, loadTeam, type TeamLoad, type TeamResult, unavailable } from "./team-source.ts";
+import { composeTeam, type TeamContext } from "./team-compose.ts";
+import type { TeamAction, TeamPageData, TeamTask, TeamWorkstream } from "./team-contract.ts";
+import { act, loadTeam, SAMPLE_ONLY, type TeamLoad, type TeamResult } from "./team-source.ts";
 import {
+  absentParts,
+  canReassign,
   changedAfterApproval,
   clock,
   conversation,
   criterionClaims,
+  DID,
   type Filter,
   heldWakes,
+  leaderChange,
+  leaderChoices,
+  leaderLabel,
   leaderMode,
   leaderState,
+  loopLines,
   type Need,
   NEEDS_OWNER,
   needs,
   notices,
   pageState,
-  planWarning,
+  planBy,
+  planTarget,
   runEvent,
   runMeter,
+  runOpen,
+  sessionChoices,
   sessionName,
   sessionOf,
+  startLeaders,
   streamName,
   streamRows,
   taskState,
@@ -39,13 +50,15 @@ import {
   WAKE_HOLD,
   wakeFor,
 } from "./team-view.ts";
+import { Said, type Shared, Who } from "./TeamParts.tsx";
+import { type PlanEdit, PlanView } from "./TeamPlan.tsx";
 import {
   Actions,
   Badge,
   Button,
   Card,
   CardHelp,
-  CardSection,
+  Checkbox,
   ChoiceList,
   Confirm,
   Disclosure,
@@ -64,6 +77,8 @@ import "./team.css";
 
 type Props = {
   project: { id: string; name: string };
+  /** What the workbench knows already: the board, the sessions, the owner's placements and the open requests. */
+  context: Omit<TeamContext, "project">;
   /** Engine change events: the page reads its data again on each. */
   changes: EventTarget;
   /** Whether the board has this task, so the page can offer to open it there. */
@@ -72,14 +87,16 @@ type Props = {
   openSession: (session: string) => void;
 };
 
+type Tab = "talk" | "plan" | "tasks";
 const ALL = "";
 const key = (filter: Filter) => filter ?? ALL;
 
-export function TeamPage({ project, changes, hasTask, openTask, openSession }: Props) {
+export function TeamPage({ project, context, changes, hasTask, openTask, openSession }: Props) {
   const [load, show] = useState<TeamLoad>();
   const [filter, setFilter] = useState<Filter>(null);
-  const [tab, setTab] = useState<"talk" | "tasks">("talk");
+  const [tab, setTab] = useState<Tab>("talk");
   const [openTaskId, setOpenTaskId] = useState<string | null>(null);
+  const [edit, setEdit] = useState<PlanEdit | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [result, setResult] = useState<{ id: string; outcome: TeamResult } | null>(null);
   const [refresh] = useState(() => new EventTarget());
@@ -91,8 +108,9 @@ export function TeamPage({ project, changes, hasTask, openTask, openSession }: P
     const stop = watchQuery(
       refresh,
       (signal) => loadTeam(project.id, signal),
-      show,
-      () => show({ state: "failed" }),
+      // A read that fails keeps what the page last showed, the owner's unsaved text included, and says so.
+      (next) => show((last) => (next.state === "failed" && last?.state === "ready" ? { ...last, stale: true } : next)),
+      () => show((last) => (last?.state === "ready" ? { ...last, stale: true } : { state: "failed" })),
     );
     return () => {
       changes.removeEventListener("change", again);
@@ -109,9 +127,11 @@ export function TeamPage({ project, changes, hasTask, openTask, openSession }: P
       setBusy(null);
       setResult({ id, outcome });
       refresh.dispatchEvent(new Event("change"));
+      return outcome.ok;
     },
     [refresh],
   );
+  const again = <Button onClick={() => refresh.dispatchEvent(new Event("change"))}>Try again</Button>;
 
   if (!load)
     return (
@@ -119,7 +139,7 @@ export function TeamPage({ project, changes, hasTask, openTask, openSession }: P
         <Notice tone="neutral">Reading the team…</Notice>
       </div>
     );
-  if (load.state !== "ready")
+  if (load.state === "unbuilt" || load.state === "failed")
     return (
       <div className="team">
         <h1>{project.name}</h1>
@@ -128,46 +148,49 @@ export function TeamPage({ project, changes, hasTask, openTask, openSession }: P
             Team is turned on for this project, but the running engine has no Team records to show. Nothing is sent to any agent.
           </Notice>
         ) : (
-          <Notice tone="danger" title="Team not updated" actions={<Button onClick={() => refresh.dispatchEvent(new Event("change"))}>Try again</Button>}>
+          <Notice tone="danger" title="Team not updated" actions={again}>
             Agent Connector didn't answer. Nothing changed.
           </Notice>
         )}
       </div>
     );
 
-  const data = load.data;
+  const sample = load.state === "sample";
+  const data = load.state === "sample" ? load.data : composeTeam(load.answers, { ...context, project: project.id });
   const state = pageState(data);
   const rows = streamRows(data);
   const shown = rows.some((r) => r.id === filter) ? filter : null;
   const waiting = needs(data, shown);
-  const control = (id: string, action: TeamAction["action"]) => ({
-    busy: busy === id,
-    disabled: (busy !== null && busy !== id) || unavailable(action) !== null,
-  });
-  const reason = (action: TeamAction["action"]) => {
-    const why = unavailable(action);
-    return why && <FieldMessage tone="info">{why}</FieldMessage>;
+  const shared: Shared = {
+    data,
+    send,
+    control: (id) => ({ busy: busy === id, disabled: busy !== null && busy !== id }),
+    outcome: (id) =>
+      result?.id === id &&
+      !result.outcome.ok && (
+        <FieldMessage tone={result.outcome.message === SAMPLE_ONLY ? "info" : "danger"} urgent>
+          {result.outcome.message}
+        </FieldMessage>
+      ),
   };
-  const outcome = (id: string) =>
-    result?.id === id &&
-    !result.outcome.ok && (
-      <FieldMessage tone={result.outcome.message.startsWith("This is sample data") ? "info" : "danger"} urgent>
-        {result.outcome.message}
-      </FieldMessage>
-    );
   const seeTask = (task: string) => {
     const t = data.tasks.find((x) => x.id === task);
     if (t && shown !== null && t.workstream !== shown) setFilter(null);
     setOpenTaskId(task);
     setTab("tasks");
   };
-  const taskTitle = (id: string | null) => data.tasks.find((t) => t.id === id)?.title ?? "a task";
+  const inPlan = (task: string) => !sample && hasTask(task);
 
   return (
-    <div className="team" data-state={state}>
+    <div className="team" data-state={state} data-sample={sample || undefined}>
       <header className="team-head">
         <div className="team-title">
-          <h1>{project.name}</h1>
+          <h1>{sample ? "Sample project" : project.name}</h1>
+          {sample && (
+            <Badge tone="warning" icon>
+              Made-up data
+            </Badge>
+          )}
           <Badge tone={state === "running" ? "success" : state === "limit" ? "warning" : "neutral"} icon={state === "limit"}>
             {
               {
@@ -186,18 +209,22 @@ export function TeamPage({ project, changes, hasTask, openTask, openSession }: P
           <Button
             variant={data.pausedAll ? "primary" : "secondary"}
             aria-pressed={data.pausedAll}
-            {...control("pause-all", "pause-all")}
-            onClick={() => send("pause-all", { action: "pause-all", paused: !data.pausedAll })}
+            {...shared.control("pause-all")}
+            onClick={() => send("pause-all", { to: "runs", change: { action: data.pausedAll ? "resume-all" : "pause-all" } })}
           >
             {data.pausedAll ? "Resume all" : "Pause all"}
           </Button>
         </Actions>
       </header>
-      {reason("pause-all")}
-      {outcome("pause-all")}
-      {load.sample !== null && (
-        <Notice tone="info" title="Sample data" live={false}>
-          This page shows made-up data ({load.sample}). No agent, task or run here is real, and nothing you press is sent.
+      {shared.outcome("pause-all")}
+      {load.state === "sample" && (
+        <Notice tone="warning" title="Nothing on this page is real" live={false}>
+          It shows made-up data ({load.sample}), because its address asks for a sample. Your project isn't read, and nothing you press is sent.
+        </Notice>
+      )}
+      {load.state === "ready" && load.stale && (
+        <Notice tone="danger" title="Team not updated" actions={again}>
+          Agent Connector didn't answer, so this may be out of date.
         </Notice>
       )}
       {notices(data).map((n) => (
@@ -215,46 +242,32 @@ export function TeamPage({ project, changes, hasTask, openTask, openSession }: P
             onChange={(v) => setFilter(v === ALL ? null : v)}
             options={rows.map((r) => [key(r.id), r.name, r.needs ? `${r.note} · ${r.needs} ${r.needs === 1 ? "needs" : "need"} you` : r.note] as const)}
           />
-          <Leader
-            data={data}
-            project={project.id}
-            send={send}
-            control={control}
-            reason={reason}
-            outcome={outcome}
-            openSession={load.sample === null ? openSession : undefined}
-          />
+          <Leader {...shared} openSession={sample ? undefined : openSession} />
+          <WhatLeadersRead {...shared} />
         </nav>
 
         <main className="team-main">
           <div className="team-main-head">
-            <h2>{shown === null ? "All workstreams" : streamName(data, shown)}</h2>
+            <h2>{tab === "plan" ? "The run's plan" : shown === null ? "All workstreams" : streamName(data, shown)}</h2>
             <Segmented
               label="What to show"
               value={tab}
               onChange={setTab}
               options={[
                 ["talk", "Conversation"],
+                ["plan", "Plan"],
                 ["tasks", "Tasks and rubrics"],
               ]}
             />
           </div>
-          {tab === "talk" ? (
-            <Conversation data={data} filter={shown} seeTask={seeTask} />
-          ) : (
-            <Tasks
-              data={data}
-              filter={shown}
-              open={openTaskId}
-              onOpenBoard={load.sample === null ? (id) => hasTask(id) && openTask(id) : undefined}
-              canOpen={(id) => load.sample === null && hasTask(id)}
-            />
-          )}
+          {tab === "talk" && <Conversation data={data} filter={shown} seeTask={seeTask} />}
+          {tab === "plan" && <PlanView {...shared} edit={edit} setEdit={setEdit} />}
+          {tab === "tasks" && <Tasks {...shared} filter={shown} open={openTaskId} openTask={openTask} inPlan={inPlan} />}
           {tab === "talk" && data.leader && (
             <div className="team-reply">
               <Actions align="end">
                 <Button
-                  disabled={load.sample !== null || !sessionOf(data, data.leader.session)}
+                  disabled={sample || sessionOf(data, data.leader.session)?.open !== true}
                   onClick={() => data.leader && openSession(data.leader.session)}
                 >
                   Reply in the leader's conversation
@@ -274,93 +287,67 @@ export function TeamPage({ project, changes, hasTask, openTask, openSession }: P
                 {waiting.map((n) => (
                   <NeedCard
                     key={n.id}
+                    {...shared}
                     need={n}
-                    data={data}
-                    send={send}
-                    control={control}
-                    reason={reason}
-                    outcome={outcome}
                     seeTask={seeTask}
-                    taskTitle={taskTitle}
+                    seePlan={() => setTab("plan")}
+                    openTask={openTask}
+                    inPlan={inPlan}
+                    openSession={sample ? undefined : openSession}
                   />
                 ))}
               </div>
             )}
+            {data.moreLoops && <FieldMessage tone="info">More sessions wait on each other than are listed here.</FieldMessage>}
           </section>
-          <RunStatus data={data} project={project.id} send={send} control={control} reason={reason} outcome={outcome} />
+          <RunStatus {...shared} />
         </aside>
       </div>
     </div>
   );
 }
 
-type Shared = {
-  data: TeamPageData;
-  send: (id: string, action: TeamAction) => Promise<void>;
-  control: (id: string, action: TeamAction["action"]) => { busy: boolean; disabled: boolean };
-  reason: (action: TeamAction["action"]) => ReactNode;
-  outcome: (id: string) => ReactNode;
-};
-
-/** An agent's own words: inert text, with who wrote it. Never rendered as markup, and nothing is decided from it. */
-function Said({ by, children }: { by: string; children: string }) {
-  return (
-    <figure className="team-said">
-      <figcaption>{by} wrote</figcaption>
-      <blockquote>{children}</blockquote>
-    </figure>
-  );
-}
-
-function Who({ data, session }: { data: TeamPageData; session: string | null }) {
-  const s = sessionOf(data, session);
-  return (
-    <span className="team-who">
-      {s && <AgentLogo agent={s.agent} size={14} />}
-      {sessionName(data, session)}
-    </span>
-  );
-}
-
 // ---- the leader ----
 
-function Leader({ data, project, send, control, reason, outcome, openSession }: Shared & { project: string; openSession?: (session: string) => void }) {
+function Leader({ data, send, control, outcome, openSession }: Shared & { openSession?: (session: string) => void }) {
   const leader = leaderState(data);
   const current = data.leader ? sessionOf(data, data.leader.session) : undefined;
-  const [chosen, choose] = useState(data.leader?.session ?? data.candidates[0] ?? "");
-  const pick = data.candidates.includes(chosen) ? chosen : (data.candidates[0] ?? "");
-  // Choosing the same session again appoints it with today's role: that is how an earlier leader gets the newer actions.
-  const same = pick === data.leader?.session && leader.state !== "reappoint";
+  const choices = leaderChoices(data);
+  const [chosen, choose] = useState("");
+  const pick = choices.includes(chosen) ? chosen : (choices[0] ?? "");
+  const change = pick ? leaderChange(data, pick) : null;
   return (
     <section className="team-leader" aria-label="Leader">
       <h2>Leader</h2>
       <StatusList wrap>
         <StatusItem
-          tone={leader.tone === "neutral" ? "neutral" : leader.tone}
-          label={data.leader ? <Who data={data} session={data.leader.session} /> : "Nobody leads this project"}
+          tone={leader.tone}
+          label={data.leader ? <Who data={data} session={data.leader.session} /> : runOpen(data) ? "Nobody leads this run" : "Nobody leads this project"}
           value={leader.label}
-          note={leader.note ?? (current ? `${leaderMode(current, data.leader?.actions)}.` : undefined)}
+          note={leader.note ?? (data.leader ? `${leaderMode(data.leader)}.` : undefined)}
         />
       </StatusList>
-      {data.candidates.length > 0 && (
+      {data.leader && data.leader.scope !== null && <p className="team-meta">Leads {streamName(data, data.leader.scope)} only.</p>}
+      {choices.length > 0 && (
         <div className="ui-form-row">
           <Select label={data.leader ? "Change leader" : "Choose a leader"} value={pick} onChange={(e) => choose(e.target.value)}>
-            {data.candidates.map((c) => (
+            {choices.map((c) => (
               <option key={c} value={c}>
-                {sessionName(data, c)} · {leaderMode(sessionOf(data, c))}
+                {sessionName(data, c)}
               </option>
             ))}
           </Select>
           <Button
-            {...control("choose-leader", "choose-leader")}
-            disabled={control("choose-leader", "choose-leader").disabled || !pick || same}
-            onClick={() => send("choose-leader", { action: "choose-leader", project, session: pick })}
+            variant={leader.state === "reappoint" || leader.state === "none" ? "primary" : "secondary"}
+            {...control("choose-leader")}
+            disabled={control("choose-leader").disabled || !change || change.label === null}
+            onClick={() => change && change.label !== null && send("choose-leader", change.action)}
           >
-            {leader.state === "reappoint" && pick === data.leader?.session ? "Appoint again" : "Make leader"}
+            {change?.label ?? "Make leader"}
           </Button>
         </div>
       )}
-      {reason("choose-leader")}
+      {change?.label === null && <FieldMessage tone="info">{change.why}</FieldMessage>}
       {outcome("choose-leader")}
       {leader.state === "closed" && current && openSession && (
         <Actions>
@@ -373,12 +360,72 @@ function Leader({ data, project, send, control, reason, outcome, openSession }: 
   );
 }
 
+/** What a leader may read of the project's workstreams to plan: each name, with the owner's one line, unless hidden. */
+function WhatLeadersRead(shared: Shared) {
+  const streams = shared.data.workstreams.filter((w) => !w.archived);
+  if (!streams.length) return null;
+  const hidden = streams.filter((w) => w.hiddenFromAgents).length;
+  return (
+    <Disclosure summary="What leaders can read" meta={hidden ? `${hidden} hidden` : undefined} className="team-read">
+      <p className="team-meta">To plan, a leader reads each workstream's name and one line from you. Nothing else of it.</p>
+      {streams.map((w) => (
+        <StreamNote key={w.id} {...shared} stream={w} />
+      ))}
+    </Disclosure>
+  );
+}
+
+function StreamNote({ stream, send, control, outcome }: Shared & { stream: TeamWorkstream }) {
+  const [draft, setDraft] = useState<{ purpose: string; hidden: boolean } | null>(null);
+  const purpose = draft?.purpose ?? stream.purpose;
+  const hidden = draft?.hidden ?? stream.hiddenFromAgents;
+  const id = `stream:${stream.id}`;
+  const changed = purpose.trim() !== stream.purpose || hidden !== stream.hiddenFromAgents;
+  return (
+    <Disclosure summary={stream.name} meta={stream.hiddenFromAgents ? "Hidden" : undefined}>
+      <div className="ui-stack">
+        <TextArea
+          label="What it is for"
+          rows={2}
+          maxLength={TEAM_LIMITS.workstreamPurposeChars}
+          value={purpose}
+          // One line, as the engine stores it.
+          onChange={(e) => setDraft({ purpose: e.target.value.replace(/[\r\n]+/g, " "), hidden })}
+        />
+        <Checkbox
+          label="Hide from agents"
+          help="No leader reads its name or this line."
+          checked={hidden}
+          onChange={(e) => setDraft({ purpose, hidden: e.target.checked })}
+        />
+        <Actions>
+          <Button
+            size="sm"
+            aria-label={`Save what leaders read of ${stream.name}`}
+            {...control(id)}
+            disabled={control(id).disabled || !changed}
+            onClick={async () => {
+              const saved = await send(id, {
+                to: "plans",
+                change: { action: "describe-workstream", workstream: stream.id, purpose: purpose.trim(), hideFromAgents: hidden },
+              });
+              if (saved) setDraft(null);
+            }}
+          >
+            Save
+          </Button>
+        </Actions>
+        {outcome(id)}
+      </div>
+    </Disclosure>
+  );
+}
+
 // ---- the conversation ----
 
 function Conversation({ data, filter, seeTask }: { data: TeamPageData; filter: Filter; seeTask: (task: string) => void }) {
   const blocks = conversation(data, filter);
-  if (!blocks.length)
-    return <EmptyState>{data.run ? "Nothing has been said in this workstream yet." : "No run yet. Start one to give the leader a goal."}</EmptyState>;
+  if (!blocks.length) return <EmptyState>No run yet. Start one to give the leader a goal.</EmptyState>;
   return (
     <ol className="team-talk" aria-label="Conversation with the leader">
       {blocks.map((b) => {
@@ -394,7 +441,7 @@ function Conversation({ data, filter, seeTask }: { data: TeamPageData; filter: F
                 return (
                   <div key={e.id} className="team-update">
                     <div className="team-meta">
-                      {streamName(data, e.workstream)} · <Who data={data} session={e.session} />
+                      <Who data={data} session={e.session} /> · {DID[e.did]} · {streamName(data, e.workstream)}
                     </div>
                     <p className="team-agent-text">{text.summary}</p>
                     <Actions>
@@ -405,7 +452,7 @@ function Conversation({ data, filter, seeTask }: { data: TeamPageData; filter: F
                       )}
                     </Actions>
                     {text.original && (
-                      <Disclosure summary="Original reply">
+                      <Disclosure summary={text.more}>
                         <Said by={sessionName(data, e.session)}>{text.original}</Said>
                       </Disclosure>
                     )}
@@ -426,15 +473,16 @@ function Conversation({ data, filter, seeTask }: { data: TeamPageData; filter: F
           return (
             <li key={e.id} className="team-line">
               <div className="team-meta">
-                <b>Leader</b> · <Who data={data} session={e.session} /> · {e.workstream === null ? "All workstreams" : streamName(data, e.workstream)} ·{" "}
-                {clock(e.at)}
+                <b>Leader</b> · <Who data={data} session={e.session} /> · {clock(e.at)}
               </div>
               <p className="team-agent-text">{e.text}</p>
             </li>
           );
         return (
           <li key={e.id} className="team-divider">
-            <span>{e.kind === "leader-changed" ? `Leader changed to ${sessionName(data, e.to)}. What came before stays here.` : runEvent(e.event)}</span>
+            <span>
+              {e.kind === "leader-changed" ? `Leader changed to ${sessionName(data, e.to)}. What came before stays here.` : runEvent(e.event)} {clock(e.at)}
+            </span>
           </li>
         );
       })}
@@ -444,39 +492,27 @@ function Conversation({ data, filter, seeTask }: { data: TeamPageData; filter: F
 
 // ---- tasks and rubrics ----
 
-function Tasks({
-  data,
-  filter,
-  open,
-  onOpenBoard,
-  canOpen,
-}: {
-  data: TeamPageData;
-  filter: Filter;
-  open: string | null;
-  onOpenBoard?: (task: string) => void;
-  canOpen: (task: string) => boolean;
-}) {
+type TaskLinks = { openTask: (task: string) => void; inPlan: (task: string) => boolean };
+
+function Tasks({ filter, open, ...rest }: Shared & TaskLinks & { filter: Filter; open: string | null }) {
+  const { data } = rest;
   const list = tasksIn(data, filter);
   if (!list.length) return <EmptyState>{data.run ? "No tasks here yet. They are created when you approve a plan." : "No run yet, so no tasks."}</EmptyState>;
   return (
     <div className="team-tasks">
-      <p className="ui-group-help">Each task with how it will be judged: what its worker reports, and what its reviewer confirmed.</p>
+      <p className="ui-group-help">Each task with how it will be judged: what its worker reports, and what its latest review that counts found.</p>
       {list.map((t) => (
-        <TaskRow
-          key={t.id + (open === t.id ? ":open" : "")}
-          data={data}
-          task={t}
-          open={open === t.id}
-          onOpenBoard={onOpenBoard && canOpen(t.id) ? onOpenBoard : undefined}
-        />
+        <TaskRow key={t.id + (open === t.id ? ":open" : "")} {...rest} task={t} open={open === t.id} />
       ))}
     </div>
   );
 }
 
-function TaskRow({ data, task, open, onOpenBoard }: { data: TeamPageData; task: TeamTask; open: boolean; onOpenBoard?: (task: string) => void }) {
-  const state = taskState(task);
+function TaskRow({ task, open, openTask, inPlan, ...shared }: Shared & TaskLinks & { task: TeamTask; open: boolean }) {
+  const { data, send, control, outcome } = shared;
+  const state = taskState(data, task);
+  const approve = `approve:${task.id}`;
+  const lastTurn = data.taskStates?.[task.id]?.lastTurn;
   return (
     <Disclosure
       className="team-task"
@@ -492,10 +528,16 @@ function TaskRow({ data, task, open, onOpenBoard }: { data: TeamPageData; task: 
       }
     >
       <p className="team-meta">
-        {streamName(data, task.workstream)} · Worker: {task.holder ? <Who data={data} session={task.holder} /> : "nobody yet"} · Reviewer:{" "}
-        {task.reviewer ? <Who data={data} session={task.reviewer} /> : "none named"}
+        {streamName(data, task.workstream)} · Worker: {task.agent ? <Who data={data} session={task.agent} /> : "nobody named"} · Reviewer:{" "}
+        {task.reviewer ? <Who data={data} session={task.reviewer} /> : "nobody named"}
+        {task.holder && task.holder !== task.agent && (
+          <>
+            {" "}
+            · Held by <Who data={data} session={task.holder} />
+          </>
+        )}
       </p>
-      <p>{task.objective}</p>
+      {task.objective && <p className="team-agent-text">{task.objective}</p>}
       {task.dependencies.length > 0 && (
         <p className="team-meta">After: {task.dependencies.map((d) => data.tasks.find((x) => x.id === d)?.title ?? "a task outside this run").join(", ")}</p>
       )}
@@ -526,14 +568,28 @@ function TaskRow({ data, task, open, onOpenBoard }: { data: TeamPageData; task: 
         <p className="team-meta">No criteria.</p>
       )}
       {changedAfterApproval(task) && (
-        <FieldMessage tone="warning">
-          Changed after you approved it (revision {task.approvedRevision} approved, now {task.revision}). Team's rules don't apply to it until you approve it as
-          it stands.
-        </FieldMessage>
+        <>
+          <FieldMessage tone="warning">
+            Changed after you approved it (revision {task.approvedRevision} approved, now {task.revision}). Team's rules don't apply to it until you approve it
+            as it stands.
+          </FieldMessage>
+          {runOpen(data) && (
+            <Actions>
+              <Button
+                size="sm"
+                {...control(approve)}
+                onClick={() => send(approve, { to: "runs", change: { action: "approve-task", task: task.id, revision: task.revision } })}
+              >
+                Approve as it now stands
+              </Button>
+            </Actions>
+          )}
+          {outcome(approve)}
+        </>
       )}
       {task.needsOwner.length > 0 && (
         <div>
-          <h3>Yours to confirm</h3>
+          <h3>Yours to decide</h3>
           <ul className="team-reasons">
             {task.needsOwner.map((r) => (
               <li key={r}>{NEEDS_OWNER[r]}</li>
@@ -542,14 +598,62 @@ function TaskRow({ data, task, open, onOpenBoard }: { data: TeamPageData; task: 
         </div>
       )}
       {task.blocker && task.holder && <Said by={sessionName(data, task.holder)}>{task.blocker}</Said>}
-      <p className="team-meta">The worker's last turn {task.lastTurn ? turnEnding(task.lastTurn) : "isn't recorded"}.</p>
-      {onOpenBoard && (
+      {lastTurn !== undefined && <p className="team-meta">The worker's last turn {lastTurn ? turnEnding(lastTurn) : "isn't recorded"}.</p>}
+      {canReassign(data, task) && <Named {...shared} task={task} />}
+      {inPlan(task.id) && (
         <Actions>
-          <Button size="sm" onClick={() => onOpenBoard(task.id)}>
+          <Button size="sm" onClick={() => openTask(task.id)}>
             Open in Plan
           </Button>
         </Actions>
       )}
+    </Disclosure>
+  );
+}
+
+/** Who the owner names to do a task and to review it. Naming a session gives it no role and offers it nothing. */
+function Named({ data, send, control, outcome, task }: Shared & { task: TeamTask }) {
+  const [agent, setAgent] = useState(task.agent ?? "");
+  const [reviewer, setReviewer] = useState(task.reviewer ?? "");
+  const sessions = sessionChoices(data, task.agent, task.reviewer);
+  const row = (
+    id: string,
+    label: string,
+    value: string,
+    now: string | null,
+    set: (session: string) => void,
+    change: (session: string | null) => Extract<TeamAction, { to: "runs" }>["change"],
+  ) => (
+    <>
+      <div className="ui-form-row">
+        <Select label={label} value={value} onChange={(e) => set(e.target.value)}>
+          <option value="">Nobody</option>
+          {sessions.map((s) => (
+            <option key={s} value={s}>
+              {sessionName(data, s)}
+            </option>
+          ))}
+        </Select>
+        <Button
+          size="sm"
+          aria-label={`Save the ${label.toLowerCase()} of ${task.title}`}
+          {...control(id)}
+          disabled={control(id).disabled || value === (now ?? "")}
+          onClick={() => send(id, { to: "runs", change: change(value || null) })}
+        >
+          Save
+        </Button>
+      </div>
+      {outcome(id)}
+    </>
+  );
+  return (
+    <Disclosure summary="Change who does or reviews it">
+      <div className="ui-stack">
+        {row(`agent:${task.id}`, "Worker", agent, task.agent, setAgent, (s) => ({ action: "set-agent", task: task.id, agent: s }))}
+        {row(`reviewer:${task.id}`, "Reviewer", reviewer, task.reviewer, setReviewer, (s) => ({ action: "set-reviewer", task: task.id, reviewer: s }))}
+        <p className="team-meta">Naming a reviewer gives it no role: a session reviews only with the reviewer's role in this project.</p>
+      </div>
     </Disclosure>
   );
 }
@@ -561,71 +665,31 @@ function NeedCard({
   data,
   send,
   control,
-  reason,
   outcome,
   seeTask,
-  taskTitle,
-}: Shared & { need: Need; seeTask: (task: string) => void; taskTitle: (id: string | null) => string }) {
+  seePlan,
+  openTask,
+  inPlan,
+  openSession,
+}: Shared & TaskLinks & { need: Need; seeTask: (task: string) => void; seePlan: () => void; openSession?: (session: string) => void }) {
   const where = need.workstream === null ? "All workstreams" : streamName(data, need.workstream);
   if (need.kind === "plan") {
-    const entry = data.plans.find((p) => p.plan.id === need.plan);
-    if (!entry) return null;
-    const { plan, warnings } = entry;
-    const target = "existing" in plan.proposal.workstream ? streamName(data, plan.proposal.workstream.existing) : plan.proposal.workstream.create.name;
-    const author = plan.author === "owner" ? "You edited it" : `Proposed by ${sessionName(data, plan.author.session)}`;
+    const plan = data.card?.plan;
+    if (!plan || !data.card) return null;
+    const n = plan.proposal.tasks.length;
+    const mine = plan.proposal.tasks.filter((t) => t.ownerOnly).length;
     return (
-      <Card
-        title={plan.revision === 1 ? "Approve the plan?" : "Approve the plan change?"}
-        status={<Badge tone="warning">Plan</Badge>}
-        label={`Plan revision ${plan.revision}`}
-      >
+      <Card title={plan.revision === 1 ? "Approve the plan?" : `Approve revision ${plan.revision} of the plan?`} status={<Badge tone="warning">Plan</Badge>}>
         <CardHelp>
-          {author} · Revision {plan.revision} · {"existing" in plan.proposal.workstream ? `In ${target}` : `New workstream: ${target}`}
+          {planBy(data, plan)} · {n === 1 ? "1 task" : `${n} tasks`} · {planTarget(data, plan.proposal.workstream)}
+          {mine > 0 && ` · ${mine} yours to confirm`}
         </CardHelp>
-        {"create" in plan.proposal.workstream && plan.proposal.workstream.create.purpose && (
-          <Said by="The leader">{plan.proposal.workstream.create.purpose}</Said>
-        )}
-        <ol className="team-plan-tasks">
-          {plan.proposal.tasks.map((t) => (
-            <li key={t.key}>
-              <span className="team-agent-text">{t.title}</span>
-              <span className="team-meta">
-                {t.agent ? sessionName(data, t.agent) : "Nobody named"} · review: {t.reviewer ? sessionName(data, t.reviewer) : "none"}
-                {t.dependencies.length > 0 && ` · after ${t.dependencies.length === 1 ? "1 task" : `${t.dependencies.length} tasks`}`}
-              </span>
-              {t.ownerOnly && <Badge tone="info">Yours to confirm</Badge>}
-            </li>
-          ))}
-        </ol>
-        {warnings.map((w) => (
-          <FieldMessage key={w.code + w.subject} tone="warning">
-            {planWarning(w)}
-          </FieldMessage>
-        ))}
-        <CardSection>
-          <CardHelp>
-            Approving creates every task above, or nothing, for exactly this revision. Sessions it names can then accept their tasks without another card.
-          </CardHelp>
-          <Actions>
-            <Button
-              variant="primary"
-              {...control(`${need.id}:approve`, "plan")}
-              onClick={() => send(`${need.id}:approve`, { action: "plan", plan: plan.id, revision: plan.revision, decision: "approve" })}
-            >
-              Approve
-            </Button>
-            <Confirm
-              label="Decline"
-              danger
-              question="Decline this plan? Nothing is created, and the leader is told."
-              disabled={control(`${need.id}:decline`, "plan").disabled}
-              onConfirm={() => send(`${need.id}:decline`, { action: "plan", plan: plan.id, revision: plan.revision, decision: "decline" })}
-            />
-          </Actions>
-          {reason("plan")}
-          {outcome(`${need.id}:approve`)}
-          {outcome(`${need.id}:decline`)}
-        </CardSection>
+        {!data.card.approvable && <FieldMessage tone="warning">It can't be approved as it is. The plan says why.</FieldMessage>}
+        <Actions>
+          <Button variant="primary" onClick={seePlan}>
+            Review the plan
+          </Button>
+        </Actions>
       </Card>
     );
   }
@@ -635,15 +699,36 @@ function NeedCard({
     return (
       <Card title="A session asks permission" status={<Badge tone="warning">Permission</Badge>}>
         <CardHelp>
-          {where} · {sessionName(data, p.session)} waits for your answer{p.task ? ` on “${taskTitle(p.task)}”` : ""}.
+          {where} · {sessionName(data, p.session)} waits for your answer about {p.title}.
         </CardHelp>
-        <p className="team-meta">{p.title}</p>
         <CardHelp>Answer it in that session's own conversation, where you can see what it asks.</CardHelp>
+        {openSession && (
+          <Actions>
+            <Button size="sm" onClick={() => openSession(p.session)}>
+              Open its conversation
+            </Button>
+          </Actions>
+        )}
+      </Card>
+    );
+  }
+  if (need.kind === "loop") {
+    const loop = data.loops.find((l) => l.id === need.loop);
+    if (!loop) return null;
+    return (
+      <Card title="Sessions wait on each other" status={<Badge tone="warning">Loop</Badge>}>
+        <CardHelp>{where} · None of them can go on until you settle one of these.</CardHelp>
+        <ul className="team-reasons">
+          {loopLines(data, loop).map((l) => (
+            <li key={l}>{l}</li>
+          ))}
+        </ul>
+        <CardHelp>This is what the sessions reported. Agent Connector changes nothing because of it.</CardHelp>
       </Card>
     );
   }
   if (need.kind === "wake") {
-    const w = data.wakes.find((x) => x.id === need.wake);
+    const w = (data.wakes ?? []).find((x) => x.id === need.wake);
     if (!w) return null;
     return (
       <Card title="A wake-up may not have arrived" status={<Badge tone="warning">Uncertain</Badge>}>
@@ -652,16 +737,8 @@ function NeedCard({
           {w.sentAt ? `, sent at ${clock(w.sentAt)}` : ""}.
         </CardHelp>
         <CardHelp>
-          Agent Connector never sends it again by itself, and holds later wake-ups to that session until the session reads its tasks or you dismiss this. Its
-          turn stays counted.
+          Agent Connector never sends it again by itself, and holds later wake-ups to that session until the session reads its tasks. Its turn stays counted.
         </CardHelp>
-        <Actions>
-          <Button {...control(need.id, "wake")} onClick={() => send(need.id, { action: "wake", wake: w.id, decision: "dismiss" })}>
-            Dismiss
-          </Button>
-        </Actions>
-        {reason("wake")}
-        {outcome(need.id)}
       </Card>
     );
   }
@@ -672,6 +749,11 @@ function NeedCard({
       View task and rubric
     </Button>
   );
+  const plan = inPlan(task.id) && (
+    <Button size="sm" onClick={() => openTask(task.id)}>
+      Open in Plan
+    </Button>
+  );
   if (need.kind === "blocker")
     return (
       <Card title={task.title} status={<Badge tone="warning">Blocked</Badge>}>
@@ -679,7 +761,10 @@ function NeedCard({
           {where} · {task.holder ? sessionName(data, task.holder) : "Its worker"} is blocked.
         </CardHelp>
         {task.blocker && task.holder && <Said by={sessionName(data, task.holder)}>{task.blocker}</Said>}
-        <Actions>{view}</Actions>
+        <Actions>
+          {view}
+          {plan}
+        </Actions>
       </Card>
     );
   if (need.kind === "changed")
@@ -692,55 +777,71 @@ function NeedCard({
         <Actions>
           <Button
             variant="primary"
-            {...control(need.id, "task-revision")}
-            onClick={() => send(need.id, { action: "task-revision", task: task.id, revision: task.revision })}
+            {...control(need.id)}
+            onClick={() => send(need.id, { to: "runs", change: { action: "approve-task", task: task.id, revision: task.revision } })}
           >
             Approve as it now stands
           </Button>
           {view}
         </Actions>
-        {reason("task-revision")}
         {outcome(need.id)}
       </Card>
     );
-  if (need.kind === "disagreement")
+  if (need.kind === "asks")
     return (
-      <Card title={task.title} status={<Badge tone="warning">Disagreement</Badge>}>
+      <Card title={task.title} status={<Badge tone="warning">Asks you</Badge>}>
         <CardHelp>
-          {where} · {NEEDS_OWNER.disagreement} Nothing more is sent for this task, and no review completes it: it is yours to decide.
+          {where} · {task.asks === 1 ? "A claim or an offer" : `${task.asks} claims or offers`} on it {task.asks === 1 ? "waits" : "wait"} for your answer in
+          Plan.
         </CardHelp>
-        <Actions>{view}</Actions>
+        <Actions>{plan || view}</Actions>
       </Card>
     );
+  const said = {
+    disagreement: { badge: "Disagreement", text: `${NEEDS_OWNER.disagreement} It is yours to settle.`, reasons: [] },
+    unassignable: { badge: "Not offered", text: NEEDS_OWNER.unassignable, reasons: [] },
+    late: { badge: "Changed late", text: NEEDS_OWNER["late-change"], reasons: [] },
+    confirm: {
+      badge: "Yours to confirm",
+      text: task.proposal?.verdict === "approved" ? "A reviewer approved it. Completing it is yours." : "Its work is proposed as done. Completing it is yours.",
+      reasons: task.needsOwner,
+    },
+  }[need.kind];
   return (
-    <Card title={task.title} status={<Badge tone="warning">Yours to confirm</Badge>}>
+    <Card title={task.title} status={<Badge tone="warning">{said.badge}</Badge>}>
       <CardHelp>
-        {where} · {task.proposal?.verdict === "approved" ? "A reviewer approved it, and" : "Its work is proposed, and"} completing it is yours.
+        {where} · {said.text}
       </CardHelp>
-      <ul className="team-reasons">
-        {task.needsOwner.map((r) => (
-          <li key={r}>{NEEDS_OWNER[r]}</li>
-        ))}
-      </ul>
-      <Actions>{view}</Actions>
+      {said.reasons.length > 0 && (
+        <ul className="team-reasons">
+          {said.reasons.map((r) => (
+            <li key={r}>{NEEDS_OWNER[r]}</li>
+          ))}
+        </ul>
+      )}
+      <Actions>
+        {view}
+        {plan}
+      </Actions>
     </Card>
   );
 }
 
 // ---- the run ----
 
-function RunStatus({ data, project, send, control, reason, outcome }: Shared & { project: string }) {
+const LIMIT_MAX = 1000;
+
+function RunStatus(shared: Shared) {
+  const { data, send, control, outcome } = shared;
   const run = data.run;
   const meter = runMeter(data);
-  const live = run !== null && run.state !== "ended";
-  const [limit, setLimit] = useState(String(run?.turnLimit ?? TEAM_DEFAULTS.turnLimit));
-  const [goal, setGoal] = useState("");
+  const live = runOpen(data);
+  const [limit, setLimit] = useState<string | null>(null);
   const turns = troubledTurns(data);
   const held = heldWakes(data);
-  const wanted = Number(limit);
-  const validLimit = Number.isInteger(wanted) && wanted >= 1 && wanted <= 1000;
-  const split = data.workstreams.filter((w) => w.turns);
-  const leaderReady = leaderState(data).state === "ready";
+  const absent = absentParts(data);
+  const wanted = limit === null ? (run?.turnLimit ?? 0) : Number(limit);
+  const least = Math.max(1, run?.turnsUsed ?? 1);
   return (
     <section className="team-run" aria-label="Run status">
       <h2>Run status</h2>
@@ -752,28 +853,40 @@ function RunStatus({ data, project, send, control, reason, outcome }: Shared & {
           </div>
           <progress value={Math.min(meter.used, meter.limit)} max={meter.limit} aria-label={`Agent turns used: ${meter.text}`} />
           <p className="team-meta">
-            {split.length > 0 && `${split.map((w) => `${w.name} ${w.turns}`).join(", ")}. `}
-            {live ? `At ${meter.limit}, wake-ups wait and you are asked.` : "The run has ended."}
+            {!live
+              ? "The run has ended."
+              : data.wakes === null
+                ? "This version starts no turn by itself, so none are counted."
+                : `At ${meter.limit}, nothing more is started and you are asked.`}
           </p>
         </>
       )}
       {run && live && (
         <>
           <div className="ui-form-row">
-            <NumberField label="Turn limit" unit="turns" min={1} max={1000} value={limit} onChange={(e) => setLimit(e.target.value)} />
+            <NumberField
+              label="Turn limit"
+              unit="turns"
+              min={least}
+              max={LIMIT_MAX}
+              value={limit ?? String(run.turnLimit)}
+              onChange={(e) => setLimit(e.target.value)}
+            />
             <Button
-              {...control("turn-limit", "turn-limit")}
-              disabled={control("turn-limit", "turn-limit").disabled || !validLimit || wanted === run.turnLimit}
-              onClick={() => send("turn-limit", { action: "turn-limit", run: run.id, turnLimit: wanted })}
+              {...control("limit")}
+              disabled={control("limit").disabled || !Number.isInteger(wanted) || wanted < least || wanted > LIMIT_MAX || wanted === run.turnLimit}
+              onClick={async () => {
+                if (await send("limit", { to: "runs", change: { action: "limit", run: run.id, turnLimit: wanted } })) setLimit(null);
+              }}
             >
               Set limit
             </Button>
           </div>
-          {outcome("turn-limit")}
+          {outcome("limit")}
           <Actions>
             <Button
-              {...control("run", "run")}
-              onClick={() => send("run", { action: "run", run: run.id, change: run.state === "paused" ? "resume" : "pause" })}
+              {...control("run")}
+              onClick={() => send("run", { to: "runs", change: { action: run.state === "paused" ? "resume" : "pause", run: run.id } })}
               variant={run.state === "paused" ? "primary" : "secondary"}
             >
               {run.state === "paused" ? "Resume this run" : "Pause this run"}
@@ -781,49 +894,16 @@ function RunStatus({ data, project, send, control, reason, outcome }: Shared & {
             <Confirm
               label="Stop run"
               danger
-              question="Stop this run? Its tasks stay as they are, and nothing more is sent for it. A stopped run can't be started again."
-              disabled={control("run:stop", "run").disabled}
-              onConfirm={() => send("run:stop", { action: "run", run: run.id, change: "stop" })}
+              question="Stop this run? Its tasks stay as they are, and nothing more is started for it. A stopped run can't be started again."
+              disabled={control("run:stop").disabled}
+              onConfirm={() => send("run:stop", { to: "runs", change: { action: "stop", run: run.id } })}
             />
           </Actions>
-          {reason("run")}
           {outcome("run")}
           {outcome("run:stop")}
         </>
       )}
-      {!live && (
-        <div className="ui-stack">
-          <TextArea
-            label={run ? "Start another run" : "Start a run"}
-            help="The goal, in your words. Only the leader sees it."
-            rows={3}
-            maxLength={TEAM_LIMITS.goalChars}
-            value={goal}
-            onChange={(e) => setGoal(e.target.value)}
-          />
-          <div className="ui-form-row">
-            <NumberField label="Turn limit" unit="turns" min={1} max={1000} value={limit} onChange={(e) => setLimit(e.target.value)} />
-            <Button
-              variant="primary"
-              {...control("start-run", "start-run")}
-              disabled={control("start-run", "start-run").disabled || !goal.trim() || !validLimit || !leaderReady || !data.leader}
-              onClick={() =>
-                data.leader && send("start-run", { action: "start-run", project, goal: goal.trim(), turnLimit: wanted, leader: data.leader.designation })
-              }
-            >
-              Start run
-            </Button>
-          </div>
-          {!leaderReady && <FieldMessage tone="info">A run needs a leader that is ready.</FieldMessage>}
-          {data.billingHeld.length > 0 && (
-            <FieldMessage tone="warning">
-              Billing would refuse deliveries to {data.billingHeld.map((b) => b.agentName).join(", ")} now. Their wake-ups would wait.
-            </FieldMessage>
-          )}
-          {reason("start-run")}
-          {outcome("start-run")}
-        </div>
-      )}
+      {!live && <StartRun {...shared} />}
       {held.length > 0 && (
         <Disclosure summary="Wake-ups waiting" meta={String(held.length)}>
           <StatusList wrap>
@@ -854,6 +934,77 @@ function RunStatus({ data, project, send, control, reason, outcome }: Shared & {
           </StatusList>
         </Disclosure>
       )}
+      {absent.length > 0 && (
+        <Disclosure summary="Not in this version yet">
+          <ul className="team-reasons">
+            {absent.map((a) => (
+              <li key={a}>{a}</li>
+            ))}
+          </ul>
+        </Disclosure>
+      )}
     </section>
+  );
+}
+
+function StartRun({ data, send, control, outcome }: Shared) {
+  const { leaders, why } = startLeaders(data);
+  const [goal, setGoal] = useState("");
+  const [limit, setLimit] = useState(String(TEAM_DEFAULTS.turnLimit));
+  const [chosen, choose] = useState("");
+  const leader = leaders.find((l) => l.designation === chosen) ?? leaders[0];
+  const wanted = Number(limit);
+  const valid = Number.isInteger(wanted) && wanted >= 1 && wanted <= LIMIT_MAX;
+  const closed = leader && sessionOf(data, leader.session)?.open !== true;
+  return (
+    <div className="ui-stack">
+      <TextArea
+        label={data.run ? "Start another run" : "Start a run"}
+        help="The goal, in your words. The leader reads it."
+        rows={3}
+        maxLength={TEAM_LIMITS.goalChars}
+        value={goal}
+        onChange={(e) => setGoal(e.target.value)}
+      />
+      {leader && (
+        <Select label="Leader" value={leader.designation} onChange={(e) => choose(e.target.value)}>
+          {leaders.map((l) => (
+            <option key={l.designation} value={l.designation}>
+              {leaderLabel(data, l)}
+            </option>
+          ))}
+        </Select>
+      )}
+      <div className="ui-form-row">
+        <NumberField label="Turn limit" unit="turns" min={1} max={LIMIT_MAX} value={limit} onChange={(e) => setLimit(e.target.value)} />
+        <Button
+          variant="primary"
+          {...control("start")}
+          disabled={control("start").disabled || !goal.trim() || !valid || !leader || why !== null}
+          onClick={async () => {
+            if (
+              leader &&
+              (await send("start", {
+                to: "runs",
+                change: { action: "start", project: data.project, goal: goal.trim(), leader: leader.designation, turnLimit: wanted },
+              }))
+            )
+              setGoal("");
+          }}
+        >
+          Start run
+        </Button>
+      </div>
+      {why && <FieldMessage tone="info">{why}</FieldMessage>}
+      {!why && closed && (
+        <FieldMessage tone="info">This leader's session isn't open. Agent Connector doesn't open it: the run waits until you do.</FieldMessage>
+      )}
+      {data.billingHeld !== null && data.billingHeld.length > 0 && (
+        <FieldMessage tone="warning">
+          Billing would refuse deliveries to {data.billingHeld.map((b) => b.agentName).join(", ")} now. Their wake-ups would wait.
+        </FieldMessage>
+      )}
+      {outcome("start")}
+    </div>
   );
 }

@@ -1,26 +1,43 @@
-// The preview window for capture.mjs: opens the Team page on its sample data in every state, in light and dark, at
-// three widths, and saves what it shows. It checks that the Team view is absent while Team is off, that nothing is
-// wider than the page, and that the page can be used from the keyboard.
+// The preview window for capture.mjs: a hidden window that opens the workbench on a private engine, presses what the
+// owner would press, saves what it shows, and checks it: nothing of Team while Team is off, nothing wider than the
+// page, and every control usable from the keyboard.
 const { app, BrowserWindow, session } = require("electron");
 const { writeFileSync } = require("node:fs");
 const { join } = require("node:path");
 
 const OUT = process.env.TEAM_PREVIEW_OUT;
-const ORIGIN = process.env.TEAM_PREVIEW_ORIGIN;
+const ONLY = process.env.TEAM_PREVIEW_ONLY.split(",");
 const ALL = ["run", "no-run", "no-leader", "leader-closed", "reappoint", "subscription-only", "paused", "paused-all", "limit", "nothing", "ended"];
 const STATES = process.env.TEAM_PREVIEW_STATES ? process.env.TEAM_PREVIEW_STATES.split(",") : ALL;
 const WIDTHS = [1440, 1024, 390];
+const THEMES = ["light", "dark"];
 const HEIGHT = 900;
 
 app.setPath("userData", process.env.TEAM_PREVIEW_PROFILE);
 app.disableHardwareAcceleration();
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+const waiting = new Map();
+let asked = 0;
+process.on("message", ({ id, answer, error }) => {
+  const { done, fail } = waiting.get(id);
+  waiting.delete(id);
+  if (error) fail(Error(error));
+  else done(answer);
+});
+const ask = (message) =>
+  new Promise((done, fail) => {
+    waiting.set(++asked, { done, fail });
+    process.send({ id: asked, ...message });
+  });
+
 app
   .whenReady()
   .then(async () => {
+    const bearers = new Map();
     session.defaultSession.webRequest.onBeforeSendHeaders((details, callback) => {
-      if (details.url.startsWith(ORIGIN + "/")) details.requestHeaders.Authorization = `Bearer ${process.env.TEAM_PREVIEW_BEARER}`;
+      const bearer = bearers.get(new URL(details.url).origin);
+      if (bearer) details.requestHeaders.Authorization = `Bearer ${bearer}`;
       callback({ requestHeaders: details.requestHeaders });
     });
     const w = new BrowserWindow({ show: false, width: 1440, height: HEIGHT, webPreferences: { offscreen: true, backgroundThrottling: false } });
@@ -34,161 +51,365 @@ app
         if (await run(`Boolean(${code})`)) return;
         await sleep(80);
       }
-      throw Error(`Timed out: ${what}. The page shows: ${await run("document.body.innerText.slice(0, 600)")}`);
+      throw Error(`Timed out: ${what}. The page shows: ${await run("document.body.innerText.slice(0, 1500)")}`);
     };
+    const failures = [];
+    const saved = [];
     // Paths under the preview's temporary folder or the user's profile never reach a picture.
     const mask = () =>
       run(`(() => {
-        const swap = (s) => s.split(${JSON.stringify(process.env.TEAM_PREVIEW_TEMP)}).join("C:\\\\Example").split(${JSON.stringify(process.env.TEAM_PREVIEW_HOME)}).join("%USERPROFILE%");
+        const swap = (s) => s.split(${JSON.stringify(process.env.TEAM_PREVIEW_TEMP)}).join("C:\\\\Example").split(${JSON.stringify(process.env.TEAM_PREVIEW_HOME)}).join("%USERPROFILE%").replace(/Example\\\\\\d+\\\\Example/g, "Example");
         const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
         for (let n = walk.nextNode(); n; n = walk.nextNode()) if (n.nodeValue.includes(":\\\\")) n.nodeValue = swap(n.nodeValue);
         for (const el of document.querySelectorAll("[title]")) if (el.title.includes(":\\\\")) el.title = swap(el.title);
+        for (const el of document.querySelectorAll("input[readonly]")) if (el.value.includes(":\\\\")) el.value = swap(el.value);
       })()`);
-    const shot = async (name, full = true) => {
+    const picture = async (full = true) => {
       await mask();
       const [width] = w.getSize();
       // The whole page, not only what fits the window: the content column grows to its full height for the picture.
-      const height = full ? Math.min(6000, Math.max(HEIGHT, (await run("(() => { const c = document.querySelector('.team')?.closest('.content'); return c ? c.scrollHeight + c.getBoundingClientRect().top + 24 : document.documentElement.scrollHeight; })()")) | 0)) : HEIGHT;
+      const height = full
+        ? Math.min(
+            6000,
+            Math.max(
+              HEIGHT,
+              (await run(
+                "(() => { const c = document.querySelector('.team')?.closest('.content'); return c ? c.scrollHeight + c.getBoundingClientRect().top + 24 : document.documentElement.scrollHeight; })()",
+              )) | 0,
+            ),
+          )
+        : HEIGHT;
       w.setSize(width, height);
       await sleep(350);
-      writeFileSync(join(OUT, `${name}.png`), (await w.webContents.capturePage()).toPNG());
+      const image = await w.webContents.capturePage();
       w.setSize(width, HEIGHT);
+      return image;
     };
-    const failures = [];
-    const click = (code, what) => run(`(() => { const el = ${code}; if (!el) throw Error("Nothing to click: ${what}"); el.click(); })()`);
-    const projectButton = `[...document.querySelectorAll("button.wb-btn")].find((b) => b.title && b.textContent.trim() === "my-app")`;
-    const openProject = async () => {
-      await wait(projectButton, "the project in the navigation");
-      await click(projectButton, "the project");
-      await wait(`[...document.querySelectorAll("h1")].some((h) => h.textContent === "my-app")`, "the project's page");
+    const save = (name, image) => {
+      writeFileSync(join(OUT, `${name}.png`), image.toPNG());
+      saved.push(name);
+    };
+    const shot = async (name, full = true) => save(name, await picture(full));
+
+    // ---- the page's parts ----
+    const button = (text, inside = "") => `[...document.querySelectorAll(${JSON.stringify(`${inside} button`)})].find((b) => b.textContent.trim() === ${JSON.stringify(text)} && !b.disabled)`;
+    const radio = (group, text) => `[...document.querySelectorAll('[aria-label=${JSON.stringify(group)}] [role=radio]')].find((b) => b.textContent === ${JSON.stringify(text)})`;
+    const field = (label, inside = ".team") =>
+      `(() => { const l = [...document.querySelectorAll(${JSON.stringify(`${inside} label`)})].find((x) => x.textContent.trim() === ${JSON.stringify(label)}); return l && document.getElementById(l.htmlFor); })()`;
+    const click = async (code, what) => {
+      await wait(code, what);
+      await run(`${code}.click(); void 0`);
+    };
+    /** Types into a field as a person's input reaches React: the native setter, then the event. */
+    const type = async (code, text, what) => {
+      await wait(code, what);
+      await run(`(() => { const el = ${code}; const proto = { TEXTAREA: HTMLTextAreaElement, SELECT: HTMLSelectElement }[el.tagName] ?? HTMLInputElement;
+        Object.getOwnPropertyDescriptor(proto.prototype, "value").set.call(el, ${JSON.stringify(text)}); el.dispatchEvent(new Event(el.tagName === "SELECT" ? "change" : "input", { bubbles: true })); })()`);
+    };
+    const option = (label, text, inside) => `(() => { const f = ${field(label, inside)}; return f && [...f.options].find((o) => o.textContent.startsWith(${JSON.stringify(text)}))?.value; })()`;
+    const choose = async (label, text, inside) => {
+      await wait(option(label, text, inside), `${text} in ${label}`);
+      await type(field(label, inside), await run(option(label, text, inside)), label);
+    };
+    const says = (text, inside = ".team") => `document.querySelector(${JSON.stringify(inside)})?.textContent.includes(${JSON.stringify(text)})`;
+
+    // ---- getting there ----
+    let origin = "";
+    const open = async (options) => {
+      const opened = await ask({ world: options });
+      origin = opened.origin;
+      bearers.set(origin, opened.bearer);
+      w.setSize(1440, HEIGHT);
+      await w.loadURL(`${origin}/?view=workspace#pair=${opened.pair}`);
+      await wait("document.querySelector('[aria-label=Settings]')", "the workbench");
     };
     const load = async (query, theme) => {
       await run(`localStorage.setItem("theme", ${JSON.stringify(theme)}); void 0`).catch(() => {});
-      await w.loadURL(`${ORIGIN}/?view=workspace${query}`);
+      await w.loadURL(`${origin}/?view=workspace${query}`);
       await wait("document.querySelector('[aria-label=Settings]')", "the workbench");
     };
-
-    // 1. Team off: the project's page has no Team control and no Team page, sample switch or not.
-    await w.loadURL(`${ORIGIN}/?view=workspace&team-sample=run#pair=${process.env.TEAM_PREVIEW_PAIR}`);
-    await wait("document.querySelector('[aria-label=Settings]')", "the workbench");
-    await openProject();
-    if (await run(`Boolean(document.querySelector('[aria-label="Project view"]') || document.querySelector(".team"))`)) failures.push("Team off: the project's page shows a Team control");
-    await shot("team-off-light-1440", false);
-
-    // 2. The owner turns Team on (the engine's settings decision); the control appears, and Team is not where the page opens.
-    process.send("team-on");
-    await wait(`document.querySelector('[aria-label="Project view"]')`, "the Team control after turning Team on");
-    if (await run(`Boolean(document.querySelector(".team"))`)) failures.push("Team on: the Team view opened by itself");
-    if ((await run(`document.querySelector('[aria-label="Project view"] [aria-checked=true]').textContent`)) !== "Workstreams") failures.push("Team on: Workstreams is not the view shown first");
-
+    const projectButton = `[...document.querySelectorAll("button.wb-btn")].find((b) => b.title && b.textContent.trim() === "my-app")`;
+    const openProject = async () => {
+      // A narrow window shows the navigation as a drawer: open it, choose the project, and it closes again.
+      if (w.getSize()[0] < 760 && !(await run(`Boolean(${projectButton})`))) await click(`document.querySelector('[aria-label="Open navigation"]')`, "Open navigation");
+      await click(projectButton, "the project in the navigation");
+      await wait(`[...document.querySelectorAll("h1")].some((h) => h.textContent === "my-app")`, "the project's page");
+    };
     const openTeam = async () => {
       await openProject();
-      await wait(`document.querySelector('[aria-label="Project view"]')`, "the project view control");
-      await click(`[...document.querySelectorAll('[aria-label="Project view"] [role=radio]')].find((b) => b.textContent === "Team")`, "Team");
+      await click(radio("Project view", "Team"), "Team");
       await wait(`document.querySelector(".team-body")`, "the Team page");
     };
-
-    // 3. Without the switch, this engine has no Team routes: the page says so, and shows no sample data.
-    await load("", "light");
-    await openProject();
-    await click(`[...document.querySelectorAll('[aria-label="Project view"] [role=radio]')].find((b) => b.textContent === "Team")`, "Team");
-    await wait(`document.querySelector(".team .ui-notice")?.textContent.includes("Team isn't in this engine yet")`, "the notice of an engine without Team");
-    if (await run(`document.body.innerText.includes("Login fixes")`)) failures.push("No switch: sample data is shown");
-    await shot("team-unbuilt-light-1440", false);
-
-    // 4. Every state, theme and width.
-    for (const state of STATES) {
-      for (const theme of ["light", "dark"]) {
+    const tab = (name) => click(radio("What to show", name), name);
+    const tooWide = async (name) => {
+      const wide = await run(`(() => {
+        const page = document.querySelector(".team"); const limit = page.getBoundingClientRect().right + 1;
+        return [...page.querySelectorAll("*")].filter((el) => el.getBoundingClientRect().right > limit && el.getBoundingClientRect().width > 0).slice(0, 5).map((el) => el.className || el.tagName);
+      })()`);
+      if (wide.length) failures.push(`${name}: wider than the page: ${wide.join(", ")}`);
+    };
+    /** One state of the engine, in each theme and width. `prepare` brings the page to what the picture is of. */
+    const real = async (name, prepare = async () => {}) => {
+      for (const theme of THEMES)
         for (const width of WIDTHS) {
           w.setSize(width, HEIGHT);
-          await load(`&team-sample=${state}`, theme);
-          if (width < 760) {
-            // A narrow window shows the navigation as a drawer: open it, choose the project, and it closes again.
-            if (!(await run(`Boolean(${projectButton})`))) await click(`document.querySelector('[aria-label="Open navigation"]')`, "Open navigation");
-          }
+          await load("", theme);
           await openTeam();
+          await prepare();
           await sleep(150);
-          const wide = await run(`(() => {
-            const page = document.querySelector(".team"); const limit = page.getBoundingClientRect().right + 1;
-            return [...page.querySelectorAll("*")].filter((el) => el.getBoundingClientRect().right > limit && el.getBoundingClientRect().width > 0).slice(0, 5).map((el) => el.className || el.tagName);
-          })()`);
-          if (wide.length) failures.push(`${state} ${theme} ${width}: wider than the page: ${wide.join(", ")}`);
-          await shot(`team-${state}-${theme}-${width}`);
+          await tooWide(`real-${name}-${theme}-${width}`);
+          if (await run(`Boolean(document.querySelector(".team[data-sample]")) || ${says("made-up")}`)) failures.push(`${name}: the engine's own data is marked as made up`);
+          await shot(`real-${name}-${theme}-${width}`);
         }
-      }
-    }
-
-    // 5. The other tab, with a task opened from Needs you, in both themes.
-    for (const theme of ["light", "dark"]) {
       w.setSize(1440, HEIGHT);
-      await load("&team-sample=run", theme);
+      await load("", "light");
       await openTeam();
-      await click(`[...document.querySelectorAll(".team-side button")].find((b) => b.textContent === "View task and rubric")`, "View task and rubric");
-      await wait(`document.querySelector(".team-task[open]")`, "the opened task");
-      await shot(`team-run-tasks-${theme}-1440`);
+    };
+
+    // ---- Team off ----
+    if (ONLY.includes("off")) {
+      /** The same pages in each build: the project, its details with every part opened but the policies, and the plan. */
+      const pages = async () => {
+        const out = {};
+        for (const theme of THEMES)
+          for (const width of WIDTHS) {
+            w.setSize(width, HEIGHT);
+            await load("", theme);
+            await sleep(200);
+            out[`home-${theme}-${width}`] = (await picture(false)).toBitmap();
+            await openProject();
+            await sleep(200);
+            const team = await run(`Boolean(document.querySelector('[aria-label="Project view"]') || document.querySelector(".team") || document.querySelector(".policyEditor")?.open)`);
+            if (team) failures.push(`Team off, ${theme} ${width}: something of Team is shown`);
+            const image = await picture(false);
+            out[`project-${theme}-${width}`] = image.toBitmap();
+            if (theme === "light" && width === 1440) out.shown = image;
+          }
+        return out;
+      };
+      await open({ web: "this" });
+      const mine = await pages();
+      save("team-off-light-1440", mine.shown);
+      // The switch for made-up data shows nothing where Team is off.
+      w.setSize(1440, HEIGHT);
+      await load("&team-sample=run", "light");
+      await openProject();
+      if (await run(`Boolean(document.querySelector('[aria-label="Project view"]') || document.querySelector(".team"))`)) failures.push("Team off: the sample switch shows a Team control");
+      if (process.env.TEAM_PREVIEW_AGAINST) {
+        await open({ web: "other" });
+        const other = await pages();
+        const names = Object.keys(mine).filter((n) => n !== "shown");
+        const differ = names.filter((n) => !mine[n].equals(other[n]));
+        if (differ.length) failures.push(`Team off: not the same pixels as the other build: ${differ.join(", ")}`);
+        else console.log(`Team off: ${names.length} pages are the same as in the other build, pixel for pixel.`);
+      }
+
+      // An engine with the setting and without the Team routes.
+      await open({ team: false });
+      await ask({ step: "team-on" });
+      await load("", "light");
+      await openProject();
+      await click(radio("Project view", "Team"), "Team");
+      await wait(says("Team isn't in this engine yet"), "the notice of an engine without Team");
+      if (await run(`document.body.innerText.includes("Fix the reset")`)) failures.push("No Team routes: made-up data is shown");
+      await shot("team-unbuilt-light-1440", false);
     }
 
-    // 6. Keyboard: Tab reaches the page's controls in order with a visible focus outline, arrows move the filter and
-    // the tabs, Enter opens a disclosure, and a confirmation takes Escape.
-    w.setSize(1440, HEIGHT);
-    await load("&team-sample=run", "light");
-    await openTeam();
-    w.webContents.debugger.attach("1.3");
-    await w.webContents.debugger.sendCommand("Emulation.setFocusEmulationEnabled", { enabled: true });
-    const key = async (keyCode, modifiers = []) => {
-      w.webContents.sendInputEvent({ type: "keyDown", keyCode, modifiers });
-      // Enter activates a button or a disclosure on its character, as a keyboard sends it.
-      if (keyCode === "Return") w.webContents.sendInputEvent({ type: "char", keyCode: "\r", modifiers });
-      w.webContents.sendInputEvent({ type: "keyUp", keyCode, modifiers });
-      await sleep(60);
-    };
-    await run(`document.querySelector(".team .ui-btn, .team button").focus(); void 0`);
-    const seen = [];
-    let unringed = 0;
-    for (let i = 0; i < 60; i++) {
-      const at = await run(`(() => { const el = document.activeElement; if (!el || !el.closest(".team")) return null;
-        const s = getComputedStyle(el); return { name: (el.getAttribute("aria-label") || el.textContent || el.tagName).trim().slice(0, 40), ring: s.outlineStyle !== "none" && parseFloat(s.outlineWidth) > 0 }; })()`);
-      if (!at) break;
-      seen.push(at.name);
-      if (!at.ring) unringed++;
-      await key("Tab");
+    // ---- the engine's own data, the owner's part pressed in the page ----
+    if (ONLY.includes("real") || ONLY.includes("keys")) {
+      const pictures = ONLY.includes("real") ? real : async () => {};
+      await open({ web: "this" });
+      await load("", "light");
+      await openProject();
+      const policies = ".policyEditor";
+      const openPolicies = async () => {
+        if (!(await run(`document.querySelector("${policies}")?.open`))) await click(`document.querySelector("${policies} > summary")`, "Edit policies");
+      };
+      await openPolicies();
+      await choose("Team", "Ask", policies);
+      await wait(says("Not changed yet · Off to Ask", policies), "what turning Team on does");
+      await run(`document.querySelector("${policies} .ui-notice").scrollIntoView({ block: "center" }); void 0`);
+      if (ONLY.includes("real")) await shot("real-setting-light-1440", false);
+      await click(button("Change to Ask", policies), "Change to Ask");
+      await wait(`document.querySelector('[aria-label="Project view"]')`, "the Team control after turning Team on");
+      if (await run(`Boolean(document.querySelector(".team"))`)) failures.push("Team on: the Team view opened by itself");
+      if ((await run(`document.querySelector('[aria-label="Project view"] [aria-checked=true]').textContent`)) !== "Workstreams") failures.push("Team on: Workstreams is not the view shown first");
+      await openTeam();
+      await wait(says("A run needs a leader. Choose one under Leader first."), "why no run can start");
+      await pictures("no-leader");
+
+      await choose("Choose a leader", "Claude Code · Lead the login work");
+      await click(button("Make leader", ".team"), "Make leader");
+      await wait(`document.querySelector(".team-leader").textContent.includes("Ready")`, "the leader appointed");
+      await type(field("Start a run"), "Get login stable by Friday, and keep the mobile build moving.", "the goal");
+      await type(field("Turn limit"), "20", "the turn limit");
+      await click(button("Start run", ".team"), "Start run");
+      await wait(says("This run needs a plan"), "the started run");
+      await ask({ step: "talk" });
+      await wait(says("Login comes first."), "the leader's own words");
+      await pictures("needs-plan");
+
+      await ask({ step: "propose" });
+      await wait(says("Approve the plan?"), "the plan under Needs you");
+      await pictures("plan", () => tab("Plan"));
+      await tab("Plan");
+      await click(button("Edit", ".team-main"), "Edit");
+      await type(field("Title", ".team-task-fields"), "Fix the reset email bug everywhere", "a task's title");
+      const editing = async () => {
+        await tab("Plan");
+        await click(button("Edit", ".team-main"), "Edit");
+        await type(field("Title", ".team-task-fields"), "Fix the reset email bug everywhere", "a task's title");
+      };
+      await pictures("plan-edit", editing);
+      if (ONLY.includes("real")) await editing();
+      // The owner's text stays while the page reads its data again, and while another part of it is looked at.
+      await ask({ step: "talk" });
+      await tab("Conversation");
+      await tab("Plan");
+      if ((await run(`${field("Title", ".team-task-fields")}.value`)) !== "Fix the reset email bug everywhere") failures.push("The unsaved edit was lost when the page changed");
+      await click(button("Save as the next revision", ".team"), "Save as the next revision");
+      await wait(says("Approve revision 2 of the plan?", ".team-main"), "the owner's revision");
+
+      await ask({ step: "take-name" });
+      await wait(says("This revision can't be approved as it is"), "the conflict");
+      if (await run(`Boolean(${button("Approve", ".team-main")})`)) failures.push("A plan with a conflict can be approved");
+      await pictures("plan-conflict", () => tab("Plan"));
+      await tab("Plan");
+      await click(button("Edit", ".team-main"), "Edit");
+      await choose("Workstream", "Login fixes");
+      await click(button("Save as the next revision", ".team"), "Save as the next revision");
+      await wait(says("Approve revision 3 of the plan?", ".team-main"), "the revision in the existing workstream");
+      await click(button("Approve", ".team-main"), "Approve");
+      await wait(says("1 task is ready to start"), "the approved plan's tasks");
+
+      await ask({ step: "work" });
+      await wait(says("Changed after approval"), "the work under way");
+      await pictures("working");
+      await pictures("working-tasks", async () => {
+        await click(button("View task and rubric", ".team-side"), "View task and rubric");
+        await wait(`document.querySelector(".team-task[open]")`, "the opened task");
+        await run(`for (const d of document.querySelectorAll(".team-task, .team-task details")) d.open = true; void 0`);
+      });
+
+      if (ONLY.includes("keys")) await keyboard();
+
+      await ask({ step: "fixed" });
+      await wait(says("A reviewer approved it. Completing it is yours."), "the approved work");
+      await click(button("Pause this run", ".team"), "Pause this run");
+      await wait(says("This run is paused"), "the paused run");
+      await click(button("Resume this run", ".team"), "Resume this run");
+      await ask({ step: "leader-gone" });
+      await wait(says("This run lost its leader."), "the run without its leader");
+      await pictures("lost-leader");
+      await choose("Choose a leader", "Claude Code · Lead the login work");
+      await click(button("Make leader", ".team"), "Make leader");
+      await wait(`document.querySelector(".team-leader").textContent.includes("Ready")`, "the run's new leader");
+      await click(button("Stop run", ".team"), "Stop run");
+      await click(`[...document.querySelectorAll(".team .ui-confirm button")].find((b) => b.textContent.trim() === "Stop run")`, "Stop run, confirmed");
+      await wait(says("You stopped it."), "the stopped run");
+      await ask({ step: "earlier-leader" });
+      await load("", "light");
+      await openTeam();
+      await wait(says("Appoint again as Team leader"), "the leader from before Team");
+      await pictures("ended-reappoint");
+      await click(button("Appoint again as Team leader", ".team"), "Appoint again");
+      await wait(`document.querySelector(".team-leader").textContent.includes("Ready")`, "the leader appointed again");
+      console.log("Team page: Team on, a leader, a run, an edited plan, its approval, a pause, a new leader and a stop were all pressed in the page.");
     }
-    // "Make leader" and "Set limit" are disabled until the choice or the number changes, so Tab passes them by.
-    for (const wanted of ["Pause all", "All workstreams", "Claude Code · Lead the login work", "Conversation", "View rubric", "Original reply", "Approve", "Decline", "Approve as it now stands", "Dismiss", "INPUT", "Pause this run", "Stop run", "Wake-ups waiting"])
-      if (!seen.some((name) => name.startsWith(wanted))) failures.push(`Keyboard: Tab never reached "${wanted}" (reached: ${seen.join(" | ")})`);
-    if (unringed) failures.push(`Keyboard: ${unringed} focused controls showed no focus outline`);
-    // Arrow keys move the workstream filter, and the heading follows.
-    await run(`document.querySelector(".team-streams [role=radio][aria-checked=true]").focus(); void 0`);
-    await key("Down");
-    await wait(`document.querySelector(".team-main-head h2").textContent === "Login fixes"`, "the filter moved by the arrow key");
-    await key("Up");
-    await wait(`document.querySelector(".team-main-head h2").textContent === "All workstreams"`, "the filter moved back");
-    // Arrow keys move between Conversation and Tasks and rubrics.
-    await run(`document.querySelector(".team-main-head [role=radio][aria-checked=true]").focus(); void 0`);
-    await key("Right");
-    await wait(`document.querySelector(".team-tasks")`, "Tasks and rubrics by the arrow key");
-    // Enter opens a task's rubric.
-    await run(`document.querySelector(".team-task > summary").focus(); void 0`);
-    await key("Return");
-    await wait(`document.querySelector(".team-task").open`, "a task opened with Enter");
-    // Decline asks first; Escape cancels and focus returns to the button that asked.
-    await run(`[...document.querySelectorAll(".team-side button")].find((b) => b.textContent === "Decline").focus(); void 0`);
-    await key("Return");
-    await wait(`document.querySelector(".team-side .ui-confirm") && document.activeElement.textContent === "Cancel"`, "the confirmation, with focus on Cancel");
-    await shot("team-run-confirm-light-1440");
-    await key("Escape");
-    await wait(`!document.querySelector(".team-side .ui-confirm") && document.activeElement.textContent === "Decline"`, "focus back on Decline after Escape");
-    // Pressing a control on sample data sends nothing and says so.
-    await run(`[...document.querySelectorAll(".team-side button")].find((b) => b.textContent === "Approve").focus(); void 0`);
-    await key("Return");
-    await wait(`[...document.querySelectorAll(".team .ui-field-message, .team [class*=message]")].some((m) => m.textContent.includes("This is sample data. Nothing was changed."))`, "the sample notice after Approve");
-    console.log(`Team page: Tab reached ${seen.length} controls, each with a focus outline; arrows, Enter and Escape work.`);
+
+    // ---- the keyboard, on the engine's own data ----
+    async function keyboard() {
+      w.setSize(1440, HEIGHT);
+      await load("", "light");
+      await openTeam();
+      w.webContents.debugger.attach("1.3");
+      await w.webContents.debugger.sendCommand("Emulation.setFocusEmulationEnabled", { enabled: true });
+      const key = async (keyCode, modifiers = []) => {
+        w.webContents.sendInputEvent({ type: "keyDown", keyCode, modifiers });
+        // Enter activates a button or a disclosure on its character, as a keyboard sends it.
+        if (keyCode === "Return") w.webContents.sendInputEvent({ type: "char", keyCode: "\r", modifiers });
+        w.webContents.sendInputEvent({ type: "keyUp", keyCode, modifiers });
+        await sleep(60);
+      };
+      await run(`document.querySelector(".team button").focus(); void 0`);
+      const seen = [];
+      let unringed = 0;
+      for (let i = 0; i < 80; i++) {
+        const at = await run(`(() => { const el = document.activeElement; if (!el || !el.closest(".team")) return null;
+          const s = getComputedStyle(el); const label = el.id && document.querySelector('label[for="' + el.id + '"]');
+          return { name: (el.getAttribute("aria-label") || label?.textContent || el.textContent || el.tagName).trim().slice(0, 60), ring: s.outlineStyle !== "none" && parseFloat(s.outlineWidth) > 0 }; })()`);
+        if (!at) break;
+        seen.push(at.name);
+        if (!at.ring) unringed++;
+        await key("Tab");
+      }
+      // "Make leader" and "Set limit" are disabled until the choice or the number changes, so Tab passes them by.
+      const wanted = ["Pause all", "All workstreams", "Change leader", "What leaders can read", "Conversation", "View rubric", "Findings", "Reply in the leader's conversation"];
+      for (const name of [...wanted, "Approve as it now stands", "View task and rubric", "Open in Plan", "Turn limit", "Pause this run", "Stop run", "Not in this version yet"])
+        if (!seen.some((s) => s.startsWith(name))) failures.push(`Keyboard: Tab never reached "${name}" (reached: ${seen.join(" | ")})`);
+      if (unringed) failures.push(`Keyboard: ${unringed} focused controls showed no focus outline`);
+      // Arrow keys move the workstream filter, and the heading follows.
+      const heading = (text) => `document.querySelector(".team-main-head h2").textContent === ${JSON.stringify(text)}`;
+      await run(`document.querySelector(".team-streams [role=radio][aria-checked=true]").focus(); void 0`);
+      await key("Down");
+      await wait(heading("Login fixes"), "the filter moved by the arrow key");
+      await key("Up");
+      await wait(heading("All workstreams"), "the filter moved back");
+      // Arrow keys move between Conversation, Plan and Tasks and rubrics.
+      await run(`document.querySelector(".team-main-head [role=radio][aria-checked=true]").focus(); void 0`);
+      await key("Right");
+      await wait(heading("The run's plan"), "Plan by the arrow key");
+      await key("Right");
+      await wait(`document.querySelector(".team-tasks")`, "Tasks and rubrics by the arrow key");
+      // Enter opens a task's rubric.
+      await run(`document.querySelector(".team-task > summary").focus(); void 0`);
+      await key("Return");
+      await wait(`document.querySelector(".team-task").open`, "a task opened with Enter");
+      // Stop asks first; Escape cancels and focus returns to the button that asked.
+      await run(`${button("Stop run", ".team-side")}.focus(); void 0`);
+      await key("Return");
+      await wait(`document.querySelector(".team-side .ui-confirm") && document.activeElement.textContent === "Cancel"`, "the confirmation, with focus on Cancel");
+      await shot("real-stop-confirm-light-1440");
+      await key("Escape");
+      await wait(`!document.querySelector(".team-side .ui-confirm") && document.activeElement.textContent === "Stop run"`, "focus back on Stop run after Escape");
+      w.webContents.debugger.detach();
+      console.log(`Team page: Tab reached ${seen.length} controls, each with a focus outline; arrows, Enter and Escape work.`);
+    }
+
+    // ---- made-up data ----
+    if (ONLY.includes("sample")) {
+      await open({ web: "this" });
+      await ask({ step: "team-on" });
+      for (const state of STATES)
+        for (const theme of THEMES)
+          for (const width of WIDTHS) {
+            w.setSize(width, HEIGHT);
+            await load(`&team-sample=${state}`, theme);
+            await openTeam();
+            await sleep(150);
+            await tooWide(`${state} ${theme} ${width}`);
+            const marked = `document.querySelector(".team[data-sample] h1")?.textContent === "Sample project" && ${says("Nothing on this page is real")}`;
+            if (!(await run(marked))) failures.push(`${state}: the made-up data isn't marked as made up`);
+            await shot(`team-${state}-${theme}-${width}`);
+          }
+      for (const theme of THEMES) {
+        w.setSize(1440, HEIGHT);
+        await load("&team-sample=run", theme);
+        await openTeam();
+        await click(button("View task and rubric", ".team-side"), "View task and rubric");
+        await wait(`document.querySelector(".team-task[open]")`, "the opened task");
+        await shot(`team-run-tasks-${theme}-1440`);
+      }
+      // Pressing a control on made-up data sends nothing and says so.
+      await click(button("Pause this run", ".team"), "Pause this run");
+      await wait(says("This is sample data. Nothing was changed."), "the notice after a press on made-up data");
+    }
 
     if (failures.length) {
       console.error(failures.join("\n"));
       return app.exit(1);
     }
-    console.log("Team page checks passed.");
+    console.log(`Team page checks passed. ${saved.length} pictures.`);
     app.exit(0);
   })
   .catch((error) => {
