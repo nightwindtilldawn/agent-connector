@@ -191,6 +191,43 @@ try {
   function Get-PathKind([string]$path) { $script:kindCalls++; if ($script:kindCalls -ge 2) { 'unknown' } else { & $realKind $path } }
   Check 'a mark that cannot be inspected after writing is not accepted' (Write-ClosedMark $plain) 'NOT WRITTEN: the contents are not the ones just written'
   Set-Item function:Get-PathKind $realKind
+
+  # ---- The sign-in file is read when it is removed and again before the report, never from an earlier reading. ----
+  $run = Join-Path $work 'run'
+  $place = Join-Path $run 'native-home\.grok'
+  $signIn = Join-Path $place 'auth.json'
+  Check 'sign-in: no run folders yet' (Get-SignInKind $run) 'missing'
+  Check 'sign-in: nothing to remove' (Remove-SignIn $run) 'not found'
+  New-Item -ItemType Directory -Path $place | Out-Null
+  $early = Get-SignInKind $run
+  Check 'sign-in: missing at the early reading' $early 'missing'
+  # The file appears after the early reading, as when the client writes it during shutdown.
+  [IO.File]::WriteAllText($signIn, 'x')
+  Check 'sign-in: a file that appeared after the early reading is removed' (Remove-SignIn $run) 'removed'
+  Check 'sign-in: and it is gone' (Test-Path -LiteralPath $signIn) $false
+  Check 'sign-in: absent at the final check keeps removed' (Confirm-SignIn 'removed' $run) 'removed'
+  Check 'sign-in: absent at the final check keeps not found' (Confirm-SignIn 'not found' $run) 'not found'
+  # It appears again between the removal and the report.
+  [IO.File]::WriteAllText($signIn, 'x')
+  $again = Confirm-SignIn 'not found' $run
+  Check 'sign-in: present at the final check is not absence' $again 'PRESENT AGAIN at the final check'
+  Check 'sign-in: present at the final check keeps cleanup incomplete' (Get-Outcome $true $true $quiet $again 'written') 'incomplete'
+  Check 'sign-in: a result that is not absence is passed on unchanged' (Confirm-SignIn 'STILL PRESENT' $run) 'STILL PRESENT'
+  # Held open without sharing deletion: the removal fails and says so.
+  $held = [IO.File]::Open($signIn, 'Open', 'Read', 'Read')
+  try { Check 'sign-in: a file that cannot be deleted is still present' (Remove-SignIn $run) 'STILL PRESENT' } finally { $held.Dispose() }
+  Check 'sign-in: removed once released' (Remove-SignIn $run) 'removed'
+  # An uncertain reading is never absence.
+  Set-Item function:Get-PathKind { param([string]$path) 'unknown' }
+  $uncertain = Confirm-SignIn 'removed' $run
+  Check 'sign-in: an uncertain final reading is unknown' $uncertain 'UNKNOWN: could not be inspected at the final check'
+  Check 'sign-in: an uncertain final reading keeps cleanup incomplete' (Get-Outcome $true $true $quiet $uncertain 'written') 'incomplete'
+  Check 'sign-in: an uncertain reading removes nothing' (Remove-SignIn $run) 'UNKNOWN: could not be inspected'
+  Set-Item function:Get-PathKind $realKind
+  # Not a plain file.
+  New-Item -ItemType Directory -Path $signIn | Out-Null
+  Check 'sign-in: a folder in its place is left' (Remove-SignIn $run) 'LEFT IN PLACE: not a file'
+  Check 'sign-in: the folder is still there' (Test-Path -LiteralPath $signIn) $true
 } finally {
   Get-ChildItem -LiteralPath $work -Force -Recurse | ForEach-Object { try { $_.Attributes = 'Normal' } catch {} }
   Remove-Item -LiteralPath $work -Recurse -Force
