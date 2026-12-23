@@ -1,7 +1,8 @@
 // What the parts of the Team page share: what each is given, how a session is named, and how an agent's words are shown.
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useCallback, useState } from "react";
 import { AgentLogo } from "./AgentLogo.tsx";
 import type { TeamAction, TeamPageData } from "./team-contract.ts";
+import { unsaved } from "./team-unsaved.ts";
 import { sessionName, sessionOf } from "./team-view.ts";
 
 export type Shared = {
@@ -21,6 +22,19 @@ export type Shared = {
 export function useChoice(about: string): [string | null, (value: string) => void] {
   const [held, hold] = useState<{ about: string; value: string } | null>(null);
   return [held?.about === about ? held.value : null, (value) => hold({ about, value })];
+}
+
+/** What the owner typed for `about`, or undefined: kept while the page is away (web/src/team-unsaved.ts). */
+export function useUnsaved<T>(about: string): [T | undefined, (value: T | undefined) => void] {
+  const [, draw] = useState(0);
+  const keep = useCallback(
+    (value: T | undefined) => {
+      unsaved.set(about, value);
+      draw((n) => n + 1);
+    },
+    [about],
+  );
+  return [unsaved.get(about) as T | undefined, keep];
 }
 
 /** An agent's own words: inert text, with who wrote it. Never rendered as markup, and nothing is decided from it. */

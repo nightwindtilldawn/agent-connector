@@ -7,6 +7,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { createServer } from "vite";
 import type { PlanCard, TeamPageData } from "../web/src/team-contract.ts";
+import { draftOf } from "../web/src/team-plan-edit.ts";
 import { teamSample } from "../web/src/team-sample.ts";
 
 const vite = await createServer({ configFile: "web/vite.config.ts", appType: "custom", server: { middlewareMode: true, ws: false, watch: null } });
@@ -93,6 +94,148 @@ test("Project details offers Team where the engine has it, says it only where it
   assert.doesNotMatch(off, /automatic/i, "a plan that starts without an approval isn't offered");
   // On: the saved policies say so.
   assert.match(on.slice(0, on.indexOf("policyEditor")), /Team/);
+});
+
+test("where claims are on Ask, both the setting and the Approve button say that a run's accepted offer claims its task without asking again", async () => {
+  const { ProjectSettings } = await vite.ssrLoadModule("/src/ProjectSettings.tsx");
+  const { PlanView } = await vite.ssrLoadModule("/src/TeamPlan.tsx");
+  const { CLAIMS_IN_A_RUN } = await vite.ssrLoadModule("/src/project-settings.ts");
+  const project = "C:\\synthetic\\alpha";
+  const settings = (more: object) =>
+    text(
+      renderToStaticMarkup(
+        createElement(ProjectSettings, {
+          id: project,
+          name: "Storefront",
+          board: { tasks: [], designations: [], roles: [], projects: [{ project, offers: "owner", acceptance: "owner", ...more }] },
+          input: [],
+          changes: new EventTarget(),
+          guidelines: { list: { schema: "guidelines/1", projects: [] }, problem: null },
+          act() {},
+        }),
+      ),
+    );
+  assert.ok(settings({ mode: "ask", team: "ask" }).includes(CLAIMS_IN_A_RUN));
+  for (const other of [{ mode: "ask", team: "off" }, { mode: "ask" }, { mode: "allow", team: "ask" }, { mode: "off", team: "ask" }])
+    assert.ok(!settings(other).includes(CLAIMS_IN_A_RUN), JSON.stringify(other));
+  const data = teamSample("run");
+  const approving = (mode: TeamPageData["mode"]) =>
+    text(
+      renderToStaticMarkup(
+        createElement(PlanView, {
+          data: { ...data, mode },
+          send: async () => true,
+          control: () => ({ busy: false, disabled: false }),
+          outcome: () => null,
+          edit: null,
+          setEdit() {},
+        }),
+      ),
+    );
+  for (const mode of ["ask", "allow"] as const) assert.match(approving(mode), /that session claims it at once by accepting/, mode);
+  assert.match(approving("ask"), /this approval counts for those claims, though agent claims are on Ask/);
+  assert.doesNotMatch(approving("allow"), /on Ask/);
+});
+
+test("an update opened shows its whole report: what comes next, what the agent ran, and its evidence", async () => {
+  const { Conversation } = await vite.ssrLoadModule("/src/TeamPage.tsx");
+  const base = teamSample("run");
+  const task = { revision: 1, acceptance: ["It works."] };
+  const update = { kind: "update" as const, at: 1, session: base.sessions[0].session, task: null, workstream: null, summary: "Halfway.", original: null };
+  const html = text(
+    renderToStaticMarkup(
+      createElement(Conversation, {
+        data: {
+          ...base,
+          conversation: [
+            {
+              ...update,
+              id: "a",
+              did: "progress",
+              report: {
+                task,
+                progress: { schema: "report/1", revision: 1, summary: "Halfway.", criteria: [{ index: 0, status: "in-progress" }], next: "Write the tests." },
+              },
+            },
+            {
+              ...update,
+              id: "b",
+              did: "proposed",
+              report: {
+                task,
+                completion: {
+                  schema: "report/1",
+                  revision: 1,
+                  summary: "Done.",
+                  criteria: [{ index: 0, status: "met", evidence: [0] }],
+                  verification: [{ what: "npm test", result: "passed" }],
+                  limitations: "Not on Windows.",
+                },
+                evidence: [{ label: "tests", ref: "reset.test.ts" }],
+              },
+            },
+          ],
+        },
+        filter: null,
+        seeTask() {},
+      }),
+    ),
+  );
+  assert.match(html, /Next, the agent says: Write the tests\./);
+  assert.match(html, /What the agent says it ran\. Agent Connector ran none of it:.*npm test: <strong>passed<\/strong>/);
+  assert.match(html, /tests: <code>reset\.test\.ts<\/code>/);
+  assert.match(html, /Limitations the agent reports: Not on Windows\./);
+});
+
+test("a message in the leader's conversation that Agent Connector didn't frame names no author", async () => {
+  const { Conversation } = await vite.ssrLoadModule("/src/TeamPage.tsx");
+  const data = teamSample("run");
+  const line = (entry: object) =>
+    text(
+      renderToStaticMarkup(
+        createElement(Conversation, { data: { ...data, conversation: [{ id: "x", at: 1, text: "Go on.", ...entry }] }, filter: null, seeTask() {} }),
+      ),
+    );
+  assert.match(line({ kind: "to-leader" }), /Message to the leader/);
+  assert.doesNotMatch(line({ kind: "to-leader" }), /You/);
+  assert.match(line({ kind: "owner" }), /You/);
+});
+
+test("a plan edit outlasts the page being taken away, and stays with the run and the revision it was made for", async () => {
+  const { PlanView } = await vite.ssrLoadModule("/src/TeamPlan.tsx");
+  const { unsaved } = await vite.ssrLoadModule("/src/team-unsaved.ts");
+  const data = teamSample("run");
+  const plan = data.card!.plan;
+  const draft = { ...draftOf(plan.proposal), workstream: "", name: "My own words" };
+  const edit = { run: data.run!.id, plan: plan.id, revision: plan.revision, from: plan.proposal, draft };
+  // Kept where no component's end reaches it, for one project and no other.
+  unsaved.set(`plan:${data.project}`, edit);
+  assert.equal(unsaved.get(`plan:${data.project}`), edit);
+  assert.equal(unsaved.get("plan:C:\\another"), undefined);
+  const saving = (more: Partial<TeamPageData>) => {
+    const html = text(
+      renderToStaticMarkup(
+        createElement(PlanView, {
+          data: { ...data, ...more },
+          send: async () => true,
+          control: () => ({ busy: false, disabled: false }),
+          outcome: () => null,
+          edit: unsaved.get(`plan:${data.project}`),
+          setEdit() {},
+        }),
+      ),
+    );
+    assert.match(html, /My own words/, "what they wrote is there");
+    const button = html.match(/<button[^>]*>(?:<span[^>]*>)?Save as the next revision/)![0].replace(/class="[^"]*"/, "");
+    return /disabled/.test(button) ? "no" : "yes";
+  };
+  assert.equal(saving({}), "yes");
+  assert.equal(saving({ card: { ...data.card!, plan: { ...plan, revision: plan.revision + 1 } } }), "no", "another revision");
+  assert.equal(saving({ card: { ...data.card!, plan: { ...plan, id: "plan-3" } } }), "no", "another plan");
+  assert.equal(saving({ run: { ...data.run!, id: "run-2" } }), "no", "another run");
+  assert.equal(saving({ card: null }), "no");
+  unsaved.set(`plan:${data.project}`, undefined);
+  assert.equal(unsaved.get(`plan:${data.project}`), undefined);
 });
 
 test("Pause all shows on every view while it is on, with the way to lift it, and nothing is drawn while it is off", async () => {

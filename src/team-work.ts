@@ -1247,6 +1247,17 @@ export class TeamWork {
     return row ? parsed<Array<{ path: string; status: string }>>(row.files, []).map((f) => ({ path: f.path, status: f.status })) : null;
   }
 
+  /** The session a claim is or was held by. */
+  private holderOf(claim: string): string {
+    return (this.db.prepare("SELECT session FROM work_claims WHERE id = ?").get(claim) as { session: string }).session;
+  }
+
+  /** How many verdicts on a task's proposals asked for changes, at a trust that counts under these settings. */
+  private sentBack(task: string, settings: ProjectWorkSettings): number {
+    const rows = this.db.prepare("SELECT trust FROM work_reviews WHERE task = ? AND state = 'changes-requested'").all(task) as Array<{ trust: string | null }>;
+    return rows.filter((r) => this.host.reviews.counts(r.trust, settings)).length;
+  }
+
   /** Each task of a run as the owner's page shows it: where it stands, why the owner is shown it, and what the owner can do. */
   tasks(run: string): TeamTaskView[] {
     const rows = this.db.prepare("SELECT * FROM team_run_tasks WHERE run = ? ORDER BY position").all(run) as unknown as Array<{
@@ -1281,7 +1292,8 @@ export class TeamWork {
       const live = claim?.state === "active";
       const confirmNeeds = pending && settings ? this.host.reviews.confirmationNeeds(pending, settings) : null;
       // A named reviewer whose verdict doesn't count here completes nothing: the owner is shown the task with what it can do.
-      const advisory = !!pending && verdicts.length > 0 && !verdicts.some(counts);
+      // One given before the owner named another reviewer isn't that: the one named now hasn't answered yet.
+      const advisory = !!pending && standing.size > 0 && !verdicts.some(counts);
       // The session it waits for ended its turns without doing it: `last` is what it was asked for.
       const stall = openStalls(this.db, { task: row.task }).find((s) => stallStands(this.db, s));
       const listed =
@@ -1324,7 +1336,16 @@ export class TeamWork {
           listed,
           offer: offer ? { id: offer.id, to: offer.session, state: offer.state, reason: offer.reason, expiresAt: offer.expires_at } : null,
           claim: claim ? { id: claim.id, session: claim.session, state: claim.state, progress: claim.progress, basis: claim.basis } : null,
-          proposal: proposal ? { id: proposal.id, state: proposal.state, revision: Number(proposal.revision), at: Number(proposal.at), confirmNeeds } : null,
+          proposal: proposal
+            ? {
+                id: proposal.id,
+                by: this.holderOf(proposal.claim),
+                state: proposal.state,
+                revision: Number(proposal.revision),
+                at: Number(proposal.at),
+                confirmNeeds,
+              }
+            : null,
           rubric: task.acceptance.map((criterion, index) => {
             const said = report?.criteria.find((c) => c.index === index) ?? null;
             return {
@@ -1337,11 +1358,12 @@ export class TeamWork {
               findings: verdicts.flatMap((v) =>
                 (storedReview(v.review)?.findings ?? [])
                   .filter((f) => f.criterion === index)
-                  .map((f) => ({ reviewer: v.session, verdict: v.state, counts: counts(v), blocking: f.blocking, text: f.text })),
+                  .map((f) => ({ review: v.id, reviewer: v.session, verdict: v.state, counts: counts(v), blocking: f.blocking, text: f.text })),
               ),
             };
           }),
           reviews: verdicts.map((v) => ({ id: v.id, reviewer: v.session, verdict: v.state, counts: counts(v), at: Number(v.verdict_at ?? 0) })),
+          sentBack: settings ? this.sentBack(row.task, settings) : 0,
           completed: completedBy ? { by: completedBy, at: task.updatedAt } : null,
           late: w.late === null ? null : parsed<Late[]>(w.late, []).map((l) => ({ ...l, files: this.filesOf(l.turn) })),
           can,

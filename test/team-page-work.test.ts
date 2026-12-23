@@ -9,11 +9,14 @@ import { after, test } from "node:test";
 import type { Board, NeedsOwnerReason, PlanTask, TeamTaskView } from "../src/api-types.ts";
 import { api } from "../web/src/api.ts";
 import { composeTeam } from "../web/src/team-compose.ts";
-import type { TeamAction, TeamPageData } from "../web/src/team-contract.ts";
+import type { TeamAction, TeamAnswers, TeamPageData } from "../web/src/team-contract.ts";
 import { act, loadTeam } from "../web/src/team-source.ts";
 import {
   absentParts,
   approvalText,
+  canReassign,
+  criterionSaid,
+  earlierVerdicts,
   foundLines,
   leaderLabel,
   messagingOff,
@@ -68,14 +71,18 @@ async function started(
   await world.claims.readWaiting(world.plans.named(plan.id));
   world.plans.approve(plan.id, plan.revision);
   await world.settled();
-  const page = async (): Promise<TeamPageData> => {
+  /** The two things the page puts together: what the workbench holds, and the page's own answers. Each is read by itself. */
+  const board = async () => (await (await real(`${base}/api/v1/working-state/board?context=workbench`, wb())).json()) as Board;
+  const answers = async (): Promise<TeamAnswers> => {
     await world.settled();
     const load = await loadTeam(world.project, undefined, "");
     assert.ok(load.state === "ready", JSON.stringify(load));
-    const board = (await (await real(`${base}/api/v1/working-state/board?context=workbench`, wb())).json()) as Board;
-    return composeTeam(load.answers, {
+    return load.answers;
+  };
+  const page = async (earlier: { board?: Board; answers?: TeamAnswers } = {}): Promise<TeamPageData> => {
+    return composeTeam(earlier.answers ?? (await answers()), {
       project: world.project,
-      board,
+      board: earlier.board ?? (await board()),
       sessions: (await api.sessions()).map((s) => ({ key: s.key, agent: s.agent, title: s.title, state: s.state, working: false })),
       placed: new Map(world.streams.snapshot().tasks.map((t) => [t.task, t.workstream])),
       requests: [],
@@ -119,7 +126,7 @@ async function started(
     const findings = verdict === "approved" ? [] : [{ blocking: true, criterion: 0, text: "It fails for an old account." }];
     await world.call("docs", "review_task", { review: taken.review, verdict, findings, summary: "Looked." });
   };
-  return { world, run, leader, page, id, task, label, needsOf, press, accept, propose, review, sent };
+  return { world, run, leader, page, board, answers, id, task, label, needsOf, press, accept, propose, review, sent };
 }
 
 const one =
@@ -663,6 +670,102 @@ test("a run whose workstream the owner hid can't get a plan: the page says so wi
     data = await s.page();
     assert.deepEqual([data.planBlocked, needs(data, null)], [null, []]);
     assert.equal(leaderChange(data, s.world.keyOf("lead")), null);
+  } finally {
+    await s.world.stop();
+  }
+});
+
+test("a card and its buttons are one answer of the engine: while the board and the run differ, nothing can be pressed", async () => {
+  const s = await started("one-answer", one({ ownerOnly: true }));
+  const acts = (data: TeamPageData) => taskActs(data, s.task(data, "reset")).map((a) => a.act);
+  try {
+    const claim = await s.accept("auth", "reset");
+    await s.propose("auth", "reset", claim);
+    await s.review("reset", "approved");
+    const [board, answers] = [await s.board(), await s.answers()];
+    const first = answers.runs.runs[0].work![0].proposal!.id;
+    let data = await s.page({ board, answers });
+    assert.deepEqual([s.task(data, "reset").proposal?.verdict, acts(data).includes("confirm")], ["approved", true]);
+    // Its worker replaces the approved work. The run says so first, and then the board does.
+    await s.propose("auth", "reset", claim);
+    data = await s.page({ board });
+    assert.deepEqual([s.task(data, "reset").proposal?.verdict ?? null, acts(data)], [null, []], "the new work isn't shown as approved, nor offered to confirm");
+    assert.equal(canReassign(data, s.task(data, "reset")), false);
+    data = await s.page({ answers });
+    assert.deepEqual(acts(data), [], "nor is the old work, when the board has the new");
+    data = await s.page();
+    const confirm = taskActs(data, s.task(data, "reset")).find((a) => a.act === "confirm")!;
+    assert.ok(confirm.action.to === "proposal" && confirm.action.proposal !== first);
+    assert.equal(canReassign(data, s.task(data, "reset")), true);
+
+    // The same for a claim, and for the revision the owner would approve.
+    const held = await s.board();
+    s.world.claims.revokeClaim(claim);
+    data = await s.page({ board: held });
+    assert.deepEqual([s.task(data, "reset").holder, s.task(data, "reset").blocker, acts(data)], [null, null, []]);
+    const before = await s.board();
+    const { schema: _s, revision, createdAt: _c, updatedAt: _u, ...stored } = s.world.state.task(s.id("reset"))!;
+    s.world.state.update({ ...stored, objective: "Something else entirely." }, revision);
+    assert.deepEqual(acts(await s.page({ board: before })), [], "the edit isn't approved before it is shown");
+    assert.ok(acts(await s.page()).includes("approve-task"));
+  } finally {
+    await s.world.stop();
+  }
+});
+
+test("a verdict of a reviewer the owner replaced counts for nothing on the page, as it does for the engine", async () => {
+  const s = await started("replaced", one());
+  try {
+    await s.propose("auth", "reset", await s.accept("auth", "reset"), "not-applicable");
+    await s.review("reset", "approved");
+    let data = await s.page();
+    assert.deepEqual([s.task(data, "reset").proposal?.verdict, s.task(data, "reset").criteria.map((c) => c.reviewer)], ["approved", ["approved", "approved"]]);
+    await s.world.claims.designate(s.world.project, s.world.keyOf("mobile"), ROLE.review);
+    assert.deepEqual(await act({ to: "runs", change: { action: "set-reviewer", task: s.id("reset"), reviewer: s.world.keyOf("mobile") } }, ""), { ok: true });
+    data = await s.page();
+    assert.deepEqual([s.task(data, "reset").proposal?.verdict, s.task(data, "reset").criteria.map((c) => c.reviewer)], [null, [null, null]]);
+    // The new reviewer hasn't looked yet: nothing is the owner's, and nobody's verdict is called advice.
+    assert.deepEqual([s.label(data, "reset"), whyYours(data, s.task(data, "reset")), needs(data, null)], ["In review", [], []]);
+  } finally {
+    await s.world.stop();
+  }
+});
+
+test("evidence carries the name of the session that proposed it, whoever holds the task now", async () => {
+  const s = await started("author", one());
+  try {
+    const claim = await s.accept("auth", "reset");
+    await s.propose("auth", "reset", claim);
+    s.world.claims.revokeClaim(claim);
+    s.world.runs.setAgent(s.id("reset"), s.world.keyOf("mobile"));
+    await s.world.settled();
+    await s.accept("mobile", "reset");
+    const data = await s.page();
+    assert.equal(s.task(data, "reset").holder, s.world.keyOf("mobile"));
+    const said = criterionSaid(data, s.task(data, "reset"), 0);
+    assert.deepEqual([said.length, said[0].text], [1, "tests: npm test"]);
+    assert.match(said[0].by, /^Codex · Auth\b/);
+  } finally {
+    await s.world.stop();
+  }
+});
+
+test("a task that was sent back once and then approved still says so", async () => {
+  const s = await started("sent-back", one());
+  const line = async () => earlierVerdicts(await s.page(), s.task(await s.page(), "reset"));
+  try {
+    const at = Date.now();
+    const claim = await s.accept("auth", "reset");
+    assert.equal(await line(), null);
+    await s.propose("auth", "reset", claim);
+    await s.review("reset", "changes-requested");
+    assert.equal(await line(), null, "its state says that already");
+    await s.propose("auth", "reset", claim);
+    assert.equal(await line(), "Sent back once, then proposed again.");
+    await s.world.turn("auth", at, "finished", [{ path: "src/reset.ts", status: "M" }]);
+    await s.review("reset", "approved");
+    assert.equal(s.label(await s.page(), "reset"), "Done, after its review");
+    assert.equal(await line(), "Sent back once, then approved.");
   } finally {
     await s.world.stop();
   }

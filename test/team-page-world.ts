@@ -447,6 +447,13 @@ export function teamWorld(dir: string, server: { port: number; webDir: string; w
       if (claim) return claim as string;
       return (await claims.decideRequest(request, true)).claim as string;
     },
+    /** The engine stops answering, and answers again on the same port with everything it had. */
+    away: () =>
+      new Promise<void>((done) => {
+        http.close(() => done());
+        http.closeAllConnections?.();
+      }),
+    back: () => new Promise<void>((done) => void http.listen(server.port, "127.0.0.1", () => done())),
     async stop() {
       // What the engine still had to do by itself is done before its ledger closes.
       await claims.teamSettled();

@@ -156,7 +156,7 @@ All are the owner's, on the workbench, beside the other working-state routes.
 
 | Route | Body or query | Does |
 |---|---|---|
-| `GET /api/v1/working-state/runs` | `project` (optional) | Whether everything is paused, and the runs with their tasks, newest first. Each run also has `leaderScope`, `leaders` and `turns` ([below](#what-a-run-records-of-its-leaders-and-turns)) |
+| `GET /api/v1/working-state/runs` | `project` (optional) | Whether everything is paused, and the runs with their tasks, newest first. Each run also has `leaderScope`, `leaders`, `turns` and `unfinished` ([below](#what-a-run-records-of-its-leaders-and-turns)) |
 | `GET /api/v1/working-state/runs/pause` | | Whether everything is paused, and since when. It answers whatever any project's Team setting |
 | `POST /api/v1/working-state/runs` | `action: start`, `project`, `goal`, `leader`, `turnLimit` | Starts a run |
 | | `action: pause`, `resume` or `stop`, `run` | Pauses, resumes or stops it |
@@ -178,6 +178,7 @@ Nothing here is stored a second time: the engine reads it from the run, its hist
 | `leaderScope` | The workstream the run was started for, or null for the whole project. It never changes, and stays when the leader is gone. |
 | `leaders` | Everyone who led the run, oldest first: `designation`, `session`, `from` and `until`. A leader's time ends with the next one, with its designation, or with the run. `until` is null while it leads. `session` is null when its designation ended so long ago that it is no longer kept. |
 | `turns` | The last turn of each session in the run, when it is open or ended since the run began: the leader, the sessions named to do and to review its tasks, and those that hold one now. Empty for a run that has ended. |
+| `unfinished` | Every turn during the run that neither finished nor was stopped: interrupted, ended in an error or at a usage limit, or with an ending that isn't known. It covers every session that was ever in the run, one the owner replaced included, and stays once the run has ended. `turns` holds the newest 20, newest first, and `more` counts the rest. |
 
 ### Before a wake-up
 
@@ -649,7 +650,7 @@ The engine raises a cause in the transaction that made it (`TeamCauses.arise`): 
 
 ### What the page reads and does
 
-`GET /api/v1/working-state/runs` gives each run a `work` list (`TeamTaskView`). For each task it has the approved revision and the one now, the sessions it is reserved for, `phase`, `queued`, `listed`, the offer, the claim, the proposal, `needsOwner` with what was `found`, each criterion with the worker's report and the reviewer's findings, who completed it, and `can`: what the owner can do now.
+`GET /api/v1/working-state/runs` gives each run a `work` list (`TeamTaskView`). For each task it has the approved revision and the one now, the sessions it is reserved for, `phase`, `queued`, `listed`, the offer, the claim, the proposal, `needsOwner` with what was `found`, each criterion with the worker's report and the reviewer's findings, how many verdicts sent it back (`sentBack`), who completed it, and `can`: what the owner can do now. `proposal.by` is the session that made the proposal, which may not be the one that holds the task now. A verdict's `counts` is false once the owner has changed the reviewer since.
 
 | `can` | Route |
 |---|---|
@@ -686,13 +687,13 @@ The page reads and changes everything through the owner's routes described above
 |---|---|
 | Leader | Who leads, whether it assigns directly or proposes for approval, and whether it's ready. A list of the project's sessions to choose from, and "Appoint again as Team leader" when the leader's role lacks something. |
 | What leaders can read | Each workstream's purpose, and whether it's hidden from agents that plan. |
-| Conversation | One conversation: the goal, what the owner and each leader said in that leader's own conversation while it led the run, the run's events, and updates from agents. A change of leader is marked, and so is a time without one. Where a leader's words can't be shown, or not all of them, the page says so. Text Agent Connector or another agent put there is left out, so nobody's words appear as someone else's. |
-| Updates from agents | Each note, completion proposal and review of the run's tasks. It shows the report's summary, or the first two lines when there is none, with the full text underneath. No model is called. |
+| Conversation | One conversation: the goal, what was written to each leader and what it said in its own conversation while it led the run, the run's events, and updates from agents. Only the goal is shown as "You". Everything else written to a leader is a "Message to the leader", with no author: a client's log can hold another agent's message in the same shape as the owner's typing, and the engine keeps no record of who sent it. A change of leader is marked, and so is a time without one. Where a leader's words can't be shown, or not all of them, the page says so. Text Agent Connector or another agent put there is left out, so nobody's words appear as someone else's. |
+| Updates from agents | Each note, completion proposal and review of the run's tasks. It shows the report's summary, or the first two lines when there is none, with the full text and the whole report underneath: criteria, evidence, what the agent ran, what comes next and the limits it named. No model is called. |
 | Plan | The revision that waits, with its tasks, everything the card says about each session it names, its notes and its conflicts. Approve, Edit and Decline. Earlier revisions underneath. |
-| Tasks and rubrics | Where each task stands with the engine. Its criteria, what the worker claims for each with its evidence, and what the reviewer found. Everything the owner can do with it now, and who does and reviews it. |
+| Tasks and rubrics | Where each task stands with the engine. Its criteria, what was reported for each with the evidence and the name of the session that proposed it, and what the review that counts found. That it was sent back earlier, once it no longer is. Everything the owner can do with it now, and who does and reviews it. |
 | Workstreams | A filter over the same conversation and tasks, with each workstream's progress and the count that needs the owner. |
 | Needs you | A run without a usable leader, or whose workstream is hidden from agents. Agent messaging that is off. Plans to approve, permission requests, blockers and sessions that wait on each other. Each task the engine leaves to the owner, and each uncertain wake-up. Every card says why in a sentence and has the control that settles it. |
-| Run status | Turns used of the limit and what counts as one, turns of the run's sessions that didn't finish, the run's wake-ups, the limit, pause or stop this run, and starting a run with a goal and a limit. "Not in this version yet" names what an earlier engine doesn't report. |
+| Run status | Turns used of the limit and what counts as one, every turn of the run's sessions that didn't finish, the run's wake-ups, the limit, pause or stop this run, and starting a run with a goal and a limit. "Not in this version yet" names what an earlier engine doesn't report. |
 
 Text an agent wrote is shown as a quotation with its author's name. It is never rendered as a control or a link.
 
@@ -710,13 +711,17 @@ Choosing a leader is a designation, so it uses the designations route with the r
 
 The page sends only what the owner changed. Saving a workstream's purpose doesn't send "Hide from agents", so a mark set in another window stays.
 
+A card and its buttons are one answer of the engine. The page reads the board and the run at different moments, so what a task's buttons act on (its proposal, verdicts, claim and revision) is taken from the run's answer alone. While the board shows the task otherwise, the page offers nothing for it and says that it just changed (`settling` in `TeamTask`).
+
+Where agent claims are on Ask, a run's offer is the exception: the session that accepts it claims the task at once, because approving the plan was the approval. The setting says so while Team is on, and so does the text beside Approve.
+
 A confirmation belongs to what stood when it was opened: a plan's revision, or a run. If that changes while the question is open, the question closes, says so, and does nothing. A limit, a leader, a worker or a reviewer that was chosen but not saved is dropped when the value it would replace changes.
 
 Pause all holds agents' messages in every project, so the app shows it under the top bar on every view while it is on, with "Resume all", whatever any project's Team setting (`web/src/PausedNotice.tsx`). While it is off, nothing is added.
 
 The page's parts are written in the order they are shown, so the keyboard follows the eye: side by side the workstreams come first, and one under another "Needs you" does.
 
-An edit of a plan is kept in the page until it is saved or discarded, also while the page reads its data again. Saving names the revision it began from, so it can't replace a revision the owner hasn't seen.
+An edit of a plan is kept until it is saved or discarded, also while the page reads its data again, while the owner looks at another view, and while the engine doesn't answer (`web/src/team-unsaved.ts`). So are the goal of the next run and the line leaders read of a workstream. An edit names the run and the revision it began from, so it can't replace a revision the owner hasn't seen. Loading the app again forgets them.
 
 ### What the owner is asked
 

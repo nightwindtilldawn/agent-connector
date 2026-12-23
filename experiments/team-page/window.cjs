@@ -326,6 +326,9 @@ app
       await wait(says("This run needs a plan"), "the started run");
       await ask({ step: "talk" });
       await wait(says("Login comes first."), "the leader's own words");
+      // Nothing says who typed into the leader's conversation, so only the goal is the owner's.
+      const authors = await run(`[...document.querySelectorAll(".team-talk .team-meta")].map((m) => m.textContent.split(" · ")[0])`);
+      if (JSON.stringify(authors) !== JSON.stringify(["You", "Message to the leader", "Leader"])) failures.push(`The conversation names ${authors.join(", ")}`);
       await pictures("needs-plan");
 
       await ask({ step: "propose" });
@@ -346,6 +349,15 @@ app
       await tab("Conversation");
       await tab("Plan");
       if ((await run(`${field("Title", ".team-task-fields")}.value`)) !== "Fix the reset email bug everywhere") failures.push("The unsaved edit was lost when the page changed");
+      // It outlasts an engine that stops answering, which takes the page away, and the page opens on it again.
+      await ask({ step: "away" });
+      await wait(`document.body.innerText.includes("Workspace unavailable") && !document.querySelector(".team")`, "the page taken away");
+      await ask({ step: "back" });
+      await wait(projectButton, "the workbench back");
+      if (!(await run(`Boolean(document.querySelector(".team-body"))`))) await openTeam();
+      await wait(field("Title", ".team-task-fields"), "the unsaved edit, open again");
+      if ((await run(`${field("Title", ".team-task-fields")}.value`)) !== "Fix the reset email bug everywhere") failures.push("The unsaved edit was lost when the engine went away");
+      if (ONLY.includes("real")) await shot("real-edit-kept-light-1440");
       await click(button("Save as the next revision", ".team"), "Save as the next revision");
       await wait(says("Approve revision 2 of the plan?", ".team-main"), "the owner's revision");
 
@@ -377,6 +389,7 @@ app
       await ask({ step: "work" });
       await wait(says("Changed after approval"), "the work under way");
       await ask({ step: "interrupted" });
+      // A good turn followed it, and it is still there.
       await wait(says("was interrupted", ".team-run"), "the turn that didn't finish");
       await pictures("working");
       await pictures("working-tasks", async () => {
@@ -385,9 +398,40 @@ app
         await run(`for (const d of document.querySelectorAll(".team-task, .team-task details")) d.open = true; void 0`);
       });
 
+      await pictures("working-reports", async () => {
+        await wait(`document.querySelector(".team-updates details")`, "an update to open");
+        await run(`for (const d of document.querySelectorAll(".team-updates details")) d.open = true; void 0`);
+      });
+
       if (ONLY.includes("keys")) await keyboard();
 
+      // The board has the new work and its approval, and the run's answer is still the one from before: for that moment
+      // there is nothing to press.
+      await run(`(() => {
+        const real = window.fetch; let before = null;
+        window.fetch = async (input, init) => {
+          const runs = String(input?.url ?? input).includes("working-state/runs?") && (init?.method ?? "GET") === "GET";
+          if (runs && window.holdRuns && before) return new Response(before, { status: 200, headers: { "content-type": "application/json" } });
+          const answer = await real(input, init);
+          if (runs && answer.ok) before = await answer.clone().text();
+          return answer;
+        };
+      })()`);
+      await ask({ step: "talk" });
+      await sleep(400);
+      await run("window.holdRuns = true; void 0");
       await ask({ step: "fixed" });
+      await tab("Tasks and rubrics");
+      await click(`document.querySelector(".team-task > summary")`, "the first task");
+      await wait(says("This task just changed.", ".team-task"), "the task read two ways");
+      if (await run(`Boolean(${button("Confirm it's done", ".team")})`)) failures.push("Work the owner isn't shown yet can be confirmed");
+      if (ONLY.includes("real")) await shot("real-settling-light-1440");
+      await run("window.holdRuns = false; void 0");
+      await ask({ step: "talk" });
+      await wait(`!${says("This task just changed.")}`, "both readings the same again");
+      await wait(says("Sent back once, then approved.", ".team-task"), "what an earlier review did");
+      if (ONLY.includes("real")) await shot("real-sent-back-light-1440");
+      await tab("Conversation");
       // A turn of its worker didn't finish and what it changed wasn't measured, so the review doesn't complete it.
       await wait(says("A reviewer approved it."), "the approved work");
       await wait(says("What a turn of Codex · Auth changed wasn't measured.", ".team-side"), "why it is the owner's");
@@ -408,6 +452,7 @@ app
       await click(button("Stop run", ".team"), "Stop run");
       await click(`[...document.querySelectorAll(".team .ui-confirm button")].find((b) => b.textContent.trim() === "Stop run")`, "Stop run, confirmed");
       await wait(says("You stopped it."), "the stopped run");
+      await wait(says("was interrupted", ".team-run"), "the turn that didn't finish, after the run");
       await pictures("ended");
       await ask({ step: "earlier-run" });
       await wait(says("Appoint the leader again", ".team-side"), "the prompt to appoint a leader from before Team again");
@@ -431,9 +476,19 @@ app
     // ---- what the engine does with a run's tasks by itself, and what it leaves to the owner ----
     if (ONLY.includes("work")) {
       await open({ web: "this" });
-      await ask({ step: "rules-run" });
+      await ask({ step: "rules-plan" });
       await load("", "light");
+      await openProject();
+      // Ask says that each claim waits for the owner. A run's own offers don't, and it is said there and beside Approve.
+      await click(`document.querySelector(".policyEditor > summary")`, "Edit policies");
+      await wait(says("In a team run, approving the plan is your approval", ".policyEditor"), "what Ask doesn't cover");
+      await shot("real-ask-setting-light-1440", false);
       await openTeam();
+      await tab("Plan");
+      await wait(says("this approval counts for those claims, though agent claims are on Ask"), "the same beside Approve");
+      await real("plan-ask", () => tab("Plan"));
+      await ask({ step: "rules-run" });
+      await tab("Conversation");
       const card = (title) => `[...document.querySelectorAll(".team-side .ui-card")].find((c) => c.textContent.includes(${JSON.stringify(title)}))`;
       const inCard = (title, text) => `[...(${card(title)}?.querySelectorAll("button") ?? [])].find((b) => b.textContent.trim() === ${JSON.stringify(text)} && !b.disabled)`;
       const state = (title) => `[...document.querySelectorAll(".team-task")].find((t) => t.querySelector(".team-task-title").textContent.includes(${JSON.stringify(title)}))?.querySelector(".ui-badge").textContent`;

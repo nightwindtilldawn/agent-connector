@@ -663,6 +663,19 @@ export function lastEndedTurn(db: Db, session: string): StoredTurn | null {
 }
 
 /**
+ * The turns of these sessions that neither finished nor were stopped, and overlap the time from `from` to `to`: the
+ * newest `limit` of them, newest first, and how many more there are.
+ */
+export function unfinishedTurns(db: Db, sessions: readonly string[], from: number, to: number, limit: number): { turns: StoredTurn[]; more: number } {
+  const where = `ended IN ('error', 'usage-limit', 'interrupted', 'unknown') AND ended_at >= ? AND started_at <= ?
+                    AND session IN (SELECT value FROM json_each(?))`;
+  const about = [from, to, JSON.stringify(sessions)];
+  const rows = db.prepare(`SELECT * FROM turn_records WHERE ${where} ORDER BY started_at DESC, id DESC LIMIT ?`).all(...about, limit) as unknown as Row[];
+  const all = Number((db.prepare(`SELECT count(*) AS n FROM turn_records WHERE ${where}`).get(...about) as { n: number }).n);
+  return { turns: rows.map((r) => view(db, r)), more: all - rows.length };
+}
+
+/**
  * Every turn of the session that overlaps the time from `from` to `to`, oldest first: one still open, one that
  * began before `from` and ended inside, one that began inside and ended after. Each says where its file-change
  * record stands. Reads only the ledger, so it can run inside a caller's transaction.

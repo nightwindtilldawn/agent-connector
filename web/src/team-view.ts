@@ -9,7 +9,6 @@ import type {
   TeamTaskView,
   TeamWake,
   TurnEnding,
-  TurnRecord,
   WakeCause,
   WakeHold,
   WakeReason,
@@ -31,6 +30,7 @@ import type {
   TeamTask,
   TeamWorkstream,
   UpdateKind,
+  UpdateReport,
 } from "./team-contract.ts";
 
 export type Tone = "neutral" | "info" | "success" | "warning" | "danger";
@@ -331,7 +331,7 @@ export function absentParts(data: TeamPageData): string[] {
   const out: string[] = [];
   if (data.wakes === null) out.push("Wake-ups. Agent Connector starts no session's turn by itself.");
   if (data.taskStates === null) out.push("What it does with a task by your rules: reserve it, offer it, notice that it stalled, complete it after a review.");
-  if (data.turns === null) out.push("How each turn of a session ended.");
+  if (data.turns === null || data.unfinished === null) out.push("How each turn of a session ended.");
   if (data.billingHeld === null) out.push("Which agents your billing setting would hold back now.");
   return out;
 }
@@ -478,12 +478,17 @@ export interface TaskAct {
 const clearLabel = (reasons: readonly string[]): string =>
   reasons.includes("late-change") ? "Accept the change" : reasons.includes("disagreement") ? "Let them go on" : "Let its review complete it";
 
+/** Why a task has no buttons for a moment, where the board and the run's answer differ about it. */
+export const SETTLING = "This task just changed. What you can do with it shows again once the page has read the whole change.";
+
 /**
- * What the owner can press for a task, in the order to offer it: only what the engine says they can do now (`can`).
- * Naming sessions isn't here: that is a choice, made in the task's own form. With no word from the engine, only
- * approving an edited task, which every engine with runs takes.
+ * What the owner can press for a task, in the order to offer it: only what the engine says they can do now (`can`),
+ * and nothing while the page has two different readings of the task. Naming sessions isn't here: that is a choice,
+ * made in the task's own form. With no word from the engine, only approving an edited task, which every engine with
+ * runs takes.
  */
 export function taskActs(data: TeamPageData, task: TeamTask): TaskAct[] {
+  if (task.settling) return [];
   const work = workOf(data, task);
   const can = work ? work.can : runOpen(data) && changedAfterApproval(task) ? ["approve-task"] : [];
   const out: TaskAct[] = [];
@@ -496,8 +501,15 @@ export function taskActs(data: TeamPageData, task: TeamTask): TaskAct[] {
       subject: String(task.revision),
     });
   const proposal = work?.proposal?.state === "pending" ? work.proposal.id : null;
+  // The work, and the last verdict on it that the owner is shown: another of either is another button.
+  const seen = [proposal, work?.reviews.at(-1)?.id].filter(Boolean).join(":");
   if (proposal && can.includes("confirm"))
-    out.push({ act: "confirm", label: "Confirm it's done", action: { to: "proposal", proposal, decision: "confirm" }, subject: proposal });
+    out.push({
+      act: "confirm",
+      label: "Confirm it's done",
+      action: { to: "proposal", proposal, decision: "confirm" },
+      subject: seen,
+    });
   // An unassignable mark goes when the task is offered again or another session is named: clearing it alone leaves the task where it was.
   if (can.includes("offer-again"))
     out.push({
@@ -824,9 +836,9 @@ export function criterionClaims(c: TeamCriterion): { worker: string; reviewer: s
 
 export const tasksIn = (data: TeamPageData, filter: Filter): TeamTask[] => data.tasks.filter((t) => filter === null || t.workstream === filter);
 
-/** Whether the owner can still name who does or reviews a task: the run is open and the task isn't finished or gone. */
+/** Whether the owner can still name who does or reviews a task: the run is open and the task isn't finished, gone or read two ways. */
 export const canReassign = (data: TeamPageData, task: TeamTask): boolean =>
-  runOpen(data) && !task.moved && task.column !== "done" && task.column !== "cancelled";
+  runOpen(data) && !task.moved && !task.settling && task.column !== "done" && task.column !== "cancelled";
 
 /** Why another session can't be named to do it now, or null: a claim is ended first, by its own control. */
 export function heldFirst(data: TeamPageData, task: TeamTask): string | null {
@@ -835,7 +847,26 @@ export function heldFirst(data: TeamPageData, task: TeamTask): string | null {
   return `${sessionName(data, work.claim.session)} holds it now. End its claim to name another session.`;
 }
 
-/** What was said of one criterion beside its state: the worker's evidence, note or reason, and each reviewer's finding. Agent-reported. */
+/**
+ * What earlier verdicts did with a task, once its state no longer says it: that it was sent back, how often, and what
+ * came of it. Null when it never was, or when that is what its state says now.
+ */
+export function earlierVerdicts(data: TeamPageData, task: TeamTask): string | null {
+  const work = workOf(data, task);
+  const n = work?.sentBack ?? 0;
+  if (!work || !n) return null;
+  const sent = `Sent back ${n === 1 ? "once" : n === 2 ? "twice" : `${n} times`}`;
+  const verdict = work.reviews.findLast((r) => r.counts)?.verdict;
+  if (work.completed?.by === "owner") return `${sent}, then completed by you.`;
+  if (verdict === "approved") return `${sent}, then approved.`;
+  if (task.proposal && verdict === undefined) return `${sent}, then proposed again.`;
+  return n > 1 && !task.disagreement ? `${sent}.` : null;
+}
+
+/**
+ * What was said of one criterion beside its state: the evidence, note or reason of whoever proposed the work, who may
+ * not hold the task any more, and each reviewer's finding, also one that doesn't count now. Agent-reported.
+ */
 export function criterionSaid(data: TeamPageData, task: TeamTask, index: number): Array<{ by: string; text: string }> {
   const work = workOf(data, task);
   const row = work?.rubric[index];
@@ -844,9 +875,11 @@ export function criterionSaid(data: TeamPageData, task: TeamTask, index: number)
   const text = !said
     ? ""
     : [said.status === "met" ? said.evidence.map((e) => `${e.label}: ${e.ref}`).join("\n") : said.reason, said.note ?? ""].filter(Boolean).join("\n");
+  const proposal = work.proposal;
+  const earlier = proposal && proposal.state !== "pending" && work.status !== "done" ? ", in an earlier proposal," : "";
   return [
-    ...(text && work.claim ? [{ by: sessionName(data, work.claim.session), text }] : []),
-    ...row.findings.map((f) => ({ by: sessionName(data, f.reviewer), text: f.text })),
+    ...(text && proposal ? [{ by: `${sessionName(data, proposal.by)}${earlier}`, text }] : []),
+    ...row.findings.map((f) => ({ by: `${sessionName(data, f.reviewer)}${f.counts ? "" : ", whose review doesn't count now,"}`, text: f.text })),
   ];
 }
 
@@ -874,9 +907,8 @@ export function lastTurn(data: TeamPageData, task: TeamTask): TurnEnding | "runn
   return turn ? (turn.ended ?? "running") : null;
 }
 
-/** The turns the owner should look at: those that didn't finish, newest first. An open turn is not one of them. */
-export const troubledTurns = (data: TeamPageData): TurnRecord[] =>
-  (data.turns ?? []).filter((t) => t.ended !== null && t.ended !== "finished" && t.ended !== "stopped").sort((a, b) => b.startedAt - a.startedAt);
+/** The turns the owner should look at: every one of the run's that didn't finish, newest first, and how many more there are. */
+export const troubledTurns = (data: TeamPageData): NonNullable<TeamPageData["unfinished"]> => data.unfinished ?? { turns: [], more: 0 };
 
 // ---- the conversation ----
 
@@ -914,16 +946,25 @@ export const DID: Record<UpdateKind, string> = {
 const MORE: Record<UpdateKind, string> = {
   progress: "Full note",
   blocked: "Full note",
-  proposed: "Limits it named",
+  proposed: "Its evidence",
   approved: "Findings",
   "changes-requested": "Findings",
 };
 
-/** What an update shows closed, and what opening it adds: null when the rest says nothing more. */
-export function updateText(entry: Extract<TeamEntry, { kind: "update" }>): { summary: string; original: string | null; more: string } {
+/** Whether a report says more than its summary, which the update shows already. */
+const saysMore = (r: UpdateReport): boolean => "completion" in r || !!r.progress.criteria?.length || !!r.progress.next;
+
+/** What an update shows closed, and what opening it adds: the text and the report it came with, each null when it says nothing more. */
+export function updateText(entry: Extract<TeamEntry, { kind: "update" }>): {
+  summary: string;
+  original: string | null;
+  report: UpdateReport | null;
+  more: string;
+} {
   const summary = entry.summary?.trim() || (entry.original ? firstLines(entry.original) : "") || "It wrote nothing with it.";
   const original = entry.original?.trim() || null;
-  return { summary, original: original && original !== summary ? original : null, more: MORE[entry.did] };
+  const report = entry.report && saysMore(entry.report) ? entry.report : null;
+  return { summary, original: original && original !== summary ? original : null, report, more: report ? "Full report" : MORE[entry.did] };
 }
 
 const RUN_EVENT: Record<Extract<TeamEntry, { kind: "run" }>["event"], string> = {
@@ -1032,12 +1073,17 @@ export function sessionFacts(f: PlanSessionFacts): string[] {
   return lines;
 }
 
-/** What approving does, true for the engine that answered: one that doesn't say what it does with each task offers none by itself. */
+/**
+ * What approving does, true for the engine that answered: one that doesn't say what it does with each task offers none
+ * by itself. An accepted offer claims the task with no card, on Ask too: that is said here, where the owner agrees to it.
+ */
 export const approvalText = (data: TeamPageData): string =>
   `Approving creates every task above, or nothing, for exactly this revision. It gives nobody a role.${
     data.taskStates === null
       ? " This version offers no task by itself: you assign each one in Plan."
-      : " A task that names a session is offered to it once it can start. One that names nobody waits until a session takes it or you name one."
+      : ` A task that names a session is offered to it once it can start, and that session claims it at once by accepting${
+          data.mode === "ask" ? ": this approval counts for those claims, though agent claims are on Ask" : ""
+        }. One that names nobody waits until you name one, or a session takes it${data.mode === "ask" ? " and you approve its claim" : ""}.`
   }`;
 
 /** A moment that may be on another day. */

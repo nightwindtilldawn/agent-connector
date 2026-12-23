@@ -171,8 +171,14 @@ const steps = {
   "still-waits": () => {
     if (world.plans.waitingFor(runId())?.state !== "proposed") throw Error("The plan of another revision was decided.");
   },
-  /** A turn that the worker's session never finished. */
-  interrupted: () => world.turn("auth", Date.now(), "interrupted"),
+  /** A turn that the worker's session never finished, and a good one after it. */
+  interrupted: async () => {
+    const at = Date.now();
+    await world.turn("auth", at, "interrupted");
+    await world.turn("auth", at + 1, "finished", []);
+  },
+  away: () => world.away(),
+  back: () => world.back(),
   /** Pause all, and then Team off in the only project: nothing of Team is left to lift it from. */
   "paused-team-off": () => {
     world.runs.pauseAll();
@@ -191,12 +197,12 @@ const steps = {
     await world.unscoped(leader, lane);
     world.changed();
   },
-  /** One run whose tasks are each somewhere else with the engine, so that every kind of thing it leaves to the owner shows. */
-  "rules-run": async () => {
+  /** A plan that waits, in a project where each claim waits for the owner. */
+  "rules-plan": async () => {
     world.claims.setSettings(world.project, { mode: "ask", team: "ask" });
     const { designation: leader } = await world.claims.designate(world.project, world.keyOf("lead"), ROLE.lead);
     await world.claims.designate(world.project, world.keyOf("docs"), ROLE.review);
-    const run = world.runs.start(world.project, { goal: "Make signing in simpler.", leader });
+    world.runs.start(world.project, { goal: "Make signing in simpler.", leader });
     const task = (key, title, agent, more) => planTask(key, title, { agent: agent && world.keyOf(agent), reviewer: world.keyOf("docs"), ...more });
     await world.propose("lead", {
       workstream: { create: { name: "Login fixes", purpose: "Sign-in, sign-up and password reset" } },
@@ -210,7 +216,10 @@ const steps = {
         task("mail", "Send the reset email in the person's language", "auth", { dependencies: ["reset"] }),
       ],
     });
-    const plan = world.plans.waitingFor(run.id);
+  },
+  /** Approved, its tasks are each somewhere else with the engine, so that every kind of thing it leaves to the owner shows. */
+  "rules-run": async () => {
+    const plan = world.plans.waitingFor(runId());
     await world.claims.readWaiting(world.plans.named(plan.id));
     world.plans.approve(plan.id, plan.revision);
     await world.settled();

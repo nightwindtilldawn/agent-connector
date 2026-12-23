@@ -167,7 +167,7 @@ test("Pause all can be read, and lifted, with Team off in every project", async 
   }
 });
 
-test("an open run carries the last turn of each of its sessions since it began, and an ended one none", async () => {
+test("a run carries the last turn of each of its sessions while it is open, and every turn of them that didn't finish, also once it has ended", async () => {
   const { world, runs } = await open("turns");
   try {
     const { designation } = await world.claims.designate(world.project, world.keyOf("lead"), ROLE.lead);
@@ -181,9 +181,9 @@ test("an open run carries the last turn of each of its sessions since it began, 
     });
     const waiting = world.plans.waitingFor(run.id)!;
     world.plans.approve(waiting.id, waiting.revision);
-    const later = run.startedAt + 1_000;
+    const later = run.startedAt + 1;
     await world.turn("auth", later, "finished");
-    await world.turn("auth", later + 1_000, "interrupted");
+    await world.turn("auth", later + 1, "interrupted");
     await world.turn("lead", later, null);
     // Not one of the run's sessions. And one whose last turn ended before the run began says nothing of the run.
     await world.turn("mobile", later, "interrupted");
@@ -195,6 +195,24 @@ test("an open run carries the last turn of each of its sessions since it began, 
         [world.keyOf("auth"), "interrupted"],
       ].sort(),
     );
+    /** The turns that didn't finish, newest first, and how many more there are. */
+    const unfinished = async () => {
+      const { turns, more } = (await runs())[0].unfinished as { turns: Array<{ session: string; ended: string }>; more: number };
+      return [turns.map((t) => [t.session, t.ended]), more];
+    };
+    // Not the one before the run, and not that of a session outside it.
+    assert.deepEqual(await unfinished(), [[[world.keyOf("auth"), "interrupted"]], 0]);
+    // The next good turn is the last one, and doesn't take the earlier one away.
+    await world.turn("auth", later + 2, "finished");
+    assert.ok((await last()).some(([session, ended]) => session === world.keyOf("auth") && ended === "finished"));
+    await world.turn("docs", later + 3, "unknown");
+    assert.deepEqual(await unfinished(), [
+      [
+        [world.keyOf("docs"), "unknown"],
+        [world.keyOf("auth"), "interrupted"],
+      ],
+      0,
+    ]);
     // A session that holds one of the run's tasks is one of its sessions, whoever the plan named.
     const task = world.runs.tasks(run.id)[0].task;
     world.runs.setAgent(task, null);
@@ -203,11 +221,29 @@ test("an open run carries the last turn of each of its sessions since it began, 
       await last(),
       [
         [world.keyOf("lead"), null],
+        [world.keyOf("docs"), "unknown"],
         [world.keyOf("mobile"), "interrupted"],
       ].sort(),
     );
+    // Whoever was in the run stays in this list: the worker the owner replaced, and the one that took the task.
+    const all = [
+      [world.keyOf("docs"), "unknown"],
+      [world.keyOf("auth"), "interrupted"],
+      [world.keyOf("mobile"), "interrupted"],
+    ];
+    assert.deepEqual(await unfinished(), [all, 0]);
     world.runs.stop(run.id);
-    assert.deepEqual((await runs())[0].turns, []);
+    assert.deepEqual([(await runs())[0].turns, await unfinished()], [[], [all, 0]], "an ended run keeps them");
+    await wait();
+    await world.turn("auth", Date.now(), "error");
+    assert.deepEqual(await unfinished(), [all, 0], "what came after the run isn't its own");
+    // Bounded: the newest are listed, and the rest are counted.
+    const insert = world.db.prepare(
+      "INSERT INTO turn_records(session, started_at, ended_at, ended, closed_by, changes, turn_id) VALUES (?, ?, ?, 'usage-limit', 'log', 'none', ?)",
+    );
+    for (let i = 0; i < 25; i++) insert.run(world.keyOf("docs"), later, later, `turn-${i}`);
+    const [listed, more] = await unfinished();
+    assert.deepEqual([(listed as unknown[]).length, more, (listed as string[][])[0]], [20, 8, all[0]]);
   } finally {
     await world.stop();
   }

@@ -11,6 +11,13 @@ export const MODES: Record<AgentWriteMode, { label: string; says: string }> = {
   allow: { label: "Allow", says: "A claim by a session with corroborated identity takes effect at once. Any other claim waits for your approval." },
 };
 
+/**
+ * What Ask doesn't ask about: a plan's offer is the engine's own, and accepting it claims the task with no card
+ * (src/working-claims.ts, claim). Said wherever Ask is explained for a project with Team on.
+ */
+export const CLAIMS_IN_A_RUN =
+  "In a team run, approving the plan is your approval: a session that accepts the task it is offered claims it at once, without asking you again.";
+
 /** The verb for a count of things: "1 role ends", "2 roles end". */
 const does = (n: number, verb: string) => (n === 1 ? verb + "s" : verb);
 
@@ -99,5 +106,6 @@ export function teamEffects(next: TeamMode, mode: AgentWriteMode): string[] {
     "This project's page gets a Team view beside Workstreams, where you choose a leader and start a run.",
     "It starts nothing by itself, and gives no session a role.",
     ...(mode === "off" ? ["Agent claims are Off here. A run also needs them on Ask or Allow."] : []),
+    ...(mode === "ask" ? [CLAIMS_IN_A_RUN] : []),
   ];
 }

@@ -9,7 +9,7 @@ import { OffersSetting, offersSupported } from "./BoardOffers.tsx";
 import { ReviewSettings, reviewsSupported } from "./BoardReviews.tsx";
 import { BoardRoles } from "./BoardRoles.tsx";
 import type { GuidelinesListState } from "./guidelines-view.ts";
-import { MODES, modeEffects, offersEffect, TEAM_SETTING } from "./project-settings.ts";
+import { CLAIMS_IN_A_RUN, MODES, modeEffects, offersEffect, TEAM_SETTING } from "./project-settings.ts";
 import { ROLES_NEED_RESTART, rolesSupported } from "./roles-view.ts";
 import { TeamSetting, teamSupported } from "./TeamSetting.tsx";
 import { Action, useDraft } from "./Workstreams.tsx";
@@ -18,7 +18,9 @@ type Act = (run: () => Promise<unknown>) => void;
 
 /** Off, Ask or Allow. Choosing one changes nothing: it shows what the change would do, with the button that makes it. */
 function ModeSetting({ project, board, act }: { project: string; board: Board; act: Act }) {
-  const mode = board.projects.find((p) => p.project === project)?.mode ?? "off";
+  const settings = board.projects.find((p) => p.project === project);
+  const mode = settings?.mode ?? "off";
+  const team = (settings?.team ?? "off") !== "off";
   const [draft, choose] = useDraft(mode);
   const next = draft as AgentWriteMode;
   const select = useRef<HTMLSelectElement>(null);
@@ -35,13 +37,17 @@ function ModeSetting({ project, board, act }: { project: string; board: Board; a
         </select>
       </label>
       {next === mode ? (
-        <small>{MODES[mode].says}</small>
+        <>
+          <small>{MODES[mode].says}</small>
+          {team && mode === "ask" && <small>{CLAIMS_IN_A_RUN}</small>}
+        </>
       ) : (
         <div className="contextNote" role="status" data-mode-change={next}>
           <b>
             Not changed yet · {MODES[mode].label} to {MODES[next].label}
           </b>
           <p>{MODES[next].says}</p>
+          {team && next === "ask" && <p>{CLAIMS_IN_A_RUN}</p>}
           <ul>
             {modeEffects(board, project, next).map((line) => (
               <li key={line}>{line}</li>

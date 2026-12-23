@@ -24,8 +24,12 @@ import {
   TextField,
 } from "./ui/index.ts";
 
-/** The owner's unsaved edit. It names the revision it began from, and stays when the page reads its data again. */
+/**
+ * The owner's unsaved edit. It names the run and the revision it began from, and stays when the page reads its data
+ * again or is taken away for a while (TeamParts.tsx, useUnsaved). It is saved over that revision or over none.
+ */
 export interface PlanEdit {
+  run: string;
   plan: string;
   revision: number;
   from: PlanProposal;
@@ -47,7 +51,9 @@ export function PlanView({ edit, setEdit, ...shared }: Props) {
         <Decision
           {...shared}
           card={card}
-          startEdit={() => setEdit({ plan: card.plan.id, revision: card.plan.revision, from: card.plan.proposal, draft: draftOf(card.plan.proposal) })}
+          startEdit={() =>
+            setEdit({ run: card.plan.run, plan: card.plan.id, revision: card.plan.revision, from: card.plan.proposal, draft: draftOf(card.plan.proposal) })
+          }
         />
       ) : (
         <EmptyState>{data.needsPlan ? "The leader hasn't proposed a plan yet." : "No plan waits for you."}</EmptyState>
@@ -202,7 +208,8 @@ function PlanEditor({ data, send, control, outcome, edit, setEdit }: Shared & { 
   const { draft } = edit;
   const set = (next: PlanDraft) => setEdit({ ...edit, draft: next });
   // The revision this edit began from is decided or replaced: saving it would be refused, and the text is kept to copy.
-  const gone = data.card?.plan.id !== edit.plan;
+  const waiting = data.card?.plan;
+  const gone = data.run?.id !== edit.run || waiting?.id !== edit.plan || waiting.revision !== edit.revision;
   const gaps = draftGaps(draft);
   const changed = draftChanged(draft, edit.from);
   const streams = data.workstreams.filter((w) => !w.archived || w.id === draft.workstream);

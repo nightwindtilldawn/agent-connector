@@ -10,9 +10,12 @@
 import type {
   AgentWriteMode,
   BoardColumn,
+  CompletionReport,
   DesignationCandidate,
   NeedsOwnerReason,
   PlanProposal,
+  ProgressReport,
+  TaskEvidence,
   TeamMode,
   TeamPlan,
   TeamRun,
@@ -24,6 +27,7 @@ import type {
   WakeCause,
 } from "../../src/api-types.ts";
 import type { ConversationItem } from "./api.ts";
+import type { ReportedTask } from "./report-view.ts";
 
 // ---- what the engine answers ----
 
@@ -255,6 +259,12 @@ export interface TeamTask {
   approvedRevision: number;
   /** It left the run's project (or the board), so it is no longer one of the run's tasks. */
   moved: boolean;
+  /**
+   * The board and the run's own answer show this task differently now: each is read by itself, and one of them has a
+   * newer claim, proposal or revision. Nothing can be pressed for it until they agree, so the owner never acts on
+   * something they aren't shown. Where they differ, what is here is the run's answer.
+   */
+  settling: boolean;
   dependencies: string[];
   /** The sessions the owner approved to do it and to review it, and the one that holds it now. */
   agent: string | null;
@@ -282,12 +292,21 @@ export type UpdateKind = "progress" | "blocked" | "proposed" | "approved" | "cha
 
 export type RunEvent = "started" | "leader-lost" | "paused" | "plan-proposed" | "plan-edited" | "plan-approved" | "plan-declined" | "plan-stale" | "ended";
 
+/** The report an update came with, and the task as it was written against: what ReportView.tsx draws. */
+export type UpdateReport = { task: ReportedTask } & ({ progress: ProgressReport } | { completion: CompletionReport; evidence: TaskEvidence[] });
+
 /** One line of the one conversation with the leader, oldest first. */
 export type TeamEntry =
+  /** What the engine knows the owner wrote: the run's goal. */
   | { kind: "owner"; id: string; at: number; text: string }
+  /**
+   * What else was written to the leader in its own conversation. A client's log can hold another agent's message in the
+   * same shape as the owner's typing, and the engine keeps no record of who sent it: so it names no author.
+   */
+  | { kind: "to-leader"; id: string; at: number; text: string }
   /** The leader's own words. Agent-reported. */
   | { kind: "leader-said"; id: string; at: number; session: string; text: string }
-  /** A worker's or reviewer's report. `summary` is its report summary; `original` the text it came with. Agent-reported. */
+  /** A worker's or reviewer's report. `summary` is its report summary; `original` the text it came with; `report` the whole of it. Agent-reported. */
   | {
       kind: "update";
       id: string;
@@ -298,6 +317,7 @@ export type TeamEntry =
       workstream: string | null;
       summary: string | null;
       original: string | null;
+      report: UpdateReport | null;
     }
   /** The owner named another leader. What came before stays in the conversation. `to`: null when that is no longer kept. */
   | { kind: "leader-changed"; id: string; at: number; to: string | null }
@@ -376,6 +396,8 @@ export interface TeamPageData {
   unsent: TeamWakesAnswer["unsent"];
   /** The last turn of each of the run's sessions since it began. Null from an engine that doesn't answer it. */
   turns: TurnRecord[] | null;
+  /** Every turn of the run's sessions that didn't finish: the newest, and how many more there are. Null likewise. */
+  unfinished: TeamRunRecord["unfinished"] | null;
   /** Whether agent messaging is on. While it is off no wake-up is sent. Null when it couldn't be read. */
   messaging: boolean | null;
   /** Agents this run uses (or, with none open, could) whose deliveries billing would refuse now, with why. */

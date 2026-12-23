@@ -30,11 +30,14 @@ import {
 import type { Db } from "./db.ts";
 import type { DeliveryRequest, Limiter, LimitRefusal } from "./messaging/limiters.ts";
 import { AuditLog } from "./messaging/audit.ts";
-import { lastTurn } from "./turn-records.ts";
+import { lastTurn, unfinishedTurns } from "./turn-records.ts";
 import { ClaimError } from "./working-errors.ts";
 
 /** The most turns a run's limit can be set to. A bound on the setting, not a default. */
 export const TURN_LIMIT_MAX = 1000;
+
+/** The most turns that didn't finish listed of one run in one answer. The rest are counted. */
+const UNFINISHED_SHOWN = 20;
 
 /**
  * The action a designation must grant to lead a run: proposing its plan. A leader appointed before Team existed
@@ -635,6 +638,7 @@ export class TeamRuns {
         const turn = lastTurn(this.db, session);
         return turn && (turn.endedAt === null || turn.endedAt >= Number(r.started_at)) ? [turn] : [];
       }),
+      unfinished: unfinishedTurns(this.db, this.everyoneIn(r), Number(r.started_at), Number(r.ended_at ?? this.clock()), UNFINISHED_SHOWN),
     };
   }
 
@@ -667,6 +671,27 @@ export class TeamRuns {
          UNION SELECT c.session FROM work_claims c JOIN team_run_tasks t ON t.task = c.task WHERE t.run = :run AND c.state = 'active'`,
       )
       .all({ leader: r.leader, run: r.id }) as Array<{ session: string | null }>;
+    return rows.flatMap((x) => x.session ?? []);
+  }
+
+  /**
+   * Every session that was in a run at any time: whoever led it, was named to do or to review one of its tasks, was
+   * offered one, held one or took its review. The owner may have replaced it since.
+   */
+  private everyoneIn(r: RunRow): string[] {
+    const rows = this.db
+      .prepare(
+        `WITH tasks AS (SELECT task, agent, reviewer FROM team_run_tasks WHERE run = :run),
+              named AS (SELECT action, detail FROM team_run_events WHERE run = :run)
+         SELECT d.session FROM named n JOIN work_designations d ON d.id = coalesce(json_extract(n.detail, '$.to'), json_extract(n.detail, '$.leader'))
+          WHERE n.action IN ('start', 'set-leader')
+         UNION SELECT json_extract(detail, '$.from') FROM named WHERE action IN ('set-agent', 'set-reviewer')
+         UNION SELECT agent FROM tasks UNION SELECT reviewer FROM tasks
+         UNION SELECT session FROM work_offers WHERE task IN (SELECT task FROM tasks)
+         UNION SELECT session FROM work_claims WHERE task IN (SELECT task FROM tasks)
+         UNION SELECT session FROM work_reviews WHERE task IN (SELECT task FROM tasks)`,
+      )
+      .all({ run: r.id }) as Array<{ session: string | null }>;
     return rows.flatMap((x) => x.session ?? []);
   }
 

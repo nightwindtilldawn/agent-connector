@@ -1,9 +1,25 @@
 // The Team page's data, put together from what the engine answered (web/src/team-source.ts) and what the workbench
 // already holds: the board, the sessions, the owner's placements and the permission requests. One pure function, so
-// every join is tested without a window (test/team-compose.test.ts). It only joins by ids the engine gave. It makes
-// nothing up: what this engine doesn't answer is null, and the page says so.
-import type { Board, BoardTask, DesignationView, LiveState, NoteView, RequestView, ReviewView } from "../../src/api-types.ts";
+// every join is tested without a window (test/team-requests.test.ts, test/team-page-work.test.ts). It only joins by
+// ids the engine gave. It makes nothing up: what this engine doesn't answer is null, and the page says so.
+//
+// The board and the run's answer are read at different moments. What a task's buttons act on (its proposal and
+// verdicts, claim and revision) is taken from the run's answer alone, and while the board shows it otherwise the task
+// is marked `settling`, which takes its buttons away (web/src/team-view.ts, taskActs).
+import type {
+  Board,
+  BoardColumn,
+  BoardTask,
+  DesignationView,
+  LiveState,
+  NoteView,
+  RequestView,
+  ReviewView,
+  TaskEvidence,
+  TeamTaskView,
+} from "../../src/api-types.ts";
 import type { ConversationItem } from "./api.ts";
+import { reportTarget } from "./report-view.ts";
 import { rolesFor } from "./roles-view.ts";
 import { teamShown } from "./team-view.ts";
 import { transcriptFrame } from "./transcriptFrame.ts";
@@ -18,6 +34,7 @@ import type {
   TeamRole,
   TeamSession,
   TeamTask,
+  UpdateReport,
 } from "./team-contract.ts";
 
 /** What the workbench gives the page beside the page's own reads. */
@@ -46,16 +63,56 @@ const countingVerdict = (reviews: readonly ReviewView[]): ReviewView | null =>
 
 const same = (a: readonly string[] | null, b: readonly string[]) => a?.length === b.length && a.every((text, i) => text === b[i]);
 
-/** Each criterion of a task with the worker's latest claim and the latest counting verdict on it. */
-export function criteriaOf(t: BoardTask): TeamCriterion[] {
-  const proposal = t.proposal ?? t.context?.confirmed ?? null;
+/** What a session reported of each criterion in its notes, for the task's revision. */
+function notedOf(t: BoardTask): Map<number, CriterionClaim> {
   const worker = new Map<number, CriterionClaim>();
   // Oldest first, so the newest word on a criterion stands. A report names criteria by position in its own revision:
   // one written against another revision says nothing about these.
   for (const n of [...t.notes].sort((a, b) => a.at - b.at))
     if (n.report?.revision === t.revision) for (const c of n.report.criteria ?? []) worker.set(c.index, c.status);
+  return worker;
+}
+
+/** The run's latest verdict that counts now, by the engine's own word: one given before the owner changed the reviewer doesn't. */
+const standingVerdict = (w: TeamTaskView) => w.reviews.findLast((r) => r.counts) ?? null;
+const pendingOf = (w: TeamTaskView) => (w.proposal?.state === "pending" ? w.proposal : null);
+const claimOf = (w: TeamTaskView) => (w.claim?.state === "active" ? w.claim : null);
+
+/** Whether the board shows a task as the run's answer does, in everything the owner can act on. */
+const agrees = (t: BoardTask, w: TeamTaskView): boolean =>
+  t.revision === w.revision &&
+  t.status === w.status &&
+  (t.claim?.id ?? null) === (claimOf(w)?.id ?? null) &&
+  (t.proposal?.id ?? null) === (pendingOf(w)?.id ?? null);
+
+/** Where a task stands by the run's answer. What it waits on is the board's to say, while nobody holds it. */
+function columnOf(t: BoardTask | undefined, w: TeamTaskView): BoardColumn {
+  if (w.status !== "open") return w.status as BoardColumn;
+  const claim = claimOf(w);
+  if (claim) return claim.progress as BoardColumn;
+  return t && t.status === "open" && !t.claim ? t.column : "ready";
+}
+
+/** Each criterion of a run's task with the worker's claim and the finding of the verdict that counts, by the run's answer. */
+function rubricOf(t: BoardTask | undefined, w: TeamTaskView): TeamCriterion[] {
+  const noted = t && agrees(t, w) ? notedOf(t) : new Map<number, CriterionClaim>();
   // Confirming a proposal makes the task's next revision, so a confirmed one is about these criteria when the ones it
-  // was made against read the same.
+  // was made against read the same. Any other that isn't pending is an earlier attempt.
+  const texts = w.rubric.map((r) => r.criterion);
+  const current = pendingOf(w) ? w.proposal?.revision === w.revision : w.status === "done" && same(t?.context?.confirmed?.snapshot ?? null, texts);
+  const verdict = current ? standingVerdict(w) : null;
+  return w.rubric.map((r, i) => {
+    let reviewer: CriterionFinding | null = null;
+    if (verdict && r.findings.some((f) => f.review === verdict.id && f.blocking)) reviewer = "not-met";
+    else if (verdict?.verdict === "approved") reviewer = "approved";
+    return { text: r.criterion, worker: (current ? r.reported?.status : null) ?? noted.get(i) ?? null, reviewer };
+  });
+}
+
+/** The same from the board alone, for an engine that doesn't say where a run's tasks stand. */
+export function criteriaOf(t: BoardTask): TeamCriterion[] {
+  const proposal = t.proposal ?? t.context?.confirmed ?? null;
+  const worker = notedOf(t);
   const current = !!proposal && (t.proposal ? proposal.revision === t.revision : same(t.context?.confirmed?.snapshot ?? null, t.acceptance));
   if (current) for (const c of proposal.report?.criteria ?? []) worker.set(c.index, c.status);
   const verdict = current ? countingVerdict(proposal.reviews)?.review : null;
@@ -72,8 +129,10 @@ const framed = (text: string) => transcriptFrame(text) !== null || text.trimStar
 
 /**
  * What was said in a leader's own conversation while it led the run, from `since` until `until` (null: it still
- * leads): the owner's messages, and the last thing the leader said in each turn. What it said between tool calls, its
- * tool calls, and what Agent Connector put there are left out: the leader's conversation has them all.
+ * leads): what was written to it, and the last thing the leader said in each turn. A log doesn't say who wrote to it:
+ * a client can hold another agent's message as plain text (test/fixtures/peer-plan.ts), as it holds the owner's. What
+ * it said between tool calls, its tool calls, and what Agent Connector put there are left out: the leader's
+ * conversation has them all.
  */
 export function leaderTalk(items: readonly ConversationItem[], session: string, since: number, until: number | null): TeamEntry[] {
   const out: TeamEntry[] = [];
@@ -86,13 +145,16 @@ export function leaderTalk(items: readonly ConversationItem[], session: string, 
     if (item.at === undefined || item.at < since || (until !== null && item.at >= until) || !item.text?.trim()) continue;
     if (item.role === "user") {
       close();
-      if (!framed(item.text)) out.push({ kind: "owner", id: `talk:${session}:${item.id}`, at: item.at, text: item.text });
+      if (!framed(item.text)) out.push({ kind: "to-leader", id: `talk:${session}:${item.id}`, at: item.at, text: item.text });
     } else if (item.role === "assistant" && !item.tool && !item.planEvent)
       last = { kind: "leader-said", id: `talk:${session}:${item.id}`, at: item.at, session, text: item.text };
   }
   close();
   return out;
 }
+
+/** Evidence a proposal came with and no report: each link on a line. */
+const linksOf = (evidence: readonly TaskEvidence[]): string | null => evidence.map((e) => `${e.label}: ${e.ref}`).join("\n") || null;
 
 /** What the holders and reviewers of one task sent, as updates. */
 function updatesOf(t: BoardTask, workstream: string | null, since: number): TeamEntry[] {
@@ -104,15 +166,17 @@ function updatesOf(t: BoardTask, workstream: string | null, since: number): Team
     did: Extract<TeamEntry, { kind: "update" }>["did"],
     summary: string | null,
     original: string | null,
+    report: UpdateReport | null = null,
   ) => {
-    if (at >= since) out.push({ kind: "update", id, at, session, did, task: t.id, workstream, summary, original });
+    if (at >= since) out.push({ kind: "update", id, at, session, did, task: t.id, workstream, summary, original, report });
   };
   // The board keeps the reason of the block that stands now with the claim, not with its note. A note with no words and
   // no report says nothing: a completion proposal leaves one, and the proposal is its own update.
   const note = (n: NoteView, session: string, blocker: string | null) => {
     const blocked = n.progress === "blocked";
     const text = n.text ?? (blocked ? blocker : null);
-    if (blocked || text || n.report) add(`note:${n.seq}`, n.at, session, blocked ? "blocked" : "progress", n.report?.summary ?? null, text);
+    const report = n.report ? { task: reportTarget(t, n.report.revision), progress: n.report } : null;
+    if (blocked || text || report) add(`note:${n.seq}`, n.at, session, blocked ? "blocked" : "progress", n.report?.summary ?? null, text, report);
   };
   if (t.claim) {
     const { holder, blocker } = t.claim;
@@ -122,7 +186,12 @@ function updatesOf(t: BoardTask, workstream: string | null, since: number): Team
   for (const c of t.endedClaims) for (const n of c.notes) note(n, c.holder, null);
   const confirmed = t.context?.confirmed ?? null;
   const proposals = [t.proposal && t.claim ? { p: t.proposal, by: t.claim.holder } : null, confirmed ? { p: confirmed, by: confirmed.reportedBy } : null];
-  for (const x of proposals) if (x) add(`proposal:${x.p.id}`, x.p.at, x.by, "proposed", x.p.report?.summary ?? null, x.p.report?.limitations ?? null);
+  for (const x of proposals) {
+    if (!x) continue;
+    const { id, at, report, evidence } = x.p;
+    const shown = report && { task: reportTarget(t, report.revision), completion: report, evidence };
+    add(`proposal:${id}`, at, x.by, "proposed", report?.summary ?? null, report ? null : linksOf(evidence), shown);
+  }
   const reviews = new Map(
     [...t.earlierReviews, ...(t.proposal?.reviews ?? []), ...(confirmed?.reviews ?? []), ...(t.context?.history ?? [])].map((r) => [r.id, r]),
   );
@@ -180,27 +249,58 @@ export function composeTeam(answers: TeamAnswers, context: TeamContext, now = Da
     const placed = context.placed.get(task);
     return answers.workstreams.some((w) => w.id === placed) ? (placed ?? null) : null;
   };
-  // Tasks the engine acts on by the run's rules now. There its mark says whether two reviews disagree with the work:
-  // the reviews themselves still do after the owner has settled it.
-  const ruled = new Set((run?.work ?? []).flatMap((w) => (w.applies ? [w.task] : [])));
+  // Where the engine acts on a task by the run's rules, its mark says whether two reviews disagree with the work: the
+  // reviews themselves still do after the owner has settled it.
+  const works = new Map((run?.work ?? []).map((w) => [w.task, w]));
+  /** What a task's buttons act on, and what the card says of it: one answer's word for all of it. */
+  const standing = (t: BoardTask | undefined, w: TeamTaskView | undefined): Pick<TeamTask, "column" | "holder" | "blocker" | "proposal" | "criteria"> => {
+    if (!w)
+      return {
+        column: t?.column ?? "waiting",
+        holder: t?.claim?.holder ?? null,
+        blocker: t?.claim?.blocker ?? null,
+        proposal: t?.proposal
+          ? {
+              id: t.proposal.id,
+              verdict: countingVerdict(t.proposal.reviews)?.review?.verdict ?? null,
+              confirmable: t.proposal.confirmationNeeds === null,
+            }
+          : null,
+        criteria: t ? criteriaOf(t) : [],
+      };
+    const [claim, proposal] = [claimOf(w), pendingOf(w)];
+    const verdict = standingVerdict(w)?.verdict;
+    return {
+      column: columnOf(t, w),
+      holder: claim?.session ?? null,
+      // Its words are the board's, and only the claim's own.
+      blocker: claim && t?.claim?.id === claim.id ? t.claim.blocker : null,
+      proposal: proposal && {
+        id: proposal.id,
+        verdict: verdict === "approved" || verdict === "changes-requested" ? verdict : null,
+        confirmable: proposal.confirmNeeds === null,
+      },
+      criteria: rubricOf(t, w),
+    };
+  };
   const tasks = (run?.tasks ?? []).map((rt): TeamTask => {
     const t = byId.get(rt.task);
-    const verdict = t?.proposal ? countingVerdict(t.proposal.reviews)?.review?.verdict : undefined;
+    const w = works.get(rt.task);
     const part = board.roleScopes?.tasks.find((p) => p.task === rt.task);
     return {
+      ...standing(t, w),
       id: rt.task,
       key: rt.key,
-      title: t?.title ?? rt.key,
+      title: w?.title ?? t?.title ?? rt.key,
       objective: t?.objective ?? "",
       workstream: streamOf(rt.task),
-      column: t?.column ?? "waiting",
-      revision: t?.revision ?? rt.revision,
+      revision: w?.revision ?? t?.revision ?? rt.revision,
       approvedRevision: rt.revision,
-      moved: !t || t.project !== project,
+      moved: t ? t.project !== project : !w,
+      settling: !!w && !(t && agrees(t, w)),
       dependencies: t?.dependencies ?? [],
       agent: rt.agent,
       reviewer: rt.reviewer,
-      holder: t?.claim?.holder ?? null,
       part: part?.scope ?? null,
       // A role reaches the tasks of its own part and no other, as the engine reads it: one for the whole project
       // doesn't reach a workstream's, and none reaches a part that is suspended or whose folder changed.
@@ -209,10 +309,7 @@ export function composeTeam(answers: TeamAnswers, context: TeamContext, now = Da
           ? null
           : part?.verified !== false && live.some(({ d, scope }) => d.session === rt.reviewer && grants(d, REVIEW) && scope === (part?.scope ?? null)),
       needsOwner: rt.needsOwner,
-      disagreement: rt.needsOwner.includes("disagreement") || (!ruled.has(rt.task) && !!t?.reviewDisagreement),
-      criteria: t ? criteriaOf(t) : [],
-      blocker: t?.claim?.blocker ?? null,
-      proposal: t?.proposal ? { id: t.proposal.id, verdict: verdict ?? null, confirmable: t.proposal.confirmationNeeds === null } : null,
+      disagreement: rt.needsOwner.includes("disagreement") || (!w?.applies && !!t?.reviewDisagreement),
       asks: t ? t.requests.length + t.offers.filter((o) => o.state === "held").length : 0,
     };
   });
@@ -220,7 +317,9 @@ export function composeTeam(answers: TeamAnswers, context: TeamContext, now = Da
   // ---- the conversation ----
   const conversation: TeamEntry[] = [];
   const line = (id: string, at: number, event: Extract<TeamEntry, { kind: "run" }>["event"]) => conversation.push({ kind: "run", id, at, event });
-  const plans = [...(answers.plans?.plans ?? [])].sort((a, b) => a.revision - b.revision);
+  // The plans of the run that is shown, and of no other: approving one creates its tasks in its own run.
+  const planned = answers.plans !== null && answers.plans.run === run?.id ? answers.plans : null;
+  const plans = [...(planned?.plans ?? [])].sort((a, b) => a.revision - b.revision);
   if (run) {
     conversation.push({ kind: "owner", id: "goal", at: run.startedAt, text: run.goal });
     line("started", run.startedAt, "started");
@@ -264,7 +363,7 @@ export function composeTeam(answers: TeamAnswers, context: TeamContext, now = Da
     });
 
   // ---- everyone the page names ----
-  const card = answers.plans?.card ?? null;
+  const card = planned?.card ?? null;
   const known = new Map(context.sessions.map((s) => [s.key, s]));
   const placed = new Map((answers.candidates ?? []).map((c) => [c.session, c]));
   const facts = new Map((card?.sessions ?? []).map((f) => [f.session, f]));
@@ -286,7 +385,16 @@ export function composeTeam(answers: TeamAnswers, context: TeamContext, now = Da
   for (const w of answers.wakes?.wakes ?? []) for (const s of [w.recipient, w.heldBy]) if (s) named.add(s);
   for (const u of answers.wakes?.unsent ?? []) if (u.recipient) named.add(u.recipient);
   for (const w of run?.work ?? [])
-    for (const s of [w.offer?.to, w.claim?.session, ...w.found.map((f) => f.session), ...(w.late ?? []).map((l) => l.session)]) if (s) named.add(s);
+    for (const s of [
+      w.offer?.to,
+      w.claim?.session,
+      w.proposal?.by,
+      ...w.reviews.map((r) => r.reviewer),
+      ...w.found.map((f) => f.session),
+      ...(w.late ?? []).map((l) => l.session),
+    ])
+      if (s) named.add(s);
+  for (const t of run?.unfinished?.turns ?? []) named.add(t.session);
   const inRun = new Set<string>([
     ...(leader && open ? [leader.session] : []),
     ...tasks.flatMap((t) => [t.agent, t.reviewer, t.holder].filter((s): s is string => !!s)),
@@ -336,7 +444,7 @@ export function composeTeam(answers: TeamAnswers, context: TeamContext, now = Da
       archived: w.state === "archived",
       hiddenFromAgents: w.hiddenFromAgents,
     })),
-    needsPlan: answers.plans?.needsPlan ?? false,
+    needsPlan: planned?.needsPlan ?? false,
     plans,
     card,
     tasks,
@@ -352,6 +460,7 @@ export function composeTeam(answers: TeamAnswers, context: TeamContext, now = Da
     unsent: answers.wakes?.unsent ?? [],
     messaging: answers.messaging,
     turns: run ? (run.turns ?? null) : [],
+    unfinished: run ? (run.unfinished ?? null) : { turns: [], more: 0 },
     billingHeld:
       answers.wakes?.billing.flatMap((b) => (b.refuses !== null && agents.has(b.agent) ? [{ agent: b.agent, agentName: b.name, reason: b.refuses }] : [])) ??
       null,

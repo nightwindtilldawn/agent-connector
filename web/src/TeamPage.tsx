@@ -9,7 +9,7 @@ import { Fragment, type ReactNode, type RefObject, useCallback, useEffect, useId
 import { TEAM_DEFAULTS, TEAM_LIMITS } from "../../src/api-types.ts";
 import { composeTeam, type TeamContext } from "./team-compose.ts";
 import type { TeamAction, TeamPageData, TeamTask, TeamWorkstream } from "./team-contract.ts";
-import { act, loadTeam, SAMPLE_ONLY, type TeamLoad, type TeamResult } from "./team-source.ts";
+import { act, loadTeam, SAMPLE_ONLY, sampleState, type TeamLoad, type TeamResult } from "./team-source.ts";
 import {
   absentParts,
   canReassign,
@@ -21,6 +21,7 @@ import {
   criterionSaid,
   describeChange,
   DID,
+  earlierVerdicts,
   type Filter,
   foundLines,
   heldFirst,
@@ -50,6 +51,7 @@ import {
   sessionChoices,
   sessionName,
   sessionOf,
+  SETTLING,
   startLeaders,
   stoppedAs,
   type StreamDraft,
@@ -69,7 +71,8 @@ import {
   workOf,
 } from "./team-view.ts";
 import { confirmationNeed } from "./confirmation.ts";
-import { Said, type Shared, useChoice, Who } from "./TeamParts.tsx";
+import { ReportView } from "./ReportView.tsx";
+import { Said, type Shared, useChoice, useUnsaved, Who } from "./TeamParts.tsx";
 import { type PlanEdit, PlanView } from "./TeamPlan.tsx";
 import {
   Actions,
@@ -130,9 +133,10 @@ function useParts(): [(body: HTMLElement | null) => void, readonly PagePart[]] {
 export function TeamPage({ project, context, changes, hasTask, openTask, openSession, openMessaging }: Props) {
   const [load, show] = useState<TeamLoad>();
   const [filter, setFilter] = useState<Filter>(null);
-  const [tab, setTab] = useState<Tab>("talk");
+  // The plan's edit is the project's own, or the sample's. The page opens on one that isn't saved: it was taken away with it open.
+  const [edit, keepEdit] = useUnsaved<PlanEdit>(`plan:${sampleState() === null ? project.id : "sample"}`);
+  const [tab, setTab] = useState<Tab>(edit ? "plan" : "talk");
   const [openTaskId, setOpenTaskId] = useState<string | null>(null);
-  const [edit, setEdit] = useState<PlanEdit | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [result, setResult] = useState<{ id: string; outcome: TeamResult } | null>(null);
   const [refresh] = useState(() => new EventTarget());
@@ -248,7 +252,7 @@ export function TeamPage({ project, context, changes, hasTask, openTask, openSes
           />
         </div>
         {tab === "talk" && <Conversation data={data} filter={shown} seeTask={seeTask} />}
-        {tab === "plan" && <PlanView {...shared} edit={edit} setEdit={setEdit} />}
+        {tab === "plan" && <PlanView {...shared} edit={edit ?? null} setEdit={(next) => keepEdit(next ?? undefined)} />}
         {tab === "tasks" && <Tasks {...shared} filter={shown} open={openTaskId} openTask={openTask} inPlan={inPlan} />}
         {tab === "talk" && data.leader && (
           <div className="team-reply">
@@ -439,7 +443,7 @@ function WhatLeadersRead(shared: Shared) {
 
 function StreamNote({ stream, send, control, outcome }: Shared & { stream: TeamWorkstream }) {
   // Only what the owner touches here: the rest shows, and stays, as it is stored, whoever changes it meanwhile.
-  const [draft, setDraft] = useState<StreamDraft>({});
+  const [draft = {}, setDraft] = useUnsaved<StreamDraft>(`stream:${stream.id}`);
   const change = describeChange(stream, draft);
   const id = `stream:${stream.id}`;
   return (
@@ -466,7 +470,7 @@ function StreamNote({ stream, send, control, outcome }: Shared & { stream: TeamW
             {...control(id)}
             disabled={control(id).disabled || !change}
             onClick={async () => {
-              if (change && (await send(id, { to: "plans", change }))) setDraft({});
+              if (change && (await send(id, { to: "plans", change }))) setDraft(undefined);
             }}
           >
             Save
@@ -480,7 +484,7 @@ function StreamNote({ stream, send, control, outcome }: Shared & { stream: TeamW
 
 // ---- the conversation ----
 
-function Conversation({ data, filter, seeTask }: { data: TeamPageData; filter: Filter; seeTask: (task: string) => void }) {
+export function Conversation({ data, filter, seeTask }: { data: TeamPageData; filter: Filter; seeTask: (task: string) => void }) {
   const blocks = conversation(data, filter);
   if (!blocks.length) return <EmptyState>No run yet. Start one to give the leader a goal.</EmptyState>;
   return (
@@ -508,9 +512,10 @@ function Conversation({ data, filter, seeTask }: { data: TeamPageData; filter: F
                         </Button>
                       )}
                     </Actions>
-                    {text.original && (
+                    {(text.original || text.report) && (
                       <Disclosure summary={text.more}>
-                        <Said by={sessionName(data, e.session)}>{text.original}</Said>
+                        {text.original && <Said by={sessionName(data, e.session)}>{text.original}</Said>}
+                        {text.report && <ReportView {...text.report} />}
                       </Disclosure>
                     )}
                   </div>
@@ -524,6 +529,13 @@ function Conversation({ data, filter, seeTask }: { data: TeamPageData; filter: F
             <li key={e.id} className="team-line team-line--owner">
               <div className="team-meta">You · {clock(e.at)}</div>
               <p className="team-bubble">{e.text}</p>
+            </li>
+          );
+        if (e.kind === "to-leader")
+          return (
+            <li key={e.id} className="team-line">
+              <div className="team-meta">Message to the leader · {clock(e.at)}</div>
+              <p className="team-agent-text">{e.text}</p>
             </li>
           );
         if (e.kind === "leader-said")
@@ -625,6 +637,9 @@ function TaskRow({ task, open, openTask, inPlan, ...shared }: Shared & TaskLinks
   const turn = lastTurn(data, task);
   const stopped = stoppedAs(data, task);
   const found = foundLines(data, task);
+  const earlier = earlierVerdicts(data, task);
+  // Where its latest work isn't from the session that has it now.
+  const author = workOf(data, task)?.proposal?.by;
   // Its marks as they stand, then what else makes its proposed work the owner's.
   const marks = task.needsOwner.map(needsOwner);
   const reasons = [...marks, ...whyYours(data, task).filter((why) => !marks.includes(why)), ...(stopped ? [stopped.says] : [])];
@@ -651,7 +666,14 @@ function TaskRow({ task, open, openTask, inPlan, ...shared }: Shared & TaskLinks
             · Held by <Who data={data} session={task.holder} />
           </>
         )}
+        {author && author !== (task.holder ?? task.agent) && (
+          <>
+            {" "}
+            · Its latest work is from <Who data={data} session={author} />
+          </>
+        )}
       </p>
+      {earlier && <p className="team-meta">{earlier}</p>}
       {task.objective && <p className="team-agent-text">{task.objective}</p>}
       {task.dependencies.length > 0 && (
         <p className="team-meta">After: {task.dependencies.map((d) => data.tasks.find((x) => x.id === d)?.title ?? "a task outside this run").join(", ")}</p>
@@ -708,6 +730,7 @@ function TaskRow({ task, open, openTask, inPlan, ...shared }: Shared & TaskLinks
           The last turn of <Who data={data} session={task.holder} /> {turnEnding(turn)}.
         </p>
       )}
+      {task.settling && <FieldMessage tone="info">{SETTLING}</FieldMessage>}
       {acts.length > 0 && <TaskActs {...shared} acts={acts} at={`row:${task.id}`} />}
       {canReassign(data, task) && <Named {...shared} task={task} />}
       {inPlan(task.id) && (
@@ -721,7 +744,7 @@ function TaskRow({ task, open, openTask, inPlan, ...shared }: Shared & TaskLinks
   );
 }
 
-/** Who the owner names to do a task and to review it. Naming a session gives it no role and offers it nothing. */
+/** Who the owner names to do a task and to review it. Naming a worker has the engine offer it the task. It gives neither a role. */
 function Named({ data, send, control, outcome, task }: Shared & { task: TeamTask }) {
   // Each choice is over the name that stands: one changed elsewhere meanwhile is shown, and a choice over it is dropped.
   const [agent, setAgent] = useChoice(`agent:${task.agent ?? ""}`);
@@ -772,6 +795,7 @@ function Named({ data, send, control, outcome, task }: Shared & { task: TeamTask
           task: task.id,
           reviewer: s,
         }))}
+        {!held && <p className="team-meta">A worker you name is offered the task once it can start, and claims it at once by accepting.</p>}
         <p className="team-meta">Naming a reviewer gives it no role: a session reviews only with the reviewer's role in this project.</p>
       </div>
     </Disclosure>
@@ -971,6 +995,7 @@ function NeedCard({
       Open in Plan
     </Button>
   );
+  const settling = task.settling && <FieldMessage tone="info">{SETTLING}</FieldMessage>;
   /** What settles this card's reason, of what the owner can do with the task now. The rest is in the task's own row. */
   const acts = (...settles: string[]) => taskActs(data, task).filter((a) => settles.includes(a.act));
   if (need.kind === "blocker")
@@ -992,6 +1017,7 @@ function NeedCard({
         <CardHelp>
           {where} · {changedText(data, task)}
         </CardHelp>
+        {settling}
         <TaskActs {...shared} lead acts={acts("approve-task")} at={need.id}>
           {view}
         </TaskActs>
@@ -1044,6 +1070,7 @@ function NeedCard({
         </ul>
       )}
       {need.kind === "confirm" && needing && <FieldMessage tone="info">{`Confirming needs ${confirmationNeed(needing)}. You can still decline.`}</FieldMessage>}
+      {settling}
       <TaskActs {...shared} lead={!ask} first={ask} acts={acts(...said.settles)} at={need.id}>
         {said.more}
         {view}
@@ -1064,7 +1091,7 @@ function RunStatus({ openMessaging, ...shared }: Shared & { openMessaging: () =>
   const live = runOpen(data);
   // A limit typed for one run, over the limit it had, is never set on another or over a newer one.
   const [limit, setLimit] = useChoice(`${run?.id}:${run?.turnLimit}`);
-  const turns = troubledTurns(data);
+  const { turns, more } = troubledTurns(data);
   const wakes = wakeRows(data);
   const absent = absentParts(data);
   const wanted = limit === null ? (run?.turnLimit ?? 0) : Number(limit);
@@ -1134,7 +1161,7 @@ function RunStatus({ openMessaging, ...shared }: Shared & { openMessaging: () =>
         </Disclosure>
       )}
       {turns.length > 0 && (
-        <Disclosure summary="Turns that didn't finish" meta={String(turns.length)} open>
+        <Disclosure summary="Turns that didn't finish" meta={String(turns.length + more)} open>
           <StatusList wrap>
             {turns.map((t) => (
               <StatusItem
@@ -1146,6 +1173,7 @@ function RunStatus({ openMessaging, ...shared }: Shared & { openMessaging: () =>
               />
             ))}
           </StatusList>
+          {more > 0 && <p className="team-meta">{more === 1 ? "1 earlier one isn't listed." : `${more} earlier ones aren't listed.`}</p>}
         </Disclosure>
       )}
       {absent.length > 0 && (
@@ -1164,7 +1192,7 @@ function RunStatus({ openMessaging, ...shared }: Shared & { openMessaging: () =>
 function StartRun({ data, send, control, outcome, openMessaging }: Shared & { openMessaging: () => void }) {
   const off = messagingOff(data);
   const { leaders, why } = startLeaders(data);
-  const [goal, setGoal] = useState("");
+  const [goal = "", setGoal] = useUnsaved<string>(`goal:${data.project}`);
   const [limit, setLimit] = useState(String(TEAM_DEFAULTS.turnLimit));
   const [chosen, choose] = useState("");
   // One the owner chose that can't lead any more isn't swapped for another behind their back.
@@ -1225,7 +1253,7 @@ function StartRun({ data, send, control, outcome, openMessaging }: Shared & { op
                 change: { action: "start", project: data.project, goal: goal.trim(), leader: leader.designation, turnLimit: wanted },
               }))
             )
-              setGoal("");
+              setGoal(undefined);
           }}
         >
           Start run

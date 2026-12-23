@@ -11,7 +11,7 @@ import type { PlanCard as EngineCard, TeamPlans } from "../src/team-plans.ts";
 import type { TeamRuns } from "../src/team-runs.ts";
 import { criteriaOf, composeTeam, leaderTalk, type TeamContext } from "../web/src/team-compose.ts";
 import type { PlanCard, TeamAction, TeamPageData, TeamRunsAnswer } from "../web/src/team-contract.ts";
-import { TEAM_CHOICES, TEAM_SETTING, teamEffects } from "../web/src/project-settings.ts";
+import { CLAIMS_IN_A_RUN, TEAM_CHOICES, TEAM_SETTING, teamEffects } from "../web/src/project-settings.ts";
 import { act, loadTeam, pausedEverywhere } from "../web/src/team-source.ts";
 import { changeTask, draftOf, proposalOf } from "../web/src/team-plan-edit.ts";
 import {
@@ -30,6 +30,8 @@ import {
   troubledTurns,
 } from "../web/src/team-view.ts";
 import { api } from "../web/src/api.ts";
+import { claude } from "../src/agents/claude.ts";
+import { peerPlan } from "./fixtures/peer-plan.ts";
 import { type Player, planTask, ROLE, teamWorld, type TeamWorld } from "./team-page-world.ts";
 import { freePort, WORKBENCH_INSTANCE, WORKBENCH_KEY, wb } from "./workbench-client.ts";
 
@@ -461,9 +463,17 @@ test("what the sessions did is told from the records: reports, a blocker, a revi
       [
         ["progress", "Found the cause.", 2],
         ["changes-requested", "One case fails.", 1],
-        ["proposed", "Added the missing test.", 1],
+        ["proposed", "Added the missing test.", 0],
         ["approved", "Both hold.", 0],
       ],
+    );
+    // What it reported comes whole, with the evidence it points to and the criteria of the revision it was written for.
+    const [first, , proposed] = updates.map((e) => e.report);
+    assert.ok(first && "progress" in first && proposed && "completion" in proposed);
+    assert.deepEqual(first.progress.criteria, [{ index: 0, status: "in-progress" }]);
+    assert.deepEqual(
+      [proposed.completion.limitations, proposed.evidence, proposed.task.acceptance.length],
+      ["Only the newest client was tried.", [{ label: "tests", ref: "reset.test.ts" }], 2],
     );
     world.claims.decideProposal(task("reset").proposal!.id, true);
     data = await page();
@@ -557,8 +567,8 @@ test("a new leader doesn't take the earlier one's words away: each is shown for 
         .flatMap((e) =>
           e.kind === "leader-said"
             ? [`${e.session}: ${e.text}`]
-            : e.kind === "owner" && e.id !== "goal"
-              ? [`you: ${e.text}`]
+            : e.kind === "to-leader"
+              ? [`to it: ${e.text}`]
               : e.kind === "leader-changed"
                 ? [`leader: ${e.to}`]
                 : e.kind === "run" && e.event === "leader-lost"
@@ -567,10 +577,10 @@ test("a new leader doesn't take the earlier one's words away: each is shown for 
         );
     const [lead, docs] = [world.keyOf("lead"), world.keyOf("docs")];
     const handed = [
-      "you: Start with the reset bug.",
+      "to it: Start with the reset bug.",
       `${lead}: The reset bug comes first.`,
       `leader: ${docs}`,
-      "you: Carry on with sign-in.",
+      "to it: Carry on with sign-in.",
       `${docs}: I have the team's work.`,
     ];
     assert.deepEqual(await told(), handed);
@@ -644,16 +654,18 @@ test("a purpose saved here leaves alone what another window hid meanwhile", asyn
   }
 });
 
-test("a turn of the run's sessions that didn't finish is shown", async () => {
+test("a turn of the run's sessions that didn't finish stays shown, after the next good one and after the run", async () => {
   const { world, page, run } = await running("turns");
   try {
     assert.deepEqual((await page()).turns, []);
-    await world.turn("lead", run.startedAt + 1_000, "interrupted");
+    const shown = async () => troubledTurns(await page()).turns.map((t) => [t.session, t.ended]);
+    await world.turn("lead", run.startedAt + 1, "interrupted");
     const data = await page();
-    assert.deepEqual(
-      troubledTurns(data).map((t) => [t.session, t.ended]),
-      [[world.keyOf("lead"), "interrupted"]],
-    );
+    assert.deepEqual(await shown(), [[world.keyOf("lead"), "interrupted"]]);
+    await world.turn("lead", run.startedAt + 2, "finished");
+    assert.deepEqual(await shown(), [[world.keyOf("lead"), "interrupted"]], "the next good turn doesn't take it away");
+    world.runs.stop(run.id);
+    assert.deepEqual(await shown(), [[world.keyOf("lead"), "interrupted"]], "nor does the end of the run");
     assert.ok(!absentParts(data).some((p) => /How each turn/.test(p)), "it is no longer named as missing");
   } finally {
     await world.stop();
@@ -683,7 +695,7 @@ test("Pause all is read by itself, and lifted, whatever any project's Team setti
   }
 });
 
-test("the conversation has the owner's and the leader's own words since the run began, and nobody else's as theirs", async () => {
+test("only the goal is the owner's: what else reached the leader is a message to it, with nobody named as its author", async () => {
   const { world, page, run } = await running("words");
   try {
     world.say("lead", "owner", "Before the run.", run.startedAt - 60_000);
@@ -703,13 +715,23 @@ test("the conversation has the owner's and the leader's own words since the run 
     );
     world.say("lead", "owner", "[Agent Connector · something the engine wrote]\nCheck your tasks.");
     const data = await page();
-    const said = data.conversation.filter((e) => (e.kind === "owner" && e.id !== "goal") || e.kind === "leader-said");
+    const said = data.conversation.filter((e) => e.kind === "owner" || e.kind === "to-leader" || e.kind === "leader-said");
     assert.deepEqual(
       said.map((e) => [e.kind, "text" in e ? e.text : ""]),
       [
-        ["owner", "Please start with the reset bug."],
+        ["owner", "Get login stable."],
+        ["to-leader", "Please start with the reset bug."],
         ["leader-said", "Login comes first."],
       ],
+    );
+    // Claude Code's log gives another agent's message as plain text, as the conversation route answers it: the same
+    // shape as the owner's own typing, so neither is called the owner's.
+    const items = peerPlan().flatMap((line, i) => claude.items!(JSON.parse(line), i));
+    const peer = items.find((i) => i.text === "Check the sample")!;
+    assert.deepEqual([peer.role, items.find((i) => i.text === "Earlier work")!.role], ["user", "user"]);
+    assert.deepEqual(
+      leaderTalk([{ ...peer, at: 5 }], "s", 0, null).map((e) => e.kind),
+      ["to-leader"],
     );
     assert.deepEqual(leaderTalk([{ id: "x", role: "assistant", text: "No time on it." }], "s", 0, null), []);
     // A permission is the run's only when one of its sessions asks for it.
@@ -763,4 +785,7 @@ test("the Team setting says what each change does before it is made", () => {
   for (const team of ["off", "ask", "auto"] as const) assert.ok(TEAM_SETTING[team].says.length > 20);
   assert.match(teamEffects("off", "ask").join(" "), /A run that is open here ends/);
   for (const mode of AGENT_WRITE_MODES) assert.equal(/Agent claims are Off/.test(teamEffects("ask", mode).join(" ")), mode === "off");
+  // Ask says each claim waits for the owner. In a run an accepted offer doesn't, and turning Team on says so first.
+  for (const mode of AGENT_WRITE_MODES) assert.equal(teamEffects("ask", mode).includes(CLAIMS_IN_A_RUN), mode === "ask");
+  assert.match(CLAIMS_IN_A_RUN, /accepts .* claims it at once/);
 });

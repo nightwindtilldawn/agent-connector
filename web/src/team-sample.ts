@@ -57,6 +57,7 @@ const task = (id: string, title: string, workstream: string, extra: Partial<Team
   revision: 1,
   approvedRevision: 1,
   moved: false,
+  settling: false,
   dependencies: [],
   agent: extra.holder ?? null,
   holder: null,
@@ -241,13 +242,14 @@ function workFor(t: TeamTask, open: boolean): TeamTaskView {
     listed: null,
     offer: null,
     claim: t.holder ? { id: `claim-${t.key}`, session: t.holder, state: "active", progress: t.blocker ? "blocked" : "in_progress", basis: "plan-offer" } : null,
-    proposal: t.proposal ? { id: t.proposal.id, state: "pending", revision: t.revision, at: min(-18), confirmNeeds: null } : null,
+    proposal: t.proposal ? { id: t.proposal.id, by: t.holder ?? AUTH, state: "pending", revision: t.revision, at: min(-18), confirmNeeds: null } : null,
     rubric: t.criteria.map((c) => ({
       criterion: c.text,
       reported: c.worker === "met" ? { status: "met", evidence: [], note: null } : null,
       findings: [],
     })),
     reviews: [],
+    sentBack: t.id === "t-retry" ? 2 : 0,
     completed: t.column === "done" ? { by: "rule", at: min(-10) } : null,
     late: null,
     can,
@@ -275,8 +277,33 @@ const conversation: TeamEntry[] = [
     task: "t-reset",
     workstream: "ws-login",
     summary: "Reset email bug fixed. Ready for review.",
-    original:
-      "The reset link expired early because the server compared local time with UTC. I changed the check, added two tests, and all login tests pass. Files changed: reset.ts and reset.test.ts.",
+    original: null,
+    report: {
+      task: {
+        revision: 1,
+        acceptance: [
+          "A reset link works for the full 60 minutes in any time zone.",
+          "An expired link shows a clear message.",
+          "New tests cover both cases, and all login tests pass.",
+        ],
+      },
+      completion: {
+        schema: "report/1",
+        revision: 1,
+        summary: "Reset email bug fixed. Ready for review.",
+        criteria: [
+          { index: 0, status: "met", evidence: [0], note: "The server compared local time with UTC." },
+          { index: 1, status: "met", evidence: [0] },
+          { index: 2, status: "met", evidence: [1] },
+        ],
+        verification: [{ what: "npm test -- login", result: "passed" }],
+        limitations: "Not tried with a real mailbox.",
+      },
+      evidence: [
+        { label: "The check", ref: "reset.ts" },
+        { label: "Tests", ref: "reset.test.ts" },
+      ],
+    },
   },
   {
     kind: "update",
@@ -289,6 +316,7 @@ const conversation: TeamEntry[] = [
     summary: null,
     original:
       "The photo upload screen is done except for taking a new picture.\nThat needs the camera package, and installing it requires approval.\nI stopped there and made no other changes.",
+    report: null,
   },
   {
     kind: "update",
@@ -300,6 +328,7 @@ const conversation: TeamEntry[] = [
     workstream: "ws-docs",
     summary: "Setup guide reviewed. Every step works.",
     original: "I followed the guide from start to finish on a clean computer. Every command matches the current app.",
+    report: null,
   },
   {
     kind: "leader-said",
@@ -427,6 +456,7 @@ function base(): TeamPageData {
     unsent: [],
     messaging: true,
     turns: structuredClone(turns),
+    unfinished: { turns: structuredClone(turns.filter((t) => t.ended === "interrupted")), more: 0 },
     loops: [],
     moreLoops: false,
     permissions: [{ id: "permission-camera", session: MOBILE, title: "Bash" }],
@@ -447,6 +477,7 @@ function quiet(data: TeamPageData): TeamPageData {
   data.permissions = [];
   data.wakes = [];
   data.turns = [];
+  data.unfinished = { turns: [], more: 0 };
   data.sessions = data.sessions.map((s) => ({ ...s, working: false }));
   return data;
 }
@@ -464,7 +495,19 @@ function inState(state: SampleState): TeamPageData {
     case "run":
       return data;
     case "no-run":
-      return { ...data, run: null, runScope: null, plans: [], card: null, tasks: [], conversation: [], wakes: [], turns: [], permissions: [] };
+      return {
+        ...data,
+        run: null,
+        runScope: null,
+        plans: [],
+        card: null,
+        tasks: [],
+        conversation: [],
+        wakes: [],
+        turns: [],
+        unfinished: { turns: [], more: 0 },
+        permissions: [],
+      };
     case "no-leader":
       return {
         ...data,

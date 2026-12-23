@@ -1596,6 +1596,11 @@ export interface TeamRunRecord {
    * sessions named to do and to review its tasks, and those that hold one now. Empty for a run that has ended.
    */
   turns: TurnRecord[];
+  /**
+   * The turns during the run that neither finished nor were stopped, of every session that was ever in it (one the
+   * owner replaced since too), also once the run has ended: the newest, newest first, and how many more there are.
+   */
+  unfinished: { turns: TurnRecord[]; more: number };
 }
 
 /**
@@ -1690,15 +1695,21 @@ export interface TeamTaskView {
   offer: { id: string; to: string; state: OfferState; reason: string | null; expiresAt: number | null } | null;
   /** The live claim, or else the latest one. */
   claim: { id: string; session: string; state: string; progress: string; basis: string } | null;
-  /** The pending proposal, or else the latest. `confirmNeeds`: what the owner's own confirmation still needs, or null. */
-  proposal: { id: string; state: string; revision: number; at: number; confirmNeeds: string | null } | null;
+  /**
+   * The pending proposal, or else the latest. `by`: the session that made it, which may not be the one that holds the
+   * task now. `confirmNeeds`: what the owner's own confirmation still needs, or null.
+   */
+  proposal: { id: string; by: string; state: string; revision: number; at: number; confirmNeeds: string | null } | null;
   /** Each acceptance criterion with what the worker reported for it and what reviewers found. */
   rubric: Array<{
     criterion: string;
     reported: { status: "met"; evidence: TaskEvidence[]; note: string | null } | { status: "not-applicable"; reason: string; note: string | null } | null;
-    findings: Array<{ reviewer: string; verdict: string; counts: boolean; blocking: boolean; text: string }>;
+    findings: Array<{ review: string; reviewer: string; verdict: string; counts: boolean; blocking: boolean; text: string }>;
   }>;
+  /** That proposal's verdicts, in the order they were given. `counts`: whether it counts for the run now: one given before the owner changed the reviewer doesn't. */
   reviews: Array<{ id: string; reviewer: string; verdict: string; counts: boolean; at: number }>;
+  /** How many verdicts, over all its proposals, asked for changes at a trust that counts here. */
+  sentBack: number;
   /** Set once the task is done: by the project's rule, or by the owner. */
   completed: { by: "rule" | "owner"; at: number } | null;
   /** Turns recorded after a completion by the rule that began before it, with the files each changed when measured. */

@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { type ProjectWorkSettings, TEAM_MODES, type TeamTaskView, type TeamWake, WAKE_HOLDS, WAKE_REASONS, NEEDS_OWNER_REASONS } from "../src/api-types.ts";
-import type { PlanSessionFacts, TeamEntry, TeamPageData } from "../web/src/team-contract.ts";
+import type { PlanSessionFacts, TeamEntry, TeamPageData, UpdateReport } from "../web/src/team-contract.ts";
 import { SAMPLE_STATES, isSampleState, teamSample } from "../web/src/team-sample.ts";
 import { SAMPLE_ONLY, act, loadTeam, sampleState } from "../web/src/team-source.ts";
 import {
@@ -330,19 +330,26 @@ test("a criterion shows the worker's claim and the reviewer's, in words", () => 
 });
 
 test("an update shows its report summary, or the first lines of the reply, and never a rewritten one", () => {
-  const update = (summary: string | null, original: string | null) =>
-    updateText({ kind: "update", id: "u", at: 1, session: "s", did: "progress", task: null, workstream: null, summary, original });
-  const more = "Full note";
-  assert.deepEqual(update("Fixed. Ready for review.", "The long reply."), { summary: "Fixed. Ready for review.", original: "The long reply.", more });
+  const entry = { kind: "update" as const, id: "u", at: 1, session: "s", did: "progress" as const, task: null, workstream: null };
+  const update = (summary: string | null, original: string | null, report: UpdateReport | null = null) => updateText({ ...entry, summary, original, report });
+  const [more, report] = ["Full note", null];
+  assert.deepEqual(update("Fixed. Ready for review.", "The long reply."), { summary: "Fixed. Ready for review.", original: "The long reply.", report, more });
   // No summary: the reply's own first two lines, joined, and the whole reply on request.
   assert.deepEqual(update(null, "Line one.\n\n  Line two.  \nLine three."), {
     summary: "Line one. Line two.",
     original: "Line one.\n\n  Line two.  \nLine three.",
+    report,
     more,
   });
   // Nothing more to open when the original says the same.
-  assert.deepEqual(update(null, "One line."), { summary: "One line.", original: null, more });
-  assert.deepEqual(update(null, null), { summary: "It wrote nothing with it.", original: null, more });
+  assert.deepEqual(update(null, "One line."), { summary: "One line.", original: null, report, more });
+  assert.deepEqual(update(null, null), { summary: "It wrote nothing with it.", original: null, report, more });
+  // A report is there to open when it says more than the summary that is shown already.
+  const task = { revision: 1, acceptance: ["It works."] };
+  const progress = { schema: "report/1" as const, revision: 1, summary: "Halfway." };
+  assert.deepEqual(update("Halfway.", null, { task, progress }), { summary: "Halfway.", original: null, report, more });
+  const next = { task, progress: { ...progress, next: "Write the tests." } };
+  assert.deepEqual(update("Halfway.", null, next), { summary: "Halfway.", original: null, report: next, more: "Full report" });
   const long = firstLines(`${"word ".repeat(100)}end`);
   assert.ok(long.length <= 241 && long.endsWith("…") && !long.includes("  "), "a long first line is cut at a word");
   assert.equal(firstLines("x".repeat(500)).length, 241);
@@ -358,9 +365,9 @@ test("one conversation: updates gathered, a filter over the same lines, and the 
   assert.deepEqual(shape("ws-login"), ["owner:c1", "run:c2", "leader-changed:c3", "leader-said:c4", "run:c5", "updates:c6", "leader-said:c9"]);
   // Out-of-order entries are shown oldest first, and updates apart in time by another line stay apart.
   const mixed: TeamEntry[] = [
-    { kind: "update", id: "b", at: 30, session: "s", did: "progress", task: null, workstream: null, summary: "b", original: null },
+    { kind: "update", id: "b", at: 30, session: "s", did: "progress", task: null, workstream: null, summary: "b", original: null, report: null },
     { kind: "owner", id: "o", at: 20, text: "go on" },
-    { kind: "update", id: "a", at: 10, session: "s", did: "progress", task: null, workstream: null, summary: "a", original: null },
+    { kind: "update", id: "a", at: 10, session: "s", did: "progress", task: null, workstream: null, summary: "a", original: null, report: null },
   ];
   const page: TeamPageData = { ...data, conversation: mixed };
   assert.deepEqual(
@@ -368,7 +375,7 @@ test("one conversation: updates gathered, a filter over the same lines, and the 
     ["a", "o", "b"],
   );
   assert.deepEqual(
-    troubledTurns(data).map((t) => [t.id, t.ended]),
+    troubledTurns(data).turns.map((t) => [t.id, t.ended]),
     [[41, "interrupted"]],
     "an open turn is not a troubled one",
   );
@@ -430,11 +437,11 @@ test("a plan's card says whom it names, what is known of them, and only what app
 test("what this engine doesn't report is named once, and nothing stands in for it", () => {
   const data = teamSample("run");
   assert.deepEqual(absentParts(data), []);
-  const real = { ...data, wakes: null, taskStates: null, turns: null, billingHeld: null };
+  const real = { ...data, wakes: null, taskStates: null, turns: null, unfinished: null, billingHeld: null };
   assert.equal(absentParts(real).length, 4);
   assert.match(absentParts(real)[0], /Wake-ups\. Agent Connector starts no session's turn by itself/);
   assert.doesNotMatch(absentParts(real).join(" "), /counts no turns/, "agents' messages are counted whether or not anything is woken");
-  assert.deepEqual([wakeRows(real), troubledTurns(real)], [[], []]);
+  assert.deepEqual([wakeRows(real), troubledTurns(real)], [[], { turns: [], more: 0 }]);
   assert.ok(!needs(real, null).some((n) => n.kind === "wake"));
   // Without a wake-up, the owner is told to ask for the plan; with them, that the engine does.
   const waiting = { ...real, needsPlan: true, card: null };
