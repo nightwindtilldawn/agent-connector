@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { setTimeout as wait } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { makeScratch } from "../experiments/grok-acp/client-scratch.mjs";
+import { makeScratch, runClient } from "../experiments/grok-acp/client-scratch.mjs";
 import { openDb } from "../src/db.ts";
 import { conversationMaxAge, releaseQualified, trialConfig, trialMaxAge } from "../src/grok-native-policy.ts";
 import { catalogAt, catalogPath, enabledConversations, nativeReleases } from "../src/native-releases.ts";
@@ -58,8 +58,8 @@ function setup(t: TestContext, account = "auth0|user_SYNTHETIC") {
     GROK_HOME: join(root, "ordinary"),
     AC_GROK_SETUP_REHEARSAL: "1",
   };
-  const run = (args: string[], answers: string[] = [], patch: Record<string, string> = {}) =>
-    spawnSync(process.execPath, [tool, ...args], { encoding: "utf8", env: { ...env, ...patch }, input: answers.join("\n") + "\n", windowsHide: true });
+  const run = (args: string[], answers: string[] = [], patch: Record<string, string> = {}, cwd?: string) =>
+    spawnSync(process.execPath, [tool, ...args], { encoding: "utf8", env: { ...env, ...patch }, input: answers.join("\n") + "\n", windowsHide: true, cwd });
   const qualified = () => {
     const db = openDb(join(data, "ledger.db"));
     try {
@@ -129,7 +129,8 @@ test("what the setup tool records says what supports each operation and what thi
   const model = "grok-" + "x".repeat(35);
   const review = f.run(["review"], ["", "yes", model, "pass", "pass", "pass", "peers", "RECORD"]);
   assert.equal(review.status, 0, review.stdout + review.stderr);
-  assert.ok(review.stdout.includes("No exchange has been made with " + model + "."));
+  assert.ok(review.stdout.includes("That exchange did not use " + model + "."));
+  assert.equal(review.stdout.includes("No exchange has been made"), false);
   assert.match(review.stdout, /TO BE RECORDED AS A REHEARSAL/);
   // The review says what it is, and does not describe the earlier exchange's account as this one.
   assert.match(review.stdout, /This review is offline only\. It does not check whether sessions have run or charges were made/);
@@ -302,7 +303,7 @@ test("an import that ends with an error stops the rest and must be reconciled fi
   assert.equal(review.stdout.includes("collaboration: recorded"), false);
   // The case is real: coding's decisions were recorded although the command failed. Collaboration's were never sent.
   assert.deepEqual(f.qualified().modes, ["owner", "coding"]);
-  const marker = JSON.parse(readFileSync(join(f.sessions, "review-unreconciled.json"), "utf8"));
+  const marker = JSON.parse(readFileSync(join(f.sessions, "rehearsal-unreconciled.json"), "utf8"));
   assert.equal(marker.uncertain, "coding");
   assert.deepEqual(marker.notAttempted, ["collaboration"]);
   assert.match(f.run(["check"]).stdout, /an earlier review's import ended with an error/);
@@ -313,8 +314,57 @@ test("an import that ends with an error stops the rest and must be reconciled fi
   assert.equal(blocked.status, 1);
   assert.match(blocked.stderr, /may or may not be recorded.*add --reconciled/s);
   assert.deepEqual(f.qualified().modes, ["owner", "coding"]);
+  // A sitting that stops before RECORD leaves the warning in place, also with --reconciled.
+  assert.equal(f.run(["review", "collaboration", "--reconciled"], [...start, "pass", "peers", "no"]).status, 1);
+  assert.equal(existsSync(join(f.sessions, "rehearsal-unreconciled.json")), true);
   const resumed = f.run(["review", "collaboration", "--reconciled"], [...start, "pass", "peers", "RECORD"]);
   assert.equal(resumed.status, 0, resumed.stdout + resumed.stderr);
   assert.deepEqual(f.qualified().modes, ["owner", "coding", "collaboration"]);
-  assert.equal(existsSync(join(f.sessions, "review-unreconciled.json")), false);
+  assert.equal(existsSync(join(f.sessions, "rehearsal-unreconciled.json")), false);
+});
+
+test("a rehearsal never removes the owner's warning about an unfinished import", windows, (t) => {
+  // An invented account the rehearsal refuses, and an owner's marker left by an earlier review.
+  const other = setup(t, "auth0|user_OTHER");
+  const marker = join(other.sessions, "review-unreconciled.json");
+  writeFileSync(marker, JSON.stringify({ uncertain: "coding" }));
+  const refused = other.run(["review", "--reconciled"], [...start, "pass", "pass", "pass", "peers", "RECORD"]);
+  assert.equal(refused.status, 1);
+  assert.match(refused.stderr, /only with the invented account/);
+  assert.equal(readFileSync(marker, "utf8"), JSON.stringify({ uncertain: "coding" }));
+  // A rehearsal that records does not touch it either.
+  const f = setup(t);
+  const owners = join(f.sessions, "review-unreconciled.json");
+  writeFileSync(owners, JSON.stringify({ uncertain: "owner" }));
+  const review = f.run(["review", "owner", "--reconciled"], [...start, "pass", "RECORD"]);
+  assert.equal(review.status, 0, review.stdout + review.stderr);
+  assert.equal(readFileSync(owners, "utf8"), JSON.stringify({ uncertain: "owner" }));
+  assert.deepEqual(f.qualified().modes, ["owner"]);
+});
+
+test("the client is named once by its full path, and a failed start still clears its temporary folder", windows, async (t) => {
+  const f = setup(t);
+  // A relative name, given from the folder that holds the stand-in. The tool works in other folders.
+  const check = f.run(["check", "--client", "grok.exe"], [], {}, f.root);
+  assert.equal(check.status, 0, check.stderr);
+  assert.ok(check.stdout.includes("Client:     " + f.client + "  (REHEARSAL"), check.stdout);
+  const review = f.run(["review", "owner", "--client", "grok.exe"], [...start, "pass", "RECORD"], {}, f.root);
+  assert.equal(review.status, 0, review.stdout + review.stderr);
+  // What was measured and recorded is the full path, not the name as typed.
+  assert.equal(f.qualified().releases[0].installation, f.client);
+  assert.equal(f.reports()[0].release.installation, f.client);
+  // The same name from another folder is another file: it is not found there.
+  assert.match(f.run(["check", "--client", "grok.exe"], [], {}, f.sessions).stderr, /missing or is not build/);
+
+  // The one function that starts the client refuses a relative path and starts the full path from any folder.
+  assert.throws(() => runClient("grok.exe", [], {}), /must be absolute/);
+  const elsewhere = makeScratch(f.sessions);
+  const ran = await runClient(process.execPath, ["--version"], { cwd: elsewhere.path, stdio: "ignore" });
+  assert.deepEqual(ran, { code: 0 });
+  // A start that fails is reported and the command's folder is still removed.
+  const failed = await runClient(join(f.root, "absent.exe"), ["models"], { cwd: elsewhere.path, stdio: "ignore" });
+  assert.equal(failed.code, null);
+  assert.equal(failed.error.code, "ENOENT");
+  assert.equal(elsewhere.remove(), true);
+  assert.equal(existsSync(elsewhere.path), false);
 });

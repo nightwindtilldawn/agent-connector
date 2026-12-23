@@ -11,14 +11,14 @@
 // record are done by src/native-qualification.ts of this checkout.
 // test/grok-setup.test.ts rehearses check and review with piped answers. A rehearsal never starts the client,
 // works only with the invented account of the offline checks, and labels everything it records as a rehearsal.
-import { spawn, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { connect } from "node:net";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
-import { makeScratch } from "./client-scratch.mjs";
+import { makeScratch, runClient } from "./client-scratch.mjs";
 import { baseEnvironment, loginEnvironment } from "./trial-environment.mjs";
 
 const REPO = resolve(import.meta.dirname, "..", "..");
@@ -43,13 +43,15 @@ const ROOT = join(process.env.LOCALAPPDATA ?? stop("LOCALAPPDATA is not set."), 
 const HOME = join(ROOT, "home");
 const PROFILE = join(HOME, ".grok");
 const WORKSPACE = resolve(flag("--workspace") ?? join(ROOT, "workspace"));
-const CLIENT = flag("--client") ?? process.env.AGENT_CONNECTOR_GROK_ACP_EXE ?? stop("no Grok client is configured (AGENT_CONNECTOR_GROK_ACP_EXE).");
+// Made absolute once, here. This exact path is the one that is checked, measured and started, whatever folder a step works in.
+const CLIENT = resolve(flag("--client") ?? process.env.AGENT_CONNECTOR_GROK_ACP_EXE ?? stop("no Grok client is configured (AGENT_CONNECTOR_GROK_ACP_EXE)."));
 const LOGIN = join(PROFILE, "auth.json");
-// Left by a review whose import ended with an error. The next review waits until the owner has checked what was recorded.
-const UNRECONCILED = join(ROOT, "review-unreconciled.json");
 
 const REHEARSAL_ACCOUNT = "auth0|user_SYNTHETIC";
 const rehearsal = process.env.AC_GROK_SETUP_REHEARSAL === "1";
+// Left by a review whose import ended with an error. The next review waits until the owner has checked what was recorded.
+// A rehearsal has a marker of its own and never reads or removes the owner's.
+const UNRECONCILED = join(ROOT, rehearsal ? "rehearsal-unreconciled.json" : "review-unreconciled.json");
 // A rehearsal uses a stand-in file for the client and therefore never starts it.
 if (rehearsal && mode !== "check" && mode !== "review") stop("a rehearsal never starts the client. Only check and review can be rehearsed.");
 
@@ -99,15 +101,15 @@ if (mode === "login" || mode === "models") {
     env = privateEnvironment(HOME, scratch.path);
     console.log("");
   }
-  const child = spawn(CLIENT, [mode], { cwd: scratch?.path ?? ROOT, env, stdio: "inherit" });
-  child.on("exit", (code) => {
-    const removed = scratch ? scratch.remove() : true;
-    const intact = profileIntact();
-    console.log(intact ? "\nThe sign-in folder still holds exactly the expected settings." : "\nWARNING: the sign-in folder's settings changed. Report this before going on.");
-    if (!removed) console.log("WARNING: the client's temporary folder could not be removed: " + scratch.path + ". Report this before going on.");
-    if (mode === "login" && intact && code === 0) console.log("Next: node experiments/grok-acp/grok-setup.mjs models");
-    process.exit(intact && removed ? (code ?? 1) : 1);
-  });
+  const { code, error } = await runClient(CLIENT, [mode], { cwd: scratch?.path ?? ROOT, env, stdio: "inherit" });
+  // The temporary folder goes whether the client ran, failed or never started.
+  const removed = scratch ? scratch.remove() : true;
+  if (error) console.log("\nThe client could not be started (" + (error.code ?? "error") + "): " + CLIENT);
+  const intact = profileIntact();
+  console.log(intact ? "\nThe sign-in folder still holds exactly the expected settings." : "\nWARNING: the sign-in folder's settings changed. Report this before going on.");
+  if (!removed) console.log("WARNING: the client's temporary folder could not be removed: " + scratch.path + ". Report this before going on.");
+  if (mode === "login" && intact && code === 0) console.log("Next: node experiments/grok-acp/grok-setup.mjs models");
+  process.exit(intact && removed ? (code ?? 1) : 1);
 } else if (mode === "review") {
   await review();
 } else stop("unknown command: " + mode);
@@ -126,7 +128,7 @@ async function review() {
           UNRECONCILED +
           "\nWhen you have checked, quit Agent Connector and add --reconciled to this command.",
       );
-    rmSync(UNRECONCILED);
+    // The marker stays until this sitting is confirmed with RECORD: a review that stops earlier leaves the warning in place.
   }
   // What is recorded for each operation names the offline check that covers it. T = test/grok-workbench-trial.test.ts.
   // Nothing here claims a live run: the review is offline, and each text says so.
@@ -276,7 +278,7 @@ async function review() {
   console.log("  - Every turn can be charged. After a dropped connection the client can send a prompt again.");
   console.log("  - History, not a check of this setup: the supervised exchange of 22 December 2026 ran under another Windows");
   console.log("    account with this client build and grok-4.7, and returned AC_GROK_OK_01.");
-  if (model !== "grok-4.7") console.log("    No exchange has been made with " + model + ".");
+  if (model !== "grok-4.7") console.log("    That exchange did not use " + model + ".");
   console.log("  - This review is offline only. It does not check whether sessions have run or charges were made on this");
   console.log("    setup. Each operation below is recorded with the offline check that covers it and those words.");
 
@@ -319,6 +321,7 @@ async function review() {
   rule();
   console.log("TO BE RECORDED" + (rehearsal ? " AS A REHEARSAL" : "") + ": " + reviews.map((r) => r.kind).join(", ") + "   reviewer: " + reviewer + "   model: " + model);
   if ((await ask("Type RECORD to record these decisions:")) !== "RECORD") stop("not confirmed. Nothing was recorded.");
+  if (existsSync(UNRECONCILED)) rmSync(UNRECONCILED);
   const recorded = [];
   for (const [index, { kind, report }] of reviews.entries()) {
     const file = join(folder, "reviewed-" + kind + ".json");
