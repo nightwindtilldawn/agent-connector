@@ -356,7 +356,14 @@ export class WorkReviews {
    * now. The hierarchy is read from the ledger at this moment, never cached.
    */
   independence(reviewer: Reviewer, task: string): Independence {
-    const holders = this.rows<Reviewer>("SELECT DISTINCT session, integration FROM work_claims WHERE task = ?", task);
+    return this.independenceFrom(reviewer, this.rows<Reviewer>("SELECT DISTINCT session, integration FROM work_claims WHERE task = ?", task));
+  }
+
+  /**
+   * The same reading against a given set of sessions: the ones that held a task, or, for a plan the owner hasn't
+   * approved yet, the session it names to do the work (src/team-plans.ts). One rule, whoever asks.
+   */
+  independenceFrom(reviewer: Reviewer, holders: readonly Reviewer[]): Independence {
     if (holders.some((h) => h.session === reviewer.session)) return "none";
     let unknown = false;
     for (const h of holders) {
@@ -373,7 +380,11 @@ export class WorkReviews {
    * `separation-unknown` when the hierarchy can't answer. Integrations are compared for equality only.
    */
   separate(reviewer: Reviewer, task: string, required: ReviewSeparation): "separation" | "separation-unknown" | null {
-    const found = this.independence(reviewer, task);
+    return this.separationOf(this.independence(reviewer, task), required);
+  }
+
+  /** What those conditions make of one reading of independence, under the separation a project requires. */
+  separationOf(found: Independence, required: ReviewSeparation): "separation" | "separation-unknown" | null {
     if (found === "none") return "separation";
     if (required === "integration" && found === "same-integration") return "separation";
     return found === "unknown" ? "separation-unknown" : null;

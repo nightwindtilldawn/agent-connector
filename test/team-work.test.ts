@@ -145,6 +145,8 @@ function setup(opts: { db?: Db; team?: boolean } = {}) {
     projectOf,
     access: (principal, integration) => access.check(principal, integration).ok,
     sessionNow,
+    review: () => claims.planReview(),
+    offered: () => ({ requiredTrust: "routing" }),
     delegate: (id, scope, at) => claims.delegateWithin(id, scope, at),
     decided: (decision) => claims.planDecided(decision),
     clock,
@@ -226,7 +228,7 @@ function setup(opts: { db?: Db; team?: boolean } = {}) {
     },
     async plan(run: string, tasks: PlanTask[]) {
       const proposal: PlanProposal = { schema: PLAN_SCHEMA, workstream: { create: { name: `Importer ${setups}`, purpose: "" } }, tasks };
-      const answer = await s.call(LEAD, "propose_plan", { plan: proposal });
+      const answer = await s.call(LEAD, "propose_plan", { run, designation: runs.run(run)!.leader, plan: proposal });
       assert.equal(answer.ok, true, JSON.stringify(answer));
       const waiting = plans.waitingFor(run)!;
       // As the owner's route does: how the plan's sessions are listed is read just before the approval.

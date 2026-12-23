@@ -228,7 +228,22 @@ export class WorkingState {
     return inputs;
   }
 
-  private createChecked(inputs: TaskInput[], at: number): TaskRecord[] {
+  /**
+   * Why these tasks couldn't be created together now, or null: the create's own checks, read without writing
+   * anything. For the card of a plan the owner hasn't approved yet (src/team-plans.ts).
+   */
+  createRefusal(raw: unknown[]): string | null {
+    try {
+      this.admit(this.creating(raw));
+      return null;
+    } catch (error) {
+      if (error instanceof TaskError) return error.message;
+      throw error;
+    }
+  }
+
+  /** What a create needs of the board: ids nobody has, room for every task, and dependencies that hold together. */
+  private admit(inputs: TaskInput[]) {
     const stored = new Set((this.db.prepare("SELECT id FROM work_tasks").all() as Array<{ id: string }>).map((r) => r.id));
     for (const t of inputs) if (stored.has(t.id)) throw new TaskError(`Task ${t.id} already exists.`);
     if (stored.size + inputs.length > TASK_LIMITS.tasks) throw new TaskError(`The board holds at most ${TASK_LIMITS.tasks} tasks.`);
@@ -238,6 +253,10 @@ export class WorkingState {
       graph,
       inputs.map((t) => t.id),
     );
+  }
+
+  private createChecked(inputs: TaskInput[], at: number): TaskRecord[] {
+    this.admit(inputs);
     const insert = this.db.prepare("INSERT INTO work_tasks(id, schema, body, revision, created_at, updated_at) VALUES (?, ?, ?, 1, ?, ?)");
     for (const t of inputs) {
       insert.run(t.id, TASK_SCHEMA, bodyOf(t), at, at);
