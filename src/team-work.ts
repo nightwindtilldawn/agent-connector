@@ -111,7 +111,8 @@ export interface TeamWorkHost {
   /** A task's acceptance criteria as a revision of it had them, or null when that isn't known. */
   criteriaAt(task: string, revision: number): string[] | null;
   access(principal: AgentSessionPrincipal, integration: string): boolean;
-  projectOf(workspace: string | null): string | null;
+  /** The project a folder is in now (ClaimDeps.projectNow): null for none, undefined when that couldn't be read. */
+  projectNow(workspace: string | null): string | null | undefined;
   /** Ready: open, every dependency done, no active claim, its scope readable. Refuses otherwise. */
   ready(task: TaskRecord): void;
   /** Whether the task's scope can be read now. */
@@ -714,7 +715,10 @@ export class TeamWork {
       return;
     }
     if (!revoked && now !== null && now !== undefined && "unavailable" in now) return;
-    if (revoked || !now || "unavailable" in now || this.host.projectOf(now.workspace) !== t.project) {
+    const project = revoked || !now || "unavailable" in now ? null : this.host.projectNow(now.workspace);
+    // Neither is a folder whose project can't be read a verdict on the session. It is read again at the next pass.
+    if (project === undefined) return;
+    if (!to || project !== t.project) {
       this.mark(t, "unassignable", at);
       this.toOwner(t, w, "unassignable", at);
       return;
@@ -1269,8 +1273,8 @@ export class TeamWork {
     const findings = new Map<string, Finding>();
     const turns = new Set<number>();
     const windows: Completed["holds"] = [];
-    const find = (key: string, reason: Finding["reason"], why: Finding["why"], session: string | null, files: Finding["files"] = []) => {
-      if (!findings.has(key)) findings.set(key, { key, reason, why, session, files });
+    const find = (key: string, reason: Finding["reason"], why: Finding["why"], session: string | null, files: Finding["files"] = [], around = false) => {
+      if (!findings.has(key)) findings.set(key, { key, reason, why, session, files, ...(around && { around }) });
     };
     for (const folder of this.foldersOf(task)) {
       if (looked.folders.never.has(folder)) find(`folder:${folder}`, "unassessed", "folder-unread", null);
@@ -1319,7 +1323,7 @@ export class TeamWork {
         turns.add(turn.id);
         // What its own measurement can't show: changes from before it was noticed, and files the snapshots leave out
         // (src/team-baselines.ts). A turn nobody could compare with the time before it isn't one that changed nothing.
-        const beside = check?.state === "complete" ? parsed<Array<TeamFinding["files"][number] & { early?: boolean }> | null>(check.files, null) : null;
+        const beside = check?.state === "complete" ? parsed<Array<TeamFinding["files"][number] & { early?: string }> | null>(check.files, null) : null;
         if (!check) find(`baseline:${turn.id}`, "unassessed", "no-baseline", c.session);
         // One finding for one turn, whichever of its two measurements is missing.
         else if (!Array.isArray(beside)) find(`unmeasured:${turn.id}`, "unassessed", "not-measured", c.session);
@@ -1330,13 +1334,18 @@ export class TeamWork {
                 .prepare("SELECT status, files FROM turn_changes WHERE id = ? AND session = ? AND turn_at = ? AND end_at = ?")
                 .get(turn.changesId, c.session, turn.startedAt, turn.endedAt) as { status: string; files: string } | undefined);
         const list = measured && parsed<Array<{ path: string; old?: string; status: string; attributed?: boolean }> | null>(measured.files, null);
-        // The turn's alone, and what somebody else may have changed: before the turn was noticed, or beside it.
-        const [sensitive, anyones] = [new Map<string, TeamFinding["files"][number]>(), new Map<string, TeamFinding["files"][number]>()];
+        // The turn's alone; what changed right before it, and so around it; and what somebody else may have changed.
+        const [sensitive, around, anyones] = [0, 1, 2].map(() => new Map<string, TeamFinding["files"][number]>());
         for (const { path, status, concern, early } of Array.isArray(beside) ? beside : [])
-          (early || measured?.status === "shared" ? anyones : sensitive).set(`${status} ${path}`, { path, status, concern });
+          (measured?.status === "shared" ? anyones : !early ? sensitive : early === "soon" ? around : anyones).set(`${status} ${path}`, {
+            path,
+            status,
+            concern,
+          });
         const decided = () => {
-          for (const name of sensitive.keys()) anyones.delete(name);
+          for (const name of sensitive.keys()) for (const other of [around, anyones]) other.delete(name);
           if (sensitive.size) find(`sensitive:${turn.id}`, "sensitive-change", "files", c.session, [...sensitive.values()].slice(0, FILES_SHOWN));
+          if (around.size) find(`sensitive:${turn.id}:around`, "sensitive-change", "files", c.session, [...around.values()].slice(0, FILES_SHOWN), true);
           if (anyones.size) find(`sensitive:${turn.id}:beside`, "sensitive-change", "files", null, [...anyones.values()].slice(0, FILES_SHOWN));
         };
         if (!measured || !Array.isArray(list)) {

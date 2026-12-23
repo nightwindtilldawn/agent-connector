@@ -240,6 +240,11 @@ test("a file deleted before the engine noticed the turn needs the owner, though 
   assert.deepEqual([measured.status, JSON.parse(measured.files).map((f: { path: string }) => f.path)], ["complete", ["work.txt"]], "as it is measured");
   assert.equal(await s.finish(claim), "open");
   assert.deepEqual(found(s), [["sensitive-change", "files", "D old-1.txt deleted"]]);
+  // It was gone at the first look in the turn, and there right before it: said to be around the turn, not made in it.
+  assert.deepEqual(
+    s.view().found.map((f) => [f.session, f.around]),
+    [[WORKER, true]],
+  );
   await s.stop();
 });
 
@@ -429,6 +434,11 @@ test("a sensitive change is the owner's whoever's turn it was made in, the revie
     await s.poll();
     assert.equal(await s.finish(claim), "open", session);
     assert.deepEqual(named(s), [["sensitive-change", "files", session, "D old-4.txt"]]);
+    assert.equal(
+      s.view().found.some((f) => "around" in f),
+      false,
+      "the turn itself covers it",
+    );
     await s.stop();
   }
 });
@@ -607,6 +617,34 @@ test("with Team off in its project a message waits for nothing: no look, no prom
   assert.equal(s.parts.integrations.beforeHandoff!("test", "worker"), undefined);
   assert.equal(s.parts.integrations.beforeHandoff!("test", "nobody"), undefined, "a session with no known folder");
   assert.equal(existsSync(join(s.dataDir, "snapshots")), false);
+  await s.stop();
+});
+
+test("a moment when the folder's project can't be read is not Team turned off: a turn keeps its baseline, and the completion waits", async (t) => {
+  const s = await setup(folder(t, "ac-team-unplaced-"));
+  const { projects } = s.parts;
+  const placed = projects.projectNow.bind(projects);
+  /** What a locked .git file answers. */
+  const unreadable = (on: boolean) => {
+    projects.projectNow = on ? () => undefined : placed;
+  };
+  const claim = await s.claim();
+  await s.baseline();
+  unreadable(true);
+  s.log(WORKER, "start");
+  await s.poll();
+  unreadable(false);
+  s.write("notes.txt", "more\n");
+  s.log(WORKER, "end");
+  await s.poll();
+  assert.deepEqual(s.checks(), [{ state: "complete", files: "[]" }]);
+  unreadable(true);
+  assert.equal(await s.finish(claim), "open");
+  assert.deepEqual([s.view().waits, s.view().needsOwner, s.view().found], ["folder", [], []]);
+  unreadable(false);
+  s.parts.workClaims.sweep();
+  await s.settled();
+  assert.equal(s.parts.workingState.task(s.view().task)!.status, "done", JSON.stringify(s.view().found));
   await s.stop();
 });
 

@@ -96,8 +96,8 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
     teamOn: (folder) => {
       // With Team off everywhere, no folder is even placed.
       if (!anyTeam.get()) return false;
-      const project = projects.contactPlacement(folder)?.project?.id;
-      return project !== undefined && workClaims.settings(project).team !== "off";
+      const project = projects.projectNow(folder);
+      return project === undefined ? undefined : project !== null && workClaims.settings(project).team !== "off";
     },
     onChange: () => engine.emit("change"),
   });
@@ -173,7 +173,7 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
       createRefusal: (project, name) => workstreams.createRefusal(project, name),
     },
     settings: (project) => workClaims.settings(project),
-    projectOf,
+    projectNow: (workspace) => projects.projectNow(workspace),
     access: (principal, integration) => access.check(principal, integration).ok,
     sessionNow,
     // What the card says of a named session comes from the checks its calls get: the claim's and the review's own rules,
@@ -192,6 +192,7 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
     scopeProject: (folder) => (folder ? (projects.contactPlacement(folder)?.project?.id ?? null) : null),
     access,
     projectOf,
+    projectNow: (workspace) => projects.projectNow(workspace),
     // For the owner's approval of a request, or designation of a session.
     sessionNow,
     // For the owner's picker of sessions to designate: what each integration's session source lists now, as the
@@ -215,6 +216,8 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
     // For a review: whether the reviewer owns, or works for, a session that held the task, as the ledger's session
     // hierarchy records it now. The same record messaging reads (src/messaging/integrations/index.ts).
     related: (a, b) => (sameGrokConversation(a, b) ? "related" : hierarchy(a, b)),
+    // For a plan's card: the grants a session's next call would be decided under. Read when a card is asked for.
+    connections: (session) => grants.held(session),
     team: teamRuns,
     plans: teamPlans,
     teamWork: {
@@ -357,9 +360,9 @@ export function watchTurns({
   teamBaselines,
 }: Pick<EngineParts, "db" | "engine" | "integrations" | "turnLogs" | "workClaims" | "snapshots" | "teamBaselines">) {
   const turnRecords = new TurnRecords(db, {
-    evidence(session) {
+    evidence(session, turnAt) {
       const split = session.indexOf(":");
-      return integrations.get(session.slice(0, split))?.turnEvidence?.(session.slice(split + 1)) ?? "unknown";
+      return integrations.get(session.slice(0, split))?.turnEvidence?.(session.slice(split + 1), turnAt) ?? "unknown";
     },
     report: (error) => logOnce("turns:record", "[turns] couldn't record a turn mark: kept, and tried again", error),
   });

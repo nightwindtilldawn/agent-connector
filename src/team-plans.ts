@@ -68,13 +68,16 @@ function words(value: unknown, field: string, max: number, { line = true, empty 
   const trimmed = value.trim();
   if (!trimmed && !empty) throw invalid(`${field} is required.`);
   if (trimmed.length > max) throw invalid(`${field} is longer than ${max} characters.`);
-  if (line ? hasControl(trimmed) : trimmed.includes("\0")) throw invalid(`${field} must be ${line ? "one line of plain text" : "plain text"}.`);
+  // Not half of a surrogate pair either, as a workstream's name may not (src/workstreams.ts): storage would keep
+  // another text than the owner was shown and approved.
+  if ((line ? hasControl(trimmed) : trimmed.includes("\0")) || !trimmed.isWellFormed())
+    throw invalid(`${field} must be ${line ? "one line of plain text" : "plain text"}.`);
   return trimmed;
 }
 
 function only(value: unknown, field: string, keys: readonly string[]): Record<string, unknown> {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw invalid(`${field} must be an object.`);
-  for (const key of Object.keys(value)) if (!keys.includes(key)) throw invalid(`Unknown field in ${field}: ${key.slice(0, 40)}.`);
+  if (Object.keys(value).some((key) => !keys.includes(key))) throw invalid(`Unknown field in ${field}. It has only: ${keys.join(", ")}.`);
   return value as Record<string, unknown>;
 }
 
@@ -91,6 +94,9 @@ function named(value: unknown, field: string): string | null {
  * A plan as its author wrote it, checked on its own: the schema, one workstream, 1 to 20 tasks with unique keys,
  * 1 to 20 criteria each, dependencies only on other tasks of this plan with no loop, and a limit on every text. It
  * reads nothing from the ledger, so what it refuses says nothing but what is wrong with the text given.
+ *
+ * A refusal names the place ("Task 2: dependency 1") and never what stands there: not a text, a key or a field's
+ * name. Each is the agent's own, and a refusal is stored with the call's request id.
  */
 export function planProposal(raw: unknown): PlanProposal {
   const r = only(raw, "The plan", ["schema", "workstream", "tasks"]);
@@ -99,7 +105,7 @@ export function planProposal(raw: unknown): PlanProposal {
   if ((w.existing === undefined) === (w.create === undefined)) throw invalid("workstream names one existing workstream by id, or one to create, not both.");
   let workstream: PlanProposal["workstream"];
   if (w.existing !== undefined) {
-    if (typeof w.existing !== "string" || !w.existing || w.existing.length > 64 || hasControl(w.existing))
+    if (typeof w.existing !== "string" || !w.existing || w.existing.length > 64 || hasControl(w.existing) || !w.existing.isWellFormed())
       throw invalid("workstream.existing is a workstream's id, as list_tasks shows it.");
     workstream = { existing: w.existing };
   } else {
@@ -127,31 +133,32 @@ export function planProposal(raw: unknown): PlanProposal {
       key: t.key,
       title: words(t.title, `${at}: title`, TASK_LIMITS.title),
       objective: words(t.objective, `${at}: objective`, TASK_LIMITS.objective, { line: false }),
-      acceptance: t.acceptance.map((c) => words(c, `${at}: each acceptance criterion`, TASK_LIMITS.criterion)),
+      acceptance: t.acceptance.map((c, n) => words(c, `${at}: acceptance criterion ${n + 1}`, TASK_LIMITS.criterion)),
       dependencies: dependencies as string[],
       agent: named(t.agent, `${at}: agent`),
       reviewer: named(t.reviewer, `${at}: reviewer`),
       ...(t.ownerOnly === true && { ownerOnly: true as const }),
     };
   });
-  const keys = new Set<string>();
-  for (const t of tasks) {
-    if (keys.has(t.key)) throw invalid(`The key ${t.key} is used twice.`);
-    keys.add(t.key);
+  // Each task by its key, with its position: what a refusal says of it.
+  const places = new Map<string, number>();
+  for (const [i, t] of tasks.entries()) {
+    if (places.has(t.key)) throw invalid(`Task ${i + 1}: key is the same as task ${places.get(t.key)}'s. Each task needs its own.`);
+    places.set(t.key, i + 1);
   }
-  const byKey = new Map(tasks.map((t) => [t.key, t]));
-  for (const t of tasks) {
-    if (new Set(t.dependencies).size !== t.dependencies.length) throw invalid(`Task ${t.key} lists a dependency twice.`);
-    for (const d of t.dependencies) {
-      if (d === t.key) throw invalid(`Task ${t.key} can't depend on itself.`);
-      if (!byKey.has(d)) throw invalid(`Task ${t.key} depends on ${String(d).slice(0, PLAN_KEY_LIMIT)}, which isn't a task of this plan.`);
+  for (const [i, t] of tasks.entries())
+    for (const [n, d] of t.dependencies.entries()) {
+      const at = `Task ${i + 1}: dependency ${n + 1}`;
+      if (t.dependencies.indexOf(d) < n) throw invalid(`${at} is the same as dependency ${t.dependencies.indexOf(d) + 1}.`);
+      if (d === t.key) throw invalid(`${at} is the task itself.`);
+      if (!places.has(d)) throw invalid(`${at} isn't the key of a task of this plan.`);
     }
-  }
   const done = new Set<string>();
   const visit = (key: string, path: string[]) => {
-    if (path.includes(key)) throw invalid(`Dependencies form a loop: ${[...path.slice(path.indexOf(key)), key].join(" → ")}.`);
+    if (path.includes(key))
+      throw invalid(`Dependencies form a loop: ${[...path.slice(path.indexOf(key)), key].map((k) => `task ${places.get(k)}`).join(" → ")}.`);
     if (done.has(key)) return;
-    for (const d of byKey.get(key)!.dependencies) visit(d, [...path, key]);
+    for (const d of tasks[places.get(key)! - 1].dependencies) visit(d, [...path, key]);
     done.add(key);
   };
   for (const t of tasks) visit(t.key, []);
@@ -212,11 +219,32 @@ export function needsPlan(db: Db, run: string): boolean {
   );
 }
 
+/**
+ * Whose words the text of something a plan created is, for the sessions that read it. Approving a plan makes its text
+ * the terms of the work, not the owner's own words: what the agent proposed and the owner approved as it was stays
+ * marked as that agent's. A field the owner wrote instead, before approving or since, isn't named here.
+ */
+export type PlanText<Field extends string> = {
+  /** The session that proposed it. */
+  proposedBy: string;
+  approvedBy: "owner";
+  /** For a task: the acceptance criteria that are the agent's, by position, counted from 0. */
+  acceptance?: number[];
+} & { [F in Field]?: true };
+
 /** A workstream as a run's leader may read it to plan. */
 export interface PlanningWorkstream {
   id: string;
   name: string;
   purpose: string;
+  /** In what a leader reads, for a workstream a plan created: which of these an agent proposed. */
+  fromPlan?: PlanText<"name" | "purpose">;
+}
+
+/** Who proposed an approved plan, and every text it proposed. */
+interface PlanSource {
+  proposedBy: string;
+  texts: ReadonlySet<string>;
 }
 
 /** What a session leading a run reads in list_tasks: the owner's goal, where its plan stands, and what it can name. */
@@ -255,10 +283,18 @@ export interface PlanSessionFacts {
   /** Whether its folder is placed in the run's project now; null when it isn't listed or couldn't be told. */
   inProject: boolean | null;
   accessRevoked: boolean;
-  /** Its identity trust when the ledger last recorded a call of its, or null: none in the time such records are kept (90 days). */
+  /**
+   * The identity trust its next call would be decided at, as far as it can be told: that of the connection it holds
+   * now, or, with none, that of its last call on record. The lowest, where `cannotTell` says it could be one of
+   * several. Null when it has no connection and no call on record in the time such records are kept (90 days).
+   */
   trust: TrustLevel | null;
-  /** When that was: how old the reading is. A call the ledger keeps no record of may have come since. */
+  /** When `trust` was read: when that connection was last checked, or when that call came. */
   trustAt: number | null;
+  /** What `trust` was read from. A `record` is what is known of a call that is over: the next one can come at another. */
+  trustFrom: "connection" | "record" | null;
+  /** In the owner's words: that the connection it holds now is weaker evidence than its last call on record. Else null. */
+  trustNote: string | null;
   /**
    * Its designation to review in the plan's part of the project, by the check review_task makes: one it could use from
    * where it is now, one it holds and couldn't use, one that couldn't be checked now, or none.
@@ -266,7 +302,10 @@ export interface PlanSessionFacts {
   reviewRole: "usable" | "not-usable" | "unknown" | "none";
   /** Whether `reviewRole` is usable. */
   reviewerDesignated: boolean;
-  /** Whether a verdict given at that trust would count under the project's review trust now; null when its trust was never seen. */
+  /**
+   * Whether a verdict given at `trust` would count under the project's review trust now, as review_task says it. Null
+   * when no trust is known, or when its next call could come at another for which the answer differs.
+   */
   verdictWouldCount: boolean | null;
   /**
    * In the owner's words: why it couldn't act on the plan yet. Empty when nothing is known against it. That includes
@@ -275,6 +314,33 @@ export interface PlanSessionFacts {
   cannotActYet: string[];
   /** In the owner's words: what the card couldn't tell of it that would matter. See also the card's `notKnown`. */
   cannotTell: string[];
+}
+
+/** An identity trust a session was seen at, and when. */
+export interface SeenIdentity {
+  trust: TrustLevel;
+  at: number;
+}
+
+export interface SeenIdentities {
+  connections: readonly SeenIdentity[];
+  record: SeenIdentity | null;
+}
+
+/** The identities a call can come at when nothing says which: every check a named session meets asks for one of these. */
+const ANY_TRUST: readonly TrustLevel[] = ["routing", "corroborated"];
+
+/**
+ * The identities a session's next call could be decided at, lowest first, one entry for each. A call is decided by the
+ * connection it comes over, so those it holds now are the answer, and the ledger's record of an earlier call isn't:
+ * unless that call is newer than every check of them, and so came over a connection that is gone. With no connection,
+ * the record is all there is.
+ */
+function identitiesOf({ connections, record }: SeenIdentities): Array<SeenIdentity & { from: "connection" | "record" }> {
+  const found = new Map<TrustLevel, SeenIdentity & { from: "connection" | "record" }>();
+  for (const c of connections) if ((found.get(c.trust)?.at ?? 0) < c.at) found.set(c.trust, { trust: c.trust, at: c.at, from: "connection" });
+  if (record && !found.has(record.trust) && connections.every((c) => record.at > c.at)) found.set(record.trust, { ...record, from: "record" });
+  return [...found.values()].sort((a, b) => (meetsTrust(a.trust, b.trust) ? 1 : -1));
 }
 
 /** What no card can say in advance, in the owner's words: the checks that belong to each call when it is made. */
@@ -287,26 +353,25 @@ export const PLAN_CARD_NOT_KNOWN =
  * grants.
  */
 export interface PlanReviewReadings {
-  /** Each session's identity trust at the latest observation the ledger holds of it, and when. One with none within their retention is left out. */
-  observed(sessions: readonly string[]): Map<string, { trust: TrustLevel; at: number }>;
+  /**
+   * What is known of the identity each session's next call would be decided at: the connections it holds now, each
+   * with when it was last checked, and the latest call the ledger holds of it, if any within the records' retention.
+   */
+  observed(sessions: readonly string[]): Map<string, SeenIdentities>;
   /** Whether a verdict given at that trust counts toward a required review under the project's settings. */
   counts(trust: TrustLevel, settings: ProjectWorkSettings): boolean;
   /**
-   * What claim_task would refuse this session a plan's offer with now, for the claims it has already, or null. Its
-   * requests waiting for the owner and its trust don't matter: accepting a plan's offer makes no request.
+   * What claim_task would refuse this session a plan's offer with now, in a call at that trust, for the claims it has
+   * already, or null. Those that call would end first don't count. Its requests waiting for the owner don't matter:
+   * accepting a plan's offer makes no request.
    */
-  claiming(session: string, settings: ProjectWorkSettings): string | null;
+  claiming(session: string, settings: ProjectWorkSettings, trust: TrustLevel): string | null;
   /**
-   * The session's designation to review tasks in this part of the project, as review_task reads it for a call from the
-   * folder the principal names, which is placed in the project `placed`: usable, held and not usable, or none.
+   * The session's designation to review tasks in this part of the project, as review_task reads it for a call at that
+   * trust from the folder the principal names, which is placed in the project `placed`: usable, held and not usable,
+   * or none.
    */
-  reviewing(
-    principal: AgentSessionPrincipal,
-    trust: TrustLevel | null,
-    placed: string | null,
-    project: string,
-    scope: string,
-  ): "usable" | "not-usable" | "none";
+  reviewing(principal: AgentSessionPrincipal, trust: TrustLevel, placed: string | null, project: string, scope: string): "usable" | "not-usable" | "none";
   /** Why the tasks of a plan written for that folder couldn't be delegated to a workstream of this project now, or null. */
   delegable(project: string, folder: string | null): { code: string; message: string } | null;
   /**
@@ -364,7 +429,12 @@ export interface TeamPlansDeps {
   /** The owner's workstream paths. Without them no plan can be approved. */
   workstreams?: PlanWorkstreams;
   settings: (project: string) => ProjectWorkSettings;
-  projectOf: (workspace: string | null) => string | null;
+  /**
+   * The project a folder is in now (Projects.projectNow), for the card: null when it is in none, undefined when that
+   * couldn't be read. A call from an unreadable folder could be taken for one from no project, or from the project
+   * around it, so the card says neither.
+   */
+  projectNow: (workspace: string | null) => string | null | undefined;
   /** Whether the session's access to Agent Connector holds now. */
   access: (principal: AgentSessionPrincipal, integration: string) => boolean;
   /** A session as its integration sees it now, for the card. Without it every named session reads as "couldn't be told". */
@@ -425,6 +495,9 @@ export class TeamPlans {
   private readonly db: Db;
   private readonly deps: TeamPlansDeps;
   private readonly clock: () => number;
+  /** The approved plans read so far: a decided plan never changes, so each is read once. And what each created, by the task's or workstream's id. */
+  private readonly read = new Set<string>();
+  private readonly created = new Map<string, PlanSource>();
 
   constructor(db: Db, deps: TeamPlansDeps) {
     this.db = db;
@@ -514,9 +587,68 @@ export class TeamPlans {
    * purpose. A leader designated for one workstream reads that one only. Never another project's.
    */
   planning(project: string, scope = ""): PlanningWorkstream[] {
+    const sources = this.sources();
     return this.all<StreamRow>(`${STREAMS} WHERE w.project = ? AND w.state = 'active' ORDER BY w.position, w.id`, project)
       .filter((w) => !w.hidden && (!scope || w.id === scope))
-      .map((w) => ({ id: w.id, name: w.name, purpose: w.purpose ?? "" }));
+      .map((w) => {
+        const workstream = { id: w.id, name: w.name, purpose: w.purpose ?? "" };
+        const source = sources.get(`workstream ${w.id}`);
+        const [name, purpose] = [!!source?.texts.has(w.name), !!source?.texts.has(workstream.purpose)];
+        if (!source || !(name || purpose)) return workstream;
+        return { ...workstream, fromPlan: { proposedBy: source.proposedBy, approvedBy: "owner", ...(name && { name }), ...(purpose && { purpose }) } };
+      });
+  }
+
+  // ---- whose words a plan's text is ----
+
+  /**
+   * Which of each task's text an agent proposed in the approved plan that created it, or null when none is: the task
+   * came from no plan, or the owner has written all of it since. Read from the task as it is now, whatever the
+   * project's Team setting is: turning Team off doesn't make the text the owner's.
+   */
+  taskTexts(): (task: TaskRecord) => PlanText<"title" | "objective"> | null {
+    const sources = this.sources();
+    return (task) => {
+      const source = sources.get(`task ${task.id}`);
+      if (!source) return null;
+      const [title, objective] = [source.texts.has(task.title), source.texts.has(task.objective)];
+      const acceptance = task.acceptance.flatMap((c, i) => (source.texts.has(c) ? [i] : []));
+      if (!title && !objective && !acceptance.length) return null;
+      return {
+        proposedBy: source.proposedBy,
+        approvedBy: "owner",
+        ...(title && { title }),
+        ...(objective && { objective }),
+        ...(acceptance.length > 0 && { acceptance }),
+      };
+    };
+  }
+
+  /**
+   * What approved plans created, each with the plan's source. A plan the owner edited was written from a leader's
+   * revision: the last one before it. A text is the agent's if that revision held it, wherever: an owner who renames
+   * a key or moves a task leaves its words what they were.
+   */
+  private sources(): ReadonlyMap<string, PlanSource> {
+    for (const { id } of this.all<{ id: string }>("SELECT id FROM team_plans WHERE state = 'approved'")) {
+      if (this.read.has(id)) continue;
+      this.read.add(id);
+      const row = this.one<PlanRow>("SELECT * FROM team_plans WHERE id = ?", id) as PlanRow;
+      const from = this.one<PlanRow>(
+        "SELECT * FROM team_plans WHERE run = ? AND revision <= ? AND author = 'session' ORDER BY revision DESC LIMIT 1",
+        row.run,
+        Number(row.revision),
+      );
+      if (!from) continue;
+      const approved = planOf(row);
+      const { proposal } = planOf(from);
+      const texts = proposal.tasks.flatMap((t) => [t.title, t.objective, ...t.acceptance]);
+      if ("create" in proposal.workstream) texts.push(proposal.workstream.create.name, proposal.workstream.create.purpose);
+      const source = { proposedBy: from.author_session as string, texts: new Set(texts.filter((text) => text !== "")) };
+      for (const task of Object.values(approved.tasks ?? {})) this.created.set(`task ${task}`, source);
+      if ("create" in approved.proposal.workstream) this.created.set(`workstream ${approved.workstream}`, source);
+    }
+    return this.created;
   }
 
   // ---- the owner's decisions ----
@@ -800,22 +932,71 @@ export class TeamPlans {
       const listing: SessionListing = read === undefined ? { unavailable: true } : read;
       const listed = listing === null ? "no" : "unavailable" in listing ? "unknown" : "yes";
       const workspace = listing && "workspace" in listing ? listing.workspace : null;
-      const placed = this.deps.projectOf(workspace);
-      const inProject = listed === "yes" ? placed === run.project : null;
+      const placed = this.deps.projectNow(workspace);
+      const inProject = listed === "yes" && placed !== undefined ? placed === run.project : null;
+      const unplaced = listed === "unknown" || placed === undefined;
       const accessRevoked = !this.deps.access(principal, principal.agent);
-      const { trust, at: trustAt } = observed.get(session) ?? { trust: null, at: null };
+      const evidence = observed.get(session) ?? { connections: [], record: null };
+      const seen = identitiesOf(evidence);
+      const { trust, at: trustAt, from: trustFrom } = seen[0] ?? { trust: null, at: null, from: null };
+      const connected = evidence.connections.length > 0;
+      // `likely` is what is known. Without a connection the next call can come at any, whatever the last one came at.
+      const likely = seen.length ? seen.map((i) => i.trust) : ANY_TRUST;
+      const possible = connected ? likely : [...new Set([...likely, ...ANY_TRUST])];
+      /** One answer for every identity known, or `otherwise` where they differ. */
+      const agreed = <T, U>(ask: (trust: TrustLevel) => T, otherwise: U): T | U => {
+        const answers = new Set(likely.map(ask));
+        return answers.size === 1 ? ([...answers][0] as T) : otherwise;
+      };
       const does = proposal.tasks.filter((t) => t.agent === session).map((t) => t.key);
       const reviews = proposal.tasks.filter((t) => t.reviewer === session).map((t) => t.key);
-      const role = review.reviewing({ ...principal, workspace }, trust, placed, run.project, scope);
-      const reviewRole = listed === "unknown" && role !== "none" ? "unknown" : role;
-      const verdictWouldCount = trust === null ? null : review.counts(trust, settings);
+      const role = agreed((t) => review.reviewing({ ...principal, workspace }, t, placed ?? null, run.project, scope), "unknown" as const);
+      const reviewRole = unplaced && role !== "none" ? "unknown" : role;
+      const verdictWouldCount = trust === null ? null : agreed((t) => review.counts(t, settings), null);
       const cannotActYet: string[] = [];
       const cannotTell: string[] = [];
+      /**
+       * A refusal that can depend on the identity a call comes at. At every one it could come at: it couldn't act. At
+       * some: which. That is still said as a reason it couldn't act when it is the one its last call on record came at.
+       */
+      const refusal = (ask: (trust: TrustLevel) => string | null, say: (words: string) => string) => {
+        const refused = possible.flatMap((t) => {
+          const words = ask(t);
+          return words === null ? [] : [{ trust: t, words }];
+        });
+        if (!refused.length) return;
+        const certain = refused.length === possible.length;
+        const last = connected ? undefined : refused.find((r) => r.trust === trust);
+        if (certain && (last || new Set(refused.map((r) => r.words)).size === 1)) cannotActYet.push(`It ${say((last ?? refused[0]).words)}`);
+        else for (const r of refused) (certain || r === last ? cannotActYet : cannotTell).push(`At ${r.trust} identity it ${say(r.words)}`);
+      };
       if (trust === null)
-        cannotTell.push("Agent Connector has no record of a call from it in the last 90 days, so how well its identity is established isn't known.");
+        cannotTell.push(
+          "It isn't connected now, and Agent Connector has no record of a call from it in the last 90 days, so how well its identity is established isn't known.",
+        );
+      else if (!connected)
+        cannotTell.push(
+          `It isn't connected now. This card goes by its last call on record, which came at ${trust} identity. How well its identity is established is checked again when it connects.`,
+        );
+      else if (seen.length > 1) {
+        const said = seen.map((i) => i.trust).join(" and ");
+        const gone = seen.find((i) => i.from === "record");
+        cannotTell.push(
+          gone
+            ? `Its last call on record came at ${gone.trust} identity, later than any connection it holds now was checked. Its next call could come at any of these: ${said}.`
+            : `It is connected more than once, at ${said} identity. Which connection its next call comes over isn't known.`,
+        );
+      }
+      const { record } = evidence;
+      const trustNote =
+        connected && record && seen.every((i) => !meetsTrust(i.trust, record.trust))
+          ? `Its last call on record came at ${record.trust} identity. The connection it holds now is at ${trust} identity, and its next call is decided by that.`
+          : null;
       if (listed === "no") cannotActYet.push("Its agent doesn't list this session now.");
       if (listed === "unknown") cannotActYet.push("Agent Connector couldn't check this session now.");
       if (inProject === false) cannotActYet.push("It isn't in this project now.");
+      if (placed === undefined)
+        cannotTell.push("Its agent lists it, but which project it is in couldn't be read now, so whether it could act here isn't known.");
       if (accessRevoked) cannotActYet.push("Its access to Agent Connector is revoked.");
       for (const [name, act, keys] of [
         ["claim_task", "claim", does],
@@ -825,16 +1006,23 @@ export class TeamPlans {
         const tool = this.deps.offered(principal.agent, name);
         if (!tool)
           cannotActYet.push(`It isn't offered ${name}, so it can't ${act} ${keys.join(", ")}. Which tools a session has is set by how its agent connects.`);
-        else if (trust !== null && !meetsTrust(trust, tool.requiredTrust))
-          cannotActYet.push(`${name} needs ${tool.requiredTrust} identity, and it was last seen at ${trust}.`);
+        else
+          refusal(
+            (t) => (meetsTrust(t, tool.requiredTrust) ? null : tool.requiredTrust),
+            (needed) => `couldn't ${act} ${keys.join(", ")}: ${name} needs ${needed} identity.`,
+          );
       }
-      if (does.length) {
-        const refused = review.claiming(session, settings);
-        if (refused) cannotActYet.push(`It couldn't claim a task now. claim_task would answer: ${refused}`);
-      }
+      if (does.length)
+        refusal(
+          (t) => review.claiming(session, settings, t),
+          (words) => `couldn't claim a task now. claim_task would answer: ${words}`,
+        );
       if (reviews.length) {
         if (reviewRole === "none") cannotActYet.push("It isn't designated to review here. Approving the plan designates nobody.");
-        if (reviewRole === "unknown") cannotTell.push("It is designated to review here. Whether it could use that from where it is now couldn't be checked.");
+        if (reviewRole === "unknown")
+          cannotTell.push(
+            `It is designated to review here. ${unplaced ? "Whether it could use that from where it is now couldn't be checked." : "Whether it could use that depends on the identity its call comes at."}`,
+          );
         // Where it isn't in the project or has no access, that is said above and is the reason.
         if (reviewRole === "not-usable" && inProject && !accessRevoked)
           cannotActYet.push(
@@ -851,6 +1039,8 @@ export class TeamPlans {
         accessRevoked,
         trust,
         trustAt,
+        trustFrom,
+        trustNote,
         reviewRole,
         reviewerDesignated: reviewRole === "usable",
         verdictWouldCount,

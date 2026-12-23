@@ -9,7 +9,7 @@
 // Storage is bounded and swept on a timer, so an abandoned grant doesn't stay
 // until the engine restarts. A relay holds one grant per call context.
 import { randomBytes } from "node:crypto";
-import type { AgentSessionPrincipal } from "./principal.ts";
+import type { AgentSessionPrincipal, TrustLevel } from "./principal.ts";
 import { sessionKey } from "./principal.ts";
 
 export const GRANT_IDLE_MS = 10 * 60_000;
@@ -313,6 +313,17 @@ export class Grants {
         worked,
         verifiedAt: (verified as { at: number }).at,
       }));
+  }
+
+  /**
+   * The connections one session's calls would be decided under now, by the identity each was established at and when
+   * that was last checked: its live grants, for a prediction of such a call (a plan's card, src/team-plans.ts). A
+   * superseded one is included: it still allows whatever it allowed. No use is recorded, and no token leaves.
+   */
+  held(session: string, now = Date.now()): Array<{ trust: TrustLevel; at: number }> {
+    return [...this.byToken.values()]
+      .filter((g) => this.active(g, now) && sessionKey(g.principal) === session)
+      .map((g) => ({ trust: g.principal.trust, at: g.verified?.at ?? g.issuedAt }));
   }
 
   /** Revokes every grant of one session ("<agent>:<id>"); returns how many. */

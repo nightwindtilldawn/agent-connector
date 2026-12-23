@@ -232,10 +232,10 @@ export class TeamRuns {
       id: "team",
       // A direct reply that waits for get_replies starts no turn: its requester's own running turn reads it. If it
       // goes natively later, `claim` reserves then.
-      reserve: (request) => (request.delivers ? this.admit(request, () => request.toProject) : { ok: true }),
-      claim: (request) => this.admit(request, () => request.toProject),
+      reserve: (request) => (request.delivers ? this.admit(request, request.toProject) : { ok: true }),
+      claim: (request) => this.admit(request, request.toProject),
       // The last look runs outside the messenger's transaction: its read and its reservation are one of its own.
-      recheck: (request) => this.tx(() => this.admit(request, () => request.projectNow())),
+      recheck: (request) => this.tx(() => this.admit(request, request.projectNow)),
       settled: (message, outcome, now) => this.settleTurn(message, outcome, now),
     };
   }
@@ -666,14 +666,14 @@ export class TeamRuns {
    * one, or is refused. The owner's own messages are never counted or held. With nothing paused and no run that
    * hasn't ended, nothing is read past two rows, nothing is placed and nothing is written, wherever the recipient is.
    *
-   * `projectOf` answers for the decision with the project messaging's guards read for it, and for the last look with
-   * the project as it is then: never a lookup of this limiter's own.
+   * `projectOf` reads the recipient's project for this decision or this look. Undefined means it couldn't be read,
+   * which is never "no project": with a run open anywhere the delivery can't be counted, or known to be outside
+   * every run, so it is refused for now.
    */
   private admit(request: Pick<DeliveryRequest, "messageId" | "from" | "now">, projectOf: () => string | null | undefined): { ok: true } | LimitRefusal {
     if (request.from.kind === "user") return { ok: true };
     if (this.pausedAll().paused) return { ok: false, forNow: true, reason: TEAM_REFUSALS.pausedAll };
     if (!this.db.prepare("SELECT 1 FROM team_runs WHERE state <> 'ended' LIMIT 1").get()) return { ok: true };
-    // When the project couldn't be read, the delivery can't be counted, or known to be outside every run: it waits.
     const project = projectOf();
     if (project === undefined) return { ok: false, forNow: true, reason: TEAM_REFUSALS.unplaced };
     const run = project ? (this.db.prepare("SELECT * FROM team_runs WHERE project = ? AND state <> 'ended'").get(project) as RunRow | undefined) : undefined;

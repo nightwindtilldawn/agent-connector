@@ -87,12 +87,15 @@ export function readLongLine(read: ReadAt, offset: number, size: number, chunk =
 /**
  * Puts the turn marks of one read in the order they happened: by their own times. A log is written in that order, so
  * this changes nothing in one that is; two writers can leave lines the other way round. Marks of one time keep the
- * log's order, and a mark with no time keeps its place after the one before it.
+ * log's order. A mark with no time stands behind all the marks before it.
  */
 function putInOrder(marks: TurnEvent[]) {
   const times = new Map<TurnEvent, number>();
   let at = Number.NEGATIVE_INFINITY;
-  for (const mark of marks) times.set(mark, (at = mark.at ?? at));
+  for (const mark of marks) {
+    at = Math.max(at, mark.at ?? at);
+    times.set(mark, mark.at ?? at);
+  }
   const time = (mark: TurnEvent) => times.get(mark)!;
   marks.sort((a, b) => (time(a) === time(b) ? 0 : time(a) - time(b)));
 }
@@ -171,7 +174,11 @@ export class Engine extends EventEmitter {
         console.error(`[engine] could not read ${row.path}:`, error);
       }
     }
-    if (away.length) this.noteAway(away);
+    if (away.length)
+      for (const session of this.noteAway(away)) {
+        sessions.add(session);
+        changed++;
+      }
     if (changed) this.emit("change");
     if (sessions.size) this.emit("sessions", [...sessions]);
     return changed;
@@ -180,20 +187,35 @@ export class Engine extends EventEmitter {
   /**
    * Files that were there and aren't: moved (Codex archives a thread's rollout), or deleted. Where the reading of
    * each stopped is kept. One that comes back is looked at then, even if nothing in it changed (see read).
+   *
+   * A session whose log is among them, and still is after everything else was read, may have another copy that
+   * nothing more is written to: then that copy is its log. Returns the sessions that were given one.
    */
-  private noteAway(paths: string[]) {
+  private noteAway(paths: string[]): string[] {
     try {
+      const found: string[] = [];
       this.db.exec("BEGIN");
       try {
         const note = this.db.prepare("UPDATE files SET size = ? WHERE path = ?");
         for (const path of paths) note.run(AWAY, path);
+        const of = this.db.prepare("SELECT key, agent, session_id AS id FROM sessions WHERE file = ?");
+        const give = this.db.prepare("UPDATE sessions SET file = ? WHERE key = ?");
+        for (const path of paths)
+          for (const s of of.all(path) as Array<{ key: string; agent: string; id: string }>) {
+            const other = this.logOf(s.agent, s.id);
+            if (!other) continue;
+            give.run(other, s.key);
+            found.push(s.key);
+          }
         this.db.exec("COMMIT");
+        return found;
       } catch (error) {
         this.db.exec("ROLLBACK");
         throw error;
       }
     } catch (error) {
       console.error("[engine] could not note the files that are gone:", error);
+      return [];
     }
   }
 
@@ -216,6 +238,13 @@ export class Engine extends EventEmitter {
     }
     const seen = new Set<string>();
     const sink = this.sink(agent.id, seen, marks);
+    /** A line said whose log this is, or could have. */
+    let told = false;
+    const { session } = sink;
+    sink.session = (u) => {
+      told = true;
+      session(u);
+    };
     const fd = text ? -1 : openSync(row.path, "r");
     const readAt = readerOf(text, fd);
     let any = false;
@@ -278,9 +307,14 @@ export class Engine extends EventEmitter {
         offset += end + 1;
       }
       // Back where it was: while it was away its session's log was somewhere else, and that file is likely gone now.
-      if (row.size === AWAY) {
-        const head = Buffer.alloc(Math.min(this.chunk, size));
-        if (this.nameLog(agent, row.path, head.subarray(0, readAt(head, 0)), sink)) any = true;
+      // Or nothing in what was read named the session (a line passed over, one with no time), which may have another
+      // copy of its log: this is the one that grows.
+      if (row.size === AWAY || ((any || passed) && !told)) {
+        const named = this.named(agent, row.path, readAt, size);
+        if (named) {
+          sink.session(named);
+          any = true;
+        }
       }
       if (passed) state[PASSED_OVER] = this.reached(row.path);
       putInOrder(marks);
@@ -305,29 +339,70 @@ export class Engine extends EventEmitter {
   }
 
   /**
-   * Says again which session's log a file is, by the file's own first lines. They are given to the agent's parser
-   * afresh, and only that is taken from them: everything else in them was stored when they were first read.
+   * Which session's log a file is, by the file's own first lines. They are given to the agent's parser afresh, and
+   * only that is taken from them: everything else in them was stored when they were first read.
    */
-  private nameLog(agent: Agent, path: string, head: Buffer, sink: Sink): boolean {
-    let named = false;
+  private named(agent: Agent, path: string, readAt: ReadAt, size: number): { sessionId: string; file: string } | undefined {
+    let named: { sessionId: string; file: string } | undefined;
     const only: Sink = {
       session(u) {
-        if (named || !u.file) return;
-        sink.session({ sessionId: u.sessionId, file: u.file });
-        named = true;
+        if (u.file) named ??= { sessionId: u.sessionId, file: u.file };
       },
       event() {},
       turn() {},
     };
     const state = {};
-    for (let start = 0; !named && start < head.length; ) {
-      const nl = head.indexOf(0x0a, start);
-      const end = nl < 0 ? head.length : nl;
-      const value = wholeRecord(head.toString("utf8", start, end).trim());
-      if (value !== undefined) agent.parseLine(value, { path, offset: start, state }, only);
-      start = end + 1;
+    const take = (text: string, offset: number) => {
+      const value = wholeRecord(text.trim());
+      if (value !== undefined) agent.parseLine(value, { path, offset, state }, only);
+    };
+    const buffer = Buffer.alloc(Math.min(this.chunk, size));
+    for (let offset = 0; !named && offset < size; ) {
+      const got = readAt(buffer.subarray(0, Math.min(this.chunk, size - offset)), offset);
+      if (got <= 0) break;
+      const last = buffer.lastIndexOf(0x0a, got - 1);
+      if (last < 0) {
+        const line = readLongLine(readAt, offset, size, this.chunk);
+        if (line.record !== undefined) take(line.record, offset);
+        offset = line.end ?? size;
+        continue;
+      }
+      for (let start = 0; !named && start <= last; ) {
+        const end = buffer.indexOf(0x0a, start);
+        take(buffer.toString("utf8", start, end), offset + start);
+        start = end + 1;
+      }
+      offset += last + 1;
     }
     return named;
+  }
+
+  /**
+   * Another file that is this session's log, by its own first lines: the one written to last. Every client puts the
+   * session's id in its log's path, so only those files are opened.
+   */
+  private logOf(agentId: string, sessionId: string): string | undefined {
+    const agent = this.agents.get(agentId);
+    if (!agent) return undefined;
+    const paths = this.db
+      .prepare("SELECT path FROM files WHERE agent = ? AND size <> ? AND instr(path, ?) > 0 ORDER BY mtime DESC")
+      .all(agentId, AWAY, sessionId) as Array<{ path: string }>;
+    for (const { path } of paths) {
+      try {
+        const size = statOrNull(path)?.size;
+        if (size === undefined) continue;
+        const text = isArchive(path) ? readText(path) : undefined;
+        const fd = text ? -1 : openSync(path, "r");
+        try {
+          if (this.named(agent, path, readerOf(text, fd), text ? text.length : size)?.sessionId === sessionId) return path;
+        } finally {
+          if (fd >= 0) closeSync(fd);
+        }
+      } catch {
+        // It can't be read now: it isn't known to be the session's.
+      }
+    }
+    return undefined;
   }
 
   /**
@@ -380,6 +455,7 @@ export class Engine extends EventEmitter {
     const folder = db.prepare("SELECT cwd FROM sessions WHERE key = ?");
     return {
       turn(mark: TurnMark) {
+        seen.add(keyOf(mark.sessionId)); // also a mark with no time, whose line stores nothing else
         const cwd = (folder.get(`${agent}:${mark.sessionId}`) as { cwd: string | null } | undefined)?.cwd ?? null;
         marks.push({ agent, ...mark, cwd });
       },

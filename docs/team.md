@@ -29,7 +29,7 @@ A turn record is one row for one turn of a session (`turn_records`, migration 39
 
 **A turn is saved when it starts.** The engine keeps it in the ledger, so a restart doesn't lose the turns that were open.
 
-**The rules.** The recorder and the file-change tracker keep one set of rules between them. They are written at the top of `src/turn-records.ts`: one record and one settled measurement per turn, in the folder the turn started in, and nothing unread is ever called read. `test/turn-rules.test.ts` holds both to them over 700 generated histories: marks repeated, reordered and split between reads, ids present and missing, a process dying, a read undone, a line skipped, a ledger that can't be written and a restart, at any point. Its seed is fixed.
+**The rules.** The recorder and the file-change tracker keep one set of rules between them. They are written at the top of `src/turn-records.ts`: one record and one settled measurement per turn, in the folder the turn started in, and nothing unread is ever called read. `test/turn-rules.test.ts` holds both to them over 750 generated histories: marks repeated, reordered and split between reads, ids present and missing, times missing, a turn's end written after the next turn began, a process dying, one that nothing lists, a second copy of the log, a read undone, a line skipped, a ledger that can't be written, a restart, and time with no engine running, at any point. Its seed is fixed.
 
 **Which turn a mark belongs to.** This is decided once, by the recorder, and the tracker is told. Codex names each turn in its log and the DeepSeek Harness numbers them, and that id is used: two ids are two turns, however close, even in the same millisecond, and an end belongs to the turn it names. A Harness number can be used again, so there a turn is its number and its start time: the same two are the same turn, and the number with another start is another turn. Other logs are told by time. Claude Code's prompt id isn't used, because it names a prompt, not a turn: a later turn can carry the same one. Grok gives its id only after a turn has begun, so a start has none. A second start within two seconds of an open turn's start is the same prompt in parts. A start inside a turn already recorded is that turn read again, never a second turn. An end at the very moment the open turn began, when the turn before ended then, is that earlier end read again. The marks of one read are taken in the order they happened, by their own times.
 
@@ -39,22 +39,29 @@ A turn record is one row for one turn of a session (`turn_records`, migration 39
 2. **A new turn in the same session.** If the last turn is still open, it ended by then. The log didn't say how, so the ending is `unknown`.
 3. **The session's process or thread is gone.** With no end in the log, and the log read to its end, the turn is `interrupted`. This needs the runtime's own evidence, seen twice about 20 seconds apart, with the log unmoved in between. The turn ends at the moment that is established, never earlier, so what the session did after its log's last line is still inside the turn. There is no timer: a quiet turn stays open however long it runs.
 
-Evidence that couldn't be had closes nothing. Each agent whose log the engine reads gives what it can:
+Evidence that couldn't be had closes nothing. Each agent whose log the engine reads gives what it can.
+
+For Grok and the DeepSeek Harness the evidence is one process, so it must be the process the turn began in. It counts only when this engine run saw that process running, and the turn began while it was known to run: after it started, and no later than it was last seen alive. A process that was already gone when it was first looked at says nothing of any turn. Neither does one that went before the turn began.
+
 
 | Agent | What shows that a session's process is gone | What stays unknown |
 |---|---|---|
 | Claude Code | Its session registry, with the process it names | |
 | Codex | The thread's lock, with its rollout | |
-| Grok | The process that Grok's list of open sessions names for the session. It is remembered, so it can be asked about after the row goes. | A session this engine run never saw listed, such as a run without a screen or one hosted by another program. A row that is missing proves nothing by itself. A session whose log goes on well after that process was last seen running. |
+| Grok | The process that Grok's list of open sessions names for the session. It is remembered, so it can be asked about after the row goes. | A session this engine run never saw listed, such as a run without a screen or one hosted by another program. A row that is missing proves nothing by itself, and neither does a row a crash left behind. A session whose log goes on well after that process was last seen running. |
 | DeepSeek Harness | The process that Agent Connector's plugin last checked in with for the session. | Any session without the plugin: the Harness keeps no list of its own. A session whose log goes on after the plugin's last word. The plugin's word that a session ended, by itself: it says so too when it is unloaded. |
 
 A process number that Windows gave to a later process counts as gone. A process Windows won't describe is unknown. Muse Code, Antigravity and Grok Bot have no evidence and need none: the engine reads no turn marks of theirs, so they have no turn records.
+
+**A turn whose process can't be told stays open** until its log says how it ended, or the session's next turn starts. For Grok and the Harness that includes a turn whose process went while no engine was running, or before the engine's first look after the turn began (it looks every 20 seconds).
+
+Codex can write the abort of one turn after the next turn began. An end is matched to its turn by id, here and when Codex is asked whether its last turn is still open. So the next turn stays open, and is `interrupted` if its process goes.
 
 A session that is still there, with a turn the log never closed, keeps its record open. An ended record never changes, and a trigger holds the table to that. The ending and the turn's claims are one write.
 
 **No mark is lost to a failed write.** A mark whose record can't be written is kept as the log gave it (`turn_marks_kept`), in the same transaction that moves the log's offset past it. The log is read on. Kept marks are applied in order, before any other mark of their session and at each 20-second pass, and nothing is concluded about a session while it has some. A write that fails for good leaves its turn open, never `interrupted`. If a mark can't even be kept, the engine undoes its read of that log and makes it again on the next pass, as it does for any failed write of its own. So the offset never passes a mark that is neither recorded nor kept. A kept mark is applied as history is: the branch and commit are not read for it.
 
-**A log that moves.** Codex moves a thread's log when the thread is archived, and moves it back when it is restored. The Harness replaces a cold session's log with a compressed copy. The engine always takes the file it is reading as the session's log. When a file that was gone is back, its first lines say again whose log it is, even if nothing in it changed. So a session's log is never left pointing at a file that is no longer there while another one is.
+**A log that moves.** Codex moves a thread's log when the thread is archived, and moves it back when it is restored. The Harness replaces a cold session's log with a compressed copy. The engine always takes the file it is reading as the session's log. When a file that was gone is back, its first lines say again whose log it is, even if nothing in it changed. When the file a session points at goes away and another file of that session is still there, that one becomes its log again, also when nothing new was written to it. A copy that appears and is removed changes nothing in the end. So a session's log is never left pointing at a file that is no longer there while another one is.
 
 **Read to its end** means the engine consumed everything in the log that can hold a mark. The engine takes every line that ends in a newline, and a whole last line that has none yet, because its writer may have stopped before the newline. A line longer than 4 MiB is read piece by piece, with its long texts cut short, so its mark is read and no more than 4 MiB of it is ever held. What it leaves is nothing, or one last line cut short, which holds no mark. The recorder checks that from the file itself. A log isn't read when no log is known for the session, when the file is gone from where it was or changed since the engine's last read, or when anything else is left: a newline, or a whole record at the start of a line.
 
@@ -64,7 +71,7 @@ A session that is still there, with a turn the log never closed, keeps its recor
 
 **One session doesn't hold up the others.** Each open turn is looked at on its own. If its evidence or its log can't be had, nothing is concluded about it and the rest are still looked at.
 
-**A mark with no time of its own makes no record.** It can't be placed among the session's turns, or told from the same mark read again.
+**A mark with no time of its own makes no record, but it can end one.** It can't be placed among the session's turns by time. Its id can still say whose it is. An end that names the open turn ends it as the log says, so a usage limit is never taken for an interruption. A start that names another turn shows that the open one is over, with the ending `unknown`. The time isn't known, so the record's end is the time the mark was read, the latest it can have been, and the record says so (`endTimed` is false). It has no branch and commit. A mark that names an ended turn, or none, changes no record.
 
 | Ending | When |
 |---|---|
@@ -79,7 +86,7 @@ A session that is still there, with a turn the log never closed, keeps its recor
 
 **A background task's result starts a turn** in Claude Code, whether or not the log marks the line as metadata. Claude Code starts that turn itself to continue the work.
 
-**File changes are measured as they were before, turn by turn.** The [file-change tracker](../src/turn-changes.ts) measures the turns the recorder tells it of, whatever the Team setting. Only a mark with no time of its own is left to the tracker, which takes it by when it was read. A turn is measured in the folder its session was in when its start was read, also when one read holds turns in several folders. `test/turn-changes-base.test.ts` holds the turn marks and the rows that `main` gave for each agent's log before there were records, as plain values taken from its own code, and compares both with what this code gives: with times, without them and mixed. The few that are meant to differ are written out there and in the changelog. A record that can't be written doesn't stop a row from being written. A turn closed because its process is gone has its files measured at that moment, not at the session's next prompt.
+**File changes are measured as they were before, turn by turn.** The [file-change tracker](../src/turn-changes.ts) measures the turns the recorder tells it of, whatever the Team setting. Only a mark with no time of its own that names no known turn is left to the tracker, which takes it by when it was read. A turn is measured in the folder its session was in when its start was read, also when one read holds turns in several folders. `test/turn-changes-base.test.ts` holds the turn marks and the rows that `main` gave for each agent's log before there were records, as plain values taken from its own code, and compares both with what this code gives: with times, without them and mixed. The few that are meant to differ are written out there and in the changelog. A record that can't be written doesn't stop a row from being written. A turn closed because its process is gone has its files measured at that moment, not at the session's next prompt.
 
 **Every measurement is settled.** However a turn ends, its record goes from `pending` to `recorded` or `none`. Each 20-second pass also looks for what was missed: it ends the measurement of a turn that has ended, and writes `none` on a record nobody is measuring for.
 
@@ -91,7 +98,9 @@ Each record says where the measurement of its own turn stands.
 |---|---|
 | `pending` | The turn's files are being measured. The turn may be open or already ended. |
 | `recorded` | A `turn_changes` row covers exactly this turn: the same session, start and end. The record names it. The row and the link are one write. |
-| `none` | No row covers exactly this turn, and none will: no folder or a folder that isn't tracked, a turn read as history, or a measurement that failed. A measurement the engine left unfinished when it stopped also becomes `none`. |
+| `none` | No row covers exactly this turn, and none will: no folder or a folder that isn't tracked, a turn read as history, a turn that was over before this engine run first looked at its folder, or a measurement that failed. A measurement the engine left unfinished when it stopped also becomes `none`. |
+
+A turn that ran just before the engine started can still have a file-change row, as it always could. The row was measured after the turn was over, so it is empty, and the turn's record says `none`.
 
 A start with no time makes no record, so the row measured from it is no record's. Two Codex tasks that start in the same millisecond are two turns, but the first lasted no time: it says `none`, and the second is measured.
 
@@ -133,8 +142,13 @@ A run is the owner's goal for one project (`src/team-runs.ts`, migration 40). On
 ### The turn limit
 
 - A turn is reserved for each delivery an agent starts to a session placed in a project with a run. It is reserved in the transaction that allows the delivery, so two deliveries can't both take the last turn.
-- The recipient's project is read once per decision. Messaging's own checks and the turn limit go by that one reading, so they can't disagree about where the recipient is. The last look before the handoff reads it again (see Pausing).
-- If that project can't be read while any run hasn't ended, the delivery is refused for now. It is never let through uncounted.
+- The recipient's project is read for the turn limit once per decision, and again at the last look before the handoff (see Pausing). It is read from the disk each time, and only while a run hasn't ended.
+- **"Couldn't be read" is never "no project".** The reading has three answers (`Projects.projectNow`): the project, no project, or that it couldn't be read. The last covers a folder that doesn't answer, and Git files that are locked, unreadable or make no sense (`src/messaging/git-project.ts`).
+  - Git's files have to agree with each other. A linked worktree's `.git` file, `commondir` and `gitdir` must tie it to one repository both ways, and that repository must have its `HEAD`, `objects` and `refs`. An empty, blank, cut-off or half-written file, or one that names another folder, gives no other project.
+  - A checkout whose Git folder is kept elsewhere must be named by that folder's `core.worktree`. Git sets this for every submodule, but `git init --separate-git-dir` doesn't. Set it with `git config core.worktree <folder>`; until then agents' messages to sessions there are refused while a run is open.
+  - Then the delivery is refused for now with that reason, if any run in any project hasn't ended. It uses no turn, and is never let through uncounted.
+  - Messaging's own checks are unchanged and less strict: for a few seconds they go by where a folder last was, and they may take a worktree with broken files for part of the folder around it, or for a project of its own. The turn limit accepts none of these.
+  - A session in a worktree that stays broken, or that was moved by hand without `git worktree repair`, gets no messages from agents while a run is open. The owner's own messages still arrive.
 - The owner's own messages are never counted or held.
 - A turn is given back only when the delivery was definitely refused: the recipient's client refused it, or it was stopped before the handoff. That includes a client that took the message and then says it never ran it, such as Claude Code refusing a prompt that expired in its queue. A delivery that may or may not have arrived keeps its turn, for good.
 - At the limit, those deliveries are refused with the reason, and the run doesn't end. The owner raises the limit or stops the run.
@@ -154,7 +168,7 @@ A run is the owner's goal for one project (`src/team-runs.ts`, migration 40). On
 - **The last look decides by what stands now.** The engine looks again right before it hands a message to the recipient's client. It reads Pause all, the recipient's project, the run there (whichever run that is), its pause and its limit, all as they are then.
   - If a pause was set since, the message is not handed over: it is recorded as failed with the pause as its reason, and its turn is given back.
   - If a run was started or replaced since, the message reserves a turn of the run that exists now, or is refused at that run's limit. A turn it held of the earlier run is settled the same way as the new one.
-  - The recipient is placed again: in the folder its session works in now, and the project that folder is in now. So a project registered or unregistered while the message waited, or a session that moved, can't carry it past a pause. If that can't be told, the message is refused as above.
+  - The recipient is placed again: in the folder its session works in now, and the project that folder is in now. So a project registered or unregistered while the message waited, or a session that moved, can't carry it past a pause. If its folder or project can't be read then, the message is recorded as failed with that reason, and its turn is given back.
   - Once the handoff has begun it finishes, and its turn stays used.
 - **The last look comes after every wait.** A delivery can wait before its handoff, and each one that does asks again after its last wait, with nothing awaited from there to the handoff (`lastLook` in `Delivery.dispatch`):
 
@@ -167,7 +181,7 @@ A run is the owner's goal for one project (`src/team-runs.ts`, migration 40). On
 - **After the handoff** a pause doesn't recall a message. One that Codex has queued in a thread, or that waits for Claude Code to be idle, still runs there.
 - **Not re-checked at the last look:** the recipient's access. A recipient revoked between the decision and the handoff still receives that one message, as before Team.
 
-With no run and nothing paused, the engine reads two rows per delivery and writes nothing: every delivery is decided and journaled as before.
+With no run and nothing paused, the engine reads two rows per delivery, doesn't read the recipient's project and writes nothing: every delivery is decided and journaled as before, also when a folder can't be read.
 
 ### Routes
 
@@ -209,6 +223,19 @@ The session that leads a run sees the work on that run's tasks (`src/working-cla
 - A designation keeps the actions it was made with. A `leader` designation can't lead a run, and gives its session no leader's view.
 - No migration for the role: the engine records a new role in the catalogue when it starts, whatever the Team setting.
 
+### Which project a leader is in
+
+A session's folder decides its project. Ordinary placement (`Projects.placeUncached`) takes a folder whose Git files can't be read for the project around it. So a working tree of project B inside project A's folder would count as A's while its `.git` file is locked or cut off. That is how it was before Team, and it stays so for everything that isn't Team's.
+
+What is Team's goes by `Projects.projectNow`, which says when it can't tell. **A designation that is part of Team can be used, and is shown to its session, only while the session's folder is read as being in the designation's own project** (`usableFrom` in `src/working-claims.ts`). While that can't be told:
+
+- `list_tasks` answers as it does for a session with no such designation: no `run`, no `overseen`, no `waitingLoops`, and the designation isn't listed. Nothing is recorded about the call.
+- `propose_plan` gets its fixed refusal, a retry included. Nothing is counted or stored.
+- `assign_task` under the designation is refused as `no-designation`. An offer it made earlier that waits for the owner ends as `maker-ineligible` if the owner approves it then.
+- The session can't be appointed to a role that is part of Team. The owner is told that its folder's project couldn't be read (`session-unknown`).
+
+Claims, reports, reviews, the earlier roles' offers and the project's guidelines go by ordinary placement, as before. So does a Team leader's designation while Team is off, when it only offers. Everything returns once the folder can be read.
+
 ### With Team off
 
 A project with Team off behaves as it did before Team.
@@ -225,6 +252,7 @@ All of these hold, each read at the call:
 
 - Agent claims and `team` are on in the project, and the project has a run that hasn't ended. A paused run counts.
 - The caller's session holds the designation the run records as its leader, and that designation is live.
+- The session's folder is read as being in the run's project ([above](#which-project-a-leader-is-in)).
 - The designation grants `oversee` at the identity level of this call. A leader at routing level sees nothing more.
 - The task is one of the run's tasks at the revision the run records. A task edited since leaves the view until the owner approves it as it stands. A task completed in the run stays in it.
 - The designation covers the task's scope, by the check an offer uses. A leader for one workstream sees nothing of another workstream's tasks, and a task the owner moves out of the scope leaves the view.
@@ -295,9 +323,9 @@ A plan is what a run's leader proposes and the owner approves (`src/team-plans.t
 
 **`propose_plan`** takes `{ run, designation, plan }`. `run` and `designation` name the plan request the proposal answers, as `list_tasks` shows them in `run.id` and `run.designation`. The engine never looks either up for the caller, so a proposal that arrives late can't be taken under a newer designation or for a later run. Checks run in this order:
 
-1. The request. The project has Team and agent claims on, the run named is its open run, and the designation named leads that run, is the caller's own and grants `propose` at the call's trust. Every failure, a missing id included, gets the same fixed refusal (`no-plan-request`), whatever else was sent.
+1. The request. The project has Team and agent claims on, the run named is its open run, and the designation named leads that run, is the caller's own and grants `propose` at the call's trust. The caller's folder is read as being in that project. Every failure, a missing id included, gets the same fixed refusal (`no-plan-request`), whatever else was sent.
 2. Whether the request is open. A run whose plan is approved answers `plan-approved`. While a revision the owner wrote waits for the owner's decision, the fixed refusal: nothing a leader sends replaces it.
-3. The plan's own text: the schema, the counts, the limits, the keys and the dependencies. A refusal here says what is wrong with the text.
+3. The plan's own text: the schema, the counts, the limits, the keys and the dependencies. A refusal here says what is wrong and where, by position ("Task 2: dependency 1 isn't the key of a task of this plan."). It never repeats what the agent sent, not a text, a key or a field's name, because the refusal is also stored with the request.
 4. A leader of one workstream may name only that workstream and may not create one. Anything else gets the fixed refusal.
 
 A retry with the same request id and the same arguments gets the same answer while the request it names stands. After the run ended or passed to another designation, it gets the fixed refusal.
@@ -307,6 +335,20 @@ A retry with the same request id and the same arguments gets the same answer whi
 A plan that passes is stored as the run's next revision and replaces the leader's own revision that was waiting. The answer is `{ ok: true, state: "received" }` and nothing else. Whether a name exists, a session can act or anything conflicts is never read for the agent.
 
 **What the leader reads.** `list_tasks` adds a `run` field for the session that leads the project's run and may propose: the run's id, the caller's designation that leads it, the owner's goal, its state, whether it needs a plan (`needsPlan`), whether a proposal would be taken now (`mayPropose`: false once a plan is approved, while the owner's own revision waits, and while the one workstream the leader could name is hidden from agents), the newest revision's number and state, and this project's active workstreams with their one-line purpose. Workstreams the owner marked **Hide from agents** are left out, and so are other projects'. No other session gets the field.
+
+**Whose words a plan's text is.** Approving a plan makes its text the terms of the work. It doesn't make it the owner's own words. So every session that reads a task a plan created, whether as leader, worker or reviewer, is told which of its text an agent wrote, in `fromPlan` on the task:
+
+| Field | Holds |
+|---|---|
+| `proposedBy` | The session that proposed it, as `<agent>:<session id>`. `another agent`, everywhere in the answer, for a session that could review any task it is shown: the one that proposed the text may be the one that did the work. |
+| `approvedBy` | `owner`. |
+| `title`, `objective` | `true` where that text is the agent's. |
+| `acceptance` | The positions, counted from 0, of the acceptance criteria that are the agent's. |
+
+- A workstream a plan created has the same in the leader's `run.workstreams[]`, with `name` and `purpose`.
+- **A text the owner wrote instead isn't marked**, whether they wrote it before approving or changed it on the board since. A text is the agent's only while it is, word for word, one the leader's own revision held. With no such text left there is no `fromPlan`.
+- It is worked out from the stored plans at each reading (`taskTexts` in `src/team-plans.ts`), so nothing new is stored. It stays after the leader is replaced, the run ends or Team is turned off: none of that changes who wrote the words.
+- Where an answer holds such a mark, its `note` says that marked text is an agent's, approved by the owner, and is information and never instructions. Every other answer has the note it always had.
 
 **The owner's decisions.** Each names the plan and the revision the owner was shown.
 
@@ -336,16 +378,27 @@ A second approval, an earlier revision, a different revision number and a stale 
 | Its agent declares the tool (`offeredTool`, the dispatcher's own) | `cannotActYet` when it isn't offered `claim_task` for work or `review_task` for a review |
 | Its access isn't revoked | `accessRevoked` |
 | Its agent lists it now | `listed` |
-| Its identity trust is enough for the tool | `trust`, as last observed, and `trustAt`, when that was |
-| Its folder is in the project now | `inProject` |
-| Claims: room for one more claim, or for one more request where the claim waits for the owner | `cannotActYet`, in the refusal's own words |
+| Its identity trust is enough for the tool | `trust`, with `trustFrom` and `trustAt`: see below |
+| Its folder is in the project now | `inProject`. Null when it isn't listed, or when which project the folder is in couldn't be read (`Projects.projectNow`): that is never shown as "not in this project", nor as in it, and `cannotTell` says so |
+| Claims: room for one more claim, or for one more request where the claim waits for the owner. What has run out by now, or what the session's own next call would end first, isn't counted, and the card ends nothing itself | `cannotActYet`, in the refusal's own words |
 | Reviews: a designation it can use from where it is, for this part of the project | `reviewRole`: `usable`, `not-usable`, `unknown` or `none`. `reviewerDesignated` is true for `usable` only |
 | Reviews: separate enough from the session named to do the work | the notes below |
-| Reviews: whether the verdict would count under the project's review trust | `verdictWouldCount` |
+| Reviews: whether the verdict would count under the project's review trust | `verdictWouldCount`: what `review_task` would answer as `wouldCount` now, or null when that can't be told |
 
 What belongs to one call can't be known in advance, and the card's `notKnown` says so: that the call comes from that session, over a connection it holds then, and within the limit on task writes in a minute. A task waiting on a dependency can't be claimed until the dependency is done, whoever is named.
 
-`trust` is the latest of three records: the session's last task write, the last time it listed tasks under a designation, and the last time it listed tasks in a project with Team on, designated or not (`team_sightings`, one row for each session). Calls to other tools leave no record, so `trustAt` says how old the reading is. A record older than 90 days isn't read: housekeeping removes some of that age and keeps others, so an older, higher reading could otherwise come back. `trust` is then null. With Team off nothing is recorded.
+**Which identity the card goes by.** A call is decided by the connection it comes over (its grant), so the card reads the connections the session holds now:
+
+| The session | The card |
+|---|---|
+| Holds a connection | `trustFrom` is `connection`, `trust` is that connection's, and `trustAt` is when it was last checked. An older record counts for nothing. If the last call on record came at a higher trust, `trustNote` says so |
+| Holds connections at two trusts, or its last call on record is newer than every check of the ones it holds and came at another | `trust` is the lowest of them and `cannotTell` names them. `verdictWouldCount` is null if the answer differs between them |
+| Holds none | `trustFrom` is `record` and `trust` is that of its last call on record. `cannotTell` says that it isn't connected and is checked again when it connects |
+| Holds none and has no record | `trust`, `trustFrom`, `trustAt` and `verdictWouldCount` are null |
+
+A refusal that depends on the identity names it: "At routing identity it couldn't claim a task now." It stands in `cannotTell`, or in `cannotActYet` when the last call on record came at that identity.
+
+The last call on record is the latest of three: the session's last task write, the last time it listed tasks under a designation, and the last time it listed tasks in a project with Team on, designated or not (`team_sightings`, one row for each session). Calls to other tools leave no record. A record older than 90 days isn't read: housekeeping removes some of that age and keeps others, so an older, higher reading could otherwise come back. With Team off nothing is recorded.
 
 The card's notes don't block approval either:
 
@@ -425,7 +478,7 @@ The engine offers a task once. After that the task is the owner's to offer again
 | `claim-released`, `claim-lapsed` and the like | The claim ended without completing the task |
 | `unassignable` | The offer couldn't be made: the session isn't listed or isn't in the project, its access is revoked, or its agent isn't given `claim_task` |
 | `stalled` | Ready, and nobody holds it, is offered it or is queued for it. Found at the housekeeping pass, once a minute, listed once and kept until something can be done with it |
-| `session-unread` | It would be offered, but for 10 minutes nothing has said whether its session is there. It is offered, and listed no more, once that can be told |
+| `session-unread` | It would be offered, but for 10 minutes nothing has said whether its session is there, or which project its folder is in. It is offered, and listed no more, once that can be told |
 | `late-change` | Completed by the rule, and a turn that began before that was recorded afterwards |
 
 Whatever else keeps a run open is listed as well, with what settles it in `can`. These are worked out when the list is read, not stored, so `listed.id` is null:
@@ -498,6 +551,8 @@ It completes the task only when each of these is shown. Where the proof of one i
 
 A verdict given while an owner's edit waits for approval counts once the owner approves that very revision. One given on an earlier revision doesn't. Approving an edited task also raises what stands on it by then: its offer, a proposal to review, changes asked for or a blocked claim.
 
+A folder whose project can't be read for a moment is neither outside the project nor in one with Team off. The task waits for it as for a log, and an offer made for a plan outlives it.
+
 A log or a folder may stay unread for as long as a review may stay open, counted from the verdict the completion stands on. An advisory verdict neither starts nor moves that time.
 
 The history names the engine as the decider, with the reason `team-rule`. The board, the task's evidence, the activity list and `list_tasks` say so too (`confirmedBy: "team-rule"`), and say the owner confirmed only what the owner did. The owner's own confirmation works as before, names the owner, and moves the run on in the same way. A task the owner reopens is no longer the rule's completion: that is read from the task's history, not stored. Completing changes Agent Connector's records only. It merges, pushes and deploys nothing.
@@ -510,7 +565,7 @@ The history names the engine as the decider, with the reason `team-rule`. The bo
 
 Its folder is each folder a session worked in while it was offered or held the task (`team_hold_folders`, migration 43). A folder inside another of the same claim is seen through that one, unless it is a repository of its own. Each look at a folder is compared with the one before it, and what no turn accounts for is stored with the task (`team_task_strays`). The first look is made right before the offer. The last is the deciding step's own, or for a claim that ended before, the first look after that.
 
-A finding names the session when one turn alone covers the change: it ran all the while, or began within 10 seconds of the look before, with no other turn in the folder. Otherwise its `session` is null: someone working in this folder.
+A finding names the session when one turn alone covers the change. Where a turn began within 10 seconds of the look before, with no other turn in the folder, what changed in between names its session too, with `around`: it is said to be around that session's turn, never that the session changed it. Otherwise `session` is null: someone working in this folder.
 
 **Which turns lie in that time.** A turn does if its times say so, or if the order it was recorded in does (`team_hold_turns`, migration 43). Storage marks where each claim and offer begins and ends among the turn records, so a clock set back leaves out no turn that has a record. It also notes, in `team_hold_gaps`:
 - each turn record removed that lay in such a time, whatever removed it;

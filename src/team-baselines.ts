@@ -38,8 +38,11 @@ import type { MarkTaken, TurnMeasurer } from "./turn-records.ts";
 import { SKIPPED_FOLDERS, untrackable, type WorkspaceSnapshots } from "./workspace-snapshots.ts";
 
 type File = TeamFinding["files"][number];
-/** `early`: from between the look before the turn and its start, when somebody else may have been at work there too. */
-type Checked = File & { early?: true };
+/**
+ * `early`: from between the look before the turn and its start, so it isn't shown to be the turn's. `soon`: from right
+ * before the turn, with no other in the folder: around that turn. `anyone`: somebody else may have been at work there.
+ */
+type Checked = File & { early?: "soon" | "anyone" };
 
 /** One finished look at a folder. `left`: the watched files its snapshot may have left out, each with its size and time. */
 interface Look {
@@ -82,8 +85,8 @@ interface HoldIn {
 
 export interface TeamBaselinesOptions {
   snapshots: WorkspaceSnapshots;
-  /** Whether Team is on in the project this folder belongs to. */
-  teamOn: (folder: string) => boolean;
+  /** Whether Team is on in the project this folder belongs to. Undefined when which one that is couldn't be read now. */
+  teamOn: (folder: string) => boolean | undefined;
   /** The folder a session works in now, where it is known. */
   folderOf?: (session: string) => string | null | undefined;
   /** A turn's check ended: what waited for it can go on. */
@@ -115,7 +118,7 @@ const LOOKS_KEPT = 8;
 const FOLDERS_KEPT = 100;
 /** Sessions of a folder whose logs' lengths go with a look at it, those that wrote last. Looked for among 40 times as many. */
 const LOGS_KEPT = 50;
-/** A turn that began this soon after a look, with no other in the folder, is whose the changes in between are said to be. */
+/** A turn that began this soon after a look, with no other in the folder, is the one the changes in between are said to be around. */
 const SOON_MS = 10_000;
 /** Files named for one turn. One is enough to need the owner. */
 const FILES_KEPT = 50;
@@ -247,7 +250,7 @@ export class TeamBaselines implements TurnMeasurer, TeamFolders {
   async baselineFor(session: string, folder: string): Promise<boolean> {
     let late: NodeJS.Timeout | undefined;
     try {
-      if (!this.deps.teamOn(folder)) return false;
+      if (!this.teamOn(folder)) return false;
       const look = this.look(folder);
       // Left to itself if it takes too long: finished only then, it is later than the turn and serves the next one.
       look.catch(() => {});
@@ -264,6 +267,11 @@ export class TeamBaselines implements TurnMeasurer, TeamFolders {
     }
   }
 
+  /** Whether Team is on in a folder's project. Where that can't be read now, a folder looked at before is one where it was. */
+  private teamOn(folder: string): boolean {
+    return this.deps.teamOn(folder) ?? this.looks.has(folderKey(folder));
+  }
+
   /**
    * What a message to a session waits for right before it is handed over: a look at its folder. Undefined, at once and
    * with nothing to wait for, where Team is off or the folder isn't known.
@@ -271,7 +279,7 @@ export class TeamBaselines implements TurnMeasurer, TeamFolders {
   beforeHandoff(session: string): Promise<unknown> | undefined {
     try {
       const folder = this.deps.folderOf?.(session);
-      return folder && this.deps.teamOn(folder) ? this.baselineFor(session, folder) : undefined;
+      return folder && this.teamOn(folder) ? this.baselineFor(session, folder) : undefined;
     } catch {
       return undefined;
     }
@@ -286,7 +294,9 @@ export class TeamBaselines implements TurnMeasurer, TeamFolders {
     await Promise.all(
       [...new Map(holds.map((h) => [h.key, h.seenAt]))].map(async ([key, folder]) => {
         try {
-          const never = !this.deps.teamOn(folder) || untrackable(folder) !== undefined;
+          const on = this.deps.teamOn(folder);
+          if (on === undefined) throw new Error("which project it is in couldn't be read");
+          const never = !on || untrackable(folder) !== undefined;
           if (!never) await this.look(folder);
           came.set(key, never ? "never" : "seen");
         } catch (error) {
@@ -393,7 +403,7 @@ export class TeamBaselines implements TurnMeasurer, TeamFolders {
     try {
       const folder =
         cwd === undefined ? (this.db.prepare("SELECT cwd FROM sessions WHERE key = ?").get(session) as { cwd: string | null } | undefined)?.cwd : cwd;
-      if (!folder || !this.deps.teamOn(folder)) return;
+      if (!folder || !this.teamOn(folder)) return;
       const before = this.before(session, folder, startedAt);
       // With nothing to compare it with, no row says so. Its end is still looked at: that is the next turn's baseline.
       const key = folderKey(folder);
@@ -408,7 +418,8 @@ export class TeamBaselines implements TurnMeasurer, TeamFolders {
         .then(async (look) => {
           turn.from.push(look);
           const files = await this.between(folder, before, look);
-          return { look, files: alone && startedAt - before.finished <= SOON_MS ? files : files.map((f) => ({ ...f, early: true as const })) };
+          const early = alone && startedAt - before.finished <= SOON_MS ? ("soon" as const) : ("anyone" as const);
+          return { look, files: files.map((f) => ({ ...f, early })) };
         })
         .catch((error) => {
           this.say(session, "couldn't look at the folder at a turn's start", error);
@@ -429,14 +440,14 @@ export class TeamBaselines implements TurnMeasurer, TeamFolders {
       const start = await turn.start;
       let files: Checked[] | null = null;
       try {
-        if (!this.deps.teamOn(turn.folder)) return;
+        if (!this.teamOn(turn.folder)) return;
         this.worksIn(record, turn.folder);
         const end = await this.look(turn.folder);
         if (start) files = [...start.files, ...(await this.between(turn.folder, start.look, end))];
       } catch (error) {
         this.say(turn.session, "couldn't look at the folder at a turn's end", error);
       }
-      if (turn.start === null || !this.deps.teamOn(turn.folder)) return;
+      if (turn.start === null || !this.teamOn(turn.folder)) return;
       this.store(record, files);
     };
     this.checking.set(

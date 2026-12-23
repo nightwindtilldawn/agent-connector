@@ -1623,7 +1623,9 @@ export interface TeamRunTask {
  * session's log couldn't be read to its end in the time a review may stay open. `no-record`: a session's log shows
  * work, or a turn, that no turn record holds. `folder-gap`: what changed in the folder between two looks can't be told.
  * `folder-unread`: a folder of its sessions couldn't be looked at when the task was to be completed.
- * `session`: whose turn alone it was. Null when it can't be said to be one's: someone working in this folder.
+ * `session`: whose turn alone covers it. Null when none does: someone working in this folder. `around`: the files
+ * changed right before that session's turn, with no other turn in the folder. So it is said to be around that
+ * session's turn, never that the session changed them.
  */
 export interface TeamFinding {
   reason: "sensitive-change" | "unassessed" | "disagreement";
@@ -1642,6 +1644,7 @@ export interface TeamFinding {
     | "folder-unread"
     | "changes-twice";
   session: string | null;
+  around?: true;
   files: Array<{ path: string; status: string; concern: string | null }>;
 }
 

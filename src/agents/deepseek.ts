@@ -13,7 +13,7 @@
 import { join } from "node:path";
 import { config } from "../config.ts";
 import { findFiles, readText, statOrNull } from "../files.ts";
-import { num, titleFrom, turnNamedAgain, type Agent, type ConversationItem } from "./types.ts";
+import { lastTurnOpen, num, titleFrom, turnNamedAgain, type Agent, type ConversationItem } from "./types.ts";
 
 const isSession = (name: string) => /^session\.v\d+\.jsonl(\.zstd?)?$/.test(name);
 
@@ -58,8 +58,13 @@ export const deepseek: Agent = {
       return;
     }
     const time = at(v.time);
-    if (time === undefined) return;
     const seq = typeof v.seq === "number" ? v.seq : 0;
+    if (time === undefined) {
+      // A line with no time says when nothing. A turn's end still says which turn it ends, by the turn's number.
+      if (kind === "turn/end" && typeof d.turn === "number" && seq >= (s.seed === Infinity ? Number.MAX_SAFE_INTEGER : (s.seed ?? 0)))
+        sink.turn?.({ sessionId: s.id, phase: "end", ...(d.reason?.kind === "completed" && { ended: "finished" as const }), turn: String(d.turn) });
+      return;
+    }
     if (kind === "session/end-seed" && d.inherited === true && (s.seed === Infinity || seq < s.seed)) {
       if (time >= (s.createdAt ?? Infinity)) s.seed = seq;
       else s.seedMarker = seq;
@@ -151,8 +156,9 @@ export const deepseek: Agent = {
 };
 
 /**
- * Whether a session's last turn is still going: a turn/start with no
- * turn/end after it. The Harness writes live sessions compressed too.
+ * Whether a session's last turn is still going: a turn/start with no turn/end
+ * of that turn after it, by its number. The Harness writes live sessions
+ * compressed too.
  */
 const turns = new Map<string, { stamp: string; open: boolean }>();
 export function deepseekTurnOpen(file: string): boolean {
@@ -164,7 +170,10 @@ export function deepseekTurnOpen(file: string): boolean {
   let open = false;
   try {
     const text = readText(file).toString("utf8");
-    open = text.lastIndexOf('"type":"turn/start"') > text.lastIndexOf('"type":"turn/end"');
+    open = lastTurnOpen(text, '"type":"turn/start"', '"type":"turn/end"', (v) => ({
+      at: at(v.time),
+      turn: typeof v.data?.turn === "number" ? String(v.data.turn) : undefined,
+    }));
   } catch {} // unreadable for now: not open
   turns.set(file, { stamp, open });
   return open;

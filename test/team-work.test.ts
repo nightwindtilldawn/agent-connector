@@ -92,7 +92,10 @@ function setup(opts: { db?: Db; team?: boolean } = {}) {
   const projects = new Projects(db);
   projects.register(P1);
   projects.register(P2);
-  const projectOf = (workspace: string | null) => (workspace ? (projects.placeUncached(workspace)?.project?.id ?? null) : null);
+  /** Folders whose project can't be read now: Team's reading says so, and the older one names none. */
+  const unplaced = new Set<string>();
+  const projectOf = (workspace: string | null) => (workspace && !unplaced.has(workspace) ? (projects.placeUncached(workspace)?.project?.id ?? null) : null);
+  const projectNow = (workspace: string | null) => (workspace && unplaced.has(workspace) ? undefined : projectOf(workspace));
   const P = projectOf(P1)!;
   const access = new AgentAccess(db);
   const listing = new Map<string, SessionNow>();
@@ -153,7 +156,7 @@ function setup(opts: { db?: Db; team?: boolean } = {}) {
     runs,
     workstreams: streams,
     settings: (project) => claims.settings(project),
-    projectOf,
+    projectNow,
     access: (principal, integration) => access.check(principal, integration).ok,
     sessionNow,
     review: () => claims.planReview(),
@@ -165,6 +168,7 @@ function setup(opts: { db?: Db; team?: boolean } = {}) {
   const claims: WorkClaims = new WorkClaims(db, ws, {
     access,
     projectOf,
+    projectNow,
     sessionNow,
     scopeIdentity: () => "root-identity",
     scopeProject: projectOf,
@@ -218,6 +222,7 @@ function setup(opts: { db?: Db; team?: boolean } = {}) {
     raised,
     unread,
     broken,
+    unplaced,
     reads,
     wired,
     relation,
@@ -2765,6 +2770,70 @@ test("a session that can't be asked whether it is there keeps its task waiting o
   s.claims.sweep();
   await s.claims.teamSettled();
   assert.deepEqual([s.view(run, ids.a).listed, !!s.pendingOffer(ids.a), s.view(run, ids.a).waits], [null, true, null]);
+  s.db.close();
+});
+
+test("a folder whose project can't be read is never taken for one outside the project: the task waits, and the offer already made stays", async () => {
+  const s = setup();
+  const inner = folder("project-one/inner");
+  s.listing.set(W1, { workspace: inner });
+  s.unplaced.add(inner);
+  const { run, ids } = await s.begin([task("a")]);
+  const stands = () => {
+    const v = s.view(run, ids.a);
+    return [v.phase, v.offer?.state ?? null, v.waits, v.listed?.reason ?? null, v.needsOwner];
+  };
+  const pass = async () => {
+    s.claims.sweep();
+    await s.claims.sweepOffers();
+    await s.claims.teamSettled();
+  };
+  assert.deepEqual(stands(), ["waiting", null, "session-unread", null, []]);
+  await pass();
+  assert.deepEqual(stands(), ["waiting", null, "session-unread", null, []]);
+  // Read again at the next pass, and offered.
+  s.unplaced.clear();
+  await pass();
+  assert.deepEqual(stands(), ["offered", "pending", null, null, []]);
+  // The offer outlives the same moment.
+  const offer = s.pendingOffer(ids.a).id;
+  s.unplaced.add(inner);
+  await pass();
+  assert.deepEqual([stands(), s.pendingOffer(ids.a)?.id], [["offered", "pending", null, null, []], offer]);
+  // One the owner makes by hand ends then, as it did before there was Team.
+  s.ws.create([{ id: "x", title: "x", objective: "x", acceptance: ["x"], project: s.P }]);
+  s.listing.set(W2, { workspace: P1 });
+  const byHand = await s.claims.offer("x", 1, W2);
+  s.listing.set(W2, { workspace: inner });
+  await pass();
+  const [ended] = s.rows("SELECT state, reason FROM work_offers WHERE id = ?", byHand.offer!);
+  assert.deepEqual([ended.state, ended.reason], ["ended", "ineligible"]);
+  // Read, and in another project: that is a verdict.
+  s.unplaced.clear();
+  s.listing.set(W1, { workspace: P2 });
+  await pass();
+  assert.deepEqual(stands(), ["owner", "ended", null, "unassignable", ["unassignable"]]);
+  s.db.close();
+});
+
+test("a session whose folder's project stays unreadable is shown to the owner after a while, as one that can't be asked is", async () => {
+  const s = setup();
+  const inner = folder("project-one/inner");
+  s.listing.set(W1, { workspace: inner });
+  s.unplaced.add(inner);
+  const { run, ids } = await s.begin([task("a")]);
+  s.claims.sweep();
+  await s.claims.teamSettled();
+  s.pass(HOUR);
+  for (let i = 0; i < 2; i++) {
+    s.claims.sweep();
+    await s.claims.teamSettled();
+  }
+  assert.deepEqual([s.view(run, ids.a).listed?.reason, s.view(run, ids.a).needsOwner], ["session-unread", []]);
+  s.unplaced.clear();
+  s.claims.sweep();
+  await s.claims.teamSettled();
+  assert.deepEqual([s.view(run, ids.a).listed, !!s.pendingOffer(ids.a)], [null, true]);
   s.db.close();
 });
 
