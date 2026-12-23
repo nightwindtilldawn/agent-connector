@@ -9,7 +9,16 @@ import type { IncludedOperation } from "./billing.ts";
 import { config } from "./config.ts";
 import { within } from "./messaging/projects.ts";
 import { conflictsWithStandalone } from "./agents/native-locations.ts";
-import { fingerprint, releaseInput, releaseProfile, releaseQualified, trialConfig, trialMaxAge, type InstalledGrokSelection } from "./grok-native-policy.ts";
+import {
+  fingerprint,
+  releaseInput,
+  releaseProfile,
+  releaseQualified,
+  reviewMaxAge,
+  trialConfig,
+  trialMaxAge,
+  type InstalledGrokSelection,
+} from "./grok-native-policy.ts";
 import { directoryPin, processPipes } from "./grok-native-process.ts";
 import { grokPipeSession, type GrokSessionOptions, type GrokConversation, type NativeAccount } from "./grok-native-session.ts";
 import { grokFileIdentity } from "./grok-process.ts";
@@ -148,9 +157,9 @@ export function installedAccount(
 
 // Measure an independently identified build. Never read credential contents,
 // launch anything or create Registry evidence while computing the binding.
-export async function measureGrokRelease(raw: unknown, dataDir = config.dataDir) {
+export async function measureGrokRelease(raw: unknown, dataDir = config.dataDir, maxAge = trialMaxAge) {
   const candidate = releaseInput.parse(raw);
-  if (candidate.expires - Date.now() >= trialMaxAge) throw Error("Trial expiry exceeds minimum audit retention.");
+  if (candidate.expires - Date.now() >= maxAge) throw Error("The review would last longer than this session type allows.");
   const { home, workspace, installation } = candidate;
   const profile = join(home, ".grok");
   const login = join(profile, "auth.json");
@@ -201,7 +210,7 @@ export async function installedGrokLauncher(options: Options, selection: Install
     throw Error("Conversation not qualified.");
   if (!selected()) throw Error("Select a qualified release first.");
   const { file, signIn, directories, ...candidate } = selection;
-  const measured = await measureGrokRelease(candidate);
+  const measured = await measureGrokRelease(candidate, undefined, reviewMaxAge(mode));
   if (measured.selection.file !== file || measured.selection.signIn !== signIn || measured.selection.directories !== directories || !selected())
     throw Error("Installation or sign-in changed. Requalify this release.");
   const { home, workspace, installation, model, build } = selection;

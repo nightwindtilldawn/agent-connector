@@ -42,6 +42,10 @@ const attemptConfig = "[models]\nmax_retries=0\n";
 // The attempt record lives in the audit log. No valid trial can outlast
 // the earliest scheduled metadata purge, even after a retention change.
 export const trialMaxAge = POLICY_BOUNDS.metadataRetentionDays.min * 86_400_000;
+// A conversation is not a single attempt and keeps no attempt record, so its review is not bound to
+// the audit purge. It still expires, and every start still checks the installation, sign-in and billing.
+export const conversationMaxAge = 30 * 86_400_000;
+export const reviewMaxAge = (conversation?: NativeConversation) => (conversation ? conversationMaxAge : trialMaxAge);
 export const operations = [...coreCapabilities, "billing"] as const;
 const hash = z.string().regex(/^[0-9a-f]{64}$/);
 const localPath = z
@@ -145,7 +149,7 @@ export function releaseQualified(registry: Registry, r: InstalledGrokSelection, 
         !e.stale &&
         !!e.at &&
         e.at <= Date.now() &&
-        r.expires - e.at < trialMaxAge &&
+        r.expires - e.at < reviewMaxAge(conversation) &&
         registry
           .history(query)
           .some((row) => e.seqs.includes(row.seq) && row.source.kind === "qualification" && row.source.id === "native-review/1" && row.validUntil === r.expires)
