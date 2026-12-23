@@ -35,7 +35,7 @@ import {
 } from "./api-types.ts";
 import type { Db } from "./db.ts";
 import { type AgentSessionPrincipal, meetsTrust, type TrustLevel } from "./messaging/principal.ts";
-import type { TeamRuns } from "./team-runs.ts";
+import { hiddenScope, type TeamRuns } from "./team-runs.ts";
 import { ClaimError } from "./working-errors.ts";
 import { TASK_LIMITS, TaskError, type WorkingState } from "./working-state.ts";
 
@@ -176,6 +176,8 @@ interface PlanRow {
   proposal: string;
   workstream: string | null;
   tasks: string | null;
+  /** In a run led for one workstream: the identity of the project folder the plan was written for (migration 42). */
+  folder: string | null;
   proposed_at: number;
   decided_at: number | null;
 }
@@ -195,12 +197,19 @@ const planOf = (r: PlanRow): TeamPlan => ({
 });
 
 /**
- * Whether a run needs a plan: it hasn't ended, a designation leads it, and it has no plan that is proposed or
- * approved. A plain read, for a caller's own transaction (milestone 6 asks the leader for one while this holds).
+ * Whether a run's leader is to be asked for a plan: the run hasn't ended, a designation leads it, it has no plan that
+ * is proposed or approved, and what it is led for isn't hidden from agents (hiddenScope): that leader couldn't write
+ * one. A plain read, for a caller's own transaction (milestone 6 asks the leader for one while this holds).
  */
 export function needsPlan(db: Db, run: string): boolean {
-  const r = db.prepare("SELECT leader FROM team_runs WHERE id = ? AND state <> 'ended'").get(run) as { leader: string | null } | undefined;
-  return !!r?.leader && !db.prepare("SELECT 1 FROM team_plans WHERE run = ? AND state IN ('proposed', 'approved')").get(run);
+  const r = db.prepare("SELECT leader, leader_scope FROM team_runs WHERE id = ? AND state <> 'ended'").get(run) as
+    | { leader: string | null; leader_scope: string }
+    | undefined;
+  return (
+    !!r?.leader &&
+    hiddenScope(db, r.leader_scope) === null &&
+    !db.prepare("SELECT 1 FROM team_plans WHERE run = ? AND state IN ('proposed', 'approved')").get(run)
+  );
 }
 
 /** A workstream as a run's leader may read it to plan. */
@@ -219,12 +228,12 @@ export interface LeaderRunView {
   /** The owner's own words. */
   goal: string;
   state: "running" | "paused";
-  /** True while the run has no plan proposed or approved: propose one with propose_plan. */
+  /** True while the run has no plan proposed or approved, and this session can propose one: do so with propose_plan. */
   needsPlan: boolean;
   /**
-   * False while propose_plan would be refused for the run's own state: its plan is approved, or a revision the owner
-   * wrote waits for the owner's decision. True otherwise, also while this session's own proposal is undecided: a new
-   * one replaces it.
+   * False while propose_plan would be refused for the run's own state: its plan is approved, a revision the owner
+   * wrote waits for the owner's decision, or the owner hid the one workstream it could name. Which of them isn't said.
+   * True otherwise, also while this session's own proposal is undecided: a new one replaces it.
    */
   mayPropose: boolean;
   /** The newest revision of the run's plan, or null. */
@@ -246,7 +255,7 @@ export interface PlanSessionFacts {
   /** Whether its folder is placed in the run's project now; null when it isn't listed or couldn't be told. */
   inProject: boolean | null;
   accessRevoked: boolean;
-  /** Its identity trust when the ledger last recorded a call of its, or null: never seen. */
+  /** Its identity trust when the ledger last recorded a call of its, or null: none in the time such records are kept (90 days). */
   trust: TrustLevel | null;
   /** When that was: how old the reading is. A call the ledger keeps no record of may have come since. */
   trustAt: number | null;
@@ -278,7 +287,7 @@ export const PLAN_CARD_NOT_KNOWN =
  * grants.
  */
 export interface PlanReviewReadings {
-  /** Each session's identity trust at the latest observation the ledger holds of it, and when. One never seen is left out. */
+  /** Each session's identity trust at the latest observation the ledger holds of it, and when. One with none within their retention is left out. */
   observed(sessions: readonly string[]): Map<string, { trust: TrustLevel; at: number }>;
   /** Whether a verdict given at that trust counts toward a required review under the project's settings. */
   counts(trust: TrustLevel, settings: ProjectWorkSettings): boolean;
@@ -298,8 +307,8 @@ export interface PlanReviewReadings {
     project: string,
     scope: string,
   ): "usable" | "not-usable" | "none";
-  /** Why a plan's tasks couldn't be delegated to a workstream of this project now, or null. */
-  delegable(project: string): { code: string; message: string } | null;
+  /** Why the tasks of a plan written for that folder couldn't be delegated to a workstream of this project now, or null. */
+  delegable(project: string, folder: string | null): { code: string; message: string } | null;
   /**
    * A review by the first session of work the second did, as the review's own separation rule reads the two now: how
    * independent they are, and whether the review would be refused under the separation the project requires.
@@ -371,10 +380,11 @@ export interface TeamPlansDeps {
    */
   offered: (agent: string, tool: string) => { requiredTrust: TrustLevel } | null;
   /**
-   * Delegates a task just created to the part of the project the run's leader was designated for, inside the
-   * approval's transaction (WorkClaims.delegateWithin). Without it a plan for one workstream's leader isn't approved.
+   * Delegates a task just created to the part of the project the run's leader was designated for, in the folder the
+   * plan was written for, inside the approval's transaction (WorkClaims.delegateWithin). Without it a plan for one
+   * workstream's leader isn't approved.
    */
-  delegate?: (task: string, scope: string, at: number) => void;
+  delegate?: (task: string, scope: string, folder: string | null, at: number) => void;
   /**
    * Told inside the transaction in which the owner approved or declined a plan, after everything it wrote: what
    * follows from the decision (milestone 5 offers the approved plan's tasks and raises the leader's causes). A throw
@@ -462,10 +472,12 @@ export class TeamPlans {
     // A revision the owner wrote is the owner's to decide. While one waits, the request isn't open: nothing a leader
     // sends replaces it. Decided before the text is read, and refused in the fixed words.
     if (this.ownerWaiting(run.id)) throw noPlanRequest();
+    // Nor is it open while the one workstream this leader could name is hidden from agents, whatever it remembers.
+    const scope = this.scopeOf(run.id);
+    if (hiddenScope(this.db, scope) !== null) throw noPlanRequest();
     const proposal = planProposal(args.plan);
     // A designation that leads one workstream plans for that workstream and no other, and creates none. Decided from
     // the caller's own designation alone, before anything the plan names is looked up, and refused in the same words.
-    const scope = this.scopeOf(run.id);
     if (scope && !("existing" in proposal.workstream && proposal.workstream.existing === scope)) throw noPlanRequest();
     this.supersede(run.id, at, "session");
     this.insert(run.id, { author: "session", session: caller.session, designation: run.leader as string }, proposal, at);
@@ -489,7 +501,7 @@ export class TeamPlans {
       goal: run.goal,
       state: run.state as "running" | "paused",
       needsPlan: needsPlan(this.db, run.id),
-      mayPropose: !this.approved(run.id) && !this.ownerWaiting(run.id),
+      mayPropose: !this.approved(run.id) && !this.ownerWaiting(run.id) && hiddenScope(this.db, scope) === null,
       plan: latest ? { revision: Number(latest.revision), state: latest.state } : null,
       workstreams: this.planning(project, scope),
       mayCreateWorkstream: scope === "",
@@ -511,7 +523,8 @@ export class TeamPlans {
 
   /**
    * The owner edits the revision that is waiting: what they wrote becomes the run's next revision, in its place, and
-   * is the owner's. It is checked as a proposal is. It approves nothing.
+   * is the owner's. It is checked as a proposal is. It approves nothing, and it is still the plan for the folder the
+   * one before it was written for: an edit after that folder was replaced doesn't move it.
    */
   edit(plan: unknown, revision: unknown, proposal: unknown): TeamPlan {
     const written = planProposal(proposal);
@@ -558,7 +571,7 @@ export class TeamPlans {
       if (row.author === "session" && run.leader !== row.author_designation)
         throw new ClaimError("plan-stale", "The session that proposed this plan no longer leads the run. Nothing was created.");
       const proposal = JSON.parse(row.proposal) as PlanProposal;
-      const conflicts = this.conflicts(run, proposal, this.deps.review());
+      const conflicts = this.conflicts(run, proposal, row.folder, this.deps.review());
       if (conflicts.length) throw new ClaimError("plan-conflict", `${conflicts[0].message} Nothing was created.`);
       if (!this.deps.workstreams) throw new ClaimError("plan-conflict", "This engine can't create a plan's workstream and tasks. Nothing was created.");
       const scope = this.scopeOf(run.id);
@@ -577,7 +590,7 @@ export class TeamPlans {
         // delegation does, so the leader's designation covers them. That is a revision of the task.
         if (scope) {
           if (!this.deps.delegate) throw new ClaimError("plan-conflict", "This engine can't delegate a plan's tasks to the leader's workstream.");
-          for (const t of created) this.deps.delegate(t.id, scope, at);
+          for (const t of created) this.deps.delegate(t.id, scope, row.folder, at);
           created = created.map((t) => this.deps.state.task(t.id) as TaskRecord);
         }
         org.place(
@@ -689,8 +702,33 @@ export class TeamPlans {
   async card(plan: unknown): Promise<PlanCard> {
     const first = typeof plan === "string" ? this.plan(plan) : null;
     if (!first) throw new ClaimError("unknown", "There's no such plan.");
-    const sessions = [...new Set(first.proposal.tasks.flatMap((t) => [t.agent, t.reviewer]).filter((s): s is string => !!s))].sort();
     const listings = new Map<string, SessionListing>();
+    await this.listSessions(sessionsOf(first), listings);
+    return this.cardNow(first.id, listings);
+  }
+
+  /**
+   * A run's plans for the owner's page: whether it needs one, every revision, and the card of the one that waits.
+   * What the ledger holds is read once, after the last session was asked for, so the list and the card can't
+   * contradict each other. A leader can replace its proposal while sessions are being asked for: those the new one
+   * names are then asked for too, up to PLAN_READ_ROUNDS times. A session still not asked for reads as one that
+   * couldn't be checked.
+   */
+  async ofRun(run: string): Promise<{ run: string; needsPlan: boolean; plans: TeamPlan[]; card: PlanCard | null }> {
+    const listings = new Map<string, SessionListing>();
+    for (let round = 0; round < PLAN_READ_ROUNDS; round++) {
+      const waiting = this.waitingFor(run);
+      const missing = waiting ? sessionsOf(waiting).filter((session) => !listings.has(session)) : [];
+      if (!missing.length) break;
+      await this.listSessions(missing, listings);
+    }
+    // From here nothing is awaited.
+    const waiting = this.waitingFor(run);
+    return { run, needsPlan: this.needsPlan(run), plans: this.list(run), card: waiting ? this.cardNow(waiting.id, listings) : null };
+  }
+
+  /** Asks each session's integration for it as it is now, outside any transaction. */
+  private async listSessions(sessions: readonly string[], listings: Map<string, SessionListing>) {
     for (const session of sessions) {
       const principal = principalOf(session);
       let listing: SessionListing = { unavailable: true };
@@ -699,7 +737,13 @@ export class TeamPlans {
       } catch {}
       listings.set(session, listing);
     }
-    const row = this.plan(first.id) as TeamPlan;
+  }
+
+  /** The card of one revision as the ledger stands, with each named session's listing as it was read before. */
+  private cardNow(plan: string, listings: ReadonlyMap<string, SessionListing>): PlanCard {
+    const stored = this.one<PlanRow>("SELECT * FROM team_plans WHERE id = ?", plan) as PlanRow;
+    const row = planOf(stored);
+    const sessions = sessionsOf(row);
     const run = this.deps.runs.run(row.run) as TeamRun;
     const settings = this.deps.settings(run.project);
     const scope = this.scopeOf(run.id);
@@ -752,7 +796,8 @@ export class TeamPlans {
     // dispatcher's, then the claim's or the review's. Each is asked of the function that makes it.
     const facts = sessions.map((session): PlanSessionFacts => {
       const principal = principalOf(session);
-      const listing = listings.get(session) as SessionListing;
+      const read = listings.get(session);
+      const listing: SessionListing = read === undefined ? { unavailable: true } : read;
       const listed = listing === null ? "no" : "unavailable" in listing ? "unknown" : "yes";
       const workspace = listing && "workspace" in listing ? listing.workspace : null;
       const placed = this.deps.projectOf(workspace);
@@ -766,7 +811,8 @@ export class TeamPlans {
       const verdictWouldCount = trust === null ? null : review.counts(trust, settings);
       const cannotActYet: string[] = [];
       const cannotTell: string[] = [];
-      if (trust === null) cannotTell.push("Agent Connector has no record of a call from it, so how well its identity is established isn't known.");
+      if (trust === null)
+        cannotTell.push("Agent Connector has no record of a call from it in the last 90 days, so how well its identity is established isn't known.");
       if (listed === "no") cannotActYet.push("Its agent doesn't list this session now.");
       if (listed === "unknown") cannotActYet.push("Agent Connector couldn't check this session now.");
       if (inProject === false) cannotActYet.push("It isn't in this project now.");
@@ -813,7 +859,7 @@ export class TeamPlans {
         cannotTell,
       };
     });
-    const conflicts = row.state === "proposed" && run.state !== "ended" ? this.conflicts(run, proposal, review) : [];
+    const conflicts = row.state === "proposed" && run.state !== "ended" ? this.conflicts(run, proposal, stored.folder, review) : [];
     return {
       plan: row,
       run,
@@ -839,7 +885,7 @@ export class TeamPlans {
    * module that creates (createRefusal), never worked out here, so a card without conflicts is one approval takes.
    * For the owner only: no agent is told any of it.
    */
-  private conflicts(run: TeamRun, proposal: PlanProposal, review: PlanReviewReadings): PlanConflict[] {
+  private conflicts(run: TeamRun, proposal: PlanProposal, folder: string | null, review: PlanReviewReadings): PlanConflict[] {
     const found: PlanConflict[] = [];
     const scope = this.scopeOf(run.id);
     if ("existing" in proposal.workstream) {
@@ -856,9 +902,9 @@ export class TeamPlans {
       if (refused?.code === "name-taken") found.push({ code: "workstream-name", message: `An active workstream in this project is already named "${name}".` });
       else if (refused) found.push({ code: "workstream-refused", message: refused.message });
     }
-    // A run led for one workstream has its tasks delegated there: refused while the project's folder isn't the one its
-    // leader was designated for. Read in the approving transaction too, and again as each task is delegated.
-    const undelegable = scope ? review.delegable(run.project) : null;
+    // A run led for one workstream has its tasks delegated there: refused while the project's folder isn't the one the
+    // plan was written for. Read in the approving transaction too, and again as each task is delegated.
+    const undelegable = scope ? review.delegable(run.project, folder) : null;
     if (undelegable) found.push(undelegable);
     const taken = proposal.tasks.filter((t) => this.deps.state.task(planTaskId(run.id, t.key)) !== null);
     for (const t of taken) {
@@ -937,10 +983,15 @@ export class TeamPlans {
 
   private insert(run: string, author: { author: "owner" } | { author: "session"; session: string; designation: string }, proposal: PlanProposal, at: number) {
     const id = randomUUID();
+    // The folder the plan is written for, recorded with it: the designation it could be read from can end and go.
+    const folder =
+      author.author === "session"
+        ? this.one<{ folder: string | null }>("SELECT scope_identity AS folder FROM work_designations WHERE id = ?", author.designation)?.folder
+        : this.one<{ folder: string | null }>("SELECT folder FROM team_plans WHERE run = ? ORDER BY revision DESC LIMIT 1", run)?.folder;
     const next = Number(this.one<{ n: number }>("SELECT coalesce(max(revision), 0) + 1 AS n FROM team_plans WHERE run = ?", run)!.n);
     this.run(
-      `INSERT INTO team_plans(id, run, revision, state, author, author_session, author_designation, proposal, proposed_at)
-       VALUES (?, ?, ?, 'proposed', ?, ?, ?, ?, ?)`,
+      `INSERT INTO team_plans(id, run, revision, state, author, author_session, author_designation, proposal, folder, proposed_at)
+       VALUES (?, ?, ?, 'proposed', ?, ?, ?, ?, ?, ?)`,
       id,
       run,
       next,
@@ -948,6 +999,7 @@ export class TeamPlans {
       author.author === "session" ? author.session : null,
       author.author === "session" ? author.designation : null,
       JSON.stringify(proposal),
+      folder ?? null,
       at,
     );
     return id;
@@ -1000,6 +1052,12 @@ export class TeamPlans {
     return out;
   }
 }
+
+/** How many times one read of a run's plans asks for sessions, while the waiting plan keeps changing under it. */
+const PLAN_READ_ROUNDS = 3;
+
+/** The sessions a plan names, each once. */
+const sessionsOf = (plan: TeamPlan) => [...new Set(plan.proposal.tasks.flatMap((t) => [t.agent, t.reviewer]).filter((s): s is string => !!s))].sort();
 
 const authorDesignation = (plan: TeamPlan) => (plan.author === "owner" ? null : plan.author.designation);
 
