@@ -1524,7 +1524,10 @@ export type TeamRunEndReason = (typeof TEAM_RUN_END_REASONS)[number];
 export interface TeamRun {
   id: string;
   project: string;
-  /** The live designation that leads it now, or null while the project has no leader. A designation's id, never a role. */
+  /**
+   * The one designation that leads it: the owner named it, and it changes only when the owner replaces that
+   * designation in the same project and scope, or names another. Null while it has none. An id, never a role.
+   */
   leader: string | null;
   /** The leader's session, as "<agent>:<session id>", or null. */
   leaderSession: string | null;
@@ -1539,6 +1542,33 @@ export interface TeamRun {
   startedAt: number;
   pausedAt: number | null;
   endedAt: number | null;
+}
+
+/**
+ * Why one of a run's tasks waits for the owner's own confirmation: the plan marked it, the owner marked it, a
+ * holder's turn changed something that always needs the owner, those changes couldn't be assessed, two proposals
+ * in a row on one claim were sent back, or its offer couldn't be made to the session the plan names (nobody can claim
+ * it until the owner offers or releases it). Stored with the task, and cleared only by the owner.
+ */
+export const NEEDS_OWNER_REASONS = ["plan", "owner", "sensitive-change", "unassessed", "disagreement", "unassignable"] as const;
+export type NeedsOwnerReason = (typeof NEEDS_OWNER_REASONS)[number];
+
+/** One task of a run: created by the run's approved plan. The Team rules apply to these tasks and no others. */
+export interface TeamRunTask {
+  run: string;
+  task: string;
+  /** Its key in the plan that created it. */
+  key: string;
+  /**
+   * The task's revision the owner approved: the one the plan's approval created, or a later one the owner approved as
+   * it stands. At any other revision the Team rules don't apply to the task.
+   */
+  revision: number;
+  /** The sessions the plan named to do it and to review it, as "<agent>:<session id>", or null. */
+  agent: string | null;
+  reviewer: string | null;
+  /** Empty when a counting, approving review may complete it. */
+  needsOwner: NeedsOwnerReason[];
 }
 
 export const PLAN_SCHEMA = "plan/1";
@@ -1592,19 +1622,44 @@ export interface TeamPlan {
   decidedAt: number | null;
 }
 
-export const WAKE_REASONS = ["plan-requested", "task-offered", "review-ready", "changes-requested", "leader-digest"] as const;
+/**
+ * What a wake-up can be for. The first is for a run's leader when it needs a plan. The next three are for the worker
+ * or the reviewer a task names. The last three are gathered for the leader.
+ */
+export const WAKE_REASONS = ["plan-requested", "task-offered", "review-ready", "changes-requested", "task-blocked", "task-done", "plan-decided"] as const;
 export type WakeReason = (typeof WAKE_REASONS)[number];
+
+/** One event a wake-up stands for, with the record it is about. Each is checked by itself before the send. */
+export interface WakeCause {
+  reason: WakeReason;
+  /** The id of the offer, proposal, claim, plan or run it is about. */
+  subject: string;
+  /** The task it concerns, or null for a plan or a run. */
+  task: string | null;
+  at: number;
+}
 /**
  * `waiting`: not sent yet, with why in `hold` when something holds it. `sending`: the send was allowed and its turn
  * reserved; an engine that stops here leaves it `uncertain`. `sent`: the recipient's client took it. `answered`: the
  * recipient read its tasks afterwards. `unanswered`: it didn't, in time. `uncertain`: it may or may not have arrived,
- * and is never sent again by the engine. `refused`: it definitely did not arrive. `cancelled`: its cause went away
- * before it was sent.
+ * and is never sent again by the engine. `refused`: it definitely did not arrive. `cancelled`: every one of its causes
+ * went away before it was sent.
  */
 export const WAKE_STATES = ["waiting", "sending", "sent", "answered", "unanswered", "uncertain", "refused", "cancelled"] as const;
 export type WakeState = (typeof WAKE_STATES)[number];
-/** Why a waiting wake-up hasn't been sent. */
-export const WAKE_HOLDS = ["grouping", "paused", "turn-limit", "busy", "closed", "sessions-working", "low-memory", "billing", "not-permitted"] as const;
+/** Why a waiting wake-up hasn't been sent. `outstanding`: an earlier one to the same recipient hasn't settled. */
+export const WAKE_HOLDS = [
+  "grouping",
+  "outstanding",
+  "paused",
+  "turn-limit",
+  "busy",
+  "closed",
+  "sessions-working",
+  "low-memory",
+  "billing",
+  "not-permitted",
+] as const;
 export type WakeHold = (typeof WAKE_HOLDS)[number];
 
 /** One wake-up: a short fixed message with this id. It never carries another agent's words. */
@@ -1613,13 +1668,15 @@ export interface TeamWake {
   run: string;
   /** The session woken, as "<agent>:<session id>". */
   recipient: string;
-  reason: WakeReason;
+  /**
+   * The events it stands for, oldest first. While it waits, a later event for the same recipient joins the list, and
+   * one that no longer stands leaves it. It is cancelled only when none remain.
+   */
+  causes: WakeCause[];
   state: WakeState;
   hold: WakeHold | null;
   /** The messaging journal's id for it, once a send was allowed. */
   messageId: string | null;
-  /** How many events it stands for: one, or every event gathered for the leader. */
-  events: number;
   createdAt: number;
   sentAt: number | null;
   settledAt: number | null;
