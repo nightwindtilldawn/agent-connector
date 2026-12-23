@@ -150,8 +150,8 @@ const reportArgs = ({ claim, note, progress, blocker, blockedOn, proposal, repor
 const releaseArgs = (a: Record<string, unknown>) => ({ claim: a.claim, reason: a.reason, offer: a.offer });
 /** The designation, task, session and offer ids a leader's call names are all part of what its request id is bound to. */
 const assignArgs = ({ designation, task, revision, to, withdraw }: Record<string, unknown>) => ({ designation, task, revision, to, withdraw });
-/** The whole plan is what a proposal's request id is bound to. */
-const planArgs = (a: Record<string, unknown>) => ({ plan: a.plan });
+/** The plan request a proposal answers and the whole plan are what its request id is bound to. */
+const planArgs = ({ run, designation, plan }: Record<string, unknown>) => ({ run, designation, plan });
 /**
  * A review call's arguments: the ids it names and the whole verdict are what its request id is bound to. A review
  * refuses unknown fields, so a field this tool doesn't define is noted (never its name or value) and the write is
@@ -391,10 +391,12 @@ export function workingStateTools(claims: WorkClaims, guidelines?: GuidelinesVer
     {
       name: "propose_plan",
       description:
-        "For the session the owner designated to lead a run in this project, when list_tasks shows that run: proposes the run's plan, as one workstream and 1 to 20 tasks with their dependencies. A proposal creates nothing. The owner approves, edits or declines it, and only an approved plan becomes tasks. A new proposal replaces your earlier one that is still undecided. The answer says only that the plan was received.",
+        "For the session the owner designated to lead a run in this project, when list_tasks shows that run: proposes the run's plan, as one workstream and 1 to 20 tasks with their dependencies. Name the run and your designation as list_tasks shows them in run. A proposal creates nothing. The owner approves, edits or declines it, and only an approved plan becomes tasks. A new proposal replaces your earlier one that is still undecided, but not a plan the owner wrote. The answer says only that the plan was received.",
       inputSchema: {
         type: "object",
         properties: {
+          run: { type: "string", minLength: 1, maxLength: 64, description: "The run this plan is for: run.id, as list_tasks shows it." },
+          designation: { ...DESIGNATION_ID, description: "Your designation that leads the run: run.designation, as list_tasks shows it." },
           plan: {
             type: "object",
             properties: {
@@ -458,7 +460,7 @@ export function workingStateTools(claims: WorkClaims, guidelines?: GuidelinesVer
             additionalProperties: false,
           },
         },
-        required: ["plan"],
+        required: ["run", "designation", "plan"],
         additionalProperties: false,
       },
       // The trust the propose action needs (src/working-roles.ts). The engine checks it again inside the write.

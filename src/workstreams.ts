@@ -1153,6 +1153,22 @@ export class Workstreams {
   }
 
   /**
+   * Why the owner's create would refuse this name in this project now, or null: the create's own checks, read
+   * without writing anything. For the card of a plan that proposes a new workstream (src/team-plans.ts).
+   */
+  createRefusal(project: string, name: string): { code: string; message: string } | null {
+    try {
+      const written = label(name, "name", WORKSTREAM_LIMITS.name);
+      if (!this.real(project)) throw new WorkstreamError("unknown-project", NOT_A_PROJECT);
+      this.admit(project, written);
+      return null;
+    } catch (error) {
+      if (error instanceof WorkstreamError) return { code: error.code, message: error.message };
+      throw error;
+    }
+  }
+
+  /**
    * The engine's look at the sessions it has just stored records for, named by their keys (`read`): each one's
    * recorded folder against the bound checkouts as they are verified now. The first look after a start, and the one
    * after a look that failed, takes every session instead. Which sessions are new is what the engine read, never the
@@ -2094,12 +2110,17 @@ export class Workstreams {
 
   /** Makes a workstream after the project's last active one. An archived one's saved position is not held for it. */
   private add(project: string, name: string, revision: number, at: number): string {
-    this.roomFor(project);
-    this.nameFree(project, name);
+    this.admit(project, name);
     const id = randomUUID();
     this.run(SQL.create, id, project, name, Math.max(0, ...this.positions(project)) + 1, revision, at, at);
     reserveName(this.db, project, id, name);
     return id;
+  }
+
+  /** What a new active workstream needs of its project: room, and a name no active one has. */
+  private admit(project: string, name: string) {
+    this.roomFor(project);
+    this.nameFree(project, name);
   }
 
   /** The positions the project's active workstreams hold. */

@@ -14,12 +14,18 @@
 // Storage holds the rules whatever writes (migration 42): revisions numbered in order and kept, one revision
 // awaiting the owner and one approved per run, a decided revision that never changes, and a leader's undecided
 // revision that goes stale in the statement that changes the run's leader.
+//
+// Nothing is looked up for a caller that it should have named: a proposal names the run and the designation it
+// answers. And no rule of another module is copied here: what the card says of a review, it reads from the review's
+// own rules (PlanReviewReadings).
 import { randomUUID } from "node:crypto";
 import {
   PLAN_SCHEMA,
   type PlanProposal,
   type PlanTask,
   type ProjectWorkSettings,
+  type ReviewSeparation,
+  type ReviewView,
   type TaskRecord,
   TEAM_LIMITS,
   type TeamPlan,
@@ -28,7 +34,7 @@ import {
   WORKSTREAM_NAME_LIMIT,
 } from "./api-types.ts";
 import type { Db } from "./db.ts";
-import { type AgentSessionPrincipal, meetsTrust, type TrustLevel } from "./messaging/principal.ts";
+import type { AgentSessionPrincipal, TrustLevel } from "./messaging/principal.ts";
 import type { TeamRuns } from "./team-runs.ts";
 import { ClaimError } from "./working-errors.ts";
 import { TASK_LIMITS, TaskError, type WorkingState } from "./working-state.ts";
@@ -206,12 +212,21 @@ export interface PlanningWorkstream {
 
 /** What a session leading a run reads in list_tasks: the owner's goal, where its plan stands, and what it can name. */
 export interface LeaderRunView {
+  /** The run's id. propose_plan names it, with `designation`: together they are the plan request a proposal answers. */
   id: string;
+  /** The caller's own designation that leads the run. */
+  designation: string;
   /** The owner's own words. */
   goal: string;
   state: "running" | "paused";
   /** True while the run has no plan proposed or approved: propose one with propose_plan. */
   needsPlan: boolean;
+  /**
+   * False while propose_plan would be refused for the run's own state: its plan is approved, or a revision the owner
+   * wrote waits for the owner's decision. True otherwise, also while this session's own proposal is undecided: a new
+   * one replaces it.
+   */
+  mayPropose: boolean;
   /** The newest revision of the run's plan, or null. */
   plan: { revision: number; state: TeamPlanState } | null;
   /** The workstreams a plan may name with `existing`. With `mayCreate`, a plan may propose a new one instead. */
@@ -235,10 +250,35 @@ export interface PlanSessionFacts {
   trust: TrustLevel | null;
   /** Whether it holds a live designation that grants reviewing in the plan's part of the project. */
   reviewerDesignated: boolean;
-  /** Whether its verdict would count under the project's review trust now; null when its trust was never seen. */
+  /** Whether a verdict given at that trust would count under the project's review trust now; null when its trust was never seen. */
   verdictWouldCount: boolean | null;
-  /** In the owner's words: why it couldn't act on the plan yet. Empty when nothing is known against it. */
+  /**
+   * In the owner's words: why it couldn't act on the plan yet. Empty when nothing is known against it. That includes
+   * each task it is named to review and couldn't, by the separation a review requires (see the card's notes).
+   */
   cannotActYet: string[];
+}
+
+/**
+ * What the card reads of a review before any task exists. Each comes from the module that holds the rule
+ * (WorkClaims.planReview), so the card can't say anything else than the review will. Readings, never grants.
+ */
+export interface PlanReviewReadings {
+  /** A session's identity trust at the latest observation the ledger holds of it, or null: never seen. */
+  trust(session: string): TrustLevel | null;
+  /** Whether a verdict given at that trust counts toward a required review under the project's settings. */
+  counts(trust: TrustLevel, settings: ProjectWorkSettings): boolean;
+  /** Whether the session holds a live designation that grants reviewing for tasks in this part of the project. */
+  designated(project: string, session: string, scope: string): boolean;
+  /**
+   * A review by the first session of work the second did, as the review's own separation rule reads the two now: how
+   * independent they are, and whether the review would be refused under the separation the project requires.
+   */
+  separate(
+    reviewer: string,
+    worker: string,
+    required: ReviewSeparation,
+  ): { independence: ReviewView["independence"]; refused: "separation" | "separation-unknown" | null };
 }
 
 export interface PlanConflict {
@@ -255,7 +295,10 @@ export interface PlanCard {
   /** The task id each key would be created with. */
   taskIds: Record<string, string>;
   sessions: PlanSessionFacts[];
-  /** Notes on single tasks that don't block approval (a reviewer named to review its own work). */
+  /**
+   * Notes that don't block approval: a named reviewer the review itself would refuse for that task (`own-review`,
+   * `review-separation`), one it couldn't place (`review-separation-unknown`), and a named workstream the owner hid.
+   */
   notes: PlanConflict[];
   conflicts: PlanConflict[];
   approvable: boolean;
@@ -263,6 +306,8 @@ export interface PlanCard {
 
 /** The owner's create path and placement, inside the approval's transaction (Workstreams.ownerWithin). */
 export interface PlanWorkstreams {
+  /** Why that create would refuse this name now, or null: its own checks, read for the card. */
+  createRefusal(project: string, name: string): { code: string; message: string } | null;
   ownerWithin(at: number): {
     create(project: string, name: string): string;
     place(workstream: string, tasks: Array<{ project: string; id: string; createdAt: number; expectedTaskRevision: number }>): void;
@@ -283,6 +328,8 @@ export interface TeamPlansDeps {
   access: (principal: AgentSessionPrincipal, integration: string) => boolean;
   /** A session as its integration sees it now, for the card. Without it every named session reads as "couldn't be told". */
   sessionNow?: (principal: AgentSessionPrincipal, integration: string) => Promise<SessionListing>;
+  /** The review's own rules and the ledger's reading of a session's trust, for the card (WorkClaims.planReview). */
+  review: () => PlanReviewReadings;
   /**
    * Delegates a task just created to the part of the project the run's leader was designated for, inside the
    * approval's transaction (WorkClaims.delegateWithin). Without it a plan for one workstream's leader isn't approved.
@@ -291,6 +338,13 @@ export interface TeamPlansDeps {
   /** Called after a committed change the owner's pages show. */
   onChange?: () => void;
   clock?: () => number;
+}
+
+/** What a propose_plan call carries: the plan request it answers, as list_tasks showed it (LeaderRunView), and the plan. */
+export interface PlanRequestArgs {
+  run?: unknown;
+  designation?: unknown;
+  plan?: unknown;
 }
 
 /** The caller of propose_plan, as WorkClaims hands it over inside the agent write's transaction. */
@@ -325,34 +379,50 @@ export class TeamPlans {
   // ---- the leader's call (propose_plan), inside WorkClaims' agent write ----
 
   /**
-   * A run's leader proposes a plan. Everything that decides whether this session may propose is checked first and
-   * refused with one fixed answer. Then the text is checked on its own. Then it is stored as the run's next revision,
-   * in place of the one that was waiting. Whether its names exist, its sessions can act or anything conflicts is not
-   * read here at all: the answer is the same, and the owner's card says.
+   * The plan request a call answers, or the one fixed refusal. The caller names it: the run, and the designation it
+   * proposes under, as its own list_tasks showed them. Neither is looked up for it, so a proposal written for one run
+   * or under one designation is never taken for another (docs/working-state-teams.md, "The caller names the
+   * designation it is acting under"). The request stands while Team and agent claims are on in the caller's project,
+   * the run named is that project's open run, the designation named leads it and is the caller's own, and the
+   * designated write's check passes for `propose` under that designation.
    */
-  propose(caller: PlanCaller, project: string | null, args: { plan?: unknown }, at: number): typeof PLAN_RECEIVED {
-    if (!this.db.isTransaction) throw new Error("propose is called inside the agent write's transaction.");
+  requested(caller: PlanCaller, project: string | null, args: PlanRequestArgs): TeamRun {
     if (!project) throw noPlanRequest();
     const settings = this.deps.settings(project);
     if (settings.team === "off" || settings.mode === "off") throw noPlanRequest();
     const run = this.deps.runs.openRun(project);
-    if (!run?.leader || run.leaderSession !== caller.session) throw noPlanRequest();
+    if (!run?.leader || run.id !== args.run || run.leader !== args.designation || run.leaderSession !== caller.session) throw noPlanRequest();
     try {
       caller.mayPropose(run.leader);
     } catch (error) {
       if (error instanceof ClaimError) throw noPlanRequest();
       throw error;
     }
+    return run;
+  }
+
+  /**
+   * A run's leader proposes a plan. Everything that decides whether this session may propose is checked first and
+   * refused with one fixed answer: the request it names (requested), then whether that request is open. Then the
+   * text is checked on its own. Then it is stored as the run's next revision, in place of the leader's own that was
+   * waiting. Whether its names exist, its sessions can act or anything conflicts is not read here at all: the answer
+   * is the same, and the owner's card says.
+   */
+  propose(caller: PlanCaller, project: string | null, args: PlanRequestArgs, at: number): typeof PLAN_RECEIVED {
+    if (!this.db.isTransaction) throw new Error("propose is called inside the agent write's transaction.");
+    const run = this.requested(caller, project, args);
     // Its own run's state, which its own list_tasks shows it.
-    if (this.one("SELECT 1 FROM team_plans WHERE run = ? AND state = 'approved'", run.id))
-      throw new ClaimError("plan-approved", "This run's plan is approved already. Its tasks are in list_tasks.");
+    if (this.approved(run.id)) throw new ClaimError("plan-approved", "This run's plan is approved already. Its tasks are in list_tasks.");
+    // A revision the owner wrote is the owner's to decide. While one waits, the request isn't open: nothing a leader
+    // sends replaces it. Decided before the text is read, and refused in the fixed words.
+    if (this.ownerWaiting(run.id)) throw noPlanRequest();
     const proposal = planProposal(args.plan);
     // A designation that leads one workstream plans for that workstream and no other, and creates none. Decided from
     // the caller's own designation alone, before anything the plan names is looked up, and refused in the same words.
     const scope = this.scopeOf(run.id);
     if (scope && !("existing" in proposal.workstream && proposal.workstream.existing === scope)) throw noPlanRequest();
-    this.supersede(run.id, at);
-    this.insert(run.id, { author: "session", session: caller.session, designation: run.leader }, proposal, at);
+    this.supersede(run.id, at, "session");
+    this.insert(run.id, { author: "session", session: caller.session, designation: run.leader as string }, proposal, at);
     return PLAN_RECEIVED;
   }
 
@@ -369,9 +439,11 @@ export class TeamPlans {
     const latest = this.one<PlanRow>("SELECT * FROM team_plans WHERE run = ? ORDER BY revision DESC LIMIT 1", run.id);
     return {
       id: run.id,
+      designation: run.leader,
       goal: run.goal,
       state: run.state as "running" | "paused",
       needsPlan: needsPlan(this.db, run.id),
+      mayPropose: !this.approved(run.id) && !this.ownerWaiting(run.id),
       plan: latest ? { revision: Number(latest.revision), state: latest.state } : null,
       workstreams: this.planning(project, scope),
       mayCreateWorkstream: scope === "",
@@ -401,7 +473,7 @@ export class TeamPlans {
     return this.tx(() => {
       const row = this.waiting(plan, revision);
       this.openRun(row.run);
-      this.supersede(row.run, at);
+      this.supersede(row.run, at, "any");
       const id = this.insert(row.run, { author: "owner" }, written, at);
       this.deps.runs.recordOwnerAct(row.run, "plan-edit", { plan: id, from: row.id }, at);
       this.changed = true;
@@ -453,17 +525,7 @@ export class TeamPlans {
           workstream = org.create(run.project, proposal.workstream.create.name);
           if (proposal.workstream.create.purpose) this.note(workstream, proposal.workstream.create.purpose, false, at);
         }
-        created = this.deps.state.createWithin(
-          proposal.tasks.map((t) => ({
-            id: ids[t.key],
-            title: t.title,
-            objective: t.objective,
-            acceptance: t.acceptance,
-            dependencies: t.dependencies.map((d) => ids[d]),
-            project: run.project,
-          })),
-          at,
-        );
+        created = this.deps.state.createWithin(this.taskInputs(run, proposal), at);
         // A run led for one workstream: its tasks are delegated to that part of the project, as the owner's own
         // delegation does, so the leader's designation covers them. That is a revision of the task.
         if (scope) {
@@ -588,15 +650,47 @@ export class TeamPlans {
     const settings = this.deps.settings(run.project);
     const scope = this.scopeOf(run.id);
     const proposal = row.proposal;
+    const review = this.deps.review();
     const existing = "existing" in proposal.workstream ? this.one<StreamRow>(`${STREAMS} WHERE w.id = ?`, proposal.workstream.existing) : undefined;
     const notes: PlanConflict[] = [];
-    for (const t of proposal.tasks)
-      if (t.agent && t.agent === t.reviewer)
+    // Each named reviewer against the session named to do the same task, by the review's own separation rule: what
+    // the review would refuse once the work is proposed, the card says now. `unable` is the same, said to the session.
+    const unable = new Map<string, string[]>();
+    for (const t of proposal.tasks) {
+      if (!t.agent || !t.reviewer) continue;
+      const { independence, refused } = review.separate(t.reviewer, t.agent, settings.reviewSeparation);
+      if (!refused) continue;
+      // Its own work: said once, as a note on the task.
+      if (t.agent === t.reviewer) {
         notes.push({
           code: "own-review",
           key: t.key,
           message: `Task ${t.key} names the same session to do it and to review it. A session can't review its own work.`,
         });
+        continue;
+      }
+      const pair = `Task ${t.key} names ${t.agent} to do it and ${t.reviewer} to review it`;
+      const [code, message, said] =
+        refused === "separation-unknown"
+          ? [
+              "review-separation-unknown",
+              `${pair}. Agent Connector can't tell now whether the two are independent, and refuses that review until it can.`,
+              `Agent Connector can't tell now whether it is independent of ${t.agent}, so it can't review ${t.key} yet.`,
+            ]
+          : independence === "none"
+            ? [
+                "review-separation",
+                `${pair}, and one of the two works for the other. That review would be refused.`,
+                `It can't review ${t.key}: it works for ${t.agent}, which is named to do it, or ${t.agent} works for it.`,
+              ]
+            : [
+                "review-separation",
+                `${pair}, on the same integration. This project requires a reviewer from another integration, so that review would be refused.`,
+                `It can't review ${t.key}: this project requires a reviewer from another integration than the one ${t.agent} is on, which is named to do it.`,
+              ];
+      notes.push({ code, key: t.key, message });
+      unable.set(t.reviewer, [...(unable.get(t.reviewer) ?? []), said]);
+    }
     if (existing?.hidden && existing.project === run.project)
       notes.push({ code: "workstream-hidden", message: `The plan names "${existing.name}", which you hid from agents.` });
     const facts = sessions.map((session): PlanSessionFacts => {
@@ -605,22 +699,17 @@ export class TeamPlans {
       const listed = listing === null ? "no" : "unavailable" in listing ? "unknown" : "yes";
       const inProject = listing && "workspace" in listing ? this.deps.projectOf(listing.workspace) === run.project : null;
       const accessRevoked = !this.deps.access(principal, principal.agent);
-      const trust = this.lastTrust(session);
+      const trust = review.trust(session);
       const reviews = proposal.tasks.filter((t) => t.reviewer === session).map((t) => t.key);
-      const reviewerDesignated = !!this.one(
-        `SELECT 1 FROM work_designations d WHERE d.project = ? AND d.session = ? AND d.state = 'live' AND d.scope = ?
-           AND EXISTS (SELECT 1 FROM json_each(d.actions) a WHERE a.atom = 'review')`,
-        run.project,
-        session,
-        scope,
-      );
-      const verdictWouldCount = trust === null ? null : meetsTrust(trust, settings.reviewTrust);
+      const reviewerDesignated = review.designated(run.project, session, scope);
+      const verdictWouldCount = trust === null ? null : review.counts(trust, settings);
       const cannotActYet: string[] = [];
       if (listed === "no") cannotActYet.push("Its agent doesn't list this session now.");
       if (listed === "unknown") cannotActYet.push("Agent Connector couldn't check this session now.");
       if (inProject === false) cannotActYet.push("It isn't in this project now.");
       if (accessRevoked) cannotActYet.push("Its access to Agent Connector is revoked.");
       if (reviews.length && !reviewerDesignated) cannotActYet.push("It isn't designated to review here. Approving the plan designates nobody.");
+      cannotActYet.push(...(unable.get(session) ?? []));
       return {
         session,
         does: proposal.tasks.filter((t) => t.agent === session).map((t) => t.key),
@@ -655,7 +744,9 @@ export class TeamPlans {
 
   /**
    * What stands in the way of creating a plan as it is written, read from the ledger as it stands: the workstream it
-   * names, the name it proposes, and the ids its tasks would take. For the owner only: no agent is told any of it.
+   * names, the name it proposes, and the ids its tasks would take. Whether a create would be refused is asked of the
+   * module that creates (createRefusal), never worked out here, so a card without conflicts is one approval takes.
+   * For the owner only: no agent is told any of it.
    */
   private conflicts(run: TeamRun, proposal: PlanProposal): PlanConflict[] {
     const found: PlanConflict[] = [];
@@ -670,18 +761,31 @@ export class TeamPlans {
       found.push({ code: "workstream-scope", message: "This run's leader leads one workstream, so its plan can't create another." });
     } else {
       const name = proposal.workstream.create.name;
-      if (this.one("SELECT 1 FROM workstreams WHERE project = ? AND name = ? AND state = 'active'", run.project, name))
-        found.push({ code: "workstream-name", message: `An active workstream in this project is already named "${name}".` });
+      const refused = this.deps.workstreams?.createRefusal(run.project, name);
+      if (refused?.code === "name-taken") found.push({ code: "workstream-name", message: `An active workstream in this project is already named "${name}".` });
+      else if (refused) found.push({ code: "workstream-refused", message: refused.message });
     }
-    const stored = Number(this.one<{ n: number }>("SELECT count(*) AS n FROM work_tasks")?.n ?? 0);
-    if (stored + proposal.tasks.length > TASK_LIMITS.tasks)
-      found.push({ code: "board-full", message: `The board holds at most ${TASK_LIMITS.tasks} tasks, and this plan would pass that.` });
-    for (const t of proposal.tasks) {
+    const taken = proposal.tasks.filter((t) => this.deps.state.task(planTaskId(run.id, t.key)) !== null);
+    for (const t of taken) {
       const id = planTaskId(run.id, t.key);
-      if (this.one("SELECT 1 FROM work_tasks WHERE id = ?", id))
-        found.push({ code: "task-id", key: t.key, message: `A task with the id ${id} exists already. Change the key ${t.key}.` });
+      found.push({ code: "task-id", key: t.key, message: `A task with the id ${id} exists already. Change the key ${t.key}.` });
     }
+    // Whatever else the board's own create would refuse: no room for them all, or a text it doesn't take.
+    const refused = taken.length ? null : this.deps.state.createRefusal(this.taskInputs(run, proposal));
+    if (refused) found.push({ code: "tasks-refused", message: refused });
     return found;
+  }
+
+  /** A plan's tasks as the owner's create takes them: the ids they get, and their dependencies as those ids. */
+  private taskInputs(run: TeamRun, proposal: PlanProposal) {
+    return proposal.tasks.map((t) => ({
+      id: planTaskId(run.id, t.key),
+      title: t.title,
+      objective: t.objective,
+      acceptance: t.acceptance,
+      dependencies: t.dependencies.map((d) => planTaskId(run.id, d)),
+      project: run.project,
+    }));
   }
 
   /** The revision named, when it is the one waiting for the owner; otherwise a refusal that says why nothing changes. */
@@ -713,8 +817,27 @@ export class TeamPlans {
     return this.one<{ leader_scope: string }>("SELECT leader_scope FROM team_runs WHERE id = ?", run)?.leader_scope ?? "";
   }
 
-  private supersede(run: string, at: number) {
-    this.run("UPDATE team_plans SET state = 'superseded', reason = 'newer-revision', decided_at = ? WHERE run = ? AND state = 'proposed'", at, run);
+  private approved(run: string): boolean {
+    return !!this.one("SELECT 1 FROM team_plans WHERE run = ? AND state = 'approved'", run);
+  }
+
+  /** Whether a revision the owner wrote waits for the owner's decision. */
+  private ownerWaiting(run: string): boolean {
+    return !!this.one("SELECT 1 FROM team_plans WHERE run = ? AND state = 'proposed' AND author = 'owner'", run);
+  }
+
+  /**
+   * The revision that waits gives way to a newer one. The owner's edit replaces whatever waits. A leader's proposal
+   * replaces only a leader's: a revision the owner wrote is never replaced by an agent's call, and the one-waiting
+   * index would refuse the insert that followed.
+   */
+  private supersede(run: string, at: number, written: "session" | "any") {
+    this.run(
+      `UPDATE team_plans SET state = 'superseded', reason = 'newer-revision', decided_at = ?
+        WHERE run = ? AND state = 'proposed'${written === "session" ? " AND author = 'session'" : ""}`,
+      at,
+      run,
+    );
   }
 
   private insert(run: string, author: { author: "owner" } | { author: "session"; session: string; designation: string }, proposal: PlanProposal, at: number) {
@@ -744,21 +867,6 @@ export class TeamPlans {
       hidden ? 1 : 0,
       at,
     );
-  }
-
-  /** The identity trust of a session's most recent recorded call, from the ledger's own events; null when it has none. */
-  private lastTrust(session: string): TrustLevel | null {
-    const seen = this.one<{ trust: string | null }>(
-      "SELECT seen_trust AS trust FROM work_designations WHERE session = ? AND seen_trust IS NOT NULL ORDER BY seen_at DESC LIMIT 1",
-      session,
-    );
-    const called = this.one<{ trust: string | null }>(
-      `SELECT json_extract(actor, '$.trust') AS trust FROM work_events
-        WHERE json_extract(actor, '$.kind') = 'session' AND json_extract(actor, '$.session') = ? ORDER BY seq DESC LIMIT 1`,
-      session,
-    );
-    const trust = called?.trust ?? seen?.trust ?? null;
-    return trust === "verified" || trust === "corroborated" || trust === "routing" ? trust : null;
   }
 
   private must(id: string): TeamPlan {

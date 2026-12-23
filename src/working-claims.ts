@@ -63,7 +63,7 @@ import {
   type TeamMode,
   type WaitingLoop,
 } from "./api-types.ts";
-import { type LeaderRunView, NO_PLAN_REQUEST, type PlanCaller } from "./team-plans.ts";
+import { type LeaderRunView, NO_PLAN_REQUEST, type PlanCaller, type PlanRequestArgs, type PlanReviewReadings } from "./team-plans.ts";
 import { runTaskOf } from "./team-runs.ts";
 import { lastEndedTurn, lastTurn } from "./turn-records.ts";
 import { ClaimError } from "./working-errors.ts";
@@ -171,7 +171,9 @@ export interface ClaimDeps {
    * leading a run reads in list_tasks. Without it no plan can be proposed and list_tasks shows no run.
    */
   plans?: {
-    propose(caller: PlanCaller, project: string | null, args: { plan?: unknown }, at: number): AgentOutcome;
+    propose(caller: PlanCaller, project: string | null, args: PlanRequestArgs, at: number): AgentOutcome;
+    /** Refuses a call whose named run and designation aren't the open plan request of this caller now. */
+    requested(caller: PlanCaller, project: string | null, args: PlanRequestArgs): unknown;
     leaderView(project: string, session: string, mayPropose: (designation: string) => boolean): LeaderRunView | null;
   };
   /** Called after a committed change the board shows. */
@@ -1125,33 +1127,71 @@ export class WorkClaims {
 
   /**
    * propose_plan (docs/adr/0007-team-coordination-loop.md, "Plans"), one agent write. The session whose own live
-   * designation leads its project's run, and grants proposing at this call's trust, proposes that run's plan. Any
-   * other call gets one fixed refusal, whatever the reason. A plan that was taken is answered only as received: what
-   * it names, whom it names and what it would conflict with are the owner's to see (src/team-plans.ts).
+   * designation leads its project's run, and grants proposing at this call's trust, proposes that run's plan. The
+   * call names that run and that designation, as every designated call names its designation: neither is looked up
+   * for it. Any other call gets one fixed refusal, whatever the reason. A plan that was taken is answered only as
+   * received: what it names, whom it names and what it would conflict with are the owner's to see
+   * (src/team-plans.ts).
    */
-  proposePlan(caller: AgentCaller, args: { plan?: unknown }): AgentOutcome {
-    return this.agentWrite(caller, "propose", args, (at, project) => {
+  proposePlan(caller: AgentCaller, args: PlanRequestArgs): AgentOutcome {
+    return this.agentWrite(caller, "propose", { ...args }, (at, project) => {
       if (!this.deps.plans) throw new ClaimError("no-plan-request", NO_PLAN_REQUEST);
-      const session = sessionKey(caller.principal);
-      const outcome = this.deps.plans.propose(
-        {
-          session,
-          mayPropose: (designation) => {
-            this.checkDesignation(caller, project, designation, "propose");
-          },
-        },
-        project,
-        args,
-        at,
-      );
-      this.event(
-        { kind: "session", session, integration: caller.integration, trust: caller.principal.trust },
-        { action: "propose", outcome: "received", request: caller.request },
-        at,
-      );
+      const proposer = this.planCaller(caller, project);
+      const outcome = this.deps.plans.propose(proposer, project, args, at);
+      this.event(this.actorOf(caller), { action: "propose", outcome: "received", request: caller.request, designation: args.designation as string }, at);
       this.changed = true;
       return outcome;
     });
+  }
+
+  /** The caller of propose_plan as src/team-plans.ts reads it, inside the write's transaction. */
+  private planCaller(caller: AgentCaller, project: string | null): PlanCaller {
+    return {
+      session: sessionKey(caller.principal),
+      mayPropose: (designation) => {
+        this.checkDesignation(caller, project, designation, "propose");
+      },
+    };
+  }
+
+  /**
+   * What a plan's card reads of a review before the plan's tasks exist, from the rules a review is held to here and
+   * in src/working-reviews.ts. A plain read, for the owner: it settles nothing, records nothing and grants nothing.
+   */
+  planReview(): PlanReviewReadings {
+    const named = (session: string) => ({ session, integration: SESSION_KEY.exec(session)?.[1] ?? "" });
+    return {
+      trust: (session) => this.lastObserved(session)?.trust ?? null,
+      counts: (trust, settings) => this.reviews.counts(trust, settings),
+      designated: (project, session, scope) =>
+        this.rows<DesignationRow>("SELECT * FROM work_designations WHERE project = ? AND session = ? AND state = 'live'", project, session).some(
+          (d) => d.scope === scope && this.scopeStands(d, project, named(session).integration) && !!this.granted(d)?.includes("review"),
+        ),
+      separate: (reviewer, worker, required) => {
+        const independence = this.reviews.independenceFrom(named(reviewer), [named(worker)]);
+        return { independence, refused: this.reviews.separationOf(independence, required) };
+      },
+    };
+  }
+
+  /**
+   * The identity trust a session was last observed at, and when, from both records the ledger keeps of it: its own
+   * writes (work_events) and the sightings its list_tasks leaves on its designations. The later one is the latest,
+   * whichever record holds it. Two at the same moment can't be ordered, so the lower trust is taken.
+   */
+  private lastObserved(session: string): { trust: TrustLevel; at: number } | null {
+    const readings = [
+      this.row<{ trust: string | null; at: number }>(
+        "SELECT seen_trust AS trust, seen_at AS at FROM work_designations WHERE session = ? AND seen_trust IS NOT NULL ORDER BY seen_at DESC LIMIT 1",
+        session,
+      ),
+      this.row<{ trust: string | null; at: number }>(
+        `SELECT json_extract(actor, '$.trust') AS trust, at FROM work_events
+          WHERE json_extract(actor, '$.kind') = 'session' AND json_extract(actor, '$.session') = ? ORDER BY seq DESC LIMIT 1`,
+        session,
+      ),
+    ].filter((r): r is { trust: TrustLevel; at: number } => r?.trust === "verified" || r?.trust === "corroborated" || r?.trust === "routing");
+    return readings.sort((a, b) => Number(b.at) - Number(a.at) || (meetsTrust(a.trust, b.trust) ? 1 : -1))[0] ?? null;
   }
 
   /**
@@ -1766,10 +1806,8 @@ export class WorkClaims {
       d?.state !== "live" ||
       !project ||
       d.project !== project ||
-      (d.scope &&
-        (d.integration !== caller.integration ||
-          this.deps.scopeProject?.(caller.principal.workspace) !== project ||
-          this.identity(project) !== d.scope_identity))
+      (d.scope && this.deps.scopeProject?.(caller.principal.workspace) !== project) ||
+      !this.scopeStands(d, project, caller.integration)
     )
       throw noDesignation();
     const actions = this.granted(d);
@@ -1777,6 +1815,14 @@ export class WorkClaims {
     const refused = actionRefusal(actions, action, caller.principal.trust);
     if (refused) throw refused;
     return { id: d.id, project: d.project, session: d.session, actions };
+  }
+
+  /**
+   * Whether a designation for one workstream still stands for this integration: the one it was made for, in the
+   * project folder it was verified in. A designation for the whole project always does.
+   */
+  private scopeStands(d: DesignationRow, project: string, integration: string): boolean {
+    return !d.scope || (d.integration === integration && this.identity(project) === d.scope_identity);
   }
 
   // ---- the owner's board ----
@@ -2308,6 +2354,16 @@ export class WorkClaims {
         if (call.prior.task && !this.inView(project, call.prior.task)) return call.refuse(notInView());
         const prior = call.prior;
         const outcome = JSON.parse(prior.outcome) as AgentOutcome;
+        // A proposal concerns no task. What it answered is the plan request it names, so that is what is read again: a
+        // retry after the run ended or passed to another designation is refused like a proposal made then.
+        if (outcome.ok && operation === "propose") {
+          try {
+            this.deps.plans?.requested(this.planCaller(caller, project), project, args);
+          } catch (e) {
+            if (e instanceof ClaimError) return call.refuse(e);
+            throw e;
+          }
+        }
         if (outcome.ok && prior.task) {
           const d = this.delegation(prior.task);
           if (!d || (prior.scope_generation && prior.scope_generation !== d.generation)) return call.refuse(notInView());
@@ -2457,6 +2513,14 @@ export class WorkClaims {
       }
       if (typeof args.task !== "string" || !this.inView(project, args.task)) return { task: null, ...designation };
       return { task: args.task, revision: this.state.task(args.task)?.revision, ...designation };
+    }
+    if (operation === "propose") {
+      // No task exists yet. The designation is attached only when it is the caller's own, as for an offer.
+      const own =
+        project && typeof args.designation === "string"
+          ? this.row<{ id: string }>("SELECT id FROM work_designations WHERE id = ? AND session = ? AND project = ?", args.designation, session, project)
+          : undefined;
+      return { task: null, ...(own && { designation: own.id }) };
     }
     if (operation === "review") {
       // A verdict's call concerns the caller's own review; a take's, the proposal it names when its task is in view.
@@ -2696,9 +2760,13 @@ export class WorkClaims {
       project,
       sessionKey(caller.principal),
     );
+    // In a project with Team on, a plan's card reads the session's latest trust from its sightings and its writes
+    // together (lastObserved). So a sighting is also recorded at once when a write since the last one was made at
+    // another trust: otherwise that write would stand as the latest for up to a minute. With Team off nothing changes.
+    const outdated = mine.length > 0 && this.settings(project).team !== "off" && (this.lastObserved(sessionKey(caller.principal))?.trust ?? trust) !== trust;
     for (const d of mine) {
       // The board says whether the session can act from the trust recorded here, so a changed trust is recorded at once.
-      if (d.seen_at !== null && d.seen_trust === trust && at - d.seen_at < SEEN_RECORDED_AFTER_MS) continue;
+      if (!outdated && d.seen_at !== null && d.seen_trust === trust && at - d.seen_at < SEEN_RECORDED_AFTER_MS) continue;
       this.db.prepare("UPDATE work_designations SET seen_at = ?, seen_trust = ? WHERE id = ? AND state = 'live'").run(at, trust, d.id);
       this.changed = true;
     }

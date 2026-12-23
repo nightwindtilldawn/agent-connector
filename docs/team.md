@@ -229,19 +229,22 @@ No page shows any of this yet. The page milestone reads these fields and adds no
 
 A plan is what a run's leader proposes and the owner approves (`src/team-plans.ts`, migration 42). A proposal creates nothing. Only the owner's approval creates tasks.
 
-**The role.** A team run's leader is appointed with the role `leader-2` ("Team leader"), which grants `offer` and `propose`. The earlier `leader` role is unchanged, because a recorded role never changes. A session appointed with it keeps `offer` only. It can't propose, so it can't lead a run: starting a run under it, or naming it to lead one, is refused as `run-leader-role` until the owner appoints the session as Team leader. Storage holds the same rule. Both roles grant `offer`, so appointing either replaces the other in the same part of the project. `propose` needs routing trust, the same as `review`.
+**The role.** A team run's leader is appointed with the role `leader-2` ("Team leader"), which grants `offer`, `oversee` and `propose`. The earlier `leader` role is unchanged, because a recorded role never changes. A session appointed with it keeps `offer` only. It can't propose, so it can't lead a run: starting a run under it, or naming it to lead one, is refused as `run-leader-role` until the owner appoints the session as Team leader. Storage holds the same rule. Both roles grant `offer`, so appointing either replaces the other in the same part of the project. `propose` needs routing trust, the same as `review`.
 
 **What a plan holds** (`plan/1`): one workstream, existing or new, and 1 to 20 tasks. Each task has a key, a title, an objective, 1 to 20 acceptance criteria, dependencies on other keys of the same plan with no loop, and optionally a named agent, a named reviewer and an owner-only mark. A plan is at most 64 KB.
 
-**`propose_plan`** takes `{ plan }`. Checks run in this order:
+**`propose_plan`** takes `{ run, designation, plan }`. `run` and `designation` name the plan request the proposal answers, as `list_tasks` shows them in `run.id` and `run.designation`. The engine never looks either up for the caller, so a proposal that arrives late can't be taken under a newer designation or for a later run. Checks run in this order:
 
-1. Who may propose. The project has Team and agent claims on, it has a run that hasn't ended, and the caller's own live designation leads that run and grants `propose` at the call's trust. Every failure gets the same fixed refusal (`no-plan-request`), whatever was sent.
-2. The plan's own text: the schema, the counts, the limits, the keys and the dependencies. A refusal here says what is wrong with the text.
-3. A leader of one workstream may name only that workstream and may not create one. Anything else gets the fixed refusal.
+1. The request. The project has Team and agent claims on, the run named is its open run, and the designation named leads that run, is the caller's own and grants `propose` at the call's trust. Every failure, a missing id included, gets the same fixed refusal (`no-plan-request`), whatever else was sent.
+2. Whether the request is open. A run whose plan is approved answers `plan-approved`. While a revision the owner wrote waits for the owner's decision, the fixed refusal: nothing a leader sends replaces it.
+3. The plan's own text: the schema, the counts, the limits, the keys and the dependencies. A refusal here says what is wrong with the text.
+4. A leader of one workstream may name only that workstream and may not create one. Anything else gets the fixed refusal.
 
-A plan that passes is stored as the run's next revision and replaces the revision that was waiting. The answer is `{ ok: true, state: "received" }` and nothing else. Whether a name exists, a session can act or anything conflicts is never read for the agent. A proposal for a run whose plan is approved is refused as `plan-approved`.
+A retry with the same request id and the same arguments gets the same answer while the request it names stands. After the run ended or passed to another designation, it gets the fixed refusal.
 
-**What the leader reads.** `list_tasks` adds a `run` field for the session that leads the project's run and may propose: the run's id, the owner's goal, its state, whether it needs a plan, the newest revision's number and state, and this project's active workstreams with their one-line purpose. Workstreams the owner marked **Hide from agents** are left out, and so are other projects'. No other session gets the field.
+A plan that passes is stored as the run's next revision and replaces the leader's own revision that was waiting. The answer is `{ ok: true, state: "received" }` and nothing else. Whether a name exists, a session can act or anything conflicts is never read for the agent.
+
+**What the leader reads.** `list_tasks` adds a `run` field for the session that leads the project's run and may propose: the run's id, the caller's designation that leads it, the owner's goal, its state, whether it needs a plan (`needsPlan`), whether a proposal would be taken now (`mayPropose`: false once a plan is approved, and while the owner's own revision waits), the newest revision's number and state, and this project's active workstreams with their one-line purpose. Workstreams the owner marked **Hide from agents** are left out, and so are other projects'. No other session gets the field.
 
 **The owner's decisions.** Each names the plan and the revision the owner was shown.
 
@@ -253,13 +256,24 @@ A plan that passes is stored as the run's next revision and replaces the revisio
 
 A second approval, an earlier revision, a different revision number and a stale plan change nothing, and the refusal says why. If any step of an approval fails, nothing is written.
 
-**Conflicts.** A name that is taken, a task id that exists, a workstream that is unknown, archived or outside the leader's part of the project, and a full board are shown to the owner on the card and block approval. The agent is never told.
+**Conflicts.** A name that is taken, a project with no room for another workstream, a task id that exists, a board with no room for the tasks, and a workstream that is unknown, archived or outside the leader's part of the project are shown to the owner on the card and block approval. Whether a create would be refused is asked of the code that creates (`Workstreams.createRefusal`, `WorkingState.createRefusal`), so the card and the approval agree. The agent is never told.
 
 **Stale.** A leader's undecided revision becomes `stale` in the statement that changes the run's leader, whether the owner named another, replaced the designation, removed it or revoked the session's access. A revision the owner wrote is not affected. Any undecided revision becomes stale when the run ends.
 
 **For a leader of one workstream**, approval also delegates each new task to that workstream, as the owner's own delegation does, so the leader's designation covers them. The run records the task at the revision that leaves it at.
 
-**The card.** For each session a plan names, the engine reads now: whether its agent lists it, whether it is in the project, whether its access is revoked, the identity trust of its last recorded call, whether it holds a live Reviewer designation here, and whether its verdict would count under the project's review trust. `cannotActYet` gives the reasons in words. None of these block approval. A session named to review its own task, and a named workstream the owner hid, are notes.
+**The card.** For each session a plan names, the engine reads now: whether its agent lists it, whether it is in the project, whether its access is revoked, the identity trust it was last observed at, whether it holds a live Reviewer designation here, and whether a verdict at that trust would count under the project's review trust. The trust is the later of two records: the session's last task write, and the last time it listed tasks under a designation. What the card says of a review comes from the review's own rules (`WorkClaims.planReview`). `cannotActYet` gives the reasons in words. None of these block approval.
+
+The card's notes don't block approval either:
+
+| Note | Says |
+|---|---|
+| `own-review` | A task names the same session to do it and to review it |
+| `review-separation` | The review would be refused for that pair: one works for the other, or both are on one integration and the project requires another |
+| `review-separation-unknown` | Whether the two are independent can't be told now, so the review would be refused until it can |
+| `workstream-hidden` | The plan names a workstream the owner hid from agents |
+
+The two separation notes also appear in the named reviewer's `cannotActYet`.
 
 ### Plan routes
 
