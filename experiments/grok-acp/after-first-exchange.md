@@ -113,7 +113,7 @@ node experiments/grok-acp/grok-setup.mjs review
 
 **While a review of the same setup is current, the product accepts further decisions only under its expiry.** The tool finds that review before asking anything and uses its expiry. With under 15 minutes left it stops and says when to run again.
 
-**An import that ends with an error can still have recorded its decisions.** The tool then stops, names the report in question and what was not attempted, and leaves `review-unreconciled.json`. The next review refuses to start until the owner has checked Settings and passes `--reconciled`.
+**An import that ends with an error can still have recorded its decisions.** The tool then stops, names the report in question and what was not attempted, and leaves `review-unreconciled.json`. The next review refuses to start until the owner has checked Settings and passes `--reconciled`; the marker goes only when that sitting is confirmed with `RECORD`, and only if it is still the warning that sitting saw when it began. One review records at a time. A rehearsal keeps a marker of its own.
 
 **One release per client, sign-in folder, workspace, model and account.** Another model or workspace is another review. A review lasts just under 30 days, the limit for a conversation review. A sitting within that time adds a skipped type under the same expiry. Restarting the app clears the selection in Settings.
 
