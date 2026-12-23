@@ -278,7 +278,7 @@ export class Integrations {
     };
   }
 
-  /** Whether this registry checks session owners: the engine refuses to start messaging without it (src/main.ts). */
+  /** Whether this registry checks session owners: the engine refuses to start messaging without it (src/compose.ts). */
   get checksOwnership(): boolean {
     return this.ownerOf !== undefined;
   }

@@ -799,7 +799,7 @@ export function startServer({
               }
               const body = await readBody(req);
               // The exact project id the owner chose on the board: never resolved again, which could pick another project.
-              // The store tells open pages of a save itself, once (its onChange, src/main.ts): no notify() here.
+              // The store tells open pages of a save itself, once (its onChange, src/compose.ts): no notify() here.
               const result = workGuidelines.save(body?.project, body?.text, body?.expectedVersion);
               return json(res, 200, { ok: true, result });
             } catch (error) {
@@ -811,7 +811,7 @@ export function startServer({
           // (docs/workbench-workstreams-and-board-transition.md). The owner's own credential, a paired browser's
           // included, as for every route here. It is for display: it authorizes nothing, and changes no task or session.
           // A refused write answers with the organization as it is now, so the page can show what changed. The store
-          // tells open pages of a committed change itself, once (its onChange, src/main.ts): no notify() here.
+          // tells open pages of a committed change itself, once (its onChange, src/compose.ts): no notify() here.
           if (workstreams && initiativeIntake && path === "/api/v1/workbench/workstreams/initiative/settings") {
             if (method !== "POST") return json(res, 405, { error: "Unsupported method." });
             const body = await readBody(req);
