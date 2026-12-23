@@ -297,8 +297,6 @@ An `answered`, `unanswered` or dismissed wake-up doesn't change any more. If its
 
 Before the send is decided, the engine asks the session's client whether it is in a turn and whether it is there. That takes time, so everything read from the ledger is read again inside the deciding transaction: the run, what is outstanding, the pauses, the limit, the session's open turn record, the machine's readings and each cause. A wake-up is sent only if a turn of its own run was reserved for it.
 
-When nothing holds a wake-up, the recipient's folder is noted as it is (`baseline`), and the decision comes after that. If the folder can't be noted, the wake-up goes all the same.
-
 The holds are checked in this order, and the first that applies is recorded. The owner's page can show each one:
 
 | Hold | When |

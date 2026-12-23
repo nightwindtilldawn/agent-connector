@@ -148,7 +148,6 @@ function setup(
     showsPlan?: boolean;
     alphaProof?: () => Promise<BillingProof>;
     readiness?: TeamWakesDeps["readiness"];
-    baseline?: TeamWakesDeps["baseline"];
   } = {},
 ) {
   const db = opts.db ?? openDb(":memory:");
@@ -202,7 +201,6 @@ function setup(
     workingSessions: () => readings.workingSessions ?? openTurns(db),
     freeMemoryMb: () => readings.freeMemoryMb,
     ...(opts.readiness && { readiness: opts.readiness }),
-    ...(opts.baseline && { baseline: opts.baseline }),
     clock,
     onChange: () => changes++,
   });
@@ -2245,46 +2243,6 @@ test("a turn that begins in the folder while a wake-up waits for billing stops i
   over();
   await s.tick();
   assert.deepEqual([s.of("beta:b2")[1], s.used(run.id)], [["sent", null, "task-offered:o1"], 2]);
-});
-
-test("the recipient's folder is noted before each wake-up goes, once; what is withdrawn meanwhile stops it, and a folder that can't be noted doesn't", async () => {
-  const asked: string[][] = [];
-  let during = () => {};
-  let answer: () => Promise<boolean> = async () => true;
-  const s = setup({
-    baseline: async (session, folder) => {
-      asked.push([session, folder, String(s.beta.dispatched.length)]);
-      during();
-      return answer();
-    },
-  });
-  const { run } = await s.settled();
-  assert.deepEqual(asked, [], "no folder is known for the leader");
-  works(s, { "alpha:a2": P1, "beta:b2": P1 });
-  s.wakes.arise(offer("o1"), "beta:b2", run.id);
-  // One that waits for something else isn't about to go.
-  const over = turnOf(s, "alpha:a2");
-  await s.tick();
-  assert.deepEqual(asked, []);
-  over();
-  // A pause while the folder is read is seen in the decision that follows: no turn is used and nothing is handed over.
-  during = () => s.runs.pause(run.id);
-  await s.tick();
-  assert.deepEqual([asked.splice(0), s.of("beta:b2"), s.used(run.id)], [[["beta:b2", P1, "0"]], [["waiting", "paused", "task-offered:o1"]], 1]);
-  during = () => {};
-  s.runs.resume(run.id);
-  await s.tick();
-  assert.deepEqual([asked.splice(0), s.of("beta:b2"), s.used(run.id)], [[["beta:b2", P1, "0"]], [["sent", null, "task-offered:o1"]], 2]);
-  await s.tick();
-  assert.deepEqual(asked, []);
-  await s.read(B2);
-  for (const [i, no] of [async () => false, () => Promise.reject(new Error("no"))].entries()) {
-    answer = no;
-    s.wakes.arise(offer(`n${i}`), "beta:b2", run.id);
-    await s.tick();
-    assert.deepEqual([asked.splice(0).length, s.of("beta:b2").at(-1)], [1, ["sent", null, `task-offered:n${i}`]]);
-    await s.read(B2);
-  }
 });
 
 // ---- what a session is told of again ----
