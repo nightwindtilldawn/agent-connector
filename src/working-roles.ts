@@ -17,6 +17,11 @@ export interface DesignatedAction {
   id: string;
   /** The identity trust a call using it needs, read from the trust the engine derived for that call. */
   requiredTrust: TrustLevel;
+  /**
+   * Part of Team (docs/team.md): granted and usable only in a project whose Team setting isn't off. Where it is off,
+   * a role that grants it can't be designated, and a designation that holds it is read without it.
+   */
+  team?: true;
 }
 
 const ACTIONS: readonly DesignatedAction[] = [
@@ -28,7 +33,11 @@ const ACTIONS: readonly DesignatedAction[] = [
   // Propose a plan for a run the designation leads (docs/adr/0007-team-coordination-loop.md, "Plans"). A proposal
   // creates nothing: the owner's approval does. So it needs no more than review does, and a leader whose identity is
   // at routing level can propose while it still can't offer.
-  { id: "propose", requiredTrust: "routing" },
+  { id: "propose", requiredTrust: "routing", team: true },
+  // See the work of the tasks of the run a designation leads (docs/adr/0007-team-coordination-loop.md, "What the
+  // leader sees"): who holds each, its reports and blockers. It shows other sessions' words, so it needs an identity
+  // the engine derived itself.
+  { id: "oversee", requiredTrust: "corroborated", team: true },
 ];
 
 const ROLES: readonly RoleTemplate[] = [
@@ -40,15 +49,17 @@ const ROLES: readonly RoleTemplate[] = [
     actions: ["offer"],
     exclusive: true,
   },
-  // The leader of a team run. A recorded role never changes, so the actions Team adds are a role with its own id:
-  // a designation made from "leader" keeps what it was appointed with, and the owner appoints the session again to
-  // grant these. Both grant "offer", so one replaces the other in a project.
+  // The leader of a team run (docs/adr/0007-team-coordination-loop.md). A recorded role never changes, so what Team
+  // adds to leading is a role of its own, beside the one above: designations made from "leader" keep what they were
+  // appointed with, and the owner appoints a session again from this one to give it the rest. Both grant "offer", an
+  // exclusive action, so designating either replaces the other in the same project and scope: still one leader.
   {
     schema: ROLE_SCHEMA,
     id: "leader-2",
     label: "Team leader",
-    summary: "Can offer a Ready task and propose a plan for a team run. A project has at most one leader.",
-    actions: ["offer", "propose"],
+    summary:
+      "Can offer a Ready task to a session, propose a plan for a team run it leads, and see the work on that run's tasks. A project has at most one leader.",
+    actions: ["offer", "oversee", "propose"],
     exclusive: true,
   },
   {
@@ -87,9 +98,16 @@ for (const role of ROLES)
   if (conflict) throw new Error(conflict);
 }
 
-const copy = (role: RoleTemplate): RoleTemplate => ({ ...role, actions: [...role.actions] });
+/** Whether an action is part of Team: usable only where the project's Team setting isn't off. Read from the registry, never from a role. */
+export const teamAction = (action: string): boolean => ACTIONS.some((a) => a.id === action && a.team === true);
 
-/** The role templates, for the owner's picker. Copies: a caller can't change the registry. */
+// A role is part of Team when it grants a Team action: said by its actions, and marked on every copy handed out.
+const copy = (role: RoleTemplate): RoleTemplate => ({ ...role, actions: [...role.actions], ...(role.actions.some(teamAction) && { team: true as const }) });
+
+/**
+ * The role templates. Copies: a caller can't change the registry. Each one that is part of Team is marked `team`:
+ * the owner's picker offers it only for a project whose Team setting isn't off, and the engine refuses it elsewhere.
+ */
 export const roleTemplates = (): RoleTemplate[] => ROLES.map(copy);
 
 /** The template with this id, or null. The one lookup of a role id. */

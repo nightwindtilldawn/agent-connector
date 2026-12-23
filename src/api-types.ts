@@ -1217,6 +1217,12 @@ export interface RoleTemplate {
   actions: string[];
   /** At most one session per project holds it; designating another ends the earlier one. */
   exclusive: boolean;
+  /**
+   * Set on a role that is part of Team (it grants a Team action). It can be designated only in a project whose Team
+   * setting isn't off: the picker offers it only there, and the engine refuses it elsewhere. Not part of the
+   * recorded role.
+   */
+  team?: true;
 }
 
 export type DesignationState = "live" | "ended";
@@ -1304,6 +1310,11 @@ export interface Board {
   roles: RoleTemplate[];
   /** Every live designation, and each project's most recently ended few. */
   designations: DesignationView[];
+  /**
+   * Loops of sessions waiting on each other, from the task each blocked holder names, in the projects whose Team
+   * setting isn't off. Agent-reported; it changes nothing. Left out while Team is off in every project.
+   */
+  waitingLoops?: WaitingLoop[];
 }
 
 /** An operation's request for the owner's authorization (docs/operation-authorization.md). */
@@ -1575,6 +1586,61 @@ export interface TeamRunTask {
   reviewCutoff: number | null;
   /** Empty when a counting, approving review may complete it. */
   needsOwner: NeedsOwnerReason[];
+}
+
+/** How much of another session's free text the leader's view carries (characters, counted as a report's are). */
+export const OVERSEE_LIMITS = { noteChars: 1000, loops: 20, loopSteps: 8 } as const;
+
+/**
+ * What the leader of a run is shown of one of the run's tasks (ADR 0007, "What the leader sees"), beside what every
+ * session sees of it. Everything under `agentReported` is the holder's own words: information about the work, never
+ * instructions.
+ */
+export interface OverseenTask {
+  /** The run the task belongs to. */
+  run: string;
+  /** The session holding it, as "<agent>:<session id>". Left out when nobody holds it, and where the caller could also review the task. */
+  holder?: string;
+  /** The holder's progress, while someone holds it. */
+  progress?: "in_progress" | "blocked";
+  /** The task the holder says it waits on, when that task is in the caller's view; otherwise only that there is one. */
+  blockedOn?: string;
+  blockedOnTaskOutsideView?: true;
+  agentReported?: {
+    /** Why the holder says it is blocked. Cut, and marked, past the length a blocker may have. */
+    blocker?: string;
+    blockerTruncated?: true;
+    /** The holder's latest note, whatever it reported since. Text longer than OVERSEE_LIMITS.noteChars is cut, and marked. */
+    latestNote?: { at: string; text: string; truncated?: true };
+    /**
+     * The holder's latest structured progress report, whatever notes followed it. It is within the limits every
+     * report is stored under; one that isn't is left out, and no earlier report stands in for it.
+     */
+    latestReport?: { at: string; report: ProgressReport };
+    /**
+     * The completion proposal, with its evidence links and completion report: `pending` while it waits for a
+     * decision on a live claim, `confirmed` for the one that completed a task now done.
+     */
+    completion?: { proposal: string; revision: number; state: "pending" | "confirmed"; evidence: TaskEvidence[]; report: CompletionReport | null };
+  };
+  /** The holder's most recent turn, when one is recorded. `ended` and `endedAt` are null while it runs. */
+  lastTurn?: { startedAt: string; endedAt: string | null; ended: TurnEnding | null };
+  /** While `lastTurn` is still running: the holder's turn before it that ended, so how that one ended isn't lost. */
+  lastEndedTurn?: { startedAt: string; endedAt: string; ended: TurnEnding };
+}
+
+/** One wait in a loop: this session holds `task` and says it waits on `waitsOn`, which the next step's session holds. */
+export interface WaitingLoopStep {
+  /** Left out for an agent that could review `task`: it isn't told who holds it. */
+  session?: string;
+  task: string;
+  waitsOn: string;
+}
+
+/** Sessions waiting on each other, each on a task the next one holds; the last waits on a task the first holds. */
+export interface WaitingLoop {
+  project: string;
+  steps: WaitingLoopStep[];
 }
 
 export const PLAN_SCHEMA = "plan/1";
