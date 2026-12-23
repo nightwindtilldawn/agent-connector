@@ -506,3 +506,25 @@ export class Owner {
     return this.act("message", "POST", `/api/sessions/${encodeURIComponent(session)}/reply`, { text });
   }
 }
+
+/** The engine's own log lines are not this test's output. */
+export async function quietly<T>(run: () => Promise<T>): Promise<T> {
+  const log = console.log;
+  console.log = () => {};
+  try {
+    return await run();
+  } finally {
+    console.log = log;
+  }
+}
+
+/** A harness for one test, closed whatever happens. */
+export const rehearse = <T>(run: (h: Harness) => Promise<T>, options?: HarnessOptions) =>
+  quietly(async () => {
+    const h = await Harness.open(options);
+    try {
+      return await run(h);
+    } finally {
+      await h.close();
+    }
+  });

@@ -75,6 +75,8 @@ With Team on:
 | The owner's goal, the leader's plan, one approval | Three dependent tasks exist, each with its named worker and reviewer, and the first is offered |
 | **The whole run** | Two owner actions, and 12 turns, each started by a wake-up. Task b is sent back once and fixed. The project's rule completes each task and offers the next, and the last one ends the run |
 | The engine stopped and started after every step (todo, see below) | The same end, still two owner actions |
+| The engine stopped and started at random points between steps, sometimes twice in a row, and as a wake-up is handed over (some seeds todo, see below) | The same end, still two owner actions |
+| The same, and inside turns too (one seed todo, see below) | The same end. Only a task whose worker had a turn cut off may also wait for the owner's confirmation |
 | A task the plan leaves to the owner, its worker and then its reviewer cut off | Both are asked again and finish. The owner's one confirmation is the third owner action, and the run completes |
 | A worker changes a billing file, a workflow file or `.env.local` | The reviewer approves, and the rule still doesn't complete the task. The owner is told which file and confirms it |
 | A worker deletes a file as its turn starts, before the engine's next poll; or while it holds the task, with harmless work in its next turn; or before it accepts the offer | The same |
@@ -94,10 +96,12 @@ With Team on:
 | The leader's or the reviewer's turn ends without the plan or the verdict, because the engine stopped or it only read | It is asked again, and the run finishes with two owner actions |
 | A leader, worker or reviewer that only ever reads | Woken twice, then stalled. The owner is shown who stopped, and the leader is told once of the other two |
 
-Four cases are marked todo. They wait for two fixes decided for M5:
+Eight cases are marked todo. They wait for two fixes decided for M5:
 
-- **The engine restarts between a wake-up and the turn it starts** (after every step, and right after a wake-up the session has). The look at the folder from before the turn is kept in memory and goes with the engine, so the turn's task is marked `unassessed` (`no-baseline`) and waits for the owner. The latest look will be kept in the ledger.
+- **The engine restarts between a wake-up and the turn it starts** (after every step, right after a wake-up the session has, and four of the eight random seeds). The look at the folder from before the turn is kept in memory and goes with the engine, so the turn's task is marked `unassessed` (`no-baseline`) and waits for the owner. The latest look will be kept in the ledger.
 - **The engine stops mid-turn** (both cases). The task rightly goes to the owner, but the same finding is listed twice. There will be one finding for one turn.
+
+The random restarts are in `test/team/restarts.test.ts`, with fixed seeds. A failure prints its seed and where the engine was stopped. `AC_RESTART_SEEDS=21,22,23 node --test test/team/restarts.test.ts` runs other seeds in their place.
 
 The main rehearsal prints a short account when it passes: the owner's actions, the turns used, and for each task its worker, its reviewer, the verdicts and who completed it. To read it:
 

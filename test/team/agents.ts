@@ -272,13 +272,15 @@ export class TestAgents {
   /**
    * Runs queued turns one at a time, in order, until none is queued. Returns how many ran. `inside`: called from
    * inside a running turn (a fault), so that two sessions are at work at once; otherwise a second call does nothing.
+   * `turns`: at most this many now.
    */
-  async run({ inside = false }: { inside?: boolean } = {}): Promise<number> {
+  async run({ inside = false, turns = Number.POSITIVE_INFINITY }: { inside?: boolean; turns?: number } = {}): Promise<number> {
     if (this.running !== inside) return 0;
     this.running = true;
     let ran = 0;
     try {
-      for (let key = this.queue.shift(); key !== undefined; key = this.queue.shift()) {
+      while (ran < turns && this.queue.length) {
+        const key = this.queue.shift()!;
         const session = this.session(key);
         if (!session.open || !session.inbox.length) continue;
         await this.turn(session);

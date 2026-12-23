@@ -13,7 +13,7 @@ import { TEAM_REFUSALS } from "../../src/team-runs.ts";
 import { AgentGone, type Script, type TurnTrace } from "./agents.ts";
 import { followBoard, runBaseline, SESSIONS, setUpBaseline } from "./baseline.ts";
 import { demoFolder } from "./demo.ts";
-import { Harness, type HarnessOptions, REHEARSAL_START, ROUTED, STEADY } from "./harness.ts";
+import { type Harness, REHEARSAL_START, rehearse, ROUTED, STEADY } from "./harness.ts";
 import { courier, leader, onlooker, reviewer, workFile, worker } from "./scripts.ts";
 import {
   account,
@@ -30,28 +30,6 @@ import {
   TEAM_LEADER,
   teamPlan,
 } from "./team.ts";
-
-/** The engine's own log lines are not this test's output. */
-async function quietly<T>(run: () => Promise<T>): Promise<T> {
-  const log = console.log;
-  console.log = () => {};
-  try {
-    return await run();
-  } finally {
-    console.log = log;
-  }
-}
-
-/** A harness for one test, closed whatever happens. */
-const rehearse = <T>(run: (h: Harness) => Promise<T>, options?: HarnessOptions) =>
-  quietly(async () => {
-    const h = await Harness.open(options);
-    try {
-      return await run(h);
-    } finally {
-      await h.close();
-    }
-  });
 
 /** A trace as short lines: who, what woke it, each call and how it came out, how the turn ended. */
 const lines = (trace: readonly TurnTrace[]) =>
