@@ -84,6 +84,35 @@ export function sameTurnName(a: string, b: string): boolean {
   return a === b || name(a) === name(b);
 }
 
+/**
+ * Whether an end mark is the end of the turn a start mark began, for reading a log back from its end: not another
+ * turn's by the client's names, where both give one, and not from before the start, where both have a time.
+ */
+export function endsTurn(start: Pick<TurnMark, "turn" | "at">, end: Pick<TurnMark, "turn" | "at">): boolean {
+  if (start.turn !== undefined && end.turn !== undefined && !sameTurnName(start.turn, end.turn)) return false;
+  return start.at === undefined || end.at === undefined || end.at >= start.at;
+}
+
+/**
+ * Whether the last turn a log tells of is open: the last line that holds `start`, with no line after it that holds
+ * `end` and is that turn's (endsTurn). `mark` takes from a line whose turn it marks, and when.
+ */
+export function lastTurnOpen(text: string, start: string, end: string, mark: (line: any) => Pick<TurnMark, "turn" | "at">): boolean {
+  const read = (at: number) => {
+    const stop = text.indexOf("\n", at);
+    try {
+      return mark(JSON.parse(text.slice(text.lastIndexOf("\n", at) + 1, stop < 0 ? undefined : stop)));
+    } catch {
+      return {}; // a line cut short: it says no more than that it is one
+    }
+  };
+  const from = text.lastIndexOf(start);
+  if (from < 0) return false;
+  const last = read(from);
+  for (let at = text.indexOf(end, from); at >= 0; at = text.indexOf(end, at + 1)) if (endsTurn(last, read(at))) return false;
+  return true;
+}
+
 /** Where a parser writes what a line says. */
 export interface Sink {
   /** A turn began or ended (for tracking what the workspace looked like around it). */
