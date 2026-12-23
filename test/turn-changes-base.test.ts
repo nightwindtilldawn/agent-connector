@@ -1,5 +1,5 @@
-// File-change records are measured exactly as they were before turn records existed, but for the differences written
-// out below, each with its reason. What they were is held here as plain values: the turn marks and the `turn_changes`
+// File-change records are measured as they were before turn records existed, but for the differences written out
+// below, each with its reason. What they were is held here as plain values: the turn marks and the `turn_changes`
 // rows that `main` (4a9d09b, before turn records) gives for these logs, taken by running its own readers and its own
 // tracker on them. So a reader that gains or loses a mark, a tracker whose rules drift, and wiring that hands on
 // something else each show, on their own and together. Temporary ledgers and folders only. No agent is started.
@@ -436,10 +436,41 @@ const MAIN: Record<"claude" | "codex" | "grok" | "deepseek", { marks: Mark[]; sp
 };
 
 /**
- * What differs now, and why: only in Claude Code's log. A turn the user stopped, and one whose request failed, end
- * where the log says so, not at the next prompt or a later line. A background task's result starts a turn, as the
- * work it starts is one. A prompt that quotes the stop notice, and is marked as sent by someone, is a prompt.
- * (CHANGELOG.md, Unreleased, says the same.)
+ * What differs now, and why (CHANGELOG.md, Unreleased, says the same). First, in what is measured of the marks main
+ * gave: a turn already measured is not measured again when its marks are read again. On main it got a second row,
+ * of whatever had changed in its folder by then.
+ */
+const MEASURED_ONCE: Way = "read twice";
+
+/**
+ * Then, for the two agents whose logs name their turns, two that begin less than two seconds apart are two turns. On
+ * main they were one, which ended with whichever end came first.
+ */
+const CODEX_NOW: { spans: Span[] } = {
+  spans: [
+    [1000, 5000],
+    [10_000, 11_000], // on main [10_000, 11_500], and nothing for the task that ran to 20_000
+    [11_000, 20_000],
+    [30_000, 36_000], // two that began in one millisecond: the first lasted no time, and has nothing to measure
+    [40_000, 50_000],
+    [50_000, 52_000],
+  ],
+};
+const DEEPSEEK_NOW: { spans: Span[] } = {
+  spans: [
+    [1000, 5000],
+    [9000, 30_000],
+    [40_000, 40_750], // on main one, [40_000, 50_000]
+    [40_750, 50_000],
+    [60_000, 70_000],
+    [70_000, 75_000],
+  ],
+};
+
+/**
+ * And in Claude Code's log, more marks. A turn the user stopped, and one whose request failed, end where the log
+ * says so, not at the next prompt or a later line. A background task's result starts a turn, as the work it starts
+ * is one. A prompt that quotes the stop notice, and is marked as sent by someone, is a prompt.
  */
 const CLAUDE_NOW: { marks: Mark[]; spans: Span[] } = {
   marks: [
@@ -469,9 +500,16 @@ const CLAUDE_NOW: { marks: Mark[]; spans: Span[] } = {
 
 const LOGS = [
   { id: "claude", session: "c1", agent: claude, lines: claudeLines, path: join(root, "claude", "projects", "p", "c1.jsonl"), now: CLAUDE_NOW },
-  { id: "codex", session: "x1", agent: codex, lines: codexLines, path: join(root, "codex", "sessions", "rollout-x1.jsonl"), now: undefined },
+  { id: "codex", session: "x1", agent: codex, lines: codexLines, path: join(root, "codex", "sessions", "rollout-x1.jsonl"), now: CODEX_NOW },
   { id: "grok", session: "g1", agent: grok, lines: grokLines, path: join(root, "grok", "sessions", "ws", "g1", "updates.jsonl"), now: undefined },
-  { id: "deepseek", session: "d1", agent: deepseek, lines: deepseekLines, path: join(root, "dsh", "sessions", "ws", "d1", "session.v4.jsonl"), now: undefined },
+  {
+    id: "deepseek",
+    session: "d1",
+    agent: deepseek,
+    lines: deepseekLines,
+    path: join(root, "dsh", "sessions", "ws", "d1", "session.v4.jsonl"),
+    now: DEEPSEEK_NOW,
+  },
 ] as const;
 
 /** Every turn mark an agent's reader gives for these log lines. */
@@ -560,7 +598,7 @@ function stubSnapshots(context: any) {
 test("each agent's reader gives the turn marks main's reader gave, but for the four in Claude Code's log that are meant", () => {
   for (const log of LOGS) {
     const got = marksOf(log.agent, log.lines("C:\\work"), log.path).map((m) => [m.phase, m.at! - SINCE]);
-    assert.deepEqual(got, log.now?.marks ?? MAIN[log.id].marks, log.agent.name);
+    assert.deepEqual(got, log.id === "claude" ? CLAUDE_NOW.marks : MAIN[log.id].marks, log.agent.name);
   }
   // Nothing main gave is gone: what is meant is only added.
   const now = CLAUDE_NOW.marks.map(String);
@@ -584,7 +622,8 @@ test("main's marks give main's file-change rows, with turn records kept and with
       all.push(...marks);
       const { base, mine } = await feed(marks);
       assert.deepEqual(base.spans(key), main.spans[way], `${log.agent.name}, ${way}: the tracker alone`);
-      assert.deepEqual(mine.stored(), base.stored(), `${log.agent.name}, ${way}: with turn records beside it`);
+      const once: number | undefined = way === MEASURED_ONCE ? main.spans["as logged"].length : undefined;
+      assert.deepEqual(mine.stored(), base.stored().slice(0, once), `${log.agent.name}, ${way}: with turn records beside it`);
       linked += linksAreExact(mine.db);
       compared += main.spans[way].length;
       if (way === "as logged") assert.ok((mine.db.prepare("SELECT COUNT(*) AS n FROM turn_records").get() as any).n >= 3, "the records were kept all along");
@@ -592,7 +631,9 @@ test("main's marks give main's file-change rows, with turn records kept and with
     // Four sessions at once, their marks in the order they are read: each session's turns are its own.
     const { base, mine } = await feed(all.sort((a, b) => a.read - b.read));
     for (const log of LOGS) assert.deepEqual(base.spans(`${log.id}:${log.session}`), MAIN[log.id].spans[way], `four sessions, ${way}: ${log.agent.name}`);
-    assert.deepEqual(mine.stored(), base.stored(), `four sessions, ${way}`);
+    // (Of the marks read twice, all of the first reading come before any of the second.)
+    const once: number | undefined = way === MEASURED_ONCE ? LOGS.reduce((n, log) => n + MAIN[log.id].spans["as logged"].length, 0) : undefined;
+    assert.deepEqual(mine.stored(), base.stored().slice(0, once), `four sessions, ${way}`);
     linked += linksAreExact(mine.db);
   }
   assert.ok(compared > 100, `${compared} rows compared`);

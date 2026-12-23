@@ -1,22 +1,48 @@
 // The engine: finds every agent's transcripts, reads what is new in each and
 // stores it. Files are read from where the last read stopped, whole lines
 // only, so a line being written is picked up on the next pass. A last line
-// that is whole but has no newline yet is read as it stands.
+// that is whole but has no newline yet is read as it stands. A line too long
+// to hold is read with its long texts cut short (long-line.ts); one that is
+// too long even so is passed over, and the file's row says that it was.
 import { EventEmitter } from "node:events";
 import { closeSync, openSync, readSync } from "node:fs";
 import type { Db } from "./db.ts";
 import { isArchive, readText, statOrNull } from "./files.ts";
+import { LongLine } from "./long-line.ts";
 import type { Agent, Line, SessionUpdate, Sink, TurnMark, UsageEvent } from "./agents/types.ts";
 import { validIntegrationId } from "./agents/types.ts";
 import { ownerKey, roleText } from "./session-hierarchy.ts";
 
-/** A turn's start or end, with the agent it belongs to ("turn" event). */
+/** A turn's start or end as the engine gives it ("turn" and "turns" events). */
 export interface TurnEvent extends TurnMark {
   agent: string;
+  /**
+   * The folder the session was in when this mark was read, by the log up to the mark; null when none is known. A
+   * session's folder changes, also within one read, so it goes with the mark: by the time the mark is used, the
+   * session may be somewhere else. The engine always gives it.
+   */
+  cwd?: string | null;
 }
 
-/** The most of a file taken in at once. A line longer than this is skipped. */
+/** The most of a file taken in at once. A line longer than this is read piece by piece (long-line.ts). */
 export const CHUNK = 4 * 1024 * 1024;
+
+/** How much of each text in such a line is kept: this part of a chunk. What the parsers look for is far shorter. */
+const KEPT_OF_CHUNK = 64;
+
+/** The engine's own entry in a file's stored state, beside what the agent's parser keeps there: see passedOver. */
+const PASSED_OVER = "engine:passed-over";
+
+/**
+ * Whether a line of the file was passed over unread, by the state stored with the file: too long to hold, however
+ * its texts are cut. What it said isn't known, and never will be. `after`: the time the log had reached with the
+ * read that passed it (null if none): a turn that began by then may have ended in that line. Read again from the
+ * top, the file says so again.
+ */
+export function passedOver(state: string | null | undefined): { after: number | null } | undefined {
+  const at = JSON.parse(state || "{}")[PASSED_OVER];
+  return at === undefined ? undefined : { after: at };
+}
 
 /** Stored as the size of a file that was read and is no longer where it was, so that it is looked at if it comes back. */
 const AWAY = -1;
@@ -35,10 +61,40 @@ export function wholeRecord(text: string): any {
   return value && typeof value === "object" ? value : undefined;
 }
 
-/** The first chunk of an open file. */
-function headOf(fd: number, size: number): Buffer {
-  const head = Buffer.alloc(Math.min(CHUNK, size));
-  return head.subarray(0, readSync(fd, head, 0, head.length, 0));
+/** Fills `into` from a log's text at `offset`, as far as there is any. Returns how much. */
+type ReadAt = (into: Buffer, offset: number) => number;
+const readerOf = (text: Buffer | undefined, fd: number): ReadAt =>
+  text ? (into, offset) => text.copy(into, 0, offset, offset + into.length) : (into, offset) => readSync(fd, into, 0, into.length, offset);
+
+/**
+ * Reads one line of any length from its start at `offset`, a chunk at a time. `end` is where the next line begins,
+ * or undefined when the line has no newline by `size`. `whole`: it is a whole record by its brackets. `record`: its
+ * text with long texts cut, unless it is too long even so.
+ */
+export function readLongLine(read: ReadAt, offset: number, size: number, chunk = CHUNK): { end?: number; whole: boolean; record?: string } {
+  const line = new LongLine(chunk, Math.ceil(chunk / KEPT_OF_CHUNK));
+  const buffer = Buffer.alloc(Math.min(chunk, size - offset));
+  for (let at = offset; at < size; ) {
+    const got = read(buffer.subarray(0, Math.min(chunk, size - at)), at);
+    if (got <= 0) break;
+    const end = line.take(buffer.subarray(0, got));
+    if (end >= 0) return { end: at + end, whole: line.whole, record: line.record };
+    at += got;
+  }
+  return { whole: line.whole, record: line.record };
+}
+
+/**
+ * Puts the turn marks of one read in the order they happened: by their own times. A log is written in that order, so
+ * this changes nothing in one that is; two writers can leave lines the other way round. Marks of one time keep the
+ * log's order, and a mark with no time keeps its place after the one before it.
+ */
+function putInOrder(marks: TurnEvent[]) {
+  const times = new Map<TurnEvent, number>();
+  let at = Number.NEGATIVE_INFINITY;
+  for (const mark of marks) times.set(mark, (at = mark.at ?? at));
+  const time = (mark: TurnEvent) => times.get(mark)!;
+  marks.sort((a, b) => (time(a) === time(b) ? 0 : time(a) - time(b)));
 }
 
 interface FileRow {
@@ -53,10 +109,12 @@ interface FileRow {
 export class Engine extends EventEmitter {
   private agents: Map<string, Agent>;
   private db: Db;
+  private chunk: number;
 
-  constructor(db: Db, agents: Agent[]) {
+  constructor(db: Db, agents: Agent[], chunk = CHUNK) {
     super();
     this.db = db;
+    this.chunk = chunk;
     this.agents = new Map();
     for (const agent of agents) {
       if (!validIntegrationId(agent.id)) throw new Error("Invalid agent id.");
@@ -83,11 +141,13 @@ export class Engine extends EventEmitter {
    * Reads every file that grew. Returns how many files changed. The sessions whose records were stored in this pass
    * are then named once, by key ("sessions" event): whatever times the records carry, they were read now.
    *
-   * Turn marks are given twice. Each is given as it is read ("turn" event), inside the transaction that stores the
-   * read: what a listener writes to the ledger there is stored with the file's new offset or not at all, and a
-   * listener that throws undoes the read, which is made again on the next pass. So nothing else may be done there:
-   * whatever it started would go on, and be started again. The marks of one file's read are given together, in
-   * order, once that read is stored ("turns" event): that is where work that outlives the call begins.
+   * Turn marks are given twice, in the order they happened. Each mark of a file's read is given by itself ("turn"
+   * event) at the end of that read, inside the transaction that stores it: what a listener writes to the ledger
+   * there is stored with the file's new offset or not at all, and a listener that throws undoes the read, which is
+   * made again on the next pass. So nothing else may be done there: whatever it started would go on, and be started
+   * again. The same marks are given together once that read is stored ("turns" event): that is where work that
+   * outlives the call begins. By then the whole read has been stored, so what a mark needs of its own moment (the
+   * session's folder) goes with it.
    */
   poll(): number {
     const rows = this.db.prepare("SELECT * FROM files").all() as unknown as FileRow[];
@@ -157,7 +217,10 @@ export class Engine extends EventEmitter {
     const seen = new Set<string>();
     const sink = this.sink(agent.id, seen, marks);
     const fd = text ? -1 : openSync(row.path, "r");
+    const readAt = readerOf(text, fd);
     let any = false;
+    /** A line was passed over in this read. */
+    let passed = false;
     try {
       this.db.exec("BEGIN");
       // One line's text, given to the agent's parser when it is a whole record. A broken line is skipped.
@@ -169,27 +232,37 @@ export class Engine extends EventEmitter {
         any = true;
         return true;
       };
+      const beginsLine = (at: number) => {
+        const before = Buffer.alloc(1);
+        return at === 0 || (readAt(before, at - 1) === 1 && before[0] === 0x0a);
+      };
       while (offset < size) {
-        const length = Math.min(CHUNK, size - offset);
+        const length = Math.min(this.chunk, size - offset);
         const buffer = Buffer.alloc(length);
-        const got = text ? text.copy(buffer, 0, offset, offset + length) : readSync(fd, buffer, 0, length, offset);
+        const got = readAt(buffer, offset);
         if (got <= 0) break;
         const end = buffer.lastIndexOf(0x0a, got - 1);
         if (end < 0) {
-          // No newline in this chunk. A full chunk is part of a line longer than a chunk: it is skipped, and
-          // reading goes on after it, so what follows that line is read in this same pass.
-          if (length === CHUNK) {
-            offset += got;
+          // No newline in this chunk. A record must begin where a line begins: the rest of a line isn't one,
+          // whatever it holds.
+          const begins = beginsLine(offset);
+          // A full chunk is of a line longer than a chunk. That line is read piece by piece, and reading goes on
+          // after it, so what follows is read in this same pass. One its writer hasn't finished is waited for,
+          // like any other: nothing of it is taken before it is whole.
+          if (length === this.chunk) {
+            const long = readLongLine(readAt, offset, size, this.chunk);
+            const record = begins && long.whole;
+            const taken = record && long.record !== undefined && take(long.record, offset);
+            // Too long however its texts are cut, or the rest of a line whose beginning an older engine skipped.
+            if (begins ? record && long.record === undefined : long.end !== undefined) passed = true;
+            else if (long.end === undefined && !taken) break;
+            offset = long.end ?? size;
             continue;
           }
           // The file's last line, with no newline yet. If it is a whole record it is read now: its writer may
           // have stopped before the newline, and a file that no longer changes isn't read again. A record's
-          // text is whole only at its last character, so a line still being written never passes for one. It
-          // must begin where a line begins: the rest of a line skipped above is not a line, whatever it holds.
+          // text is whole only at its last character, so a line still being written never passes for one.
           // Anything else is a line being written, or one cut short: it waits for the rest.
-          const before = Buffer.alloc(1);
-          const begins =
-            offset === 0 || ((text ? text.copy(before, 0, offset - 1, offset) : readSync(fd, before, 0, 1, offset - 1)) === 1 && before[0] === 0x0a);
           const last = begins ? buffer.toString("utf8", 0, got).trim() : "";
           if (last && take(last, offset)) offset += got;
           break;
@@ -198,13 +271,20 @@ export class Engine extends EventEmitter {
         while (start <= end) {
           const nl = buffer.indexOf(0x0a, start);
           const text = buffer.toString("utf8", start, nl).trim();
-          if (text) take(text, offset + start);
+          // (The rest of a line whose beginning an older engine skipped: nobody has read what that line said.)
+          if (text && !take(text, offset + start) && start === 0 && !beginsLine(offset)) passed = true;
           start = nl + 1;
         }
         offset += end + 1;
       }
       // Back where it was: while it was away its session's log was somewhere else, and that file is likely gone now.
-      if (row.size === AWAY && this.nameLog(agent, row.path, text ? text.subarray(0, CHUNK) : headOf(fd, size), sink)) any = true;
+      if (row.size === AWAY) {
+        const head = Buffer.alloc(Math.min(this.chunk, size));
+        if (this.nameLog(agent, row.path, head.subarray(0, readAt(head, 0)), sink)) any = true;
+      }
+      if (passed) state[PASSED_OVER] = this.reached(row.path);
+      putInOrder(marks);
+      for (const mark of marks) this.emit("turn", mark);
       this.db
         .prepare("UPDATE files SET offset = ?, size = ?, mtime = ?, state = ? WHERE path = ?")
         .run(offset, fileSize, mtime, JSON.stringify(state), row.path);
@@ -217,6 +297,11 @@ export class Engine extends EventEmitter {
       if (fd >= 0) closeSync(fd);
     }
     return any;
+  }
+
+  /** The newest time the log has given, in this read or before it: what its session was last seen at. */
+  private reached(path: string): number | null {
+    return (this.db.prepare("SELECT MAX(updated_at) AS at FROM sessions WHERE file = ?").get(path) as { at: number | null }).at;
   }
 
   /**
@@ -247,7 +332,7 @@ export class Engine extends EventEmitter {
 
   /**
    * What a parser stores through. `seen` collects the key of each session it stores a record for, `marks` each
-   * turn mark.
+   * turn mark, with the folder its session is in by then.
    */
   private sink(agent: string, seen: Set<string>, marks: TurnEvent[]): Sink {
     const db = this.db;
@@ -292,13 +377,12 @@ export class Engine extends EventEmitter {
     };
     const touch = (key: string, at: number | null, u?: SessionUpdate) =>
       fields.run({ file: u?.file ?? null, cwd: u?.cwd ?? null, client: u?.client ?? null, at, key });
-    const emitTurn = (mark: TurnMark) => {
-      const e: TurnEvent = { agent, ...mark };
-      this.emit("turn", e);
-      marks.push(e);
-    };
+    const folder = db.prepare("SELECT cwd FROM sessions WHERE key = ?");
     return {
-      turn: emitTurn,
+      turn(mark: TurnMark) {
+        const cwd = (folder.get(`${agent}:${mark.sessionId}`) as { cwd: string | null } | undefined)?.cwd ?? null;
+        marks.push({ agent, ...mark, cwd });
+      },
       session(u: SessionUpdate) {
         const key = keyOf(u.sessionId);
         touch(key, u.at ?? null, u);

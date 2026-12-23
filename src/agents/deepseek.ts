@@ -13,7 +13,7 @@
 import { join } from "node:path";
 import { config } from "../config.ts";
 import { findFiles, readText, statOrNull } from "../files.ts";
-import { num, titleFrom, type Agent, type ConversationItem } from "./types.ts";
+import { num, titleFrom, turnNamedAgain, type Agent, type ConversationItem } from "./types.ts";
 
 const isSession = (name: string) => /^session\.v\d+\.jsonl(\.zstd?)?$/.test(name);
 
@@ -28,20 +28,6 @@ export function words(content: unknown): string {
 }
 
 const at = (v: unknown) => (typeof v === "number" ? v : typeof v === "string" ? Date.parse(v) || undefined : undefined);
-
-/**
- * The name of the turn a line's number stands for: the number itself. The numbers go up through a session. One that
- * isn't above all before it is used again, for a turn of its own (a session taken back to an earlier turn, or a turn
- * begun afresh after a crash), so that turn's name has its time too. The same start written twice is one turn's.
- */
-function turnName(s: Record<string, any>, kind: string, n: number, time: number): string {
-  const last = s.turn;
-  if (kind === "turn/start" && !(last?.n === n && last.open && time - last.at < 2000))
-    s.turn = { n, at: time, open: true, top: Math.max(n, last?.top ?? n), name: last && n <= last.top ? `${n}@${time}` : String(n) };
-  if (s.turn?.n !== n) return String(n);
-  if (kind === "turn/end") s.turn.open = false;
-  return s.turn.name;
-}
 
 export const deepseek: Agent = {
   id: "deepseek",
@@ -84,8 +70,9 @@ export const deepseek: Agent = {
 
     // Each line names the file: a session has two while its compressed copy stands beside its log.
     if (kind !== "session/title") sink.session({ sessionId: s.id, file: line.path, at: time });
-    // The Harness numbers a session's turns, and an end carries its own turn's number.
-    const turn = typeof d.turn === "number" ? { turn: turnName(s, kind, d.turn, time) } : {};
+    // The Harness numbers a session's turns, and an end carries its own turn's number. A number can be used again (a
+    // session taken back to an earlier turn), so a turn is its number and its start: the start gives both.
+    const turn = typeof d.turn === "number" ? { turn: kind === "turn/start" ? turnNamedAgain(d.turn, time) : String(d.turn) } : {};
     if (kind === "turn/start") sink.turn?.({ sessionId: s.id, phase: "start", at: time, ...turn });
     // A turn's end gives its reason. "completed" is a turn that ran to its end, the one reason seen in the
     // Harness's logs so far. Any other, or none, says only that the turn ended.
