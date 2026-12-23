@@ -18,7 +18,7 @@
 import type { Db } from "./db.ts";
 import type { Engine, TurnEvent } from "./engine.ts";
 import { conversation } from "./queries.ts";
-import { linkTurnChanges, markTurnChanges } from "./turn-records.ts";
+import { linkTurnChanges, markTurnChanges, type MarkTaken, type TurnMove } from "./turn-records.ts";
 import { WorkspaceSnapshots, type FileChange } from "./workspace-snapshots.ts";
 
 export type TurnStatus = "complete" | "partial" | "shared";
@@ -39,10 +39,16 @@ interface Open {
   turnAt: number;
   baselineAt: number;
   base: Promise<string>;
+  /** The turn's record, where it has one. */
+  record?: number;
+  /** Its start mark had no time of its own: `turnAt` is when it was read, and no record knows of it. */
+  untimed: boolean;
 }
 
 /** Marks older than this before the engine started are history being read, not live turns. */
 const LIVE_SLACK_MS = 30_000;
+/** Where the records don't say which turn a mark is of: a start this soon after another is the same turn's prompt in several parts. */
+const SAME_TURN_MS = 2000;
 
 const slash = (p: string) => p.replaceAll("\\", "/").toLowerCase();
 /**
@@ -58,72 +64,121 @@ export class TurnChanges {
   private since: number;
   private now: () => number;
   private open = new Map<string, Open>();
-  private finishing = new Set<Promise<void>>();
+  private finishing = new Map<Promise<void>, Open>();
 
-  constructor(db: Db, engine: Engine, dataDir: string, since = Date.now(), now: () => number = Date.now) {
+  /** `snapshots`: the data folder's store, or the folder itself for a store of its own. One folder takes one store: it queues its git work. */
+  constructor(db: Db, engine: Engine, snapshots: string | WorkspaceSnapshots, since = Date.now(), now: () => number = Date.now) {
     this.db = db;
     this.engine = engine;
-    this.shots = new WorkspaceSnapshots(dataDir);
+    this.shots = typeof snapshots === "string" ? new WorkspaceSnapshots(snapshots) : snapshots;
     this.since = since;
     this.now = now;
   }
 
   /**
    * Called with each turn mark the engine reads, once the read that found it is stored (the engine's "turns"
-   * event): what begins here runs on by itself, and can't be undone with a read that failed. Which marks begin and
-   * end a measured turn is decided here, by these rules alone, the same whether or not turn records are kept beside
-   * it (src/turn-records.ts): the records are only written on, to say where the measurement of a turn stands.
-   * `begun`: this mark is the start of a turn whose record was made in that same read.
+   * event): what begins here runs on by itself, and can't be undone with a read that failed.
+   *
+   * `taken` is what the turn records made of the mark when it was read (src/turn-records.ts, which has the rules):
+   * the turns it began and ended are the ones measured here, and a mark that did nothing does nothing here. A mark
+   * they couldn't decide, having no time of its own, is taken by when it was read, as it was before there were
+   * records.
    */
-  onTurn(e: TurnEvent, begun = false) {
-    const at = e.at ?? this.now();
-    if (at < this.since - LIVE_SLACK_MS) return; // reading history
+  onTurn(e: TurnEvent, taken?: MarkTaken) {
     const key = `${e.agent}:${e.sessionId}`;
-    if (e.phase === "start") {
-      const prev = this.open.get(key);
-      if (prev) {
-        if (at - prev.turnAt < 2000) {
-          // The same turn's prompt in several parts. (A record that begins at the very start being measured is
-          // that turn's too: a client that names its turns can begin two in one instant.)
-          this.note(key, () => markTurnChanges(this.db, key, prev.turnAt, "pending", begun && at === prev.turnAt));
-          return;
-        }
-        // A new turn with no end mark for the last: the last ended here.
-        this.open.delete(key);
-        this.track(key, prev, this.finish(key, prev, at));
-      }
-      const row = this.db.prepare("SELECT cwd FROM sessions WHERE key = ?").get(key) as { cwd?: string } | undefined;
-      const cwd = row?.cwd;
-      if (!cwd || this.shots.skipReason(cwd)) return;
-      const base = this.shots.snapshot(cwd);
-      base.catch((error) => console.log(`[changes] ${key.slice(0, 20)}: no baseline (${(error as Error).message})`));
-      this.open.set(key, { cwd, turnAt: at, baselineAt: this.now(), base });
-      // The record of the turn that begins at this very time, if there is one, says a measurement is under way.
-      // A turn that got no baseline above, or was read as history, keeps `none`.
-      this.note(key, () => markTurnChanges(this.db, key, at, "pending", begun));
-      return;
+    if (!taken?.moves) return this.undecided(key, e, taken?.at ?? e.at ?? this.now());
+    for (const move of taken.moves) {
+      if (move.endedAt === null) this.begin(key, move, e);
+      // The turn that the next one's start ends is ended with it, in begin.
+      else if (e.phase === "end") this.end(key, move.startedAt, move.endedAt, move.record);
     }
+    // An end that is no recorded turn's still ends one that only a start without a time told of.
     const turn = this.open.get(key);
-    if (!turn) return;
-    this.open.delete(key);
-    this.track(key, turn, this.finish(key, turn, at));
+    if (e.phase === "end" && !taken.moves.length && turn?.untimed) this.finishNow(key, turn, taken.at);
+  }
+
+  /** The turn began: any before it is over. */
+  private begin(key: string, move: TurnMove, e: TurnEvent) {
+    if (move.startedAt < this.since - LIVE_SLACK_MS) return; // reading history
+    const last = this.open.get(key);
+    if (last) {
+      // It is being measured already, from a mark of its start that had no time.
+      if (last.untimed && move.startedAt - last.turnAt < SAME_TURN_MS) return;
+      // One that began in the same instant (only the client's names tell the two apart) lasted no time: whatever
+      // changes from here on is the new turn's.
+      if (last.turnAt === move.startedAt) this.drop(key, last);
+      else this.finishNow(key, last, move.startedAt); // no end mark for the last: it ended here
+    }
+    if (this.measure(key, e, move.startedAt, move.record) && move.record !== undefined)
+      this.note(key, () => markTurnChanges(this.db, move.record!, "pending", true));
+  }
+
+  /** A mark the records couldn't decide, at `at`. */
+  private undecided(key: string, e: TurnEvent, at: number) {
+    if (at < this.since - LIVE_SLACK_MS) return; // reading history
+    const turn = this.open.get(key);
+    if (turn) {
+      if (e.phase === "start" && at - turn.turnAt < SAME_TURN_MS) return; // the same turn's prompt in several parts
+      this.finishNow(key, turn, at); // its end, or a new turn with no end mark for it: it ended here
+    }
+    if (e.phase === "start") this.measure(key, e, at);
+  }
+
+  /** Begins measuring, in the folder the session was in when the mark was read. False when that folder can't be. */
+  private measure(key: string, e: TurnEvent, turnAt: number, record?: number): boolean {
+    const cwd = e.cwd === undefined ? (this.db.prepare("SELECT cwd FROM sessions WHERE key = ?").get(key) as { cwd?: string } | undefined)?.cwd : e.cwd;
+    if (!cwd || this.shots.skipReason(cwd)) return false;
+    const base = this.shots.snapshot(cwd);
+    base.catch((error) => console.log(`[changes] ${key.slice(0, 20)}: no baseline (${(error as Error).message})`));
+    this.open.set(key, { cwd, turnAt, baselineAt: this.now(), base, record, untimed: e.at === undefined });
+    return true;
   }
 
   /**
-   * The session's turn that began at `turnAt` ended at `endAt`, and no mark in its log said so (its process is
-   * gone: src/turn-records.ts): the measurement under way for exactly that turn ends here. Any other is left alone.
+   * The session's turn that began at `turnAt` ended at `endAt`: by a mark, or because its process is gone
+   * (src/turn-records.ts). The measurement under way for exactly that turn ends here. One of another turn is left
+   * alone; one that only a start without a time told of is of the turn the session was in, and ends too.
    */
-  end(key: string, turnAt: number, endAt: number) {
+  end(key: string, turnAt: number, endAt: number, record?: number) {
     const turn = this.open.get(key);
-    if (!turn || turn.turnAt !== turnAt) return;
+    if (!turn) return;
+    const its = record === undefined || turn.record === undefined ? turn.turnAt === turnAt : turn.record === record;
+    if (its || turn.untimed) this.finishNow(key, turn, endAt);
+  }
+
+  /** The turn is over: its measurement is finished in the background. */
+  private finishNow(key: string, turn: Open, endAt: number) {
     this.open.delete(key);
     this.track(key, turn, this.finish(key, turn, endAt));
   }
 
+  /** The turn's measurement comes to nothing: there will be no row for it. */
+  private drop(key: string, turn: Open) {
+    this.open.delete(key);
+    this.noted(key, turn);
+  }
+
+  /**
+   * Looks at every record that waits for its measurement, and at every measurement under way for a record: called
+   * on each pass, once every mark read so far was given. A turn that has ended ends its measurement, whatever kept
+   * its end from being told here. A record no measurement is under way for says `none` (a note that couldn't be
+   * written when it was due). A measurement whose record is gone goes with it.
+   */
+  settle() {
+    for (const [key, turn] of [...this.open]) {
+      if (turn.record === undefined) continue;
+      const r = this.db.prepare("SELECT ended_at FROM turn_records WHERE id = ?").get(turn.record) as { ended_at: number | null } | undefined;
+      if (!r) this.open.delete(key);
+      else if (r.ended_at !== null) this.finishNow(key, turn, r.ended_at);
+    }
+    const held = new Set([...this.open.values(), ...this.finishing.values()].map((t) => t.record));
+    const waiting = this.db.prepare("SELECT id, session FROM turn_records WHERE changes = 'pending'").all() as Array<{ id: number; session: string }>;
+    for (const r of waiting) if (!held.has(r.id)) this.note(r.session, () => markTurnChanges(this.db, r.id, "none"));
+  }
+
   /**
    * Writes on a turn's record where its measurement stands. The measurement never depends on it: a note that can't
-   * be written is logged, and the record keeps what it said (at most `pending` until the engine next starts, then
-   * `none`, or the row itself if it covers the record's turn).
+   * be written is logged, and the record keeps what it said until the next pass (settle).
    */
   private note(key: string, write: () => void) {
     try {
@@ -133,16 +188,21 @@ export class TurnChanges {
     }
   }
 
+  /** There will be no row for the record of this turn, if it has one. */
+  private noted(key: string, turn: Open) {
+    if (turn.record !== undefined) this.note(key, () => markTurnChanges(this.db, turn.record!, "none"));
+  }
+
   /** A turn being finished in the background: logged if it fails, and waited for by settled(). */
   private track(key: string, turn: Open, work: Promise<void>) {
     const done = work
       .catch((error) => {
         console.log(`[changes] ${key.slice(0, 20)}: ${(error as Error).message}`);
         // No baseline, or the comparison failed: there will be no row for this measurement.
-        this.note(key, () => markTurnChanges(this.db, key, turn.turnAt, "none"));
+        this.noted(key, turn);
       })
       .finally(() => this.finishing.delete(done));
-    this.finishing.add(done);
+    this.finishing.set(done, turn);
   }
 
   /**
@@ -151,7 +211,7 @@ export class TurnChanges {
    * aren't waited for; they finish when their end mark comes.
    */
   async settled(): Promise<void> {
-    while (this.finishing.size) await Promise.all(this.finishing);
+    while (this.finishing.size) await Promise.all(this.finishing.keys());
     await this.shots.settled();
   }
 
@@ -212,7 +272,8 @@ export class TurnChanges {
     try {
       this.db.exec("SAVEPOINT turn_changes_row");
       try {
-        linkTurnChanges(this.db, key, turn.turnAt, endAt, insert().lastInsertRowid);
+        const { lastInsertRowid } = insert();
+        if (turn.record !== undefined) linkTurnChanges(this.db, turn.record, turn.turnAt, endAt, lastInsertRowid);
         this.db.exec("RELEASE turn_changes_row");
         linked = true;
       } catch (error) {
@@ -226,7 +287,7 @@ export class TurnChanges {
     // was, and the record says none.
     if (!linked) {
       insert();
-      this.note(key, () => markTurnChanges(this.db, key, turn.turnAt, "none"));
+      this.noted(key, turn);
     }
     if (files.length) console.log(`[changes] ${key.slice(0, 20)}: ${files.length} file(s) changed (${status})`);
     this.engine.emit("change");

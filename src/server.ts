@@ -737,8 +737,8 @@ export function startServer({
               else if (body?.action === "approve-task") result = teamRuns.approveTask(body.task, body.revision);
               else if (body?.action === "set-reviewer") result = teamRuns.setReviewer(body.task, body.reviewer);
               else if (body?.action === "set-agent") result = teamRuns.setAgent(body.task, body.agent);
-              else if (workClaims && body?.action === "offer-again") result = await workClaims.offerAgain(body.task);
-              // `mark` names what the page showed: anything found since is kept for the owner to see.
+              else if (workClaims && body?.action === "offer-again") result = await workClaims.offerAgain(body.task, body.held);
+              // `held` and `mark` name what the page showed: what happened since is kept for the owner to see.
               else if (workClaims && body?.action === "clear-mark") result = workClaims.clearMark(body.task, body.mark);
               else if (body?.action === "pause-all") result = teamRuns.pauseAll();
               else if (body?.action === "resume-all") result = teamRuns.resumeAll();

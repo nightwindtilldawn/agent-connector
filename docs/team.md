@@ -29,7 +29,9 @@ A turn record is one row for one turn of a session (`turn_records`, migration 39
 
 **A turn is saved when it starts.** The engine keeps it in the ledger, so a restart doesn't lose the turns that were open.
 
-**Which turn a mark belongs to.** Codex names each turn in its log and the DeepSeek Harness numbers them, and that id is used: two ids are two turns, however close, even in the same millisecond, and an end belongs to the turn it names. A Harness number used again is another turn, told apart by its time too. Other logs are told by time. Claude Code's prompt id isn't used, because it names a prompt, not a turn: a later turn can carry the same one. Grok gives its id only after a turn has begun, so a start has none. A second start within two seconds of an open turn's start is the same prompt in parts. A start inside a turn already recorded is that turn read again, never a second turn. An end at the very moment the open turn began, when the turn before ended then, is that earlier end read again.
+**The rules.** The recorder and the file-change tracker keep one set of rules between them. They are written at the top of `src/turn-records.ts`: one record and one settled measurement per turn, in the folder the turn started in, and nothing unread is ever called read. `test/turn-rules.test.ts` holds both to them over 700 generated histories: marks repeated, reordered and split between reads, ids present and missing, a process dying, a read undone, a line skipped, a ledger that can't be written and a restart, at any point. Its seed is fixed.
+
+**Which turn a mark belongs to.** This is decided once, by the recorder, and the tracker is told. Codex names each turn in its log and the DeepSeek Harness numbers them, and that id is used: two ids are two turns, however close, even in the same millisecond, and an end belongs to the turn it names. A Harness number can be used again, so there a turn is its number and its start time: the same two are the same turn, and the number with another start is another turn. Other logs are told by time. Claude Code's prompt id isn't used, because it names a prompt, not a turn: a later turn can carry the same one. Grok gives its id only after a turn has begun, so a start has none. A second start within two seconds of an open turn's start is the same prompt in parts. A start inside a turn already recorded is that turn read again, never a second turn. An end at the very moment the open turn began, when the turn before ended then, is that earlier end read again. The marks of one read are taken in the order they happened, by their own times.
 
 **How a turn is closed, in this order:**
 
@@ -37,15 +39,28 @@ A turn record is one row for one turn of a session (`turn_records`, migration 39
 2. **A new turn in the same session.** If the last turn is still open, it ended by then. The log didn't say how, so the ending is `unknown`.
 3. **The session's process or thread is gone.** With no end in the log, and the log read to its end, the turn is `interrupted`. This needs the runtime's own evidence, seen twice about 20 seconds apart, with the log unmoved in between. The turn ends at the moment that is established, never earlier, so what the session did after its log's last line is still inside the turn. There is no timer: a quiet turn stays open however long it runs.
 
-Evidence that couldn't be had closes nothing. A session that is still there, with a turn the log never closed, keeps its record open. An ended record never changes, and a trigger holds the table to that. The ending and the turn's claims are one write.
+Evidence that couldn't be had closes nothing. Each agent whose log the engine reads gives what it can:
+
+| Agent | What shows that a session's process is gone | What stays unknown |
+|---|---|---|
+| Claude Code | Its session registry, with the process it names | |
+| Codex | The thread's lock, with its rollout | |
+| Grok | The process that Grok's list of open sessions names for the session. It is remembered, so it can be asked about after the row goes. | A session this engine run never saw listed, such as a run without a screen or one hosted by another program. A row that is missing proves nothing by itself. A session whose log goes on well after that process was last seen running. |
+| DeepSeek Harness | The process that Agent Connector's plugin last checked in with for the session. | Any session without the plugin: the Harness keeps no list of its own. A session whose log goes on after the plugin's last word. The plugin's word that a session ended, by itself: it says so too when it is unloaded. |
+
+A process number that Windows gave to a later process counts as gone. A process Windows won't describe is unknown. Muse Code, Antigravity and Grok Bot have no evidence and need none: the engine reads no turn marks of theirs, so they have no turn records.
+
+A session that is still there, with a turn the log never closed, keeps its record open. An ended record never changes, and a trigger holds the table to that. The ending and the turn's claims are one write.
 
 **No mark is lost to a failed write.** A mark whose record can't be written is kept as the log gave it (`turn_marks_kept`), in the same transaction that moves the log's offset past it. The log is read on. Kept marks are applied in order, before any other mark of their session and at each 20-second pass, and nothing is concluded about a session while it has some. A write that fails for good leaves its turn open, never `interrupted`. If a mark can't even be kept, the engine undoes its read of that log and makes it again on the next pass, as it does for any failed write of its own. So the offset never passes a mark that is neither recorded nor kept. A kept mark is applied as history is: the branch and commit are not read for it.
 
 **A log that moves.** Codex moves a thread's log when the thread is archived, and moves it back when it is restored. The Harness replaces a cold session's log with a compressed copy. The engine always takes the file it is reading as the session's log. When a file that was gone is back, its first lines say again whose log it is, even if nothing in it changed. So a session's log is never left pointing at a file that is no longer there while another one is.
 
-**Read to its end** means the engine consumed everything in the log that can hold a mark. The engine takes every line that ends in a newline, and a whole last line that has none yet, because its writer may have stopped before the newline. It skips a line longer than 4 MiB and reads on after it in the same pass. What it leaves is nothing, or one last line cut short, which holds no mark. The recorder checks that from the file itself. A log isn't read when no log is known for the session, when the file is gone from where it was or changed since the engine's last read, or when anything else is left: a newline, 4 MiB or more, or a whole record at the start of a line.
+**Read to its end** means the engine consumed everything in the log that can hold a mark. The engine takes every line that ends in a newline, and a whole last line that has none yet, because its writer may have stopped before the newline. A line longer than 4 MiB is read piece by piece, with its long texts cut short, so its mark is read and no more than 4 MiB of it is ever held. What it leaves is nothing, or one last line cut short, which holds no mark. The recorder checks that from the file itself. A log isn't read when no log is known for the session, when the file is gone from where it was or changed since the engine's last read, or when anything else is left: a newline, or a whole record at the start of a line.
 
-**Read through.** For each session the recorder notes when the engine last read its log to that true end with every mark recorded (`turn_logs_read`, read with `readThrough`). It is the time of a read, and it is noted only when that read reached the end. A read that stopped short or failed doesn't move it. Neither does a log that can't be opened, or a session with marks still kept. A session with no known log has none. A quiet log isn't read again, so the time stays where it was. A restart keeps it. A time earlier than something the session did means its turn records may not hold that yet.
+**A line that can't be read.** A line can be too long even with its texts cut. The engine reads on after it, and the log's row says that a line was passed over. That line may have held a turn's end. So a turn it may belong to ends `unknown`, not `interrupted`, when its process goes, and the session's read-through time never moves again. The rest of a long line whose beginning an older version skipped counts the same.
+
+**Read through.** For each session the recorder notes when the engine last read its log to that true end with every mark recorded (`turn_logs_read`, read with `readThrough`). It is the time of a read, and it is noted only when that read reached the end. A read that stopped short or failed doesn't move it. Neither does a log that can't be opened, a log with a line that was passed over, or a session with marks still kept. A session with no known log has none. A quiet log isn't read again, so the time stays where it was. A restart keeps it. A time earlier than something the session did means its turn records may not hold that yet.
 
 **One session doesn't hold up the others.** Each open turn is looked at on its own. If its evidence or its log can't be had, nothing is concluded about it and the rest are still looked at.
 
@@ -57,14 +72,16 @@ Evidence that couldn't be had closes nothing. A session that is still there, wit
 | `stopped` | Someone stopped the turn. Claude Code writes its own stop notice, which names the message it cut short. Codex writes an aborted turn with the reason `interrupted`. Grok writes the stop reason `cancelled`. |
 | `usage-limit` | The plan's limit ended the turn. Claude Code writes a failed request with the error `rate_limit`. Codex names the error `usage_limit_exceeded`. |
 | `error` | Any other failed request in Claude Code, or a completed Codex task that carries any other error. |
-| `interrupted` | The process or thread went while the turn was open. Only Claude Code and Codex give this evidence today. |
-| `unknown` | The turn ended and nothing says how. |
+| `interrupted` | The process or thread went while the turn was open. |
+| `unknown` | The turn ended and nothing says how, or a line of its log that may have said so couldn't be read. |
 
 **Claude Code's stop notice is told by the log's structure, not its words.** A prompt can quote "Request interrupted by user". Only a line that names the message it cut short is the client's notice. The same words in a line the client marks as sent by someone are an ordinary prompt. With neither mark, the line can't be told from an older client's notice, so it is neither an end nor a start.
 
 **A background task's result starts a turn** in Claude Code, whether or not the log marks the line as metadata. Claude Code starts that turn itself to continue the work.
 
-**File changes are measured as they were before.** The [file-change tracker](../src/turn-changes.ts) is given every mark and decides by its own rules which turns it measures, the same with or without records and whatever the Team setting. `test/turn-changes-base.test.ts` holds the turn marks and the rows that `main` gave for each agent's log before there were records, as plain values taken from its own code, and compares both with what this code gives: with times, without them and mixed. The few that are meant to differ are written out there and in the changelog. Nothing the records do can stop a row from being written. The records add one thing: a turn closed because its process is gone has its files measured at that moment, not at the session's next prompt.
+**File changes are measured as they were before, turn by turn.** The [file-change tracker](../src/turn-changes.ts) measures the turns the recorder tells it of, whatever the Team setting. Only a mark with no time of its own is left to the tracker, which takes it by when it was read. A turn is measured in the folder its session was in when its start was read, also when one read holds turns in several folders. `test/turn-changes-base.test.ts` holds the turn marks and the rows that `main` gave for each agent's log before there were records, as plain values taken from its own code, and compares both with what this code gives: with times, without them and mixed. The few that are meant to differ are written out there and in the changelog. A record that can't be written doesn't stop a row from being written. A turn closed because its process is gone has its files measured at that moment, not at the session's next prompt.
+
+**Every measurement is settled.** However a turn ends, its record goes from `pending` to `recorded` or `none`. Each 20-second pass also looks for what was missed: it ends the measurement of a turn that has ended, and writes `none` on a record nobody is measuring for.
 
 **A measurement begins only once the read that found its turn is stored.** Records are written inside the engine's read of the log, and go with it if the read is undone. A measurement runs on by itself, so it can't be undone. The engine gives the tracker a file's marks after that read is stored, so a read that fails and is made again never measures a turn twice.
 
@@ -76,11 +93,13 @@ Each record says where the measurement of its own turn stands.
 | `recorded` | A `turn_changes` row covers exactly this turn: the same session, start and end. The record names it. The row and the link are one write. |
 | `none` | No row covers exactly this turn, and none will: no folder or a folder that isn't tracked, a turn read as history, or a measurement that failed. A measurement the engine left unfinished when it stopped also becomes `none`. |
 
-The tracker tells turns apart by time alone, and it takes marks with no time. So a row can cover another stretch than any record's turn: two Codex tasks that start within two seconds are one measurement, and a start with no time makes no record. Such a row is no record's, and the records it overlaps say `none`.
+A start with no time makes no record, so the row measured from it is no record's. Two Codex tasks that start in the same millisecond are two turns, but the first lasted no time: it says `none`, and the second is measured.
 
 **Reading.** `lastTurn` gives a session's most recent turn. `turnsBetween` gives every turn of a session that overlaps a time range: one still open, and one that began before the range and ended inside it, included. `readThrough` says when the session's log was last read to its end. All three read only the ledger. No agent tool and no page shows turn records yet.
 
 **Expiry.** Turn records are removed with file-change records, 30 days after they end. A first read of old logs keeps a turn by the same rule: by its end, not its start. The daily upkeep leaves open turns alone, because at startup it runs before the logs are read. An open turn that began more than 30 days ago is dropped by the recorder itself, once its log is read to its end with no end for it and its session isn't seen alive. A session's kept marks go together, once the newest of them is 30 days old.
+
+Two exceptions, only while a run hasn't ended. Turn and file-change records that overlap a claim on one of its unfinished tasks, or an offer of one, are kept until the task is finished, because the task is [completed by what they say](#completed-by-the-projects-rule). And the kept marks of a session that held one of its tasks, or was offered it, stay. With Team off no run is open, so everything expires as above.
 
 ## Runs
 
@@ -268,7 +287,7 @@ An engine that stops while a wake-up is `sending` records it as `uncertain` when
 
 #### The last look
 
-Between the decision to send and the handoff, a delivery can wait, for billing or for the client to start. After the last wait, everything that allowed the wake-up is read again:
+Between the decision to send and the handoff, a delivery can wait: for billing, for the look at the session's folder, or for the client to start. After the last wait, everything that allowed the wake-up is read again:
 
 - agent messaging is on, and every guard still allows the message, including the recipient's access
 - the run hasn't ended, and Team and agents are on in its project
@@ -557,7 +576,7 @@ Two kinds of rule:
 
 Every lookup of a run's task is `runTaskOf` (a restriction) or its `approved` answer (what the engine does by itself). Claims that nobody wired for Team work (`teamWork` in `src/working-claims.ts`) hold the restrictions and do nothing by themselves.
 
-With Team off, after the run ends, or for a task no plan made, every call is decided as before. A test compares the answers and events with those of the code before this milestone, byte for byte.
+With Team off, after the run ends, or for a task no plan made, every call is decided as before. A test compares the answers and events with those of the code before this milestone, byte for byte. Nothing in Team's own tables changes either, whatever happens to a run's old tasks. Turning Team off ends the project's runs, and that is the last thing it writes.
 
 ### Reserved for a session
 
@@ -581,8 +600,18 @@ The engine offers a task once. After that the task is the owner's to offer again
 | `claim-released`, `claim-lapsed` and the like | The claim ended without completing the task |
 | `unassignable` | The offer couldn't be made: the session isn't listed or isn't in the project, its access is revoked, or its agent isn't given `claim_task` |
 | `stalled` | Ready, and nobody holds it, is offered it or is queued for it. Found at the housekeeping pass, once a minute. Or the session it waits for ended its turns without doing its part: `last` is then the reason it was woken for ("Unfinished work" above) |
-| `advisory-review` | Its reviewer's verdict doesn't count under the project's review trust |
 | `late-change` | Completed by the rule, and a turn that began before that was recorded afterwards |
+
+Whatever else keeps a run open is listed as well, with what settles it in `can`. These are worked out when the list is read, not stored, so `listed.id` is null:
+
+| `listed.reason` | What keeps the run open |
+|---|---|
+| `task-edited` | The owner edited the task and hasn't approved it as it stands, also after it was done |
+| `task-cancelled`, `task-blocked`, `task-in_progress`, `task-moved` | The owner set the task aside or moved it out of the project |
+| `advisory-review` | Its reviewer's verdict doesn't count under the project's review trust |
+| `rule-cannot-complete` | It has an approved proposal that the rule can never complete as things stand. `listed.last` says why: `needs-report`, `criterion-not-met`, `reviewer-revoked`, `separation` or `evidence-full` |
+
+An open run always has something an agent can do, something here for the owner, or a wait the page states: for a dependency, for a session's room, or for a turn to end. A test walks generated sequences of what the owner and the agents can do and checks it after each.
 
 A task that names no session is listed as `stalled` at the first pass while it is Ready and free.
 
@@ -596,22 +625,53 @@ Naming another reviewer, or none, starts the review over in that transaction. Ac
 
 An approving verdict completes nothing in its own transaction. The engine then makes an attempt:
 
-1. It reads the log of every session that ever held the task to its end.
-2. In one step nothing else can run inside, it looks at each of those logs again and decides, with every condition read in that transaction.
+1. It reads the log of every session that ever held the task, or was offered it, to its end.
+2. In one step nothing else can run inside, it looks at each of those logs again and decides, with every condition read in that transaction. Only the answer of this look says that a log is read to its end. No earlier reading and no time counts.
 3. If a log changed since it was read, the attempt starts over, up to 3 times. The next housekeeping pass tries again.
 
 An attempt is also made when a turn the task waits for ends or is measured, when a dependency is done, when the owner clears a mark, and for every approved proposal at each housekeeping pass. So an engine that stops after a verdict completes the task when it next runs.
 
-It completes the task only when:
+It completes the task only when each of these is shown. Where the proof of one is missing, the task waits or the owner decides. It is never taken to hold.
 
 - the proposal is pending, its claim live, and made for the approved revision;
 - every dependency is done;
-- the report marks every criterion `met`, each with evidence;
+- the report marks every criterion `met`, each with evidence, by every check a report passes when it is sent;
 - the review stands as the owner's own confirmation would need it to: the latest counting verdict since the last change of reviewer approves, by the named reviewer where there is one, not revoked and still separate from every holder;
 - the task isn't marked as needing the owner;
-- every turn of every holder, in the time it held the task, has ended, was measured in full and changed nothing that needs the owner.
+- every turn of every session that held the task or was offered it, in that time, has ended, was measured in full from before it began, and changed nothing that needs the owner ([below](#which-changes-are-assessed)).
 
-The history names the engine as the decider, with the reason `team-rule`. The owner's own confirmation works as before, names the owner, and moves the run on in the same way. A task the owner reopens is no longer the rule's completion. Completing changes Agent Connector's records only. It merges, pushes and deploys nothing.
+A verdict given while an owner's edit waits for approval counts once the owner approves that very revision. One given on an earlier revision doesn't. Approving an edited task also raises what stands on it by then: its offer, a proposal to review, changes asked for or a blocked claim.
+
+A log may stay unread for as long as a review may stay open, counted from the verdict the completion stands on. An advisory verdict neither starts nor moves that time.
+
+The history names the engine as the decider, with the reason `team-rule`. The board, the task's evidence, the activity list and `list_tasks` say so too (`confirmedBy: "team-rule"`), and say the owner confirmed only what the owner did. The owner's own confirmation works as before, names the owner, and moves the run on in the same way. A task the owner reopens is no longer the rule's completion: that is read from the task's history, not stored. Completing changes Agent Connector's records only. It merges, pushes and deploys nothing.
+
+### Which changes are assessed
+
+**Whose turns.** Each claim there has been on the task, and each offer of it to a session, also one nobody took. A session woken for an offer can change a file and end its turn without a word, so its turns count from the offer on. The time runs until the claim or the offer ended, or until the task is decided. Turns of the reviewer and the leader aren't covered. A session offered two tasks at once has its turns assessed for both.
+
+**Which turns lie in that time.** A turn does if its times say so, or if the order it was recorded in does (`team_hold_turns`, migration 43). Storage marks where each claim and offer begins and ends among the turn records, so a clock set back leaves out no turn that has a record. It also notes, in `team_hold_gaps`:
+- each turn record removed that lay in such a time, whatever removed it;
+- each time the clock went back during one, because a turn of that time may have no record at all. It sees that when the session's log is read, or the claim or offer ends, at an earlier time than the log was read before.
+
+Either note makes the task `unassessed`.
+
+**From before the turn began.** The engine notices a turn up to two seconds after it starts, and a turn's own measurement begins there. So in a project with Team on, `src/team-baselines.ts` looks at folders itself:
+- right before anything is handed over to a session there, whoever sent it. This is one place, in the billing guard, after every other wait and before the last look for a pause. A message waits up to 5 seconds, then goes without it;
+- when a turn is noticed, and when it ends.
+
+A turn is compared from the latest look finished before its own start mark to the one at its end. What needs the owner in that difference is stored for the turn in `team_turn_checks`, whoever changed it. With no look from before the turn the finding is `no-baseline`. A turn the owner starts in the agent's own window has no message before it, so it is compared from the end of the last turn in that folder, or not at all. Looks are kept in memory, so after a restart a folder has none until the next.
+
+**Files the snapshots leave out.** They take in nothing the project's `.gitignore` names, no secrets (`.env*`, key files) and no logs, archives, databases or other large files. Each look therefore also lists every such file whose path is on the owner's list, by its size and modified time alone. It looks through at most 100,000 entries, for at most 10 seconds, and follows no link. A folder that is larger, slower or unreadable gives no look.
+
+Still not watched:
+- anything in dependency folders, build output and caches (`node_modules`, `vendor/bundle`, `.venv`, `dist`, `build`, `out`, `target`, `coverage` and the others in `SKIPPED_FOLDERS`), and in `.git`;
+- a change to, or the deletion of, an ignored or left-out file whose path isn't on the list, such as a log or a database;
+- ordinary files in a repository nested in the folder;
+- a file changed and changed back within one turn, or changed with its size and modified time kept;
+- files outside the session's folder.
+
+With Team off in a project none of this runs there: nothing is looked at, nothing is stored, and a message waits for nothing new.
 
 ### Needs the owner
 
@@ -619,16 +679,18 @@ A mark on the task. While it is set, no review completes it. The owner confirms 
 
 | Reason | Set when |
 |---|---|
-| `plan` | The plan says the task's completion needs the owner |
-| `sensitive-change` | A holder's turn deleted a file, or changed one on the short list in `src/team-sensitive.ts`: migrations, billing, authorization and releases |
-| `unassessed` | A holder's changes can't be known in full: no turn recorded, not measured, measured late, changes in a shared folder that aren't its own, or a log that couldn't be read for as long as a review may stay open |
+| `plan` | The plan says the task's completion needs the owner. Marked when the plan is approved, and read from the approved plan again whenever the task is decided |
+| `sensitive-change` | A turn that is assessed deleted a file, or changed one on the short list in `src/team-sensitive.ts`: migrations, billing, authorization (key files too) and releases |
+| `unassessed` | What those turns changed can't be known in full: a holder with no turn recorded, a record gone since, the clock set back meanwhile, no look at the folder from before the turn, not measured, measured late, changes in a shared folder that aren't its own, or a log that couldn't be read for as long as a review may stay open |
 | `unassignable` | As above. Naming a session or offering the task again clears it |
-| `disagreement` | Two counting change requests in a row on one claim. The engine sends nothing more for the task |
+| `disagreement` | Two counting change requests in a row on one claim, at whatever revision each was given. Marked at the second, and worked out from the verdicts again whenever the task is decided. The engine sends nothing more for the task |
 | `late-change` | As above. The task stays done |
 
 The list matches whole words of a path and never reads a file. It errs toward the owner, and is no security boundary.
 
-Clearing sends back `mark`, which names what the page showed. If more was found since, it is refused as `mark-changed`. A finding the owner accepted doesn't mark the task again.
+Clearing sends back `mark`, which names what the page showed. Each mark has its own name, the event that last changed it, so a request sent twice or late never clears another. If more was found since, it is refused as `mark-changed`. A finding the owner accepted doesn't mark the task again. With Team off in the project a mark isn't cleared (`team-off`).
+
+`offer-again` works the same way. It sends back `held`, the `listed.id` the page showed, and is refused as `listing-changed` when another offer or claim has ended since.
 
 ### What wake-ups read
 
@@ -636,15 +698,17 @@ The engine raises a cause in the transaction that made it (`TeamCauses.arise`): 
 
 ### What the page reads and does
 
-`GET /api/v1/working-state/runs` gives each run a `work` list (`TeamTaskView`). For each task it has the approved revision and the one now, the sessions it is reserved for, `phase`, `queued`, `listed`, the offer, the claim, the proposal, `needsOwner` with what was `found`, each criterion with the worker's report and the reviewer's findings, who completed it, and `can`: what the owner can do now.
+`GET /api/v1/working-state/runs` gives each run a `work` list (`TeamTaskView`). For each task it has the approved revision and the one now, the sessions it is reserved for, `phase`, `queued`, `listed`, the offer, the claim, the proposal, `needsOwner` with what was `found`, each criterion with the worker's report and the reviewer's findings (only those written for the criteria shown), who completed it, and `can`: what the owner can do now.
 
 | `can` | Route |
 |---|---|
 | `approve-task`, `name-worker`, `release`, `name-reviewer` | `POST /api/v1/working-state/runs`: `approve-task`, `set-agent`, `set-reviewer` |
-| `offer-again` | `POST /api/v1/working-state/runs`: `offer-again`, `task` |
+| `offer-again` | `POST /api/v1/working-state/runs`: `offer-again`, `task`, `held` |
 | `clear-mark` | `POST /api/v1/working-state/runs`: `clear-mark`, `task`, `mark` |
 | `confirm`, `decline` | `POST /api/v1/working-state/proposals` |
 | `end-claim` | `POST /api/v1/working-state/claims`: `revoke` |
+| `edit-task` | The task's own route: set it back to open, or into the project |
+| `stop-run` | `POST /api/v1/working-state/runs`: `stop` |
 
 **Known limit.** The descriptions of `claim_task`, `report_progress` and `review_task` are one text for every project, and still say that a claim follows the owner's setting and that only the owner marks a task done. Changing them would change the tool list where Team is off. In a run, each call's own answer says what holds: the claim is active at once, and the proposal waits for an approving review or the owner.
 

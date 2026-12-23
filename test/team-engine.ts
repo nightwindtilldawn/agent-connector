@@ -52,6 +52,9 @@ export async function engine(opts: EngineOptions = {}) {
   const [dataDir, folder, logs] = ["data", "project", "logs"].map((name) => join(root, name));
   for (const dir of [dataDir, folder, logs]) mkdirSync(dir);
   mock.timers.enable({ apis: ["Date"], now: 1_800_000_000_000 });
+  // The clock nobody sets moves with the test's: beside a real one, a slow computer would look like a clock set back
+  // (src/team-baselines.ts), and the looks before it would count for nothing.
+  const steady = mock.method(performance, "now", () => Date.now());
   const agent: Agent = {
     id: "test",
     name: "Test",
@@ -105,7 +108,7 @@ export async function engine(opts: EngineOptions = {}) {
         return all;
       },
     });
-    return { ...parts, turns: watchTurns(parts, dataDir) };
+    return { ...parts, turns: watchTurns(parts) };
   };
   const line = (session: string, more: Record<string, unknown> = {}) =>
     appendFileSync(join(logs, `${idOf(session)}.jsonl`), `${JSON.stringify({ session: idOf(session), at: Date.now(), ...more })}\n`);
@@ -121,6 +124,8 @@ export async function engine(opts: EngineOptions = {}) {
     folder,
     dataDir,
     dispatched,
+    /** How far a session's identity is trusted, where it isn't corroborated. */
+    trust: new Map<string, AgentSessionPrincipal["trust"]>(),
     pass: (ms: number) => mock.timers.tick(ms),
     /** One call of a session's own, through the tool the relay's dispatcher would run. */
     async call(session: string, name: string, args: Record<string, unknown> = {}): Promise<any> {
@@ -132,7 +137,7 @@ export async function engine(opts: EngineOptions = {}) {
         sessionId: idOf(session),
         workspace: folder,
         evidence: [{ kind: "runtime-corroborated", source: "test" }],
-        trust: "corroborated",
+        trust: s.trust.get(session) ?? "corroborated",
       };
       const answer: any = await s.tools
         .get(name)!
@@ -225,6 +230,7 @@ export async function engine(opts: EngineOptions = {}) {
       s.engine.discover();
       s.engine.poll();
       await s.turns.turnChanges.settled();
+      await s.teamBaselines.settled();
       await s.workClaims.teamSettled();
     },
     /** A session's turn begins, with every delivery that waited for it. */
@@ -282,6 +288,7 @@ export async function engine(opts: EngineOptions = {}) {
     /** The engine ends where it stands, as a process does. The sessions and their logs stay. */
     async stop() {
       await s.turns.turnChanges.settled();
+      await s.teamBaselines.settled();
       running = false;
       s.db.close();
     },
@@ -299,6 +306,7 @@ export async function engine(opts: EngineOptions = {}) {
     async close() {
       if (running) await s.stop();
       mock.timers.reset();
+      steady.mock.restore();
       rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     },
   };

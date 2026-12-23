@@ -19,10 +19,12 @@
 //
 // Completing a task changes Agent Connector's own records and nothing else. Nothing here merges, deploys, publishes
 // or releases, runs a command, or writes a file.
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import {
   NEEDS_OWNER_REASONS,
   type NeedsOwnerReason,
+  type PlanProposal,
   type ProjectWorkSettings,
   type TaskEvidence,
   type TaskRecord,
@@ -36,11 +38,11 @@ import type { AgentSessionPrincipal } from "./messaging/principal.ts";
 import { type LeaderRunView, needsPlan } from "./team-plans.ts";
 import { runTaskOf } from "./team-runs.ts";
 import { sensitiveConcern } from "./team-sensitive.ts";
-import { readThrough, turnsBetween } from "./turn-records.ts";
+import { turnsBetween } from "./turn-records.ts";
 import type { Actor, AgentTask, SessionNow, WorkEvent } from "./working-claims.ts";
 import { ClaimError } from "./working-errors.ts";
 import { named, type OfferRow, type WorkOffers } from "./working-offers.ts";
-import { storedCompletionReport } from "./working-reports.ts";
+import { completionReport, storedCompletionReport } from "./working-reports.ts";
 import { type ReviewRow, storedReview, type WorkReviews } from "./working-reviews.ts";
 import { evidenceWith, TASK_LIMITS } from "./working-state.ts";
 
@@ -84,14 +86,14 @@ export interface ToldCause {
  * turn history of every session it assesses to be current, and only a read made for that very attempt says so.
  */
 export interface TurnLogs {
-  /** Reads the log of each of these sessions to its end now, and stores what it says: turn records, and `readThrough` for each read to its end. */
+  /** Reads the log of each of these sessions to its end now, and stores what it says: turn records, and the marks still waiting for one. */
   refresh(sessions: readonly string[]): Promise<void>;
   /**
-   * One look at each of these sessions' logs as they stand at this instant, reading nothing further: for each that
-   * is still read to its very end, the time of this look is noted as its `readThrough`. One that grew or changed
-   * since it was read keeps its earlier time. Synchronous: nothing else runs inside it.
+   * One look at each of these sessions' logs as they stand at this instant, reading nothing further. It answers with
+   * the ones still read to their very end, and is the only proof of it a completion takes: one that grew or changed
+   * since it was read, or can't be looked at, isn't in the answer. Synchronous: nothing else runs inside it.
    */
-  look(sessions: readonly string[]): void;
+  look(sessions: readonly string[]): ReadonlySet<string>;
 }
 
 /** What this module uses of WorkClaims, inside that module's transactions. */
@@ -107,6 +109,13 @@ export interface TeamWorkHost {
   touched(): void;
   settings(project: string): ProjectWorkSettings;
   task(id: string): TaskRecord | null;
+  /**
+   * The confirmed proposal a done task stands on, and whether the project's rule decided it: null when the task isn't
+   * done, or was reopened or done some other way since. Read from the task's own history, whenever it is asked.
+   */
+  completion(task: TaskRecord): { proposal: string; byRule: boolean } | null;
+  /** A task's acceptance criteria as a revision of it had them, or null when that isn't known. */
+  criteriaAt(task: string, revision: number): string[] | null;
   access(principal: AgentSessionPrincipal, integration: string): boolean;
   projectOf(workspace: string | null): string | null;
   /** Ready: open, every dependency done, no active claim, its scope readable. Refuses otherwise. */
@@ -401,14 +410,23 @@ interface WorkRow {
 /** One thing the change assessment found. `key` names it for good: a turn's measured changes are final. */
 type Finding = TeamFinding & { key: string };
 
+/** One time a session had to do with a task: a claim it held, or an offer it was made (team_holds, migration 43). */
+interface Hold {
+  hold: string;
+  kind: "claim" | "offer";
+  task: string;
+  session: string;
+  began: number;
+  ended: number | null;
+}
+
 /** What a completion by the rule assessed, kept so a turn recorded afterwards can be told from one it read. */
 interface Completed {
   at: number;
   proposal: string;
-  claims: Array<{ session: string; from: number; to: number }>;
+  /** Each time a session held the task or had an offer of it. */
+  holds: Array<{ session: string; from: number; to: number }>;
   turns: number[];
-  /** The owner reopened the task since. */
-  reopened?: true;
 }
 
 /** A turn recorded after a completion by the rule that began before it. */
@@ -438,6 +456,9 @@ interface ProposalRow {
   at: number;
 }
 
+/** What an attempt's own look at the logs proved: each session in `read` had its log read to its end in this very step. */
+type Looked = { read: ReadonlySet<string> };
+
 /** What one attempt to complete by the rule came to. Only `completed` changed the task. */
 export type Attempt =
   | { state: "completed"; task: string }
@@ -450,7 +471,7 @@ export type Attempt =
 
 const ENGINE: Actor = { kind: "engine", component: "team" };
 /** The decider the history names for a completion by the rule: the project's rule, never the owner. */
-export const TEAM_RULE: Actor = { kind: "engine", component: "team-rule" };
+export const TEAM_RULE = { kind: "engine", component: "team-rule" } as const satisfies Actor;
 const OWNER: Actor = { kind: "owner" };
 /** How long a session's listing, read just before a transaction, is believed in it. */
 const LISTING_FRESH_MS = 15_000;
@@ -759,8 +780,13 @@ export class TeamWork {
   /** Records that a task was listed for the owner, and names that event: a task can be listed more than once. */
   held(task: string, reason: string, at: number): string {
     this.host.event(ENGINE, { action: "team-held", outcome: "owner", reason, task, revision: this.host.task(task)?.revision ?? null }, at);
-    const { seq } = this.db.prepare("SELECT max(seq) AS seq FROM work_events WHERE task = ? AND action = 'team-held'").get(task) as { seq: number };
-    return `held:${Number(seq)}`;
+    return this.heldId(task) as string;
+  }
+
+  /** The name of the last time a task was listed for the owner, or null if it never was. */
+  private heldId(task: string): string | null {
+    const { seq } = this.db.prepare("SELECT max(seq) AS seq FROM work_events WHERE task = ? AND action = 'team-held'").get(task) as { seq: number | null };
+    return seq === null ? null : `held:${Number(seq)}`;
   }
 
   /** A pending offer its session was refused for room when it tried to accept: once room is back, each recorded attempt is one new cause. */
@@ -824,14 +850,20 @@ export class TeamWork {
     this.advance(at);
   }
 
-  /** The owner offers a reserved task again: the engine's one offer was spent, and this makes it once more, by the same rule. */
-  offerAgain(task: unknown, at: number): { task: string; offer: string | null; phase: Phase } {
+  /**
+   * The owner offers a reserved task again: the engine's one offer was spent, and this makes it once more, by the same
+   * rule. `held` names what the page showed (`listed.id`): the offer or claim that ended, and no later one, so the
+   * same request sent twice never makes a second offer the owner didn't ask for.
+   */
+  offerAgain(task: unknown, held: unknown, at: number): { task: string; offer: string | null; phase: Phase } {
     const t = typeof task === "string" ? teamTask(this.db, task) : null;
     if (!t) throw new ClaimError("unknown", "That task isn't one of a run's tasks now.");
     if (!t.agent) throw new ClaimError("not-reserved", "This task names no session. Name one for it first.");
     if (!t.approved) throw new ClaimError("task-edited", "This task was edited since it was approved. Approve it as it stands first.");
     if (this.activeClaim(t.task)) throw new ClaimError("claimed", "A session holds this task now.");
     if (this.host.offers.pending(t.task)) throw new ClaimError("reserved", "This task already has a pending offer.");
+    if (held !== this.heldId(t.task) || this.work(t).phase !== "owner")
+      throw new ClaimError("listing-changed", "What happened to this task changed since the page showed it. Look again.");
     this.unmark(t, ["unassignable"], at);
     this.keep({ ...this.work(t), phase: "waiting", offer: null, claim: null, listed: null, listed_at: null, last: "offer-again" }, at);
     this.host.event(OWNER, { action: "team-offer-again", outcome: "waiting", task: t.task, revision: this.host.task(t.task)?.revision ?? null }, at);
@@ -854,15 +886,16 @@ export class TeamWork {
     if (p && Number(p.revision) === t.revision) this.raise(t, "review-ready", `${p.id}:${change.cutoff}`, change.to, at);
   }
 
-  /** A name for a task's mark as it stands: its reasons and what was found. The owner clears the mark the page showed, and no other. */
-  private markId(reasons: readonly NeedsOwnerReason[], w: WorkRow): string | null {
+  /**
+   * A name for a task's mark as it stands: the event that last added to it or took from it, by its place in the
+   * ledger's order. Every reason and every finding is written with an event of its own, so no two marks ever share a
+   * name, however alike they are. A mark only the plan made has no event yet. The owner clears the mark the page
+   * showed, and no other.
+   */
+  private markId(task: string, reasons: readonly NeedsOwnerReason[]): string | null {
     if (!reasons.length) return null;
-    const keys = parsed<Finding[]>(w.found, []).map((f) => f.key);
-    const late = parsed<Array<{ turn: number }>>(w.late, []).map((l) => `late:${l.turn}`);
-    return createHash("sha256")
-      .update(JSON.stringify([reasons, keys.sort(), late]))
-      .digest("hex")
-      .slice(0, 16);
+    const last = this.db.prepare("SELECT max(seq) AS seq FROM work_events WHERE task = ? AND action IN ('team-mark', 'team-mark-clear')").get(task);
+    return `mark:${Number((last as { seq: number | null }).seq ?? 0)}`;
   }
 
   /**
@@ -874,17 +907,21 @@ export class TeamWork {
   clearMark(task: unknown, mark: unknown, at: number): { task: string } {
     const row =
       typeof task === "string"
-        ? (this.db.prepare("SELECT task, run, needs_owner FROM team_run_tasks WHERE task = ?").get(task) as
-            | { task: string; run: string; needs_owner: string }
-            | undefined)
+        ? (this.db
+            .prepare("SELECT rt.task, rt.run, rt.needs_owner, r.project FROM team_run_tasks rt JOIN team_runs r ON r.id = rt.run WHERE rt.task = ?")
+            .get(task) as { task: string; run: string; needs_owner: string; project: string } | undefined)
         : undefined;
     if (!row) throw new ClaimError("unknown", "That task isn't part of a run.");
+    if (this.host.settings(row.project).team === "off")
+      throw new ClaimError("team-off", "Team is off in this project, so nothing completes its tasks but you. Turn it on to clear what a run marked.");
     const reasons = reasonsOf(row.needs_owner);
     const w = this.work(row);
-    if (mark !== this.markId(reasons, w)) throw new ClaimError("mark-changed", "What this task needs you for changed since the page showed it. Look again.");
-    if (!reasons.length) return { task: row.task };
+    if (mark !== this.markId(row.task, reasons))
+      throw new ClaimError("mark-changed", "What this task needs you for changed since the page showed it. Look again.");
     this.db.prepare("UPDATE team_run_tasks SET needs_owner = '[]' WHERE task = ?").run(row.task);
     const accepted = new Set([...parsed<string[]>(w.accepted, []), ...parsed<Finding[]>(w.found, []).map((f) => f.key)]);
+    // What the plan leaves to the owner is no finding: that they answered it is kept by its own name.
+    if (reasons.includes("plan")) accepted.add("plan");
     this.keep({ ...w, found: "[]", accepted: JSON.stringify([...accepted]), ...(w.listed === "late-change" && { listed: null, listed_at: null }) }, at);
     this.host.event(
       OWNER,
@@ -894,15 +931,15 @@ export class TeamWork {
     return { task: row.task };
   }
 
-  /** Adds a reason to a task's mark. True when it wasn't there. */
-  private mark(t: Pick<TeamTask, "task" | "needsOwner">, reason: NeedsOwnerReason, at: number): boolean {
-    if (t.needsOwner.includes(reason)) return false;
-    t.needsOwner.push(reason);
-    this.db
-      .prepare("UPDATE team_run_tasks SET needs_owner = ? WHERE task = ?")
-      .run(JSON.stringify(NEEDS_OWNER_REASONS.filter((r) => t.needsOwner.includes(r))), t.task);
+  /** Marks a task for something new that needs the owner. The event names the mark from here on (markId), also where the reason was there already. */
+  private mark(t: Pick<TeamTask, "task" | "needsOwner">, reason: NeedsOwnerReason, at: number) {
+    if (!t.needsOwner.includes(reason)) {
+      t.needsOwner.push(reason);
+      this.db
+        .prepare("UPDATE team_run_tasks SET needs_owner = ? WHERE task = ?")
+        .run(JSON.stringify(NEEDS_OWNER_REASONS.filter((r) => t.needsOwner.includes(r))), t.task);
+    }
     this.host.event(ENGINE, { action: "team-mark", outcome: reason, task: t.task, revision: this.host.task(t.task)?.revision ?? null }, at);
-    return true;
   }
 
   /** Takes reasons off a task's mark as part of an owner's act that answers them (naming another worker, offering again). */
@@ -926,6 +963,29 @@ export class TeamWork {
       .get(task) as ProposalRow | undefined;
   }
 
+  /**
+   * The owner approved a task as it now stands. While its revision waited nothing was raised about it, so everything
+   * that stands on it by now is raised: a proposal its named reviewer can take, changes a counting verdict asks its
+   * worker for, a claim reported blocked. Its offer is `advance`'s. A cause that was raised before is the same cause.
+   */
+  approvedAsItStands(task: string, at: number): void {
+    const t = teamTask(this.db, task);
+    const claim = this.activeClaim(task);
+    if (!t || !claim) return;
+    const p = this.pendingProposal(task);
+    if (p && t.reviewer && proposalReviewableBy(this.db, p.id, t.reviewer)) this.raise(t, "review-ready", p.id, t.reviewer, at);
+    const settings = this.host.settings(t.project);
+    const asked = this.counting(task, settings)
+      .filter((v) => v.state === "changes-requested" && changesRequestedStands(this.db, v.id, claim.session))
+      .at(-1);
+    if (asked) this.raise(t, "changes-requested", asked.id, claim.session, at);
+    if (claim.progress !== "blocked") return;
+    const note = this.db.prepare("SELECT max(seq) AS seq FROM work_claim_notes WHERE claim = ? AND progress = 'blocked'").get(claim.id) as {
+      seq: number | null;
+    };
+    if (note.seq !== null) this.raise(t, "task-blocked", `${claim.id}:${note.seq}`, null, at);
+  }
+
   /** A completion proposal was just made on a task: it is ready for the reviewer its plan names. */
   proposed(task: string, proposal: string, at: number): void {
     const t = teamTask(this.db, task);
@@ -942,28 +1002,51 @@ export class TeamWork {
   /**
    * A verdict was just recorded. Only one that counts under the project's trust setting has any consequence here.
    * A change request leaves the claim with its worker, who is a cause's recipient; the second in a row on one claim,
-   * with no counting approval between, marks the task `disagreement` in this transaction and raises nothing more.
-   * Returns whether it was a counting approval, which is when the caller schedules an attempt to complete.
+   * with no counting approval between, marks the task `disagreement` in this transaction and raises nothing more. That
+   * holds for a verdict on a revision the owner hasn't approved yet too: what the reviewer said of the claim is a fact
+   * about it, and it isn't lost when the owner approves the task as it stands.
+   * Returns whether it was an approval an attempt to complete could stand on, which is when the caller schedules one.
    */
   verdictGiven(review: string, at: number): boolean {
     const v = this.db.prepare("SELECT * FROM work_reviews WHERE id = ?").get(review) as ReviewRow | undefined;
     if (!v || v.verdict_seq === null) return false;
     const t = teamTask(this.db, v.task);
-    if (!t?.approved || Number(v.revision) !== t.revision) return false;
+    if (!t) return false;
     const settings = this.host.settings(t.project);
     if (!this.host.reviews.counts(v.trust, settings)) return false;
-    if (v.state === "approved") return true;
-    // The counting verdicts on this claim, over every proposal it made, in the order they were recorded.
-    const counting = (this.db.prepare("SELECT * FROM work_reviews WHERE claim = ? AND verdict_seq IS NOT NULL").all(v.claim) as unknown as ReviewRow[])
-      .filter((r) => this.host.reviews.counts(r.trust, settings))
-      .map((r) => ({ r, seq: this.host.reviews.verdictEvent(r.id) ?? 0 }))
-      .sort((a, b) => a.seq - b.seq);
-    const mine = counting.findIndex((c) => c.r.id === v.id);
-    const before = mine > 0 ? counting[mine - 1].r : undefined;
-    if (before?.state === "changes-requested") this.mark(t, "disagreement", at);
+    const current = t.approved && Number(v.revision) === t.revision;
+    if (v.state === "approved") return current;
+    this.record(t, this.disagreements(t.task, settings), at);
+    if (!current) return false;
     const holder = this.db.prepare("SELECT session FROM work_claims WHERE id = ?").get(v.claim) as { session: string };
     this.raise(t, "changes-requested", v.id, holder.session, at);
     return false;
+  }
+
+  /** Every verdict on a task that counts under the project's trust setting, in the order the ledger recorded them. */
+  private counting(task: string, settings: ProjectWorkSettings): ReviewRow[] {
+    return (this.db.prepare("SELECT * FROM work_reviews WHERE task = ? AND verdict_seq IS NOT NULL").all(task) as unknown as ReviewRow[])
+      .filter((r) => this.host.reviews.counts(r.trust, settings))
+      .map((r) => ({ r, seq: this.host.reviews.verdictEvent(r.id) ?? 0 }))
+      .sort((a, b) => a.seq - b.seq)
+      .map(({ r }) => r);
+  }
+
+  /**
+   * Every time two counting verdicts in a row on one claim of the task each requested changes, over all the proposals
+   * the claim made and at whatever revision each was given, in the order the ledger recorded them. Worked out from the
+   * verdicts themselves whenever the task is decided, so nothing depends on a mark having been written at the time.
+   * Each is named by its second verdict: the owner answers that one, and the next is another.
+   */
+  private disagreements(task: string, settings: ProjectWorkSettings): Finding[] {
+    const last = new Map<string, ReviewRow>();
+    return this.counting(task, settings).flatMap((r) => {
+      const before = last.get(r.claim);
+      last.set(r.claim, r);
+      return r.state !== "approved" && before && before.state !== "approved"
+        ? [{ key: `disagreement:${r.id}`, reason: "disagreement" as const, why: "changes-twice" as const, session: r.session, files: [] }]
+        : [];
+    });
   }
 
   /** The owner decided a plan (TeamPlans tells this in its transaction): a cause for the leader. What follows from it is `advance`'s. */
@@ -978,21 +1061,11 @@ export class TeamWork {
     if (t) this.raise(t, "task-done", `${task}:${revision}`, null, at);
   }
 
-  /**
-   * The owner reopened a done task. The rule's completion no longer stands, whoever completes the task next, and turns
-   * it missed aren't looked for any more: the next assessment covers every claim there has been.
-   */
-  reopened(task: string, at: number): void {
-    const w = this.db.prepare("SELECT * FROM team_task_work WHERE task = ?").get(task) as WorkRow | undefined;
-    const done = w && parsed<Completed | null>(w.completed, null);
-    if (w && done) this.keep({ ...w, completed: JSON.stringify({ ...done, reopened: true } satisfies Completed) }, at);
-  }
-
   // ---- completion by the project's rule ----
 
   /** The sessions a task's change assessment covers: every one that ever held a claim on it. */
   covered(task: string): string[] {
-    return (this.db.prepare("SELECT DISTINCT session FROM work_claims WHERE task = ? ORDER BY session").all(task) as Array<{ session: string }>).map(
+    return (this.db.prepare("SELECT DISTINCT session FROM team_holds WHERE task = ? ORDER BY session").all(task) as Array<{ session: string }>).map(
       (r) => r.session,
     );
   }
@@ -1018,8 +1091,9 @@ export class TeamWork {
       ? JSON.stringify(
           this.db
             .prepare(
-              `SELECT session, max(id), sum(ended IS NULL), sum(changes = 'pending') FROM turn_records
-                WHERE session IN (SELECT value FROM json_each(?)) GROUP BY session ORDER BY session`,
+              `SELECT t.session, max(t.id), sum(t.ended IS NULL), sum(t.changes = 'pending'), sum(k.state = 'under-way')
+                 FROM turn_records t LEFT JOIN team_turn_checks k ON k.turn = t.id
+                WHERE t.session IN (SELECT value FROM json_each(?)) GROUP BY t.session ORDER BY t.session`,
             )
             .all(JSON.stringify(sessions)),
         )
@@ -1040,13 +1114,14 @@ export class TeamWork {
    * 5. every check the owner's confirmation makes under owner-after-review holds, over the counting verdicts
    *    recorded after the task's review cutoff and, where it names a reviewer, that reviewer's alone;
    * 6. the task isn't marked as needing the owner;
-   * 7. the change assessment is complete, current as of `since`, and found nothing that needs the owner.
+   * 7. the change assessment is complete, current, and found nothing that needs the owner.
    *
-   * `since` is the moment of this step's own look at the logs, never earlier than the attempt's start: a session's
-   * turn history is current only when its log was read to its end at or after it. With all seven it confirms the
-   * proposal with the project's rule as the decider. A change that needs the owner marks the task instead.
+   * `looked` is what this step's own look at the logs answered, just before this transaction and with nothing run
+   * between: a session's turn history is current only when it is in that answer. No earlier reading and no time is
+   * ever asked. With all seven it confirms the proposal with the project's rule as the decider. Something that needs
+   * the owner, or that can't be shown not to, marks the task instead.
    */
-  complete(proposalId: string, since: number, at: number): Attempt {
+  complete(proposalId: string, looked: Looked, at: number): Attempt {
     const p = this.db.prepare("SELECT * FROM work_proposals WHERE id = ?").get(proposalId) as ProposalRow | undefined;
     if (p?.state !== "pending") return { state: "none" };
     const t = teamTask(this.db, p.task);
@@ -1056,23 +1131,21 @@ export class TeamWork {
     if (claim?.state !== "active") return { state: "none" };
     const settings = this.host.settings(t.project);
     if (task.dependencies.some((d) => this.host.task(d)?.status !== "done")) return { state: "waiting", why: "dependency-not-done" };
-    const report = storedCompletionReport(p.report);
-    if (!report) return { state: "owner", why: "needs-report" };
-    if (report.criteria.length !== task.acceptance.length || report.criteria.some((c) => c.status !== "met" || c.evidence.length === 0))
-      return { state: "owner", why: "criterion-not-met" };
+    const never = this.ruleCannot(p, task, settings);
+    if (never) return { state: "owner", why: never };
     const needs = this.host.reviews.ruleNeeds(p, settings);
-    if (needs) return { state: needs === "needs-approving-review" || needs === "separation-unknown" ? "waiting" : "owner", why: needs };
+    if (needs) return { state: "waiting", why: needs };
     if (!this.host.covers(p.task)) return { state: "waiting", why: "scope-unavailable" };
+    // Read from the plan itself, so the owner's own word there doesn't rest on the mark made from it.
+    if (!t.needsOwner.includes("plan") && this.planLeaves(t) && !parsed<string[]>(this.work(t).accepted, []).includes("plan")) this.mark(t, "plan", at);
     // Read before the mark is looked at, so the owner of a task that is already marked sees everything it needs them for.
-    const found = this.assess(t.task, since, at);
-    this.record(t, found.findings, at);
+    const found = this.assess(t.task, looked, at);
+    this.record(t, [...this.disagreements(t.task, settings), ...found.findings], at);
     if (t.needsOwner.length) return { state: "owner", why: t.needsOwner[0] };
     if (found.wait) {
       // A log that can't be read to its end: the proposal waits as long as a review may stay open, then it is the owner's.
-      const approvedAt = this.host.reviews
-        .standing(p.id)
-        .filter((v) => v.state === "approved")
-        .at(-1)?.verdict_at;
+      // From the verdict the completion stands on: one that doesn't count moves nothing.
+      const approvedAt = this.host.reviews.deciding(p, settings)?.verdict_at;
       if (found.wait === "history" && approvedAt != null && at - approvedAt >= settings.limits.reviewLapsesAfterMs) {
         this.record(t, [{ key: "history", reason: "unassessed", why: "log-unread", session: found.unread[0] ?? null, files: [] }], at);
         return { state: "owner", why: "unassessed" };
@@ -1080,86 +1153,166 @@ export class TeamWork {
       return { state: "waiting", why: found.wait };
     }
     const evidence = evidenceWith(task, p.evidence);
-    if (evidence.length > TASK_LIMITS.evidence) return { state: "owner", why: "evidence-full" };
     const w = this.work(t);
     // A task the rule completed before, that the owner reopened: this assessment covers every claim there has been, so
     // it replaces what the earlier completion assessed.
-    const completed: Completed = { at, proposal: p.id, claims: found.claims, turns: found.turns };
+    const completed: Completed = { at, proposal: p.id, holds: found.holds, turns: found.turns };
     this.keep({ ...w, listed: null, listed_at: null, last: "completed", completed: JSON.stringify(completed), late: null }, at);
     this.host.confirm(p.id, evidence, TEAM_RULE, "team-rule", at);
     return { state: "completed", task: t.task };
   }
 
-  /** Adds what an assessment found, but what the owner has accepted already, and marks the task for it. */
-  private record(t: TeamTask, findings: readonly Finding[], at: number) {
-    const w = this.work(t);
-    const known = parsed<Finding[]>(w.found, []);
-    const skip = new Set([...known.map((f) => f.key), ...parsed<string[]>(w.accepted, []).filter((k) => k !== "history")]);
-    const fresh = findings.filter((f) => !skip.has(f.key));
-    if (!fresh.length) return;
-    this.keep({ ...w, found: JSON.stringify([...known, ...fresh]) }, at);
-    for (const f of fresh) this.mark(t, f.reason, at);
+  /**
+   * Why the rule can never complete this proposal as things stand, or null: nothing any agent does to it, and no
+   * waiting, changes that. It is the owner's to confirm or decline, or the worker's to replace with another.
+   */
+  private ruleCannot(p: ProposalRow, task: TaskRecord, settings: ProjectWorkSettings): string | null {
+    if (!storedCompletionReport(p.report)) return "needs-report";
+    if (!this.everyMet(p, task)) return "criterion-not-met";
+    const needs = this.host.reviews.ruleNeeds(p, settings);
+    if (needs && needs !== "needs-approving-review" && needs !== "separation-unknown") return needs;
+    return evidenceWith(task, p.evidence).length > TASK_LIMITS.evidence ? "evidence-full" : null;
   }
 
   /**
-   * The change assessment of a task: every claim there has been on it, and for each every turn of its session
-   * that overlaps the time it held the claim (up to now for the live one). `since`: a session's history is current
-   * only if its log was read to its end at or after it.
-   *
-   * `wait`: something isn't there yet (a log not read since, a turn still open, a measurement under way).
-   * `findings`: what needs the owner. `unassessed`: a turn's changes weren't or can't be measured in full, or a claim
-   * has no recorded turn at all though its session's log is read through. `sensitive-change`: a turn changed a file
-   * the owner always decides (src/team-sensitive.ts), or deleted one. Each turn's measured changes are final, so a
-   * finding is named by its turn.
+   * Whether a proposal's stored report marks every criterion of the task met, each with its evidence. It is held to
+   * every rule a report is held to when it is sent, against this proposal and these criteria, and isn't taken at its
+   * word: one written for another revision, or that points to evidence the proposal doesn't have, says nothing.
    */
+  private everyMet(p: ProposalRow, task: TaskRecord): boolean {
+    try {
+      const { schema: _schema, ...said } = JSON.parse(p.report ?? "null") as Record<string, unknown>;
+      const report = completionReport(said, { revision: Number(p.revision), evidence: JSON.parse(p.evidence) as TaskEvidence[] }, task.acceptance);
+      return report.criteria.every((c) => c.status === "met" && c.evidence.length > 0);
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Whether the run's approved plan leaves the task's completion to the owner. A plan that can't be read, that isn't
+   * there or that doesn't name the task leaves it to them too.
+   */
+  private planLeaves(t: TeamTask): boolean {
+    const row = this.db
+      .prepare("SELECT p.proposal, p.tasks, rt.key FROM team_run_tasks rt JOIN team_plans p ON p.run = rt.run AND p.state = 'approved' WHERE rt.task = ?")
+      .get(t.task) as { proposal: string; tasks: string; key: string } | undefined;
+    if (!row || parsed<Record<string, unknown>>(row.tasks, {})[row.key] !== t.task) return true;
+    const list = parsed<Partial<PlanProposal>>(row.proposal, {}).tasks;
+    const planned = Array.isArray(list) ? list.find((p) => p?.key === row.key) : undefined;
+    return !planned || planned.ownerOnly !== undefined;
+  }
+
+  /** Adds what was found, but what the owner has accepted already, and marks the task for it. */
+  private record(t: TeamTask, findings: readonly Finding[], at: number) {
+    const w = this.work(t);
+    const known = parsed<Finding[]>(w.found, []);
+    const accepted = new Set(parsed<string[]>(w.accepted, []).filter((k) => k !== "history"));
+    // Only what the owner accepted is passed over. One noted before whose reason isn't in the mark is marked again.
+    const open = findings.filter((f) => !accepted.has(f.key));
+    const fresh = open.filter((f) => !known.some((k) => k.key === f.key));
+    if (fresh.length) this.keep({ ...w, found: JSON.stringify([...known, ...fresh]) }, at);
+    for (const f of open) if (fresh.includes(f) || !t.needsOwner.includes(f.reason)) this.mark(t, f.reason, at);
+  }
+
+  /**
+   * The change assessment of a task: every claim there has been on it and every offer of it to a session, taken or not,
+   * and for each every turn of its session that is its own by its times or by the order it was recorded in (turnsOf).
+   * So a session that was offered the task, changed something and never took it counts too. A session's history is current only if this step's own look found its log read to its end (`looked`).
+   *
+   * `wait`: something isn't there yet (a log not read to its end, a turn still open, a measurement under way).
+   * `findings`: what needs the owner. `unassessed`: a turn's changes weren't or can't be measured in full, also from
+   * the last look at its folder before it to its beginning (src/team-baselines.ts), a record of
+   * that time was removed since, the clock went back during it, or it has no recorded turn at all
+   * though its session's log is read through. `sensitive-change`: a turn changed a file the owner always decides
+   * (src/team-sensitive.ts), or deleted one. Each turn's measured changes are final, so a finding is named by its turn.
+   */
+  private turnsOf(hold: string) {
+    return this.db
+      .prepare(
+        `SELECT t.id, t.started_at AS startedAt, t.ended_at AS endedAt, t.ended, t.changes, t.changes_id AS changesId
+           FROM team_hold_turns v JOIN turn_records t ON t.id = v.turn WHERE v.hold = ? ORDER BY t.id`,
+      )
+      .all(hold) as unknown as Array<{
+      id: number;
+      startedAt: number;
+      endedAt: number | null;
+      ended: string | null;
+      changes: string;
+      changesId: number | null;
+    }>;
+  }
+
   private assess(
     task: string,
-    since: number,
+    looked: Looked,
     at: number,
-  ): { wait: string | null; unread: string[]; findings: Finding[]; claims: Completed["claims"]; turns: number[] } {
-    const claims = this.db.prepare("SELECT * FROM work_claims WHERE task = ? ORDER BY acquired_at, rowid").all(task) as unknown as ClaimRow[];
+  ): { wait: string | null; unread: string[]; findings: Finding[]; holds: Completed["holds"]; turns: number[] } {
+    const holds = this.db.prepare("SELECT * FROM team_holds WHERE task = ? ORDER BY began, hold").all(task) as unknown as Hold[];
     let wait: string | null = null;
     const unread: string[] = [];
     const findings = new Map<string, Finding>();
     const turns = new Set<number>();
-    const windows: Completed["claims"] = [];
+    const windows: Completed["holds"] = [];
     const find = (key: string, reason: Finding["reason"], why: Finding["why"], session: string, files: Finding["files"] = []) => {
       if (!findings.has(key)) findings.set(key, { key, reason, why, session, files });
     };
-    for (const c of claims) {
-      const to = Number(c.ended_at ?? at);
-      windows.push({ session: c.session, from: Number(c.acquired_at), to });
-      const current = (readThrough(this.db, c.session) ?? Number.NEGATIVE_INFINITY) >= since;
+    for (const c of holds) {
+      windows.push({ session: c.session, from: Number(c.began), to: Number(c.ended ?? at) });
+      const current = looked.read.has(c.session);
       if (!current) {
         wait ??= "history";
         unread.push(c.session);
       }
-      const during = turnsBetween(this.db, c.session, Number(c.acquired_at), to);
+      const gaps = (this.db.prepare("SELECT turn FROM team_hold_gaps WHERE hold = ?").all(c.hold) as Array<{ turn: number }>).map((g) => Number(g.turn));
+      // Named with how many there are: one more, after the owner accepted these, is another thing to accept.
+      const gone = gaps.filter((turn) => turn > 0).length;
+      if (gone) find(`gone:${c.hold}:${gone}`, "unassessed", "records-gone", c.session);
+      const back = gaps.length - gone;
+      if (back) find(`clock:${c.hold}:${back}`, "unassessed", "clock-set-back", c.session);
+      const during = this.turnsOf(c.hold);
       // No turn recorded for the time a session held the task: once its log is read through, that is a holder the
-      // engine can say nothing about.
-      if (!during.length && current) find(`claim:${c.id}`, "unassessed", "no-turns", c.session);
+      // engine can say nothing about. A session that was only offered it needs none.
+      if (!during.length && current && c.kind === "claim") find(`claim:${c.hold}`, "unassessed", "no-turns", c.session);
       for (const turn of during) {
         if (turn.ended === null) {
           wait ??= "turn-open";
           continue;
         }
-        if (turn.changes === "pending") {
+        const check = this.db.prepare("SELECT state, files FROM team_turn_checks WHERE turn = ?").get(turn.id) as
+          | { state: string; files: string | null }
+          | undefined;
+        if (turn.changes === "pending" || check?.state === "under-way") {
           wait ??= "changes-pending";
           continue;
         }
         turns.add(turn.id);
+        // What its own measurement can't show: changes from before it was noticed, and files the snapshots leave out
+        // (src/team-baselines.ts). A turn nobody could compare with the time before it isn't one that changed nothing.
+        const beside = check?.state === "complete" ? parsed<TeamFinding["files"] | null>(check.files, null) : null;
+        if (!check) find(`baseline:${turn.id}`, "unassessed", "no-baseline", c.session);
+        else if (!Array.isArray(beside)) find(`check:${turn.id}`, "unassessed", "not-measured", c.session);
         const measured =
           turn.changesId === null
             ? undefined
-            : (this.db.prepare("SELECT status, files FROM turn_changes WHERE id = ?").get(turn.changesId) as { status: string; files: string } | undefined);
+            : (this.db
+                .prepare("SELECT status, files FROM turn_changes WHERE id = ? AND session = ? AND turn_at = ? AND end_at = ?")
+                .get(turn.changesId, c.session, turn.startedAt, turn.endedAt) as { status: string; files: string } | undefined);
         const list = measured && parsed<Array<{ path: string; old?: string; status: string; attributed?: boolean }> | null>(measured.files, null);
-        if (!measured || !list) {
+        const sensitive = new Map((Array.isArray(beside) ? beside : []).map((f) => [`${f.status} ${f.path}`, f]));
+        const decided = () => {
+          if (sensitive.size) find(`sensitive:${turn.id}`, "sensitive-change", "files", c.session, [...sensitive.values()].slice(0, FILES_SHOWN));
+        };
+        if (!measured || !Array.isArray(list)) {
           find(`unmeasured:${turn.id}`, "unassessed", "not-measured", c.session);
+          decided();
           continue;
         }
-        if (measured.status === "partial") find(`partial:${turn.id}`, "unassessed", "measured-late", c.session);
+        // Measured in full only by a status that says so: any but these two, known to this engine or not, isn't.
+        if (measured.status !== "complete" && measured.status !== "shared") find(`partial:${turn.id}`, "unassessed", "measured-late", c.session);
         // In a folder another session worked in, only the files this turn's own calls named are its own.
-        const others = list.filter((f) => f.attributed === false);
+        const own = (f: { attributed?: boolean }) => (measured.status === "shared" ? f.attributed === true : f.attributed !== false);
+        const others = list.filter((f) => !own(f));
         if (others.length)
           find(
             `shared:${turn.id}`,
@@ -1168,18 +1321,14 @@ export class TeamWork {
             c.session,
             others.slice(0, FILES_SHOWN).map((f) => ({ path: f.path, status: f.status, concern: null })),
           );
-        const sensitive = list
-          .filter((f) => f.attributed !== false)
-          .map((f) => ({
-            path: f.path,
-            status: f.status,
-            concern: f.status === "D" ? "deleted" : (sensitiveConcern(f.path) ?? (f.old ? sensitiveConcern(f.old) : null)),
-          }))
-          .filter((f) => f.concern !== null);
-        if (sensitive.length) find(`sensitive:${turn.id}`, "sensitive-change", "files", c.session, sensitive.slice(0, FILES_SHOWN));
+        for (const f of list.filter(own)) {
+          const concern = f.status === "D" ? "deleted" : (sensitiveConcern(f.path) ?? (f.old ? sensitiveConcern(f.old) : null));
+          if (concern) sensitive.set(`${f.status} ${f.path}`, { path: f.path, status: f.status, concern });
+        }
+        decided();
       }
     }
-    return { wait, unread, findings: [...findings.values()], claims: windows, turns: [...turns] };
+    return { wait, unread, findings: [...findings.values()], holds: windows, turns: [...turns] };
   }
 
   // ---- housekeeping ----
@@ -1227,14 +1376,14 @@ export class TeamWork {
       .all(at - TURN_CHANGES_KEEP_MS) as unknown as WorkRow[];
     for (const w of rows) {
       const done = parsed<Completed | null>(w.completed, null);
-      if (!done || done.reopened) continue;
+      if (!done) continue;
       const known = parsed<Late[]>(w.late, []);
       const late: Late[] = [];
-      for (const c of done.claims)
+      for (const c of done.holds)
         for (const turn of turnsBetween(this.db, c.session, c.from, Math.min(c.to, done.at)))
           if (turn.startedAt < done.at && !done.turns.includes(turn.id) && ![...known, ...late].some((l) => l.turn === turn.id))
             late.push({ session: c.session, turn: turn.id, startedAt: turn.startedAt });
-      if (!late.length) continue;
+      if (!late.length || !this.ruleStands(w)) continue;
       const row = this.db.prepare("SELECT task, needs_owner FROM team_run_tasks WHERE task = ?").get(w.task) as { task: string; needs_owner: string };
       this.mark({ task: row.task, needsOwner: reasonsOf(row.needs_owner) }, "late-change", at);
       this.keep({ ...w, listed: "late-change", listed_at: at, last: "late-change", late: JSON.stringify([...known, ...late]) }, at);
@@ -1242,6 +1391,13 @@ export class TeamWork {
       const t = teamTask(this.db, w.task);
       if (t) this.raise(t, "task-stalled", subject, null, at);
     }
+  }
+
+  /** Whether a task is still done by the completion the rule made: not reopened since, nor done some other way. */
+  private ruleStands(w: WorkRow): boolean {
+    const task = this.host.task(w.task);
+    const stands = task && this.host.completion(task);
+    return !!stands?.byRule && stands.proposal === parsed<Completed | null>(w.completed, null)?.proposal;
   }
 
   // ---- the owner's read ----
@@ -1265,6 +1421,9 @@ export class TeamWork {
       reviewer: string | null;
       needs_owner: string;
     }>;
+    const { project, state } = (this.db.prepare("SELECT project, state FROM team_runs WHERE id = ?").get(run) ?? {}) as { project?: string; state?: string };
+    const running = state !== undefined && state !== "ended";
+    const teamOff = !project || this.host.settings(project).team === "off";
     return rows.flatMap((row): TeamTaskView[] => {
       const task = this.host.task(row.task);
       if (!task) return [];
@@ -1279,7 +1438,14 @@ export class TeamWork {
       const proposal =
         pending ??
         (this.db.prepare("SELECT * FROM work_proposals WHERE id = ?").get(latestOf(this.db, "proposal", "task", row.task)) as ProposalRow | undefined);
-      const report = proposal ? storedCompletionReport(proposal.report) : null;
+      const completion = this.host.completion(task);
+      // What was said of a proposal is said of the criteria it was made for. It is shown against them alone: at the
+      // revision it was made for, or for the completion the task stands on while its criteria are still those.
+      const fits =
+        !!proposal &&
+        (Number(proposal.revision) === task.revision ||
+          (completion?.proposal === proposal.id && isDeepStrictEqual(this.host.criteriaAt(row.task, Number(proposal.revision)), task.acceptance)));
+      const report = proposal && fits ? storedCompletionReport(proposal.report) : null;
       const evidence = proposal ? (JSON.parse(proposal.evidence) as TaskEvidence[]) : [];
       const verdicts = proposal ? this.host.reviews.verdicts(proposal.id) : [];
       const standing = proposal ? new Set(this.host.reviews.standing(proposal.id).map((v) => v.id)) : new Set<string>();
@@ -1289,17 +1455,28 @@ export class TeamWork {
       const confirmNeeds = pending && settings ? this.host.reviews.confirmationNeeds(pending, settings) : null;
       // A named reviewer whose verdict doesn't count here completes nothing: the owner is shown the task with what it can do.
       const advisory = !!pending && verdicts.length > 0 && !verdicts.some(counts);
-      // The session it waits for ended its turns without doing it: `last` is what it was asked for.
-      const stall = openStalls(this.db, { task: row.task }).find((s) => stallStands(this.db, s));
-      const listed =
-        w.listed !== null
-          ? { reason: w.listed, at: Number(w.listed_at), last: w.last }
-          : stall
-            ? { reason: "stalled", at: Number(stall.at), last: stall.reason }
-            : advisory && task.status === "open"
-              ? { reason: "advisory-review", at: Number(verdicts.at(-1)?.verdict_at ?? 0), last: null }
-              : null;
+      const edited = !!t && !t.approved;
+      const now = (reason: string, at: number, last: string | null = null) => ({ id: null, reason, at, last });
+      // While the run hasn't ended, whatever keeps it from ending and is the owner's alone is listed, stored or not.
+      const listed = (): TeamTaskView["listed"] => {
+        if (w.listed !== null) return { id: this.heldId(row.task), reason: w.listed, at: Number(w.listed_at), last: w.last };
+        if (!running) return null;
+        if (!t) return now("task-moved", task.updatedAt);
+        if (task.status !== "open" && task.status !== "done") return now(`task-${task.status}`, task.updatedAt);
+        if (edited) return now("task-edited", task.updatedAt);
+        // The session it waits for ended its turns without doing it: `last` is what it was asked for.
+        const stall = openStalls(this.db, { task: row.task }).find((s) => stallStands(this.db, s));
+        if (stall) return { id: stall.held === null ? null : `held:${Number(stall.held)}`, reason: "stalled", at: Number(stall.at), last: stall.reason };
+        if (!pending || !settings || task.status !== "open") return null;
+        if (advisory) return now("advisory-review", Number(verdicts.at(-1)?.verdict_at ?? 0));
+        const verdict = this.host.reviews.deciding(pending, settings);
+        const never = verdict?.state === "approved" ? this.ruleCannot(pending, task, settings) : null;
+        return never ? now("rule-cannot-complete", Number(verdict?.verdict_at ?? 0), never) : null;
+      };
       const can: string[] = [];
+      // Set aside by the owner's own edit: nothing here goes on until it is open in the project again, or the run ends.
+      if (running && (!t || (task.status !== "open" && task.status !== "done"))) can.push("edit-task", "stop-run");
+      if (edited && task.status === "done") can.push("approve-task");
       if (t && task.status === "open") {
         if (!t.approved) can.push("approve-task");
         if (pending) can.push(...(confirmNeeds === null ? ["confirm"] : []), "decline");
@@ -1308,9 +1485,8 @@ export class TeamWork {
         if (row.agent && !live && w.phase === "owner" && t.approved) can.push("offer-again");
         can.push("name-reviewer");
       }
-      if (needsOwner.length) can.push("clear-mark");
-      const byRule = parsed<Completed | null>(w.completed, null);
-      const completedBy = task.status !== "done" ? null : byRule && !byRule.reopened ? "rule" : "owner";
+      if (needsOwner.length && !teamOff) can.push("clear-mark");
+      const completedBy = task.status !== "done" ? null : completion?.byRule ? "rule" : "owner";
       return [
         {
           run: row.run,
@@ -1324,11 +1500,11 @@ export class TeamWork {
           reservedFor: row.agent,
           reviewer: row.reviewer,
           needsOwner,
-          mark: this.markId(needsOwner, w),
+          mark: this.markId(row.task, needsOwner),
           found: parsed<Finding[]>(w.found, []).map(({ key: _key, ...f }) => f),
           phase: w.phase,
           queued: !!t?.approved && w.phase === "waiting" && !!row.agent && task.status === "open" && !live,
-          listed,
+          listed: listed(),
           offer: offer ? { id: offer.id, to: offer.session, state: offer.state, reason: offer.reason, expiresAt: offer.expires_at } : null,
           claim: claim ? { id: claim.id, session: claim.session, state: claim.state, progress: claim.progress, basis: claim.basis } : null,
           proposal: proposal ? { id: proposal.id, state: proposal.state, revision: Number(proposal.revision), at: Number(proposal.at), confirmNeeds } : null,
@@ -1341,7 +1517,7 @@ export class TeamWork {
                   ? { status: said.status, evidence: said.evidence.map((i) => evidence[i]).filter(Boolean), note: said.note ?? null }
                   : { status: said.status, reason: said.reason, note: said.note ?? null }
                 : null,
-              findings: verdicts.flatMap((v) =>
+              findings: (fits ? verdicts : []).flatMap((v) =>
                 (storedReview(v.review)?.findings ?? [])
                   .filter((f) => f.criterion === index)
                   .map((f) => ({ reviewer: v.session, verdict: v.state, counts: counts(v), blocking: f.blocking, text: f.text })),

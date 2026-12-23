@@ -292,10 +292,10 @@ export interface PlanReviewReadings {
   /** Whether a verdict given at that trust counts toward a required review under the project's settings. */
   counts(trust: TrustLevel, settings: ProjectWorkSettings): boolean;
   /**
-   * What claim_task would refuse this session any claim with now, for the claims and requests it has already, or null.
-   * `unsure` is a refusal that depends on its trust, when that was never seen.
+   * What claim_task would refuse this session a plan's offer with now, for the claims it has already, or null. Its
+   * requests waiting for the owner and its trust don't matter: accepting a plan's offer makes no request.
    */
-  claiming(session: string, settings: ProjectWorkSettings, trust: TrustLevel | null): { refused: string | null; unsure: string | null };
+  claiming(session: string, settings: ProjectWorkSettings): string | null;
   /**
    * The session's designation to review tasks in this part of the project, as review_task reads it for a call from the
    * folder the principal names, which is placed in the project `placed`: usable, held and not usable, or none.
@@ -835,9 +835,8 @@ export class TeamPlans {
           cannotActYet.push(`${name} needs ${tool.requiredTrust} identity, and it was last seen at ${trust}.`);
       }
       if (does.length) {
-        const { refused, unsure } = review.claiming(session, settings, trust);
+        const refused = review.claiming(session, settings);
         if (refused) cannotActYet.push(`It couldn't claim a task now. claim_task would answer: ${refused}`);
-        if (unsure) cannotTell.push(`Unless its identity is corroborated, it couldn't claim a task now. claim_task would answer: ${unsure}`);
       }
       if (reviews.length) {
         if (reviewRole === "none") cannotActYet.push("It isn't designated to review here. Approving the plan designates nobody.");
