@@ -552,6 +552,7 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Changed
 
+- **Grok Build owner conversations, coding and collaboration can be qualified and selected.** The supervised exchange succeeded on 22 December 2026, and on 23 December the owner directed that the three follow-up session types be completed. `enabledConversations` in `src/native-releases.ts` now lists them, so the qualification operator records their reviews and Settings → Agents offers a release for each. Nothing starts by itself: each still needs its own reviewed record, a selection and fresh desktop consent. The owner also accepted, for these session types, that the client can send a prompt again after a connection failure and that each request can be charged. Their disclosure now says so. See [after the first exchange](experiments/grok-acp/after-first-exchange.md). The [trial guide](experiments/grok-acp/supervised-native.md#result-of-the-supervised-trial) records what the supervised trial showed and what was not verified.
 - **Retry requirement for the first Grok trial.** The owner amended the supervised Grok trial's message
   decision on 22 December 2026, for the first trial only. It no longer requires zero provider retries:
   Grok Build may send the synthetic prompt again after a connection failure, and those requests and the

@@ -14,7 +14,7 @@ import { AuditLog } from "../src/messaging/audit.ts";
 import { fileSha256 } from "../src/knowledge/qualified-builds.ts";
 import { Integrations } from "../src/messaging/integration.ts";
 import { prepareRelease, recordRelease } from "../src/native-qualification.ts";
-import { catalogPath, nativeReleases, selectionId } from "../src/native-releases.ts";
+import { catalogPath, enabledConversations, nativeReleases, selectionId } from "../src/native-releases.ts";
 import { Requests } from "../src/requests.ts";
 import { Registry } from "../src/registry/registry.ts";
 import { LaunchSlot } from "../src/session-launcher.ts";
@@ -77,7 +77,9 @@ for (const mode of modes) {
     assert.equal(preview.mode, mode);
     const results = Object.fromEntries(Object.keys(preview.results).map((op) => [op, { passed: true, evidence: "offline-" + op }]));
     const report = { ...preview, results, firstExchange: "synthetic reference", reviewer: "independent", reviewedAt: Date.now() - 100 };
-    await assert.rejects(recordRelease(f.db, config.dataDir, report), /disabled/);
+    assert.deepEqual([...enabledConversations], ["owner", "coding", "collaboration"]);
+    // A session type outside the list is refused before anything is measured or recorded.
+    await assert.rejects(recordRelease(f.db, config.dataDir, report, []), /disabled/);
     assert.equal(releaseQualified(f.registry, release, mode), false);
     assert.equal(f.load().view().choices[0].qualified, true);
     await assert.rejects(f.record({ ...report, firstExchange: " " }));
@@ -109,8 +111,9 @@ for (const mode of modes) {
     const shipping = f.load();
     assert.deepEqual(
       shipping.view().choices.map((c) => c.id),
-      [f.report.id],
+      [f.report.id, ...enabledConversations.map((listed) => selectionId(release, listed))],
     );
+    // This selector's launcher is always the trial's, so a choice for another session type is refused.
     await assert.rejects(shipping.change({ revision: shipping.view().revision, id }));
     await assert.rejects(shipping.change({ revision: shipping.view().revision, id: f.report.id, mode }));
     const wrong = nativeReleases(f.db, f.registry, dataDir, (r, current) => installedGrokLauncher(f.options, r, current), modes);
@@ -187,11 +190,13 @@ test("a changed launch contract invalidates all prior capability evidence withou
     "one attempt",
   ])
     assert.ok(trialDisclosure.includes(stated), stated);
-  // That acceptance belongs to the trial alone. No session type that continues a conversation states it.
+  // Since 23 December 2026 every session type that continues a conversation states the resend in its own words, never the trial's.
   for (const mode of ["owner", "coding", "collaboration"] as const) {
     const text = releaseProfile(release, mode).base.disclosure;
-    assert.equal(text.includes("send the prompt again"), false, mode);
+    assert.ok(text.includes("multiple potentially billable turns"), mode);
+    assert.ok(text.includes("After a connection failure Grok Build can send a prompt again, and each request can be charged."), mode);
     assert.equal(text.includes(trialDisclosure), false, mode);
+    assert.equal(text.includes("one attempt"), false, mode);
   }
   assert.equal(operations.length, 5);
   // Before cached login, before repeated prompts and summaries were off, then
@@ -240,7 +245,7 @@ test("desktop selection uses exact qualified launchers without granting billing,
   assert.equal(selected, null);
   assert.deepEqual(
     choices.map((c) => [c.id, c.qualified]),
-    [[f.preview.id, true]],
+    [[f.preview.id, true], ...enabledConversations.map((listed) => [selectionId(f.preview.release, listed), false])],
   );
   const pick = { revision, id: f.preview.id };
   await assert.rejects(control.change({ ...pick, model: "grok-other" }));
@@ -357,7 +362,7 @@ test("a later denial with another expiry supersedes a positive review, even if t
       .load()
       .view()
       .choices.map((c) => c.qualified),
-    [false],
+    [false, false, false, false],
   );
   writeFileSync(f.path, earlier);
   const control = f.load();

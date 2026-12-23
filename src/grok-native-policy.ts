@@ -30,12 +30,13 @@ feedback=false
 image_gen=false
 video_gen=false
 `;
-// The owner's amendment of 22 December 2026 covers the first supervised trial only: the
-// client may send the prompt again after a connection failure, and those requests and the
-// session title request can be charged. Connector still sends the prompt once. No session
-// type that continues a conversation carries this text or that acceptance.
+// The owner's amendment of 22 December 2026 covered the first supervised trial: the client may
+// send the prompt again after a connection failure, and those requests and the session title
+// request can be charged. Connector still sends each prompt once. On 23 December 2026 the owner
+// accepted the same for owner, coding and collaboration sessions, which state it as resendNotice.
 export const trialDisclosure =
   "Only the synthetic prompt may be sent to the signed-in Cursor or Grok account. Connector sends it once. Grok Build also makes one session title request, and after a connection failure it can send the prompt again. Each of those requests can be charged. This grants one attempt, even if startup fails.";
+export const resendNotice = "After a connection failure Grok Build can send a prompt again, and each request can be charged. ";
 // The settings when attempts were first recorded. Never update this with trialConfig.
 const attemptConfig = "[models]\nmax_retries=0\n";
 // The attempt record lives in the audit log. No valid trial can outlast
@@ -118,6 +119,7 @@ export function releaseProfile(r: InstalledGrokSelection, conversation?: NativeC
       "Grok Build runs as your Windows user. It can read files outside the workspace without asking, including credentials and Connector data. Hooks and helpers can write files. " +
       (conversation
         ? "This session permits multiple potentially billable turns. " +
+          resendNotice +
           (conversation === "collaboration"
             ? "Approved peers can start turns and receive replies through Agent Connector. Each prompt can use multiple model steps."
             : conversation === "coding"
