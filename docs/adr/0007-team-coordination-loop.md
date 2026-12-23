@@ -114,7 +114,7 @@ A new action, `oversee`, needs corroborated identity. It is used only under the 
 
 | Event | Who is woken |
 |---|---|
-| The run started and needs a plan | The leader |
+| The run needs a plan | The leader |
 | Task offered | The named worker |
 | Work ready for review | The reviewer the plan names |
 | Changes requested, by a counting verdict | The worker |
@@ -129,6 +129,7 @@ A new action, `oversee`, needs corroborated identity. It is used only under the 
   - When the outstanding one settles, the waiting one is checked like any other. A cause the recipient's own `list_tasks` call has shown since it arose is dropped: the recipient has seen it.
 - **Sent at most once.** The send, its turn reservation and the journal entry are one transaction, before delivery. An engine that stops after that leaves the wake-up uncertain. An uncertain wake-up is never sent again by the engine: it is shown to the owner.
 - **Checked again right before sending:** pause, the turn limit, billing, the recipient's access, and each cause by itself (the offer pending, the proposal reviewable, the designation live). A cause that went away is dropped from the list and the rest stay. The wake-up is sent for the causes that still stand, and cancelled only when none remain. So an offer withdrawn while its worker was busy never takes another offer's wake-up with it.
+- **What the leader is asked for follows the run, not the session that led it.** A run needs a plan while it has a leader and no plan that is proposed or approved. That need, and each blocked or finished task the leader hasn't seen, is a cause for whichever designation leads the run now. When the leader changes, by replacement or by the owner naming another, the earlier leader's waiting wake-up is cancelled and its causes that still stand pass to the new leader in the same transaction, the plan request included. So a run whose first leader was closed, and then replaced, still asks its new leader for a plan.
 - **A leader's cause stands by itself.** "Finished" stands while the run hasn't ended, its leader designation is live and the leader hasn't read its tasks since. It doesn't depend on the finished task's revision, which completing has advanced.
 - **A run that ends sends nothing more.** Its waiting wake-ups are cancelled, the leader's included: when the last task completes, the page tells the owner, and no turn is spent telling the leader.
 - **A closed session is not opened.** The wake-up waits and the page offers Open. A busy session is woken when its turn ends.
