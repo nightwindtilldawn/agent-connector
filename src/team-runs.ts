@@ -68,6 +68,13 @@ export interface TeamRunsDeps {
   reviewerChanged?: (change: { run: string; task: string; from: string | null; to: string | null; cutoff: number }) => void;
   /** The same for the session named to do the task: no cutoff moves. */
   agentChanged?: (change: { run: string; task: string; from: string | null; to: string | null }) => void;
+  /**
+   * Inside the transaction of an owner's act after which the engine may have something to do for the run's tasks: a
+   * task approved as it stands, another leader named. Milestone 5 does it there. A throw undoes the act.
+   */
+  acted?: (run: string) => void;
+  /** Inside the owner's approval of a task as it now stands, before `acted`: what stood on it unsaid is said. */
+  approved?: (task: string) => void;
   /** Called after a committed change the owner's pages show. */
   onChange?: () => void;
   clock?: () => number;
@@ -347,6 +354,7 @@ export class TeamRuns {
           .run(at, r.id, leader.id);
         this.db.prepare("UPDATE team_runs SET leader = ? WHERE id = ?").run(leader.id, r.id);
         this.event(r.id, "set-leader", "owner", { from: r.leader, to: leader.id }, at);
+        this.deps.acted?.(r.id);
       }
       return this.must(r.id);
     });
@@ -398,6 +406,8 @@ export class TeamRuns {
         this.db.prepare("UPDATE team_run_tasks SET revision = ? WHERE task = ?").run(revision, row.task);
         this.event(row.run, "approve-task", "owner", { task: row.task, from: Number(row.revision), to: revision }, at);
         this.endIfComplete(row.run, at);
+        this.deps.approved?.(row.task);
+        this.deps.acted?.(row.run);
       }
       return taskOf(this.db.prepare("SELECT * FROM team_run_tasks WHERE task = ?").get(row.task) as unknown as RunTaskRow);
     });

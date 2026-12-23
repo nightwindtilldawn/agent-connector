@@ -61,10 +61,11 @@ export class TurnChanges {
   private open = new Map<string, Open>();
   private finishing = new Map<Promise<void>, Open>();
 
-  constructor(db: Db, engine: Engine, dataDir: string, since = Date.now(), now: () => number = Date.now) {
+  /** `snapshots`: the data folder's store, or the folder itself for a store of its own. One folder takes one store: it queues its git work. */
+  constructor(db: Db, engine: Engine, snapshots: string | WorkspaceSnapshots, since = Date.now(), now: () => number = Date.now) {
     this.db = db;
     this.engine = engine;
-    this.shots = new WorkspaceSnapshots(dataDir);
+    this.shots = typeof snapshots === "string" ? new WorkspaceSnapshots(snapshots) : snapshots;
     this.since = since;
     this.now = now;
   }

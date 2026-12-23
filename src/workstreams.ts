@@ -863,8 +863,8 @@ export class Workstreams {
         AND (SELECT count(*) FROM work_task_history x WHERE x.task=p.task AND x.rowid<=$tasks)=
             (SELECT max(revision) FROM work_task_history x WHERE x.task=p.task AND x.rowid<=$tasks)
       ), changes AS (
-        SELECT printf('d%020d',h.n) id,h.at,'Tasks' kind,'owner' actor,
-          CASE WHEN p.id IS NOT NULL THEN 'Confirmed completion'
+        SELECT printf('d%020d',h.n) id,h.at,'Tasks' kind,CASE WHEN ruled.seq IS NOT NULL THEN 'engine' ELSE 'owner' END actor,
+          CASE WHEN ruled.seq IS NOT NULL THEN 'Completed by the project''s rule' WHEN p.id IS NOT NULL THEN 'Confirmed completion'
             WHEN h.revision=1 THEN 'Created task · '||replace(h.status,'_',' ')
             WHEN h.priorRevision IS NULL OR h.priorProject IS NULL THEN 'Recorded task · '||replace(h.status,'_',' ')
             WHEN h.priorProject IS NOT h.project THEN 'Entered project · '||replace(h.status,'_',' ')
@@ -874,6 +874,9 @@ export class Workstreams {
             WHEN h.old='blocked' THEN 'Unblocked task' ELSE 'Changed status · '||replace(h.status,'_',' ') END text,
           h.task,h.createdAt,h.title,h.revision,p.id proposal,NULL review,NULL session,0 isEvent
         FROM history h LEFT JOIN work_proposals p ON p.task=h.task AND p.accepted_revision=h.revision AND p.state='confirmed'
+        -- Confirmed by the project's Team rule: its own event says so. Never told as the owner's act.
+        LEFT JOIN work_events ruled ON ruled.task=p.task AND ruled.proposal=p.id AND ruled.action='proposal-close'
+          AND ruled.outcome='confirmed' AND json_extract(ruled.actor,'$.kind')='engine'
         UNION ALL
         SELECT printf('e%020d',e.seq),e.at,
           CASE WHEN e.action LIKE 'review-%' THEN 'Reviews' WHEN e.action LIKE 'offer%' THEN 'Coordination' ELSE 'Tasks' END,

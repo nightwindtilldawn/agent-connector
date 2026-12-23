@@ -18,6 +18,24 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Added
 
+- **Team, milestone 5: assignment and completion.** An approved plan's tasks now move by themselves
+  (`src/team-work.ts`, migration 43). A task that names a session is reserved for it. The engine offers
+  it once, when it is Ready and the session has room, and `claim_task` accepts with no card. Only the
+  reviewer the plan names can take its proposals. After an approving review the engine reads the log of
+  every session that held the task or was offered it, and completes the task when each turn is accounted for. A task goes
+  to the owner instead when a turn deleted a file, changed one that concerns migrations, billing,
+  authorization or releases, or can't be assessed, and when a review asks for changes twice in a row.
+  Each condition is proved in the step that completes: a log counts as read only by that step's own look,
+  records of an unfinished task's claims and offers are kept past 30 days, and one that is gone sends the
+  task to the owner, as does a computer clock set back meanwhile. In a project with Team on, the engine also
+  looks at a session's folder right before a message is handed over to it and at each turn's start and end
+  (`src/team-baselines.ts`), so a file deleted before a turn was noticed is found, and so is a change to a
+  secret the snapshots leave out, by its size and time alone. A turn with no such look before it is the
+  owner's to decide. Whatever keeps a run open is in the owner's list with what settles it. The board, the activity list and `list_tasks` say when the project's rule completed a task, not the
+  owner. Clearing a mark and offering a task again name what the page showed, so a repeated or late request
+  does nothing. The runs route shows where each task stands and what the owner can do. Completing merges and
+  deploys nothing. With Team off, the default, nothing changes and nothing in Team's tables is written
+  ([docs/team.md](docs/team.md)).
 - **Team, milestone 4: plans.** A run's leader proposes a plan with the new `propose_plan` tool: one workstream, existing or new, and 1 to 20 tasks with their dependencies (`src/team-plans.ts`, `/api/v1/working-state/plans`, migration 42). A proposal creates nothing and is answered only as received. Every session that may not propose gets one fixed refusal. The owner approves, edits or declines one revision; approval creates the workstream, the tasks, their dependencies and the run's task records in one transaction, or nothing. A second approval, an earlier revision and a stale plan change nothing. A name or task id that is taken is shown to the owner and blocks approval, and the agent is never told. A leader's undecided plan goes stale when the run's leader changes. The owner can give a workstream a one-line purpose and hide it from agents; the leader reads its own project's other workstreams in `list_tasks`. A proposal names the run and the designation it answers, as `list_tasks` shows them, so a late one is never taken for a later run or under a newer designation; and a revision the owner wrote is never replaced by a leader's proposal. The owner's card asks the claim's and the review's own checks about each named session: whether it is offered the tool, has room for a claim, can use its designation to review from where it is, and is separate enough from the session named to do the work. It takes a session's trust from its latest observation, says when that was, and says what it can't know. Proposals have their own limit, so they never use up a session's task writes, and one refused where Team is off leaves no record. Each plan for one workstream records the project folder it was written for, and isn't approved once that folder was replaced, whatever has ended since. A leader whose one workstream is hidden from agents can't start or be named to lead a run; when it is hidden later, no plan is asked of the leader and the owner's run entry says why. The **Team leader** role (`leader-2`) also grants `propose`; the earlier Leader role and its designations are unchanged, and a run is led only by a designation that grants `propose`. The tool is listed only while some project has Team on, so with Team off everywhere agents are told exactly what they were told before; in a Team-off project it refuses in fixed words. See [Team](docs/team.md).
 - **Team, milestone 3: the leader's view.** The session that leads a run now sees, in `list_tasks`, the
   work on that run's tasks: who holds each, the holder's latest note and latest progress report, a

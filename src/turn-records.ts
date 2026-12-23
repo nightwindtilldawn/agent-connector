@@ -401,8 +401,7 @@ export class TurnRecords {
         );
         for (const session of sessions) {
           try {
-            const log = this.log(session);
-            if (log.read && !log.passedOver && !this.waiting(session)) note.run(session, at);
+            if (this.isRead(session)) note.run(session, at);
           } catch {
             // Not known to be read: the time stays where it was.
           }
@@ -411,6 +410,33 @@ export class TurnRecords {
     } catch {
       // Nothing could be noted in this pass: every time stays where it was.
     }
+  }
+
+  /**
+   * Whether the session's log, as it is at this instant, is read to its true end with every mark of it recorded and no
+   * line of it passed over.
+   */
+  private isRead(session: string): boolean {
+    if (this.waiting(session)) return false;
+    const log = this.log(session);
+    return log.read && !log.passedOver;
+  }
+
+  /**
+   * Of these sessions, the ones whose logs are read to their true end at this very instant (isRead). It reads nothing
+   * further and notes nothing: the answer is this call's own, for whoever decides on it before anything else runs. A
+   * session whose log can't be looked at isn't in it.
+   */
+  readNow(sessions: readonly string[]): Set<string> {
+    return new Set(
+      sessions.filter((session) => {
+        try {
+          return this.isRead(session);
+        } catch {
+          return false;
+        }
+      }),
+    );
   }
 
   /**

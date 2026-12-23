@@ -1993,7 +1993,7 @@ export function Workspace({
           <p>
             Offer {o.id} · Task {o.task}
           </p>
-          <p>From {o.from === "owner" ? "Owner" : label(o.from.session) + " · Designation " + o.from.designation}</p>
+          <p>From {o.from === "owner" ? "Owner" : o.from === "plan" ? "The approved plan" : label(o.from.session) + " · Designation " + o.from.designation}</p>
           <p>To {label(o.to)}</p>
           <p>Created {date(o.createdAt)}</p>
           {o.heldUntil !== null && <p>First-contact deadline {date(o.heldUntil)}</p>}
@@ -2668,7 +2668,7 @@ export function Workspace({
         <h2>{t.title}</h2>
         <p>{label(t.participants[0])}</p>
         <p>
-          Proposal {p.id} · {t.confirmed ? "Confirmed by owner" : "Pending owner decision"}
+          Proposal {p.id} · {t.confirmed ? (t.confirmed.confirmedBy ? "Completed by the project's rule" : "Confirmed by owner") : "Pending owner decision"}
         </p>
         {rev !== t.revision && (
           <div className="notice">
