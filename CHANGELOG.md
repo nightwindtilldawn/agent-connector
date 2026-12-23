@@ -76,13 +76,13 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   small scripts call the real tools through the real relay client, against a real engine in a folder of its own,
   with no live agent, no provider request and no wall-clock wait. A test can stop the engine or an agent mid-turn
   and restart it. A baseline with Team off counts 18 owner actions for three dependent tasks. With Team on, one goal
-  and one approval lead to the same three tasks offered, reviewed and completed by the engine, one of them sent back
-  and fixed. Wake-ups aren't built yet, so the test starts the turns one would, counts each and names them in the
-  result. The same run is rehearsed with the engine stopping, a worker's process ending, both pauses, the turn limit,
-  two sessions waiting on each other and a replaced leader. The run with nothing done by the test is marked todo until
-  wake-ups are built. `npm run team:demo` fills a folder of its own with the same steps, never Agent Connector's
-  data folder. The engine's parts are now put together in `src/compose.ts`, which `src/main.ts` and the rehearsal
-  both call, and a process that starts several servers keeps one exit hook instead of one each. See
+  and one approval lead to the same three tasks offered, reviewed and completed, one of them sent back and fixed, with
+  every turn started by the engine's own wake-ups. The same run is rehearsed with the engine stopping mid-turn and
+  right after a wake-up, both pauses, the turn limit, two sessions waiting on each other and a replaced leader. The
+  cases that need two rules the engine doesn't have yet are marked todo. `npm run team:demo` fills a folder of its
+  own with the same steps, never Agent Connector's data folder. The engine's parts are now put together in
+  `src/compose.ts`, which `src/main.ts` and the rehearsal both call, and a process that starts several servers keeps
+  one exit hook instead of one each. See
   [docs/team-rehearsal.md](docs/team-rehearsal.md).
 - **Everyday Grok Build setup.** `experiments/grok-acp/grok-setup.mjs` prepares Grok Build sessions for the owner's own Windows account: a sign-in folder and workspace apart from the ordinary Grok CLI's, the private sign-in, the model list, and a review in which the owner types a decision for each session type. It selects no release, trusts nothing and changes no billing setting. Each operation is recorded with the offline check it rests on and the words "Live run not checked in this review"; the supervised exchange is cited as history only. Offline checks now press Stop during a coding turn, at a waiting edit and at a waiting peer reply. `test/grok-setup.test.ts` rehearses it with an invented sign-in. The client is named once by its full path, which is the path checked, measured and started; a start that fails still clears the command's temporary folder. A rehearsal keeps its own unfinished-import marker and cannot remove the owner's. See [after the first exchange](experiments/grok-acp/after-first-exchange.md#everyday-setup-on-the-owners-account).
 - A review helper for the first supervised Grok trial, `experiments/grok-acp/review-trial.mjs`, and the

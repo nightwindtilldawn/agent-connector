@@ -55,13 +55,10 @@ export interface TestAgentSpec {
   billing?: "included" | "unknown";
 }
 
-/**
- * What woke a turn. A script may count and name these, and never acts on their text. "nudge" is the test itself, in
- * the place of a wake-up the engine doesn't send yet (test/team/nudges.ts): no engine and no owner is behind it.
- */
+/** What woke a turn. A script may count and name these, and never acts on their text. */
 export interface Arrival {
   id: string;
-  via: "delivery" | "owner" | "nudge";
+  via: "delivery" | "owner";
   text: string;
 }
 
@@ -79,8 +76,6 @@ export interface TurnContext {
   arrivals: readonly Arrival[];
   /** One tool call through this session's relay. */
   call(tool: string, args?: Record<string, unknown>): Promise<ToolAnswer>;
-  /** The names of the arguments a tool takes, from the tool list this session's relay is given. Empty for a tool it isn't offered. */
-  takes(tool: string): Promise<string[]>;
   /** Writes a file in the session's own folder. */
   write(path: string, text: string): void;
   /** Reads a file in the session's own folder, or null. A path that leaves the folder reads nothing. */
@@ -157,6 +152,8 @@ export interface TestAgentsOptions {
   now: () => number;
   /** Moves that clock on, so that no two marks share a time. */
   advance: (ms: number) => void;
+  /** How long writing a file takes, on that clock. */
+  workMs: number;
   /** Called after a session wrote to its log, so the engine reads it now instead of on its timer. */
   logged: () => void | Promise<void>;
 }
@@ -240,26 +237,6 @@ export class TestAgents {
     return [...this.sessions.keys()];
   }
 
-  /** Whether a session is in a turn now. */
-  inTurn(key: string): boolean {
-    return this.session(key).running;
-  }
-
-  /** Whether another session is in a turn now in the folder this one works in. */
-  folderBusy(key: string): boolean {
-    const { workspace } = this.session(key);
-    return [...this.sessions.values()].some((s) => s.key !== key && s.running && s.workspace === workspace);
-  }
-
-  /** Queues a turn of an open session with nothing behind it but the test. False for a closed one: nothing opens it. */
-  nudge(key: string, id: string): boolean {
-    const s = this.session(key);
-    if (!s.open) return false;
-    s.inbox.push({ id, via: "nudge", text: "" });
-    this.enqueue(s);
-    return true;
-  }
-
   /** The turns waiting to run, by session key, in order. */
   queued(): readonly string[] {
     return this.queue;
@@ -336,13 +313,10 @@ export class TestAgents {
           this.append(session, { kind: "call", turn, tool, outcome });
           return answer;
         },
-        takes: async (tool) => {
-          const offered = (await session.relay.listTools()).find((t) => t.name === tool);
-          return Object.keys((offered?.inputSchema.properties as Record<string, unknown> | undefined) ?? {});
-        },
         write: (path, text) => {
           const file = inside(session.workspace, path);
           if (!file) throw new Error(`${path} is outside the session's folder.`);
+          this.options.advance(this.options.workMs);
           mkdirSync(dirname(file), { recursive: true });
           writeFileSync(file, text);
         },
@@ -487,8 +461,13 @@ export class TestAgents {
           arrive(s, { id: message.id, via: "delivery", text: message.text });
           return { state: "queued", receipt: message.id };
         },
-        // From the session's own log of what its turns took, never from the engine's records.
-        observe: (id, message) => (this.sessions.get(`${spec.id}:${id}`)?.taken.has(message.id) ? "observed" : "pending"),
+        // From the session's own log of what its turns took and its own inbox, never from the engine's records. Of a
+        // message in neither it can't say, as a real client can't.
+        observe: (id, message) => {
+          const s = this.sessions.get(`${spec.id}:${id}`);
+          if (s?.taken.has(message.id)) return "observed";
+          return s?.inbox.some((a) => a.id === message.id) ? "pending" : "unknown";
+        },
         turnActive: (id) => this.sessions.get(`${spec.id}:${id}`)?.running ?? "unknown",
       },
       replies: {

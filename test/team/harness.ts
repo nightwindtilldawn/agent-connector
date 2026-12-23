@@ -17,7 +17,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { mock } from "node:test";
 import { appBearer } from "../../app/engine.mjs";
-import type { TeamPlan, TeamRun, TeamRunTask, TeamTaskView } from "../../src/api-types.ts";
+import type { TeamPlan, TeamRun, TeamRunTask, TeamTaskView, TeamWake } from "../../src/api-types.ts";
 import { Billing } from "../../src/billing.ts";
 import { composeEngine, type EngineParts as ComposedParts, watchTurns } from "../../src/compose.ts";
 import { Integrations } from "../../src/messaging/integration.ts";
@@ -65,6 +65,11 @@ export interface HarnessOptions {
   dataDir?: string;
   /** Where the clock starts (default REHEARSAL_START). */
   start?: number;
+  /**
+   * How long an agent works on a file, on the rehearsal's clock (default WORK_MS). At no time at all, one worker does
+   * three tasks in forty seconds and meets the engine's limit on task writes in a minute, which no real one would.
+   */
+  workMs?: number;
   /** Whether the workbench key is the data folder's own (so `npm run open` can sign a browser in) or one made for this run. */
   ownKey?: boolean;
   /** The port to serve on (default: one the system hands out). */
@@ -72,6 +77,9 @@ export interface HarnessOptions {
   /** The built page's folder, for a harness someone looks at. */
   webDir?: string;
 }
+
+/** How long a test agent works on a file. */
+export const WORK_MS = 60_000;
 
 let clockOwner: Harness | null = null;
 
@@ -111,6 +119,7 @@ export class Harness {
       dataDir: this.dataDir,
       now: () => Date.now(),
       advance: (ms) => this.advance(ms),
+      workMs: options.workMs ?? WORK_MS,
       logged: () => this.read(),
     });
     this.agents.agent(STEADY).agent(ROUTED);
@@ -247,9 +256,13 @@ export class Harness {
       await this.read();
       parts.messenger.follow();
       await parts.messenger.followPulls();
+      await parts.teamWakes.tick();
       await parts.sweep();
       await parts.turns.reconcile();
       await parts.workClaims.teamSettled();
+    } catch (error) {
+      // The engine was stopped inside this very pass (a fault of the test's): what was left of it went with it.
+      if (this.current === parts) throw error;
     } finally {
       this.ticking = false;
     }
@@ -312,6 +325,8 @@ export class Harness {
         for (const integration of this.agents.integrations()) integrations.register(integration);
         return integrations;
       },
+      // A wake-up waits while this computer is short of memory: a rehearsal's never is.
+      freeMemoryMb: () => 64_000,
     });
     const port = this.options.port ?? (await freePort());
     const server = startServer({
@@ -413,6 +428,11 @@ export class Owner {
   /** The same with whether everything is paused: all the page is given. */
   runsPage(project: string): Promise<{ pausedAll: { paused: boolean; at: number }; runs: ShownRun[] }> {
     return this.read(`/api/v1/working-state/runs?project=${encodeURIComponent(project)}`);
+  }
+
+  /** A run's wake-ups, oldest first, each with its causes, its state and why it waits. */
+  async wakes(run: string): Promise<TeamWake[]> {
+    return (await this.read(`/api/v1/working-state/wakes?run=${encodeURIComponent(run)}`)).wakes.reverse();
   }
 
   /** A run's plans, newest first, and the card of the one that waits for the owner, if one does. */

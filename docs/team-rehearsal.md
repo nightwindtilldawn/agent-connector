@@ -48,17 +48,13 @@ What `propose_plan` is told is put together in one function, `proposal()` in `sc
 
 A test can inject faults: stop the engine before any tool call of a turn, end an agent's process mid-turn, start another session's turn inside a running one, and refuse a delivery, answer it uncertainly or stop the engine inside it.
 
-## Nudges, until wake-ups are built
+## Time and wake-ups
 
-The engine offers, reserves, reviews and completes by itself. It sends no wake-up yet (M6), so nothing starts a session's turn. In a rehearsal the test starts it: a nudge (`test/team/nudges.ts`).
+The engine's own wake-ups start every turn of a Team rehearsal. The harness runs their pass beside the engine's other timers' work, as `src/main.ts` does, and moves its clock on while nothing is queued.
 
-- **A nudge does nothing else.** It carries no text. The session finds its work in its own `list_tasks`, as a woken one must.
-- **It is never hidden.** Its turn is marked `nudge` in the trace, every nudge is listed with its reasons, and `problems()` names a run that had any. It isn't an owner action, and it uses none of the run's turns.
-- **It goes where a wake-up would:** the leader for a plan, a blocked or a stalled task, the worker for an offer or changes requested, the named reviewer for a proposal. One event is nudged for once.
-- **It waits** while everything or the run is paused, when the run's turns are used up, and while another session's turn is open in the same folder, for at most 30 minutes.
-- **What a session still owes the run is raised again.** When its turn ends, that is an offer it still has, a claim it left unfinished, a proposal it is named to review and gave no verdict on, or a plan it was asked for. It is nudged again if that turn made progress, or if that was never raised again before. Otherwise it is stalled and the leader is told, once. A stalled plan request is for the owner alone.
-
-These rules are the stand-in's own. That the engine itself refuses a delivery while paused or at the limit is tested with real messages between agents.
+- **Work takes time on that clock.** Writing a file takes a test agent a minute. With no time at all, one worker does three tasks in 40 seconds and meets the engine's limit of 10 task writes a minute. One variant does exactly that.
+- **Memory never holds a wake-up.** The harness gives the engine a fixed reading of free memory, so a rehearsal doesn't depend on the computer it runs on.
+- **Messaging is on,** and the owner is asked before two agents first write to each other, as in the product. Wake-ups don't ask. The variants where agents write to each other turn that question off.
 
 ## What runs today
 
@@ -72,26 +68,42 @@ These rules are the stand-in's own. That the engine itself refuses a delivery wh
 | An agent's process ends mid-turn | No end mark. The session stays closed until opened |
 | The reading of a run's end | Names each thing that isn't as Team promises. Given the baseline, it names what the owner had to do |
 
-With Team on, and nudges in place of wake-ups:
+With Team on:
 
 | Test | Result |
 |---|---|
 | The owner's goal, the leader's plan, one approval | Three dependent tasks exist, each with its named worker and reviewer, and the first is offered |
-| The whole run | Two owner actions. Task b is sent back once and fixed. The project's rule completes each task and offers the next, and the last one ends the run |
+| **The whole run** | Two owner actions, and 12 turns, each started by a wake-up. Task b is sent back once and fixed. The project's rule completes each task and offers the next, and the last one ends the run |
 | The engine stopped and started after every step | The same end, still two owner actions |
-| The engine stops mid-turn, and is back during the turn or after it | The run goes on. That turn's changes couldn't be measured, so its task is marked `unassessed` and the owner confirms it. Nothing else needs the owner |
-| The worker's process ends mid-turn | Its turn is recorded as interrupted. Opened again, it goes on, with two owner actions |
-| Paused (one run, and everything), across a restart | A message between agents is refused. The owner's own message works. The running turn's records count. Resumed, the run finishes |
-| The turn limit | The third message is refused and the run doesn't end. With a raised limit it finishes |
-| Two sessions waiting on each other | The board and the leader's view both show the loop. The leader's two messages get both going |
-| The leader replaced halfway | The new one is told of the blocked task and gets it going. No new plan is needed |
+| The engine stops mid-turn and is back during the turn | The run goes on. That turn's changes couldn't be measured, so its task is marked `unassessed` and the owner confirms it. Nothing else needs the owner |
+| The engine stops right after a wake-up was sent | It is `uncertain` and never sent again. If the session has it, the run finishes with two owner actions. If it never arrived, the run waits until the owner writes to that session |
+| Paused (one run, and everything), across a restart | The reviewer's wake-up waits, and a message between agents is refused. The owner's own message works. The running turn's records count. Resumed, the run finishes |
+| The turn limit | Wake-ups wait, a message between agents is refused, and the run doesn't end. With a raised limit it finishes |
+| Two sessions waiting on each other | The board and the leader's view both show the loop. The leader's two messages get both going, with two owner actions |
+| The leader replaced halfway | The new one is woken for the blocked task and gets it going. No new plan is needed |
 | The leader replaced while its plan waits | The plan is stale and can't be approved. The new leader is asked for its own |
-| The next task offered while the reviewer's turn is open in the same folder | The worker's turn waits, and nothing needs the owner. After half an hour it starts anyway, and its task goes to the owner, since the changed file can't be told from the reviewer's |
-| Four independent tasks for a worker that takes one a turn | All done, with two owner actions |
-| The leader's or the reviewer's turn ends without the plan or the verdict, because the engine stopped or it only read | It is asked again, and the run finishes with two owner actions |
-| A leader, worker or reviewer that only ever reads | Nudged twice, then stalled. The leader is told once of the other two |
 
-Two are marked todo until M6 lands: the whole run with no nudge, and the engine stopping right after a wake-up was sent.
+### Marked todo
+
+These run, and fail today for the reason they name. Each waits for one of two rules decided for the engine and not built yet.
+
+**Rule A:** a wake-up waits while another session's turn is open in the same folder, for at most 30 minutes.
+
+| Test | Should be |
+|---|---|
+| The next task offered while the reviewer's turn is open in the same folder | The worker's turn waits, and nothing needs the owner |
+| That turn doesn't end for half an hour | The worker's turn starts anyway, and its task goes to the owner, since the changed file can't be told from the reviewer's |
+
+**Rule B:** what a session still owes the run when its turn ends is raised again if the turn made progress, or if it was never raised again before. Otherwise it is stalled.
+
+| Test | Should be |
+|---|---|
+| The engine is away until the end of a worker's turn | The worker is woken for the claim it left unfinished |
+| A worker's process ends mid-turn, and it is opened again | The same, with two owner actions |
+| Four independent tasks for a worker that takes one a turn | All done, with two owner actions |
+| A worker is refused for writing too often in one minute, and ends its turn | It still finishes its task |
+| The leader's or the reviewer's turn ends without the plan or the verdict, because the engine stopped or it only read | It is asked again, and the run finishes with two owner actions |
+| A leader, worker or reviewer that only ever reads | Woken twice, then stalled. The leader is told once of the other two, and only the owner of the leader |
 
 A limit of these rehearsals: test agents run one turn at a time unless a test says otherwise, so overlapping turns are seen only where a test makes them.
 
@@ -104,7 +116,7 @@ The baseline's 18 owner actions are: create the tasks, then for each task a mess
 - The owner acted exactly twice: the goal and the approval.
 - Every task is done, each after the tasks it depends on, and completed once.
 - Each completion has a counting approval as its last counting verdict, from a session that never held the task.
-- The owner completed nothing and started no turn, and neither did the test.
+- The owner completed nothing and started no turn.
 - The run ended as completed, used fewer turns than its limit, and counted every turn a delivery started.
 
 ## The demo command
@@ -116,7 +128,7 @@ npm run team:demo -- --baseline
 npm run team:demo -- --serve
 ```
 
-- It fills the folder named by `AGENT_CONNECTOR_DATA` with the Team rehearsal, by the same steps as the test, nudges included. It then prints what isn't as Team promises yet.
+- It fills the folder named by `AGENT_CONNECTOR_DATA` with the Team rehearsal, by the same steps as the test. It then prints what isn't as Team promises yet.
 - `--waiting` stops where the plan waits for the owner's approval. `--baseline` fills the run with Team off.
 - It refuses to run when that variable is unset, when it names Agent Connector's own data folder or a folder around or inside it, when the folder holds anything the command didn't make, and when an engine is running from it.
 - It prints the project, the sessions, the tasks and each owner action.

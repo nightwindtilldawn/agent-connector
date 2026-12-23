@@ -16,7 +16,6 @@ import { join, resolve, sep } from "node:path";
 import { alive, readServerFile } from "../../app/engine.mjs";
 import { openBaselineSessions, runBaseline } from "./baseline.ts";
 import { Harness } from "./harness.ts";
-import { Nudges } from "./nudges.ts";
 import { approvePlan, finish, goalToPlan, openTeamSessions, problems, setUpTeam } from "./team.ts";
 
 const MARKER = "team-demo.json";
@@ -37,10 +36,8 @@ async function fill(h: Harness, kind: Kind): Promise<string[]> {
     ];
   }
   const team = await setUpTeam(h);
-  // Until wake-ups are built (milestone M6) the demo starts the turns they would, and says how many.
-  const nudges = new Nudges(h, team.project);
-  const { run, card } = await goalToPlan(h, team, { nudges });
-  if (kind === "team") await approvePlan(h, card, nudges);
+  const { run, card } = await goalToPlan(h, team);
+  if (kind === "team") await approvePlan(h, card);
   const end = await finish(h, team.project);
   return [
     `project   ${team.project}`,

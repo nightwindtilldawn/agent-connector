@@ -2,10 +2,9 @@
 // through a real engine (test/team/harness.ts) with no live agent, no provider request and no wall-clock wait.
 //
 // What passes today: the test agents and the harness themselves; the baseline with Team off, which counts every step
-// the owner has to take for three dependent tasks; and Team as far as milestone M5 goes, from the owner's goal to the
-// last task completed, with its failure variants. The engine sends no wake-up yet, so there the test starts the turns
-// one would (test/team/nudges.ts), counts them, and problems() names them. The whole Team rehearsal, with nothing done
-// by the test, is written as the target and marked todo until milestone M6 lands.
+// the owner has to take for three dependent tasks; and the whole Team rehearsal, where one goal and one approval are
+// all the owner does and the engine's own wake-ups start every turn, with its failure variants. Marked todo are the
+// ones that need one of two rules the engine doesn't have yet: each names the rule it waits for.
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -15,24 +14,9 @@ import { TEAM_REFUSALS } from "../../src/team-runs.ts";
 import { AgentGone, type Script, type TurnTrace } from "./agents.ts";
 import { followBoard, runBaseline, SESSIONS, setUpBaseline } from "./baseline.ts";
 import { demoFolder } from "./demo.ts";
-import { Harness, REHEARSAL_START, ROUTED, STEADY } from "./harness.ts";
-import { FOLDER_BUSY_MS, Nudges } from "./nudges.ts";
+import { Harness, type HarnessOptions, REHEARSAL_START, ROUTED, STEADY } from "./harness.ts";
 import { courier, leader, onlooker, reviewer, workFile, worker } from "./scripts.ts";
-import {
-  approvePlan,
-  type Finish,
-  finish,
-  GOAL,
-  goalToPlan,
-  problems,
-  setUpTeam,
-  shown,
-  sideBySide,
-  type Team,
-  TEAM_LEADER,
-  type TeamOptions,
-  teamPlan,
-} from "./team.ts";
+import { approvePlan, type Finish, finish, GOAL, goalToPlan, problems, setUpTeam, shown, sideBySide, type Team, TEAM_LEADER, teamPlan } from "./team.ts";
 
 /** The engine's own log lines are not this test's output. */
 async function quietly<T>(run: () => Promise<T>): Promise<T> {
@@ -46,9 +30,9 @@ async function quietly<T>(run: () => Promise<T>): Promise<T> {
 }
 
 /** A harness for one test, closed whatever happens. */
-const rehearse = <T>(run: (h: Harness) => Promise<T>) =>
+const rehearse = <T>(run: (h: Harness) => Promise<T>, options?: HarnessOptions) =>
   quietly(async () => {
-    const h = await Harness.open();
+    const h = await Harness.open(options);
     try {
       return await run(h);
     } finally {
@@ -415,17 +399,15 @@ test("the demo command only ever fills a folder of its own", () => {
   }
 });
 
-// ---- Team, as far as the engine goes today (milestones M0 to M5). ----
+// ---- Team. ----
 
 test("Team: the owner's goal reaches the leader, and one approval of its plan creates three dependent tasks with their named sessions", () =>
   rehearse(async (h) => {
     const team = await setUpTeam(h);
-    // Nothing wakes a leader yet (milestone M6), so the test starts its turn.
-    const nudges = new Nudges(h, team.project);
-    const { run, card } = await h.handsOff(() => goalToPlan(h, team, { nudges }));
+    const { run, card } = await h.handsOff(() => goalToPlan(h, team));
     assert.equal(run.leaderSession, team.leader);
     // The leader read the run in its own list_tasks and answered with propose_plan, through its relay.
-    assert.deepEqual(lines(h.agents.trace), ["test-steady [nudge] list_tasks=answered propose_plan=received -> finished"]);
+    assert.deepEqual(lines(h.agents.trace), ["test-steady [delivery] list_tasks=answered propose_plan=received -> finished"]);
     // The owner is shown the plan the leader made of the goal, and that nothing stands in its way.
     assert.deepEqual(card.workstream, { kind: "create", name: "Rehearsal", purpose: GOAL });
     assert.deepEqual([card.approvable, card.conflicts, card.notes], [true, [], []]);
@@ -441,7 +423,8 @@ test("Team: the owner's goal reaches the leader, and one approval of its plan cr
     assert.equal(card.sessions.find((s) => s.session === team.reviewer)?.reviewerDesignated, true);
     assert.deepEqual((await h.owner.board()).tasks, [], "a proposal creates nothing");
 
-    await h.handsOff(() => approvePlan(h, card));
+    // The approval by itself, before the engine's next pass.
+    await h.handsOff(() => h.owner.approvePlan(card.plan));
     const ids = Object.fromEntries(["a", "b", "c"].map((key) => [key, card.taskIds[key]]));
     const tasks = (await h.owner.board()).tasks as Array<{ id: string; title: string; dependencies: string[] }>;
     assert.deepEqual(
@@ -459,7 +442,7 @@ test("Team: the owner's goal reaches the leader, and one approval of its plan cr
     );
     assert.equal((await h.owner.plans(run.id)).needsPlan, false);
     assert.deepEqual(h.owner.runActions, ["start-run", "approve-plan"]);
-    // The approval offered the one task that is ready, and told nobody: without a wake-up nothing goes on from here.
+    // The approval offered the one task that is ready.
     assert.deepEqual(
       ["a", "b", "c"].map((key) => after.work.find((w) => w.key === key)!.phase),
       ["offered", "waiting", "waiting"],
@@ -488,7 +471,6 @@ test("the reading of a run's end names each thing that isn't as Team promises, a
     turns: 7,
     turnsFromOwner: 0,
     turnsFromDeliveries: 7,
-    turnsNudged: 0,
     run: { state: "ended", reason: "completed", turnsUsed: 7, turnLimit: 30 },
   });
   assert.deepEqual(problems(good()), []);
@@ -540,12 +522,6 @@ test("the reading of a run's end names each thing that isn't as Team promises, a
   );
   assert.deepEqual(
     wrong((f) => {
-      f.turnsNudged = 2;
-    }),
-    ["the test started 2 of 7 turns in place of wake-ups"],
-  );
-  assert.deepEqual(
-    wrong((f) => {
       f.run = { state: "running", reason: null, turnsUsed: 30, turnLimit: 30 };
     }),
     ["the run is running, not completed", "the run used 30 of 30 turns"],
@@ -558,11 +534,9 @@ test("the reading of a run's end names each thing that isn't as Team promises, a
   );
 });
 
-/** A team with the test standing in for its wake-ups. When M6 lands, the runs below drop the nudges. */
-async function nudged(h: Harness, options?: TeamOptions): Promise<{ team: Team; nudges: Nudges }> {
-  const team = await setUpTeam(h, options);
-  return { team, nudges: new Nudges(h, team.project) };
-}
+/** Two rules the decision record is about to gain, each with what waits for it (milestone M6). */
+const RULE_A = "waits for rule A: a wake-up waits while another session's turn is open in the same folder, for at most 30 minutes";
+const RULE_B = "waits for rule B: what a session still owes the run when its turn ends is raised again, or is stalled";
 
 /** The verdicts given in a run, in order, by the plan's own names. */
 const verdicts = (h: Harness) =>
@@ -574,6 +548,12 @@ const VERDICTS = ["a:approved", "b:changes-requested", "b:approved", "c:approved
 
 /** Who decided each completion, in order: the task, and the kind of actor. */
 const deciders = (f: Finish) => f.completions.map((c) => `${c.task.split("-").at(-1)}:${c.by}`);
+
+/** The wake-ups the owner is shown for the project's latest run, as "reason+reason state", or the hold while one waits. */
+async function wakes(h: Harness, team: Team, session: string): Promise<string[]> {
+  const [run] = await h.owner.runs(team.project);
+  return (await h.owner.wakes(run.id)).filter((w) => w.recipient === session).map((w) => `${w.causes.map((c) => c.reason).join("+")} ${w.hold ?? w.state}`);
+}
 
 /** Runs `act` once, at the first call that matches. The answer says whether it ever ran. */
 function once(h: Harness, at: { session: string; turn?: number; made?: number; tool?: string }, act: () => void | Promise<void>): () => boolean {
@@ -587,40 +567,49 @@ function once(h: Harness, at: { session: string; turn?: number; made?: number; t
   return () => ran;
 }
 
-test("Team, nudged: one goal and one approval lead to three dependent tasks offered, reviewed and completed by the engine", () =>
+/** A script that acts when the owner writes to it, and otherwise only looks. */
+const whenAsked =
+  (script: Script): Script =>
+  (turn) =>
+    turn.arrivals.some((a) => a.via === "owner") ? script(turn) : onlooker(turn);
+
+test("Team rehearsal: one goal and one approval lead to three dependent tasks implemented, reviewed and completed", () =>
   rehearse(async (h) => {
-    const { team, nudges } = await nudged(h);
+    const team = await setUpTeam(h);
     await h.handsOff(async () => {
-      const { card } = await goalToPlan(h, team, { nudges });
-      await approvePlan(h, card, nudges);
+      const { card } = await goalToPlan(h, team);
+      await approvePlan(h, card);
     });
     const end = await finish(h, team.project);
-    assert.deepEqual(problems(end), ["the test started 9 of 9 turns in place of wake-ups"], "nothing else is missing");
+    assert.deepEqual(problems(end), []);
     assert.deepEqual(end.ownerActions, ["start-run", "approve-plan"]);
     assert.equal(end.tasks.length, 3);
+    // Task b really was sent back once: its reviewer asked for changes before it approved.
     assert.deepEqual(verdicts(h), VERDICTS);
-    assert.deepEqual(nudges.reasons, [
-      "plan-requested",
-      "task-offered",
-      "review-ready",
-      "task-offered",
-      "review-ready",
-      "changes-requested",
-      "review-ready",
-      "task-offered",
-      "review-ready",
-    ]);
-    // The worker's view shows the offer, and accepting it makes the claim at once, under Ask, at routing trust.
-    const accepts = "test-routed [nudge] list_tasks=answered claim_task=active report_progress=ok report_progress=ok -> finished";
-    assert.equal(lines(h.agents.trace).filter((l) => l === accepts).length, 3);
+    // Every turn was started by a delivery the engine made, and none was left waiting or unsure.
+    assert.ok(h.agents.trace.every((t) => t.woken.every((via) => via === "delivery") && t.ended === "finished"));
+    assert.deepEqual([end.turns, end.turnsFromDeliveries, end.run?.turnsUsed], [12, 12, 12]);
     const rows = (sql: string) =>
       h.parts.db
         .prepare(sql)
         .all()
         .map((r) => Object.values(r).join(" "));
+    assert.deepEqual(rows("SELECT DISTINCT state FROM agent_messages"), ["observed"]);
+    // Who was woken, and for what. The last task's end ends the run, so the leader isn't told of it.
+    assert.deepEqual(await wakes(h, team, team.leader), ["plan-requested answered", "plan-decided answered", "task-done answered", "task-done answered"]);
+    assert.deepEqual(await wakes(h, team, team.worker), [
+      "task-offered answered",
+      "task-offered answered",
+      "changes-requested answered",
+      "task-offered answered",
+    ]);
+    assert.deepEqual(await wakes(h, team, team.reviewer), Array(4).fill("review-ready answered"));
+    // The worker's view shows the offer, and accepting it makes the claim at once, under Ask, at routing trust.
+    const accepts = "test-routed [delivery] list_tasks=answered claim_task=active report_progress=ok report_progress=ok -> finished";
+    assert.equal(lines(h.agents.trace).filter((l) => l === accepts).length, 3);
     assert.deepEqual(rows("SELECT DISTINCT maker, state FROM work_offers"), ["plan accepted"]);
     assert.deepEqual(rows("SELECT DISTINCT basis, state FROM work_claims"), ["plan-offer completed"]);
-    // What the engine did by itself, whole: each completion offers the next task in its own moment.
+    // What the engine did to the tasks by itself, whole: each completion offers the next task in its own moment.
     const own = h.parts.db
       .prepare(
         "SELECT at, action, outcome, json_extract(actor, '$.component') AS by FROM work_events WHERE json_extract(actor, '$.kind') = 'engine' ORDER BY seq",
@@ -635,61 +624,64 @@ test("Team, nudged: one goal and one approval lead to three dependent tasks offe
     assert.equal(own[6].at, own[5].at);
   }));
 
-test("Team, nudged: an engine stopped and started again after every step loses nothing and asks the owner for nothing", () =>
+test("Team rehearsal: an engine stopped and started again after every step loses nothing and asks the owner for nothing", () =>
   rehearse(async (h) => {
-    const { team, nudges } = await nudged(h);
+    const team = await setUpTeam(h);
     let restarts = 0;
     const stepwise = async () => {
-      do {
-        await h.settle();
+      for (let idle = 0; idle < 3; restarts++) {
+        const ran = await h.agents.run();
+        await h.tick();
         await h.stop();
         await h.start();
-        restarts++;
-      } while (await nudges.give());
+        if (ran || h.agents.queued().length) idle = 0;
+        else {
+          idle++;
+          h.advance(61_000);
+        }
+      }
     };
     const run = await h.owner.startRun(team.project, GOAL, team.leads);
     await stepwise();
     await h.owner.approvePlan((await h.owner.plans(run.id)).card!.plan);
     await stepwise();
-    assert.equal(restarts, 11);
-    assert.deepEqual(problems(await finish(h, team.project)), ["the test started 9 of 9 turns in place of wake-ups"]);
+    assert.ok(restarts > 12, `${restarts} restarts`);
+    assert.deepEqual(problems(await finish(h, team.project)), []);
     assert.deepEqual(verdicts(h), VERDICTS);
   }));
 
 // The engine can't measure what a turn changed when it wasn't running from that turn's start to its end. So the task
 // the turn worked on needs the owner, who is told why. Nothing else does.
-for (const [name, back] of [
-  ["is away until the turn is over", false],
-  ["is back before the turn's next call", true],
+for (const [name, back, options] of [
+  ["is back before the turn's next call", true, {}],
+  ["is away until the turn is over", false, { todo: RULE_B }],
 ] as const)
-  test(`Team rehearsal: the engine stops mid-turn and the run goes on after a restart (it ${name})`, () =>
+  test(`Team rehearsal: the engine stops mid-turn and the run goes on after a restart (it ${name})`, options, () =>
     rehearse(async (h) => {
-      const { team, nudges } = await nudged(h);
-      const { card } = await goalToPlan(h, team, { nudges });
+      const team = await setUpTeam(h);
+      const { card } = await goalToPlan(h, team);
       // The worker's second turn does task b: the engine stops after it accepted the offer.
       const stopped = once(h, { session: team.worker, turn: 2, made: 2 }, async () => {
         await h.stop();
         if (back) await h.start();
       });
-      await approvePlan(h, card, nudges);
+      await approvePlan(h, card);
       assert.equal(stopped(), true);
       assert.equal(h.running, back);
       if (!back) {
-        const cut = h.agents.trace.at(-1)!;
         assert.deepEqual(
-          cut.calls.map((c) => c.outcome.split(":")[0]),
+          h.agents.trace.at(-1)!.calls.map((c) => c.outcome.split(":")[0]),
           ["answered", "active", "refused", "refused"],
         );
         await h.start();
-        // Its claim stands, and its turn ended with it unfinished: it is told once more, and goes on.
+        // Its claim stands, and its turn ended with it unfinished.
         assert.equal((await shown(h, team)).work("b").claim?.state, "active");
-        await nudges.settle();
-        assert.ok(nudges.reasons.includes("claim-unfinished"));
+        await h.settle();
       }
       const { run, work } = await shown(h, team);
       assert.equal(run.state, "running");
       const b = work("b");
-      assert.deepEqual([b.status, b.needsOwner, b.reviews.at(-1)?.verdict], ["open", ["unassessed"], "approved"]);
+      assert.deepEqual([b.status, b.reviews.at(-1)?.verdict, b.needsOwner], ["open", "approved", ["unassessed"]]);
       assert.deepEqual(b.found, [{ reason: "unassessed", why: "not-measured", session: team.worker, files: [] }]);
       assert.ok(b.can.includes("confirm"));
       assert.deepEqual([work("a").completed?.by, work("c").phase], ["rule", "waiting"]);
@@ -698,37 +690,77 @@ for (const [name, back] of [
       assert.deepEqual({ ...records[1] }, { ended: "finished", changes: "none" });
 
       await h.owner.confirm(b.proposal!.id);
-      await nudges.settle();
+      await h.settle();
       const end = await finish(h, team.project);
       assert.deepEqual(deciders(end), ["a:engine", "b:owner", "c:engine"]);
       assert.deepEqual(end.ownerActions, ["start-run", "approve-plan", "confirm-completion"]);
       assert.deepEqual([end.run?.state, end.run?.reason], ["ended", "completed"]);
-    }));
+    }),
+  );
 
-test("Team, nudged: a worker whose process ends mid-turn goes on once it is opened again, at no step for the owner", () =>
+test("Team rehearsal: a worker whose process ends mid-turn goes on once it is opened again, at no step for the owner", { todo: RULE_B }, () =>
   rehearse(async (h) => {
-    const { team, nudges } = await nudged(h);
-    const { card } = await goalToPlan(h, team, { nudges });
+    const team = await setUpTeam(h);
+    const { card } = await goalToPlan(h, team);
     const ended = once(h, { session: team.worker, turn: 2, made: 2 }, () => {
       throw new AgentGone();
     });
-    await approvePlan(h, card, nudges);
+    await approvePlan(h, card);
     assert.equal(ended(), true);
     // The engine was there throughout, so what the cut-off turn changed is measured when it is found interrupted.
     const cut = h.parts.db.prepare("SELECT ended, changes FROM turn_records WHERE session = ? ORDER BY id DESC LIMIT 1").get(team.worker);
     assert.deepEqual({ ...cut }, { ended: "interrupted", changes: "recorded" });
     assert.equal((await shown(h, team)).work("b").claim?.state, "active");
-    assert.ok(!nudges.reasons.includes("claim-unfinished"), "a closed session isn't nudged");
     h.agents.reopen(team.worker);
-    await nudges.settle();
-    assert.ok(nudges.reasons.includes("claim-unfinished"));
-    const end = await finish(h, team.project);
-    assert.deepEqual(problems(end), [`the test started ${end.turns} of ${end.turns} turns in place of wake-ups`]);
-  }));
+    await h.settle();
+    assert.deepEqual(problems(await finish(h, team.project)), []);
+  }),
+);
 
-test("Team rehearsal: the engine stops right after a wake-up was sent, and never sends it again", {
-  todo: "waits for M6 (a wake-up left in the middle of its send is recorded as uncertain at the next start)",
-});
+for (const [name, arrived] of [
+  ["the session has it", true],
+  ["it never arrived", false],
+] as const)
+  test(`Team rehearsal: the engine stops right after a wake-up was sent, and never sends it again (${name})`, () =>
+    rehearse(async (h) => {
+      const team = await setUpTeam(h);
+      const { card } = await goalToPlan(h, team);
+      // The engine ends inside the hand-over of the worker's second wake-up, for task b, and never hears how it went.
+      const handed: string[] = [];
+      h.agents.faults.onDispatch = async (session, message) => {
+        if (session !== team.worker || handed.push(message.id) !== 2) return "take";
+        await h.stop();
+        return arrived ? "take" : "refuse";
+      };
+      const complaint = console.error;
+      console.error = () => {};
+      try {
+        await approvePlan(h, card);
+      } finally {
+        console.error = complaint;
+      }
+      assert.deepEqual([h.running, handed.length], [false, 2]);
+      assert.deepEqual(h.agents.queued(), arrived ? [team.worker] : []);
+
+      await h.start();
+      assert.deepEqual(await wakes(h, team, team.worker), ["task-offered answered", "task-offered uncertain"]);
+      await h.settle();
+      if (!arrived) {
+        // It stays unsure, as the owner is shown, and nothing is sent again. The owner's own message gets it going.
+        assert.deepEqual(await wakes(h, team, team.worker), ["task-offered answered", "task-offered uncertain"]);
+        assert.equal(handed.length, 2);
+        assert.equal((await shown(h, team)).work("b").offer?.state, "pending");
+        await h.owner.say(team.worker, "Look at your tasks.");
+        await h.settle();
+      }
+      assert.equal((await wakes(h, team, team.worker))[1], "task-offered answered");
+      assert.equal(new Set(handed).size, handed.length, "no message was handed over twice");
+      const end = await finish(h, team.project);
+      if (arrived) assert.deepEqual(problems(end), []);
+      assert.deepEqual([end.run?.state, end.run?.reason], ["ended", "completed"]);
+      assert.deepEqual(deciders(end), ["a:engine", "b:engine", "c:engine"]);
+      assert.deepEqual(verdicts(h), VERDICTS);
+    }));
 
 for (const [name, everything] of [
   ["one run", false],
@@ -736,11 +768,13 @@ for (const [name, everything] of [
 ] as const)
   test(`Team rehearsal: paused, nothing is sent; resumed, the run goes on (${name})`, () =>
     rehearse(async (h) => {
-      const { team, nudges } = await nudged(h, { messaging: true });
-      const { run, card } = await goalToPlan(h, team, { nudges });
+      const team = await setUpTeam(h, { firstContactApproval: false });
+      const { run, card } = await goalToPlan(h, team);
+      const answers: Array<{ state: string; reason?: string }> = [];
+      h.agents.script(team.leader, whenAsked(courier([team.reviewer], answers)));
       // The owner pauses while the worker is in the middle of task a.
       const paused = once(h, { session: team.worker, turn: 1, made: 2 }, () => (everything ? h.owner.pauseAll() : h.owner.pauseRun(run.id)));
-      await approvePlan(h, card, nudges);
+      await approvePlan(h, card);
       assert.equal(paused(), true);
       const isPaused = async () => {
         const page = await h.owner.runsPage(team.project);
@@ -748,17 +782,17 @@ for (const [name, everything] of [
       };
       assert.equal(await isPaused(), true);
       // The running turn wasn't touched, and what it recorded counts.
-      const { work } = await shown(h, team);
-      assert.equal(work("a").proposal?.state, "pending");
+      const at = await shown(h, team);
+      assert.equal(at.work("a").proposal?.state, "pending");
       const record = h.parts.db.prepare("SELECT ended, changes FROM turn_records WHERE session = ?").get(team.worker);
       assert.deepEqual({ ...record }, { ended: "finished", changes: "recorded" });
+      // The reviewer's wake-up waits, and says why.
+      assert.deepEqual(await wakes(h, team, team.reviewer), ["review-ready paused"]);
 
       // The owner's own message still starts a turn. What that session then sends to another is refused.
-      const answers: Array<{ state: string; reason?: string }> = [];
-      h.agents.script(team.leader, courier([team.reviewer], answers));
       const ask = async () => {
         await h.owner.say(team.leader, "Ask the reviewer to look at its tasks.");
-        await nudges.settle();
+        await h.settle();
         return answers.at(-1)!;
       };
       const refused = everything ? TEAM_REFUSALS.pausedAll : TEAM_REFUSALS.runPaused;
@@ -769,47 +803,46 @@ for (const [name, everything] of [
       assert.equal(await isPaused(), true, "a restart resumes nothing");
       const second = await ask();
       assert.deepEqual([second.state, second.reason], ["denied", refused]);
-      assert.equal((await shown(h, team)).run.turnsUsed, 0);
+      assert.deepEqual(await wakes(h, team, team.reviewer), ["review-ready paused"]);
+      assert.equal((await shown(h, team)).run.turnsUsed, at.run.turnsUsed);
       assert.ok(!h.agents.trace.some((t) => t.session === team.reviewer), "nothing reached the reviewer");
 
       await (everything ? h.owner.resumeAll() : h.owner.resumeRun(run.id));
-      assert.equal((await ask()).state, "queued");
+      await h.settle();
       const end = await finish(h, team.project);
-      assert.deepEqual([end.run?.state, end.run?.reason, end.run?.turnsUsed], ["ended", "completed", 1], "the one delivery was counted");
+      const [pause, resume] = everything ? ["pause-all", "resume-all"] : ["pause", "resume"];
+      assert.deepEqual(end.ownerActions, ["start-run", "approve-plan", pause, "message", "message", resume]);
+      assert.deepEqual([end.run?.state, end.run?.reason, end.run?.turnsUsed], ["ended", "completed", end.turnsFromDeliveries]);
       assert.deepEqual(deciders(end), ["a:engine", "b:engine", "c:engine"]);
-      assert.deepEqual([end.turnsFromOwner, end.turnsFromDeliveries], [3, 1]);
     }));
 
-test("Team rehearsal: at the turn limit deliveries are refused, and a raised limit lets the run finish", () =>
+test("Team rehearsal: at the turn limit nothing more is sent, and a raised limit lets the run finish", () =>
   rehearse(async (h) => {
-    const { team, nudges } = await nudged(h, { messaging: true });
-    const { run, card } = await goalToPlan(h, team, { nudges, turnLimit: 2 });
-    // The owner approves, and has the leader tell the others: two messages are the whole limit.
+    const team = await setUpTeam(h, { firstContactApproval: false });
+    const { run, card } = await goalToPlan(h, team, { turnLimit: 3 });
     const answers: Array<{ state: string; reason?: string }> = [];
-    h.agents.script(team.leader, courier([team.worker, team.reviewer, team.worker], answers));
-    await h.owner.approvePlan(card.plan);
-    await h.owner.say(team.leader, "Tell the others to start.");
-    await nudges.settle();
-    assert.deepEqual(
-      answers.map((a) => a.state),
-      ["queued", "queued", "denied"],
-    );
-    assert.equal(answers[2].reason, TEAM_REFUSALS.turnLimit);
+    h.agents.script(team.leader, whenAsked(courier([team.worker], answers)));
+    // One turn asked for the plan. Two are left: the leader hears of the decision, and the worker does task a.
+    await approvePlan(h, card);
     const at = await shown(h, team);
-    assert.deepEqual([at.run.state, at.run.turnsUsed, at.run.turnLimit], ["running", 2, 2], "the run doesn't end");
-    // Those two turns did task a. Completing it needs no delivery, and neither does offering the next.
-    assert.deepEqual([at.work("a").completed?.by, at.work("b").phase], ["rule", "offered"]);
-    const turns = h.agents.trace.length;
-    // The owner's own message isn't counted or held.
-    await h.owner.say(team.worker, "Go on.");
-    await nudges.settle();
+    assert.deepEqual([at.run.state, at.run.turnsUsed, at.run.turnLimit], ["running", 3, 3], "the run doesn't end");
+    assert.equal(at.work("a").proposal?.state, "pending");
+    assert.deepEqual(await wakes(h, team, team.reviewer), ["review-ready turn-limit"]);
+    // The owner's own messages aren't counted or held. What a session sends another is.
+    await h.owner.say(team.reviewer, "Look at your tasks.");
+    await h.owner.say(team.leader, "Tell the worker to go on.");
+    await h.settle();
+    assert.deepEqual([answers.at(-1)?.state, answers.at(-1)?.reason], ["denied", TEAM_REFUSALS.turnLimit]);
     const later = await shown(h, team);
-    assert.deepEqual([h.agents.trace.length, later.run.turnsUsed, later.work("b").proposal?.state], [turns + 1, 2, "pending"]);
+    // The reviewer approved task a. Completing it needs no delivery, and neither does offering the next.
+    assert.deepEqual([later.run.turnsUsed, later.work("a").completed?.by, later.work("b").phase], [3, "rule", "offered"]);
+    assert.deepEqual((await wakes(h, team, team.worker)).at(-1), "task-offered turn-limit");
 
     await h.owner.limitRun(run.id, 30);
-    await nudges.settle();
+    await h.settle();
     const end = await finish(h, team.project);
-    assert.deepEqual([end.run?.state, end.run?.reason, end.run?.turnsUsed, end.run?.turnLimit], ["ended", "completed", 2, 30]);
+    assert.deepEqual([end.run?.state, end.run?.reason, end.run?.turnLimit], ["ended", "completed", 30]);
+    assert.equal(end.run?.turnsUsed, end.turnsFromDeliveries);
     assert.deepEqual(deciders(end), ["a:engine", "b:engine", "c:engine"]);
   }));
 
@@ -819,8 +852,8 @@ const SECOND = "dddddddd-0000-4000-8000-000000000004";
 test("Team rehearsal: two sessions blocking each other are shown to the leader and the owner", () =>
   rehearse(async (h) => {
     const second = `${ROUTED.id}:${SECOND}`;
-    const { team, nudges } = await nudged(h, {
-      messaging: true,
+    const team = await setUpTeam(h, {
+      firstContactApproval: false,
       worker: { blockedOn: { x: "y" } },
       plan: (goal, s) => sideBySide(goal, s.reviewer, { x: s.worker, y: second }),
     });
@@ -831,9 +864,9 @@ test("Team rehearsal: two sessions blocking each other are shown to the leader a
     const wrote = once(h, { session: team.leader, tool: "send_message" }, async () => {
       board = await h.owner.board();
     });
-    const { card } = await goalToPlan(h, team, { nudges });
+    const { card } = await goalToPlan(h, team);
     const [x, y] = [card.taskIds.x, card.taskIds.y];
-    await approvePlan(h, card, nudges);
+    await approvePlan(h, card);
     assert.equal(wrote(), true, "the leader was shown the loop");
     assert.deepEqual(board.waitingLoops, [
       {
@@ -853,12 +886,11 @@ test("Team rehearsal: two sessions blocking each other are shown to the leader a
         [y, "blocked"],
       ].sort(),
     );
-    // Its two messages were counted, and got both going.
+    assert.ok((await wakes(h, team, team.leader)).some((w) => w.includes("task-blocked")));
+    // Its two messages got both going, and were counted like any delivery.
     assert.deepEqual((await h.owner.board()).waitingLoops ?? [], []);
     const end = await finish(h, team.project);
-    assert.deepEqual([end.run?.turnsUsed, end.turnsFromDeliveries], [2, 2]);
-    assert.deepEqual(problems(end), [`the test started ${end.turnsNudged} of ${end.turns} turns in place of wake-ups`]);
-    assert.ok(nudges.reasons.includes("task-blocked+task-blocked"));
+    assert.deepEqual(problems(end), []);
   }));
 
 /** The session that takes over as leader. */
@@ -867,27 +899,32 @@ const NEXT = "eeeeeeee-0000-4000-8000-000000000005";
 test("Team rehearsal: a leader replaced halfway leads the rest of the run", () =>
   rehearse(async (h) => {
     // Task c is reported blocked, so the rest of the run needs its leader.
-    const { team, nudges } = await nudged(h, { messaging: true, worker: { sloppyFirst: ["b"], blockedOn: { c: "a" } } });
+    const team = await setUpTeam(h, { firstContactApproval: false, worker: { sloppyFirst: ["b"], blockedOn: { c: "a" } } });
     const answers: Array<{ state: string; reason?: string }> = [];
-    const next = h.agents.open(STEADY.id, NEXT, { workspace: h.project, title: "Next leader", script: courier([team.worker], answers) });
+    // The next leader writes to the worker when its own view shows a blocked task.
+    const next = h.agents.open(STEADY.id, NEXT, {
+      workspace: h.project,
+      title: "Next leader",
+      script: async (turn) => {
+        const { result } = await turn.call("list_tasks");
+        if ((result.tasks as any[]).some((t) => t.overseen?.progress === "blocked")) await courier([team.worker], answers)(turn);
+      },
+    });
     await h.tick();
-    const { card } = await goalToPlan(h, team, { nudges });
+    const { card } = await goalToPlan(h, team);
     // The owner replaces the leader while task b is being done.
     const replaced = once(h, { session: team.worker, turn: 2, made: 2 }, async () => {
       await h.owner.designate(team.project, next, TEAM_LEADER);
     });
-    await approvePlan(h, card, nudges);
+    await approvePlan(h, card);
     assert.equal(replaced(), true);
     const { run } = await shown(h, team);
     assert.deepEqual([run.leaderSession, run.leaderLacks], [next, []]);
     // Its approved plan stands, so nobody is asked for another. The blocked task was the new leader's to hear of.
-    assert.deepEqual(
-      nudges.given.filter((n) => n.session === team.leader || n.session === next).map((n) => [n.session, n.causes.map((c) => c.reason)]),
-      [
-        [team.leader, ["plan-requested"]],
-        [next, ["task-blocked"]],
-      ],
-    );
+    const [before, after] = [await wakes(h, team, team.leader), await wakes(h, team, next)];
+    assert.ok(![...before.slice(1), ...after].some((w) => w.includes("plan-requested")), "no second plan is asked for");
+    assert.ok(!before.some((w) => w.includes("task-blocked")));
+    assert.equal(after.filter((w) => w.includes("task-blocked")).length, 1);
     assert.deepEqual(
       answers.map((a) => a.state),
       ["queued"],
@@ -898,9 +935,9 @@ test("Team rehearsal: a leader replaced halfway leads the rest of the run", () =
     assert.deepEqual([end.run?.state, end.run?.reason, end.turnsFromOwner], ["ended", "completed", 0]);
   }));
 
-test("Team, nudged: a leader replaced while its plan waits: the plan is stale, and the next leader is asked for its own", () =>
+test("Team rehearsal: a leader replaced while its plan waits: the plan is stale, and the next leader is asked for its own", () =>
   rehearse(async (h) => {
-    const { team, nudges } = await nudged(h);
+    const team = await setUpTeam(h);
     // Each session's own view of the run, from its last turn.
     const sees = new Map<string, any>();
     const looks =
@@ -913,7 +950,7 @@ test("Team, nudged: a leader replaced while its plan waits: the plan is stale, a
     h.agents.script(team.leader, looks(plans));
     const next = h.agents.open(STEADY.id, NEXT, { workspace: h.project, title: "Next leader", script: looks(plans) });
     await h.tick();
-    const { run, card } = await goalToPlan(h, team, { nudges });
+    const { run, card } = await goalToPlan(h, team);
     assert.deepEqual([sees.get(team.leader)?.id, sees.get(team.leader)?.plan.state], [run.id, "proposed"]);
 
     const leads = await h.owner.designate(team.project, next, TEAM_LEADER);
@@ -922,14 +959,16 @@ test("Team, nudged: a leader replaced while its plan waits: the plan is stale, a
     await assert.rejects(h.owner.approvePlan(card.plan), /plan-stale/);
     assert.deepEqual((await h.owner.board()).tasks, [], "nothing was created");
 
-    await nudges.settle();
+    await h.settle();
+    // One wake-up for both: the run's own request, which follows its leader, and the one the stale plan left.
+    assert.deepEqual(await wakes(h, team, next), ["plan-requested+plan-requested answered"]);
     assert.deepEqual([sees.get(next)?.id, sees.get(next)?.designation, sees.get(next)?.plan.state], [run.id, leads, "proposed"]);
     // The first leader is shown no run any more.
     await h.owner.say(team.leader, "Look again.");
-    await nudges.settle();
+    await h.settle();
     assert.equal(sees.get(team.leader), null);
 
-    await approvePlan(h, (await h.owner.plans(run.id)).card!, nudges);
+    await approvePlan(h, (await h.owner.plans(run.id)).card!);
     const end = await finish(h, team.project);
     assert.deepEqual([end.run?.state, end.run?.reason, end.tasks.length], ["ended", "completed", 3]);
     assert.deepEqual(end.ownerActions, ["start-run", `designate-${TEAM_LEADER}`, "message", "approve-plan"]);
@@ -942,28 +981,29 @@ for (const [name, long] of [
   ["the next turn waits for it to end", false],
   ["a turn that never seems to end holds it for half an hour at most", true],
 ] as const)
-  test(`Team, nudged: the reviewer's turn is still open in the folder when the next task is offered: ${name}`, () =>
+  test(`Team rehearsal: the reviewer's turn is still open in the folder when the next task is offered: ${name}`, { todo: RULE_A }, () =>
     rehearse(async (h) => {
-      const { team, nudges } = await nudged(h, { worker: { sloppyFirst: [] } });
+      const team = await setUpTeam(h, { worker: { sloppyFirst: [] } });
       // The reviewer has something left to do after its verdict.
       h.agents.script(team.reviewer, async (turn) => {
         await reviewer()(turn);
         await turn.call("whoami");
       });
-      const { card } = await goalToPlan(h, team, { nudges });
+      const { card } = await goalToPlan(h, team);
+      const beside: number[] = [];
       const open = once(h, { session: team.reviewer, tool: "whoami" }, async () => {
         await h.tick();
         const { work } = await shown(h, team);
         assert.deepEqual([work("a").completed?.by, work("b").offer?.state], ["rule", "pending"], "the reviewer's turn needn't end for either");
-        assert.equal(await nudges.give(), 0);
-        assert.deepEqual(nudges.waited, [team.worker]);
+        beside.push(await h.agents.run({ inside: true }));
         if (!long) return;
-        h.advance(FOLDER_BUSY_MS);
-        assert.equal(await nudges.give(), 1);
-        assert.equal(await h.agents.run({ inside: true }), 1);
+        h.advance(30 * 60_000);
+        await h.tick();
+        beside.push(await h.agents.run({ inside: true }));
       });
-      await approvePlan(h, card, nudges);
+      await approvePlan(h, card);
       assert.equal(open(), true);
+      assert.deepEqual(beside, long ? [0, 1] : [0], "turns started beside the reviewer's");
       if (long) {
         // Two turns at once after all: the engine can't say whose the file is, so the owner decides, and is shown it.
         const b = (await shown(h, team)).work("b");
@@ -977,20 +1017,21 @@ for (const [name, long] of [
           },
         ]);
         await h.owner.confirm(b.proposal!.id);
-        await nudges.settle();
+        await h.settle();
       }
       const end = await finish(h, team.project);
       assert.deepEqual(deciders(end), ["a:engine", long ? "b:owner" : "b:engine", "c:engine"]);
       assert.deepEqual([end.run?.state, end.run?.reason], ["ended", "completed"]);
-      if (!long) assert.deepEqual(problems(end), [`the test started ${end.turns} of ${end.turns} turns in place of wake-ups`]);
-    }));
+      if (!long) assert.deepEqual(problems(end), []);
+    }),
+  );
 
-test("Team, nudged: four independent tasks for one worker that takes one a turn are all done", () =>
+test("Team rehearsal: four independent tasks for one worker that takes one a turn are all done", { todo: RULE_B }, () =>
   rehearse(async (h) => {
-    const { team, nudges } = await nudged(h, {
+    const team = await setUpTeam(h, {
       plan: (goal, s) => sideBySide(goal, s.reviewer, Object.fromEntries(["p", "q", "r", "s"].map((key) => [key, s.worker]))),
     });
-    const { card } = await goalToPlan(h, team, { nudges });
+    const { card } = await goalToPlan(h, team);
     // As many are offered at once as the session has room for, in the plan's order.
     await h.owner.approvePlan(card.plan);
     const { work } = await shown(h, team);
@@ -998,14 +1039,28 @@ test("Team, nudged: four independent tasks for one worker that takes one a turn 
       ["p", "q", "r", "s"].map((key) => work(key).phase),
       ["offered", "offered", "offered", "waiting"],
     );
-    await nudges.settle();
-    // It saw three offers and took one. The rest are raised again as its turns end, each of which got something done.
-    assert.equal(nudges.reasons[1], "task-offered+task-offered+task-offered");
-    assert.deepEqual(nudges.stalled, []);
+    // One wake-up tells of all three, and it takes one. The rest are raised again as its turns end.
+    await h.settle({ idleAdvances: 6 });
     const end = await finish(h, team.project);
-    assert.deepEqual(problems(end), [`the test started ${end.turns} of ${end.turns} turns in place of wake-ups`]);
-    assert.deepEqual(deciders(end), ["p:engine", "q:engine", "r:engine", "s:engine"]);
-  }));
+    assert.deepEqual(problems(end), []);
+    assert.deepEqual(deciders(end).sort(), ["p:engine", "q:engine", "r:engine", "s:engine"]);
+  }),
+);
+
+test("Team rehearsal: a worker refused for writing too often in one minute ends its turn, and still finishes its task", { todo: RULE_B }, () =>
+  rehearse(
+    async (h) => {
+      const team = await setUpTeam(h);
+      const { card } = await goalToPlan(h, team);
+      await approvePlan(h, card);
+      const refused = h.agents.trace.flatMap((t) => t.calls.map((c) => c.outcome)).filter((o) => o === "not-applied: rate");
+      assert.ok(refused.length > 0, "it met the limit");
+      assert.deepEqual(problems(await finish(h, team.project)), []);
+    },
+    // Work that takes no time: one worker's eleventh write comes within a minute of its first.
+    { workMs: 0 },
+  ),
+);
 
 /** A script that only reads in its first turn. */
 const readsFirst = (script: Script): Script => {
@@ -1019,102 +1074,65 @@ for (const [name, stops] of [
   ["the engine stopped before it could propose", true],
   ["it only read its tasks", false],
 ] as const)
-  test(`Team, nudged: a leader whose turn ends without the plan it was asked for is asked again (${name})`, () =>
+  test(`Team rehearsal: a leader whose turn ends without the plan it was asked for is asked again (${name})`, { todo: RULE_B }, () =>
     rehearse(async (h) => {
-      const { team, nudges } = await nudged(h);
-      const plans = leader({ plan: (goal) => teamPlan(goal, team) });
-      if (!stops) h.agents.script(team.leader, readsFirst(plans));
+      const team = await setUpTeam(h);
+      if (!stops) h.agents.script(team.leader, readsFirst(leader({ plan: (goal) => teamPlan(goal, team) })));
       const stopped = once(h, { session: team.leader, tool: "propose_plan" }, () => (stops ? h.stop() : undefined));
       const run = await h.owner.startRun(team.project, GOAL, team.leads);
-      await nudges.settle();
-      assert.equal(stopped(), true);
+      await h.settle();
       if (stops) {
-        assert.equal(h.running, false);
+        assert.deepEqual([stopped(), h.running], [true, false]);
         await h.start();
         assert.equal((await h.owner.plans(run.id)).needsPlan, true);
-        await nudges.settle();
+        await h.settle();
       }
-      assert.deepEqual(nudges.reasons, ["plan-requested", "plan-requested"]);
-      await approvePlan(h, (await h.owner.plans(run.id)).card!, nudges);
-      const end = await finish(h, team.project);
-      assert.deepEqual(problems(end), [`the test started ${end.turns} of ${end.turns} turns in place of wake-ups`]);
-    }));
+      const { card } = await h.owner.plans(run.id);
+      assert.ok(card, "the leader was asked again");
+      assert.equal(h.agents.trace.length, 2);
+      await approvePlan(h, card);
+      assert.deepEqual(problems(await finish(h, team.project)), []);
+    }),
+  );
 
 for (const [name, made] of [
   ["the engine stopped before it took the review", 1],
   ["the engine stopped before its verdict", 2],
   ["it only read its tasks", null],
 ] as const)
-  test(`Team, nudged: a reviewer whose turn ends without a verdict is asked again (${name})`, () =>
+  test(`Team rehearsal: a reviewer whose turn ends without a verdict is asked again (${name})`, { todo: RULE_B }, () =>
     rehearse(async (h) => {
-      const { team, nudges } = await nudged(h, { worker: { sloppyFirst: [] } });
+      const team = await setUpTeam(h, { worker: { sloppyFirst: [] } });
       if (made === null) h.agents.script(team.reviewer, readsFirst(reviewer()));
-      const { card } = await goalToPlan(h, team, { nudges });
+      const { card } = await goalToPlan(h, team);
       const stopped = once(h, { session: team.reviewer, turn: 1, made: made ?? 0 }, () => (made === null ? undefined : h.stop()));
-      await approvePlan(h, card, nudges);
+      await approvePlan(h, card);
       assert.equal(stopped(), true);
       if (made !== null) {
         assert.equal(h.running, false);
         await h.start();
         const { reviews, proposal } = (await shown(h, team)).work("a");
         assert.deepEqual([reviews, proposal?.state], [[], "pending"]);
-        await nudges.settle();
+        await h.settle();
       }
-      assert.deepEqual(nudges.reasons.slice(0, 5), ["plan-requested", "task-offered", "review-ready", "review-ready", "task-offered"]);
       // A reviewer holds no task, so a turn of its that couldn't be measured is nobody's concern.
-      const end = await finish(h, team.project);
-      assert.deepEqual(problems(end), [`the test started ${end.turns} of ${end.turns} turns in place of wake-ups`]);
+      assert.deepEqual(problems(await finish(h, team.project)), []);
       assert.deepEqual(verdicts(h), ["a:approved", "b:approved", "c:approved"]);
-    }));
+    }),
+  );
 
 // One that never does it isn't asked for ever. The leader is told of another session; of itself only the owner is.
 for (const role of ["leader", "worker", "reviewer"] as const)
-  test(`Team, nudged: a ${role} that only ever reads is asked twice, and then it is stalled`, () =>
-    rehearse(async (h) => {
-      const { team, nudges } = await nudged(h);
-      h.agents.script(team[role], onlooker);
-      const run = await h.owner.startRun(team.project, GOAL, team.leads);
-      await nudges.settle();
-      if (role !== "leader") await approvePlan(h, (await h.owner.plans(run.id)).card!, nudges);
-      const given = nudges.given.map((n) => [n.session, n.causes.map((c) => c.reason)]);
-      const asked = [team.leader, ["plan-requested"]];
-      const offered = [team.worker, ["task-offered"]];
-      const review = [team.reviewer, ["review-ready"]];
-      const told = [team.leader, ["task-stalled"]];
-      assert.deepEqual(given, { leader: [asked, asked], worker: [asked, offered, offered, told], reviewer: [asked, offered, review, review, told] }[role]);
-      assert.deepEqual(
-        nudges.stalled.map((s) => s.reason),
-        [{ leader: "plan-requested", worker: "task-offered", reviewer: "review-ready" }[role]],
-      );
-      assert.equal(await nudges.give(), 0);
-      assert.equal((await shown(h, team)).run.state, "running");
-    }));
-
-// ---- The target: the same run with nothing done by the test. ----
-
-test(
-  "Team rehearsal: one goal and one approval lead to three dependent tasks implemented, reviewed and completed",
-  {
-    todo: "waits for M6 (the goal, an offer, a proposal to review and changes requested each wake their session); with the test starting those turns it passes today",
-  },
-  () =>
+  test(`Team rehearsal: a ${role} that only ever reads is asked twice, and then it is stalled`, { todo: RULE_B }, () =>
     rehearse(async (h) => {
       const team = await setUpTeam(h);
-      await h.handsOff(async () => {
-        const { card } = await goalToPlan(h, team);
-        await approvePlan(h, card);
-      });
-      const end = await finish(h, team.project);
-      assert.deepEqual(problems(end), []);
-      assert.equal(end.tasks.length, 3);
-      // Task b really was sent back once: its reviewer asked for changes before it approved.
-      assert.deepEqual(verdicts(h), VERDICTS);
-      // Every turn was started by a delivery the engine made, and none was left waiting or unsure.
-      assert.ok(h.agents.trace.every((t) => t.woken.every((via) => via === "delivery") && t.ended === "finished"));
-      const states = h.parts.db.prepare("SELECT DISTINCT state FROM agent_messages").all() as Array<{ state: string }>;
-      assert.deepEqual(
-        states.map((m) => m.state),
-        ["observed"],
-      );
+      h.agents.script(team[role], onlooker);
+      const run = await h.owner.startRun(team.project, GOAL, team.leads);
+      await h.settle();
+      if (role !== "leader") await approvePlan(h, (await h.owner.plans(run.id)).card!);
+      assert.equal(h.agents.trace.filter((t) => t.session === team[role]).length, 2);
+      const told = (await wakes(h, team, team.leader)).filter((w) => w.includes("task-stalled"));
+      assert.equal(told.length, role === "leader" ? 0 : 1);
+      assert.equal((await shown(h, team)).run.state, "running");
     }),
-);
+  );

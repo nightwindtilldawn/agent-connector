@@ -7,7 +7,6 @@ import type { PlanCard } from "../../src/team-plans.ts";
 import type { Arrival } from "./agents.ts";
 import { chain, SESSIONS } from "./baseline.ts";
 import { type Harness, ROUTED, type ShownRun, STEADY } from "./harness.ts";
-import type { Nudges } from "./nudges.ts";
 import { leader, reviewer, worker, type WorkerOptions } from "./scripts.ts";
 
 /** The role a team run's leader is appointed with (src/working-roles.ts). */
@@ -61,8 +60,8 @@ export interface TeamOptions {
   worker?: WorkerOptions;
   /** The plan the leader makes of the goal (default: teamPlan, three tasks in a chain). */
   plan?: typeof teamPlan;
-  /** Whether agents may message each other in this project without asking the owner first. */
-  messaging?: boolean;
+  /** Whether the owner is asked before two agents first write to each other (default true, as in the product). */
+  firstContactApproval?: boolean;
 }
 
 /** Opens the leader (as Claude Code), the worker (as Codex) and the reviewer (as Claude Code), and lets the engine read their logs. */
@@ -80,7 +79,10 @@ export async function openTeamSessions(h: Harness, { worker: options = {}, plan 
   return sessions;
 }
 
-/** What the owner does once for a project, before any run: Team on, a Team leader and a reviewer. */
+/**
+ * What the owner does once, before any run: Team on in the project, a Team leader and a reviewer, and agent messaging
+ * on. A wake-up goes the way of any such message, so with it off nothing is woken.
+ */
 export async function setUpTeam(h: Harness, options: TeamOptions = {}): Promise<Team> {
   const { owner } = h;
   const project = await owner.registerProject();
@@ -88,31 +90,24 @@ export async function setUpTeam(h: Harness, options: TeamOptions = {}): Promise<
   const sessions = await openTeamSessions(h, options);
   const leads = await owner.designate(project, sessions.leader, TEAM_LEADER);
   await owner.designate(project, sessions.reviewer, "reviewer");
-  if (options.messaging) await owner.messagingPolicy({ enabled: true, firstContactApproval: false });
+  await owner.messagingPolicy({ enabled: true, firstContactApproval: options.firstContactApproval ?? true });
   owner.phase = "run";
   return { ...sessions, project, leads };
 }
 
-/**
- * The owner's first step, the goal, and the leader's answer to it: the plan that waits for the owner, with the card
- * the page shows. `nudges` is for an engine without wake-ups (milestone M6), where nothing starts the leader's turn.
- */
-export async function goalToPlan(
-  h: Harness,
-  team: Team,
-  { nudges, turnLimit }: { nudges?: Nudges; turnLimit?: number } = {},
-): Promise<{ run: TeamRun; card: PlanCard }> {
+/** The owner's first step, the goal, and the leader's answer to it: the plan that waits for the owner, with the card the page shows. */
+export async function goalToPlan(h: Harness, team: Team, { turnLimit }: { turnLimit?: number } = {}): Promise<{ run: TeamRun; card: PlanCard }> {
   const run = await h.owner.startRun(team.project, GOAL, team.leads, turnLimit);
-  await (nudges ?? h).settle();
+  await h.settle();
   const { card } = await h.owner.plans(run.id);
   if (!card) throw new Error("No plan waits for the owner after the goal: the leader wasn't woken, or its proposal was refused.");
   return { run, card };
 }
 
 /** The owner's second and last step: approving exactly the plan shown. Then whatever the engine and the agents do by themselves. */
-export async function approvePlan(h: Harness, card: PlanCard, nudges?: Nudges): Promise<TeamPlan> {
+export async function approvePlan(h: Harness, card: PlanCard): Promise<TeamPlan> {
   const approved = await h.owner.approvePlan(card.plan);
-  await (nudges ?? h).settle({ idleAdvances: 6 });
+  await h.settle({ idleAdvances: 6 });
   return approved;
 }
 
@@ -146,11 +141,10 @@ export interface Finish {
   tasks: Array<{ id: string; status: string; dependencies: string[] }>;
   /** In the order the ledger's history has them. */
   completions: Completion[];
-  /** Turns of any session, and those of them the owner's own message, a delivery and the test itself started. */
+  /** Turns of any session, and those of them the owner's own message and a delivery started. */
   turns: number;
   turnsFromOwner: number;
   turnsFromDeliveries: number;
-  turnsNudged: number;
   run: Pick<TeamRun, "state" | "reason" | "turnsUsed" | "turnLimit"> | null;
 }
 
@@ -180,7 +174,6 @@ export async function finish(h: Harness, project: string): Promise<Finish> {
     turns: h.agents.trace.length,
     turnsFromOwner: turnsFrom("owner"),
     turnsFromDeliveries: turnsFrom("delivery"),
-    turnsNudged: turnsFrom("nudge"),
     run: run ? { state: run.state, reason: run.reason, turnsUsed: run.turnsUsed, turnLimit: run.turnLimit } : null,
   };
 }
@@ -191,8 +184,7 @@ const OWNER_STEPS = ["start-run", "approve-plan"];
 /**
  * What keeps an end from being the one Team promises, in words; empty when nothing does. The owner acted twice, every
  * task is done after those it depends on, each was approved by a session that never held it and with a verdict that
- * counts, the owner decided and started nothing, the test started nothing in the engine's place, and the run completed
- * under its turn limit with every delivery counted.
+ * counts, the owner decided and started nothing, and the run completed under its turn limit with every delivery counted.
  */
 export function problems(f: Finish): string[] {
   const out: string[] = [];
@@ -215,7 +207,6 @@ export function problems(f: Finish): string[] {
     else if (c.holders.includes(last.session)) out.push(`${c.task} was approved by a session that held it`);
   }
   if (f.turnsFromOwner) out.push(`the owner's messages started ${f.turnsFromOwner} of ${f.turns} turns`);
-  if (f.turnsNudged) out.push(`the test started ${f.turnsNudged} of ${f.turns} turns in place of wake-ups`);
   if (!f.run) out.push("there is no run");
   else {
     if (f.run.state !== "ended" || f.run.reason !== "completed") out.push(`the run is ${f.run.reason ?? f.run.state}, not completed`);
