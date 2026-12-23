@@ -62,6 +62,8 @@ export interface TurnMark {
   phase: "start" | "end";
   /** When the log says it happened. */
   at?: number;
+  /** The client's own id for the turn, where its log gives one: two ids are two turns, however close their marks. */
+  turn?: string;
   /**
    * On an end mark, how the turn ended, only where the log itself says so. Left out, the log says no more than
    * that the turn ended. That a turn was cut off by its process going is never a log's to say (src/turn-records.ts).

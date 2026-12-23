@@ -18,14 +18,16 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Added
 
-- **Team, milestone 1: turn records.** Agent Connector now saves each turn when it starts, so a restart no longer loses the turns
-  that were open, and records how each one ended: finished, stopped, error, usage limit, interrupted or
-  unknown. The agent's own log is read first, also after a restart. A turn is marked interrupted only when its
-  session's process or thread is known to be gone, soon after that happens, and never on a timer. A record
-  holds no prompt or reply text, names the session's task claims, branch and commit where they are known, says
-  where the turn's file-change record stands, and expires with it after 30 days. Nothing shows these records
-  yet. A Claude Code turn that was stopped or hit a failed request now has its file changes measured when it
-  stops, not at the next prompt. The ledger moves to version 39. See [Team](docs/team.md).
+- **Team, milestone 1: turn records.** Agent Connector now saves each turn when it starts, so a restart no
+  longer loses the turns that were open, and records how each one ended: finished, stopped, error, usage limit,
+  interrupted or unknown. The agent's own log is read first, also after a restart. A turn is marked interrupted
+  only when its session's process or thread is known to be gone, soon after that happens, and never on a timer.
+  A record holds no prompt or reply text, names every task claim the session held during the turn and the
+  branch and commit where they are known, says where the turn's file-change record stands, and expires with it
+  after 30 days. Nothing shows these records yet. Three things change for file-change records. A Claude Code
+  turn that was stopped or hit a failed request is measured when it stops, not at the next prompt. A background
+  task's result marked as metadata starts a measured turn of its own. Two Codex tasks that start within two
+  seconds are measured as two turns. The ledger moves to version 39. See [Team](docs/team.md).
 - **Team, milestone 0: the decision record, the record shapes and the setting.** [ADR 0007](docs/adr/0007-team-coordination-loop.md), status Proposed, describes a coordination loop the owner starts with one goal and one approved plan, and the five decisions of 12 December 2026 it changes for a project that has Team on. `src/api-types.ts` gains the shapes of a run, a plan, a wake-up and a turn record. Each project gains a `team` setting (`off`, `ask` or `auto`; migration 38), off by default and changed only by the owner's settings decision, which records the old and new value. `auto` is refused until it is built. Nothing acts on the setting yet, so a project set to `ask` is decided exactly as one left off (`test/team-setting.test.ts`). [What is built so far](docs/team.md).
 - **Everyday Grok Build setup.** `experiments/grok-acp/grok-setup.mjs` prepares Grok Build sessions for the owner's own Windows account: a sign-in folder and workspace apart from the ordinary Grok CLI's, the private sign-in, the model list, and a review in which the owner types a decision for each session type. It selects no release, trusts nothing and changes no billing setting. Each operation is recorded with the offline check it rests on and the words "Live run not checked in this review"; the supervised exchange is cited as history only. Offline checks now press Stop during a coding turn, at a waiting edit and at a waiting peer reply. `test/grok-setup.test.ts` rehearses it with an invented sign-in. The client is named once by its full path, which is the path checked, measured and started; a start that fails still clears the command's temporary folder. A rehearsal keeps its own unfinished-import marker and cannot remove the owner's. See [after the first exchange](experiments/grok-acp/after-first-exchange.md#everyday-setup-on-the-owners-account).
 - A review helper for the first supervised Grok trial, `experiments/grok-acp/review-trial.mjs`, and the
