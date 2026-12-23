@@ -18,6 +18,9 @@ export interface TurnEvent extends TurnMark {
 /** The most of a file taken in at once. A line longer than this is skipped. */
 export const CHUNK = 4 * 1024 * 1024;
 
+/** Stored as the size of a file that was read and is no longer where it was, so that it is looked at if it comes back. */
+const AWAY = -1;
+
 /**
  * A line's text as the record it holds, when it holds one whole: what the engine gives an agent's parser. Undefined
  * for anything else (a line cut short, a line that isn't a record).
@@ -30,6 +33,12 @@ export function wholeRecord(text: string): any {
     return undefined;
   }
   return value && typeof value === "object" ? value : undefined;
+}
+
+/** The first chunk of an open file. */
+function headOf(fd: number, size: number): Buffer {
+  const head = Buffer.alloc(Math.min(CHUNK, size));
+  return head.subarray(0, readSync(fd, head, 0, head.length, 0));
 }
 
 interface FileRow {
@@ -73,29 +82,66 @@ export class Engine extends EventEmitter {
   /**
    * Reads every file that grew. Returns how many files changed. The sessions whose records were stored in this pass
    * are then named once, by key ("sessions" event): whatever times the records carry, they were read now.
+   *
+   * Turn marks are given twice. Each is given as it is read ("turn" event), inside the transaction that stores the
+   * read: what a listener writes to the ledger there is stored with the file's new offset or not at all, and a
+   * listener that throws undoes the read, which is made again on the next pass. So nothing else may be done there:
+   * whatever it started would go on, and be started again. The marks of one file's read are given together, in
+   * order, once that read is stored ("turns" event): that is where work that outlives the call begins.
    */
   poll(): number {
     const rows = this.db.prepare("SELECT * FROM files").all() as unknown as FileRow[];
     let changed = 0;
     const sessions = new Set<string>();
+    const away: string[] = [];
     for (const row of rows) {
       const agent = this.agents.get(row.agent);
+      if (!agent) continue;
       const st = statOrNull(row.path);
-      if (!agent || !st) continue;
+      if (!st) {
+        if (row.size !== AWAY) away.push(row.path);
+        continue;
+      }
       if (st.size === row.size && st.mtimeMs === row.mtime) continue;
+      const marks: TurnEvent[] = [];
       try {
-        if (this.read(agent, row, st.size, st.mtimeMs, sessions)) changed++;
+        if (this.read(agent, row, st.size, st.mtimeMs, sessions, marks)) changed++;
+        if (marks.length) this.emit("turns", marks);
       } catch (error) {
         console.error(`[engine] could not read ${row.path}:`, error);
       }
     }
+    if (away.length) this.noteAway(away);
     if (changed) this.emit("change");
     if (sessions.size) this.emit("sessions", [...sessions]);
     return changed;
   }
 
-  /** Reads what is new in one file. The keys of the sessions it stored records for are added to `sessions` once committed. */
-  private read(agent: Agent, row: FileRow, fileSize: number, mtime: number, sessions: Set<string>): boolean {
+  /**
+   * Files that were there and aren't: moved (Codex archives a thread's rollout), or deleted. Where the reading of
+   * each stopped is kept. One that comes back is looked at then, even if nothing in it changed (see read).
+   */
+  private noteAway(paths: string[]) {
+    try {
+      this.db.exec("BEGIN");
+      try {
+        const note = this.db.prepare("UPDATE files SET size = ? WHERE path = ?");
+        for (const path of paths) note.run(AWAY, path);
+        this.db.exec("COMMIT");
+      } catch (error) {
+        this.db.exec("ROLLBACK");
+        throw error;
+      }
+    } catch (error) {
+      console.error("[engine] could not note the files that are gone:", error);
+    }
+  }
+
+  /**
+   * Reads what is new in one file. The keys of the sessions it stored records for are added to `sessions` once
+   * committed; the turn marks it read are added to `marks`, which count only if this returns.
+   */
+  private read(agent: Agent, row: FileRow, fileSize: number, mtime: number, sessions: Set<string>, marks: TurnEvent[]): boolean {
     let offset = row.offset;
     let state: Record<string, any> = JSON.parse(row.state || "{}");
     // A compressed log (.jsonl.zstd) is read as its text: offsets count
@@ -109,7 +155,7 @@ export class Engine extends EventEmitter {
       state = {};
     }
     const seen = new Set<string>();
-    const sink = this.sink(agent.id, seen);
+    const sink = this.sink(agent.id, seen, marks);
     const fd = text ? -1 : openSync(row.path, "r");
     let any = false;
     try {
@@ -157,6 +203,8 @@ export class Engine extends EventEmitter {
         }
         offset += end + 1;
       }
+      // Back where it was: while it was away its session's log was somewhere else, and that file is likely gone now.
+      if (row.size === AWAY && this.nameLog(agent, row.path, text ? text.subarray(0, CHUNK) : headOf(fd, size), sink)) any = true;
       this.db
         .prepare("UPDATE files SET offset = ?, size = ?, mtime = ?, state = ? WHERE path = ?")
         .run(offset, fileSize, mtime, JSON.stringify(state), row.path);
@@ -171,8 +219,37 @@ export class Engine extends EventEmitter {
     return any;
   }
 
-  /** What a parser stores through. `seen` collects the key of each session it stores a record for. */
-  private sink(agent: string, seen: Set<string>): Sink {
+  /**
+   * Says again which session's log a file is, by the file's own first lines. They are given to the agent's parser
+   * afresh, and only that is taken from them: everything else in them was stored when they were first read.
+   */
+  private nameLog(agent: Agent, path: string, head: Buffer, sink: Sink): boolean {
+    let named = false;
+    const only: Sink = {
+      session(u) {
+        if (named || !u.file) return;
+        sink.session({ sessionId: u.sessionId, file: u.file });
+        named = true;
+      },
+      event() {},
+      turn() {},
+    };
+    const state = {};
+    for (let start = 0; !named && start < head.length; ) {
+      const nl = head.indexOf(0x0a, start);
+      const end = nl < 0 ? head.length : nl;
+      const value = wholeRecord(head.toString("utf8", start, end).trim());
+      if (value !== undefined) agent.parseLine(value, { path, offset: start, state }, only);
+      start = end + 1;
+    }
+    return named;
+  }
+
+  /**
+   * What a parser stores through. `seen` collects the key of each session it stores a record for, `marks` each
+   * turn mark.
+   */
+  private sink(agent: string, seen: Set<string>, marks: TurnEvent[]): Sink {
     const db = this.db;
     const ensure = db.prepare("INSERT OR IGNORE INTO sessions (key, agent, session_id) VALUES (?, ?, ?)");
     const fields = db.prepare(`
@@ -215,7 +292,11 @@ export class Engine extends EventEmitter {
     };
     const touch = (key: string, at: number | null, u?: SessionUpdate) =>
       fields.run({ file: u?.file ?? null, cwd: u?.cwd ?? null, client: u?.client ?? null, at, key });
-    const emitTurn = (mark: TurnMark) => this.emit("turn", { agent, ...mark } satisfies TurnEvent);
+    const emitTurn = (mark: TurnMark) => {
+      const e: TurnEvent = { agent, ...mark };
+      this.emit("turn", e);
+      marks.push(e);
+    };
     return {
       turn: emitTurn,
       session(u: SessionUpdate) {
