@@ -2,7 +2,7 @@
 // unless the owner changes it, it is changed only by the owner's settings decision, and nothing acts on it yet: these
 // tests hold that a project set to ask is decided exactly as one left off.
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -176,10 +176,14 @@ test("with nothing built on it, a project set to ask is decided exactly as one l
       assert.ok(!/\bteams?\b|wake-?ups?\b|propose_plan|\bturn limit/i.test(text), `${d.name} says nothing about Team`);
 });
 
-test("upgrading a ledger from before Team keeps every project's settings and triggers, and reads each as off", () => {
-  const file = join(mkdtempSync(join(tmpdir(), "ac-team-upgrade-")), "ledger.db");
+test("upgrading a ledger from before Team keeps every project's settings and triggers, and reads each as off", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "ac-team-upgrade-"));
   const before = MIGRATIONS.filter((m) => m.version < TEAM.version);
-  const old = openDb(file, before);
+  const old = openDb(join(dir, "ledger.db"), before);
+  t.after(() => {
+    if (old.isOpen) old.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
   // Written as the earlier version wrote them: this version's code reads the new column, so it can't write an old ledger.
   const put = old.prepare(
     "INSERT INTO work_project_settings(project, mode, acceptance, offers, review_separation, review_trust, limits, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
@@ -205,11 +209,13 @@ test("upgrading a ledger from before Team keeps every project's settings and tri
   );
   assert.deepEqual(rows(old), keptRows);
   assert.deepEqual(triggers(old), keptTriggers);
+  assert.ok(keptTriggers.length > 0);
   // And through every later migration: the rows stay, and no trigger the ledger had is changed or dropped.
+  // Later migrations may add their own.
   migrate(old);
   assert.deepEqual(rows(old), keptRows);
-  const later = new Map(triggers(old).map((t) => [t.name, t.sql]));
-  for (const t of keptTriggers) assert.equal(later.get(t.name), t.sql, t.name);
+  const later = new Map(triggers(old).map((g) => [g.name, g.sql]));
+  for (const g of keptTriggers) assert.equal(later.get(g.name), g.sql, `trigger ${g.name} is kept unchanged`);
   assert.deepEqual(
     (old.prepare("SELECT project, team FROM work_project_settings ORDER BY project").all() as Array<{ project: string; team: string }>).map((r) => r.team),
     ["off", "off"],
@@ -217,18 +223,19 @@ test("upgrading a ledger from before Team keeps every project's settings and tri
   assert.ok(SCHEMA_VERSION >= TEAM.version);
   // The upgraded ledger takes the setting like a new one.
   assert.equal(setup(old).claims.setSettings(P, { team: "ask" }).team, "ask");
-  old.close();
 });
 
-test("the workbench route: the owner sets team with the project's other settings, and a refusal says why", async () => {
+test("the workbench route: the owner sets team with the project's other settings, and a refusal says why", async (t) => {
   const s = setup();
   const port = await freePort();
+  const dataDir = mkdtempSync(join(tmpdir(), "ac-team-http-"));
+  t.after(() => rmSync(dataDir, { recursive: true, force: true }));
   const server = startServer({
     db: s.db,
     engine: new Engine(s.db, []),
     requests: new Requests(),
     webDir: join(tmpdir(), "ac-team-no-web"),
-    dataDir: mkdtempSync(join(tmpdir(), "ac-team-http-")),
+    dataDir,
     port,
     integrations: new Integrations(),
     workingState: s.ws,
