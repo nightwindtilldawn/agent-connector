@@ -2103,6 +2103,17 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
       `);
     },
   },
+  {
+    version: 38,
+    description: "Team: the per-project team setting, off by default",
+    up(db) {
+      // docs/adr/0007-team-coordination-loop.md. One word per project, beside the other settings and changed by the
+      // same owner decision. Every project a ledger already has reads as off, which is every rule as it was.
+      db.exec(`
+        ALTER TABLE work_project_settings ADD COLUMN team TEXT NOT NULL DEFAULT 'off' CHECK (team IN ('off', 'ask', 'auto'));
+      `);
+    },
+  },
 ];
 
 /** The version this Agent Connector writes. */

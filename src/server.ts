@@ -669,6 +669,7 @@ export function startServer({
                   offers: body?.offers,
                   reviewSeparation: body?.reviewSeparation,
                   reviewTrust: body?.reviewTrust,
+                  team: body?.team,
                   limits: body?.limits,
                 });
               }

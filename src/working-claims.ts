@@ -57,6 +57,8 @@ import {
   type TaskInput,
   type TaskRecord,
   type TaskContext,
+  TEAM_MODES,
+  type TeamMode,
 } from "./api-types.ts";
 import { ClaimError } from "./working-errors.ts";
 import { type OfferContact, type ReservationReading, reserved, WorkOffers } from "./working-offers.ts";
@@ -607,7 +609,7 @@ export class WorkClaims {
 
   settings(project: string): ProjectWorkSettings {
     const row = this.db
-      .prepare("SELECT mode, acceptance, offers, review_separation, review_trust, limits FROM work_project_settings WHERE project = ?")
+      .prepare("SELECT mode, acceptance, offers, review_separation, review_trust, team, limits FROM work_project_settings WHERE project = ?")
       .get(project) as
       | {
           mode: AgentWriteMode;
@@ -615,6 +617,7 @@ export class WorkClaims {
           offers: OfferPolicy;
           review_separation: ReviewSeparation;
           review_trust: ReviewTrust;
+          team: TeamMode;
           limits: string;
         }
       | undefined;
@@ -626,6 +629,7 @@ export class WorkClaims {
         offers: "owner",
         reviewSeparation: "session",
         reviewTrust: "corroborated",
+        team: "off",
         limits: { ...DEFAULT_CLAIM_LIMITS },
       };
     return {
@@ -635,6 +639,7 @@ export class WorkClaims {
       offers: row.offers,
       reviewSeparation: row.review_separation,
       reviewTrust: row.review_trust,
+      team: row.team,
       limits: { ...DEFAULT_CLAIM_LIMITS, ...JSON.parse(row.limits) },
     };
   }
@@ -653,10 +658,14 @@ export class WorkClaims {
    * confirmation needs from then on; the separation and trust settings are read whenever a review is taken, a
    * verdict is given or counted, and a proposal is confirmed, so every verdict's class follows the trust recorded
    * with it at once, and none is discarded.
+   *
+   * The team setting (docs/adr/0007-team-coordination-loop.md) is one more word in the same decision. It is read by
+   * the Team milestones that follow; changing it here ends nothing, because nothing is built on it yet. `auto` is
+   * refused until a plan that starts without the owner's approval is built.
    */
   setSettings(
     project: unknown,
-    change: { mode?: unknown; acceptance?: unknown; offers?: unknown; reviewSeparation?: unknown; reviewTrust?: unknown; limits?: unknown },
+    change: { mode?: unknown; acceptance?: unknown; offers?: unknown; reviewSeparation?: unknown; reviewTrust?: unknown; team?: unknown; limits?: unknown },
   ): ProjectWorkSettings & { decision: string } {
     if (typeof project !== "string" || !project.trim() || project.length > TASK_LIMITS.project) throw new ClaimError("invalid", "A project is required.");
     const at = this.clock();
@@ -676,6 +685,10 @@ export class WorkClaims {
       const reviewTrust = change.reviewTrust ?? current.reviewTrust;
       if (!(REVIEW_TRUSTS as readonly unknown[]).includes(reviewTrust))
         throw new ClaimError("invalid", `reviewTrust must be one of ${REVIEW_TRUSTS.join(", ")}.`);
+      const team = change.team ?? current.team;
+      if (!(TEAM_MODES as readonly unknown[]).includes(team)) throw new ClaimError("invalid", `team must be one of ${TEAM_MODES.join(", ")}.`);
+      if (team === "auto" && current.team !== "auto")
+        throw new ClaimError("invalid", "team can't be set to auto yet: a plan that starts without your approval isn't built. Use ask.");
       const limits = { ...current.limits };
       if (change.limits !== undefined) {
         if (!change.limits || typeof change.limits !== "object" || Array.isArray(change.limits)) throw new ClaimError("invalid", "limits must be an object.");
@@ -696,6 +709,7 @@ export class WorkClaims {
       if (offers !== current.offers) changes.offers = [current.offers, offers];
       if (reviewSeparation !== current.reviewSeparation) changes.reviewSeparation = [current.reviewSeparation, reviewSeparation];
       if (reviewTrust !== current.reviewTrust) changes.reviewTrust = [current.reviewTrust, reviewTrust];
+      if (team !== current.team) changes.team = [current.team, team];
       for (const key of Object.keys(limits) as Array<keyof ClaimLimits>)
         if (limits[key] !== current.limits[key]) changes[`limits.${key}`] = [current.limits[key], limits[key]];
       this.db
@@ -712,11 +726,22 @@ export class WorkClaims {
       } else if (offers === "owner" && current.offers !== "owner")
         this.offers.endWhere("project = ? AND maker = 'designated'", [project], "owner-only", { kind: "owner" }, at, decision);
       this.db
-        .prepare(`INSERT INTO work_project_settings(project, mode, acceptance, offers, review_separation, review_trust, limits, updated_at)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        .prepare(`INSERT INTO work_project_settings(project, mode, acceptance, offers, review_separation, review_trust, team, limits, updated_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
           ON CONFLICT(project) DO UPDATE SET mode = excluded.mode, acceptance = excluded.acceptance, offers = excluded.offers,
-            review_separation = excluded.review_separation, review_trust = excluded.review_trust, limits = excluded.limits, updated_at = excluded.updated_at`)
-        .run(project, mode as string, acceptance as string, offers as string, reviewSeparation as string, reviewTrust as string, JSON.stringify(changed), at);
+            review_separation = excluded.review_separation, review_trust = excluded.review_trust, team = excluded.team, limits = excluded.limits,
+            updated_at = excluded.updated_at`)
+        .run(
+          project,
+          mode as string,
+          acceptance as string,
+          offers as string,
+          reviewSeparation as string,
+          reviewTrust as string,
+          team as string,
+          JSON.stringify(changed),
+          at,
+        );
       if (mode === "off") {
         for (const c of this.rows<ClaimRow>("SELECT * FROM work_claims WHERE project = ? AND state = 'active'", project))
           this.endClaim(c, "policy-ended", "project-off", { kind: "owner" }, at, { decision });

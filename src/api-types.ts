@@ -479,6 +479,14 @@ export type ReviewTrust = (typeof REVIEW_TRUSTS)[number];
  */
 export const OFFER_POLICIES = ["owner", "designated"] as const;
 export type OfferPolicy = (typeof OFFER_POLICIES)[number];
+/**
+ * Team (docs/adr/0007-team-coordination-loop.md): whether a project's leader may propose a plan whose approval lets
+ * the engine assign, wake and complete its tasks. Off (the default) keeps every rule of 12 December 2026 exactly.
+ * Ask: each plan waits for the owner's approval. Auto is reserved for plans that start without one: the engine
+ * stores the word and refuses to set it until that is built.
+ */
+export const TEAM_MODES = ["off", "ask", "auto"] as const;
+export type TeamMode = (typeof TEAM_MODES)[number];
 
 /** Per-project defaults, each changeable by the owner. The per-task cap is fixed at one holder in this increment. */
 export interface ClaimLimits {
@@ -509,6 +517,8 @@ export interface ProjectWorkSettings {
   offers: OfferPolicy;
   reviewSeparation: ReviewSeparation;
   reviewTrust: ReviewTrust;
+  /** Team for this project. Off unless the owner turned it on. */
+  team: TeamMode;
   limits: ClaimLimits;
 }
 
@@ -1474,4 +1484,164 @@ export interface NativeRetained {
   label: string;
   value: string;
   caution?: true;
+}
+
+// Team (docs/adr/0007-team-coordination-loop.md): the records of one coordinated piece of work. A run is the owner's
+// goal for a project, with the limit on the turns the engine may start for it. A plan is what the leader proposes
+// for that goal, and what the owner approves. A wake-up is one fixed message the engine sends a session to say work
+// waits for it. A turn record is one turn of one session, with how it ended. These are shapes only: each is written
+// and enforced by the milestone that builds it, and none exists for a project whose team setting is off, except
+// turn records, which describe turns whatever the setting.
+
+/** How long each bounded Team text may be, and how many of each thing a plan takes. */
+export const TEAM_LIMITS = {
+  goalChars: 2000,
+  planTasks: 20,
+  taskCriteria: 20,
+  planBytes: 64 * 1024,
+  workstreamPurposeChars: 200,
+} as const;
+
+/** The settings a run starts with. Each is a default the owner can change, not a fixed limit. */
+export const TEAM_DEFAULTS = {
+  /** Turns the engine and agents may start in a run's project before deliveries wait for the owner. */
+  turnLimit: 30,
+  /** A wake-up waits while this many sessions are already working. */
+  workingSessions: 4,
+  /** A wake-up waits while less memory than this is free, in megabytes. */
+  freeMemoryMb: 2048,
+  /** The leader's events are gathered for this long into one wake-up. */
+  leaderDigestMs: 60_000,
+} as const;
+
+export const TEAM_RUN_STATES = ["running", "paused", "ended"] as const;
+export type TeamRunState = (typeof TEAM_RUN_STATES)[number];
+/** Why a run ended: every planned task is done, the owner stopped it, or a setting that allowed it was turned off. */
+export const TEAM_RUN_END_REASONS = ["completed", "stopped", "team-off", "project-off"] as const;
+export type TeamRunEndReason = (typeof TEAM_RUN_END_REASONS)[number];
+
+/** One run: the owner's goal for one project. A project has at most one that hasn't ended. */
+export interface TeamRun {
+  id: string;
+  project: string;
+  /** The live designation that leads it now, or null while the project has no leader. A designation's id, never a role. */
+  leader: string | null;
+  /** The leader's session, as "<agent>:<session id>", or null. */
+  leaderSession: string | null;
+  /** The owner's words. Shown to the leader as the owner's goal, and to no other agent. */
+  goal: string;
+  state: TeamRunState;
+  /** Why it ended. */
+  reason: TeamRunEndReason | null;
+  turnLimit: number;
+  /** Deliveries reserved against the limit. A reservation is given back only when its delivery was definitely refused. */
+  turnsUsed: number;
+  startedAt: number;
+  pausedAt: number | null;
+  endedAt: number | null;
+}
+
+export const PLAN_SCHEMA = "plan/1";
+
+/** One task a plan proposes. `key` names it within the plan, for the plan's own dependencies. */
+export interface PlanTask {
+  key: string;
+  title: string;
+  objective: string;
+  /** 1 to TEAM_LIMITS.taskCriteria acceptance criteria. */
+  acceptance: string[];
+  /** Keys of other tasks in this plan that must be done first. */
+  dependencies: string[];
+  /** The session proposed to do it, as "<agent>:<session id>", or null: nobody is offered it. */
+  agent: string | null;
+  /** The session proposed to review it, or null. Naming it designates nobody: a review still needs the owner's designation. */
+  reviewer: string | null;
+  /** Completion always needs the owner. A leader can set it; only the owner can clear it. */
+  ownerOnly?: true;
+}
+
+/** What a leader proposes, and what the owner approves: plan/1. Everything in it is what its author says. */
+export interface PlanProposal {
+  schema: typeof PLAN_SCHEMA;
+  /** One existing workstream of this project, by id, or a new one to create on approval. */
+  workstream: { existing: string } | { create: { name: string; purpose: string } };
+  /** 1 to TEAM_LIMITS.planTasks tasks. */
+  tasks: PlanTask[];
+}
+
+export const TEAM_PLAN_STATES = ["proposed", "approved", "declined", "superseded", "stale"] as const;
+export type TeamPlanState = (typeof TEAM_PLAN_STATES)[number];
+
+/** One revision of a run's plan. Approval names one revision, and creates everything in it or nothing. */
+export interface TeamPlan {
+  id: string;
+  run: string;
+  /** 1 for the first proposal in a run, then one more for each later proposal or owner edit. */
+  revision: number;
+  state: TeamPlanState;
+  /** Why it is superseded or stale, as a reason code. */
+  reason: string | null;
+  /** Who wrote this revision: the leader, under the designation named, or the owner editing one. */
+  author: "owner" | { session: string; designation: string };
+  proposal: PlanProposal;
+  /** Once approved: the workstream its tasks were placed in. */
+  workstream: string | null;
+  /** Once approved: the task created for each plan key. */
+  tasks: Record<string, string> | null;
+  proposedAt: number;
+  decidedAt: number | null;
+}
+
+export const WAKE_REASONS = ["plan-requested", "task-offered", "review-ready", "changes-requested", "leader-digest"] as const;
+export type WakeReason = (typeof WAKE_REASONS)[number];
+/**
+ * `waiting`: not sent yet, with why in `hold` when something holds it. `sending`: the send was allowed and its turn
+ * reserved; an engine that stops here leaves it `uncertain`. `sent`: the recipient's client took it. `answered`: the
+ * recipient read its tasks afterwards. `unanswered`: it didn't, in time. `uncertain`: it may or may not have arrived,
+ * and is never sent again by the engine. `refused`: it definitely did not arrive. `cancelled`: its cause went away
+ * before it was sent.
+ */
+export const WAKE_STATES = ["waiting", "sending", "sent", "answered", "unanswered", "uncertain", "refused", "cancelled"] as const;
+export type WakeState = (typeof WAKE_STATES)[number];
+/** Why a waiting wake-up hasn't been sent. */
+export const WAKE_HOLDS = ["grouping", "paused", "turn-limit", "busy", "closed", "sessions-working", "low-memory", "billing", "not-permitted"] as const;
+export type WakeHold = (typeof WAKE_HOLDS)[number];
+
+/** One wake-up: a short fixed message with this id. It never carries another agent's words. */
+export interface TeamWake {
+  id: string;
+  run: string;
+  /** The session woken, as "<agent>:<session id>". */
+  recipient: string;
+  reason: WakeReason;
+  state: WakeState;
+  hold: WakeHold | null;
+  /** The messaging journal's id for it, once a send was allowed. */
+  messageId: string | null;
+  /** How many events it stands for: one, or every event gathered for the leader. */
+  events: number;
+  createdAt: number;
+  sentAt: number | null;
+  settledAt: number | null;
+}
+
+/** How a turn ended. `unknown` is kept as unknown: nothing later guesses a better word for it. */
+export const TURN_ENDINGS = ["finished", "stopped", "error", "usage-limit", "interrupted", "unknown"] as const;
+export type TurnEnding = (typeof TURN_ENDINGS)[number];
+
+/** One turn of one session. No prompt or reply text is kept, and a record is dropped when file-change records are. */
+export interface TurnRecord {
+  id: number;
+  /** The session, as "<agent>:<session id>". */
+  session: string;
+  startedAt: number;
+  /** Null while the turn is open. */
+  endedAt: number | null;
+  /** Null while the turn is open. */
+  ended: TurnEnding | null;
+  /** The session's active task claim when the turn ran, if it held one. */
+  claim: string | null;
+  /** The checkout's branch and commit when the turn ended, when they could be read. */
+  branch: string | null;
+  commit: string | null;
 }

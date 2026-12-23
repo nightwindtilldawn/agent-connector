@@ -1,0 +1,123 @@
+# ADR 0007 · Team: a coordination loop the owner starts with one goal
+
+**Proposed, 23 December 2026. Nothing here is accepted until the owner says so, and nothing is merged.** The owner directed on 23 December 2026 that this be built switched off, on its own branches, for the owner to try. It changes five of the owner's decisions of 12 December 2026 in [Shared Working State, increment 3](../working-state-teams.md), and only for a project whose owner turned Team on. [What is built so far](../team.md).
+
+## Decision
+
+One per-project setting, `team`, with the values `off`, `ask` and `auto`. It is `off` unless the owner changes it.
+
+- **Off.** Every rule of 12 December holds exactly as written. No Team table is written for the project, no Team tool does anything, and the engine starts no turn.
+- **Ask.** The owner can start a **run**: one goal for the project. The project's leader proposes a **plan** for it. When the owner approves that plan, the engine creates its tasks, offers each to the session the plan names, wakes the sessions that have work, and completes a task when an independent review passes it. Every plan needs the owner's approval.
+- **Auto** is reserved for a plan that starts without approval. It is not built: the engine stores the word and refuses to set it.
+
+The owner gives one goal and one approval. After that the owner is asked only for what the rules below send to the owner.
+
+## What changes, and only inside a run
+
+A rule below applies to a task only when all of these hold, each read inside the transaction that decides:
+
+1. the project's `team` setting is not `off`;
+2. the task was created by a plan the owner approved;
+3. that plan's run belongs to the task's project and has not ended.
+
+Any other task, in any project, is decided by the rules of 12 December. So are these tasks once the run ends or the setting returns to `off`.
+
+| 12 December | With Team on, inside a run | Changes |
+|---|---|---|
+| Nothing in the task system starts a turn | The engine may send a wake-up, which can start a turn, up to the run's turn limit | Principle 5; "No dispatch", §5 |
+| Only the owner creates tasks | A leader proposes a plan, and the owner's approval of it creates the tasks | Rule 1 of increment 2; "A leader proposing new tasks", left for later |
+| An offer never approves a claim | An offer made for an approved plan's task does, for the session it names | D4b |
+| Only the owner's confirmation completes a task | A counting, approving review does, when every condition below holds | D6 |
+| Nobody but the owner sees another session's notes and blockers | The project's leader sees them for the tasks it leads | §5, "No other session sees another's blocker"; rule 14 still frames them as data |
+
+Everything else in the two increments is unchanged, including for these tasks: one holder per task; a holder, its owners and its subordinates can't review it; a designation is one session's and never transfers; refusals reveal nothing; reports and findings are what an agent says, never instructions; guidelines decide nothing.
+
+**Completing a task never merges, deploys, publishes or releases anything.** Agent Connector controls none of those. A repository's own rules should.
+
+## The records
+
+| Record | Holds | Written from |
+|---|---|---|
+| Run | Project, leader, goal, state, turn limit, turns used | M2 |
+| Plan | Run, revision, state, workstream, proposed tasks, and after approval the tasks created | M4 |
+| Wake-up | Run, recipient, reason, state, message id | M6 |
+| Turn record | Session, start, end, how it ended, task claim, branch, commit | M1 |
+
+Their shapes are in `src/api-types.ts` (`TeamRun`, `TeamPlan`, `PlanProposal`, `TeamWake`, `TurnRecord`). Each milestone adds its own table with the next free migration number, and the storage rules increment 2 uses: an id is never reused, a final state never changes, and what a cause ends ends in that cause's statement.
+
+Turn records are not a Team rule. They describe turns whatever the setting, hold no prompt or reply text, and expire with file-change records after 30 days.
+
+## Runs, the turn limit and pausing
+
+- **The owner starts a run** for one project, with a goal in the owner's words and a turn limit (30 by default). It needs `team` not `off`, agent claims not Off, and a live leader designation. A project has at most one run that hasn't ended, enforced by a unique index.
+- **A run ends** when every task of its approved plan is done, when the owner stops it, or when `team` or agent claims is turned off, in that setting's own transaction. Ended is final.
+- **The leader is the project's live leader designation, read when it matters.** If the owner designates another leader, the run goes on under the new designation. With no leader, wake-ups for the leader wait.
+- **A turn is reserved before a delivery, in the transaction that allows it.** This covers every delivery an agent or the engine starts to a session placed in a project with a running run. The owner's own messages are never counted or held. A reservation is given back only when the delivery was definitely refused; an uncertain delivery keeps it.
+- **At the limit,** such deliveries are refused for now and wake-ups wait. The run doesn't end: the owner raises the limit or stops it.
+- **Pause all** (the whole app) and **pause** (one run) both survive a restart. While either is on, deliveries started by agents or the engine are refused for now, in every project for Pause all. The owner's own messages work. No running turn is killed, and what a running turn records still counts. Stop stays where the agent supports it. With nothing paused and no run, no delivery is decided differently than today.
+- **Before any wake-up** the engine also holds it while too many sessions are working (4 by default) or free memory is low (2 GB by default).
+
+## Plans
+
+- **`propose_plan`** needs a live designation that grants `propose`, at routing trust or higher, and a run that hasn't ended in the caller's own project. A leader at routing trust can propose and can't offer: `offer` still needs corroborated identity.
+- **A plan** (`plan/1`) names one workstream, existing or new, and 1 to 20 tasks. Each task has an objective, 1 to 20 acceptance criteria, dependencies on other tasks of the same plan with no loop, and optionally the session to do it, the session to review it, and a mark that its completion needs the owner.
+- **The tool answers only that the plan was received.** It says nothing about names, sessions or conflicts: those are shown to the owner on the plan's card.
+- **What the leader can read to plan:** this project's workstream names with a one-line purpose, except those the owner marked Hide from agents. Never another project's.
+- **One card.** The owner approves, edits or declines. An edit is a new revision written by the owner. Approval names one revision and is one transaction: it creates the workstream if new, every task and every dependency, or nothing. A second approval, an approval of an earlier revision, and an approval of a leader's revision after that leader's designation ended each change nothing.
+- **Approving designates nobody.** A reviewer the plan names still needs the owner's Reviewer designation. The card says, before approval, which named sessions can't act yet and whether a named reviewer's verdict would count under the project's settings.
+- The initiative code (A1 to A5) is not used or extended.
+
+## Assignment and completion
+
+- **Offers.** For each Ready task of an approved plan that names a session, the engine makes one offer to that session, recorded as made for the plan. It passes the checks the owner's own offer passes. The engine makes it once: an offer that is declined, expires or ends is shown to the leader and the owner, and is not made again.
+- **Accepting.** `claim_task` naming such an offer creates the claim at once, with no card, under Ask as well as Allow and at any identity trust, for the offered session only. The claim records `plan-offer` as its authorization. Agent claims Off still refuses it.
+- **Completing.** When a reviewer gives an `approved` verdict, the engine confirms the proposal in that verdict's transaction if all of these hold: the three conditions above; the proposal is pending, its claim live and the task at the proposal's revision; every dependency is done; the proposal carries a completion report covering every criterion; the verdict counts under the project's trust and separation settings as they are now; and the task doesn't need the owner. The history names the project's rule as the decider, never the owner.
+- **Changes requested** leaves the claim with the same worker, who is woken. Two in a row on one claim go to the owner, and the engine sends nothing more for that task.
+- **Tasks that always need the owner:** those that touch migrations, billing, authorization, releases or deletions. A leader can set the mark and can't clear it. The engine also sets it from the files a holder's turns actually changed. For these, a passing review completes nothing: the owner confirms, as under `owner-after-review`.
+- **A routing-level reviewer's verdict counts only where the owner opted the project in** (D8b, unchanged).
+
+## The leader's view
+
+A new action, `oversee`, needs corroborated identity. With Team on, a session whose live designation grants it sees, for the tasks it leads: who holds each, the latest report, a blocker's reason, the completion report and how the holder's last turn ended. It also sees any loop of sessions waiting on each other, as the owner does.
+
+- A task is led by the project's leader when its claim accepted a leader's offer, or it belongs to the run's approved plan.
+- Where the leader could also review a task, it isn't told who holds it, as today.
+- Reports are bounded and framed as agent-reported.
+- Existing designations keep exactly the actions they were made with. The owner designates the leader again to grant `oversee` and `propose`.
+
+## Wake-ups
+
+| Event | Who is woken |
+|---|---|
+| The run started and needs a plan | The leader |
+| Task offered | The named worker |
+| Work ready for review | The reviewer the plan names |
+| Changes requested | The worker |
+| Blocked, finished or plan decided | The leader, in one grouped wake-up (60 seconds by default) |
+| Progress note | Nobody |
+
+- **A wake-up is a short fixed message** with its id and "call `list_tasks`". It never carries an agent's words, a task's text or the goal. The recipient reads its work through its own view.
+- **It is a message from Agent Connector itself,** sent through the messenger's journal, guards and limits and the billing gate. No gate is skipped.
+- **At most one outstanding per recipient.** Later events for that session join it.
+- **Sent at most once.** The send, its turn reservation and the journal entry are one transaction, before delivery. An engine that stops after that leaves the wake-up uncertain. An uncertain wake-up is never sent again by the engine: it is shown to the owner.
+- **Checked again right before sending:** pause, the turn limit, billing, the recipient's access and that its cause still stands (the offer pending, the proposal reviewable, the designation live). A cause that went away cancels it.
+- **A closed session is not opened.** The wake-up waits and the page offers Open. A busy session is woken when its turn ends.
+- **Subscription Only.** Where billing would refuse a provider's deliveries, the owner is told before the run starts, and wake-ups to that provider wait with that reason.
+
+## What a failure leaves
+
+| If the engine stops | Then |
+|---|---|
+| During a plan's approval | Nothing was created: approval is one transaction |
+| After approval, before offers | Offers are made from records on the next pass, once per task |
+| After a send was allowed, before the result | The wake-up is uncertain, its turn stays used, and the owner sees it |
+| While paused | Still paused |
+| Mid-turn | The turn record is closed from the agent's own log, or marked interrupted; unknown stays unknown |
+
+## Left out
+
+`auto`; more than one approved plan per run; opening a closed session; a leader editing tasks or dependencies after approval; more than one holder per task; budgets in money. Each needs its own approval.
+
+## Milestones
+
+M0 this record, the shapes and the setting. M1 turn records. M2 runs, the turn limit and pausing. M3 the leader's view. M4 plans. M5 assignment and reviewed completion. M6 wake-ups. M7 the Team page. M8 the full rehearsal with test agents. Each is its own draft pull request, reviewed independently, and leaves the app unchanged while Team is off.
