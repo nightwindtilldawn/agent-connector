@@ -76,7 +76,10 @@ export const grok: Agent = {
       return;
     }
     if (kind !== "turn_completed") return;
-    sink.turn?.({ sessionId, phase: "end", at });
+    // The turn's stop reason, in the protocol's own words: "end_turn" is a turn that ran to its end, "cancelled"
+    // one that was stopped. Any other, or none, says only that the turn ended.
+    const ended = u.stop_reason === "end_turn" ? ("finished" as const) : u.stop_reason === "cancelled" ? ("stopped" as const) : undefined;
+    sink.turn?.({ sessionId, phase: "end", at, ...(ended && { ended }) });
 
     // A finished turn: Grok has usually renamed the session by now.
     const sum = summary(line.path);

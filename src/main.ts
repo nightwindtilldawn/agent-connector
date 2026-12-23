@@ -30,7 +30,7 @@ import { channelDir } from "./plugin-install.ts";
 import { dshChannelDir } from "./dsh-plugin-install.ts";
 import { DeepSeekAsks } from "./deepseek-asks.ts";
 import { CodexQuestions } from "./agents/codex-questions.ts";
-import { TurnRecords, type TurnMove } from "./turn-records.ts";
+import { followTurns, TurnRecords } from "./turn-records.ts";
 import { TurnChanges } from "./turn-changes.ts";
 import { Quotas, type QuotaReading } from "./quotas.ts";
 import { claudeQuota } from "./agents/claude-quota.ts";
@@ -416,33 +416,17 @@ function begin() {
   setInterval(tidy, 24 * 60 * 60 * 1000).unref();
 
   // Each turn, saved at its start and closed with how it ended (turn-records.ts), and what each live turn changes
-  // in its workspace (snapshots before and after). The records decide which marks begin and end a turn, and the
-  // file-change tracker is told of each by the turn's session and start, so the two always mean the same turn.
+  // in its workspace (snapshots before and after), measured as it always was. A turn whose process or thread is
+  // gone, with no end in its log, is closed soon after (never on a timer's guess), and its files measured then.
   const turnRecords = new TurnRecords(db, {
     evidence(session) {
       const split = session.indexOf(":");
       return integrations.get(session.slice(0, split))?.turnEvidence?.(session.slice(split + 1)) ?? "unknown";
     },
+    report: (error) => logOnce("turns:record", "[turns] couldn't record a turn mark: kept, and tried again", error),
   });
   const turnChanges = new TurnChanges(db, engine, config.dataDir);
-  const turnMoved = (move: TurnMove) => {
-    if (move.endedAt === null) turnChanges.begin(move.session, move.startedAt);
-    else if (move.endedAt === move.startedAt) turnChanges.drop(move.session, move.startedAt);
-    else turnChanges.end(move.session, move.startedAt, move.endedAt);
-  };
-  engine.on("turn", (e) => {
-    // Inside the engine's read of a log: a failure here must not stop the log from being read.
-    try {
-      // A mark with no time of its own is not a record's to place: the tracker takes it as it always has.
-      if (e.at === undefined) turnChanges.onTurn(e);
-      else for (const move of turnRecords.onTurn(e)) turnMoved(move);
-    } catch (error) {
-      logOnce("turns:record", "[turns] couldn't record a turn mark", error);
-    }
-  });
-  // A turn whose process or thread is gone, with no end in its log, is closed soon after (never on a timer's
-  // guess), and its file changes are measured then.
-  const reconcileTurns = () => turnRecords.reconcile(turnMoved);
+  const reconcileTurns = followTurns(engine, turnRecords, turnChanges);
   setInterval(() => void reconcileTurns().catch((error) => logOnce("turns:reconcile", "[turns] couldn't check the open turns", error)), 20_000).unref();
 
   const t0 = Date.now();
