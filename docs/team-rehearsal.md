@@ -75,35 +75,20 @@ With Team on:
 | The owner's goal, the leader's plan, one approval | Three dependent tasks exist, each with its named worker and reviewer, and the first is offered |
 | **The whole run** | Two owner actions, and 12 turns, each started by a wake-up. Task b is sent back once and fixed. The project's rule completes each task and offers the next, and the last one ends the run |
 | The engine stopped and started after every step | The same end, still two owner actions |
-| The engine stops mid-turn and is back during the turn | The run goes on. That turn's changes couldn't be measured, so its task is marked `unassessed` and the owner confirms it. Nothing else needs the owner |
-| The engine stops right after a wake-up was sent | It is `uncertain` and never sent again. If the session has it, the run finishes with two owner actions. If it never arrived, the run waits until the owner writes to that session |
+| The engine stops mid-turn, and is back during the turn or after it | The run goes on. That turn's changes couldn't be measured, so its task is marked `unassessed` and the owner confirms it. Nothing else needs the owner |
+| A worker's process ends mid-turn, and it is opened again | It is woken for the claim it left unfinished, and the run finishes with two owner actions |
+| The engine stops right after a wake-up was sent | It is `uncertain` and never sent again. If the session has it, the run finishes with two owner actions. If it never arrived, the run waits until the owner writes to that session or dismisses the wake-up. A new one then goes for the offer that still stands |
 | Paused (one run, and everything), across a restart | The reviewer's wake-up waits, and a message between agents is refused. The owner's own message works. The running turn's records count. Resumed, the run finishes |
 | The turn limit | Wake-ups wait, a message between agents is refused, and the run doesn't end. With a raised limit it finishes |
 | Two sessions waiting on each other | The board and the leader's view both show the loop. The leader's two messages get both going, with two owner actions |
 | The leader replaced halfway | The new one is woken for the blocked task and gets it going. No new plan is needed |
 | The leader replaced while its plan waits | The plan is stale and can't be approved. The new leader is asked for its own |
-
-### Marked todo
-
-These run, and fail today for the reason they name. Each waits for one of two rules decided for the engine and not built yet.
-
-**Rule A:** a wake-up waits while another session's turn is open in the same folder, for at most 30 minutes.
-
-| Test | Should be |
-|---|---|
-| The next task offered while the reviewer's turn is open in the same folder | The worker's turn waits, and nothing needs the owner |
-| That turn doesn't end for half an hour | The worker's turn starts anyway, and its task goes to the owner, since the changed file can't be told from the reviewer's |
-
-**Rule B:** what a session still owes the run when its turn ends is raised again if the turn made progress, or if it was never raised again before. Otherwise it is stalled.
-
-| Test | Should be |
-|---|---|
-| The engine is away until the end of a worker's turn | The worker is woken for the claim it left unfinished |
-| A worker's process ends mid-turn, and it is opened again | The same, with two owner actions |
+| The next task offered while the reviewer's turn is open in the same folder | The worker's wake-up waits as `folder-busy`, the owner is shown for whom, and nothing needs the owner |
+| That turn doesn't end for half an hour | The worker is woken anyway, and its task goes to the owner, since the changed file can't be told from the reviewer's |
 | Four independent tasks for a worker that takes one a turn | All done, with two owner actions |
-| A worker is refused for writing too often in one minute, and ends its turn | It still finishes its task |
+| A worker is refused for writing too often in one minute, and ends its turn | It is woken again a minute later and finishes its task, with two owner actions |
 | The leader's or the reviewer's turn ends without the plan or the verdict, because the engine stopped or it only read | It is asked again, and the run finishes with two owner actions |
-| A leader, worker or reviewer that only ever reads | Woken twice, then stalled. The leader is told once of the other two, and only the owner of the leader |
+| A leader, worker or reviewer that only ever reads | Woken twice, then stalled. The owner is shown who stopped, and the leader is told once of the other two |
 
 A limit of these rehearsals: test agents run one turn at a time unless a test says otherwise, so overlapping turns are seen only where a test makes them.
 

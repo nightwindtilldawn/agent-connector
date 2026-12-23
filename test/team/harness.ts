@@ -53,7 +53,7 @@ export interface EngineParts extends ComposedParts {
 }
 
 /** A run as the owner's page is given it. */
-export type ShownRun = TeamRun & { tasks: TeamRunTask[]; work: TeamTaskView[]; leaderLacks: string[] };
+export type ShownRun = TeamRun & { tasks: TeamRunTask[]; work: TeamTaskView[]; leaderLacks: string[]; planStalled: { session: string; at: number } | null };
 
 export interface OwnerAction {
   phase: "setup" | "run";
@@ -433,6 +433,11 @@ export class Owner {
   /** A run's wake-ups, oldest first, each with its causes, its state and why it waits. */
   async wakes(run: string): Promise<TeamWake[]> {
     return (await this.read(`/api/v1/working-state/wakes?run=${encodeURIComponent(run)}`)).wakes.reverse();
+  }
+
+  /** Says of an uncertain wake-up that it is done with. */
+  dismissWake(wake: string) {
+    return this.ws("dismiss-wake", "wakes", { action: "dismiss", wake });
   }
 
   /** A run's plans, newest first, and the card of the one that waits for the owner, if one does. */

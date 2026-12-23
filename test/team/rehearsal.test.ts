@@ -3,8 +3,7 @@
 //
 // What passes today: the test agents and the harness themselves; the baseline with Team off, which counts every step
 // the owner has to take for three dependent tasks; and the whole Team rehearsal, where one goal and one approval are
-// all the owner does and the engine's own wake-ups start every turn, with its failure variants. Marked todo are the
-// ones that need one of two rules the engine doesn't have yet: each names the rule it waits for.
+// all the owner does and the engine's own wake-ups start every turn, with its failure variants.
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -534,10 +533,6 @@ test("the reading of a run's end names each thing that isn't as Team promises, a
   );
 });
 
-/** Two rules the decision record is about to gain, each with what waits for it (milestone M6). */
-const RULE_A = "waits for rule A: a wake-up waits while another session's turn is open in the same folder, for at most 30 minutes";
-const RULE_B = "waits for rule B: what a session still owes the run when its turn ends is raised again, or is stalled";
-
 /** The verdicts given in a run, in order, by the plan's own names. */
 const verdicts = (h: Harness) =>
   (h.parts.db.prepare("SELECT task, state FROM work_reviews ORDER BY verdict_at").all() as Array<{ task: string; state: string }>).map(
@@ -652,11 +647,11 @@ test("Team rehearsal: an engine stopped and started again after every step loses
 
 // The engine can't measure what a turn changed when it wasn't running from that turn's start to its end. So the task
 // the turn worked on needs the owner, who is told why. Nothing else does.
-for (const [name, back, options] of [
-  ["is back before the turn's next call", true, {}],
-  ["is away until the turn is over", false, { todo: RULE_B }],
+for (const [name, back] of [
+  ["is back before the turn's next call", true],
+  ["is away until the turn is over", false],
 ] as const)
-  test(`Team rehearsal: the engine stops mid-turn and the run goes on after a restart (it ${name})`, options, () =>
+  test(`Team rehearsal: the engine stops mid-turn and the run goes on after a restart (it ${name})`, () =>
     rehearse(async (h) => {
       const team = await setUpTeam(h);
       const { card } = await goalToPlan(h, team);
@@ -677,6 +672,7 @@ for (const [name, back, options] of [
         // Its claim stands, and its turn ended with it unfinished.
         assert.equal((await shown(h, team)).work("b").claim?.state, "active");
         await h.settle();
+        assert.equal((await wakes(h, team, team.worker))[2], "work-open answered");
       }
       const { run, work } = await shown(h, team);
       assert.equal(run.state, "running");
@@ -695,10 +691,9 @@ for (const [name, back, options] of [
       assert.deepEqual(deciders(end), ["a:engine", "b:owner", "c:engine"]);
       assert.deepEqual(end.ownerActions, ["start-run", "approve-plan", "confirm-completion"]);
       assert.deepEqual([end.run?.state, end.run?.reason], ["ended", "completed"]);
-    }),
-  );
+    }));
 
-test("Team rehearsal: a worker whose process ends mid-turn goes on once it is opened again, at no step for the owner", { todo: RULE_B }, () =>
+test("Team rehearsal: a worker whose process ends mid-turn goes on once it is opened again, at no step for the owner", () =>
   rehearse(async (h) => {
     const team = await setUpTeam(h);
     const { card } = await goalToPlan(h, team);
@@ -713,13 +708,14 @@ test("Team rehearsal: a worker whose process ends mid-turn goes on once it is op
     assert.equal((await shown(h, team)).work("b").claim?.state, "active");
     h.agents.reopen(team.worker);
     await h.settle();
+    assert.equal((await wakes(h, team, team.worker))[2], "work-open answered");
     assert.deepEqual(problems(await finish(h, team.project)), []);
-  }),
-);
+  }));
 
-for (const [name, arrived] of [
-  ["the session has it", true],
-  ["it never arrived", false],
+for (const [name, arrived, dismissed] of [
+  ["the session has it", true, false],
+  ["it never arrived, and the owner writes to the session", false, false],
+  ["it never arrived, and the owner dismisses it", false, true],
 ] as const)
   test(`Team rehearsal: the engine stops right after a wake-up was sent, and never sends it again (${name})`, () =>
     rehearse(async (h) => {
@@ -746,14 +742,20 @@ for (const [name, arrived] of [
       assert.deepEqual(await wakes(h, team, team.worker), ["task-offered answered", "task-offered uncertain"]);
       await h.settle();
       if (!arrived) {
-        // It stays unsure, as the owner is shown, and nothing is sent again. The owner's own message gets it going.
+        // It stays unsure, as the owner is shown, and nothing is sent again until the owner acts on it.
         assert.deepEqual(await wakes(h, team, team.worker), ["task-offered answered", "task-offered uncertain"]);
         assert.equal(handed.length, 2);
         assert.equal((await shown(h, team)).work("b").offer?.state, "pending");
-        await h.owner.say(team.worker, "Look at your tasks.");
+        const [lost] = (await h.owner.wakes((await shown(h, team)).run.id)).filter((w) => w.state === "uncertain");
+        await (dismissed ? h.owner.dismissWake(lost.id) : h.owner.say(team.worker, "Look at your tasks."));
         await h.settle();
       }
-      assert.equal((await wakes(h, team, team.worker))[1], "task-offered answered");
+      // Dismissed, it stays as it was, and a new one goes for the offer that still stands.
+      const [, second, third] = await wakes(h, team, team.worker);
+      assert.deepEqual(
+        [second, third],
+        dismissed ? ["task-offered uncertain", "task-offered answered"] : ["task-offered answered", "changes-requested answered"],
+      );
       assert.equal(new Set(handed).size, handed.length, "no message was handed over twice");
       const end = await finish(h, team.project);
       if (arrived) assert.deepEqual(problems(end), []);
@@ -981,7 +983,7 @@ for (const [name, long] of [
   ["the next turn waits for it to end", false],
   ["a turn that never seems to end holds it for half an hour at most", true],
 ] as const)
-  test(`Team rehearsal: the reviewer's turn is still open in the folder when the next task is offered: ${name}`, { todo: RULE_A }, () =>
+  test(`Team rehearsal: the reviewer's turn is still open in the folder when the next task is offered: ${name}`, () =>
     rehearse(async (h) => {
       const team = await setUpTeam(h, { worker: { sloppyFirst: [] } });
       // The reviewer has something left to do after its verdict.
@@ -996,6 +998,9 @@ for (const [name, long] of [
         const { work } = await shown(h, team);
         assert.deepEqual([work("a").completed?.by, work("b").offer?.state], ["rule", "pending"], "the reviewer's turn needn't end for either");
         beside.push(await h.agents.run({ inside: true }));
+        // The owner is shown what it waits for.
+        const [waiting] = (await h.owner.wakes((await shown(h, team)).run.id)).filter((w) => w.state === "waiting" && w.recipient === team.worker);
+        assert.deepEqual([waiting.causes.map((c) => c.reason), waiting.hold, waiting.heldBy], [["task-offered"], "folder-busy", team.reviewer]);
         if (!long) return;
         h.advance(30 * 60_000);
         await h.tick();
@@ -1023,10 +1028,9 @@ for (const [name, long] of [
       assert.deepEqual(deciders(end), ["a:engine", long ? "b:owner" : "b:engine", "c:engine"]);
       assert.deepEqual([end.run?.state, end.run?.reason], ["ended", "completed"]);
       if (!long) assert.deepEqual(problems(end), []);
-    }),
-  );
+    }));
 
-test("Team rehearsal: four independent tasks for one worker that takes one a turn are all done", { todo: RULE_B }, () =>
+test("Team rehearsal: four independent tasks for one worker that takes one a turn are all done", () =>
   rehearse(async (h) => {
     const team = await setUpTeam(h, {
       plan: (goal, s) => sideBySide(goal, s.reviewer, Object.fromEntries(["p", "q", "r", "s"].map((key) => [key, s.worker]))),
@@ -1044,10 +1048,9 @@ test("Team rehearsal: four independent tasks for one worker that takes one a tur
     const end = await finish(h, team.project);
     assert.deepEqual(problems(end), []);
     assert.deepEqual(deciders(end).sort(), ["p:engine", "q:engine", "r:engine", "s:engine"]);
-  }),
-);
+  }));
 
-test("Team rehearsal: a worker refused for writing too often in one minute ends its turn, and still finishes its task", { todo: RULE_B }, () =>
+test("Team rehearsal: a worker refused for writing too often in one minute ends its turn, and still finishes its task", () =>
   rehearse(
     async (h) => {
       const team = await setUpTeam(h);
@@ -1059,8 +1062,7 @@ test("Team rehearsal: a worker refused for writing too often in one minute ends 
     },
     // Work that takes no time: one worker's eleventh write comes within a minute of its first.
     { workMs: 0 },
-  ),
-);
+  ));
 
 /** A script that only reads in its first turn. */
 const readsFirst = (script: Script): Script => {
@@ -1074,7 +1076,7 @@ for (const [name, stops] of [
   ["the engine stopped before it could propose", true],
   ["it only read its tasks", false],
 ] as const)
-  test(`Team rehearsal: a leader whose turn ends without the plan it was asked for is asked again (${name})`, { todo: RULE_B }, () =>
+  test(`Team rehearsal: a leader whose turn ends without the plan it was asked for is asked again (${name})`, () =>
     rehearse(async (h) => {
       const team = await setUpTeam(h);
       if (!stops) h.agents.script(team.leader, readsFirst(leader({ plan: (goal) => teamPlan(goal, team) })));
@@ -1092,15 +1094,14 @@ for (const [name, stops] of [
       assert.equal(h.agents.trace.length, 2);
       await approvePlan(h, card);
       assert.deepEqual(problems(await finish(h, team.project)), []);
-    }),
-  );
+    }));
 
 for (const [name, made] of [
   ["the engine stopped before it took the review", 1],
   ["the engine stopped before its verdict", 2],
   ["it only read its tasks", null],
 ] as const)
-  test(`Team rehearsal: a reviewer whose turn ends without a verdict is asked again (${name})`, { todo: RULE_B }, () =>
+  test(`Team rehearsal: a reviewer whose turn ends without a verdict is asked again (${name})`, () =>
     rehearse(async (h) => {
       const team = await setUpTeam(h, { worker: { sloppyFirst: [] } });
       if (made === null) h.agents.script(team.reviewer, readsFirst(reviewer()));
@@ -1118,12 +1119,11 @@ for (const [name, made] of [
       // A reviewer holds no task, so a turn of its that couldn't be measured is nobody's concern.
       assert.deepEqual(problems(await finish(h, team.project)), []);
       assert.deepEqual(verdicts(h), ["a:approved", "b:approved", "c:approved"]);
-    }),
-  );
+    }));
 
 // One that never does it isn't asked for ever. The leader is told of another session; of itself only the owner is.
 for (const role of ["leader", "worker", "reviewer"] as const)
-  test(`Team rehearsal: a ${role} that only ever reads is asked twice, and then it is stalled`, { todo: RULE_B }, () =>
+  test(`Team rehearsal: a ${role} that only ever reads is asked twice, and then it is stalled`, () =>
     rehearse(async (h) => {
       const team = await setUpTeam(h);
       h.agents.script(team[role], onlooker);
@@ -1133,6 +1133,11 @@ for (const role of ["leader", "worker", "reviewer"] as const)
       assert.equal(h.agents.trace.filter((t) => t.session === team[role]).length, 2);
       const told = (await wakes(h, team, team.leader)).filter((w) => w.includes("task-stalled"));
       assert.equal(told.length, role === "leader" ? 0 : 1);
-      assert.equal((await shown(h, team)).run.state, "running");
-    }),
-  );
+      // The owner is shown who stopped, and at what.
+      const after = await shown(h, team);
+      assert.equal(after.run.state, "running");
+      assert.equal(after.run.planStalled?.session, role === "leader" ? team.leader : undefined);
+      if (role === "leader") return;
+      const { listed } = after.work("a");
+      assert.deepEqual([listed?.reason, listed?.last], ["stalled", role === "worker" ? "task-offered" : "review-ready"]);
+    }));
