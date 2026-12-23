@@ -155,6 +155,46 @@ function Get-Outcome($disabled, $rotated, $state, [string]$loginResult, [string]
   'incomplete'
 }
 
+# Where the sign-in file is now. Every folder on the way is read again, never taken from an earlier reading.
+# missing | file | folder | redirected | unknown.
+function Get-SignInKind([string]$run) {
+  $walk = $run
+  foreach ($part in 'native-home', '.grok') {
+    $walk = Join-Path $walk $part
+    $kind = Get-PathKind $walk
+    if ($kind -eq 'missing') { return 'missing' }
+    if ($kind -ne 'folder') { return 'unknown' }
+  }
+  Get-PathKind (Join-Path $walk 'auth.json')
+}
+
+# Removes the sign-in file as it is found now, after shutdown. Only a plain file at a plain path is removed.
+function Remove-SignIn([string]$run) {
+  switch (Get-SignInKind $run) {
+    'missing' { return 'not found' }
+    'redirected' { return 'LEFT IN PLACE: redirected path' }
+    'folder' { return 'LEFT IN PLACE: not a file' }
+    'unknown' { return 'UNKNOWN: could not be inspected' }
+  }
+  # Not Remove-Item: on the trial's file, which carries its own permission list, it was refused where this was not.
+  try { [IO.File]::Delete((Join-Path $run 'native-home\.grok\auth.json')) } catch {}
+  switch (Get-SignInKind $run) {
+    'missing' { return 'removed' }
+    'unknown' { return 'UNKNOWN: could not be inspected after removal' }
+  }
+  'STILL PRESENT'
+}
+
+# The last reading before the report. Only a file that is absent now keeps a result that counts as gone.
+function Confirm-SignIn([string]$result, [string]$run) {
+  if (@('removed', 'not found') -notcontains $result) { return $result }
+  switch (Get-SignInKind $run) {
+    'missing' { return $result }
+    'unknown' { return 'UNKNOWN: could not be inspected at the final check' }
+  }
+  'PRESENT AGAIN at the final check'
+}
+
 # ---- Match the live account against the inventory. Nothing is changed in this part. ----
 if (-not $admin -and -not $CheckOnly) { Stop-Unchanged 'this window is not an administrator PowerShell.' }
 
@@ -191,16 +231,8 @@ foreach ($shell in $shells) {
   if ($owner -eq $sid) { Stop-Unchanged 'the account has a desktop of its own open. Sign it out yourself first.' }
 }
 
-# The sign-in file's place, checked folder by folder.
-$loginFolder = $run
-$loginPlace = 'folder'
-foreach ($part in 'native-home', '.grok') {
-  $loginFolder = Join-Path $loginFolder $part
-  $loginPlace = Get-PathKind $loginFolder
-  if ($loginPlace -ne 'folder') { break }
-}
-$login = Join-Path $loginFolder 'auth.json'
-$loginKind = if ($loginPlace -eq 'folder') { Get-PathKind $login } elseif ($loginPlace -eq 'missing') { 'missing' } else { 'unknown' }
+# What the sign-in file looks like before anything is changed. Shown by -CheckOnly; the removal reads it again.
+$loginKind = Get-SignInKind $run
 $mark = Join-Path $run 'CLOSED'
 
 function Write-StateLines($state) {
@@ -257,23 +289,14 @@ try {
 $state = Read-State
 for ($i = 0; $i -lt 15 -and -not (Test-Quiet $state); $i++) { Start-Sleep -Seconds 3; $state = Read-State }
 
-# ---- Remove the sign-in file, only at a plain path, and mark the run closed. ----
-$loginResult = switch ($loginKind) {
-  'missing' { 'not found' }
-  'file' { 'present' }
-  'redirected' { 'LEFT IN PLACE: redirected path' }
-  'folder' { 'LEFT IN PLACE: not a file' }
-  default { 'UNKNOWN: could not be inspected' }
-}
-if ($loginKind -eq 'file') {
-  try { Remove-Item -LiteralPath $login -Force } catch {}
-  $loginResult = switch (Get-PathKind $login) { 'missing' { 'removed' } 'unknown' { 'UNKNOWN: could not be inspected after removal' } default { 'STILL PRESENT' } }
-}
+# ---- Remove the sign-in file as it is now, after shutdown, only at a plain path, and mark the run closed. ----
+$loginResult = Remove-SignIn $run
 $closed = Write-ClosedMark $mark
 
 # ---- Verify and report. Everything is read again. ----
 $after = $null
 try { $found = @(Get-LocalUser | Where-Object { $_.SID.Value -eq $sid }); if ($found.Count -eq 1) { $after = $found[0] } } catch {}
+$loginResult = Confirm-SignIn $loginResult $run
 $disabled = $null
 $rotated = $null
 if ($after) {
