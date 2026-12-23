@@ -24,8 +24,9 @@ export interface DeliveryRequest {
   /** The folder the recipient works in, as its source gives it: null for none, undefined when that can't be told. */
   toFolder?(): string | null | undefined;
   /**
-   * When `toProject` is undefined: whether the recipient may be in this project all the same (`Projects.mayBeIn`).
-   * Without it, or without a folder to ask about, it may.
+   * Whether the recipient may be in this project whatever `toProject` says (`Projects.mayBeIn`): its project can't be
+   * told, or what would have named this one is gone. Without this, or without a folder to ask about, it may when
+   * `toProject` is undefined.
    */
   mayBeIn?(project: string): boolean;
   /** For a reply that waited for get_replies: when its text is due to be deleted. From then on it isn't sent. */

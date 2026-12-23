@@ -2,20 +2,21 @@
 // ask (docs/adr/0007-team-coordination-loop.md). A pause or a turn limit holds a project's sessions, so a worktree
 // taken for a project of its own, or for no project, would pass both.
 //
-// Git's files must make sense here, not only be readable. A file can be empty, cut off, half written or name some
-// other folder that exists. Whatever they hold, the answer is the project the folder is truly in, or this throws:
+// For every layout git works in, the answer is the one the rest of the app goes by (`gitBoundary`, projects.ts).
+// Git's files must also make sense here, not only be readable, since a file can be empty, cut off, half written or name
+// some other folder that exists:
 //   - A .git folder is a repository only with what git itself needs of one: HEAD, objects and refs.
-//   - A .git file, commondir and gitdir each hold one line that isn't blank. A .git file's starts with "gitdir: ", as
-//     git requires. What the line names is never enough by itself, since a line cut off names something else:
-//   - A linked worktree is tied both ways: its administrative folder is directly under the repository's worktrees
-//     folder, the folder's commondir names that repository, and its gitdir names this .git file back.
-//   - A Git folder without a commondir is a submodule's, or one kept elsewhere (git init --separate-git-dir). It is
-//     this checkout's own when its core.worktree names this folder. Git sets that for every submodule, but not for a
-//     folder kept elsewhere: nothing in such a folder says whose it is, so it can't be told until the owner sets it.
-//   - A link where .git should be, or a folder inside a repository that has no checkout there, can't be told.
+//   - A .git file and a commondir each hold one line that isn't blank. A .git file's starts with "gitdir: ", as git
+//     requires. A .git that is a link is read as the folder it leads to.
+//   - A linked worktree's administrative folder is directly under the repository's worktrees folder, and its commondir
+//     names that repository. So a commondir cut off names nothing here.
+//   - A .git that names a repository itself, with no commondir, settles it too: a submodule's Git folder, or one kept
+//     elsewhere (git init --separate-git-dir), makes the checkout a project of its own. When that repository's list of
+//     worktrees has this checkout, the .git was cut off there, and the project is the repository's.
+// Anything else throws: it can't be told.
 //
-// `gitBoundary` (projects.ts) is what everything else goes by, and is unchanged: it takes some of these for a project
-// of their own, or looks further up. For a checkout that is whole, both name the same project.
+// The files can also be gone, or name a genuine repository wrongly, and then the answer looks as good as any. What
+// shows it is the other side: a project's own list of worktrees (`mayBeCheckoutOf`, `passedOver`).
 import { lstatSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, dirname, join, resolve, sep } from "node:path";
 
@@ -24,6 +25,10 @@ export interface GitProject {
   worktree: string;
   /** Its project's id, as gitBoundary gives it. */
   project: string;
+  /** The repository its .git names directly, as that of a submodule or of a checkout whose Git folder is kept elsewhere. */
+  names?: string;
+  /** A linked worktree whose entry in the repository's list names another folder, or nothing: moved by hand, or copied. */
+  untied?: true;
 }
 
 export interface GitReads {
@@ -37,10 +42,11 @@ export interface GitReads {
 
 const unsure = (what: string) => new Error(`Git boundary unavailable: ${what}`);
 
-/** A folder, a file, or nothing. A link is none of them: what it names may be another repository's. */
+/** A folder, a file, or nothing. A link is what it leads to; one that leads nowhere can't be told. */
 function entry(path: string): boolean | null {
-  const found = lstatSync(path, { throwIfNoEntry: false });
-  if (!found) return null;
+  const here = lstatSync(path, { throwIfNoEntry: false });
+  if (!here) return null;
+  const found = here.isSymbolicLink() ? statSync(path) : here;
   if (!found.isDirectory() && !found.isFile()) throw unsure(path);
   return found.isDirectory();
 }
@@ -50,7 +56,7 @@ export function gitProject(folder: string, stop: string | null, reads: GitReads)
   const git = new Reading(reads);
   for (let dir = folder; dir !== stop; dir = dirname(dir)) {
     const project = git.at(dir);
-    if (project) return { worktree: dir, project };
+    if (project) return project;
     if (dirname(dir) === dir) break;
   }
   return null;
@@ -62,25 +68,77 @@ export function gitProject(folder: string, stop: string | null, reads: GitReads)
  * What can't be read says nothing here. A path that doesn't resolve now is compared as it is written.
  */
 export function mayBeCheckoutOf(folder: string, project: string, canonical: GitReads["canonical"]): boolean {
-  const forms = (path: string) => [canonical(path), resolve(path)].flatMap((p) => (p === null ? [] : [p.toLowerCase()]));
-  const inside = (path: string, dir: string) => forms(path).some((p) => forms(dir).some((d) => p === d || p.startsWith(d.endsWith(sep) ? d : d + sep)));
+  const inside = compared(canonical);
   if (inside(folder, project)) return true;
-  const own = join(project, ".git");
-  const list = join(attempt(() => statSync(own).isDirectory()) ? own : project, "worktrees");
-  for (const name of attempt(() => readdirSync(list)) ?? []) {
-    const back = attempt(() => readFileSync(join(list, name, "gitdir"), "utf8").trim());
-    // The .git file of a checkout, and nothing shorter: a path cut off could name a folder around everything.
-    const dot = back && resolve(join(list, name), back);
-    if (dot && basename(dot).toLowerCase() === ".git" && inside(folder, dirname(dot))) return true;
-  }
+  const own = repositoriesOf(project);
+  if (own.some((repository) => listed(repository).some(({ checkout }) => inside(folder, checkout)))) return true;
   for (let dir = resolve(folder); ; dir = dirname(dir)) {
     const dot = join(dir, ".git");
     if (attempt(() => lstatSync(dot))) {
       const named = /gitdir:\s*(\S.*)/.exec(attempt(() => readFileSync(dot, "utf8")) ?? "")?.[1];
-      return !!named && inside(resolve(dir, named.trim()), list);
+      return !!named && own.some((repository) => inside(resolve(dir, named.trim()), join(repository, "worktrees")));
     }
     if (dirname(dir) === dir) return false;
   }
+}
+
+/** Where a folder's project was found: at the .git or the registered folder at `root`, or nowhere (null). */
+export type Found = { root: string | null } & Pick<GitProject, "names" | "untied">;
+
+/**
+ * Whether a folder found to be in no project, or in another one, may be in this one all the same, because what would
+ * have said so is gone or wrong. A project whose .git, or whose registered folder, is at the checkout itself settles
+ * it. These don't:
+ *   - An answer found above a checkout this project's list of worktrees names, or above the project's own folder: the
+ *     .git there is missing, and was passed over.
+ *   - A .git, at a checkout that list names, which names a folder above its entry there (it was cut off), or an
+ *     administrative folder that belongs to another checkout.
+ *   - A .git that names this project's own repository directly.
+ */
+export function passedOver(folder: string, project: string, found: Found, canonical: GitReads["canonical"]): boolean {
+  const inside = compared(canonical);
+  const { root, names, untied } = found;
+  const above = (dir: string) => root === null || !inside(root, dir);
+  if (names && inside(names, join(project, ".git")) && inside(join(project, ".git"), names)) return true;
+  // A Git folder with no checkout there is its project's id, and a session inside it is in none of its checkouts.
+  if (inside(folder, project) && above(project) && !attempt(() => new Reading({ canonical }).repository(project))) return true;
+  return repositoriesOf(project)
+    .flatMap(listed)
+    .some(
+      ({ entry, checkout }) =>
+        inside(folder, checkout) && (above(checkout) || (inside(checkout, root!) && (untied || (names !== undefined && inside(entry, names))))),
+    );
+}
+
+/** Whether a path is a folder or inside it: by their canonical forms, or as they are written when one doesn't resolve. */
+function compared(canonical: GitReads["canonical"]) {
+  const known = new Map<string, string[]>();
+  const forms = (path: string) => {
+    let found = known.get(path);
+    if (!found) known.set(path, (found = [canonical(path), resolve(path)].flatMap((p) => (p === null ? [] : [p.toLowerCase()]))));
+    return found;
+  };
+  return (path: string, dir: string) => {
+    const dirs = forms(dir);
+    return forms(path).some((p) => dirs.some((d) => p === d || p.startsWith(d.endsWith(sep) ? d : d + sep)));
+  };
+}
+
+/** Where a project's repository can be: its .git, and, when that is no folder, the project itself (a bare repository, a submodule's). */
+function repositoriesOf(project: string): string[] {
+  const own = join(project, ".git");
+  return attempt(() => statSync(own).isDirectory()) ? [own] : [own, project];
+}
+
+/** The checkouts a repository's list of worktrees names, each with its entry there. */
+function listed(repository: string): Array<{ entry: string; checkout: string }> {
+  const list = join(repository, "worktrees");
+  return (attempt(() => readdirSync(list)) ?? []).flatMap((name) => {
+    const back = attempt(() => readFileSync(join(list, name, "gitdir"), "utf8").trim());
+    // The .git file of a checkout, and nothing shorter: a path cut off could name a folder around everything.
+    const dot = back && resolve(join(list, name), back);
+    return dot && basename(dot).toLowerCase() === ".git" ? [{ entry: join(list, name), checkout: dirname(dot) }] : [];
+  });
 }
 
 /** What a read gives, or undefined when it fails. */
@@ -104,39 +162,29 @@ class Reading {
   }
 
   /** The project of the checkout whose root is `dir`; null when `dir` holds no .git. */
-  at(dir: string): string | null {
+  at(dir: string): GitProject | null {
     const dot = join(dir, ".git");
     const kind = this.isDir(dot);
-    if (kind === null) {
-      // A Git folder itself, with no checkout here. A checkout's own .git is found from the folder that holds it.
-      if (basename(dir).toLowerCase() !== ".git" && this.repository(dir)) throw unsure(dir);
-      return null;
-    }
-    if (kind) return this.whole(dot) && dir;
-    const own = this.named(dir, /^gitdir: (.+)$/.exec(this.line(dot))?.[1], dot);
-    return this.isDir(join(own, "commondir")) === null ? this.ownFolder(own, dir) : this.linked(own, dot);
+    if (kind === null) return null;
+    const git = this.named(dir, kind ? dot : /^gitdir: (.+)$/.exec(this.line(dot))?.[1], dot);
+    if (kind && git.toLowerCase() === dot.toLowerCase()) return this.whole(git) && { worktree: dir, project: dir };
+    if (this.isDir(join(git, "commondir")) !== null) return this.linked(git, dir, dot);
+    this.whole(git);
+    const cutOff = listed(git).some(({ checkout }) => this.canonical(checkout) === dir);
+    return cutOff ? { worktree: dir, project: idOf(git) } : { worktree: dir, project: dir, names: git };
   }
 
-  /** A linked worktree's project: its repository's checkout, or the repository itself when that has none of its own. */
-  private linked(admin: string, dot: string): string {
+  /** A linked worktree's project is its repository's. */
+  private linked(admin: string, dir: string, dot: string): GitProject {
     const common = this.named(admin, this.line(join(admin, "commondir")), admin);
     if (dirname(admin) !== join(common, "worktrees")) throw unsure(admin);
-    if (this.named(admin, this.line(join(admin, "gitdir")), admin) !== dot) throw unsure(admin);
     this.whole(common);
-    return basename(common).toLowerCase() === ".git" ? dirname(common) : common;
-  }
-
-  /** A checkout whose Git folder is kept elsewhere is a project of its own, once that folder names it back. */
-  private ownFolder(own: string, dir: string): string {
-    this.whole(own);
-    const more = join(own, "config.worktree");
-    const config = this.text(join(own, "config")) + (this.isDir(more) === null ? "" : `\n${this.text(more)}`);
-    if (this.named(own, coreWorktree(config), own) !== dir) throw unsure(own);
-    return dir;
+    const tied = attempt(() => this.named(admin, this.line(join(admin, "gitdir")), admin) === dot);
+    return { worktree: dir, project: idOf(common), ...(tied ? {} : { untied: true }) };
   }
 
   /** Whether a folder holds what git needs of a repository. */
-  private repository(dir: string): boolean {
+  repository(dir: string): boolean {
     return this.isDir(join(dir, "HEAD")) === false && this.isDir(join(dir, "objects")) === true && this.isDir(join(dir, "refs")) === true;
   }
 
@@ -152,37 +200,13 @@ class Reading {
     return found;
   }
 
-  private text(file: string): string {
-    const text = this.read(file);
-    if (text === null) throw unsure(file);
-    return text;
-  }
-
-  /** What a file of one line says. Cut off, it names something else, which the ties above then refuse. */
+  /** What a file of one line says. */
   private line(file: string): string {
-    const said = /^([^\r\n]*[^\s][^\r\n]*)[\r\n]*$/.exec(this.text(file))?.[1];
+    const said = /^([^\r\n]*[^\s][^\r\n]*)[\r\n]*$/.exec(this.read(file) ?? "")?.[1];
     if (!said) throw unsure(file);
     return said;
   }
 }
 
-/**
- * core.worktree in a git config file's text: the last one counts. It reads what git writes, not all a config can say.
- * A value read wrongly names some other folder, and the caller then can't tell.
- */
-function coreWorktree(text: string): string | undefined {
-  let found: string | undefined;
-  let core = false;
-  for (const row of text.split(/\r?\n/)) {
-    const section = /^\s*\[([^\]]*)\](.*)$/.exec(row);
-    if (section) core = section[1]!.trim().toLowerCase() === "core";
-    const value = core && /^\s*worktree\s*=\s*(.*)$/i.exec(section ? section[2]! : row)?.[1];
-    // Quotes may hold a comment's sign; a backslash takes the next character as it is.
-    if (value)
-      found = value
-        .match(/^(?:"(?:[^"\\]|\\.)*"|\\.|[^"\\#;])*/)![0]
-        .trim()
-        .replace(/\\(.)|"/g, "$1");
-  }
-  return found;
-}
+/** A repository's project: the checkout its .git folder is in, or the repository itself when that has none of its own. */
+const idOf = (repository: string) => (basename(repository).toLowerCase() === ".git" ? dirname(repository) : repository);

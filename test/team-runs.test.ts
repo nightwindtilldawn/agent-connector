@@ -526,6 +526,65 @@ test("a run follows the owner's replacement of its leader, has no leader when th
   assert.equal(s.runs.run(run.id)!.leaderSession, null);
 });
 
+test("a designation this engine can't read as a grant leads no run: another schema, or actions that aren't a list of words", async () => {
+  // As a later version might record one, and as a damaged ledger might hold one.
+  const planted = (s: ReturnType<typeof setup>, id: string, schema: string, actions: string, exclusive = 0) => {
+    s.db.prepare("INSERT INTO work_roles(id, schema, label, actions, exclusive) VALUES (?, ?, ?, ?, ?)").run(id, schema, id, actions, exclusive);
+    s.db
+      .prepare(
+        `INSERT INTO work_designations(id, project, session, integration, role, label, schema, actions, exclusive, state, created_at)
+         VALUES (?, ?, 'alpha:a1', 'alpha', ?, ?, ?, ?, ?, 'live', 1)`,
+      )
+      .run(`d-${id}`, s.ids.P1, id, id, schema, actions, exclusive);
+    return `d-${id}`;
+  };
+  const later = setup();
+  later.claims.setSettings(later.ids.P1, { mode: "ask", team: "ask" });
+  // The leader's own action, which one designation holds at a time.
+  const only = planted(later, "future", "role/9", '["offer"]', 1);
+  assert.equal(
+    code(() => later.runs.start(later.ids.P1, { goal: "g", leader: only })),
+    "run-leader",
+  );
+
+  const s = setup();
+  s.claims.setSettings(s.ids.P1, { mode: "ask", team: "ask" });
+  s.db.exec("DROP TRIGGER work_roles_actions");
+  const unreadable = [
+    planted(s, "future", "role/9", '["oversee"]'),
+    planted(s, "mixed", "role/1", '["oversee",7]'),
+    planted(s, "blank", "role/1", '["oversee",""]'),
+  ];
+  // The same, readable: it leads.
+  const readable = planted(s, "overseer", "role/1", '["oversee"]');
+  for (const id of unreadable)
+    assert.equal(
+      code(() => s.runs.start(s.ids.P1, { goal: "g", leader: id })),
+      "run-leader",
+      id,
+    );
+  const { run, leader } = await s.started();
+  for (const id of unreadable) {
+    assert.equal(
+      code(() => s.runs.setLeader(run.id, id)),
+      "run-leader",
+      id,
+    );
+    // The owner's replacement of the leader hands the run to nothing it can't read.
+    const handOver = s.runs.replacing([leader]);
+    s.db.prepare("UPDATE team_runs SET leader = NULL WHERE id = ?").run(run.id);
+    handOver(id, 2);
+    assert.equal(s.runs.run(run.id)!.leader, null, id);
+    // Storage knows only that it is live. A run recorded under one shows no session as its leader.
+    s.db.prepare("UPDATE team_runs SET leader = ? WHERE id = ?").run(id, run.id);
+    assert.equal(s.runs.run(run.id)!.leaderSession, null, id);
+    assert.deepEqual([s.runs.openRun(s.ids.P1)!.leaderSession, s.runs.list(s.ids.P1)[0]!.leaderSession], [null, null], id);
+    s.runs.setLeader(run.id, leader);
+    assert.equal(s.runs.run(run.id)!.leaderSession, "alpha:a1");
+  }
+  assert.equal(s.runs.setLeader(run.id, readable).leaderSession, "alpha:a1");
+});
+
 // ---- the turn limit ----
 
 test("a turn is reserved for each delivery an agent starts to a session in the run's project, and for no other", async () => {
@@ -1756,10 +1815,12 @@ test("nor past it, or past a used-up limit, by a worktree whose git files can be
     ["commondir", "empty", () => ""],
     ["commondir", "blank", () => " \n"],
     ["commondir", "cut off", () => ".."],
-    ["pointer", "cut off at the repository", (text: string) => `${text.slice(0, text.indexOf("worktrees") - 1)}\n`],
     ["pointer", "empty", () => ""],
+    // It still names the repository, whose list has this worktree: the run's own project.
+    ["pointer", "cut off at the repository", (text: string) => `${text.slice(0, text.indexOf("worktrees") - 1)}\n`],
   ] as const;
   for (const [which, said, content] of broken) {
+    const told = said === "cut off at the repository";
     const s = linkedRepo();
     const run = await s.startedHere(1);
     const file = s.w1[which];
@@ -1774,7 +1835,8 @@ test("nor past it, or past a used-up limit, by a worktree whose git files can be
     writeFileSync(file, content(text));
     g.open();
     const stopped = await sending;
-    assert.deepEqual([stopped.state, stopped.reason, s.beta.dispatched.length], ["failed", TEAM_REFUSALS.unplaced, 0], `${which} ${said}`);
+    const held = [stopped.state, stopped.reason, s.beta.dispatched.length];
+    assert.deepEqual(held, ["failed", told ? TEAM_REFUSALS.runPaused : TEAM_REFUSALS.unplaced, 0], `${which} ${said}`);
     assert.deepEqual([s.runs.run(run.id)!.turnsUsed, Object.values(s.turns())], [0, ["returned"]], `${which} ${said}`);
     // The limit used up: the owner's page names the repository's run, and nothing passes it as another project's.
     s.beta.state.preparing = null;
@@ -1785,7 +1847,7 @@ test("nor past it, or past a used-up limit, by a worktree whose git files can be
     assert.deepEqual([full.state, full.reason], ["denied", TEAM_REFUSALS.turnLimit], said);
     writeFileSync(file, content(text));
     const past = await s.send(s.R1, s.toW1, "no turn left, and the files make no sense");
-    assert.deepEqual([past.state, past.reason], ["denied", TEAM_REFUSALS.unplaced], `${which} ${said}`);
+    assert.deepEqual([past.state, past.reason], ["denied", told ? TEAM_REFUSALS.turnLimit : TEAM_REFUSALS.unplaced], `${which} ${said}`);
     assert.deepEqual([s.beta.dispatched.length, s.runs.run(run.id)!.turnsUsed], [1, 1], `${which} ${said}`);
     writeFileSync(file, text);
   }
@@ -1851,9 +1913,13 @@ const DAMAGED: Array<["pointer" | "commondir" | "gitdir", string, (text: string)
   ),
   ["pointer", "a wrong prefix", (text) => text.replace("gitdir: ", "gitdir=")],
   ["pointer", "cut off at the repository", (text) => `${text.slice(0, text.indexOf("worktrees") - 1)}\n`],
+  ["pointer", "missing", () => null],
   ["commondir", "missing", () => null],
   ["gitdir", "missing", () => null],
 ];
+
+/** The damage that leaves the worktree's project as plain as before: gitdir says nothing of it, and the rest still names its repository. */
+const told = (file: string, said: string) => file === "gitdir" || said === "cut off at the repository";
 
 /** Damages a file until the returned function puts it back. */
 function damage(file: string, content: (text: string) => string | null): () => void {
@@ -1866,14 +1932,13 @@ function damage(file: string, content: (text: string) => string | null): () => v
 }
 
 /** A repository whose Git folder is kept elsewhere, as `git init --separate-git-dir` leaves it: nothing there names the checkout. */
-function separateRepo(at: string) {
+function separateRepo(at: string, checkout = folder(join(at, "checkout"))) {
   const gitFolder = folder(join(at, "git-folder"));
   for (const part of ["objects", "refs"]) folder(join(at, "git-folder", part));
   writeFileSync(join(gitFolder, "HEAD"), "ref: refs/heads/main\n");
   writeFileSync(join(gitFolder, "config"), "[core]\n\tbare = false\n");
-  const checkout = folder(join(at, "checkout"));
   writeFileSync(join(checkout, ".git"), `gitdir: ${gitFolder}\n`);
-  return { checkout, config: join(gitFolder, "config") };
+  return { checkout };
 }
 
 /** linkedRepo, and beside it another repository with a worktree and a leader (z1), where a run can be open. */
@@ -1985,7 +2050,8 @@ test("the run's own project: a worktree with any one damaged file is still held 
     let mend = damage(s.tree[file], content);
     g.open();
     const stopped = await sending;
-    assert.deepEqual([stopped.state, stopped.reason, s.beta.dispatched.length], ["failed", TEAM_REFUSALS.unplaced, 0], `${file} ${said}`);
+    const reason = told(file, said) ? TEAM_REFUSALS.runPaused : TEAM_REFUSALS.unplaced;
+    assert.deepEqual([stopped.state, stopped.reason, s.beta.dispatched.length], ["failed", reason, 0], `${file} ${said}`);
     mend();
     s.beta.state.preparing = null;
     s.runs.resume(run.id);
@@ -1998,8 +2064,11 @@ test("the run's own project: a worktree with any one damaged file is still held 
     fresh.runs.start(s.busy, { goal: "The same project.", leader, turnLimit: 1 });
     assert.equal(fresh.projects.place(s.tree.folder)?.project?.id, s.busy, "messaging remembers it");
     mend = damage(s.tree[file], content);
-    const refused = await fresh.send(s.Z1, s.toZ2, "never counted here before");
-    assert.deepEqual([refused.state, refused.reason], ["denied", TEAM_REFUSALS.unplaced], `${file} ${said}: nothing recorded`);
+    const first = await fresh.send(s.Z1, s.toZ2, "never counted here before");
+    if (told(file, said)) {
+      assert.deepEqual([first.state, fresh.count("SELECT SUM(turns_used) AS n FROM team_runs")], ["queued", 1], `${file} ${said}: counted`);
+      assert.equal((await fresh.send(s.Z1, s.toZ2, "one too many")).reason, TEAM_REFUSALS.turnLimit, `${file} ${said}: counted`);
+    } else assert.deepEqual([first.state, first.reason], ["denied", TEAM_REFUSALS.unplaced], `${file} ${said}: nothing recorded`);
     mend();
   }
 });
@@ -2009,20 +2078,24 @@ test("a worktree that nothing on disk ties to the run's project any more is held
   const run = await s.startedThere(5);
   assert.equal((await s.send(s.Z1, s.toZ2, "counted here")).state, "queued");
   s.runs.pause(run.id);
-  // Its .git file is empty and git has forgotten it.
-  writeFileSync(s.tree.pointer, "");
+  // Its .git file is empty, or gone altogether, and git has forgotten it.
   rmSync(dirname(s.tree.gitdir), { recursive: true });
-  assert.equal(s.projects.mayBeIn(s.tree.folder, s.busy), false);
-  assert.equal(s.projects.place(s.tree.folder)?.project?.id, s.busy, "messaging still remembers it");
-  const held = await s.send(s.Z1, s.toZ2, "past the pause?");
-  assert.deepEqual([held.state, held.reason], ["denied", TEAM_REFUSALS.unplaced]);
+  for (const content of [null, ""]) {
+    if (content === null) rmSync(s.tree.pointer);
+    else writeFileSync(s.tree.pointer, content);
+    assert.equal(s.projects.projectNow(s.tree.folder), content === null ? null : undefined);
+    assert.equal(s.projects.mayBeIn(s.tree.folder, s.busy), false);
+    assert.equal(s.projects.place(s.tree.folder)?.project?.id, s.busy, "messaging still remembers it");
+    const held = await s.send(s.Z1, s.toZ2, "past the pause?");
+    assert.deepEqual([held.state, held.reason], ["denied", TEAM_REFUSALS.unplaced]);
+  }
   // Also from a folder inside it.
   const g = gate();
   s.runs.resume(run.id);
   const inner = folder(join(`busy-${linkedRepos}`, "tree", "src"));
   s.beta.integration.sessions!.folderNow = () => inner;
   assert.equal((await s.send(s.Z1, s.toZ2, "inside it")).reason, TEAM_REFUSALS.unplaced);
-  // The session moved to another project's checkout, which can't be told either: what was counted was the old folder.
+  // The session moved to another project's checkout: what was counted was the old folder.
   const separate = separateRepo(`separate-${++linkedRepos}`);
   s.beta.integration.sessions!.folderNow = () => separate.checkout;
   s.beta.sessions.z2 = separate.checkout;
@@ -2034,7 +2107,7 @@ test("a worktree that nothing on disk ties to the run's project any more is held
   assert.equal(s.runs.run(run.id)!.turnsUsed, 1);
 });
 
-test("a run in a separate checkout's own project, and a worktree of the run's project moved by hand: refused until git's files name them back", async () => {
+test("a run in a separate checkout's own project counts it, and so does the repository's run a worktree moved by hand", async () => {
   const s = besideARun();
   const separate = separateRepo(`separate-${++linkedRepos}`);
   s.alpha.sessions.s1 = separate.checkout;
@@ -2043,20 +2116,155 @@ test("a run in a separate checkout's own project, and a worktree of the run's pr
   const toS2 = { agent: "beta", sessionId: "s2" };
   s.claims.setSettings(separate.checkout, { mode: "ask", team: "ask" });
   const leader = (await s.claims.designate(separate.checkout, "alpha:s1", "leader")).designation;
-  const own = s.runs.start(separate.checkout, { goal: "In a separate checkout.", leader, turnLimit: 5 });
-  assert.equal((await s.send(S1, toS2, "nothing names the checkout")).reason, TEAM_REFUSALS.unplaced);
-  writeFileSync(separate.config, `[core]\n\tbare = false\n\tworktree = ${separate.checkout.replaceAll("\\", "/")}\n`);
-  assert.equal((await s.send(S1, toS2, "git config core.worktree set")).state, "queued");
+  const own = s.runs.start(separate.checkout, { goal: "In a separate checkout.", leader, turnLimit: 1 });
+  assert.equal((await s.send(S1, toS2, "as git init leaves it")).state, "queued");
   assert.equal(s.runs.run(own.id)!.turnsUsed, 1);
+  assert.equal((await s.send(S1, toS2, "one too many")).reason, TEAM_REFUSALS.turnLimit);
 
-  const run = await s.startedThere(5);
+  const run = await s.startedThere(1);
   const moved = `${s.tree.folder}-moved`;
   renameSync(s.tree.folder, moved);
   s.beta.sessions.z2 = moved;
-  assert.equal((await s.send(s.Z1, s.toZ2, "moved by hand")).reason, TEAM_REFUSALS.unplaced);
-  writeFileSync(s.tree.gitdir, `${join(moved, ".git")}\n`);
-  assert.equal((await s.send(s.Z1, s.toZ2, "after git worktree repair")).state, "queued");
+  assert.equal((await s.send(s.Z1, s.toZ2, "moved by hand")).state, "queued");
   assert.equal(s.runs.run(run.id)!.turnsUsed, 1);
+  assert.equal((await s.send(s.Z1, s.toZ2, "one too many")).reason, TEAM_REFUSALS.turnLimit);
+});
+
+// ---- the review of 23 December (round 8) ----
+
+test("a run holds no healthy project nested inside its own: a separate Git folder, a submodule, an ordinary repository, a bare repository's worktree", async () => {
+  const nested: Array<[string, (at: string, inside: string) => string]> = [
+    ["a Git folder kept elsewhere", (at, inside) => (separateRepo(at, inside), inside)],
+    [
+      "a submodule",
+      (at, inside) => {
+        // As git keeps it: its Git folder inside the repository's own.
+        const own = join(dirname(inside), ".git", "modules", "nested");
+        for (const part of ["objects", "refs"]) mkdirSync(join(own, part), { recursive: true });
+        writeFileSync(join(own, "HEAD"), "ref: refs/heads/main\n");
+        writeFileSync(join(own, "config"), "[core]\n\tworktree = ../../../nested\n");
+        writeFileSync(join(inside, ".git"), "gitdir: ../.git/modules/nested\n");
+        return inside;
+      },
+    ],
+    [
+      "an ordinary repository",
+      (_at, inside) => {
+        for (const part of ["objects", "refs"]) mkdirSync(join(inside, ".git", part), { recursive: true });
+        writeFileSync(join(inside, ".git", "HEAD"), "ref: refs/heads/main\n");
+        return inside;
+      },
+    ],
+    [
+      "a bare repository's worktree",
+      (at, inside) => {
+        const bare = folder(join(at, "bare.git"));
+        for (const part of ["objects", "refs", "worktrees/nested"]) folder(join(at, "bare.git", part));
+        writeFileSync(join(bare, "HEAD"), "ref: refs/heads/main\n");
+        writeFileSync(join(bare, "worktrees", "nested", "commondir"), "../..\n");
+        writeFileSync(join(bare, "worktrees", "nested", "gitdir"), `${join(inside, ".git")}\n`);
+        writeFileSync(join(inside, ".git"), `gitdir: ${join(bare, "worktrees", "nested")}\n`);
+        return bare;
+      },
+    ],
+  ];
+  for (const [said, make] of nested) {
+    const s = besideARun();
+    const inside = folder(join(`busy-${linkedRepos}`, "repo", "nested"));
+    const id = realpathSync.native(make(`nested-${linkedRepos}`, inside));
+    assert.equal(s.projects.placeUncached(inside)?.project?.id, id, `${said}: the project it is in on main`);
+    s.alpha.sessions.n1 = inside;
+    s.beta.sessions.n2 = inside;
+    const N1 = who("alpha", "n1", inside);
+    const toN2 = { agent: "beta", sessionId: "n2" };
+    const run = await s.startedThere(1);
+    const goes = async (when: string) => {
+      s.forget();
+      assert.equal((await s.send(N1, toN2, when)).state, "queued", `${said}: ${when}`);
+    };
+    await goes("running");
+    s.runs.pause(run.id);
+    await goes("paused");
+    s.runs.resume(run.id);
+    assert.equal((await s.send(s.Z1, s.toZ2, "the run's only turn")).state, "queued");
+    assert.equal((await s.send(s.Z1, s.toZ2, "one too many")).reason, TEAM_REFUSALS.turnLimit);
+    await goes("at its limit");
+    // Paused and at its limit while a message waits for its client.
+    s.runs.setLimit(run.id, 2);
+    const g = gate();
+    s.beta.state.preparing = g.promise;
+    const sending = s.send(N1, toN2, "waiting");
+    await new Promise((r) => setTimeout(r, 5));
+    s.runs.pause(run.id);
+    g.open();
+    assert.equal((await sending).state, "queued", `${said}: waiting`);
+    assert.deepEqual([s.count("SELECT COUNT(*) AS n FROM team_turns"), s.runs.run(run.id)!.turnsUsed], [1, 1], said);
+  }
+});
+
+test("a worktree whose .git file is gone is still held by its repository's run, whatever project is around it, and by no other", async () => {
+  for (const where of ["on its own", "in a registered folder", "in another repository, with a run of its own"] as const) {
+    const s = linkedRepo();
+    let tree = where === "on its own" ? s.w1 : s.w2;
+    const to = where === "on its own" ? s.toW1 : s.toW2;
+    const run = await s.startedHere(1);
+    let around: string | null = null;
+    if (where.startsWith("in another")) {
+      const at = `linked-${linkedRepos}`;
+      worktree(join(at, "other"), join(at, "other-tree"), "other");
+      tree = worktree(join(at, "repo"), join(at, "other", "nested"), "w3");
+      s.beta.sessions.w2 = tree.folder;
+      around = realpathSync.native(join(root, at, "other"));
+      s.alpha.sessions.o1 = around;
+      s.claims.setSettings(around, { mode: "ask", team: "ask" });
+      const leader = (await s.claims.designate(around, "alpha:o1", "leader")).designation;
+      s.runs.start(around, { goal: "The project around it.", leader, turnLimit: 5 });
+    }
+    // Paused between the reservation and the handoff, with its folder's project not read again by messaging.
+    const g = gate();
+    s.beta.state.preparing = g.promise;
+    const sending = s.send(s.R1, to, "allowed while the file was there");
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(s.runs.run(run.id)!.turnsUsed, 1, where);
+    s.runs.pause(run.id);
+    const mend = damage(tree.pointer, () => null);
+    assert.equal(s.projects.projectNow(tree.folder), s.projects.placeUncached(tree.folder)?.project?.id ?? null, "as the rest of the app has it");
+    g.open();
+    const stopped = await sending;
+    assert.deepEqual([stopped.state, stopped.reason, s.beta.dispatched.length], ["failed", TEAM_REFUSALS.unplaced, 0], where);
+    assert.equal(s.runs.run(run.id)!.turnsUsed, 0, where);
+    mend();
+    s.beta.state.preparing = null;
+    s.runs.resume(run.id);
+    assert.equal((await s.send(s.R1, to, "the only turn")).state, "queued", where);
+    damage(tree.pointer, () => null);
+    const past = await s.send(s.R1, to, "no turn left, and the file is gone");
+    assert.deepEqual([past.state, past.reason], ["denied", TEAM_REFUSALS.unplaced], where);
+    assert.equal(s.beta.dispatched.length, 1, where);
+    // The project around it counts nothing for it either.
+    if (around) assert.equal(s.runs.openRun(around)!.turnsUsed, 0, where);
+    // With that run over, it is part of what is around it.
+    s.runs.stop(run.id);
+    if (around) s.runs.stop(s.runs.openRun(around)!.id);
+    assert.equal((await s.send(s.R1, to, "no run")).state, "queued", where);
+  }
+});
+
+test("a repository whose .git folder is gone is still held by its run, in its checkout and in its worktrees", async () => {
+  const s = besideARun();
+  const deep = folder(join(`busy-${linkedRepos}`, "repo", "src"));
+  s.beta.sessions.z3 = deep;
+  const run = await s.startedThere(5);
+  s.runs.pause(run.id);
+  for (const f of [s.busy, deep, s.tree.folder]) assert.equal(s.projects.place(f)?.project?.id, s.busy, "messaging remembers it");
+  renameSync(join(s.busy, ".git"), join(s.busy, ".git-away"));
+  assert.deepEqual([s.projects.projectNow(deep), s.projects.projectNow(s.tree.folder)], [null, undefined]);
+  for (const to of ["z2", "z3"]) {
+    const held = await s.send(s.Z1, { agent: "beta", sessionId: to }, `past the pause? ${to}`);
+    assert.deepEqual([held.state, held.reason], ["denied", TEAM_REFUSALS.unplaced], to);
+  }
+  renameSync(join(s.busy, ".git-away"), join(s.busy, ".git"));
+  assert.equal((await s.send(s.Z1, { agent: "beta", sessionId: "z3" }, "there again")).reason, TEAM_REFUSALS.runPaused);
 });
 
 // ---- the review of 23 December (round 7): a held reply's text is deleted on time ----

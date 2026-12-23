@@ -30,6 +30,7 @@ import type { Db } from "./db.ts";
 import type { DeliveryRequest, Limiter, LimitRefusal } from "./messaging/limiters.ts";
 import { AuditLog } from "./messaging/audit.ts";
 import { within } from "./messaging/projects.ts";
+import { type DesignationRow, grantedActions } from "./working-claims.ts";
 import { ClaimError } from "./working-errors.ts";
 
 /** The most turns a run's limit can be set to. A bound on the setting, not a default. */
@@ -95,15 +96,6 @@ interface RunTaskRow {
   needs_owner: string;
 }
 
-interface LeaderRow {
-  id: string;
-  project: string;
-  session: string;
-  scope: string;
-  state: string;
-  actions: string;
-}
-
 export interface TeamRunEvent {
   run: string | null;
   action: string;
@@ -123,10 +115,14 @@ const taskOf = (r: RunTaskRow): TeamRunTask => ({
   needsOwner: (JSON.parse(r.needs_owner) as unknown[]).filter((x): x is NeedsOwnerReason => (NEEDS_OWNER_REASONS as readonly unknown[]).includes(x)),
 });
 
+/** The designation of this id when it is live and can lead a run; null for any other. */
+function leaderOf(db: Db, designation: string): DesignationRow | null {
+  const d = db.prepare("SELECT * FROM work_designations WHERE id = ? AND state = 'live'").get(designation) as DesignationRow | undefined;
+  return d && grantedActions(d)?.some((a) => LEADING_ACTIONS.includes(a)) ? d : null;
+}
+
 function runOf(db: Db, r: RunRow): TeamRun {
-  const leader = r.leader
-    ? (db.prepare("SELECT session FROM work_designations WHERE id = ? AND state = 'live'").get(r.leader) as { session: string } | undefined)
-    : undefined;
+  const leader = r.leader ? leaderOf(db, r.leader) : null;
   return {
     id: r.id,
     project: r.project,
@@ -436,10 +432,10 @@ export class TeamRuns {
       (d) => this.db.prepare("SELECT id, leader FROM team_runs WHERE leader = ? AND state <> 'ended'").all(d) as Array<{ id: string; leader: string }>,
     );
     return (by, at) => {
-      const next = this.db.prepare("SELECT * FROM work_designations WHERE id = ? AND state = 'live'").get(by) as LeaderRow | undefined;
+      const next = leaderOf(this.db, by);
       for (const run of led) {
         const r = this.db.prepare("SELECT * FROM team_runs WHERE id = ?").get(run.id) as unknown as RunRow;
-        if (!next || r.state === "ended" || r.leader !== null || next.project !== r.project || next.scope !== r.leader_scope || !leads(next)) continue;
+        if (!next || r.state === "ended" || r.leader !== null || next.project !== r.project || next.scope !== r.leader_scope) continue;
         this.db.prepare("UPDATE team_runs SET leader = ? WHERE id = ?").run(next.id, r.id);
         this.event(r.id, "set-leader", "owner", { from: run.leader, to: next.id, replaced: true }, at);
       }
@@ -577,10 +573,11 @@ export class TeamRuns {
    * hasn't ended, nothing is read past two rows, nothing is placed and nothing is written, wherever the recipient is.
    *
    * `projectOf` reads the recipient's project for this decision or this look. Undefined means it couldn't be read,
-   * which is never "no project" by itself. A run holds only its own project's sessions, so each open run's project
-   * is asked whether the recipient may be in it: its own folders and worktrees, and the folder of any turn counted
-   * there. If it may, the delivery can't be counted and is refused for now. If nothing ties it to any run's
-   * project, it is decided as if there were no run.
+   * which is never "no project" by itself, and a worktree whose .git file is gone reads as no project, or as part of
+   * the one around it. A run holds only its own project's sessions, so every other open run's project is asked whether
+   * the recipient may be in it: by its own folders and worktrees, and, when no project was found, by the folder of the
+   * last turn counted for it. If it may, the delivery can't be counted and is refused for now. If nothing ties it to
+   * another run's project, the one that was read decides.
    */
   private admit(request: Omit<DeliveryRequest, "to" | "toProject">, projectOf: () => string | null | undefined): { ok: true } | LimitRefusal {
     if (request.from.kind === "user") return { ok: true };
@@ -588,11 +585,9 @@ export class TeamRuns {
     const open = this.db.prepare("SELECT * FROM team_runs WHERE state <> 'ended'").all() as unknown as RunRow[];
     if (!open.length) return { ok: true };
     const project = projectOf();
-    if (project === undefined) {
-      const counted = this.lastCountedIn(request.toFolder?.());
-      const may = open.some((r) => r.project === counted || (request.mayBeIn?.(r.project) ?? true));
-      return may ? { ok: false, forNow: true, reason: TEAM_REFUSALS.unplaced } : { ok: true };
-    }
+    const counted = typeof project === "string" ? undefined : this.lastCountedIn(request.toFolder?.());
+    if (open.some((r) => r.project !== project && (r.project === counted || (request.mayBeIn?.(r.project) ?? project === undefined))))
+      return { ok: false, forNow: true, reason: TEAM_REFUSALS.unplaced };
     const run = open.find((r) => r.project === project);
     if (!run) return { ok: true };
     if (run.state === "paused") return { ok: false, forNow: true, reason: TEAM_REFUSALS.runPaused };
@@ -666,11 +661,9 @@ export class TeamRuns {
   }
 
   /** A live designation of this project that can lead a run, or a refusal. */
-  private leading(designation: unknown, project: string): LeaderRow {
-    const d =
-      typeof designation === "string" ? (this.db.prepare("SELECT * FROM work_designations WHERE id = ?").get(designation) as LeaderRow | undefined) : undefined;
-    if (!d || d.project !== project || d.state !== "live" || !leads(d))
-      throw new ClaimError("run-leader", "Choose a session that is designated as leader in this project now.");
+  private leading(designation: unknown, project: string): DesignationRow {
+    const d = typeof designation === "string" ? leaderOf(this.db, designation) : null;
+    if (!d || d.project !== project) throw new ClaimError("run-leader", "Choose a session that is designated as leader in this project now.");
     return d;
   }
 
@@ -712,8 +705,6 @@ export class TeamRuns {
     return out;
   }
 }
-
-const leads = (d: { actions: string }) => (JSON.parse(d.actions) as unknown[]).some((a) => LEADING_ACTIONS.includes(a as string));
 
 // ---- before a wake-up (milestone 6 calls this) ----
 
