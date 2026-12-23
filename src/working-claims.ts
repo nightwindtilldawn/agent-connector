@@ -69,7 +69,7 @@ import {
 } from "./api-types.ts";
 import { type LeaderRunView, NO_PLAN_REQUEST, type PlanCaller, type PlanRequestArgs, type PlanReviewReadings } from "./team-plans.ts";
 import { approvedRunTaskOf } from "./team-runs.ts";
-import { type ReviewerStop, TEAM_RULE, type TeamCauses, TeamWork, type TurnLogs } from "./team-work.ts";
+import { type FoldersLooked, type ReviewerStop, TEAM_RULE, type TeamCauses, type TeamFolders, TeamWork, type TurnLogs } from "./team-work.ts";
 import { lastEndedTurn, lastTurn } from "./turn-records.ts";
 import { ClaimError } from "./working-errors.ts";
 import { waitingLoops } from "./working-loops.ts";
@@ -185,6 +185,8 @@ export interface ClaimDeps {
     completed?: (task: string, from: number, at: number) => unknown;
     causes?: TeamCauses;
     logs?: () => TurnLogs | undefined;
+    /** The folders of the sessions that hold runs' tasks (src/team-baselines.ts). Without it none is looked at, so a task held in a known folder never completes by the rule. */
+    folders?: TeamFolders;
     /** Whether an agent's sessions are given a tool, by the dispatcher's own check: a task isn't offered to one that couldn't accept. */
     offered?: (agent: string, tool: string) => unknown;
     failed?: (error: unknown) => void;
@@ -506,6 +508,8 @@ function grantedActions(d: DesignationRow): string[] | null {
 }
 /** How many times one attempt to complete by the project's rule starts over because a log changed while it read. */
 const COMPLETION_TRIES = 3;
+/** How often the folders of a task that already needs its owner are looked at again, to show what else changed. */
+const MARKED_LOOK_MS = 10 * 60_000;
 const UNREADABLE_GRANT = "This designation can't be used as it is recorded. Ask the owner to designate this session again.";
 
 /** A report's check, with its refusal as this module's: recorded and charged like any other refused write. */
@@ -694,6 +698,7 @@ export class WorkClaims {
       projectOf: deps.projectOf,
       ready: (task) => this.ready(task),
       covers: (task) => this.covers(task),
+      idle: (task) => !this.scopeWork(task).length,
       offers: this.offers,
       reviews: this.reviews,
       reviewerStop: (session, task) => this.reviewerStop(session, task),
@@ -2397,11 +2402,16 @@ export class WorkClaims {
   /**
    * Reads how the sessions that runs' waiting tasks name are listed now, and any others named here, so that the next
    * decision can offer in its own transaction. A caller needn't: an offer held back for want of a reading is made in
-   * a transaction of its own right after.
+   * a transaction of its own right after. The folders of those a task would be offered to are looked at too, so what
+   * changed there before the offer isn't taken for the task's.
    */
-  readWaiting(also: readonly string[] = []): Promise<void> {
-    return this.team.observe([...this.team.waitingAgents(), ...also], this.clock);
+  async readWaiting(also: readonly string[] = []): Promise<void> {
+    await this.team.observe([...this.team.waitingAgents(), ...also], this.clock);
+    await this.deps.teamWork?.folders?.beforeOffer([...new Set([...this.team.offeredNext(), ...also])]);
   }
+
+  /** When the folders of each task that needs its owner were last looked at. */
+  private readonly markedLooks = new Map<string, number>();
 
   private async offerWaiting() {
     await this.readWaiting();
@@ -2412,26 +2422,64 @@ export class WorkClaims {
   /**
    * One attempt for each proposal of a run's task that a review has approved, to complete it by the project's rule
    * (docs/adr/0007-team-coordination-loop.md, "Completing"). An attempt reads the log of every session that held the
-   * task to its end, and then ends in one step nothing else can run inside: it looks at each of those logs again, and
-   * decides with every condition read in that transaction. If a log changed since it was read, the attempt is
-   * abandoned and a new one starts, a few times; the next housekeeping pass tries again.
+   * task to its end and looks at the folders they worked in, and then ends in one step nothing else can run inside: it
+   * looks at each of those logs again, and decides with every condition read in that transaction. If a log changed
+   * since it was read, the attempt is abandoned and a new one starts, a few times; the next housekeeping pass tries
+   * again. What can't be read counts as unread and the step is taken all the same, so the time a proposal may wait
+   * runs out whatever fails. And one proposal's failure stops no other.
    */
   private async completeApproved() {
     for (const { proposal, task } of this.team.attemptable()) {
-      for (let tries = 0; tries < COMPLETION_TRIES; tries++) {
-        const logs = this.deps.teamWork?.logs?.();
-        await logs?.refresh(this.team.covered(task));
-        // For the tasks that wait for this one: their offers are made in the transaction that completes it.
-        await this.readWaiting();
-        const at = this.clock();
-        // From this look to the commit nothing else runs, and only what it answers says a log is read to its end.
-        const read = logs?.look(this.team.covered(task)) ?? new Set<string>();
-        const attempt = this.tx(() => {
-          this.settleDue(at);
-          return this.team.complete(proposal, { read }, at);
-        });
-        if (attempt.state !== "waiting" || attempt.why !== "history") break;
+      try {
+        for (let tries = 0; tries < COMPLETION_TRIES && (await this.attempt(proposal, task)); tries++);
+      } catch (error) {
+        this.deps.teamWork?.failed?.(error);
       }
+    }
+  }
+
+  /** One attempt. True when a log changed under it, so that another may do better right away. */
+  private async attempt(proposal: string, task: string): Promise<boolean> {
+    const { folders, ...work } = this.deps.teamWork ?? {};
+    const logs = work.logs?.();
+    const done = async (read: () => Promise<unknown> | undefined) => {
+      try {
+        await read();
+        return true;
+      } catch (error) {
+        work.failed?.(error);
+        return false;
+      }
+    };
+    const refreshed = await done(() => logs?.refresh(this.team.covered(task)));
+    // The owner of a marked task is asked already: its folders are looked at again now and then, not at every turn's end.
+    const since = this.clock() - (this.markedLooks.get(task) ?? Number.NEGATIVE_INFINITY);
+    let looked: FoldersLooked = { seen: new Set(), never: new Set() };
+    if (!this.team.marked(task)) this.markedLooks.delete(task);
+    if (!this.markedLooks.has(task) || since < 0 || since >= MARKED_LOOK_MS) {
+      if (this.team.marked(task)) this.markedLooks.set(task, this.clock());
+      await done(async () => {
+        looked = (await folders?.lookAt(task)) ?? looked;
+      });
+    }
+    // For the tasks that wait for this one: their offers are made in the transaction that completes it.
+    await this.readWaiting(this.team.offeredNext(task));
+    const at = this.clock();
+    // From this look to the commit nothing else runs, and only what it answers says a log is read to its end.
+    const read = refreshed ? this.look(logs, task) : new Set<string>();
+    const attempt = this.tx(() => {
+      this.settleDue(at);
+      return this.team.complete(proposal, { read, folders: looked }, at);
+    });
+    return refreshed && attempt.state === "waiting" && attempt.why === "history";
+  }
+
+  private look(logs: TurnLogs | undefined, task: string): ReadonlySet<string> {
+    try {
+      return logs?.look(this.team.covered(task)) ?? new Set();
+    } catch (error) {
+      this.deps.teamWork?.failed?.(error);
+      return new Set();
     }
   }
 

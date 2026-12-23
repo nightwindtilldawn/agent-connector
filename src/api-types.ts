@@ -1620,7 +1620,10 @@ export interface TeamRunTask {
  * attributed to the turn. `no-turns`: a session held the task and no turn of it is recorded. `records-gone`: a turn
  * recorded while a session held the task was removed since, so what it changed can't be known. `clock-set-back`: the
  * computer's clock went back while a session held it, so a turn of that time may have no record. `log-unread`: a
- * session's log couldn't be read to its end in the time a review may stay open.
+ * session's log couldn't be read to its end in the time a review may stay open. `no-record`: a session's log shows
+ * work, or a turn, that no turn record holds. `folder-gap`: what changed in the folder between two looks can't be told.
+ * `folder-unread`: a folder of its sessions couldn't be looked at when the task was to be completed.
+ * `session`: whose turn alone it was. Null when it can't be said to be one's: someone working in this folder.
  */
 export interface TeamFinding {
   reason: "sensitive-change" | "unassessed" | "disagreement";
@@ -1634,6 +1637,9 @@ export interface TeamFinding {
     | "records-gone"
     | "clock-set-back"
     | "log-unread"
+    | "no-record"
+    | "folder-gap"
+    | "folder-unread"
     | "changes-twice";
   session: string | null;
   files: Array<{ path: string; status: string; concern: string | null }>;
@@ -1671,11 +1677,21 @@ export interface TeamTaskView {
   /** It waits for its named session to have room, or to become Ready: it will be offered without anyone acting. */
   queued: boolean;
   /**
+   * What it waits for that needs nobody: a dependency (`dependency-not-done`), its session's `room`, a word on whether
+   * its session is there (`session-unread`), or with an approved proposal what the rule's completion waits for:
+   * `turn-open`, `changes-pending`, a log (`history`) or a `folder` still to be read, or `completion` before the first
+   * attempt. Null otherwise.
+   */
+  waits: string | null;
+  /**
    * Why the owner is shown it, when something stopped: its offer or claim ended (`offer-declined`, `offer-expired`,
    * `claim-released`, ...), it couldn't be offered (`unassignable`), nobody is acting on it (`stalled`), its named
    * reviewer's verdict doesn't count in this project (`advisory-review`), its proposal waits for its named reviewer,
    * which can't take it (`reviewer-cannot-review`, with why in `last`: `access-revoked`, `needs-role`, `not-separate`,
-   * `separation-unknown` or `scope-unavailable`), its proposal is approved and the rule can
+   * `separation-unknown` or `scope-unavailable`), it names no reviewer, so nobody is asked (`no-reviewer`), its part of
+   * the project is suspended or can't be verified (`scope-unavailable`), whether its session is there can't be told
+   * (`session-unread`), its completion waits longer than a review may stay open (`completion-waiting`, with what for in
+   * `last`), its proposal is approved and the rule can
    * never complete it (`rule-cannot-complete`, with why in `last`), or it was completed and a turn that began before
    * that was recorded afterwards (`late-change`). Or something the owner did keeps the run from going on or ending: an
    * edit they haven't approved (`task-edited`), or the task set aside (`task-moved`, `task-cancelled`, `task-blocked`,
@@ -1698,7 +1714,12 @@ export interface TeamTaskView {
     reported: { status: "met"; evidence: TaskEvidence[]; note: string | null } | { status: "not-applicable"; reason: string; note: string | null } | null;
     findings: Array<{ reviewer: string; verdict: string; counts: boolean; blocking: boolean; text: string }>;
   }>;
-  reviews: Array<{ id: string; reviewer: string; verdict: string; counts: boolean; at: number }>;
+  /**
+   * The verdicts on its waiting proposal, and which decision each counts for. `counts`: completion by the project's
+   * rule, which reads the reviewer the task names now. `countsForOwner`: the owner's own confirmation where that needs
+   * a review, which reads any reviewer's, also one named before.
+   */
+  reviews: Array<{ id: string; reviewer: string; verdict: string; counts: boolean; countsForOwner: boolean; at: number }>;
   /** Set once the task is done: by the project's rule, or by the owner. */
   completed: { by: "rule" | "owner"; at: number } | null;
   /** Turns recorded after a completion by the rule that began before it, with the files each changed when measured. */
@@ -1706,7 +1727,7 @@ export interface TeamTaskView {
   /**
    * What the owner can do now: `approve-task`, `confirm`, `decline`, `end-claim`, `name-worker`, `release`,
    * `offer-again`, `name-reviewer`, `give-role` (designate the named reviewer for the task's part of the project),
-   * `clear-mark`, and for a task set aside `edit-task` (open it again, or put it back
+   * `clear-mark`, `delegate-task` (delegate it again to its part of the project), and for a task set aside `edit-task` (open it again, or put it back
    * in the project) and `stop-run`.
    */
   can: string[];

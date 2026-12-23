@@ -2611,6 +2611,38 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
         -- removed while still open is taken to have lasted. Written only while the run hasn't ended: nothing is
         -- completed by the rule after that. A turn below zero is no record: see team_clock_back_read.
         CREATE TABLE team_hold_gaps (hold TEXT NOT NULL, turn INTEGER NOT NULL, PRIMARY KEY (hold, turn)) WITHOUT ROWID;
+        -- The folders those sessions worked in meanwhile, as the ledger knew them: the engine notes the one a session is
+        -- in as its claim or offer begins, and each one it goes to is noted as the ledger learns of it. Whatever changes
+        -- in one of them that always needs the owner is theirs to decide for the task, whoever changed it. 'closed': the folder was looked at
+        -- after the claim or the offer ended, so nothing that changes from then on is about it.
+        CREATE TABLE team_hold_folders (
+          hold TEXT NOT NULL, folder TEXT NOT NULL, closed INTEGER NOT NULL DEFAULT 0 CHECK (closed IN (0, 1)), PRIMARY KEY (hold, folder)
+        ) WITHOUT ROWID;
+        CREATE INDEX team_hold_folders_open ON team_hold_folders(hold) WHERE closed = 0;
+        CREATE TRIGGER team_holds_moved AFTER UPDATE OF cwd ON sessions WHEN NEW.cwd IS NOT NULL AND NEW.cwd IS NOT OLD.cwd BEGIN
+          INSERT OR IGNORE INTO team_hold_folders(hold, folder)
+            SELECT h.hold, NEW.cwd FROM team_holds h JOIN team_run_tasks rt ON rt.task = h.task JOIN team_runs r ON r.id = rt.run AND r.state <> 'ended'
+            WHERE h.session = NEW.key AND h.ended IS NULL;
+        END;
+        -- The last look at each folder (src/team-baselines.ts), so that what changed between it and the next one is known
+        -- also when the engine stopped in between: the state in the snapshot store, and the size and the time of each
+        -- watched file that state leaves out. No file's content. 'logs': how long each log of the folder's sessions was
+        -- when the look was finished. What is read beyond that was written later, whatever any clock says.
+        CREATE TABLE team_folder_looks (
+          folder TEXT PRIMARY KEY, tree TEXT NOT NULL, left_out TEXT NOT NULL CHECK (json_type(left_out) = 'object'),
+          logs TEXT NOT NULL CHECK (json_type(logs) = 'object'), at INTEGER NOT NULL
+        ) WITHOUT ROWID;
+        -- What no turn that is assessed for the task accounts for, while the task was offered or held. 'folder': between
+        -- two looks at a folder of its sessions, 'files' changed that always need the owner, or null when that couldn't
+        -- be told; 'session' is whose turn alone it was made in, if one's. 'mark': the log of 'session' told of a turn
+        -- that has no record.
+        CREATE TABLE team_task_strays (
+          id INTEGER PRIMARY KEY, task TEXT NOT NULL, kind TEXT NOT NULL CHECK (kind IN ('folder', 'mark')), session TEXT,
+          files TEXT CHECK (files IS NULL OR json_type(files) = 'array'), at INTEGER NOT NULL
+        );
+        CREATE INDEX team_task_strays_task ON team_task_strays(task);
+        CREATE TRIGGER team_task_strays_fixed BEFORE UPDATE ON team_task_strays BEGIN SELECT RAISE(ABORT, 'What no turn accounts for stays noted.'); END;
+        CREATE TRIGGER team_task_strays_kept BEFORE DELETE ON team_task_strays BEGIN SELECT RAISE(ABORT, 'What no turn accounts for stays noted.'); END;
         CREATE TRIGGER team_holds_claim AFTER INSERT ON work_claims WHEN NEW.state = 'active'
           AND EXISTS (SELECT 1 FROM team_run_tasks rt JOIN team_runs r ON r.id = rt.run AND r.state <> 'ended' WHERE rt.task = NEW.task) BEGIN
           INSERT OR IGNORE INTO team_hold_marks(hold, after, during)
