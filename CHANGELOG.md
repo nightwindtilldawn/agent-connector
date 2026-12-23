@@ -18,7 +18,7 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Added
 
-- **Everyday Grok Build setup.** `experiments/grok-acp/grok-setup.mjs` prepares Grok Build sessions for the owner's own Windows account: a sign-in folder and workspace apart from the ordinary Grok CLI's, the private sign-in, the model list, and a review in which the owner types a decision for each session type. It selects no release, trusts nothing and changes no billing setting. `test/grok-setup.test.ts` rehearses it with an invented sign-in. See [after the first exchange](experiments/grok-acp/after-first-exchange.md#everyday-setup-on-the-owners-account).
+- **Everyday Grok Build setup.** `experiments/grok-acp/grok-setup.mjs` prepares Grok Build sessions for the owner's own Windows account: a sign-in folder and workspace apart from the ordinary Grok CLI's, the private sign-in, the model list, and a review in which the owner types a decision for each session type. It selects no release, trusts nothing and changes no billing setting. Each operation is recorded with the offline check it rests on and the words "not run on this setup"; the supervised exchange is cited as history only. `test/grok-setup.test.ts` rehearses it with an invented sign-in. See [after the first exchange](experiments/grok-acp/after-first-exchange.md#everyday-setup-on-the-owners-account).
 - A review helper for the first supervised Grok trial, `experiments/grok-acp/review-trial.mjs`, and the
   trial folder's start script as a template. The helper shows the sign-in's account without any token,
   runs the build's own measurement, asks the reviewer for each of the five decisions and imports them

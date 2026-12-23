@@ -104,10 +104,16 @@ node experiments/grok-acp/grok-setup.mjs review
 | --- | --- |
 | `check` | Creates the sign-in folder and default workspace under `%LOCALAPPDATA%\AgentConnector\GrokSessions`, apart from the ordinary Grok CLI's, writes the reviewed settings once and verifies the configured client build. |
 | `login` | The owner's private sign-in with that client. Only a fixed list of environment names is passed on. |
-| `models` | Lists the models the signed-in account offers, with the environment a session gets. |
+| `models` | Lists the models the signed-in account offers, with the environment a session gets and a temporary folder of its own. |
 | `review` | With Agent Connector closed, measures the setup and records the owner's decision for each session type. Name types to limit it, and `--workspace <folder>` to review another workspace. |
 
-**A person types the review.** Piped input is refused, and each session type needs a typed `pass` and a final `RECORD`. The tool shows the account, route and expiry of the sign-in and nothing else of it. It states that no session of these types has run on the setup, and records that in the evidence text with the reference to the supervised exchange. It selects no release, trusts nothing and changes no billing setting.
+**A person types the review.** Piped input is refused. Each session type needs a typed `pass`, collaboration also a typed `peers` for turns that approved agents start, and the sitting a final `RECORD`. The tool shows the account, route and expiry of the sign-in and nothing else of it. It selects no release, trusts nothing and changes no billing setting.
+
+**What is recorded says what it rests on.** Each operation gets its own text: the offline check that covers it, and the words "not run on this setup" with the model. Billing records the owner's acceptance of charges and resends and that no charge was seen. The supervised exchange is cited as history only, with its own Windows account and model. The tool prints every text before asking.
+
+**While a review of the same setup is current, the product accepts further decisions only under its expiry.** The tool finds that review before asking anything and uses its expiry. With under 15 minutes left it stops and says when to run again.
+
+**An import that ends with an error can still have recorded its decisions.** The tool then stops, names the report in question and what was not attempted, and leaves `review-unreconciled.json`. The next review refuses to start until the owner has checked Settings and passes `--reconciled`.
 
 **One release per client, sign-in folder, workspace, model and account.** Another model or workspace is another review. A review lasts just under 30 days, the limit for a conversation review. A sitting within that time adds a skipped type under the same expiry. Restarting the app clears the selection in Settings.
 
@@ -123,4 +129,4 @@ Each step is the owner's, in the app, after `review` and a restart:
 
 What to try first, one type per session: two or three messages in an owner conversation with **Stop** during one of them. In coding, ask for a change to an existing file in the workspace and decide the card. In collaboration, have one approved agent send one message and check its reply arrives. Anything the client does outside these contracts closes the session. Record what happened in this file.
 
-[`test/grok-setup.test.ts`](../../test/grok-setup.test.ts) rehearses the review with an invented sign-in and a stand-in client. The rehearsal switch works only with that invented account.
+[`test/grok-setup.test.ts`](../../test/grok-setup.test.ts) rehearses the review with an invented sign-in and a stand-in client. The rehearsal switch works only with that invented account, never starts the client, and labels what it records as a rehearsal.

@@ -1,26 +1,38 @@
 // The everyday setup tool (experiments/grok-acp/grok-setup.mjs), rehearsed with an invented sign-in,
 // an unexecutable stand-in client and piped answers. Nothing is started and no real sign-in is read.
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
+import { setTimeout as wait } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import { makeScratch } from "../experiments/grok-acp/client-scratch.mjs";
 import { openDb } from "../src/db.ts";
-import { conversationMaxAge, releaseQualified, trialMaxAge } from "../src/grok-native-policy.ts";
+import { conversationMaxAge, releaseQualified, trialConfig, trialMaxAge } from "../src/grok-native-policy.ts";
 import { catalogAt, catalogPath, enabledConversations, nativeReleases } from "../src/native-releases.ts";
 import { Registry } from "../src/registry/registry.ts";
 
-const windows = { skip: process.platform !== "win32", timeout: 120_000 };
+const windows = { skip: process.platform !== "win32", timeout: 180_000 };
 const tool = fileURLToPath(new URL("../experiments/grok-acp/grok-setup.mjs", import.meta.url));
+const qualification = fileURLToPath(new URL("../src/native-qualification.ts", import.meta.url));
+// tenant, own account, model: the answers every review starts with. A rehearsal asks for no name.
+const start = ["", "yes", ""];
 
 function setup(t: TestContext, account = "auth0|user_SYNTHETIC") {
   // The tool accepts folders only at their real path, and a runner's temporary folder can be a short alias.
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), "grok-setup-")));
-  t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
   const data = join(root, "data");
-  const profile = join(root, "local", "AgentConnector", "GrokSessions", "home", ".grok");
+  const sessions = join(root, "local", "AgentConnector", "GrokSessions");
+  const profile = join(sessions, "home", ".grok");
+  t.after(() => {
+    try {
+      chmodSync(catalogPath(data), 0o666);
+    } catch {}
+    rmSync(root, { recursive: true, force: true, maxRetries: 5 });
+  });
   mkdirSync(data);
   mkdirSync(profile, { recursive: true });
   openDb(join(data, "ledger.db")).close();
@@ -63,19 +75,29 @@ function setup(t: TestContext, account = "auth0|user_SYNTHETIC") {
       db.close();
     }
   };
-  return { root, data, run, qualified };
+  const reports = () => {
+    const folder = join(sessions, "reviews");
+    const found: Record<string, any>[] = [];
+    for (const sitting of existsSync(folder) ? readdirSync(folder) : [])
+      for (const file of readdirSync(join(folder, sitting)))
+        if (file.startsWith("reviewed-")) found.push(JSON.parse(readFileSync(join(folder, sitting, file), "utf8")));
+    return found;
+  };
+  return { root, data, sessions, client, env, run, qualified, reports };
 }
+const none = { releases: [], offered: [], modes: [] };
 
 test("the setup tool records the session types a person passes, and only those", windows, (t) => {
   const f = setup(t);
   const check = f.run(["check"]);
   assert.equal(check.status, 0, check.stderr);
   assert.match(check.stdout, /Sign-in: .*\(signed in\)/);
+  assert.match(check.stdout, /REHEARSAL stand-in, never started/);
   assert.match(check.stdout, /Agent Connector is closed/);
   assert.deepEqual(f.qualified().modes, []);
 
-  // tenant, own account, model, reviewer, then owner: pass, coding: skip, collaboration: pass, RECORD.
-  const review = f.run(["review"], ["", "yes", "", "Rehearsal", "pass", "skip", "pass", "RECORD"]);
+  // owner: pass, coding: skip, collaboration: pass and the separate acceptance of agent-started turns, RECORD.
+  const review = f.run(["review"], [...start, "pass", "skip", "pass", "peers", "RECORD"]);
   assert.equal(review.status, 0, review.stdout + review.stderr);
   assert.match(review.stdout, /owner: recorded/);
   assert.match(review.stdout, /collaboration: recorded/);
@@ -92,37 +114,184 @@ test("the setup tool records the session types a person passes, and only those",
   assert.deepEqual(first.offered, ["owner", "collaboration"]);
 
   // A later sitting adds the skipped type under the current review's expiry.
-  const later = f.run(["review", "coding"], ["", "yes", "", "Rehearsal", "pass", "RECORD"]);
+  const later = f.run(["review", "coding"], [...start, "pass", "RECORD"]);
   assert.equal(later.status, 0, later.stdout + later.stderr);
   assert.match(later.stdout, /the current review's time/);
   const second = f.qualified();
   assert.deepEqual(second.modes, ["owner", "coding", "collaboration"]);
   assert.equal(second.releases[0].expires, first.releases[0].expires);
   assert.deepEqual(second.offered, ["owner", "coding", "collaboration"]);
-  assert.equal(readdirSync(join(f.root, "local", "AgentConnector", "GrokSessions", "reviews")).length, 2);
+});
+
+test("what the setup tool records says what supports each operation and what has not been run", windows, (t) => {
+  const f = setup(t);
+  // A model the supervised exchange never used.
+  const review = f.run(["review"], ["", "yes", "grok-test-model", "pass", "pass", "pass", "peers", "RECORD"]);
+  assert.equal(review.status, 0, review.stdout + review.stderr);
+  assert.match(review.stdout, /No exchange has been made with grok-test-model\./);
+  assert.match(review.stdout, /TO BE RECORDED AS A REHEARSAL/);
+  const reports = f.reports();
+  assert.deepEqual(reports.map((r) => r.mode).sort(), ["coding", "collaboration", "owner"]);
+  for (const report of reports) {
+    // The reference to the earlier exchange is history: it names its own model and account, never this setup's.
+    assert.match(report.firstExchange, /^History only: .*another Windows account.*grok-4\.7/);
+    assert.equal(report.firstExchange.includes("grok-test-model"), false);
+    // Piped input is a rehearsal and is never recorded as a person's decision.
+    assert.equal(report.reviewer, "rehearsal");
+    const ops = Object.keys(report.results);
+    assert.equal(ops.includes("collaboration"), report.mode === "collaboration");
+    const texts = ops.map((op) => report.results[op].evidence as string);
+    assert.equal(new Set(texts).size, texts.length, "each operation has its own evidence");
+    for (const text of texts) {
+      assert.match(text, /^REHEARSAL \d{4}-\d\d-\d\d, no owner decision\. /);
+      assert.equal(text.includes("Owner in person"), false);
+      assert.ok(text.length <= 200);
+      assert.ok(text.includes("this setup (grok-test-model)."), text);
+    }
+    assert.match(report.results.billing.evidence, /Accepts Provider Managed charges per turn and a resend after a dropped connection\. No charge seen/);
+    for (const op of ops.filter((name) => name !== "billing")) assert.match(report.results[op].evidence, /Offline: .+\. Not run on this setup/);
+    if (report.mode === "collaboration") assert.match(report.results.collaboration.evidence, /Accepts agent-started paid turns\. Offline: Workbench peer test/);
+  }
+  // Agent-started turns need their own typed acceptance: without it collaboration is not recorded.
+  const g = setup(t);
+  const declined = g.run(["review", "collaboration"], [...start, "pass", "no", "RECORD"]);
+  assert.equal(declined.status, 1);
+  assert.match(declined.stdout, /Collaboration is skipped/);
+  assert.deepEqual(g.qualified(), none);
 });
 
 test("the setup tool records nothing without the typed confirmations", windows, (t) => {
   const f = setup(t);
   for (const answers of [
     ["", "no"],
-    ["", "yes", "", "Rehearsal", "skip", "skip", "skip"],
-    ["", "yes", "", "Rehearsal", "pass", "pass", "pass", "record"],
-    ["", "yes", "", "Rehearsal", "pass", "stop"],
+    [...start, "skip", "skip", "skip"],
+    [...start, "pass", "pass", "pass", "peers", "record"],
+    [...start, "pass", "stop"],
     ["", "yes", "grok-auto"],
   ]) {
     const review = f.run(["review"], answers);
     assert.equal(review.status, 1, answers.join(","));
     assert.equal(review.stdout.includes(": recorded"), false);
   }
-  // A person is required outside a rehearsal, and a rehearsal never accepts another account.
-  assert.match(
-    f.run(["review"], ["", "yes"], { AC_GROK_SETUP_REHEARSAL: "0", AGENT_CONNECTOR_GROK_ACP_EXE: join(f.root, "missing.exe") }).stderr,
-    /missing or is not build/,
-  );
+  // Outside a rehearsal the client must be the verified build, and a rehearsal never accepts another account.
+  assert.match(f.run(["check"], [], { AC_GROK_SETUP_REHEARSAL: "0" }).stderr, /missing or is not build/);
   const other = setup(t, "auth0|user_OTHER");
-  assert.match(other.run(["review"], ["", "yes", "", "Rehearsal", "pass", "pass", "pass", "RECORD"]).stderr, /only with the invented account/);
+  assert.match(other.run(["review"], [...start, "pass", "pass", "pass", "peers", "RECORD"]).stderr, /only with the invented account/);
   assert.match(f.run(["review", "shell"], []).stderr, /unknown session type/);
-  assert.deepEqual(f.qualified(), { releases: [], offered: [], modes: [] });
-  assert.deepEqual(other.qualified(), { releases: [], offered: [], modes: [] });
+  assert.deepEqual(f.qualified(), none);
+  assert.deepEqual(other.qualified(), none);
+});
+
+test("a rehearsal never starts the client, and a command's temporary folder is its own", windows, async (t) => {
+  const f = setup(t);
+  for (const command of ["login", "models"]) {
+    const refused = f.run([command]);
+    assert.equal(refused.status, 1);
+    assert.match(refused.stderr, /a rehearsal never starts the client/);
+    assert.equal(refused.stdout, "");
+    // An unverified client is refused outside a rehearsal as well.
+    assert.match(f.run([command], [], { AC_GROK_SETUP_REHEARSAL: "0" }).stderr, /missing or is not build/);
+  }
+
+  // A folder left by something else under the old fixed name is never removed.
+  const old = join(f.sessions, "client-scratch");
+  mkdirSync(old, { recursive: true });
+  writeFileSync(join(old, "kept.txt"), "x");
+  const one = makeScratch(f.sessions);
+  const two = makeScratch(f.sessions);
+  assert.notEqual(one.path, two.path);
+  assert.ok(one.path.startsWith(join(f.sessions, "client-scratch-")));
+  writeFileSync(join(one.path, "temporary.txt"), "x");
+  assert.equal(one.remove(), true);
+  assert.equal(existsSync(one.path), false);
+  assert.equal(existsSync(two.path), true);
+  assert.equal(readFileSync(join(old, "kept.txt"), "utf8"), "x");
+  // A folder that cannot be removed is reported, not hidden: here another process still works in it.
+  const holder = spawn(process.execPath, ["-e", "process.stdout.write('ready'); setTimeout(() => {}, 60000)"], {
+    cwd: two.path,
+    stdio: ["ignore", "pipe", "ignore"],
+  });
+  try {
+    await new Promise((resolve) => holder.stdout.once("data", resolve));
+    assert.equal(two.remove(), false);
+    assert.equal(existsSync(two.path), true);
+  } finally {
+    holder.kill();
+    await new Promise((resolve) => holder.once("exit", resolve));
+  }
+  await wait(200);
+  assert.equal(two.remove(), true);
+});
+
+test("a review that is about to end stops the tool before any decision is asked for", windows, (t) => {
+  const f = setup(t);
+  // The folders and settings exist once the tool has run.
+  assert.equal(f.run(["check"]).status, 0);
+  assert.equal(readFileSync(join(f.sessions, "home", ".grok", "config.toml"), "utf8"), trialConfig);
+  // An owner review of exactly this setup with five minutes left, recorded through the product's importer.
+  const product = (...args: string[]) => spawnSync(process.execPath, [qualification, ...args], { encoding: "utf8", env: f.env, windowsHide: true });
+  const candidate = join(f.root, "candidate.json");
+  writeFileSync(
+    candidate,
+    JSON.stringify({
+      installation: f.client,
+      home: join(f.sessions, "home"),
+      workspace: join(f.sessions, "workspace"),
+      version: "2.0.15",
+      build: createHash("sha256").update(readFileSync(f.client)).digest("hex"),
+      model: "grok-4.7",
+      account: "auth0|user_SYNTHETIC",
+      tenant: "personal",
+      expires: Date.now() + 300_000,
+    }),
+  );
+  const prepared = product("prepare", candidate, "owner");
+  assert.equal(prepared.status, 0, prepared.stderr);
+  const draft = JSON.parse(prepared.stdout);
+  const results = Object.fromEntries(Object.keys(draft.results).map((op) => [op, { passed: true, evidence: "synthetic-" + op }]));
+  const reviewed = join(f.root, "reviewed.json");
+  writeFileSync(reviewed, JSON.stringify({ ...draft, firstExchange: "synthetic", reviewer: "test", reviewedAt: Date.now() - 1000, results }));
+  const recorded = product("record", reviewed);
+  assert.equal(recorded.status, 0, recorded.stderr);
+  assert.deepEqual(f.qualified().modes, ["owner"]);
+
+  // Adding coding now would need a new expiry, which the importer refuses. The tool says so before asking for a decision.
+  const review = f.run(["review", "coding"], [...start, "pass", "RECORD"]);
+  assert.equal(review.status, 1);
+  assert.match(review.stderr, /the current review of this setup ends at .+Run this again after that time\. Nothing was recorded\./s);
+  assert.equal(review.stdout.includes("CODING"), false);
+  assert.equal(review.stdout.includes("Type pass"), false);
+  assert.deepEqual(f.qualified().modes, ["owner"]);
+  assert.deepEqual(f.reports(), []);
+});
+
+test("an import that ends with an error stops the rest and must be reconciled first", windows, (t) => {
+  const f = setup(t);
+  const first = f.run(["review", "owner"], [...start, "pass", "RECORD"]);
+  assert.equal(first.status, 0, first.stdout + first.stderr);
+  // The release list can no longer be replaced, so the next import fails after its decisions are in the Registry.
+  chmodSync(catalogPath(f.data), 0o444);
+  const review = f.run(["review", "coding", "collaboration"], [...start, "pass", "pass", "peers", "RECORD"]);
+  assert.equal(review.status, 2, review.stdout + review.stderr);
+  assert.match(review.stdout, /coding: THE IMPORT ENDED WITH AN ERROR\. Its decisions may or may not be recorded\./);
+  assert.match(review.stdout, /Recorded before it: none\. {3}Not attempted: collaboration\./);
+  assert.match(review.stdout, /Report in question: .*reviewed-coding\.json/);
+  assert.equal(review.stdout.includes("collaboration: recorded"), false);
+  // The case is real: coding's decisions were recorded although the command failed. Collaboration's were never sent.
+  assert.deepEqual(f.qualified().modes, ["owner", "coding"]);
+  const marker = JSON.parse(readFileSync(join(f.sessions, "review-unreconciled.json"), "utf8"));
+  assert.equal(marker.uncertain, "coding");
+  assert.deepEqual(marker.notAttempted, ["collaboration"]);
+  assert.match(f.run(["check"]).stdout, /an earlier review's import ended with an error/);
+
+  // The next review waits for the owner to check, then goes on with what is missing.
+  chmodSync(catalogPath(f.data), 0o666);
+  const blocked = f.run(["review", "collaboration"], [...start, "pass", "peers", "RECORD"]);
+  assert.equal(blocked.status, 1);
+  assert.match(blocked.stderr, /may or may not be recorded.*add --reconciled/s);
+  assert.deepEqual(f.qualified().modes, ["owner", "coding"]);
+  const resumed = f.run(["review", "collaboration", "--reconciled"], [...start, "pass", "peers", "RECORD"]);
+  assert.equal(resumed.status, 0, resumed.stdout + resumed.stderr);
+  assert.deepEqual(f.qualified().modes, ["owner", "coding", "collaboration"]);
+  assert.equal(existsSync(join(f.sessions, "review-unreconciled.json")), false);
 });
