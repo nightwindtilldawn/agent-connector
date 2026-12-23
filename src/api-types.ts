@@ -1695,8 +1695,8 @@ export interface TurnRecord {
   endedAt: number | null;
   /** Null while the turn is open. */
   ended: TurnEnding | null;
-  /** The session's active task claim when the turn ran, if it held one. */
-  claim: string | null;
+  /** Every task claim the session held active at any time during the turn, oldest first. Empty when it held none. */
+  claims: string[];
   /** The checkout's branch and commit when the turn ended, when they could be read. */
   branch: string | null;
   commit: string | null;
