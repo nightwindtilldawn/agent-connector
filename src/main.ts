@@ -153,7 +153,8 @@ const messenger = new Messenger(db, integrations, {
 });
 // Tool readiness (src/messaging/readiness.ts): what relays report at startup, joined when asked with the declared
 // tools, the live grants and the access record. It is shown to the owner, to a session about itself and to a
-// session the owner designated to offer work. Nothing reads it to allow or refuse a call.
+// session the owner designated to offer work. Nothing reads it to allow or refuse a call. A team wake-up waits for a
+// session whose client is known not to have listed the tools.
 const readiness = new Readiness();
 const readinessDeps: ReadinessDeps = {
   integrations,
@@ -244,6 +245,7 @@ const teamWakes = new TeamWakes(db, {
   projectOf,
   send: messenger.engineSender("team-wakes"),
   settings: (project) => workClaims.settings(project),
+  readiness: (sessions) => readinessOf(readinessDeps, sessions),
   onChange: () => engine.emit("change"),
 });
 teamWakes.reconcile();

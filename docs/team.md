@@ -208,22 +208,24 @@ A session can have work in more than one run. Its waiting wake-up then goes for 
 | `answered` | The recipient called `list_tasks` after its client was given the message, also while that handoff was still running. |
 | `unanswered` | It didn't within 30 minutes. Nothing is sent again for it. |
 | `uncertain` | It may or may not have arrived. It is never sent again, and it holds later wake-ups to that session until the session reads its tasks or the owner dismisses it. |
-| `refused` | It definitely didn't arrive. Its causes wait again: 1 minute before the run's next try to that session, doubling up to 30 minutes. A refusal at the handoff gives the turn back. One learned later doesn't. |
+| `refused` | It definitely didn't arrive. Its causes wait again: 1 minute before the run's next try to that session, doubling up to 30 minutes. The turn comes back, also when the client refuses the message after taking it. |
 | `cancelled` | Every cause went away before it was sent, or the run ended. |
 
-An engine that stops while a wake-up is `sending` records it as `uncertain` when it starts again.
+An engine that stops while a wake-up is `sending` records it as `uncertain` when it starts again, whatever the session read meanwhile: nothing can say any more whether the message had left before that read. The session's next read answers it.
 
 #### The last look
 
-Between the decision to send and the handoff, a delivery can wait for billing. Right before the handoff, with nothing awaited after it, everything that allowed the wake-up is read again:
+Between the decision to send and the handoff, a delivery can wait, for billing or for the client to start. After the last wait, everything that allowed the wake-up is read again:
 
 - agent messaging is on, and every guard still allows the message, including the recipient's access
 - the run hasn't ended, and Team and agents are on in its project
-- the session still takes part, its folder is still in the run's project, and it hasn't begun a turn
+- the session still takes part and hasn't begun a turn, and the folder it works in now is in the run's project
 - each cause still stands, and a leader's cause is still for the designation that leads the run
 - the run and all runs aren't paused, and the run's turn still fits
 
-A cause that went away leaves the wake-up, and the rest are sent. If anything else fails, or no cause is left, nothing is handed over: the wake-up is `refused`, never `uncertain`, and its turn comes back. The full look is for wake-ups. For an ordinary message only the pauses and the turn limit are looked at again there.
+A cause that went away leaves the wake-up, and the rest are sent. If anything else fails, or no cause is left, nothing is handed over: the wake-up is `refused`, never `uncertain`, and its turn comes back. A session that moved to another project is refused before the turn limit is asked, so a wake-up never uses another project's turn. The full look is for wake-ups. For an ordinary message only what "Pausing" lists is looked at again there.
+
+A read before the last look doesn't answer the wake-up: the session didn't have the message yet.
 
 #### Following the journal
 
@@ -241,7 +243,7 @@ An `answered`, `unanswered` or dismissed wake-up doesn't change any more. If its
 
 Before the send is decided, the engine asks the session's client whether it is in a turn and whether it is there. That takes time, so everything read from the ledger is read again inside the deciding transaction: the run, what is outstanding, the pauses, the limit, the session's open turn record, the machine's readings and each cause. A wake-up is sent only if a turn of its own run was reserved for it.
 
-The holds are checked in this order, and the first that applies is recorded:
+The holds are checked in this order, and the first that applies is recorded. The owner's page can show each one:
 
 | Hold | When |
 |---|---|
@@ -251,13 +253,32 @@ The holds are checked in this order, and the first that applies is recorded:
 | `turn-limit` | The run has used its turns |
 | `busy` | The session is in a turn. Its client says so, or its last turn record is open. |
 | `closed` | The session isn't there or isn't open. Agent Connector never opens or starts one. |
+| `not-ready` | The session's client is known not to have `list_tasks` (see below) |
 | `sessions-working`, `low-memory` | See "Before a wake-up" |
 | `billing` | Billing would refuse the provider's deliveries now |
 | `not-permitted` | The session's access is revoked, it isn't placed in the run's project, its integration can't call `list_tasks`, agent messaging is off, the last try was refused and its delay isn't over, or no cause left has a predicate |
 
-A send then goes through the messenger like any message: every guard except the one that identifies a requesting sender, every limiter (the run's turn and both pauses), the journal, and the delivery that the billing gate wraps. The sender is the engine itself. The messenger hands that sender out once, to this module, when the engine starts. A request that names the engine as its sender is refused.
+#### Whether the session has the tools
+
+A wake-up is no use to a session whose client hasn't loaded `list_tasks`. The engine asks what [tool readiness](mcp-readiness.md) knows about that session. The wake-up waits as `not-ready` when that is a definite no: its relay started but its client never finished connecting, the client hasn't listed the tools, or its list didn't have `list_tasks`.
+
+When it isn't known, the wake-up is sent:
+
+| Client | What can be known |
+|---|---|
+| Claude Code, managed Grok Build | One relay per session, so the answer is known soon after the session starts |
+| Codex | Its threads share a relay. Nothing is known about a thread until it calls a tool. |
+| Grok | Its relay sends no reports. Nothing is known until the session calls a tool. |
+
+It is also unknown for up to 30 seconds after the engine starts, after a client's reports stop, and when the list of tools changed since the client read it.
+
+#### Sending
+
+The wake-up then goes through the messenger like any message: every guard except the one that identifies a requesting sender, every limiter (the run's turn and both pauses), the journal, and the delivery that the billing gate wraps. The sender is the engine itself. The messenger hands that sender out once, to this module, when the engine starts. A request that names the engine as its sender is refused.
 
 A session's own `list_tasks` call answers what is outstanding to it, for any run, because the session is awake and reading. It settles only the causes its answer showed, and none that arose after the call began.
+
+In a project with Team off, or with agents Off, `list_tasks` writes nothing about wake-ups. What an ended run left is closed by the engine's own pass, or by a read once Team is on again.
 
 ### Routes
 

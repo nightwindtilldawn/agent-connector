@@ -32,6 +32,7 @@
 import { randomBytes } from "node:crypto";
 import {
   type AgentWriteMode,
+  type SessionReadiness,
   TEAM_DEFAULTS,
   type TeamMode,
   type TeamRun,
@@ -47,6 +48,7 @@ import type { AgentAccess } from "./messaging/access.ts";
 import type { AgentTool } from "./messaging/agent-tools.ts";
 import { type Integrations, toolAllowed } from "./messaging/integration.ts";
 import type { MessageState } from "./messaging/journal.ts";
+import type { ReadinessSubject } from "./messaging/readiness.ts";
 import type { EngineSender, EngineSendResult } from "./messaging/messenger.ts";
 import { freeMemoryMb, TEAM_REFUSALS, type TeamRuns, type WakeLimits, type WakeReadings, wakeHold } from "./team-runs.ts";
 import { lastTurn } from "./turn-records.ts";
@@ -106,6 +108,11 @@ export interface TeamWakesDeps {
   workingSessions?: () => number;
   /** Free memory now, in megabytes. Default: the operating system's own reading (src/team-runs.ts). */
   freeMemoryMb?: () => number;
+  /**
+   * What is known now about sessions' tools (readinessOf, src/messaging/readiness.ts). A session known not to have
+   * list_tasks isn't woken. Without this, or where it says "unknown", the wake-up goes.
+   */
+  readiness?: (sessions: ReadinessSubject[]) => Promise<Map<string, SessionReadiness>>;
   limits?: () => WakeLimits;
   unansweredMs?: number;
   clock?: () => number;
@@ -136,7 +143,6 @@ interface WakeRow {
   causes: string | null;
   created_at: number;
   sent_at: number | null;
-  read_at: number | null;
   settled_at: number | null;
   dismissed_at: number | null;
 }
@@ -173,8 +179,12 @@ export class TeamWakes {
   private readonly clock: () => number;
   private readonly predicates = new Map<WakeReason, Stands>();
   private readonly showing = new Map<WakeReason, Shows>();
-  /** Wake-ups this process is handing over now: their result is on its way. */
-  private readonly inFlight = new Set<string>();
+  /**
+   * Wake-ups this process is handing over now: their result is on its way. `read` is the recipient's latest read
+   * since the last look, so since nothing but the handoff itself was left. It is only kept here, until the result is
+   * recorded: an engine that stops can't tell the next one whether the message had left before the read.
+   */
+  private readonly inFlight = new Map<string, { read: number | null }>();
   /** Recipients a pass is deciding for now: a slow handoff to one session never holds up another's wake-up. */
   private readonly deciding = new Set<string>();
 
@@ -400,28 +410,35 @@ export class TeamWakes {
   // ---- the recipient's own read ----
 
   /**
-   * The recipient read its tasks. Whatever its answer showed, the session is awake and reading, so what was
-   * outstanding to it is answered, for whichever run it went; one still being handed over keeps the read for when the
-   * handoff answers. A wake-up that went for a cause that arose after `mark` (taken before the read) isn't answered.
+   * The recipient read its tasks, in a project with Team on: with it off, nothing here is read or written. Whatever
+   * its answer showed, the session is awake and reading, so what was outstanding to it is answered, for whichever run
+   * it went; for one still being handed over, the read is kept until the handoff answers. A wake-up that went for a
+   * cause that arose after `mark` (taken before the read) isn't answered.
    *
    * A cause is settled only if this very answer showed it, by its reason's `shows` predicate. The answer is for one
    * project, so it shows nothing of a run elsewhere. A cause that arose after `mark` keeps waiting. A waiting wake-up
    * left with no cause is cancelled.
    */
   seen(recipient: string, answer: Readonly<Record<string, unknown>>, mark: number, now = this.clock()): void {
-    if (mark <= 0) return;
+    const project = answer.project;
+    if (mark <= 0 || typeof project !== "string" || !this.on(project)) return;
     const changed = this.tx(() => {
-      let n = Number(
+      let n = 0;
+      const sending = this.db.prepare("SELECT * FROM team_wakes WHERE recipient = ? AND state = 'sending'").all(recipient) as unknown as WakeRow[];
+      for (const row of sending) {
+        const flight = this.inFlight.get(row.id);
+        // Its handoff is over and its result was lost: what the journal says of it is recorded first.
+        if (!flight) n += this.record(row, this.journal(row), now, null) ? 1 : 0;
+        else if (this.db.prepare(`SELECT 1 FROM team_wakes WHERE id = ? AND ${SINCE}`).get(row.id, mark)) flight.read = now;
+      }
+      n += Number(
         this.db
           .prepare(
             `UPDATE team_wakes SET state = 'answered', settled_at = ? WHERE recipient = ? AND (state = 'sent' OR (state = 'uncertain' AND dismissed_at IS NULL)) AND ${SINCE}`,
           )
           .run(now, recipient, mark).changes,
       );
-      n += Number(
-        this.db.prepare(`UPDATE team_wakes SET read_at = ? WHERE recipient = ? AND state = 'sending' AND ${SINCE}`).run(now, recipient, mark).changes,
-      );
-      const open = this.db.prepare("SELECT id FROM team_runs WHERE project = ? AND state <> 'ended'").all(answer.project as string) as Array<{ id: string }>;
+      const open = this.db.prepare("SELECT id FROM team_runs WHERE project = ? AND state <> 'ended'").all(project) as Array<{ id: string }>;
       for (const { id } of open) {
         const run = this.deps.runs.run(id);
         if (!run) continue;
@@ -440,6 +457,17 @@ export class TeamWakes {
       return n;
     });
     if (changed) this.deps.onChange?.();
+  }
+
+  /** Whether the project's Team setting, and agents there, are on now. */
+  private on(project: string): boolean {
+    const settings = this.deps.settings(project);
+    return settings.team !== "off" && settings.mode !== "off";
+  }
+
+  private journal(row: WakeRow): MessageState | null {
+    const message = this.db.prepare("SELECT state FROM agent_messages WHERE id = ?").get(row.message) as { state: MessageState } | undefined;
+    return message?.state ?? null;
   }
 
   private shown(row: CauseRow, recipient: string, run: TeamRun, answer: Readonly<Record<string, unknown>>): boolean {
@@ -619,17 +647,15 @@ export class TeamWakes {
 
   /**
    * What the session may be sent for this run, from what stands now and nothing awaited: Team and agents on in the run's
-   * project, its access, its place among the sessions that take part, its folder (as last read) in that project, and an
-   * integration that offers list_tasks.
+   * project, its access, its place among the sessions that take part, its own project (`project`, undefined when it
+   * can't be told) being the run's, and an integration that offers list_tasks.
    */
-  private permitted(to: { agent: string; sessionId: string }, workspace: string | null, run: TeamRun): boolean {
-    const settings = this.deps.settings(run.project);
-    if (settings.team === "off" || settings.mode === "off") return false;
+  private permitted(to: { agent: string; sessionId: string }, project: string | null | undefined, run: TeamRun): boolean {
+    if (project !== run.project || !this.on(run.project)) return false;
     const principal = { kind: "agent-session" as const, ...to, workspace: null, evidence: [], trust: "routing" as const };
     return (
       this.deps.access.check(principal, to.agent).ok &&
       this.deps.integrations.participation(to.agent, to.sessionId).ok &&
-      this.deps.projectOf(workspace) === run.project &&
       toolAllowed(this.deps.integrations.get(to.agent), TOOL)
     );
   }
@@ -650,8 +676,24 @@ export class TeamWakes {
   }
 
   /**
-   * What holds every wake-up to this session now, whatever its run: busy, closed, the machine, billing. Otherwise the
-   * session's folder. This is the only part of a decision that waits for the session's client.
+   * Whether this session's client is known not to have list_tasks: its relay started and never connected, it hasn't
+   * listed the tools, or its list doesn't have this one. Only a known no holds a wake-up. For many clients nothing can
+   * be known before their first call (docs/mcp-readiness.md), and "unknown" sends.
+   */
+  private async toolless(to: { agent: string; sessionId: string }, workspace: string | null): Promise<boolean> {
+    try {
+      const known = await this.deps.readiness?.([{ ...to, workspace, listed: true }]);
+      const now = known?.get(`${to.agent}:${to.sessionId}`);
+      if (!now) return false;
+      return now.connected.state === false || now.advertised.state === false || (now.advertised.state === true && !now.advertised.tools?.includes(TOOL));
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * What holds every wake-up to this session now, whatever its run: busy, closed, a client without the tools, the
+   * machine, billing. Otherwise the session's folder. This is the only part of a decision that waits for the session's client.
    */
   private async sessionNow(
     recipient: string,
@@ -683,6 +725,7 @@ export class TeamWakes {
     } catch {
       return { hold: "closed" };
     }
+    if (await this.toolless(to, session.workspace)) return { hold: "not-ready" };
     const resources = this.resources(now);
     if (resources) return { hold: resources };
     if (delivery.nativeBlocked) return { hold: "billing" };
@@ -717,7 +760,8 @@ export class TeamWakes {
       session = await this.sessionNow(recipient, wake.id, now);
       for (const c of found.filter((c) => c.hold === null)) {
         if ("hold" in session) c.hold = session.hold;
-        else if (!this.permitted(session.to, session.workspace, c.run) || this.retrying(recipient, c.run.id, now)) c.hold = "not-permitted";
+        else if (!this.permitted(session.to, this.deps.projectOf(session.workspace), c.run) || this.retrying(recipient, c.run.id, now))
+          c.hold = "not-permitted";
       }
     }
     const next = found.find((c) => c.hold === null);
@@ -771,7 +815,8 @@ export class TeamWakes {
   ): Promise<void> {
     let going: CauseRow[] = [];
     let leader: string | null = null;
-    this.inFlight.add(id);
+    const flight: { read: number | null } = { read: null };
+    this.inFlight.set(id, flight);
     let result: EngineSendResult;
     try {
       result = await this.deps.send(
@@ -796,7 +841,7 @@ export class TeamWakes {
               this.earlyHold(recipient, run, send, now) ??
               (this.turnOpen(recipient) ? "busy" : null) ??
               this.resources(now) ??
-              (!this.permitted(to, workspace, run) || this.retrying(recipient, runId, now) ? "not-permitted" : null);
+              (!this.permitted(to, this.deps.projectOf(workspace), run) || this.retrying(recipient, runId, now) ? "not-permitted" : null);
             if (hold) {
               this.hold(id, hold);
               return "team-wakes:held";
@@ -818,7 +863,11 @@ export class TeamWakes {
             const turn = this.db.prepare("SELECT 1 FROM team_turns WHERE message = ? AND run = ? AND state = 'reserved'").get(messageId, runId);
             return turn ? undefined : NO_TURN;
           },
-          lastLook: () => this.look(id, recipient, to, workspace, runId),
+          lastLook: ({ projectNow }) => {
+            // The message hasn't left yet, whatever the session read so far: only a read from here on answers it.
+            flight.read = null;
+            return this.look(id, recipient, to, projectNow(), runId);
+          },
         },
         now,
       );
@@ -838,23 +887,24 @@ export class TeamWakes {
     }
     this.tx(() => {
       const row = this.wakeRow(id);
-      return row ? this.record(row, result.state, this.clock()) : false;
+      return row ? this.record(row, result.state, this.clock(), flight.read) : false;
     });
   }
 
   /**
    * The last look, right before the handoff and after any wait for billing, with nothing awaited from here to it. The
    * messenger has just asked its own switch, guards and the recipient's access again, and the limiters are asked next.
-   * Here: the run hasn't ended, Team and agents are on in its project, the session may still be sent for it and hasn't
-   * begun a turn, and each cause still stands. A cause that went away leaves the wake-up, which goes for the rest. A
+   * Here: the run hasn't ended, Team and agents are on in its project, the session is still in that project (`project`,
+   * placed again for this look), may still be sent for it and hasn't begun a turn, and each cause still stands. A
+   * session that has left is refused here, before the limiters could reserve a turn of another project's run. A cause that went away leaves the wake-up, which goes for the rest. A
    * leader's cause goes only to the designation it was sent to: without it, it stays with the run for the next leader.
    * With nothing left that stands, the wake-up isn't handed over. A string is the reason it stops.
    */
-  private look(id: string, recipient: string, to: { agent: string; sessionId: string }, workspace: string | null, runId: string): string | undefined {
+  private look(id: string, recipient: string, to: { agent: string; sessionId: string }, project: string | null | undefined, runId: string): string | undefined {
     return this.tx(() => {
       const row = this.wakeRow(id);
       const run = this.deps.runs.run(runId);
-      if (!row || row.state !== "sending" || !run || run.state === "ended" || !this.permitted(to, workspace, run)) return WITHDRAWN;
+      if (!row || row.state !== "sending" || !run || run.state === "ended" || !this.permitted(to, project, run)) return WITHDRAWN;
       if (this.turnOpen(recipient)) return "The session began a turn before the team wake-up was handed over.";
       const going = this.db.prepare("SELECT * FROM team_wake_causes WHERE wake = ? AND state = 'sent' ORDER BY armed, seq").all(id) as unknown as CauseRow[];
       const left: CauseRow[] = [];
@@ -872,18 +922,17 @@ export class TeamWakes {
       if (!stand) return WITHDRAWN;
       if (left.length < (JSON.parse(row.causes!) as unknown[]).length)
         this.db.prepare("UPDATE team_wakes SET causes = ? WHERE id = ?").run(JSON.stringify(left.map(causeOf)), id);
-      // A read before the session has the message answers nothing: only one from here on does.
-      if (row.read_at !== null) this.db.prepare("UPDATE team_wakes SET read_at = NULL WHERE id = ?").run(id);
       return undefined;
     });
   }
 
   /**
    * What the journal says of an outstanding wake-up's message, written on the wake-up. `null`: the journal no longer
-   * has it. A definite refusal, whenever it is learned, means it never arrived: its causes wait again. A read during the
-   * handoff answers it whether the client queued it or nobody can tell. Runs inside a transaction.
+   * has it. A definite refusal, whenever it is learned, means it never arrived: its causes wait again. `read`: when the
+   * recipient read its tasks during the handoff this process just finished. It answers the wake-up whether the client
+   * queued it or nobody can tell. Runs inside a transaction.
    */
-  private record(row: WakeRow, journal: MessageState | null, now: number): boolean {
+  private record(row: WakeRow, journal: MessageState | null, now: number, read: number | null): boolean {
     const arrived = ARRIVED.includes(journal);
     if (journal === "failed") {
       this.db.prepare("UPDATE team_wakes SET state = 'refused', settled_at = ? WHERE id = ?").run(now, row.id);
@@ -891,8 +940,8 @@ export class TeamWakes {
       return true;
     }
     if (row.state === "sending") {
-      if (row.read_at !== null)
-        this.db.prepare("UPDATE team_wakes SET state = 'answered', sent_at = ?, settled_at = ? WHERE id = ?").run(arrived ? now : null, row.read_at, row.id);
+      if (read !== null)
+        this.db.prepare("UPDATE team_wakes SET state = 'answered', sent_at = ?, settled_at = ? WHERE id = ?").run(arrived ? now : null, read, row.id);
       else if (arrived) this.db.prepare("UPDATE team_wakes SET state = 'sent', sent_at = ? WHERE id = ?").run(now, row.id);
       else this.db.prepare("UPDATE team_wakes SET state = 'uncertain' WHERE id = ?").run(row.id);
       return true;
@@ -946,7 +995,7 @@ export class TeamWakes {
     if (!outstanding.length && !failed.length) return 0;
     return this.tx(() => {
       let n = 0;
-      for (const row of outstanding) if (this.record(row, row.journal, now)) n++;
+      for (const row of outstanding) if (this.record(row, row.journal, now, null)) n++;
       for (const row of failed) if (this.back(row, now)) n++;
       return n;
     });

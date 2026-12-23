@@ -1674,6 +1674,7 @@ export const WAKE_HOLDS = [
   "turn-limit",
   "busy",
   "closed",
+  "not-ready",
   "sessions-working",
   "low-memory",
   "billing",

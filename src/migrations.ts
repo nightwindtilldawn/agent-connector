@@ -2352,11 +2352,10 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
           id TEXT PRIMARY KEY, run TEXT NOT NULL,
           recipient TEXT NOT NULL, -- "<agent>:<session id>"
           state TEXT NOT NULL CHECK (state IN ('waiting', 'sending', 'sent', 'answered', 'unanswered', 'uncertain', 'refused', 'cancelled')),
-          hold TEXT CHECK (hold IS NULL OR hold IN ('grouping', 'outstanding', 'paused', 'turn-limit', 'busy', 'closed', 'sessions-working', 'low-memory', 'billing', 'not-permitted')),
+          hold TEXT CHECK (hold IS NULL OR hold IN ('grouping', 'outstanding', 'paused', 'turn-limit', 'busy', 'closed', 'not-ready', 'sessions-working', 'low-memory', 'billing', 'not-permitted')),
           message TEXT,   -- the messaging journal's id, once a send was allowed
           causes TEXT CHECK (causes IS NULL OR json_type(causes) = 'array'), -- what it was sent for, as it stood at the handoff
           created_at INTEGER NOT NULL, sending_at INTEGER, sent_at INTEGER,
-          read_at INTEGER,  -- the recipient read its tasks while the send was still in progress
           settled_at INTEGER,
           dismissed_at INTEGER, -- the owner dismissed an uncertain one
           CHECK (hold IS NULL OR state = 'waiting'),
