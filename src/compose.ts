@@ -340,7 +340,7 @@ export function watchTurns(
       engine.discover();
       engine.poll();
     },
-    look: (sessions) => turnRecords.logsRead(sessions),
+    look: (sessions) => turnRecords.readNow(sessions),
   };
   engine.on("change", () => workClaims.turnsChanged());
   return { turnChanges, reconcile };

@@ -1998,6 +1998,31 @@ test("a turn closed because its process is gone has its file changes measured th
   assert.equal((m.db.prepare("SELECT turn_at FROM turn_changes WHERE id = ?").get(turn.changesId) as any).turn_at, turn.startedAt);
 });
 
+test("a look at the logs answers for that instant alone: a time noted in the same millisecond, or later, says nothing for it", () => {
+  const log = claudeLog("look");
+  const live = wired(join(root, "look.db"), T);
+  const ledger = () => JSON.stringify(live.db.prepare("SELECT * FROM turn_logs_read ORDER BY session").all());
+  log.prompt(T + 1000);
+  live.clock.t = T + 2000;
+  live.read();
+  assert.deepEqual([...live.records.readNow(["claude:look", "claude:never-seen"])], ["claude:look"], "a session with no known log isn't in it");
+  const noted = ledger();
+  // The log grows in the very millisecond it was read.
+  log.duration(T + 2000);
+  assert.equal(readThrough(live.db, "claude:look"), T + 2000);
+  assert.deepEqual([...live.records.readNow(["claude:look"])], []);
+  assert.equal(ledger(), noted, "a look writes nothing");
+  live.read();
+  assert.deepEqual([...live.records.readNow(["claude:look"])], ["claude:look"]);
+  // A mark still waiting for its record: the records don't say all the log said.
+  live.db.prepare("INSERT INTO turn_marks_kept (session, phase, at) VALUES ('claude:look', 'start', ?)").run(T + 3000);
+  assert.deepEqual([...live.records.readNow(["claude:look"])], []);
+  live.db.prepare("DELETE FROM turn_marks_kept").run();
+  rmSync(log.file);
+  assert.deepEqual([...live.records.readNow(["claude:look"])], [], "a log that is gone");
+  live.db.close();
+});
+
 // --- Reading and expiry --------------------------------------------------------------------------------------------
 
 test("startup upkeep doesn't erase an open turn whose end, inside the 30 days, is still unread in its log", () => {

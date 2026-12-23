@@ -370,8 +370,8 @@ export function activityOf(tasks: Task[], reviews: Review[]) {
         ...base,
         id: t.confirmed.id + "-accepted",
         at: t.confirmed.confirmedAt,
-        actor: "owner",
-        text: "Confirmed completion",
+        actor: t.confirmed.confirmedBy ? "engine" : "owner",
+        text: t.confirmed.confirmedBy ? "Completed by the project's rule" : "Confirmed completion",
         proposal: t.confirmed.id,
         revision: t.confirmed.acceptedRevision,
       });

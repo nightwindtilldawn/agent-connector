@@ -206,7 +206,9 @@ test("the composed engine: a plan's tasks are offered, assessed from real logs a
   log(WORKER, "end");
   const back = await view("two");
   assert.deepEqual([back.phase, back.listed?.reason, back.can.includes("offer-again")], ["owner", "claim-released", true]);
-  await owner("working-state/runs", { action: "offer-again", task: back.task });
+  const unnamed = await post("working-state/runs", { action: "offer-again", task: back.task });
+  assert.deepEqual([unnamed.status, unnamed.body.code], [409, "listing-changed"], "it names what the page showed");
+  await owner("working-state/runs", { action: "offer-again", task: back.task, held: back.listed!.id });
   assert.equal((await view("two")).offer?.state, "pending");
   await begin(WORKER);
   const again = await claim("two");

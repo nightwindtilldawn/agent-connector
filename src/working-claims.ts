@@ -69,7 +69,7 @@ import {
 } from "./api-types.ts";
 import { type LeaderRunView, NO_PLAN_REQUEST, type PlanCaller, type PlanRequestArgs, type PlanReviewReadings } from "./team-plans.ts";
 import { approvedRunTaskOf } from "./team-runs.ts";
-import { type TeamCauses, TeamWork, type TurnLogs } from "./team-work.ts";
+import { TEAM_RULE, type TeamCauses, TeamWork, type TurnLogs } from "./team-work.ts";
 import { lastEndedTurn, lastTurn } from "./turn-records.ts";
 import { ClaimError } from "./working-errors.ts";
 import { waitingLoops } from "./working-loops.ts";
@@ -268,8 +268,11 @@ export interface AgentTask {
     | null;
   /** The caller's own request waiting for the owner, if any. */
   request: { id: string; expiresAt: string } | null;
-  /** Completion evidence on the record. An entry an agent reported, and the owner confirmed, names its reporter. */
-  evidence: Array<TaskEvidence & { reportedBy?: string }>;
+  /**
+   * Completion evidence on the record. An entry an agent reported, and the owner confirmed, names its reporter.
+   * `confirmedBy`: the project's Team rule completed the task with it, after a review, and the owner didn't.
+   */
+  evidence: Array<TaskEvidence & { reportedBy?: string; confirmedBy?: "team-rule" }>;
   /** A pending offer of this task made to the caller: name its id to claim_task to accept it, or to release_task to decline it. */
   offer?: { id: string; from: "owner" | "designated" | "plan"; expiresAt: string };
   /** The task has a pending offer to another session: only that session's claim can be created meanwhile. */
@@ -679,6 +682,14 @@ export class WorkClaims {
       },
       settings: (project) => this.settings(project),
       task: (id) => this.state.task(id),
+      completion: (task) => {
+        const last = task.status === "done" ? this.lastConfirmed(task.id) : undefined;
+        return last && doneSince(task, last, this.state.history(task.id)) ? { proposal: last.id, byRule: this.decidedByRule(last) } : null;
+      },
+      criteriaAt: (task, revision) => {
+        const criteria = this.state.history(task).find((h) => h.revision === revision)?.body.acceptance;
+        return Array.isArray(criteria) ? criteria : null;
+      },
       access: (principal, integration) => deps.access.check(principal, integration).ok,
       projectOf: deps.projectOf,
       ready: (task) => this.ready(task),
@@ -1005,7 +1016,9 @@ export class WorkClaims {
             const by = reported.find((r) => r.label === e.label && r.ref === e.ref);
             // A caller that can review now isn't told which other session reported a task's evidence: that session held
             // the task, and may hold it again. The owner's board keeps the attribution.
-            return by && (!hideHolder || by.reportedBy === session) ? { ...e, reportedBy: by.reportedBy } : e;
+            const named = by && (!hideHolder || by.reportedBy === session) ? { ...e, reportedBy: by.reportedBy } : e;
+            // What the Team rule confirmed is never told as the owner's word.
+            return by?.confirmedBy ? { ...named, confirmedBy: by.confirmedBy } : named;
           }),
           ...(offer
             ? offer.session === session
@@ -2114,6 +2127,16 @@ export class WorkClaims {
     );
   }
 
+  /** Whether the project's Team rule confirmed a proposal, as its event in the history says. Otherwise the owner did. */
+  private decidedByRule(p: { id: string; task: string }): boolean {
+    const row = this.row<{ component: string | null }>(
+      "SELECT json_extract(actor, '$.component') AS component FROM work_events WHERE task = ? AND proposal = ? AND action = 'proposal-close' AND outcome = 'confirmed'",
+      p.task,
+      p.id,
+    );
+    return row?.component === TEAM_RULE.component;
+  }
+
   // Read this with the board so a decision cannot race a second request for its review history.
   private taskContext(task: BoardTask, readHistory: () => ReturnType<WorkingState["history"]>): TaskContext {
     const listed = this.reviews.listed({ task: task.id }, 200);
@@ -2168,6 +2191,7 @@ export class WorkClaims {
             reportedBy: p.session,
             acceptedRevision: p.accepted_revision,
             confirmedAt: p.decided_at,
+            ...(this.decidedByRule(p) && { confirmedBy: "team-rule" as const }),
             snapshot,
           }
         : null,
@@ -2382,10 +2406,11 @@ export class WorkClaims {
         // For the tasks that wait for this one: their offers are made in the transaction that completes it.
         await this.readWaiting();
         const at = this.clock();
-        logs?.look(this.team.covered(task));
+        // From this look to the commit nothing else runs, and only what it answers says a log is read to its end.
+        const read = logs?.look(this.team.covered(task)) ?? new Set<string>();
         const attempt = this.tx(() => {
           this.settleDue(at);
-          return this.team.complete(proposal, at, at);
+          return this.team.complete(proposal, { read }, at);
         });
         if (attempt.state !== "waiting" || attempt.why !== "history") break;
       }
@@ -2433,14 +2458,14 @@ export class WorkClaims {
     if (this.team.wantsReading()) this.soon("offers");
   }
 
-  /** The owner offers a run's reserved task again, after the engine's one offer or a claim ended without completing it. */
-  async offerAgain(task: unknown): Promise<{ task: string; offer: string | null; phase: string }> {
+  /** The owner offers a run's reserved task again, after the engine's one offer or a claim ended without completing it: `held` names which. */
+  async offerAgain(task: unknown, held: unknown): Promise<{ task: string; offer: string | null; phase: string }> {
     const agent = typeof task === "string" ? this.team.reservedFor(task) : null;
     await this.readWaiting(agent ? [agent] : []);
     const at = this.clock();
     return this.tx(() => {
       this.settleDue(at);
-      return this.team.offerAgain(task, at);
+      return this.team.offerAgain(task, held, at);
     });
   }
 
@@ -3359,7 +3384,6 @@ export class WorkClaims {
       this.team.finished(after.id, after.revision, at);
       if (this.team.active()) this.soon("completions");
     }
-    if (before.status === "done" && after.status !== "done") this.team.reopened(after.id, at);
     this.team.advance(this.clock());
     this.readSoon();
   }
@@ -3631,7 +3655,7 @@ export class WorkClaims {
     };
   }
 
-  /** Evidence from proposals the owner confirmed on this task, with who reported it (rule 14). */
+  /** Evidence from confirmed proposals on this task, with who reported it (rule 14), and that the Team rule confirmed it where it did. */
   /**
    * Who reported each entry of the task's current evidence, when an agent's confirmed proposal recorded it: the entry
    * must have been present continuously since the very revision that confirmation wrote. An entry the owner added, or
@@ -3652,7 +3676,18 @@ export class WorkClaims {
       let added = task.revision;
       while (byRevision.get(added - 1)?.includes(key(e))) added--;
       const p = confirmed.find((c) => c.accepted_revision === added && (JSON.parse(c.evidence) as TaskEvidence[]).some((x) => key(x) === key(e)));
-      return p ? [{ ...e, reportedBy: p.session, claim: p.claim, proposal: p.id, confirmedAt: p.decided_at ?? 0 }] : [];
+      return p
+        ? [
+            {
+              ...e,
+              reportedBy: p.session,
+              claim: p.claim,
+              proposal: p.id,
+              confirmedAt: p.decided_at ?? 0,
+              ...(this.decidedByRule(p) && { confirmedBy: "team-rule" as const }),
+            },
+          ]
+        : [];
     });
   }
 

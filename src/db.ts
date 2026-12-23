@@ -94,23 +94,45 @@ export function openDb(file: string, migrations?: Migration[]): Db {
 }
 
 /**
+ * Claims on the tasks of runs that haven't ended (docs/team.md), as `c`, with their task as `t`. Turning Team off ends
+ * a project's runs, so where it is off there are none.
+ */
+const RUN_CLAIMS = `work_claims c JOIN team_run_tasks rt ON rt.task = c.task JOIN team_runs r ON r.id = rt.run AND r.state <> 'ended'
+  JOIN work_tasks t ON t.id = rt.task`;
+/** Whether a session's record of the time from `from` to `to` overlaps a claim on a run's task that isn't finished. */
+const heldForRun = (table: string, from: string, to: string) => `EXISTS (SELECT 1 FROM ${RUN_CLAIMS}
+  WHERE c.session = ${table}.session AND json_extract(t.body, '$.status') NOT IN ('done', 'cancelled')
+    AND c.acquired_at <= ${table}.${to} AND (c.ended_at IS NULL OR c.ended_at >= ${table}.${from}))`;
+
+/**
  * The ledger's upkeep, at start and once a day: drops what turns changed
  * longer ago than TURN_CHANGES_KEEP_MS, and the turn records of that age (only
  * Agent Connector's own records: the conversation is the agent's, and the
  * tokens are kept), then writes the
  * write-ahead log into the database and empties it. Freed pages are reused by
  * new rows; the file itself doesn't shrink.
+ *
+ * What a session changed while it held a task of a run is kept until that task
+ * is finished, however old: the task is completed by what those records say.
  */
 export function tidyLedger(db: Db, now = Date.now()): { removed: number; turns: number; logPages: number } {
-  const removed = Number(db.prepare("DELETE FROM turn_changes WHERE end_at < ?").run(now - TURN_CHANGES_KEEP_MS).changes);
+  const removed = Number(
+    db.prepare(`DELETE FROM turn_changes WHERE end_at < ? AND NOT ${heldForRun("turn_changes", "turn_at", "end_at")}`).run(now - TURN_CHANGES_KEEP_MS).changes,
+  );
   // Turn records go with them, by their end. One still open is left to src/turn-records.ts, which drops it only
   // once its log is read to its end: at startup this runs before the logs are read, and an end may be waiting there.
-  const turns = Number(db.prepare("DELETE FROM turn_records WHERE ended_at < ?").run(now - TURN_CHANGES_KEEP_MS).changes);
-  // Marks kept because their record couldn't be written go too, a session's together and only once its newest is
-  // that old: an older one may begin a turn that a newer one ends inside the time records are kept.
-  db.prepare("DELETE FROM turn_marks_kept WHERE session IN (SELECT session FROM turn_marks_kept GROUP BY session HAVING MAX(at) < ?)").run(
-    now - TURN_CHANGES_KEEP_MS,
+  const turns = Number(
+    db.prepare(`DELETE FROM turn_records WHERE ended_at < ? AND NOT ${heldForRun("turn_records", "started_at", "ended_at")}`).run(now - TURN_CHANGES_KEEP_MS)
+      .changes,
   );
+  // Marks kept because their record couldn't be written go too, a session's together and only once its newest is
+  // that old: an older one may begin a turn that a newer one ends inside the time records are kept. Those of a session
+  // that held a task of a run that hasn't ended stay: they are turns nobody has read yet, and dropping them would leave
+  // its log looking read to its end.
+  db.prepare(
+    `DELETE FROM turn_marks_kept WHERE session IN (SELECT session FROM turn_marks_kept GROUP BY session HAVING MAX(at) < ?)
+       AND session NOT IN (SELECT c.session FROM ${RUN_CLAIMS})`,
+  ).run(now - TURN_CHANGES_KEEP_MS);
   const r = db.prepare("PRAGMA wal_checkpoint(TRUNCATE)").get() as { busy: number; log: number } | undefined;
   return { removed, turns, logPages: r?.busy ? -1 : (r?.log ?? 0) };
 }

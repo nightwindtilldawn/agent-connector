@@ -82,6 +82,8 @@ The tracker tells turns apart by time alone, and it takes marks with no time. So
 
 **Expiry.** Turn records are removed with file-change records, 30 days after they end. A first read of old logs keeps a turn by the same rule: by its end, not its start. The daily upkeep leaves open turns alone, because at startup it runs before the logs are read. An open turn that began more than 30 days ago is dropped by the recorder itself, once its log is read to its end with no end for it and its session isn't seen alive. A session's kept marks go together, once the newest of them is 30 days old.
 
+Two exceptions, only while a run hasn't ended. Turn and file-change records that overlap a claim on one of its unfinished tasks are kept until the task is finished, because the task is [completed by what they say](#completed-by-the-projects-rule). And the kept marks of a session that held one of its tasks stay. With Team off no run is open, so everything expires as above.
+
 ## Runs
 
 A run is the owner's goal for one project (`src/team-runs.ts`, migration 40). Only the owner starts or changes one. No agent tool reads or changes a run.
@@ -382,7 +384,7 @@ Two kinds of rule:
 
 Every lookup of a run's task is `runTaskOf` (a restriction) or its `approved` answer (what the engine does by itself). Claims that nobody wired for Team work (`teamWork` in `src/working-claims.ts`) hold the restrictions and do nothing by themselves.
 
-With Team off, after the run ends, or for a task no plan made, every call is decided as before. A test compares the answers and events with those of the code before this milestone, byte for byte.
+With Team off, after the run ends, or for a task no plan made, every call is decided as before. A test compares the answers and events with those of the code before this milestone, byte for byte. Nothing in Team's own tables changes either, whatever happens to a run's old tasks. Turning Team off ends the project's runs, and that is the last thing it writes.
 
 ### Reserved for a session
 
@@ -422,21 +424,23 @@ Naming another reviewer, or none, starts the review over in that transaction. Ac
 An approving verdict completes nothing in its own transaction. The engine then makes an attempt:
 
 1. It reads the log of every session that ever held the task to its end.
-2. In one step nothing else can run inside, it looks at each of those logs again and decides, with every condition read in that transaction.
+2. In one step nothing else can run inside, it looks at each of those logs again and decides, with every condition read in that transaction. Only the answer of this look says that a log is read to its end. No earlier reading and no time counts.
 3. If a log changed since it was read, the attempt starts over, up to 3 times. The next housekeeping pass tries again.
 
 An attempt is also made when a turn the task waits for ends or is measured, when a dependency is done, when the owner clears a mark, and for every approved proposal at each housekeeping pass. So an engine that stops after a verdict completes the task when it next runs.
 
-It completes the task only when:
+It completes the task only when each of these is shown. Where the proof of one is missing, the task waits or the owner decides. It is never taken to hold.
 
 - the proposal is pending, its claim live, and made for the approved revision;
 - every dependency is done;
-- the report marks every criterion `met`, each with evidence;
+- the report marks every criterion `met`, each with evidence, by every check a report passes when it is sent;
 - the review stands as the owner's own confirmation would need it to: the latest counting verdict since the last change of reviewer approves, by the named reviewer where there is one, not revoked and still separate from every holder;
 - the task isn't marked as needing the owner;
-- every turn of every holder, in the time it held the task, has ended, was measured in full and changed nothing that needs the owner.
+- every turn of every holder, in the time it held the task, has ended, was measured in full and changed nothing that needs the owner. For the live claim that is every turn since it was made. Storage notes each turn record removed from under a claim, whatever removed it, and such a claim is `unassessed`.
 
-The history names the engine as the decider, with the reason `team-rule`. The owner's own confirmation works as before, names the owner, and moves the run on in the same way. A task the owner reopens is no longer the rule's completion. Completing changes Agent Connector's records only. It merges, pushes and deploys nothing.
+A verdict given while an owner's edit waits for approval counts once the owner approves that very revision. One given on an earlier revision doesn't.
+
+The history names the engine as the decider, with the reason `team-rule`. The board, the task's evidence, the activity list and `list_tasks` say so too (`confirmedBy: "team-rule"`), and say the owner confirmed only what the owner did. The owner's own confirmation works as before, names the owner, and moves the run on in the same way. A task the owner reopens is no longer the rule's completion: that is read from the task's history, not stored. Completing changes Agent Connector's records only. It merges, pushes and deploys nothing.
 
 ### Needs the owner
 
@@ -446,14 +450,16 @@ A mark on the task. While it is set, no review completes it. The owner confirms 
 |---|---|
 | `plan` | The plan says the task's completion needs the owner |
 | `sensitive-change` | A holder's turn deleted a file, or changed one on the short list in `src/team-sensitive.ts`: migrations, billing, authorization and releases |
-| `unassessed` | A holder's changes can't be known in full: no turn recorded, not measured, measured late, changes in a shared folder that aren't its own, or a log that couldn't be read for as long as a review may stay open |
+| `unassessed` | A holder's changes can't be known in full: no turn recorded, a record gone since, not measured, measured late, changes in a shared folder that aren't its own, or a log that couldn't be read for as long as a review may stay open |
 | `unassignable` | As above. Naming a session or offering the task again clears it |
-| `disagreement` | Two counting change requests in a row on one claim. The engine sends nothing more for the task |
+| `disagreement` | Two counting change requests in a row on one claim, at whatever revision each was given. Marked at the second, and worked out from the verdicts again whenever the task is decided. The engine sends nothing more for the task |
 | `late-change` | As above. The task stays done |
 
 The list matches whole words of a path and never reads a file. It errs toward the owner, and is no security boundary.
 
-Clearing sends back `mark`, which names what the page showed. If more was found since, it is refused as `mark-changed`. A finding the owner accepted doesn't mark the task again.
+Clearing sends back `mark`, which names what the page showed. Each mark has its own name, the event that last changed it, so a request sent twice or late never clears another. If more was found since, it is refused as `mark-changed`. A finding the owner accepted doesn't mark the task again. With Team off in the project a mark isn't cleared (`team-off`).
+
+`offer-again` works the same way. It sends back `held`, the `listed.id` the page showed, and is refused as `listing-changed` when another offer or claim has ended since.
 
 ### What wake-ups read
 
@@ -461,12 +467,12 @@ The engine raises a cause in the transaction that made it (`TeamCauses.arise`): 
 
 ### What the page reads and does
 
-`GET /api/v1/working-state/runs` gives each run a `work` list (`TeamTaskView`). For each task it has the approved revision and the one now, the sessions it is reserved for, `phase`, `queued`, `listed`, the offer, the claim, the proposal, `needsOwner` with what was `found`, each criterion with the worker's report and the reviewer's findings, who completed it, and `can`: what the owner can do now.
+`GET /api/v1/working-state/runs` gives each run a `work` list (`TeamTaskView`). For each task it has the approved revision and the one now, the sessions it is reserved for, `phase`, `queued`, `listed`, the offer, the claim, the proposal, `needsOwner` with what was `found`, each criterion with the worker's report and the reviewer's findings (only those written for the criteria shown), who completed it, and `can`: what the owner can do now.
 
 | `can` | Route |
 |---|---|
 | `approve-task`, `name-worker`, `release`, `name-reviewer` | `POST /api/v1/working-state/runs`: `approve-task`, `set-agent`, `set-reviewer` |
-| `offer-again` | `POST /api/v1/working-state/runs`: `offer-again`, `task` |
+| `offer-again` | `POST /api/v1/working-state/runs`: `offer-again`, `task`, `held` |
 | `clear-mark` | `POST /api/v1/working-state/runs`: `clear-mark`, `task`, `mark` |
 | `confirm`, `decline` | `POST /api/v1/working-state/proposals` |
 | `end-claim` | `POST /api/v1/working-state/claims`: `revoke` |

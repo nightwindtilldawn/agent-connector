@@ -2578,6 +2578,19 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
         -- The plans that ended without approval (declined, or stale when the leader changed) after which the run's
         -- leader was asked for another: once for each.
         CREATE TABLE team_plan_asks (plan TEXT PRIMARY KEY, run TEXT NOT NULL, at INTEGER NOT NULL) WITHOUT ROWID;
+
+        -- A claim on a run's task whose session's turn records are no longer whole: each record removed that overlapped
+        -- the time it was held, whatever removed it. What a turn changed can't be assessed once its record is gone, so
+        -- the claim says that it is. One removed while still open is taken to have lasted. Written only while the run
+        -- hasn't ended: nothing is completed by the rule after that.
+        CREATE TABLE team_claim_gaps (claim TEXT NOT NULL, turn INTEGER NOT NULL, PRIMARY KEY (claim, turn)) WITHOUT ROWID;
+        CREATE TRIGGER team_turns_gone AFTER DELETE ON turn_records BEGIN
+          INSERT OR IGNORE INTO team_claim_gaps(claim, turn)
+            SELECT c.id, OLD.id FROM work_claims c JOIN team_run_tasks rt ON rt.task = c.task JOIN team_runs r ON r.id = rt.run AND r.state <> 'ended'
+            WHERE c.session = OLD.session AND (OLD.ended_at IS NULL OR c.acquired_at <= OLD.ended_at) AND (c.ended_at IS NULL OR c.ended_at >= OLD.started_at);
+        END;
+        CREATE TRIGGER team_claim_gaps_fixed BEFORE UPDATE ON team_claim_gaps BEGIN SELECT RAISE(ABORT, 'A record lost from under a claim stays noted.'); END;
+        CREATE TRIGGER team_claim_gaps_kept BEFORE DELETE ON team_claim_gaps BEGIN SELECT RAISE(ABORT, 'A record lost from under a claim stays noted.'); END;
       `);
     },
   },
