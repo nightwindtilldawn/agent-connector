@@ -116,7 +116,80 @@ All are the owner's, on the workbench, beside the other working-state routes.
 
 ### Before a wake-up
 
-`wakeHold` says whether a wake-up should wait: while 4 sessions are working, or less than 2 GB of memory is free (both defaults). Nothing calls it until wake-ups are built.
+`wakeHold` says whether a wake-up should wait: while 4 sessions are working, or less than 2 GB of memory is free (both defaults). Wake-ups call it before each send.
+
+## Wake-ups
+
+A wake-up is a short message from Agent Connector itself that tells one session to call `list_tasks`. The code is `src/team-wakes.ts`, and the rules are in the [decision record](adr/0007-team-coordination-loop.md), under "Wake-ups". Wake-ups exist only for a team run. With no run, the engine's pass is one read and writes nothing.
+
+The whole text is fixed:
+
+> Agent Connector team wake-up `<id>`: there is work waiting for this session. Call list_tasks.
+
+Only the wake-up's own id is put in. It never carries a task's text, the goal or any agent's words.
+
+### Causes
+
+Each event a session should hear of is one cause: a reason, and the id of the record it is about.
+
+| Reason | Who is woken |
+|---|---|
+| `plan-requested` | The run's leader |
+| `task-offered`, `changes-requested` | The worker the event names |
+| `review-ready` | The reviewer the event names |
+| `task-blocked`, `task-stalled`, `task-done`, `plan-decided` | The run's leader, gathered for 60 seconds into one wake-up |
+
+- **The module that owns an event raises its cause** by calling `arise(cause, recipient, run)` in the transaction that made the event possible. `arise` joins that transaction and only writes rows.
+- **A leader's cause names no session.** It belongs to whichever designation leads the run when the wake-up is sent. When the leader changes, storage moves the leader's own causes in the statement that makes the change, and no other session's cause is touched.
+- **One recipient, reason and record is one cause.** `arise` refuses a repeat, whatever any other session did. An event that can happen twice to one task needs its own record id each time.
+- **Only the recipient's own refused attempt renews a cause.** The owning module passes the id of that recorded attempt to `arise`. Each attempt renews the cause once. Storage refuses any other renewal.
+- **Each cause is checked by itself before a send.** The owning module registers one predicate per reason in the `stands` registry. A cause that no longer stands is dropped and the rest are sent. The wake-up is cancelled only when none remain. A reason with no predicate never sends.
+
+Only `plan-requested` is raised today. Storage raises it when a run starts, and its predicate is `needsPlan` in `src/team-wakes.ts`: the run hasn't ended and has a leader. Milestone 4 replaces that with "no plan proposed or approved".
+
+### States and holds
+
+A recipient has at most one wake-up waiting and at most one outstanding. Storage holds both rules with unique indexes.
+
+| State | Meaning |
+|---|---|
+| `waiting` | Not sent. `hold` says why. |
+| `sending` | The send was allowed, its turn reserved and the journal entry written, all in one transaction. The handoff follows. |
+| `sent` | The recipient's client took it. |
+| `answered` | The recipient called `list_tasks` afterwards. |
+| `unanswered` | It didn't within 30 minutes. Nothing is sent again for it. |
+| `uncertain` | It may or may not have arrived. It is never sent again, and it holds later wake-ups to that session until the session reads its tasks or the owner dismisses it. |
+| `refused` | It definitely didn't arrive. The turn comes back, and its causes wait again: 1 minute before the next try, doubling up to 30 minutes. |
+| `cancelled` | Every cause went away before it was sent, or the run ended. |
+
+An engine that stops while a wake-up is `sending` records it as `uncertain` when it starts again.
+
+The holds are checked in this order, and the first that applies is recorded:
+
+| Hold | When |
+|---|---|
+| `grouping` | Every cause is one of the leader's gathered reasons and the oldest is under 60 seconds old |
+| `outstanding` | An earlier wake-up to the session hasn't settled |
+| `paused` | The run is paused, or Pause all is on |
+| `turn-limit` | The run has used its turns |
+| `busy` | The session is in a turn. Its client says so, or its last turn record is open. |
+| `closed` | The session isn't there or isn't open. Agent Connector never opens or starts one. |
+| `sessions-working`, `low-memory` | See "Before a wake-up" |
+| `billing` | Billing would refuse the provider's deliveries now |
+| `not-permitted` | The session's access is revoked, it isn't placed in the run's project, its integration can't call `list_tasks`, agent messaging is off, the last try was refused and its delay isn't over, or no cause left has a predicate |
+
+A send then goes through the messenger like any message: every guard except the one that identifies a requesting sender, every limiter (the run's turn and both pauses), the journal, and the delivery that the billing gate wraps. The sender is the engine itself. The messenger hands that sender out once, to this module, when the engine starts. A request that names the engine as its sender is refused.
+
+A session's own `list_tasks` call answers what is outstanding to it and settles every cause of its own that arose before the call.
+
+### Routes
+
+Only the owner's page calls these. No agent tool reads or changes a wake-up.
+
+| Route | Body or query | Does |
+|---|---|---|
+| `GET /api/v1/working-state/wakes` | `run` or `project` (optional) | Wake-ups with their causes, states and holds, newest first. With `run`, also the causes that wait for a leader the run doesn't have. Per provider, whether billing would refuse its deliveries now. |
+| `POST /api/v1/working-state/wakes` | `action: dismiss`, `wake` | Dismisses an uncertain wake-up |
 
 ## Built so far
 
@@ -125,3 +198,4 @@ All are the owner's, on the workbench, beside the other working-state routes.
 | M0 | The decision record, the record shapes in `src/api-types.ts`, and the setting. The setting is stored and read. Nothing acts on it yet, so `ask` changes no behavior. |
 | M1 | Turn records. Each turn is saved when it starts and closed with how it ended. Nothing reads them yet except two small read functions for later milestones. |
 | M2 | Runs, the turn limit, the pause of one run and Pause all, with the owner's routes. No page, no agent tool, and nothing gives a run tasks yet. |
+| M6 | Wake-ups, with the owner's routes. Built beside M3 to M5: the only cause raised so far is the plan request when a run starts. The causes of plans, offers and reviews are raised by those milestones through `arise` and the `stands` registry. No page yet. |

@@ -50,6 +50,7 @@ import { OwnerCuration } from "./knowledge/curation.ts";
 import type { SessionMemory } from "./knowledge/session-memory.ts";
 import { TaskError, WorkingState } from "./working-state.ts";
 import type { TeamRuns } from "./team-runs.ts";
+import type { TeamWakes } from "./team-wakes.ts";
 import { ClaimError, type WorkClaims } from "./working-claims.ts";
 import { GUIDELINES_SCHEMA, GuidelinesError, type WorkGuidelines } from "./working-guidelines.ts";
 import { OperationError, Operations } from "./operations.ts";
@@ -179,6 +180,7 @@ export interface ServerOptions {
   workClaims?: WorkClaims;
   /** Team runs, their turn limit and the pauses (docs/team.md); without it, their routes are off. */
   teamRuns?: TeamRuns;
+  teamWakes?: TeamWakes;
   /** The owner's guidelines for each project (docs/working-state-teams.md §8); without it, their routes are off. */
   workGuidelines?: WorkGuidelines;
   /** The owner's workstreams and placements (docs/workbench-workstreams-and-board-transition.md); without it, their route is off. */
@@ -222,6 +224,7 @@ export function startServer({
   workingState = new WorkingState(db),
   workClaims,
   teamRuns,
+  teamWakes,
   workGuidelines,
   workstreams,
   initiativeIntake,
@@ -706,6 +709,29 @@ export function startServer({
               else if (body?.action === "pause-all") result = teamRuns.pauseAll();
               else if (body?.action === "resume-all") result = teamRuns.resumeAll();
               else return json(res, 400, { error: "Unsupported run action." });
+              notify();
+              return json(res, 200, { ok: true, result });
+            } catch (error) {
+              if (error instanceof ClaimError) return json(res, 409, { error: error.message, code: error.code });
+              throw error;
+            }
+          }
+          // Team wake-ups (docs/team.md): the owner reads them with their causes, states and why each waits, and per
+          // provider whether billing would refuse deliveries now; and dismisses an uncertain one. No agent tool.
+          if (teamWakes && path === "/api/v1/working-state/wakes" && method === "GET") {
+            const run = url.searchParams.get("run");
+            const project = url.searchParams.get("project");
+            return json(res, 200, {
+              wakes: teamWakes.list({ run, project }),
+              waitingForLeader: run ? teamWakes.leaderless(run) : [],
+              billing: teamWakes.billing(),
+            });
+          }
+          if (teamWakes && path === "/api/v1/working-state/wakes" && method === "POST") {
+            try {
+              const body = await readBody(req);
+              if (body?.action !== "dismiss") return json(res, 400, { error: "Unsupported wake-up action." });
+              const result = teamWakes.dismiss(String(body.wake ?? ""));
               notify();
               return json(res, 200, { ok: true, result });
             } catch (error) {

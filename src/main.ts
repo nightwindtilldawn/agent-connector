@@ -53,6 +53,7 @@ import { getRepliesTool, listSessionsTool, sendMessageTool } from "./messaging/m
 import { prunePlanReports, publishPlanTool } from "./plan-reports.ts";
 import { Contact } from "./messaging/contact.ts";
 import { TeamRuns } from "./team-runs.ts";
+import { TeamWakes } from "./team-wakes.ts";
 import { WorkClaims } from "./working-claims.ts";
 import { callerOf, workingStateTools } from "./working-claims-tools.ts";
 import { WorkGuidelines } from "./working-guidelines.ts";
@@ -234,6 +235,19 @@ const workClaims = new WorkClaims(db, workingState, {
 });
 // A turn reserved by an engine that stopped before its handoff was recorded is settled from the journal.
 teamRuns.reconcile();
+// Team wake-ups (docs/team.md): Agent Connector's own short notices that tell a session to call list_tasks. The
+// messenger's sender for them is taken here, once, and held by this module alone. A wake-up an earlier engine left
+// in the middle of its send is recorded as uncertain now, and is never sent again.
+const teamWakes = new TeamWakes(db, {
+  runs: teamRuns,
+  integrations,
+  access,
+  projectOf,
+  send: messenger.engineSender("team-wakes"),
+  messageState: (id) => messenger.journal.get(id)?.state ?? null,
+  onChange: () => engine.emit("change"),
+});
+teamWakes.reconcile();
 // Guidelines: the owner's advice to the agents in a project (docs/working-state-teams.md §8). A store of its own:
 // the claims never read it, and list_tasks is given only a version number to show.
 const workGuidelines = new WorkGuidelines(db, { access, projectOf, onChange: () => engine.emit("change") });
@@ -241,7 +255,8 @@ projects.onUnregister = (project) => {
   workClaims.suspendProject(project);
   queueMicrotask(() => engine.emit("change"));
 };
-for (const tool of workingStateTools(workClaims, workGuidelines)) tools.register(tool);
+// The caller's own list_tasks read answers its wake-ups: only that tool is watched, and its answer is untouched.
+for (const tool of workingStateTools(workClaims, workGuidelines)) tools.register(tool.name === "list_tasks" ? teamWakes.watching(tool) : tool);
 tools.register(guidelinesTool(workGuidelines));
 const sessionMemory = new SessionMemory(
   db,
@@ -364,6 +379,7 @@ const server = startServer({
   workingState,
   workClaims,
   teamRuns,
+  teamWakes,
   workGuidelines,
   workstreams,
   workbenchKey: ensureWorkbenchKey(config.dataDir),
@@ -468,9 +484,12 @@ function begin() {
   // Pull replies (docs/pull-replies-design.md): a reply waiting for get_replies goes natively once its
   // requester's turn is over. One pass at a time; a failed pass is simply tried again.
   const followPulls = () => void messenger.followPulls().catch((error) => logOnce("messages:pull-fallback", "[messages] pull fallback pass failed", error));
+  // Team wake-ups: with no team run anywhere a pass is one read and nothing else.
+  const wake = () => void teamWakes.tick().catch((error) => logOnce("team:wakes", "[team] a wake-up pass failed", error));
   setInterval(() => {
     messenger.follow();
     followPulls();
+    wake();
   }, 3000).unref();
   // Antigravity's usage isn't in log lines: copied from its conversation files when they change.
   const antigravityRead = new Map<string, string>();

@@ -2302,6 +2302,161 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
       `);
     },
   },
+  {
+    // 41 to 43 are the leader's view, plans and assignment (docs/adr/0007-team-coordination-loop.md, "Milestones").
+    version: 44,
+    description: "Team: wake-ups and the causes they stand for",
+    up(db) {
+      // docs/adr/0007-team-coordination-loop.md, "Wake-ups" (src/team-wakes.ts). Storage holds the rules whatever
+      // writes: a recipient has at most one wake-up waiting and at most one outstanding; a settled wake-up never
+      // changes; a cause is one row for one recipient, reason and record, however often it arises; a cause its
+      // recipient was sent or has seen is renewed only by a new refused attempt of that recipient; and a run
+      // that ends cancels what waits for it in the statement that ends it.
+      db.exec(`
+        CREATE TABLE team_wakes (
+          id TEXT PRIMARY KEY, run TEXT NOT NULL,
+          recipient TEXT NOT NULL, -- "<agent>:<session id>"
+          state TEXT NOT NULL CHECK (state IN ('waiting', 'sending', 'sent', 'answered', 'unanswered', 'uncertain', 'refused', 'cancelled')),
+          hold TEXT CHECK (hold IS NULL OR hold IN ('grouping', 'outstanding', 'paused', 'turn-limit', 'busy', 'closed', 'sessions-working', 'low-memory', 'billing', 'not-permitted')),
+          message TEXT,   -- the messaging journal's id, once a send was allowed
+          causes TEXT CHECK (causes IS NULL OR json_type(causes) = 'array'), -- what it was sent for, as it stood then
+          retry_at INTEGER, -- after a definite refusal: the next one for these causes isn't tried before this
+          refusals INTEGER NOT NULL DEFAULT 0 CHECK (refusals >= 0),
+          created_at INTEGER NOT NULL, sending_at INTEGER, sent_at INTEGER,
+          read_at INTEGER,  -- the recipient read its tasks while the send was still in progress
+          settled_at INTEGER,
+          dismissed_at INTEGER, -- the owner dismissed an uncertain one
+          CHECK (hold IS NULL OR state = 'waiting'),
+          CHECK ((state IN ('waiting', 'cancelled')) = (message IS NULL)),
+          CHECK ((message IS NULL) = (causes IS NULL)),
+          CHECK ((message IS NULL) = (sending_at IS NULL)),
+          CHECK (dismissed_at IS NULL OR state = 'uncertain'),
+          CHECK ((settled_at IS NOT NULL) = (state IN ('answered', 'unanswered', 'refused', 'cancelled') OR dismissed_at IS NOT NULL))
+        ) WITHOUT ROWID;
+        CREATE UNIQUE INDEX team_wakes_one_waiting ON team_wakes(recipient) WHERE state = 'waiting';
+        CREATE UNIQUE INDEX team_wakes_one_outstanding ON team_wakes(recipient)
+          WHERE state IN ('sending', 'sent') OR (state = 'uncertain' AND dismissed_at IS NULL);
+        CREATE UNIQUE INDEX team_wakes_message ON team_wakes(message) WHERE message IS NOT NULL;
+        CREATE INDEX team_wakes_run ON team_wakes(run, created_at);
+        CREATE TRIGGER team_wakes_new BEFORE INSERT ON team_wakes
+          WHEN NEW.state IS NOT 'waiting' OR NOT EXISTS (SELECT 1 FROM team_runs WHERE id IS NEW.run AND state <> 'ended')
+          BEGIN SELECT RAISE(ABORT, 'A wake-up is waiting when it is recorded, for a run that hasn''t ended.'); END;
+        CREATE TRIGGER team_wakes_final BEFORE UPDATE ON team_wakes
+          WHEN OLD.state IN ('answered', 'unanswered', 'refused', 'cancelled') OR OLD.dismissed_at IS NOT NULL
+          BEGIN SELECT RAISE(ABORT, 'A settled wake-up never changes.'); END;
+        CREATE TRIGGER team_wakes_moves BEFORE UPDATE OF state ON team_wakes
+          WHEN NEW.state IS NOT OLD.state AND NOT (
+            (OLD.state = 'waiting' AND NEW.state IN ('sending', 'cancelled'))
+            OR (OLD.state = 'sending' AND NEW.state IN ('sent', 'refused', 'uncertain', 'answered'))
+            OR (OLD.state = 'sent' AND NEW.state IN ('answered', 'unanswered'))
+            OR (OLD.state = 'uncertain' AND NEW.state = 'answered'))
+          BEGIN SELECT RAISE(ABORT, 'A wake-up moves only forward.'); END;
+        CREATE TRIGGER team_wakes_fixed BEFORE UPDATE OF id, run, recipient, created_at ON team_wakes
+          BEGIN SELECT RAISE(ABORT, 'A wake-up stays with its run and its recipient.'); END;
+        CREATE TRIGGER team_wakes_sent_once BEFORE UPDATE OF message, causes, sending_at ON team_wakes
+          WHEN OLD.message IS NOT NULL AND (NEW.message IS NOT OLD.message OR NEW.causes IS NOT OLD.causes OR NEW.sending_at IS NOT OLD.sending_at)
+          BEGIN SELECT RAISE(ABORT, 'A wake-up is sent at most once.'); END;
+        CREATE TRIGGER team_wakes_kept BEFORE DELETE ON team_wakes
+          BEGIN SELECT RAISE(ABORT, 'A wake-up is kept.'); END;
+
+        -- One row per recipient, reason and record, however often it arises. recipient NULL means whichever
+        -- designation leads the run when it is sent: the leader's own reasons, and only those. 'seen' means the
+        -- recipient read its tasks after it arose. settled_at is when it last left waiting.
+        CREATE TABLE team_wake_causes (
+          seq INTEGER PRIMARY KEY, run TEXT NOT NULL, recipient TEXT,
+          reason TEXT NOT NULL CHECK (reason IN ('plan-requested', 'task-offered', 'review-ready', 'changes-requested', 'task-blocked', 'task-stalled', 'task-done', 'plan-decided')),
+          subject TEXT NOT NULL CHECK (length(subject) BETWEEN 1 AND 200),
+          task TEXT CHECK (task IS NULL OR length(task) BETWEEN 1 AND 200),
+          state TEXT NOT NULL CHECK (state IN ('waiting', 'sent', 'seen', 'dropped')),
+          why TEXT CHECK (why IS NULL OR why IN ('gone', 'run-ended')),
+          wake TEXT,    -- the wake-up it was last sent with
+          leader TEXT,  -- for a leader's cause: the designation it was sent to or seen by
+          attempt TEXT, -- the recipient's refused attempt that last renewed it after it was seen
+          armed INTEGER NOT NULL, -- its place among every arising, so a read settles only what arose before it
+          raised INTEGER NOT NULL DEFAULT 1 CHECK (raised >= 1),
+          first_at INTEGER NOT NULL, at INTEGER NOT NULL, settled_at INTEGER,
+          CHECK ((recipient IS NULL) = (reason IN ('plan-requested', 'task-blocked', 'task-stalled', 'task-done', 'plan-decided'))),
+          CHECK ((state = 'dropped') = (why IS NOT NULL)),
+          CHECK ((state = 'waiting') = (settled_at IS NULL)),
+          CHECK (state <> 'sent' OR wake IS NOT NULL),
+          CHECK (state <> 'waiting' OR (wake IS NULL AND leader IS NULL))
+        );
+        CREATE UNIQUE INDEX team_wake_causes_one ON team_wake_causes(run, coalesce(recipient, ''), reason, subject);
+        CREATE INDEX team_wake_causes_state ON team_wake_causes(state, run);
+        CREATE INDEX team_wake_causes_wake ON team_wake_causes(wake) WHERE wake IS NOT NULL;
+        -- The recipient's own refused attempts that renewed a cause: each renews it once, at one count of 'raised'.
+        CREATE TABLE team_wake_attempts (
+          cause INTEGER NOT NULL, attempt TEXT NOT NULL CHECK (length(attempt) BETWEEN 1 AND 200),
+          raised INTEGER NOT NULL, at INTEGER NOT NULL,
+          PRIMARY KEY (cause, attempt), UNIQUE (cause, raised)
+        ) WITHOUT ROWID;
+        CREATE TRIGGER team_wake_attempts_fixed BEFORE UPDATE ON team_wake_attempts
+          BEGIN SELECT RAISE(ABORT, 'A recorded attempt never changes.'); END;
+        CREATE TRIGGER team_wake_attempts_kept BEFORE DELETE ON team_wake_attempts
+          BEGIN SELECT RAISE(ABORT, 'A recorded attempt is kept.'); END;
+        CREATE TRIGGER team_wake_causes_new BEFORE INSERT ON team_wake_causes
+          WHEN NEW.state IS NOT 'waiting' OR NEW.attempt IS NOT NULL OR NOT EXISTS (SELECT 1 FROM team_runs WHERE id IS NEW.run AND state <> 'ended')
+          BEGIN SELECT RAISE(ABORT, 'A cause is waiting when it is recorded, for a run that hasn''t ended.'); END;
+        -- A cause that left waiting waits again in three cases only. Its wake-up was definitely refused, so it never
+        -- arrived. Or, for a named recipient, that recipient's own refused attempt renews it, once per attempt. Or,
+        -- for a leader's cause, another designation leads the run now. Nothing any other session does renews one.
+        CREATE TRIGGER team_wake_causes_renewed BEFORE UPDATE OF state ON team_wake_causes
+          WHEN NEW.state = 'waiting' AND OLD.state <> 'waiting' AND NOT (
+            (OLD.state = 'sent' AND EXISTS (SELECT 1 FROM team_wakes w WHERE w.id = OLD.wake AND w.state = 'refused'))
+            OR (OLD.recipient IS NOT NULL AND NEW.attempt IS NOT NULL AND NEW.raised = OLD.raised + 1
+              AND EXISTS (SELECT 1 FROM team_wake_attempts a WHERE a.cause = OLD.seq AND a.attempt = NEW.attempt AND a.raised = NEW.raised))
+            OR (OLD.recipient IS NULL AND (SELECT leader FROM team_runs WHERE id = OLD.run) IS NOT NULL
+              AND (SELECT leader FROM team_runs WHERE id = OLD.run) IS NOT OLD.leader))
+          BEGIN SELECT RAISE(ABORT, 'A cause is renewed only by its recipient''s own refused attempt.'); END;
+        CREATE TRIGGER team_wake_causes_counted BEFORE UPDATE OF raised, attempt ON team_wake_causes
+          WHEN NEW.raised < OLD.raised OR (NEW.attempt IS NOT OLD.attempt AND NOT (NEW.state = 'waiting' AND OLD.state <> 'waiting'))
+          BEGIN SELECT RAISE(ABORT, 'An attempt is recorded on a cause only when it renews it.'); END;
+        CREATE TRIGGER team_wake_causes_ended BEFORE UPDATE ON team_wake_causes
+          WHEN OLD.why IS 'run-ended' OR (NEW.state = 'waiting' AND OLD.state <> 'waiting'
+            AND NOT EXISTS (SELECT 1 FROM team_runs WHERE id = OLD.run AND state <> 'ended'))
+          BEGIN SELECT RAISE(ABORT, 'Nothing arises for a run that has ended.'); END;
+        CREATE TRIGGER team_wake_causes_moves BEFORE UPDATE OF state ON team_wake_causes
+          WHEN NEW.state IS NOT OLD.state AND NOT (
+            (OLD.state = 'waiting' AND NEW.state IN ('sent', 'seen', 'dropped'))
+            OR (OLD.state = 'sent' AND NEW.state IN ('seen', 'waiting', 'dropped'))
+            OR (OLD.state IN ('seen', 'dropped') AND NEW.state = 'waiting'))
+          BEGIN SELECT RAISE(ABORT, 'A cause moves only as a wake-up does.'); END;
+        CREATE TRIGGER team_wake_causes_fixed BEFORE UPDATE OF seq, run, recipient, reason, subject, task, first_at ON team_wake_causes
+          BEGIN SELECT RAISE(ABORT, 'A cause stays about the same record for the same recipient.'); END;
+        CREATE TRIGGER team_wake_causes_kept BEFORE DELETE ON team_wake_causes
+          BEGIN SELECT RAISE(ABORT, 'A cause is kept.'); END;
+
+        -- A run that ends sends nothing more: what waits for it is cancelled in the statement that ends it.
+        CREATE TRIGGER team_wakes_run_ended AFTER UPDATE OF state ON team_runs WHEN NEW.state = 'ended' AND OLD.state <> 'ended' BEGIN
+          UPDATE team_wakes SET state = 'cancelled', hold = NULL, settled_at = coalesce(NEW.ended_at, CAST(unixepoch('subsec') * 1000 AS INTEGER))
+           WHERE run = NEW.id AND state = 'waiting';
+          UPDATE team_wake_causes SET state = 'dropped', why = 'run-ended', settled_at = coalesce(NEW.ended_at, CAST(unixepoch('subsec') * 1000 AS INTEGER))
+           WHERE run = NEW.id AND state IN ('waiting', 'sent');
+        END;
+        -- What the leader is asked for follows the run. A run asks its leader for a plan from the statement that
+        -- starts it; whether that still stands is read before anything is sent.
+        CREATE TRIGGER team_wakes_run_started AFTER INSERT ON team_runs BEGIN
+          INSERT INTO team_wake_causes(run, recipient, reason, subject, task, state, armed, first_at, at)
+            VALUES (NEW.id, NULL, 'plan-requested', NEW.id, NULL, 'waiting', (SELECT coalesce(MAX(armed), 0) + 1 FROM team_wake_causes), NEW.started_at, NEW.started_at);
+        END;
+        -- A change of leader, in the statement that makes it. A waiting leader's cause already follows the run. One
+        -- an earlier leader was sent or saw, or that had stopped standing, waits again for the new leader. An earlier
+        -- leader's waiting wake-up that held nothing else is cancelled; one that holds a cause of that session's
+        -- own (a review it was asked for) stays, and no other session's cause is touched.
+        CREATE TRIGGER team_wakes_leader_changed AFTER UPDATE OF leader ON team_runs
+          WHEN NEW.leader IS NOT OLD.leader AND NEW.state <> 'ended' BEGIN
+          UPDATE team_wake_causes
+             SET state = 'waiting', why = NULL, wake = NULL, leader = NULL, settled_at = NULL, raised = raised + 1,
+                 armed = (SELECT coalesce(MAX(armed), 0) + 1 FROM team_wake_causes)
+           WHERE NEW.leader IS NOT NULL AND run = NEW.id AND recipient IS NULL
+             AND ((state IN ('sent', 'seen') AND leader IS NOT NEW.leader) OR (state = 'dropped' AND why = 'gone' AND leader IS NOT NEW.leader));
+          UPDATE team_wakes SET state = 'cancelled', hold = NULL, settled_at = CAST(unixepoch('subsec') * 1000 AS INTEGER)
+           WHERE run = NEW.id AND state = 'waiting'
+             AND NOT EXISTS (SELECT 1 FROM team_wake_causes c WHERE c.run = NEW.id AND c.state = 'waiting' AND c.recipient = team_wakes.recipient);
+        END;
+      `);
+    },
+  },
 ];
 
 /** The version this Agent Connector writes. */
