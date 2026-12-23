@@ -156,7 +156,17 @@ test("what the .git file, commondir and gitdir can hold: the true project or und
   for (const l of all) {
     const [dot, common, back] = l.files as [string, string?, string?];
     const says = (file: string, what: string, content: string | null, expected: string | undefined) =>
-      holding(file, content, () => assert.equal(projects.projectNow(l.folder), expected, `${l.name}: ${file} ${what}`));
+      holding(file, content, () => {
+        const said = `${l.name}: ${file} ${what}`;
+        assert.equal(projects.projectNow(l.folder), expected, said);
+        if (expected !== undefined) return;
+        // With one file damaged, the project it is truly in still says that it may be its own; one it was never in doesn't,
+        // unless the file now names that one.
+        assert.equal(projects.mayBeIn(l.folder, l.project), true, said);
+        if (!what.startsWith("naming "))
+          for (const other of [at.source!, at.bare!, at.separateGit!].filter((o) => o !== l.project))
+            assert.equal(projects.mayBeIn(l.folder, other), false, `${said}: ${other}`);
+      });
     const whole = new Map(l.files.map((f) => [f, readFileSync(f, "utf8")]));
     const target = whole.get(dot)!.slice("gitdir: ".length, -1);
     for (const [file, text] of whole) {
@@ -298,6 +308,41 @@ test("a Git folder kept elsewhere is this checkout's only when it names it back"
   holding(all[0]!.files[0]!, `gitdir: ${at.separateGit}\n`, () => assert.equal(projects.projectNow(all[0]!.folder), undefined));
 });
 
+test("whether a folder may be in a project, asked from the project's side: what names it there, and nothing that only looks like it", real, () => {
+  const { projects, linked, around, at } = layouts();
+  const [dot, common, back] = linked.files as [string, string, string];
+  const may = (folder: string, project: string) => projects.mayBeIn(folder, project);
+  // Inside the project, inside a checkout its list names, and folders beside them.
+  assert.deepEqual([may(join(linked.folder, "src"), at.repo!), may(join(at.repo!, "src"), at.repo!), may(linked.folder, around)], [true, true, true]);
+  assert.deepEqual([may(folder("around", "linked-beside"), at.repo!), may(at.separate!, at.repo!), may(folder("nowhere"), at.repo!)], [false, false, false]);
+  // Its folder doesn't answer any more (a drive that went away): as the list has it written.
+  const away = `${linked.folder}-away`;
+  renameSync(linked.folder, away);
+  assert.equal(projects.projectNow(linked.folder), undefined);
+  assert.deepEqual([may(linked.folder.toUpperCase(), at.repo!), may(linked.folder, at.source!)], [true, false]);
+  // Moved by hand: its own .git file still names the list, also once git has pruned the entry.
+  const admin = dirname(back);
+  const pruned = join(root, "pruned");
+  renameSync(admin, pruned);
+  writeFileSync(join(away, ".git"), readFileSync(join(away, ".git"), "utf8"));
+  assert.deepEqual([projects.projectNow(away), may(join(away, "src"), at.repo!), may(away, at.source!)], [undefined, true, false]);
+  renameSync(pruned, admin);
+  renameSync(away, linked.folder);
+  assert.equal(projects.projectNow(linked.folder), linked.project);
+  // A damaged entry in the project's own list claims no folder it doesn't name.
+  for (const text of ["", "C:\n", "C:/\n", `${dirname(root)}\n`, `${root}\n`, `${around}\n`, linked.folder, ".\n", "..\n"])
+    holding(back, text, () => assert.deepEqual([may(at.separate!, at.repo!), may(folder("nowhere"), at.repo!)], [false, false], JSON.stringify(text)));
+  // Where the ordinary placement puts it counts too: a commondir that names another repository.
+  holding(common, `${join(at.source!, ".git")}\n`, () => {
+    assert.equal(projects.place(join(linked.folder, "src"))?.project?.id, at.source);
+    assert.deepEqual([may(linked.folder, at.source!), may(linked.folder, at.repo!), may(linked.folder, at.bare!)], [true, true, false]);
+  });
+  // Nothing on either side: its .git file is empty and the list has no entry.
+  renameSync(admin, pruned);
+  holding(dot, "", () => assert.equal(may(linked.folder, at.repo!), false));
+  renameSync(pruned, admin);
+});
+
 test("read while another program writes them, the files never give another project", real, async () => {
   const { projects, layouts: all } = layouts();
   for (const l of [all[0]!, all[3]!]) {
@@ -315,7 +360,7 @@ test("read while another program writes them, the files never give another proje
     );
     const done = new Promise((resolve, reject) => writer.once("exit", resolve).once("error", reject));
     const answers = new Set<string | null | undefined>();
-    while (Atomics.load(stop, 1) === 0) await new Promise((r) => setTimeout(r, 1));
+    while (Atomics.load(stop, 1) === 0) await Promise.race([done.then(() => assert.fail("the writer stopped")), new Promise((r) => setTimeout(r, 1))]);
     for (let n = 0; n < 300; n++) answers.add(projects.projectNow(l.folder));
     Atomics.store(stop, 0, 1);
     await done;

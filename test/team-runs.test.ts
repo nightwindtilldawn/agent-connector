@@ -4,9 +4,22 @@
 // that the owner's own messages are never counted or held, and that with no run and nothing paused every delivery is
 // decided exactly as it was before.
 import assert from "node:assert/strict";
-import { closeSync, constants, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import {
+  closeSync,
+  constants,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { after, test } from "node:test";
 import { codexEnqueue, EXCLUSIVE_OPEN } from "../src/agents/codex-send.ts";
 import { ClaudeChannel } from "../src/claude-channel.ts";
@@ -1668,7 +1681,7 @@ function worktree(repo: string, at: string, name: string) {
   writeFileSync(join(own, "commondir"), "../..\n");
   writeFileSync(join(own, "gitdir"), `${join(linked, ".git")}\n`);
   writeFileSync(join(linked, ".git"), `gitdir: ${own}\n`);
-  return { folder: linked, pointer: join(linked, ".git"), commondir: join(own, "commondir") };
+  return { folder: linked, pointer: join(linked, ".git"), commondir: join(own, "commondir"), gitdir: join(own, "gitdir") };
 }
 
 /**
@@ -1778,7 +1791,7 @@ test("nor past it, or past a used-up limit, by a worktree whose git files can be
   }
 });
 
-test("nor is a delivery decided while they can't be read: not by messaging's memory, not as the enclosing project's, and with a run open anywhere", async () => {
+test("nor is a delivery decided while they can't be read: not by messaging's memory, and not as the enclosing project's", async () => {
   const s = linkedRepo();
   const run = await s.startedHere();
   assert.equal((await s.send(s.R1, s.toW1, "read")).state, "queued");
@@ -1809,16 +1822,341 @@ test("nor is a delivery decided while they can't be read: not by messaging's mem
     release();
     s.forget();
   }
-  // A run in another project only: that this delivery isn't its own can't be told either.
+  // A run in another project, which nothing ties w2 to: decided as before Team. So it is with no run anywhere.
   s.runs.stop(run.id);
   const other = await s.started(5);
   const release = locked(s.w2.pointer);
   s.forget();
-  await refused(s.E1, s.toW2, TEAM_REFUSALS.unplaced, "a run in another project");
-  // No run anywhere: decided as before Team, unreadable or not.
+  assert.equal((await s.send(s.E1, s.toW2, "a run in another project")).state, "queued");
   s.runs.stop(other.run.id);
   assert.equal((await s.send(s.E1, s.toW2, "no run is open")).state, "queued");
   release();
+});
+
+// ---- the review of 23 December (round 7): a run affects only its own project's sessions ----
+
+/** Every way a worktree's files can be damaged, by the file and what it then holds: null is missing, "locked" is held by another program. */
+const DAMAGED: Array<["pointer" | "commondir" | "gitdir", string, (text: string) => string | null]> = [
+  ...(["pointer", "commondir", "gitdir"] as const).flatMap((file) =>
+    (
+      [
+        ["empty", () => ""],
+        ["blank", () => " \n"],
+        ["cut off", (text) => text.slice(0, text.length >> 1)],
+        ["a path that doesn't exist", (text) => `${text.startsWith("gitdir: ") ? "gitdir: " : ""}${join(root, "gone")}\n`],
+        ["its own folder", (text) => `${text.startsWith("gitdir: ") ? "gitdir: " : ""}.\n`],
+        ["locked", () => "locked"],
+      ] as Array<[string, (text: string) => string | null]>
+    ).map(([said, content]) => [file, said, content] as ["pointer" | "commondir" | "gitdir", string, (text: string) => string | null]),
+  ),
+  ["pointer", "a wrong prefix", (text) => text.replace("gitdir: ", "gitdir=")],
+  ["pointer", "cut off at the repository", (text) => `${text.slice(0, text.indexOf("worktrees") - 1)}\n`],
+  ["commondir", "missing", () => null],
+  ["gitdir", "missing", () => null],
+];
+
+/** Damages a file until the returned function puts it back. */
+function damage(file: string, content: (text: string) => string | null): () => void {
+  const text = readFileSync(file, "utf8");
+  const now = content(text);
+  if (now === "locked") return locked(file);
+  if (now === null) rmSync(file);
+  else writeFileSync(file, now);
+  return () => writeFileSync(file, text);
+}
+
+/** A repository whose Git folder is kept elsewhere, as `git init --separate-git-dir` leaves it: nothing there names the checkout. */
+function separateRepo(at: string) {
+  const gitFolder = folder(join(at, "git-folder"));
+  for (const part of ["objects", "refs"]) folder(join(at, "git-folder", part));
+  writeFileSync(join(gitFolder, "HEAD"), "ref: refs/heads/main\n");
+  writeFileSync(join(gitFolder, "config"), "[core]\n\tbare = false\n");
+  const checkout = folder(join(at, "checkout"));
+  writeFileSync(join(checkout, ".git"), `gitdir: ${gitFolder}\n`);
+  return { checkout, config: join(gitFolder, "config") };
+}
+
+/** linkedRepo, and beside it another repository with a worktree and a leader (z1), where a run can be open. */
+function besideARun(opts: Parameters<typeof setup>[0] = {}) {
+  const s = linkedRepo({ policy: { sendsPerMinute: 60 }, ...opts });
+  const at = `busy-${linkedRepos}`;
+  const busy = folder(join(at, "repo"));
+  const tree = worktree(join(at, "repo"), join(at, "tree"), "tree");
+  s.alpha.sessions.z1 = busy;
+  s.beta.sessions.z2 = tree.folder;
+  const project = s.projects.placeUncached(busy)!.project!.id;
+  return {
+    ...s,
+    tree,
+    busy: project,
+    Z1: who("alpha", "z1", busy),
+    toZ2: { agent: "beta", sessionId: "z2" },
+    async startedThere(turnLimit = 5) {
+      s.claims.setSettings(project, { mode: "ask", team: "ask" });
+      const leader = (await s.claims.designate(project, "alpha:z1", "leader")).designation;
+      return s.runs.start(project, { goal: "Something else.", leader, turnLimit });
+    },
+  };
+}
+
+test("another project's run changes nothing for a project it isn't about, whatever that project's git files hold: the same before, during, paused, at its limit and after", async () => {
+  const separate = separateRepo(`separate-${++linkedRepos}`);
+  const cases: Array<[string, (s: ReturnType<typeof besideARun>) => () => void]> = [
+    ["nothing damaged", () => () => {}],
+    ...DAMAGED.map(
+      ([file, said, content]) =>
+        [`${file} ${said}`, (s: ReturnType<typeof besideARun>) => [s.w1, s.w2].map((w) => damage(w[file], content)).reduce((a, b) => () => (a(), b()))] as [
+          string,
+          (s: ReturnType<typeof besideARun>) => () => void,
+        ],
+    ),
+    [
+      "moved by hand",
+      (s) => {
+        const moved = `${s.w1.folder}-moved`;
+        renameSync(s.w1.folder, moved);
+        s.beta.sessions.w1 = moved;
+        return () => {};
+      },
+    ],
+  ];
+  let queued = 0;
+  for (const [said, broken] of cases) {
+    const s = besideARun();
+    s.alpha.sessions.s1 = separate.checkout;
+    s.beta.sessions.s2 = separate.checkout;
+    const S1 = who("alpha", "s1", separate.checkout);
+    const mend = broken(s);
+    /** One message each way it can go: along the repository, from the folder around it, in the separate checkout, and one damaged while it waits. */
+    const messages = async () => {
+      const out: unknown[] = [];
+      const note = (r: { state: string; reason?: string }) => out.push([r.state, r.reason ?? null]);
+      s.forget();
+      note(await s.send(s.R1, s.toW1, "along"));
+      note(await s.send(s.E1, s.toW2, "from around it"));
+      note(await s.send(S1, { agent: "beta", sessionId: "s2" }, "in the separate checkout"));
+      note(await s.owner(s.toW1, "from the owner"));
+      return out;
+    };
+    const before = await messages();
+    queued += before.filter((r) => (r as unknown[])[0] === "queued").length;
+    const run = await s.startedThere(1);
+    assert.deepEqual(await messages(), before, `${said}: running`);
+    s.runs.pause(run.id);
+    assert.deepEqual(await messages(), before, `${said}: paused`);
+    s.runs.resume(run.id);
+    assert.equal((await s.send(s.Z1, s.toZ2, "the run's only turn")).state, "queued");
+    assert.equal((await s.send(s.Z1, s.toZ2, "none left")).reason, TEAM_REFUSALS.turnLimit);
+    assert.deepEqual(await messages(), before, `${said}: at its limit`);
+    s.runs.stop(run.id);
+    assert.deepEqual(await messages(), before, `${said}: after`);
+    assert.deepEqual([s.count("SELECT COUNT(*) AS n FROM team_turns"), s.runs.run(run.id)!.turnsUsed], [1, 1], said);
+    mend();
+  }
+  assert.ok(queued > cases.length * 2, "the separate checkout's and the owner's always go, at least");
+});
+
+test("nor when the files are damaged while a message waits for its client", async () => {
+  for (const [file, said, content] of DAMAGED) {
+    const s = besideARun();
+    const run = await s.startedThere();
+    s.runs.pause(run.id);
+    const g = gate();
+    s.beta.state.preparing = g.promise;
+    const sending = s.send(s.R1, s.toW1, "allowed while the files were whole");
+    await new Promise((r) => setTimeout(r, 5));
+    const mend = damage(s.w1[file], content);
+    g.open();
+    assert.equal((await sending).state, "queued", `${file} ${said}`);
+    mend();
+  }
+});
+
+test("the run's own project: a worktree with any one damaged file is still held by its pause and its limit", async () => {
+  for (const [file, said, content] of DAMAGED) {
+    const s = besideARun();
+    const run = await s.startedThere(1);
+    // Allowed and counted, then paused and damaged while the client starts.
+    const g = gate();
+    s.beta.state.preparing = g.promise;
+    const sending = s.send(s.Z1, s.toZ2, "allowed while the files were whole");
+    await new Promise((r) => setTimeout(r, 5));
+    s.runs.pause(run.id);
+    let mend = damage(s.tree[file], content);
+    g.open();
+    const stopped = await sending;
+    assert.deepEqual([stopped.state, stopped.reason, s.beta.dispatched.length], ["failed", TEAM_REFUSALS.unplaced, 0], `${file} ${said}`);
+    mend();
+    s.beta.state.preparing = null;
+    s.runs.resume(run.id);
+    // The same with nothing recorded of the worktree yet: a new ledger's first message to it.
+    const fresh = besideARun();
+    fresh.beta.sessions.z2 = s.tree.folder;
+    fresh.alpha.sessions.z1 = s.busy;
+    fresh.claims.setSettings(s.busy, { mode: "ask", team: "ask" });
+    const leader = (await fresh.claims.designate(s.busy, "alpha:z1", "leader")).designation;
+    fresh.runs.start(s.busy, { goal: "The same project.", leader, turnLimit: 1 });
+    assert.equal(fresh.projects.place(s.tree.folder)?.project?.id, s.busy, "messaging remembers it");
+    mend = damage(s.tree[file], content);
+    const refused = await fresh.send(s.Z1, s.toZ2, "never counted here before");
+    assert.deepEqual([refused.state, refused.reason], ["denied", TEAM_REFUSALS.unplaced], `${file} ${said}: nothing recorded`);
+    mend();
+  }
+});
+
+test("a worktree that nothing on disk ties to the run's project any more is held where the run last counted it, and only there", async () => {
+  const s = besideARun();
+  const run = await s.startedThere(5);
+  assert.equal((await s.send(s.Z1, s.toZ2, "counted here")).state, "queued");
+  s.runs.pause(run.id);
+  // Its .git file is empty and git has forgotten it.
+  writeFileSync(s.tree.pointer, "");
+  rmSync(dirname(s.tree.gitdir), { recursive: true });
+  assert.equal(s.projects.mayBeIn(s.tree.folder, s.busy), false);
+  assert.equal(s.projects.place(s.tree.folder)?.project?.id, s.busy, "messaging still remembers it");
+  const held = await s.send(s.Z1, s.toZ2, "past the pause?");
+  assert.deepEqual([held.state, held.reason], ["denied", TEAM_REFUSALS.unplaced]);
+  // Also from a folder inside it.
+  const g = gate();
+  s.runs.resume(run.id);
+  const inner = folder(join(`busy-${linkedRepos}`, "tree", "src"));
+  s.beta.integration.sessions!.folderNow = () => inner;
+  assert.equal((await s.send(s.Z1, s.toZ2, "inside it")).reason, TEAM_REFUSALS.unplaced);
+  // The session moved to another project's checkout, which can't be told either: what was counted was the old folder.
+  const separate = separateRepo(`separate-${++linkedRepos}`);
+  s.beta.integration.sessions!.folderNow = () => separate.checkout;
+  s.beta.sessions.z2 = separate.checkout;
+  s.alpha.sessions.s1 = separate.checkout;
+  s.beta.state.preparing = g.promise;
+  const sending = s.send(who("alpha", "s1", separate.checkout), s.toZ2, "where it works now");
+  g.open();
+  assert.equal((await sending).state, "queued");
+  assert.equal(s.runs.run(run.id)!.turnsUsed, 1);
+});
+
+test("a run in a separate checkout's own project, and a worktree of the run's project moved by hand: refused until git's files name them back", async () => {
+  const s = besideARun();
+  const separate = separateRepo(`separate-${++linkedRepos}`);
+  s.alpha.sessions.s1 = separate.checkout;
+  s.beta.sessions.s2 = separate.checkout;
+  const S1 = who("alpha", "s1", separate.checkout);
+  const toS2 = { agent: "beta", sessionId: "s2" };
+  s.claims.setSettings(separate.checkout, { mode: "ask", team: "ask" });
+  const leader = (await s.claims.designate(separate.checkout, "alpha:s1", "leader")).designation;
+  const own = s.runs.start(separate.checkout, { goal: "In a separate checkout.", leader, turnLimit: 5 });
+  assert.equal((await s.send(S1, toS2, "nothing names the checkout")).reason, TEAM_REFUSALS.unplaced);
+  writeFileSync(separate.config, `[core]\n\tbare = false\n\tworktree = ${separate.checkout.replaceAll("\\", "/")}\n`);
+  assert.equal((await s.send(S1, toS2, "git config core.worktree set")).state, "queued");
+  assert.equal(s.runs.run(own.id)!.turnsUsed, 1);
+
+  const run = await s.startedThere(5);
+  const moved = `${s.tree.folder}-moved`;
+  renameSync(s.tree.folder, moved);
+  s.beta.sessions.z2 = moved;
+  assert.equal((await s.send(s.Z1, s.toZ2, "moved by hand")).reason, TEAM_REFUSALS.unplaced);
+  writeFileSync(s.tree.gitdir, `${join(moved, ".git")}\n`);
+  assert.equal((await s.send(s.Z1, s.toZ2, "after git worktree repair")).state, "queued");
+  assert.equal(s.runs.run(run.id)!.turnsUsed, 1);
+});
+
+// ---- the review of 23 December (round 7): a held reply's text is deleted on time ----
+
+const DAY = 24 * 60 * 60_000;
+
+/** a1 asked b2 and its answer waits for get_replies, in a project with a run; the content is kept for one day. */
+async function waitingReply(opts: Parameters<typeof setup>[0] = {}) {
+  const s = setup({ ...opts, policy: { contentRetentionDays: 1, ...opts.policy } });
+  const run = opts.team === false ? null : (await s.started(5)).run;
+  s.alpha.state.turn.a1 = true;
+  const request = await s.send(A1, toB2, "question", { replyDelivery: "pull" });
+  s.seen(s.beta, request.id!);
+  const reply = await s.send(B2, null, "answer", { replyTo: request.id! });
+  assert.equal(reply.state, "retrievable");
+  s.alpha.state.turn.a1 = false;
+  const row = () => s.messenger.journal.get(reply.id!)!;
+  const late = row().createdAt + DAY;
+  const expired = () => {
+    assert.deepEqual([row().state, row().text, row().reason], ["expired", null, "The reply reached the content retention limit."]);
+    assert.equal(s.alpha.dispatched.length, 0, "nothing was handed over");
+  };
+  return { ...s, run: run!, request, reply, row, late, expired };
+}
+
+test("a reply a pause held back is never sent after its text was due to be deleted: at the next pass, at any later one, and by get_replies", async () => {
+  // Paused, refused at a pass, past its time, and resumed before the next pass.
+  const s = await waitingReply();
+  s.runs.pause(s.run.id);
+  assert.equal(await s.messenger.followPulls(), 0);
+  assert.deepEqual([s.row().state, s.row().text], ["retrievable", "answer"]);
+  s.runs.resume(s.run.id);
+  assert.equal(await s.messenger.followPulls(s.late), 1);
+  s.expired();
+  assert.equal(s.runs.run(s.run.id)!.turnsUsed, 1);
+
+  // No pass happened while it was paused.
+  const unseen = await waitingReply();
+  unseen.runs.pause(unseen.run.id);
+  unseen.runs.resume(unseen.run.id);
+  assert.equal(await unseen.messenger.followPulls(unseen.late), 1);
+  unseen.expired();
+
+  // Pause all, with no run; its requester is in a turn again when the time comes, or collects it then.
+  for (const how of ["a pass", "get_replies"] as const) {
+    const all = await waitingReply();
+    all.runs.stop(all.run.id);
+    all.runs.pauseAll();
+    assert.equal(await all.messenger.followPulls(), 0);
+    all.runs.resumeAll();
+    all.alpha.state.turn.a1 = true;
+    if (how === "a pass") assert.equal(await all.messenger.followPulls(all.late), 1);
+    else assert.deepEqual((await all.messenger.getReplies({ caller: A1, messageId: all.request.id }, all.late)).replies, []);
+    all.expired();
+  }
+
+  // In time, a reply that was held back is sent or collected as ever, and says nothing of the pause any more.
+  for (const how of ["a pass", "get_replies"] as const) {
+    const ok = await waitingReply();
+    ok.runs.pause(ok.run.id);
+    await ok.messenger.followPulls();
+    ok.runs.resume(ok.run.id);
+    if (how === "a pass") assert.equal(await ok.messenger.followPulls(ok.late - 1), 1);
+    else assert.equal((await ok.messenger.getReplies({ caller: A1, messageId: ok.request.id }, ok.late - 1)).replies[0]!.state, "retrieved");
+    assert.deepEqual([ok.row().state, ok.row().reason], [how === "a pass" ? "queued" : "retrieved", null]);
+  }
+});
+
+test("nor when its time comes while it waits for its client: the last look stops it, deletes the text and gives the turn back", async (t) => {
+  for (const how of ["held back before", "never held back", "held back by Pause all, with no run"] as const) {
+    const s = await waitingReply();
+    const inRun = how !== "held back by Pause all, with no run";
+    if (!inRun) s.runs.stop(s.run.id);
+    if (how !== "never held back") {
+      s.runs.pauseAll();
+      await s.messenger.followPulls();
+      s.runs.resumeAll();
+    }
+    const g = gate();
+    s.alpha.state.preparing = g.promise;
+    const passing = s.messenger.followPulls();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.deepEqual([s.row().state, s.runs.run(s.run.id)!.turnsUsed], ["accepted", inRun ? 2 : 1], how);
+    t.mock.timers.enable({ apis: ["Date"], now: s.late });
+    g.open();
+    await passing;
+    t.mock.timers.reset();
+    s.expired();
+    assert.deepEqual([s.runs.run(s.run.id)!.turnsUsed, s.turns()[s.reply.id!]], [1, inRun ? "returned" : undefined], how);
+  }
+});
+
+test("with no run and nothing paused, a waiting reply is sent whenever main would send it, also late", async () => {
+  // main (4a9d09b) checks the deadline only for a client whose native delivery is blocked. That is not Team's to change.
+  for (const kind of ["no-team-limiter", "run-ended"] as const) {
+    const s = await waitingReply({ team: kind !== "no-team-limiter" });
+    if (kind === "run-ended") s.runs.stop(s.run.id);
+    assert.equal(await s.messenger.followPulls(s.late), 1);
+    assert.deepEqual([s.row().state, s.row().reason, s.alpha.dispatched.length], ["queued", null, 1], kind);
+  }
 });
 
 test("a held message approved while the recipient's project can't be read stays held; a waiting reply keeps waiting", async () => {

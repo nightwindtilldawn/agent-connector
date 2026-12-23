@@ -30,7 +30,7 @@ import { readFileSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { randomUUID } from "node:crypto";
 import { AuditLog } from "./audit.ts";
-import { gitProject } from "./git-project.ts";
+import { gitProject, mayBeCheckoutOf } from "./git-project.ts";
 import { ProjectConsents, contactWrite } from "./project-consent.ts";
 import type { Db } from "../db.ts";
 
@@ -243,6 +243,18 @@ export class Projects {
     } catch {
       return undefined;
     }
+  }
+
+  /**
+   * When `projectNow` can't tell a folder's project: whether it may be this one. Yes when the ordinary placement says
+   * so, or anything on that project's side does (mayBeCheckoutOf, git-project.ts). Otherwise nothing ties the folder
+   * to the project.
+   */
+  mayBeIn(folder: string, project: string): boolean {
+    try {
+      if (this.placeUncached(folder)?.project?.id === project) return true;
+    } catch {}
+    return mayBeCheckoutOf(folder, project, (p) => this.canonical(p));
   }
 
   /** Common metadata for an ordinary repository or a submodule with a gitdir file. */

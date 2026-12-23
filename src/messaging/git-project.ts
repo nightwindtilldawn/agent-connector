@@ -16,8 +16,8 @@
 //
 // `gitBoundary` (projects.ts) is what everything else goes by, and is unchanged: it takes some of these for a project
 // of their own, or looks further up. For a checkout that is whole, both name the same project.
-import { lstatSync, readFileSync } from "node:fs";
-import { basename, dirname, join, resolve } from "node:path";
+import { lstatSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { basename, dirname, join, resolve, sep } from "node:path";
 
 export interface GitProject {
   /** The checkout's root: the folder that holds its .git. */
@@ -54,6 +54,42 @@ export function gitProject(folder: string, stop: string | null, reads: GitReads)
     if (dirname(dir) === dir) break;
   }
   return null;
+}
+
+/**
+ * Whether a folder whose project can't be told may be in this one, as far as that project's own side says: the folder
+ * is inside it, or in a checkout its list of worktrees names, or in one whose .git file names an entry of that list.
+ * What can't be read says nothing here. A path that doesn't resolve now is compared as it is written.
+ */
+export function mayBeCheckoutOf(folder: string, project: string, canonical: GitReads["canonical"]): boolean {
+  const forms = (path: string) => [canonical(path), resolve(path)].flatMap((p) => (p === null ? [] : [p.toLowerCase()]));
+  const inside = (path: string, dir: string) => forms(path).some((p) => forms(dir).some((d) => p === d || p.startsWith(d.endsWith(sep) ? d : d + sep)));
+  if (inside(folder, project)) return true;
+  const own = join(project, ".git");
+  const list = join(attempt(() => statSync(own).isDirectory()) ? own : project, "worktrees");
+  for (const name of attempt(() => readdirSync(list)) ?? []) {
+    const back = attempt(() => readFileSync(join(list, name, "gitdir"), "utf8").trim());
+    // The .git file of a checkout, and nothing shorter: a path cut off could name a folder around everything.
+    const dot = back && resolve(join(list, name), back);
+    if (dot && basename(dot).toLowerCase() === ".git" && inside(folder, dirname(dot))) return true;
+  }
+  for (let dir = resolve(folder); ; dir = dirname(dir)) {
+    const dot = join(dir, ".git");
+    if (attempt(() => lstatSync(dot))) {
+      const named = /gitdir:\s*(\S.*)/.exec(attempt(() => readFileSync(dot, "utf8")) ?? "")?.[1];
+      return !!named && inside(resolve(dir, named.trim()), list);
+    }
+    if (dirname(dir) === dir) return false;
+  }
+}
+
+/** What a read gives, or undefined when it fails. */
+function attempt<T>(read: () => T): T | undefined {
+  try {
+    return read();
+  } catch {
+    return undefined;
+  }
 }
 
 class Reading {

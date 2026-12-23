@@ -13,6 +13,7 @@
 // only for a running run while nothing is paused and never past the limit.
 import { randomUUID } from "node:crypto";
 import { freemem } from "node:os";
+import { resolve } from "node:path";
 import {
   type AgentWriteMode,
   NEEDS_OWNER_REASONS,
@@ -28,6 +29,7 @@ import {
 import type { Db } from "./db.ts";
 import type { DeliveryRequest, Limiter, LimitRefusal } from "./messaging/limiters.ts";
 import { AuditLog } from "./messaging/audit.ts";
+import { within } from "./messaging/projects.ts";
 import { ClaimError } from "./working-errors.ts";
 
 /** The most turns a run's limit can be set to. A bound on the setting, not a default. */
@@ -48,6 +50,7 @@ export const TEAM_REFUSALS = {
   runPaused: "The owner paused the team run in the recipient's project. Nothing was sent. Try again after the owner resumes.",
   turnLimit: "The team run in the recipient's project has used its turn limit. Nothing was sent. The owner can raise the limit.",
   unplaced: "The recipient's project couldn't be read just now, so the message couldn't be counted. Nothing was sent. Try again shortly.",
+  textExpired: "The reply waited past the time its text is kept. Nothing was sent.",
 } as const;
 
 export interface TeamRunsDeps {
@@ -574,24 +577,47 @@ export class TeamRuns {
    * hasn't ended, nothing is read past two rows, nothing is placed and nothing is written, wherever the recipient is.
    *
    * `projectOf` reads the recipient's project for this decision or this look. Undefined means it couldn't be read,
-   * which is never "no project": with a run open anywhere the delivery can't be counted, or known to be outside
-   * every run, so it is refused for now.
+   * which is never "no project" by itself. A run holds only its own project's sessions, so each open run's project
+   * is asked whether the recipient may be in it: its own folders and worktrees, and the folder of any turn counted
+   * there. If it may, the delivery can't be counted and is refused for now. If nothing ties it to any run's
+   * project, it is decided as if there were no run.
    */
-  private admit(request: Pick<DeliveryRequest, "messageId" | "from" | "now">, projectOf: () => string | null | undefined): { ok: true } | LimitRefusal {
+  private admit(request: Omit<DeliveryRequest, "to" | "toProject">, projectOf: () => string | null | undefined): { ok: true } | LimitRefusal {
     if (request.from.kind === "user") return { ok: true };
     if (this.pausedAll().paused) return { ok: false, forNow: true, reason: TEAM_REFUSALS.pausedAll };
-    if (!this.db.prepare("SELECT 1 FROM team_runs WHERE state <> 'ended' LIMIT 1").get()) return { ok: true };
+    const open = this.db.prepare("SELECT * FROM team_runs WHERE state <> 'ended'").all() as unknown as RunRow[];
+    if (!open.length) return { ok: true };
     const project = projectOf();
-    if (project === undefined) return { ok: false, forNow: true, reason: TEAM_REFUSALS.unplaced };
-    const run = project ? (this.db.prepare("SELECT * FROM team_runs WHERE project = ? AND state <> 'ended'").get(project) as RunRow | undefined) : undefined;
+    if (project === undefined) {
+      const counted = this.lastCountedIn(request.toFolder?.());
+      const may = open.some((r) => r.project === counted || (request.mayBeIn?.(r.project) ?? true));
+      return may ? { ok: false, forNow: true, reason: TEAM_REFUSALS.unplaced } : { ok: true };
+    }
+    const run = open.find((r) => r.project === project);
     if (!run) return { ok: true };
     if (run.state === "paused") return { ok: false, forNow: true, reason: TEAM_REFUSALS.runPaused };
+    if (request.textUntil !== undefined && request.textUntil <= request.now) return { ok: false, forNow: true, reason: TEAM_REFUSALS.textExpired };
     // It already holds a turn of this run (reserved by its decision, or by an earlier look): counted once.
     if (this.db.prepare("SELECT 1 FROM team_turns WHERE message = ? AND run = ?").get(request.messageId, run.id)) return { ok: true };
     if (Number(run.turns_used) >= Number(run.turn_limit)) return { ok: false, forNow: true, reason: TEAM_REFUSALS.turnLimit };
     // Storage counts it on the run in this statement, and refuses it past the limit.
-    this.db.prepare("INSERT INTO team_turns(message, run, state, reserved_at) VALUES (?, ?, 'reserved', ?)").run(request.messageId, run.id, request.now);
+    this.db
+      .prepare("INSERT INTO team_turns(message, run, folder, state, reserved_at) VALUES (?, ?, ?, 'reserved', ?)")
+      .run(request.messageId, run.id, request.toFolder?.() ?? null, request.now);
     return { ok: true };
+  }
+
+  /** The project of the run that last counted a turn for a session in this folder, or in one around it. Its project was read then. */
+  private lastCountedIn(folder: string | null | undefined): string | undefined {
+    if (!folder) return undefined;
+    const path = (p: string) => resolve(p).toLowerCase();
+    const rows = this.db
+      .prepare(
+        `SELECT t.folder, r.project FROM team_turns t JOIN team_runs r ON r.id = t.run
+          WHERE t.folder IS NOT NULL GROUP BY t.folder, r.project ORDER BY max(t.reserved_at) DESC`,
+      )
+      .all() as Array<{ folder: string; project: string }>;
+    return rows.find((row) => within(path(folder), path(row.folder)))?.project;
   }
 
   /**

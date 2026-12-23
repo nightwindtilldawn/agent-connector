@@ -699,11 +699,12 @@ test("a pause during the usage check stops the message before the prompt, and th
       delivery: { availability: () => ({ ok: true, needsWake: false }), dispatch: async () => ({ state: "queued" }), observe: () => "pending" },
     });
   let pause = false;
+  let look = () => {};
   const messenger = new Messenger(g.db, registry, {
     projects,
     access: new AgentAccess(g.db),
     policy: () => ({ ...DEFAULT_POLICY, enabled: true, firstContactApproval: false }),
-    limiters: () => [{ id: "pause", reserve: () => ({ ok: true }), recheck: () => (pause ? { ok: false, reason: paused } : { ok: true }) }],
+    limiters: () => [{ id: "pause", reserve: () => ({ ok: true }), recheck: () => (look(), pause ? { ok: false, reason: paused } : { ok: true }) }],
   });
   const send = async (key: string, during: () => void) => {
     const sending = messenger.send({
@@ -722,6 +723,11 @@ test("a pause during the usage check stops the message before the prompt, and th
   const held = await send("first", () => (pause = true));
   assert.deepEqual([held.state, held.reason, g.prompts.length], ["failed", paused, 0]);
   pause = false;
+  // A look that outlasts the confirmation releases nothing, and doesn't spend it.
+  const late = await send("late", () => (look = () => t.mock.timers.enable({ apis: ["Date"], now: confirmation.expiresAt })));
+  t.mock.timers.reset();
+  look = () => {};
+  assert.deepEqual([late.state, late.reason, g.prompts.length], ["failed", PREPAID_REASON, 0]);
   const sent = await send("second", () => {});
   assert.deepEqual([sent.state, sent.reason, g.prompts.length], ["queued", undefined, 1]);
 });

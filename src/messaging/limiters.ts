@@ -21,8 +21,20 @@ export interface DeliveryRequest {
    * remember a folder that doesn't answer now, or take an unreadable worktree for part of the folder around it.
    */
   toProject(): string | null | undefined;
+  /** The folder the recipient works in, as its source gives it: null for none, undefined when that can't be told. */
+  toFolder?(): string | null | undefined;
+  /**
+   * When `toProject` is undefined: whether the recipient may be in this project all the same (`Projects.mayBeIn`).
+   * Without it, or without a folder to ask about, it may.
+   */
+  mayBeIn?(project: string): boolean;
+  /** For a reply that waited for get_replies: when its text is due to be deleted. From then on it isn't sent. */
+  textUntil?: number;
   now: number;
 }
+
+/** Where a delivery's recipient is, in a DeliveryRequest's terms. */
+export type RecipientPlace = Required<Pick<DeliveryRequest, "toProject" | "toFolder" | "mayBeIn">>;
 
 /**
  * The delivery at the last look before its handoff. What the decision read about the recipient isn't carried here:
