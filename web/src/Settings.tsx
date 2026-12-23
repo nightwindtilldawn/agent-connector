@@ -1508,7 +1508,7 @@ function LauncherCard({
                       ? nativeModes[native.mode] +
                         ". " +
                         (native.mode === "collaboration" ? "Approved agents can initiate billable turns. " : "") +
-                        "Multiple messages are allowed. Startup, background work and messages may incur charges."
+                        "Multiple messages are allowed. A dropped connection can cause the client to resend a prompt. Startup, background work and messages may incur charges."
                       : "Starting the client uses your one attempt, even if startup fails. Only the exact synthetic prompt is allowed. A dropped connection can cause the client to resend it. Startup and background work may also incur charges."}{" "}
                     Agent Connector cannot cap charges.
                   </>

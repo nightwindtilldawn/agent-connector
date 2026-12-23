@@ -1,6 +1,8 @@
 # One supervised Grok Build exchange
 
-**Current state — offline only.** No real account, installation, model or charge has been approved here. The engine starts with no installed release selected. A restart clears selection and session trust. The saved billing policy has its own lifetime. Keep Subscription Only unless the owner separately approves potential charges.
+**Since run.** The owner approved and supervised this trial on 22 December 2026. See the [result](#result-of-the-supervised-trial). The text below is the procedure as it stood before the trial.
+
+**State before the trial — offline only.** No real account, installation, model or charge had been approved then. The engine starts with no installed release selected. A restart clears selection and session trust. The saved billing policy has its own lifetime. Keep Subscription Only unless the owner separately approves potential charges.
 
 ## Shortest route to the first Workbench reply
 
