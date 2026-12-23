@@ -34,6 +34,7 @@ import {
 import { type Db, TURN_CHANGES_KEEP_MS } from "./db.ts";
 import type { AgentSessionPrincipal } from "./messaging/principal.ts";
 import { needsPlan } from "./team-plans.ts";
+import { runTaskOf } from "./team-runs.ts";
 import { sensitiveConcern } from "./team-sensitive.ts";
 import { readThrough, turnsBetween } from "./turn-records.ts";
 import type { Actor, AgentTask, SessionNow, WorkEvent } from "./working-claims.ts";
@@ -76,6 +77,11 @@ export interface TurnLogs {
 /** What this module uses of WorkClaims, inside that module's transactions. */
 export interface TeamWorkHost {
   db: Db;
+  /**
+   * Whether the engine does anything by itself for runs' tasks here. False for claims nobody wired for it: the
+   * restrictions still hold, and nothing is offered, completed, marked or listed.
+   */
+  automatic: boolean;
   event(actor: Actor, e: WorkEvent, at: number): void;
   /** Something the owner's pages show changed, beside what `event` records. */
   touched(): void;
@@ -94,6 +100,11 @@ export interface TeamWorkHost {
    * recorded, the task becomes done and its run is told, with `actor` as the decider.
    */
   confirm(proposal: string, evidence: TaskEvidence[], actor: Actor, reason: string, at: number): void;
+  /**
+   * Whether a call of this agent's sessions to a tool would be let through to it, by the dispatcher's own check
+   * (offeredTool, src/messaging/agent-api.ts). Without it every agent is taken to have the tool.
+   */
+  offered?: (agent: string, tool: string) => unknown;
   /** A session as its integration lists it now. Asked before a transaction, never inside one. */
   sessionNow?: (principal: AgentSessionPrincipal, integration: string) => Promise<SessionNow>;
   causes?: TeamCauses;
@@ -106,8 +117,6 @@ export interface TeamTask {
   project: string;
   /** The designation that leads the run now, or null. */
   leader: string | null;
-  key: string;
-  position: number;
   /** The revision the owner approved, and whether the task is at it now: only then does the engine act by itself. */
   revision: number;
   approved: boolean;
@@ -116,28 +125,6 @@ export interface TeamTask {
   cutoff: number | null;
   needsOwner: NeedsOwnerReason[];
 }
-
-interface TeamTaskRow {
-  task: string;
-  run: string;
-  project: string;
-  leader: string | null;
-  key: string;
-  position: number;
-  revision: number;
-  at_revision: number;
-  agent: string | null;
-  reviewer: string | null;
-  review_cutoff: number | null;
-  needs_owner: string;
-}
-
-const RESTRICTED = `FROM team_run_tasks rt
-  JOIN team_runs r ON r.id = rt.run AND r.state <> 'ended'
-  JOIN work_project_settings s ON s.project = r.project AND s.team <> 'off' AND s.mode <> 'off'
-  JOIN work_tasks t ON t.id = rt.task AND json_extract(t.body, '$.project') IS r.project`;
-const COLUMNS = `rt.task, rt.run, rt.key, rt.position, rt.revision, rt.agent, rt.reviewer, rt.review_cutoff, rt.needs_owner,
-  r.project AS project, r.leader AS leader, t.revision AS at_revision`;
 
 const reasonsOf = (json: string): NeedsOwnerReason[] => {
   try {
@@ -148,36 +135,45 @@ const reasonsOf = (json: string): NeedsOwnerReason[] => {
   }
 };
 
-const teamTaskOf = (r: TeamTaskRow): TeamTask => ({
-  task: r.task,
-  run: r.run,
-  project: r.project,
-  leader: r.leader,
-  key: r.key,
-  position: Number(r.position),
-  revision: Number(r.revision),
-  approved: Number(r.revision) === Number(r.at_revision),
-  agent: r.agent,
-  reviewer: r.reviewer,
-  cutoff: r.review_cutoff === null ? null : Number(r.review_cutoff),
-  needsOwner: reasonsOf(r.needs_owner),
-});
-
 /**
- * A task as one of a run's tasks, while the restrictions hold for it (conditions 1, 2 and 4 of the record), or
- * null. `approved` adds condition 3. A plain read.
+ * A task as one of a run's tasks, while the restrictions hold for it, or null: `runTaskOf`'s answer (src/team-runs.ts),
+ * in the shape this module works with. `approved` is what the engine needs besides before it acts by itself.
  */
 export function teamTask(db: Db, task: string): TeamTask | null {
-  const row = db.prepare(`SELECT ${COLUMNS} ${RESTRICTED} WHERE rt.task = ?`).get(task) as TeamTaskRow | undefined;
-  return row ? teamTaskOf(row) : null;
+  const found = runTaskOf(db, task);
+  if (!found) return null;
+  const { run, task: t, approved } = found;
+  return {
+    task: t.task,
+    run: run.id,
+    project: run.project,
+    leader: run.leader,
+    revision: t.revision,
+    approved,
+    agent: t.agent,
+    reviewer: t.reviewer,
+    cutoff: t.reviewCutoff,
+    needsOwner: [...t.needsOwner],
+  };
 }
 
 /** Every task the restrictions hold for now, run by run in the order the runs started, each run's in its plan's order. */
-function teamTasks(db: Db, run?: string): TeamTask[] {
+function teamTasks(db: Db): TeamTask[] {
   const rows = db
-    .prepare(`SELECT ${COLUMNS} ${RESTRICTED} ${run === undefined ? "" : "WHERE rt.run = ?"} ORDER BY r.started_at, r.id, rt.position`)
-    .all(...(run === undefined ? [] : [run])) as unknown as TeamTaskRow[];
-  return rows.map(teamTaskOf);
+    .prepare("SELECT rt.task FROM team_run_tasks rt JOIN team_runs r ON r.id = rt.run AND r.state <> 'ended' ORDER BY r.started_at, r.id, rt.position")
+    .all() as Array<{ task: string }>;
+  return rows.flatMap((r) => teamTask(db, r.task) ?? []);
+}
+
+/**
+ * The latest claim or proposal of a task, or the latest proposal of a claim, by the ledger's order of events: the one
+ * whose first event is the last. Never by a time, since a clock can be set back.
+ */
+function latestOf(db: Db, what: "claim" | "proposal", of: "task" | "claim", id: string): string | null {
+  const row = db
+    .prepare(`SELECT ${what} AS id FROM work_events WHERE ${of} = ? AND ${what} IS NOT NULL GROUP BY ${what} ORDER BY min(seq) DESC LIMIT 1`)
+    .get(id);
+  return (row as { id: string } | undefined)?.id ?? null;
 }
 
 // ---- what a cause needs to stand, and whether a read showed it (milestone 6 registers these) ----
@@ -221,8 +217,8 @@ export function changesRequestedStands(db: Db, review: string, session: string):
   const t = teamTask(db, v.task);
   if (!t?.approved || t.needsOwner.includes("disagreement")) return false;
   // A newer proposal on the claim means the worker has answered.
-  const latest = db.prepare("SELECT id FROM work_proposals WHERE claim = ? ORDER BY at DESC, rowid DESC LIMIT 1").get(v.claim) as { id: string } | undefined;
-  return latest?.id === v.proposal;
+  const latest = latestOf(db, "proposal", "claim", v.claim);
+  return latest === v.proposal;
 }
 
 /**
@@ -298,6 +294,8 @@ interface Completed {
   proposal: string;
   claims: Array<{ session: string; from: number; to: number }>;
   turns: number[];
+  /** The owner reopened the task since. */
+  reopened?: true;
 }
 
 /** A turn recorded after a completion by the rule that began before it. */
@@ -388,17 +386,19 @@ export class TeamWork {
     return t ? { reviewer: t.reviewer, cutoff: t.cutoff, byRule: t.approved } : null;
   }
 
-  /** Every task of a project that is reserved for the session its plan names, with that session. One read. */
+  /** Every task of a project that is reserved for the session its plan names, with that session. */
   reservations(project: string): Map<string, string> {
-    const rows = this.db.prepare(`SELECT rt.task, rt.agent ${RESTRICTED} WHERE r.project = ? AND rt.agent IS NOT NULL`).all(project) as Array<{
-      task: string;
-      agent: string;
-    }>;
-    return new Map(rows.map((r) => [r.task, r.agent]));
+    if (!this.teamOn()) return new Map();
+    return new Map(teamTasks(this.db).flatMap((t) => (t.project === project && t.agent ? [[t.task, t.agent] as const] : [])));
   }
 
   /** Whether any run could have work for the engine now: one cheap read, false wherever Team is off. */
   active(): boolean {
+    return this.host.automatic && this.teamOn();
+  }
+
+  /** Whether a run that hasn't ended is in a project with Team and agent claims on. */
+  private teamOn(): boolean {
     return (
       this.db
         .prepare(
@@ -475,13 +475,8 @@ export class TeamWork {
   /** The sessions an offer may be made to in the coming transaction: each run's named workers whose tasks still wait. */
   waitingAgents(): string[] {
     if (!this.active()) return [];
-    const rows = this.db
-      .prepare(
-        `SELECT DISTINCT rt.agent AS agent ${RESTRICTED} LEFT JOIN team_task_work w ON w.task = rt.task
-         WHERE rt.agent IS NOT NULL AND coalesce(w.phase, 'waiting') = 'waiting' AND json_extract(t.body, '$.status') = 'open'`,
-      )
-      .all() as Array<{ agent: string }>;
-    return rows.map((r) => r.agent);
+    const waiting = teamTasks(this.db).filter((t) => t.agent && this.work(t).phase === "waiting" && this.host.task(t.task)?.status === "open");
+    return [...new Set(waiting.map((t) => t.agent as string))];
   }
 
   /**
@@ -604,7 +599,8 @@ export class TeamWork {
     const to = named(t.agent);
     const read = this.seen.get(t.agent as string);
     const now: SessionNow | undefined = read && at >= read.at && at - read.at <= LISTING_FRESH_MS ? read.now : undefined;
-    const revoked = !to || !this.host.access(to.principal, to.integration);
+    // Nobody could accept: its access is revoked, or its agent isn't given the tool that accepts an offer.
+    const revoked = !to || !this.host.access(to.principal, to.integration) || (this.host.offered && !this.host.offered(to.integration, "claim_task"));
     if (!revoked && now === undefined) {
       // Not read lately. The caller reads it at once and tries again (`wantsReading`).
       if (this.host.sessionNow) this.unread.add(t.agent as string);
@@ -855,6 +851,16 @@ export class TeamWork {
     if (t) this.raise(t, "task-done", `${task}:${revision}`, null, at);
   }
 
+  /**
+   * The owner reopened a done task. The rule's completion no longer stands, whoever completes the task next, and turns
+   * it missed aren't looked for any more: the next assessment covers every claim there has been.
+   */
+  reopened(task: string, at: number): void {
+    const w = this.db.prepare("SELECT * FROM team_task_work WHERE task = ?").get(task) as WorkRow | undefined;
+    const done = w && parsed<Completed | null>(w.completed, null);
+    if (w && done) this.keep({ ...w, completed: JSON.stringify({ ...done, reopened: true } satisfies Completed) }, at);
+  }
+
   // ---- completion by the project's rule ----
 
   /** The sessions a task's change assessment covers: every one that ever held a claim on it. */
@@ -867,14 +873,11 @@ export class TeamWork {
   /** The pending proposals of run tasks that a counting review has approved: what an attempt could complete. */
   attemptable(): Array<{ proposal: string; task: string }> {
     if (!this.active()) return [];
-    const rows = this.db
-      .prepare(
-        `SELECT p.id AS proposal, p.task AS task ${RESTRICTED}
-           JOIN work_proposals p ON p.task = rt.task AND p.state = 'pending' AND p.revision = rt.revision
-         WHERE t.revision = rt.revision ORDER BY p.at, p.id`,
-      )
-      .all() as Array<{ proposal: string; task: string }>;
-    return rows.filter((r) => this.db.prepare("SELECT 1 FROM work_reviews WHERE proposal = ? AND state = 'approved'").get(r.proposal) !== undefined);
+    const approved = this.db.prepare("SELECT 1 FROM work_reviews WHERE proposal = ? AND state = 'approved'");
+    return teamTasks(this.db).flatMap((t) => {
+      const p = t.approved ? this.pendingProposal(t.task) : undefined;
+      return p && Number(p.revision) === t.revision && approved.get(p.id) !== undefined ? [{ proposal: p.id, task: t.task }] : [];
+    });
   }
 
   /**
@@ -1062,6 +1065,7 @@ export class TeamWork {
    * listed as completed with an unreviewed change: it stays done, and nothing is undone.
    */
   pass(at: number): void {
+    if (!this.host.automatic) return;
     this.lateChanges(at);
     if (!this.active()) return;
     for (const t of teamTasks(this.db)) {
@@ -1096,7 +1100,7 @@ export class TeamWork {
       .all(at - TURN_CHANGES_KEEP_MS) as unknown as WorkRow[];
     for (const w of rows) {
       const done = parsed<Completed | null>(w.completed, null);
-      if (!done) continue;
+      if (!done || done.reopened) continue;
       const known = parsed<Late[]>(w.late, []);
       const late: Late[] = [];
       for (const c of done.claims)
@@ -1142,12 +1146,12 @@ export class TeamWork {
       const settings = task.project ? this.host.settings(task.project) : null;
       const claim =
         this.activeClaim(row.task) ??
-        (this.db.prepare("SELECT * FROM work_claims WHERE task = ? ORDER BY acquired_at DESC, rowid DESC LIMIT 1").get(row.task) as ClaimRow | undefined);
+        (this.db.prepare("SELECT * FROM work_claims WHERE id = ?").get(latestOf(this.db, "claim", "task", row.task)) as ClaimRow | undefined);
       const offer = w.offer === null ? undefined : this.host.offers.get(w.offer);
       const pending = this.pendingProposal(row.task);
       const proposal =
         pending ??
-        (this.db.prepare("SELECT * FROM work_proposals WHERE task = ? ORDER BY at DESC, rowid DESC LIMIT 1").get(row.task) as ProposalRow | undefined);
+        (this.db.prepare("SELECT * FROM work_proposals WHERE id = ?").get(latestOf(this.db, "proposal", "task", row.task)) as ProposalRow | undefined);
       const report = proposal ? storedCompletionReport(proposal.report) : null;
       const evidence = proposal ? (JSON.parse(proposal.evidence) as TaskEvidence[]) : [];
       const verdicts = proposal ? this.host.reviews.verdicts(proposal.id) : [];
@@ -1174,7 +1178,8 @@ export class TeamWork {
         can.push("name-reviewer");
       }
       if (needsOwner.length) can.push("clear-mark");
-      const completedBy = task.status !== "done" ? null : proposal?.state === "confirmed" && proposal.reason === "team-rule" ? "rule" : "owner";
+      const byRule = parsed<Completed | null>(w.completed, null);
+      const completedBy = task.status !== "done" ? null : byRule && !byRule.reopened ? "rule" : "owner";
       return [
         {
           run: row.run,

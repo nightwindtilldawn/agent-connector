@@ -18,24 +18,37 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Added
 
+- **Team, milestone 5: assignment and completion.** An approved plan's tasks now move by themselves
+  (`src/team-work.ts`, migration 43). A task that names a session is reserved for it. The engine offers
+  it once, when it is Ready and the session has room, and `claim_task` accepts with no card. Only the
+  reviewer the plan names can take its proposals. After an approving review the engine reads the log of
+  every session that held the task, and completes the task when each turn is accounted for. A task goes
+  to the owner instead when a turn deleted a file, changed one that concerns migrations, billing,
+  authorization or releases, or can't be assessed, and when a review asks for changes twice in a row.
+  The runs route shows where each task stands and what the owner can do. Completing merges and deploys
+  nothing. With Team off, the default, nothing changes ([docs/team.md](docs/team.md)).
 - **Team, milestone 4: plans.** A run's leader proposes a plan with the new `propose_plan` tool: one workstream, existing or new, and 1 to 20 tasks with their dependencies (`src/team-plans.ts`, `/api/v1/working-state/plans`, migration 42). A proposal creates nothing and is answered only as received. Every session that may not propose gets one fixed refusal. The owner approves, edits or declines one revision; approval creates the workstream, the tasks, their dependencies and the run's task records in one transaction, or nothing. A second approval, an earlier revision and a stale plan change nothing. A name or task id that is taken is shown to the owner and blocks approval, and the agent is never told. A leader's undecided plan goes stale when the run's leader changes. The owner can give a workstream a one-line purpose and hide it from agents; the leader reads its own project's other workstreams in `list_tasks`. A proposal names the run and the designation it answers, as `list_tasks` shows them, so a late one is never taken for a later run or under a newer designation; and a revision the owner wrote is never replaced by a leader's proposal. The owner's card asks the claim's and the review's own checks about each named session: whether it is offered the tool, has room for a claim, can use its designation to review from where it is, and is separate enough from the session named to do the work. It takes a session's trust from its latest observation, says when that was, and says what it can't know. Proposals have their own limit, so they never use up a session's task writes, and one refused where Team is off leaves no record. A plan for one workstream isn't approved once the project's folder was replaced since its leader was designated. The **Team leader** role (`leader-2`) also grants `propose`; the earlier Leader role and its designations are unchanged, and a run is led only by a designation that grants `propose`. The tool is listed only while some project has Team on, so with Team off everywhere agents are told exactly what they were told before; in a Team-off project it refuses in fixed words. See [Team](docs/team.md).
-- **Team, milestone 3: the leader's view.** The session that leads a run now sees, in `list_tasks`, the work
-  on that run's tasks: who holds each, the holder's latest note and latest progress report, a blocker's
-  reason, the completion report (kept after the task is done) and how the holder's last turn ended. It needs
-  a new role, **Team leader** (`leader-2`), which adds two actions to offering: `oversee`, which needs
-  corroborated identity, and `propose`, for the plans a later milestone builds. The earlier Leader role and
-  every designation made from it are unchanged and see nothing more; appointing a session as Team leader
-  replaces its Leader designation. The view covers only the run's tasks at the revision the run records and
-  within the designation's scope, and ends with the run or when Team is turned off. A leader that could also
-  review a task isn't told who holds it. Reported text is bounded and marked as information from another
-  agent. Loops of sessions waiting on each other are now found from the task each blocked holder names: the
-  board data lists them for the owner, and the leader gets the loops among its run's tasks. A long loop is
-  listed cut short with its whole length, never left out. Where Team is off nothing changes: the Team leader
-  role can't be designated there and neither role picker offers it, the board and every session's
-  `list_tasks` answer are the same as before, and a Team leader in a project later turned off keeps offering
-  only. Nothing gives a run tasks yet, and no page shows the leader's view or the loops
+- **Team, milestone 3: the leader's view.** The session that leads a run now sees, in `list_tasks`, the
+  work on that run's tasks: who holds each, the holder's latest note and latest progress report, a
+  blocker's reason, the completion report (kept after the task is done) and how the holder's last turn
+  ended. It needs a new role, **Team leader** (`leader-2`), which adds two actions to offering: `oversee`,
+  which needs corroborated identity, and `propose`, for the plans a later milestone builds. The earlier
+  Leader role and every designation made from it are unchanged and see nothing more; appointing a session
+  as Team leader replaces its Leader designation. Only a Team leader can lead a run: starting a run with
+  the earlier Leader role is refused and says what to do, and replacing a run's leader with an earlier
+  Leader leaves the run with no leader. The view covers only the run's tasks at the revision the run
+  records and within the designation's scope, and ends with the run or when Team is turned off. A leader
+  that could also review a task isn't told who holds it, anywhere in the answer, also while its placement
+  can't be read. Which completions are the run's follows the order things were recorded in, never the clock
+  (the ledger moves to version 41). Reported text is bounded and marked as information from another agent.
+  Loops of sessions waiting on each other are now found from the task each blocked holder names: the board
+  data lists them for the owner, and the leader gets the loops among its run's tasks. A long loop is listed
+  cut short with its whole length, never left out. Where Team is off nothing changes: the Team leader role
+  can't be designated there and neither role picker offers it, the board and every session's `list_tasks`
+  answer are the same as before, and a Team leader in a project later turned off keeps offering only.
+  Nothing gives a run tasks yet, and no page shows the leader's view or the loops
   ([docs/team.md](docs/team.md)).
-- **Team, milestone 2: runs, the turn limit and Pause all.** The owner starts one run per project with a goal, the designation that leads it and a turn limit (30 by default), and can pause, resume and stop it, change its limit and name another leader (`src/team-runs.ts`, `/api/v1/working-state/runs`, migration 40). A turn is reserved in the same transaction that allows a delivery an agent starts to a session in the run's project, and given back only when the delivery was definitely refused. A run's pause holds those deliveries for its project; **Pause all** holds them in every project. Both survive a restart, neither touches the owner's own messages or a running turn, and a pause set after a turn was reserved stops the message before it is handed over. A run ends in the settings decision that turns Team or agent claims off, follows the owner's replacement of its leader, and has no leader when the designation ends another way. The messenger's limiters gain what this needs (`src/messaging/limiters.ts`): messaging places the recipient once per decision and the turn limit goes by that same reading, and the last look before a handoff decides by the run as it is then, and is repeated after a delivery's billing check, before billing reserves anything (`lastLook` in `Delivery.dispatch`). A run's task counts only in the run's own project at the revision the owner approved, and the owner's approval of an edited task names the revision they read. The owner can name another session to do or review a run's task, or none; a changed reviewer moves the task's review cutoff, the number of that change's working-state event, forward. With no run and nothing paused, every delivery is decided and journaled exactly as before (`test/team-runs.test.ts`). No page and no agent tool yet. [What is built so far](docs/team.md).
+- **Team, milestone 2: runs, the turn limit and Pause all.** The owner starts one run per project with a goal, the designation that leads it and a turn limit (30 by default), and can pause, resume and stop it, change its limit and name another leader (`src/team-runs.ts`, `/api/v1/working-state/runs`, migration 40). A turn is reserved in the same transaction that allows a delivery an agent starts to a session in the run's project, and given back only when the delivery was definitely refused, also when the client refuses it after taking it. A run's pause holds those deliveries for its project; **Pause all** holds them in every project. Both survive a restart, neither touches the owner's own messages or a running turn, and a pause set after a turn was reserved stops the message before it is handed over. A run ends in the settings decision that turns Team or agent claims off, follows the owner's replacement of its leader, and has no leader when the designation ends another way. The messenger's limiters gain what this needs (`src/messaging/limiters.ts`): messaging places the recipient once per decision and the turn limit goes by that same reading, and the last look before a handoff decides by the recipient's project and the run as they are then. It is repeated after each wait before the handoff: a billing check, before billing reserves anything; Codex's start-up; and managed Grok's usage check (`lastLook` in `Delivery.dispatch`). A run's task counts only in the run's own project. An edit stops what the engine does for it by itself until the owner approves it as it stands, and lifts no reservation for the sessions it names (`runTaskOf`, `approvedRunTaskOf`). The owner's approval of an edited task names the revision they read. The owner can name another session to do or review a run's task, or none; a changed reviewer moves the task's review cutoff, the number of that change's working-state event, forward. With no run and nothing paused, every delivery is decided and journaled exactly as before (`test/team-runs.test.ts`). No page and no agent tool yet. [What is built so far](docs/team.md).
 - **Team, milestone 1: turn records.** Agent Connector now saves each turn when it starts, so a restart no
   longer loses the turns that were open, and records how each one ended: finished, stopped, error, usage limit,
   interrupted or unknown. The agent's own log is read first, also after a restart. Claude Code, Codex, Grok and
@@ -47,7 +60,8 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   and expires with it after 30 days. For each session the ledger also notes when its log was last read to its
   end. Nothing shows these records yet. The ledger moves to version 39. See [Team](docs/team.md).
   File-change records are measured as before, by the same rules, whatever the Team setting.
-  `test/turn-changes-base.test.ts` compares them for every agent's marks. These changes to them are intended:
+  `test/turn-changes-base.test.ts` compares them, for every agent's log, with what the code before this change
+  gave. These changes to them are intended:
   - A Claude Code turn that was stopped or hit a failed request is measured when it stops, not at the next
     prompt. The log marks that end, and it is now read.
   - A background task's result that Claude Code marks as metadata starts a measured turn. Claude Code starts
@@ -676,6 +690,11 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   longer than 4 MiB in the same pass. Before, an agent that stopped before the newline, or wrote nothing after
   such a line, left the rest of its log unread for good: its last tokens were not counted and its turn's end
   was not seen. A line still being written is left for the next pass, as before.
+- A Codex chat that is archived and then restored shows again. Its log's place was read only from the log's
+  first line, so Agent Connector went on looking for it in the archive and kept the chat hidden. The same is
+  fixed for any agent's log that moves away and comes back.
+- A turn's file changes are measured only once the read of the log that found the turn is stored. Before, a read
+  that failed part way and was made again left one more file-change record of the same turn each time.
 - Opening Claude Code from New session could time out on a computer with many PowerShell modules. The launcher
   no longer uses a command that makes PowerShell search them.
 
