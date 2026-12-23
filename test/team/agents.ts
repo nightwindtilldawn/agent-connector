@@ -14,7 +14,7 @@
 // and the same scripts give the same result every time.
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve, sep } from "node:path";
-import type { Agent, ConversationItem, Line, Sink } from "../../src/agents/types.ts";
+import type { Agent, ConversationItem, Line, Sink, TurnMark } from "../../src/agents/types.ts";
 import type { AgentIntegration, CallContext, DispatchResult, Eligibility, SessionInfo } from "../../src/messaging/integration.ts";
 import { type IdentityEvidence, trustOf } from "../../src/messaging/principal.ts";
 import { RelayClient } from "../../src/relay/relay.ts";
@@ -32,7 +32,7 @@ export const TEST_AGENT_TOOLS = [
   "assign_task",
   "review_task",
   "get_guidelines",
-  // Team (M4). Declared ahead of the engine registering it: a declaration enables nothing by itself.
+  // Team's own (docs/team.md): the engine offers it only while a project has Team on.
   "propose_plan",
 ] as const;
 
@@ -62,8 +62,8 @@ export interface Arrival {
   text: string;
 }
 
-/** How a turn ended, in the session's own log. The words milestone M1 records (TURN_ENDINGS in src/api-types.ts). */
-export type TurnEnd = "finished" | "stopped" | "error" | "usage-limit";
+/** How a turn ended, in the session's own log: the endings a log can say (src/turn-records.ts). */
+export type TurnEnd = NonNullable<TurnMark["ended"]>;
 
 export interface ToolAnswer {
   /** Whether the engine ran the tool. A refusal the tool itself records is still `ok`, with the refusal in `result`. */
@@ -76,6 +76,8 @@ export interface TurnContext {
   arrivals: readonly Arrival[];
   /** One tool call through this session's relay. */
   call(tool: string, args?: Record<string, unknown>): Promise<ToolAnswer>;
+  /** The names of the arguments a tool takes, from the tool list this session's relay is given. Empty for a tool it isn't offered. */
+  takes(tool: string): Promise<string[]>;
   /** Writes a file in the session's own folder. */
   write(path: string, text: string): void;
   /** Reads a file in the session's own folder, or null. A path that leaves the folder reads nothing. */
@@ -308,6 +310,10 @@ export class TestAgents {
           this.append(session, { kind: "call", turn, tool, outcome });
           return answer;
         },
+        takes: async (tool) => {
+          const offered = (await session.relay.listTools()).find((t) => t.name === tool);
+          return Object.keys((offered?.inputSchema.properties as Record<string, unknown> | undefined) ?? {});
+        },
         write: (path, text) => {
           const file = inside(session.workspace, path);
           if (!file) throw new Error(`${path} is outside the session's folder.`);
@@ -367,7 +373,15 @@ export class TestAgents {
           if (value.kind === "session")
             sink.session({ sessionId: value.session, file: line.path, cwd: value.cwd, at, title: { text: String(value.title), rank: 0 }, parent: "none" });
           else sink.session({ sessionId: value.session, at });
-          if (value.kind === "turn" && (value.phase === "start" || value.phase === "end")) sink.turn?.({ sessionId: value.session, phase: value.phase, at });
+          if (value.kind === "turn" && (value.phase === "start" || value.phase === "end"))
+            sink.turn?.({
+              sessionId: value.session,
+              phase: value.phase,
+              at,
+              // As Codex, whose log names each turn. The other's turns are told apart by time, as Claude Code's.
+              ...(spec.identity === "routing" && { turn: String(value.turn) }),
+              ...(value.phase === "end" && { ended: value.ended }),
+            });
         },
         items(value: any, offset: number): ConversationItem[] {
           const id = `${value?.session}:${offset}`;
@@ -467,6 +481,11 @@ export class TestAgents {
         },
         checkedIn: () => new Set([...this.sessions.values()].filter((s) => s.agent === spec.id && s.open).map((s) => s.id)),
         canQueue: () => true,
+      },
+      // A closed session's process is gone: a turn it left open in its log was cut off.
+      turnEvidence: (id) => {
+        const s = this.sessions.get(`${spec.id}:${id}`);
+        return !s ? "unknown" : !s.open ? "gone" : s.running ? "busy" : "idle";
       },
       interrupt: {
         availability: (id) => (this.sessions.get(`${spec.id}:${id}`)?.running ? { ok: true } : { ok: false, reason: "That session isn't in a turn." }),

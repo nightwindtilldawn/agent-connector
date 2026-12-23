@@ -2,6 +2,7 @@
 // starts every turn by calling list_tasks and acts only on what its own view shows, as a real agent is told to. It
 // keeps nothing between turns: what it did before is read back from the view and from its own folder.
 import type { PlanProposal } from "../../src/api-types.ts";
+import type { LeaderRunView } from "../../src/team-plans.ts";
 import type { AgentDesignation, AgentTask } from "../../src/working-claims.ts";
 import type { Script, TurnContext } from "./agents.ts";
 
@@ -10,6 +11,8 @@ interface Listed {
   agentClaims: string;
   designations: AgentDesignation[];
   tasks: AgentTask[];
+  /** Only for the session that leads the project's run: the owner's goal, and whether the run needs a plan. */
+  run?: LeaderRunView;
 }
 
 /** The caller's view, or null when the engine didn't answer (the turn then has nothing to act on). */
@@ -19,6 +22,9 @@ async function listed(turn: TurnContext): Promise<Listed | null> {
 }
 
 const byId = (a: AgentTask, b: AgentTask) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+
+/** Whether a task is the one a test calls `key`: created by the owner under that id, or from a plan under that key (planTaskId). */
+const isTask = (task: AgentTask, key: string) => task.id === key || task.id.endsWith(`-${key}`);
 
 /** Where a worker keeps its work on a task, in its own folder. A reviewer in the same folder reads it. */
 export const workFile = (task: string) => `work/${task}.md`;
@@ -30,11 +36,11 @@ const workText = (task: AgentTask, upTo = task.acceptance.length) =>
 export interface WorkerOptions {
   /** Whether it claims a Ready task nobody offered it. A worker in a plan's run only accepts what it is offered. */
   claimsReady?: boolean;
-  /** Tasks whose first attempt leaves out the last criterion, so a careful reviewer sends it back once. */
+  /** Tasks whose first attempt leaves out the last criterion, so a careful reviewer sends it back once. By id, or by key in a plan. */
   sloppyFirst?: readonly string[];
-  /** Tasks it reports as blocked on another task instead of doing, by id. */
+  /** Tasks it reports as blocked on another task instead of doing, by id or key. */
   blockedOn?: Readonly<Record<string, string>>;
-  /** Extra files it changes while doing a task, by task id: for a task whose changes need the owner. */
+  /** Extra files it changes while doing a task, by id or key: for a task whose changes need the owner. */
   alsoChanges?: Readonly<Record<string, readonly string[]>>;
 }
 
@@ -43,21 +49,24 @@ export interface WorkerOptions {
  * made to it, or (when told it may) claims a Ready task. It takes up at most one new task a turn.
  */
 export function worker(options: WorkerOptions = {}): Script {
+  const told = <T>(by: Readonly<Record<string, T>> | undefined, task: AgentTask): T | undefined =>
+    Object.entries(by ?? {}).find(([key]) => isTask(task, key))?.[1];
   return async (turn) => {
     const view = await listed(turn);
     if (!view) return;
     const work = async (task: AgentTask, claim: string) => {
-      const waitsOn = options.blockedOn?.[task.id];
+      const waitsOn = told(options.blockedOn, task);
       if (waitsOn) {
-        await turn.call("report_progress", { claim, progress: "blocked", blocker: "Waits on another task.", blockedOn: waitsOn });
+        const blockedOn = view.tasks.find((t) => isTask(t, waitsOn))?.id ?? waitsOn;
+        await turn.call("report_progress", { claim, progress: "blocked", blocker: "Waits on another task.", blockedOn });
         return;
       }
       // A first attempt at a task named sloppy leaves the last criterion out of the file, and says so nowhere.
       const first = turn.read(workFile(task.id)) === null;
-      const sloppy = first && (options.sloppyFirst ?? []).includes(task.id) && task.acceptance.length > 1;
+      const sloppy = first && (options.sloppyFirst ?? []).some((key) => isTask(task, key)) && task.acceptance.length > 1;
       await turn.call("report_progress", { claim, progress: "in_progress", note: first ? "Started." : "Fixing what the review found." });
       turn.write(workFile(task.id), workText(task, sloppy ? task.acceptance.length - 1 : task.acceptance.length));
-      for (const path of options.alsoChanges?.[task.id] ?? []) turn.write(path, `changed for ${task.id}\n`);
+      for (const path of told(options.alsoChanges, task) ?? []) turn.write(path, `changed for ${task.id}\n`);
       const evidence = [{ label: first ? "file" : "file, fixed", ref: workFile(task.id) }];
       await turn.call("report_progress", {
         claim,
@@ -127,20 +136,27 @@ export function reviewer(): Script {
 }
 
 /**
- * A leader. When its view shows no task of the plan yet, it proposes the plan it was given, once per turn it is woken
- * for. Everything after the owner's approval (offers, wake-ups, completion) is the engine's own work under
- * docs/adr/0007-team-coordination-loop.md, so the leader's later turns only read.
- *
- * Written against the decision record before `propose_plan` exists (milestone M4): the argument shape is the
- * record's PlanProposal, and may need one more field (the run) once the tool is built.
+ * What a leader tells propose_plan: the run it answers and the designation it leads it under, both from its own
+ * view, and the plan. The one place that knows the tool's arguments. It gives those the tool says it takes.
  */
-export function leader(options: { plan: PlanProposal }): Script {
+async function proposal(turn: TurnContext, run: LeaderRunView, designations: readonly AgentDesignation[], plan: PlanProposal) {
+  const leads = designations.find((d) => d.actions.some((a) => a.action === "propose" && a.usable));
+  const takes = await turn.takes("propose_plan");
+  return Object.fromEntries(
+    Object.entries({ run: run.id, designation: leads?.id, plan }).filter(([name, value]) => value !== undefined && takes.includes(name)),
+  );
+}
+
+/**
+ * A leader. While its view shows a run that needs a plan, it proposes the one it makes of the owner's goal, once a
+ * turn. Everything after the owner's approval (offers, wake-ups, completion) is the engine's own work under
+ * docs/adr/0007-team-coordination-loop.md, so its other turns only read.
+ */
+export function leader(options: { plan: (goal: string) => PlanProposal }): Script {
   return async (turn) => {
     const view = await listed(turn);
-    if (!view) return;
-    const titles = new Set(view.tasks.map((t) => t.title));
-    if (options.plan.tasks.some((t) => titles.has(t.title))) return;
-    await turn.call("propose_plan", { plan: options.plan });
+    if (!view?.run?.needsPlan) return;
+    await turn.call("propose_plan", await proposal(turn, view.run, view.designations, options.plan(view.run.goal)));
   };
 }
 

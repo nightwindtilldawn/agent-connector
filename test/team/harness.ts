@@ -1,15 +1,13 @@
 // The rehearsal harness for Team (docs/adr/0007-team-coordination-loop.md, milestone M8): a real engine on a real
 // ledger in a folder of its own, with test agents (test/team/agents.ts) in place of live ones.
 //
-// The engine is put together as src/main.ts puts it together: the same classes, the same tools, the same server and
-// routes, the billing gate around every delivery and reply. Three things differ, and only these:
+// The engine's parts are src/compose.ts's own, the ones src/main.ts runs, with the billing gate around every delivery
+// and reply. Three things differ, and only these:
 //   - the agents are test agents, so no provider process is started and no request leaves this computer;
 //   - what main.ts does on timers (reading logs, settling deliveries, housekeeping) runs when tick() is called;
 //   - the clock is the test's: every Date in this process reads it, and it moves only when the harness moves it.
 // The owner acts only through the workbench's own routes, with the workbench credential, and every such action is
 // counted. Test agents act only through the relay client and the agent API.
-//
-// main.ts is a script, so its wiring can't be imported: compose() below repeats it. Keep the two in step.
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
@@ -19,36 +17,16 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { mock } from "node:test";
 import { appBearer } from "../../app/engine.mjs";
+import type { TeamPlan, TeamRun, TeamRunTask } from "../../src/api-types.ts";
 import { Billing } from "../../src/billing.ts";
-import { type Db, openDb } from "../../src/db.ts";
-import { Engine } from "../../src/engine.ts";
-import { AgentAccess } from "../../src/messaging/access.ts";
-import { ensureAgentKey } from "../../src/messaging/agent-key.ts";
-import { AgentTools, whoamiTool } from "../../src/messaging/agent-tools.ts";
-import { Contact } from "../../src/messaging/contact.ts";
-import { BindLimiter, Grants } from "../../src/messaging/grants.ts";
-import { Integrations, isUnavailable } from "../../src/messaging/integration.ts";
-import { Messenger } from "../../src/messaging/messenger.ts";
-import { getRepliesTool, listSessionsTool, sendMessageTool } from "../../src/messaging/messaging-tools.ts";
-import { PolicyStore } from "../../src/messaging/policy.ts";
-import { directoryId } from "../../src/messaging/project-consent.ts";
-import { Projects } from "../../src/messaging/projects.ts";
-import { SessionView } from "../../src/messaging/session-view.ts";
-import { nativeRoot } from "../../src/native-start.ts";
+import { composeEngine, type EngineParts as ComposedParts, watchTurns } from "../../src/compose.ts";
+import { Integrations } from "../../src/messaging/integration.ts";
 import { Requests } from "../../src/requests.ts";
 import { startServer } from "../../src/server.ts";
 import { removeServerFile } from "../../src/server-file.ts";
 import { ledgerOwners } from "../../src/session-hierarchy.ts";
-import { TurnChanges } from "../../src/turn-changes.ts";
+import type { PlanCard } from "../../src/team-plans.ts";
 import { ensureWorkbenchKey } from "../../src/workbench-auth.ts";
-import { WorkClaims } from "../../src/working-claims.ts";
-import { callerOf, workingStateTools } from "../../src/working-claims-tools.ts";
-import { WorkGuidelines } from "../../src/working-guidelines.ts";
-import { guidelinesTool } from "../../src/working-guidelines-tools.ts";
-import { hierarchyRelation } from "../../src/working-reviews.ts";
-import { WorkingState } from "../../src/working-state.ts";
-import { checkouts } from "../../src/workstream-checkouts.ts";
-import { sessionStanding, Workstreams } from "../../src/workstreams.ts";
 import { TestAgents, type TestAgentSpec } from "./agents.ts";
 
 /** The two test agents every rehearsal has: one the engine can corroborate, as Claude Code, and one it can only route, as Codex. */
@@ -67,21 +45,9 @@ async function freePort(): Promise<number> {
   return port;
 }
 
-/** The parts of one running engine, as src/main.ts names them. A later milestone's part is added here and in tick(). */
-export interface EngineParts {
-  db: Db;
-  engine: Engine;
-  integrations: Integrations;
-  projects: Projects;
-  access: AgentAccess;
-  messenger: Messenger;
-  grants: Grants;
-  tools: AgentTools;
-  workingState: WorkingState;
-  workClaims: WorkClaims;
-  workGuidelines: WorkGuidelines;
-  workstreams: Workstreams;
-  turnChanges: TurnChanges;
+/** One running engine: its parts, and what src/main.ts keeps beside them. */
+export interface EngineParts extends ComposedParts {
+  turns: ReturnType<typeof watchTurns>;
   server: Server;
   port: number;
 }
@@ -119,8 +85,8 @@ export class Harness {
   private readonly instance: string;
   private readonly workbenchKey: string;
   private current: EngineParts | null = null;
-  /** What each engine start hooked onto this process's exit (src/server.ts): unhooked when that engine stops. */
-  private exitHooks: Array<(...args: any[]) => void> = [];
+  /** Whether the running engine's parts are out of a test's reach (handsOff). */
+  private apart = false;
   private ticking = false;
   private clockHeld = true;
 
@@ -160,10 +126,28 @@ export class Harness {
     return h;
   }
 
-  /** The running engine's parts. Throws while the engine is stopped. */
+  /** The running engine's parts, for a test that reads its ledger. Throws while the engine is stopped, and inside handsOff(). */
   get parts(): EngineParts {
+    if (this.apart) throw new Error("This part of the rehearsal is hands off: only the owner's routes and the agents' own tools may act.");
+    return this.live;
+  }
+
+  private get live(): EngineParts {
     if (!this.current) throw new Error("The rehearsal's engine is stopped.");
     return this.current;
+  }
+
+  /**
+   * Runs one part of a rehearsal with the engine's parts out of the test's reach. What happens in it is what the
+   * owner did through the page's routes, what the agents did through their tools, and what the engine did by itself.
+   */
+  async handsOff<T>(run: () => Promise<T>): Promise<T> {
+    this.apart = true;
+    try {
+      return await run();
+    } finally {
+      this.apart = false;
+    }
   }
 
   get running(): boolean {
@@ -222,12 +206,10 @@ export class Harness {
     const parts = this.current;
     if (!parts) return;
     this.current = null;
-    // An engine that ends takes its process with it. This one doesn't, so its hooks on the process's exit go here.
     // The server file stays, as it does after an engine that ended without a goodbye.
-    for (const hook of this.exitHooks.splice(0)) process.off("exit", hook);
     parts.server.closeAllConnections();
     await new Promise<void>((r) => parts.server.close(() => r()));
-    await parts.turnChanges.settled().catch(() => {});
+    await parts.turns.turnChanges.settled().catch(() => {});
     parts.db.close();
   }
 
@@ -246,7 +228,7 @@ export class Harness {
     if (!parts) return;
     parts.engine.discover();
     parts.engine.poll();
-    await parts.turnChanges.settled();
+    await parts.turns.turnChanges.settled();
   }
 
   /** One pass of what src/main.ts runs on timers: logs read, deliveries settled, housekeeping. */
@@ -258,10 +240,8 @@ export class Harness {
       await this.read();
       parts.messenger.follow();
       await parts.messenger.followPulls();
-      parts.grants.sweep();
-      parts.workClaims.sweep();
-      parts.workGuidelines.sweep();
-      await parts.workClaims.sweepOffers();
+      await parts.sweep();
+      await parts.turns.reconcile();
     } finally {
       this.ticking = false;
     }
@@ -290,7 +270,7 @@ export class Harness {
 
   /** A request with the workbench credential, as the desktop app sends it. */
   async workbench(method: "GET" | "POST" | "PUT", path: string, body?: unknown): Promise<{ status: number; body: any }> {
-    const { port } = this.parts;
+    const { port } = this.live;
     const bearer = appBearer(this.workbenchKey, { pid: process.pid, instance: this.instance });
     const res = await fetch(`http://127.0.0.1:${port}${path}`, {
       method,
@@ -308,118 +288,40 @@ export class Harness {
   }
 
   get url(): string {
-    return `http://127.0.0.1:${this.parts.port}`;
+    return `http://127.0.0.1:${this.live.port}`;
   }
 
-  // src/main.ts, from `const db = openDb(ledger)` to `startServer(...)` and the wiring in begin(), for test agents.
+  /** As src/main.ts does it: the parts, the server, then the turns that are followed and what the last run left. */
   private async compose(): Promise<EngineParts> {
     const dataDir = this.dataDir;
-    const db = openDb(join(dataDir, "ledger.db"));
-    const transcripts = this.agents.transcriptAgents();
-    const engine = new Engine(db, transcripts);
-    const integrations = new Integrations({ billing: new Billing(db), ownerOf: ledgerOwners(db, transcripts) });
-    for (const integration of this.agents.integrations()) integrations.register(integration);
-    const access = new AgentAccess(db);
-    const projects = new Projects(db);
-    const policy = new PolicyStore(dataDir);
-    const messenger = new Messenger(db, integrations, { projects, access, policy: () => policy.get() });
-    const toolDeps = {
-      messenger,
-      view: new SessionView(integrations, projects, access),
-      integrations,
-      policy: () => policy.get(),
-      seesPeerReadiness: (call: Parameters<typeof callerOf>[0]) => workClaims.couldAct(callerOf(call), "offer"),
-    };
-    const tools = new AgentTools()
-      .register(whoamiTool)
-      .register(listSessionsTool(toolDeps))
-      .register(sendMessageTool(toolDeps))
-      .register(getRepliesTool(toolDeps));
-    const workingState = new WorkingState(db);
-    const projectOf = (workspace: string | null) => (workspace ? (projects.placeUncached(workspace)?.project?.id ?? null) : null);
-    const hierarchy = hierarchyRelation(ledgerOwners(db, transcripts));
-    const workClaims: WorkClaims = new WorkClaims(db, workingState, {
-      scopeIdentity: (project) => nativeRoot(projects, project),
-      scopeProject: (folder) => (folder ? (projects.contactPlacement(folder)?.project?.id ?? null) : null),
-      access,
-      projectOf,
-      sessionNow: async (principal, integration) => {
-        const sessions = integrations.get(integration)?.sessions;
-        const eligible = sessions ? await sessions.eligibility(principal.sessionId) : null;
-        if (eligible?.ok) return { workspace: eligible.session.workspace };
-        return isUnavailable(eligible) ? { unavailable: true } : null;
+    const agents = this.agents.transcriptAgents();
+    const parts = composeEngine({
+      ledger: join(dataDir, "ledger.db"),
+      dataDir,
+      agents,
+      integrations: (db) => {
+        const integrations = new Integrations({ billing: new Billing(db), ownerOf: ledgerOwners(db, agents) });
+        for (const integration of this.agents.integrations()) integrations.register(integration);
+        return integrations;
       },
-      sessionsListed: async () => {
-        const listed = [];
-        for (const integration of integrations.all())
-          for (const s of (await integration.sessions?.list?.()) ?? []) if (s.agent === integration.id) listed.push(s);
-        return listed;
-      },
-      contact: new Contact({
-        integrations,
-        records: { projects, access, exchanges: messenger.exchanges, journal: messenger.journal },
-        policy: () => policy.get(),
-      }),
-      related: (a, b) => hierarchy(a, b),
-      onChange: () => engine.emit("change"),
     });
-    const workGuidelines = new WorkGuidelines(db, { access, projectOf, onChange: () => engine.emit("change") });
-    projects.onUnregister = (project) => {
-      workClaims.suspendProject(project);
-    };
-    for (const tool of workingStateTools(workClaims, workGuidelines)) tools.register(tool);
-    tools.register(guidelinesTool(workGuidelines));
-    const workstreams = new Workstreams(db, {
-      projects,
-      sessions: sessionStanding(db, ledgerOwners(db, transcripts), integrations),
-      checkouts: checkouts({ projects, identify: (path) => directoryId(path, !db.isTransaction) }),
-      onChange: () => engine.emit("change"),
-    });
-    const grants = new Grants();
-    const agentKey = ensureAgentKey(dataDir);
-    const turnChanges = new TurnChanges(db, engine, dataDir);
-    engine.on("turn", (e) => turnChanges.onTurn(e));
     const port = this.options.port ?? (await freePort());
-    const hooked = new Set(process.listeners("exit"));
     const server = startServer({
+      ...parts,
       externalShutdown: true,
-      db,
-      integrations,
-      engine,
       requests: new Requests(),
       webDir: this.options.webDir && existsSync(this.options.webDir) ? this.options.webDir : dataDir,
       dataDir,
       port,
-      messaging: { policy, grants, access, bindLimiter: new BindLimiter(), projects, tools, messenger, agentKey: () => agentKey },
-      workingState,
-      workClaims,
-      workGuidelines,
-      workstreams,
       workbenchKey: this.workbenchKey,
       instance: this.instance,
     });
     await once(server, "listening");
-    this.exitHooks = process.listeners("exit").filter((l) => !hooked.has(l));
+    const turns = watchTurns(parts, dataDir);
     // What main.ts does once at start: reconcile what the last run left unsettled, never resending.
-    messenger.retryCleanup();
-    messenger.follow();
-    return {
-      db,
-      engine,
-      integrations,
-      projects,
-      access,
-      messenger,
-      grants,
-      tools,
-      workingState,
-      workClaims,
-      workGuidelines,
-      workstreams,
-      turnChanges,
-      server,
-      port,
-    };
+    parts.messenger.retryCleanup();
+    parts.messenger.follow();
+    return { ...parts, turns, server, port };
   }
 }
 
@@ -488,6 +390,25 @@ export class Owner {
 
   offer(task: string, revision: number, session: string) {
     return this.ws("offer", "offers", { action: "offer", task, revision, session });
+  }
+
+  /** Starts a run in the project: the owner's goal, and the designation that leads it. */
+  async startRun(project: string, goal: string, leader: string, turnLimit?: number): Promise<TeamRun> {
+    return (await this.ws("start-run", "runs", { action: "start", project, goal, leader, turnLimit })).result;
+  }
+
+  async runs(project: string): Promise<Array<TeamRun & { tasks: TeamRunTask[]; leaderLacks: string[] }>> {
+    return (await this.read(`/api/v1/working-state/runs?project=${encodeURIComponent(project)}`)).runs;
+  }
+
+  /** A run's plans, newest first, and the card of the one that waits for the owner, if one does. */
+  plans(run: string): Promise<{ needsPlan: boolean; plans: TeamPlan[]; card: PlanCard | null }> {
+    return this.read(`/api/v1/working-state/plans?run=${encodeURIComponent(run)}`);
+  }
+
+  /** Approves exactly the revision the owner was shown. */
+  async approvePlan(shown: TeamPlan): Promise<TeamPlan> {
+    return (await this.ws("approve-plan", "plans", { action: "approve", plan: shown.id, revision: shown.revision })).result;
   }
 
   /** The owner's own words to a session, through the composer's route. They start a turn of that session. */

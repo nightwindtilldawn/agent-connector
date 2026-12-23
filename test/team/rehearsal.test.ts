@@ -1,20 +1,21 @@
 // Team, milestone M8 (docs/adr/0007-team-coordination-loop.md): the rehearsal. Test agents (test/team/agents.ts) work
 // through a real engine (test/team/harness.ts) with no live agent, no provider request and no wall-clock wait.
 //
-// What passes today: the test agents and the harness themselves, and the baseline with Team off, which counts every
-// step the owner has to take for three dependent tasks. The Team rehearsal is written as the target and marked todo
-// until milestones M1 to M6 land; its failure variants are listed the same way.
+// What passes today: the test agents and the harness themselves; the baseline with Team off, which counts every step
+// the owner has to take for three dependent tasks; and Team as far as milestone M4 goes, from the owner's goal to the
+// tasks of an approved plan. The whole Team rehearsal is written as the target and marked todo until milestones M5
+// and M6 land; its failure variants are listed the same way.
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { PLAN_SCHEMA, type PlanProposal } from "../../src/api-types.ts";
 import { AgentGone, type Script, type TurnTrace } from "./agents.ts";
-import { chain, followBoard, runBaseline, SESSIONS, setUpBaseline } from "./baseline.ts";
+import { followBoard, runBaseline, SESSIONS, setUpBaseline } from "./baseline.ts";
 import { demoFolder } from "./demo.ts";
 import { Harness, REHEARSAL_START, ROUTED, STEADY } from "./harness.ts";
-import { leader, reviewer, worker, workFile } from "./scripts.ts";
+import { workFile } from "./scripts.ts";
+import { approvePlan, type Finish, finish, GOAL, goalToPlan, problems, setUpTeam } from "./team.ts";
 
 /** The engine's own log lines are not this test's output. */
 async function quietly<T>(run: () => Promise<T>): Promise<T> {
@@ -69,6 +70,7 @@ function digest(h: Harness) {
     events: rows("SELECT at, action, outcome, reason, task, revision, json_extract(actor, '$.kind') AS actor FROM work_events ORDER BY seq"),
     tasks: rows("SELECT id, revision, updated_at FROM work_tasks ORDER BY id"),
     changes: rows("SELECT session, turn_at, end_at, status, files FROM turn_changes ORDER BY id"),
+    records: rows("SELECT session, started_at, ended_at, ended, changes FROM turn_records ORDER BY id"),
   };
 }
 
@@ -169,8 +171,26 @@ test("baseline, Team off: three dependent tasks take the owner eighteen steps", 
       .filter((r) => r.session === run.worker)
       .flatMap((r) => (JSON.parse(r.files) as Array<{ status: string; path: string }>).map((f) => `${r.status} ${f.status} ${f.path}`));
     assert.deepEqual(changed, ["complete A work/a.md", "complete A work/b.md", "complete M work/b.md", "complete A work/c.md"]);
+    // The engine kept a record of every turn, from the marks each session wrote in its own log.
+    assert.deepEqual(
+      db
+        .prepare("SELECT ended, COUNT(*) AS n FROM turn_records GROUP BY ended")
+        .all()
+        .map((r) => ({ ...r })),
+      [{ ended: "finished", n: h.agents.trace.length }],
+    );
     // Nothing went through agent messaging, and every reply was let through by the billing gate as included usage.
     assert.equal(Number((db.prepare("SELECT COUNT(*) AS n FROM agent_messages").get() as { n: number }).n), 0);
+    // Read as the end of a Team run, this is what Team has to take off the owner. The work itself has no fault: every
+    // task done after those it depends on, each approved by a session that never held it.
+    assert.deepEqual(problems(await finish(h, run.project)), [
+      "the owner acted 18 time(s) where 2 are enough (start-run, approve-plan)",
+      "a was completed by the owner",
+      "b was completed by the owner",
+      "c was completed by the owner",
+      "the owner's messages started 11 of 11 turns",
+      "there is no run",
+    ]);
   }));
 
 test("the same scripts give the same run every time, to the millisecond", async () => {
@@ -253,6 +273,9 @@ test("an agent whose process ends mid-turn leaves no end mark, and its session i
     // A closed session is not opened by anything: the owner's message is refused, and no turn runs.
     await assert.rejects(h.owner.say(b.worker, "Are you there?"), /isn't open/);
     assert.equal(await h.settle(), 0);
+    // The engine saw its process gone, twice, with no end in its log: the turn is recorded as cut off.
+    const last = h.parts.db.prepare("SELECT ended FROM turn_records WHERE session = ? ORDER BY id DESC LIMIT 1").get(b.worker) as { ended: string };
+    assert.equal(last.ended, "interrupted");
     h.agents.reopen(b.worker);
     const run = await followBoard(h, b);
     assert.deepEqual(run.done, ["a", "b", "c"]);
@@ -375,85 +398,183 @@ test("the demo command only ever fills a folder of its own", () => {
   }
 });
 
-// ---- The target. Each is turned on as its milestones land: the todo mark is then removed, never the test. ----
+// ---- Team, as far as the engine goes today (milestones M0 to M4). ----
 
-/** The plan the test leader proposes: the same chain as the baseline, with the worker and the reviewer named. */
-const plan = (workerKey: string, reviewerKey: string): PlanProposal => ({
-  schema: PLAN_SCHEMA,
-  workstream: { create: { name: "Rehearsal", purpose: "Three dependent tasks for the Team rehearsal." } },
-  tasks: chain("").map((t) => ({
-    key: t.id as string,
-    title: t.title,
-    objective: t.objective,
-    acceptance: t.acceptance,
-    dependencies: t.dependencies as string[],
-    agent: workerKey,
-    reviewer: reviewerKey,
-  })),
+test("Team: the owner's goal reaches the leader, and one approval of its plan creates three dependent tasks with their named sessions", () =>
+  rehearse(async (h) => {
+    const team = await setUpTeam(h);
+    // Nothing wakes a leader yet (milestone M6), so the owner writes to it: a third step the finished feature hasn't.
+    const { run, card } = await h.handsOff(() => goalToPlan(h, team, { ownerWakesLeader: true }));
+    assert.equal(run.leaderSession, team.leader);
+    // The leader read the run in its own list_tasks and answered with propose_plan, through its relay.
+    assert.deepEqual(lines(h.agents.trace), ["test-steady [owner] list_tasks=answered propose_plan=received -> finished"]);
+    // The owner is shown the plan the leader made of the goal, and that nothing stands in its way.
+    assert.deepEqual(card.workstream, { kind: "create", name: "Rehearsal", purpose: GOAL });
+    assert.deepEqual([card.approvable, card.conflicts, card.notes], [true, [], []]);
+    assert.deepEqual(
+      card.sessions
+        .map((s) => ({ session: s.session, does: s.does, reviews: s.reviews, listed: s.listed, inProject: s.inProject }))
+        .sort((a, b) => (a.session < b.session ? -1 : 1)),
+      [
+        { session: team.worker, does: ["a", "b", "c"], reviews: [], listed: "yes", inProject: true },
+        { session: team.reviewer, does: [], reviews: ["a", "b", "c"], listed: "yes", inProject: true },
+      ].sort((a, b) => (a.session < b.session ? -1 : 1)),
+    );
+    assert.equal(card.sessions.find((s) => s.session === team.reviewer)?.reviewerDesignated, true);
+    assert.deepEqual((await h.owner.board()).tasks, [], "a proposal creates nothing");
+
+    await h.handsOff(() => approvePlan(h, card));
+    const ids = Object.fromEntries(["a", "b", "c"].map((key) => [key, card.taskIds[key]]));
+    const tasks = (await h.owner.board()).tasks as Array<{ id: string; title: string; dependencies: string[] }>;
+    assert.deepEqual(
+      tasks.map((t) => [t.id, t.title, t.dependencies]).sort(),
+      [
+        [ids.a, "Task a", []],
+        [ids.b, "Task b", [ids.a]],
+        [ids.c, "Task c", [ids.b]],
+      ].sort(),
+    );
+    const [after] = await h.owner.runs(team.project);
+    assert.deepEqual(
+      after.tasks.map((t) => [t.key, t.task, t.agent, t.reviewer]),
+      ["a", "b", "c"].map((key) => [key, ids[key], team.worker, team.reviewer]),
+    );
+    assert.equal((await h.owner.plans(run.id)).needsPlan, false);
+    assert.deepEqual(h.owner.runActions, ["start-run", "message", "approve-plan"]);
+  }));
+
+test("inside a hands-off part of a rehearsal the engine's own parts are out of the test's reach", () =>
+  rehearse(async (h) => {
+    await h.handsOff(async () => {
+      assert.throws(() => h.parts, /hands off/);
+      assert.deepEqual((await h.owner.board()).tasks, [], "the owner's routes still answer");
+    });
+    assert.ok(h.parts.db);
+  }));
+
+test("the reading of a run's end names each thing that isn't as Team promises, and nothing else", () => {
+  const completion = (task: string) => ({ task, by: "policy", holders: ["w"], counting: [{ session: "r", verdict: "approved" }] });
+  const good = (): Finish => ({
+    ownerActions: ["start-run", "approve-plan"],
+    tasks: [
+      { id: "a", status: "done", dependencies: [] },
+      { id: "b", status: "done", dependencies: ["a"] },
+    ],
+    completions: [completion("a"), completion("b")],
+    turns: 7,
+    turnsFromOwner: 0,
+    run: { state: "ended", reason: "completed", turnsUsed: 7, turnLimit: 30 },
+  });
+  assert.deepEqual(problems(good()), []);
+  const wrong = (change: (f: Finish) => void) => {
+    const f = good();
+    change(f);
+    return problems(f);
+  };
+  assert.deepEqual(
+    wrong((f) => f.ownerActions.splice(1, 0, "message")),
+    ["the owner acted 3 time(s) where 2 are enough (start-run, approve-plan)"],
+  );
+  assert.deepEqual(
+    wrong((f) => f.completions.reverse()),
+    ["b was completed before a, which it depends on"],
+  );
+  assert.deepEqual(
+    wrong((f) => {
+      f.tasks[1].status = "open";
+      f.completions.pop();
+    }),
+    ["b is open", "b has no confirmed completion"],
+  );
+  assert.deepEqual(
+    wrong((f) => {
+      f.completions[0].by = "owner";
+    }),
+    ["a was completed by the owner"],
+  );
+  assert.deepEqual(
+    wrong((f) => {
+      f.completions[0].counting = [];
+    }),
+    ["a was completed without a counting approval"],
+  );
+  assert.deepEqual(
+    wrong((f) => f.completions[0].counting.push({ session: "r", verdict: "changes-requested" })),
+    ["a was completed without a counting approval"],
+  );
+  assert.deepEqual(
+    wrong((f) => f.completions[1].holders.push("r")),
+    ["b was approved by a session that held it"],
+  );
+  assert.deepEqual(
+    wrong((f) => {
+      f.turnsFromOwner = 1;
+    }),
+    ["the owner's messages started 1 of 7 turns"],
+  );
+  assert.deepEqual(
+    wrong((f) => {
+      f.run = { state: "running", reason: null, turnsUsed: 30, turnLimit: 30 };
+    }),
+    ["the run is running, not completed", "the run used 30 of 30 turns"],
+  );
+  assert.deepEqual(
+    wrong((f) => {
+      f.run!.turnsUsed = 6;
+    }),
+    ["7 turns ran by themselves and 6 were counted"],
+  );
 });
 
-/**
- * The owner's Team routes, as this test expects them before they exist. Milestones M2 (runs) and M4 (plans) decide
- * the real paths and bodies: change them here, in one place, when those land.
- */
-const TEAM = {
-  runs: "/api/v1/team/runs",
-  plans: "/api/v1/team/plans",
-};
+// ---- The target. Each is turned on as its milestone lands: the todo mark is then removed, never the test. ----
 
 test(
   "Team rehearsal: one goal and one approval lead to three dependent tasks implemented, reviewed and completed",
-  { todo: "needs milestones M1 to M6: runs, propose_plan, plan offers, reviewed completion and wake-ups" },
+  {
+    todo: "waits for M6 (the goal, an offer, a completion to review and changes requested each wake their session) and M5 (each task is offered to its named worker when Ready, and a counting approval completes it)",
+  },
   () =>
     rehearse(async (h) => {
-      const { owner, agents } = h;
-      const project = await owner.registerProject();
-      await owner.settings(project, { mode: "ask", acceptance: "owner-after-review", team: "ask" });
-      const leaderKey = `${STEADY.id}:${SESSIONS.leader}`;
-      const workerKey = `${ROUTED.id}:${SESSIONS.worker}`;
-      const reviewerKey = `${STEADY.id}:${SESSIONS.reviewer}`;
-      agents.open(STEADY.id, SESSIONS.leader, { workspace: h.project, title: "Leader", script: leader({ plan: plan(workerKey, reviewerKey) }) });
-      // In a run the worker only accepts what it is offered, and its first try at task b leaves a criterion out.
-      agents.open(ROUTED.id, SESSIONS.worker, { workspace: h.project, title: "Worker", script: worker({ sloppyFirst: ["b"] }) });
-      agents.open(STEADY.id, SESSIONS.reviewer, { workspace: h.project, title: "Reviewer", script: reviewer() });
-      await h.tick();
-      const leads = await owner.designate(project, leaderKey, "leader");
-      await owner.designate(project, reviewerKey, "reviewer");
-
-      owner.phase = "run";
-      // 1. The goal.
-      await owner.act("start-run", "POST", TEAM.runs, { action: "start", project, leader: leads, goal: "Do a, then b, then c." });
-      await h.settle();
-      // 2. The one approval, of exactly the plan shown.
-      const shown = ((await owner.read(`${TEAM.plans}?project=${encodeURIComponent(project)}`)).plans as any[]).find((p) => p.state === "proposed");
-      assert.ok(shown, "the leader's plan is waiting for the owner");
-      await owner.act("approve-plan", "POST", TEAM.plans, { action: "approve", plan: shown.id, revision: shown.revision });
-      await h.settle({ idleAdvances: 6 });
-
-      const tasks = (await owner.board()).tasks as any[];
-      assert.equal(tasks.length, 3);
-      assert.ok(
-        tasks.every((t) => t.status === "done"),
-        "all three tasks are done",
-      );
-      assert.deepEqual(owner.runActions, ["start-run", "approve-plan"], "the owner did nothing else");
+      const team = await setUpTeam(h);
+      await h.handsOff(async () => {
+        const { card } = await goalToPlan(h, team);
+        await approvePlan(h, card);
+      });
+      const end = await finish(h, team.project);
+      assert.deepEqual(problems(end), []);
+      assert.equal(end.tasks.length, 3);
+      // Task b really was sent back once: its reviewer asked for changes before it approved.
       const { db } = h.parts;
-      const verdicts = db.prepare("SELECT state FROM work_reviews ORDER BY verdict_at").all() as Array<{ state: string }>;
+      const verdicts = db.prepare("SELECT task, state FROM work_reviews ORDER BY verdict_at").all() as Array<{ task: string; state: string }>;
       assert.deepEqual(
-        verdicts.map((v) => v.state),
-        ["approved", "changes-requested", "approved", "approved"],
+        verdicts.map((v) => `${v.task.split("-").at(-1)}:${v.state}`),
+        ["a:approved", "b:changes-requested", "b:approved", "c:approved"],
       );
-      // No turn was started by the owner, and the history names the project's rule as the decider of each completion.
-      assert.ok(h.agents.trace.every((t) => t.woken.every((via) => via === "delivery")));
-      const deciders = db.prepare(`${CONFIRMATIONS} ORDER BY seq`).all() as Array<{ task: string; actor: string }>;
-      assert.equal(deciders.length, 3);
-      assert.ok(deciders.every((d) => d.actor !== "owner"));
+      // Every turn was started by a delivery the engine made, and none was left waiting or unsure.
+      assert.ok(h.agents.trace.every((t) => t.woken.every((via) => via === "delivery") && t.ended === "finished"));
+      const states = db.prepare("SELECT DISTINCT state FROM agent_messages").all() as Array<{ state: string }>;
+      assert.deepEqual(
+        states.map((m) => m.state),
+        ["observed"],
+      );
     }),
 );
 
-test("Team rehearsal: the engine stops mid-turn and the run goes on after a restart", { todo: "needs M1 (turn records) and M6 (wake-ups)" });
-test("Team rehearsal: the engine stops right after a wake-up was sent, and never sends it again", { todo: "needs M6 (wake-ups)" });
-test("Team rehearsal: paused, nothing is sent; resumed, the run goes on", { todo: "needs M2 (pause) and M6 (wake-ups)" });
-test("Team rehearsal: at the turn limit wake-ups wait, and a raised limit lets the run finish", { todo: "needs M2 (turn limit) and M6 (wake-ups)" });
-test("Team rehearsal: two sessions blocking each other are shown to the leader and the owner", { todo: "needs M3 (the leader's view)" });
-test("Team rehearsal: a leader replaced halfway leads the rest of the run", { todo: "needs M2 (runs) and M4 (plans)" });
+test("Team rehearsal: the engine stops mid-turn and the run goes on after a restart", {
+  todo: "waits for M5 (the worker's turn to stop in comes from a plan's offer) and M6 (after the restart something has to wake the worker again)",
+});
+test("Team rehearsal: the engine stops right after a wake-up was sent, and never sends it again", {
+  todo: "waits for M6 (a wake-up left in the middle of its send is recorded as uncertain at the next start)",
+});
+test("Team rehearsal: paused, nothing is sent; resumed, the run goes on", {
+  todo: "waits for M6 (the pause itself is built, and there is no wake-up yet for it to hold)",
+});
+test("Team rehearsal: at the turn limit wake-ups wait, and a raised limit lets the run finish", {
+  todo: "waits for M6 (the limit itself is built, and only wake-ups use a run's turns here) and M5 (for the run to finish)",
+});
+test("Team rehearsal: two sessions blocking each other are shown to the leader and the owner", {
+  todo: "waits for M5 (two workers hold two of a plan's tasks through its offers) and M6 (a report of being blocked wakes the leader); the loop itself is found and shown today",
+});
+test("Team rehearsal: a leader replaced halfway leads the rest of the run", {
+  todo: "waits for M5 (there is a rest of the run once tasks are offered and completed) and M6 (the new leader is woken for what is left)",
+});
