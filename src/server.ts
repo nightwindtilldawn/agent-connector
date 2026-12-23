@@ -204,6 +204,15 @@ export interface ServerOptions {
   fx?: FxRates;
 }
 
+/** What each server this process published does on the way out. One hook runs them all, however many servers there were. */
+const goodbyes: Array<() => void> = [];
+function onExit(goodbye: () => void) {
+  if (goodbyes.push(goodbye) > 1) return;
+  process.on("exit", () => {
+    for (const each of goodbyes) each();
+  });
+}
+
 export function startServer({
   boundServer,
   externalShutdown = false,
@@ -1241,7 +1250,7 @@ export function startServer({
       messaging.memoryIntegration = reads.memoryIntegration;
     }
     publishServerFile(dataDir, { port, hookKey, pid: process.pid, instance });
-    process.on("exit", () => {
+    onExit(() => {
       try {
         claudeReadPilot?.close();
       } catch {} // Process exit still invalidates the private relay binding.
