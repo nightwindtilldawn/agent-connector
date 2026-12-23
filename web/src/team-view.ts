@@ -327,7 +327,7 @@ export type Need =
   /** Sessions that wait on each other: none of them can go on. */
   | { kind: "loop"; id: string; workstream: Filter; loop: string }
   | { kind: "wake"; id: string; workstream: Filter; wake: string }
-  /** `changed`: the task isn't as the owner approved it, so the Team rules don't apply. `asks`: a claim or an offer waits. */
+  /** `changed`: the task isn't as the owner approved it, so the engine does nothing for it by itself. `asks`: a claim or an offer waits. */
   | { kind: "blocker" | "changed" | "unassignable" | "disagreement" | "confirm" | "asks" | "late"; id: string; workstream: Filter; task: string };
 
 /** The workstream a plan's tasks are placed in, or null for one it would create. */
@@ -335,6 +335,15 @@ const planStream = (p: TeamPlan): Filter => p.workstream ?? ("existing" in p.pro
 
 /** Whether a run's task stands at another revision than the one the owner approved. */
 export const changedAfterApproval = (task: TeamTask): boolean => !task.moved && task.revision !== task.approvedRevision;
+
+/**
+ * What that means (ADR 0007, "What changes, and only inside a run"): an edit stops what the engine does for the task by
+ * itself, and lifts no restriction. Once the run has ended there is nothing left to approve.
+ */
+export const changedText = (data: TeamPageData, task: TeamTask): string =>
+  `You approved revision ${task.approvedRevision}, and the task is now at revision ${task.revision}.${
+    runOpen(data) ? " Its worker and reviewer stay as named, but Agent Connector does nothing for it by itself until you approve it as it now stands." : ""
+  }`;
 
 /** The workstream of everything a session holds in the run, or null when that isn't one workstream. */
 function streamHeldBy(data: TeamPageData, session: string): Filter {

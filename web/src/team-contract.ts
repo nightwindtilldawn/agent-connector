@@ -193,7 +193,7 @@ export interface TeamTask {
   objective: string;
   workstream: string | null;
   column: BoardColumn;
-  /** The task's revision now, and the one the owner approved (`TeamRunTask.revision`). When they differ, the Team rules don't apply to it. */
+  /** The task's revision now, and the one the owner approved (`TeamRunTask.revision`). When they differ, the engine does nothing for the task by itself; its restrictions stay. */
   revision: number;
   approvedRevision: number;
   /** It left the run's project (or the board), so it is no longer one of the run's tasks. */

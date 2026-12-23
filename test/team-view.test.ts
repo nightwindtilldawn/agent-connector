@@ -15,6 +15,7 @@ import {
   approvalText,
   canReassign,
   changedAfterApproval,
+  changedText,
   conversation,
   criterionClaims,
   firstLines,
@@ -238,6 +239,13 @@ test("a task that changed after approval says so before anything else about it",
   const task = (id: string) => data.tasks.find((t) => t.id === id)!;
   assert.equal(changedAfterApproval(task("t-progress")), true);
   assert.equal(changedAfterApproval(task("t-reset")), false);
+  // The edit stops only what the engine does by itself: who does and reviews the task stays. Never that no rule applies.
+  assert.equal(
+    changedText(data, task("t-progress")),
+    "You approved revision 1, and the task is now at revision 2. Its worker and reviewer stay as named, but Agent Connector does nothing for it by itself until you approve it as it now stands.",
+  );
+  assert.equal(changedText(teamSample("ended"), task("t-progress")), "You approved revision 1, and the task is now at revision 2.");
+  for (const file of ["TeamPage.tsx", "TeamPlan.tsx", "team-view.ts"]) assert.doesNotMatch(read(`web/src/${file}`), /rules don't apply/i, file);
   assert.deepEqual(
     data.tasks.map((t) => [t.id, taskState(data, t).label]),
     [

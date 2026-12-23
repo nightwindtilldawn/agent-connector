@@ -14,6 +14,7 @@ import {
   absentParts,
   canReassign,
   changedAfterApproval,
+  changedText,
   clock,
   conversation,
   criterionClaims,
@@ -578,10 +579,7 @@ function TaskRow({ task, open, openTask, inPlan, ...shared }: Shared & TaskLinks
       )}
       {changedAfterApproval(task) && (
         <>
-          <FieldMessage tone="warning">
-            Changed after you approved it (revision {task.approvedRevision} approved, now {task.revision}). Team's rules don't apply to it until you approve it
-            as it stands.
-          </FieldMessage>
+          <FieldMessage tone="warning">{changedText(data, task)}</FieldMessage>
           {runOpen(data) && (
             <Actions>
               <Button
@@ -805,8 +803,7 @@ function NeedCard({
     return (
       <Card title={task.title} status={<Badge tone="warning">Changed after approval</Badge>}>
         <CardHelp>
-          {where} · You approved revision {task.approvedRevision}, and the task is now at revision {task.revision}. Team's rules don't apply to it until you
-          approve it as it now stands.
+          {where} · {changedText(data, task)}
         </CardHelp>
         <Actions>
           <Button
