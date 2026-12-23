@@ -213,7 +213,7 @@ const teamPlans = new TeamPlans(db, {
     createRefusal: (project, name) => workstreams.createRefusal(project, name),
   },
   settings: (project) => workClaims.settings(project),
-  projectOf,
+  projectNow: (workspace) => projects.projectNow(workspace),
   access: (principal, integration) => access.check(principal, integration).ok,
   sessionNow,
   // What the card says of a named session comes from the checks its calls get: the claim's and the review's own rules,

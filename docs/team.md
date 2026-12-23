@@ -345,7 +345,7 @@ A second approval, an earlier revision, a different revision number and a stale 
 | Its access isn't revoked | `accessRevoked` |
 | Its agent lists it now | `listed` |
 | Its identity trust is enough for the tool | `trust`, with `trustFrom` and `trustAt`: see below |
-| Its folder is in the project now | `inProject` |
+| Its folder is in the project now | `inProject`. Null when it isn't listed, or when which project the folder is in couldn't be read (`Projects.projectNow`): that is never shown as "not in this project", nor as in it, and `cannotTell` says so |
 | Claims: room for one more claim, or for one more request where the claim waits for the owner. What has run out by now, or what the session's own next call would end first, isn't counted, and the card ends nothing itself | `cannotActYet`, in the refusal's own words |
 | Reviews: a designation it can use from where it is, for this part of the project | `reviewRole`: `usable`, `not-usable`, `unknown` or `none`. `reviewerDesignated` is true for `usable` only |
 | Reviews: separate enough from the session named to do the work | the notes below |

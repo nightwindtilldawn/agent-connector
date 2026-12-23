@@ -403,7 +403,12 @@ export interface TeamPlansDeps {
   /** The owner's workstream paths. Without them no plan can be approved. */
   workstreams?: PlanWorkstreams;
   settings: (project: string) => ProjectWorkSettings;
-  projectOf: (workspace: string | null) => string | null;
+  /**
+   * The project a folder is in now (Projects.projectNow), for the card: null when it is in none, undefined when that
+   * couldn't be read. A call from an unreadable folder could be taken for one from no project, or from the project
+   * around it, so the card says neither.
+   */
+  projectNow: (workspace: string | null) => string | null | undefined;
   /** Whether the session's access to Agent Connector holds now. */
   access: (principal: AgentSessionPrincipal, integration: string) => boolean;
   /** A session as its integration sees it now, for the card. Without it every named session reads as "couldn't be told". */
@@ -825,8 +830,9 @@ export class TeamPlans {
       const listing: SessionListing = read === undefined ? { unavailable: true } : read;
       const listed = listing === null ? "no" : "unavailable" in listing ? "unknown" : "yes";
       const workspace = listing && "workspace" in listing ? listing.workspace : null;
-      const placed = this.deps.projectOf(workspace);
-      const inProject = listed === "yes" ? placed === run.project : null;
+      const placed = this.deps.projectNow(workspace);
+      const inProject = listed === "yes" && placed !== undefined ? placed === run.project : null;
+      const unplaced = listed === "unknown" || placed === undefined;
       const accessRevoked = !this.deps.access(principal, principal.agent);
       const evidence = observed.get(session) ?? { connections: [], record: null };
       const seen = identitiesOf(evidence);
@@ -842,8 +848,8 @@ export class TeamPlans {
       };
       const does = proposal.tasks.filter((t) => t.agent === session).map((t) => t.key);
       const reviews = proposal.tasks.filter((t) => t.reviewer === session).map((t) => t.key);
-      const role = agreed((t) => review.reviewing({ ...principal, workspace }, t, placed, run.project, scope), "unknown" as const);
-      const reviewRole = listed === "unknown" && role !== "none" ? "unknown" : role;
+      const role = agreed((t) => review.reviewing({ ...principal, workspace }, t, placed ?? null, run.project, scope), "unknown" as const);
+      const reviewRole = unplaced && role !== "none" ? "unknown" : role;
       const verdictWouldCount = trust === null ? null : agreed((t) => review.counts(t, settings), null);
       const cannotActYet: string[] = [];
       const cannotTell: string[] = [];
@@ -887,6 +893,8 @@ export class TeamPlans {
       if (listed === "no") cannotActYet.push("Its agent doesn't list this session now.");
       if (listed === "unknown") cannotActYet.push("Agent Connector couldn't check this session now.");
       if (inProject === false) cannotActYet.push("It isn't in this project now.");
+      if (placed === undefined)
+        cannotTell.push("Its agent lists it, but which project it is in couldn't be read now, so whether it could act here isn't known.");
       if (accessRevoked) cannotActYet.push("Its access to Agent Connector is revoked.");
       for (const [name, act, keys] of [
         ["claim_task", "claim", does],
@@ -911,7 +919,7 @@ export class TeamPlans {
         if (reviewRole === "none") cannotActYet.push("It isn't designated to review here. Approving the plan designates nobody.");
         if (reviewRole === "unknown")
           cannotTell.push(
-            `It is designated to review here. ${listed === "unknown" ? "Whether it could use that from where it is now couldn't be checked." : "Whether it could use that depends on the identity its call comes at."}`,
+            `It is designated to review here. ${unplaced ? "Whether it could use that from where it is now couldn't be checked." : "Whether it could use that depends on the identity its call comes at."}`,
           );
         // Where it isn't in the project or has no access, that is said above and is the reason.
         if (reviewRole === "not-usable" && inProject && !accessRevoked)

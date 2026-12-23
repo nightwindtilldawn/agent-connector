@@ -4,7 +4,7 @@
 // shown in one transaction or nothing, that a second approval, an earlier revision and a stale plan change nothing,
 // and that nothing an agent can read shows a workstream the owner hid, a name conflict or another project.
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
@@ -166,7 +166,7 @@ function setup(opts: { db?: Db; team?: boolean; related?: (a: string, b: string)
     runs,
     workstreams: streams,
     settings: (project) => claims.settings(project),
-    projectOf,
+    projectNow: (workspace) => projects.projectNow(workspace),
     access: (principal, integration) => access.check(principal, integration).ok,
     sessionNow,
     review: () => claims.planReview(),
@@ -1947,6 +1947,35 @@ test("the card leaves out claims and requests that have run out, as claim_task d
   const ids = s.plans.approve(waiting.id, 1).tasks!;
   assert.equal((await s.call(A2, "claim_task", { task: ids.parse })).state, "active");
   assert.equal((await s.call({ ...A4, trust: "routing" }, "claim_task", { task: ids.store })).state, "pending-approval");
+});
+
+test("a named session whose project can't be read now: the card says it can't tell, not that it is somewhere else or here", async () => {
+  // Two working trees whose .git file names a repository that can't be reached: one inside project one's folder, which
+  // ordinary placement takes for project one, and one in no project's folder, which it takes for none.
+  const at = `unreadable-${++setups}`;
+  const [inside, outside] = [folder(join("project-one", at)), folder(at)];
+  for (const tree of [inside, outside]) writeFileSync(join(tree, ".git"), `gitdir: ${join(root, "gone", at)}\n`);
+  const s = setup();
+  assert.deepEqual([s.projects.projectNow(inside), s.projects.projectNow(outside)], [undefined, undefined]);
+  const { run } = await s.started();
+  await s.claims.designate(s.ids.P1, "beta:b2", REVIEWER);
+  await s.propose(A1, plan({ tasks: [task("parse", { agent: "alpha:a2", reviewer: "beta:b2" })] }));
+  const facts = async () => new Map((await s.plans.card(s.waiting(run.id).id)).sessions.map((f) => [f.session, f]));
+  for (const tree of [inside, outside]) {
+    for (const session of ["alpha:a2", "beta:b2"]) s.listing.set(session, { workspace: tree });
+    const card = await facts();
+    for (const f of card.values()) {
+      assert.deepEqual([f.listed, f.inProject, f.cannotActYet], ["yes", null, []], `${f.session} in ${tree}`);
+      assert.ok(f.cannotTell.some((why) => /which project it is in couldn't be read/.test(why)));
+    }
+    assert.deepEqual([card.get("beta:b2")!.reviewRole, card.get("beta:b2")!.reviewerDesignated], ["unknown", false]);
+  }
+  // Read again: in no project, and then in this one.
+  s.listing.set("alpha:a2", { workspace: folder(`${at}-none`) });
+  s.listing.set("beta:b2", { workspace: P1 });
+  const read = await facts();
+  assert.deepEqual([read.get("alpha:a2")!.inProject, read.get("alpha:a2")!.cannotActYet], [false, ["It isn't in this project now."]]);
+  assert.deepEqual([read.get("beta:b2")!.inProject, read.get("beta:b2")!.reviewRole], [true, "usable"]);
 });
 
 test("a request the session's next write would end with its offer, or with a replaced folder, isn't counted against it either", async () => {
