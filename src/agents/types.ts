@@ -62,13 +62,26 @@ export interface TurnMark {
   phase: "start" | "end";
   /** When the log says it happened. */
   at?: number;
-  /** The client's own id for the turn, where its log gives one: two ids are two turns, however close their marks. */
+  /**
+   * The client's own name for the turn, where its log gives one: two names are two turns, however close their marks.
+   * Where the client can use a name again for another turn, its start gives the name with its own time
+   * (turnNamedAgain), and its end the name alone.
+   */
   turn?: string;
   /**
    * On an end mark, how the turn ended, only where the log itself says so. Left out, the log says no more than
    * that the turn ended. That a turn was cut off by its process going is never a log's to say (src/turn-records.ts).
    */
   ended?: Exclude<TurnEnding, "interrupted" | "unknown">;
+}
+
+/** The name of a turn whose client may use `name` again: only with its start does it say which turn. */
+export const turnNamedAgain = (name: string | number, startedAt: number) => `${name}@${startedAt}`;
+
+/** Whether two marks' names for their turns are one name, whichever start either was given with. */
+export function sameTurnName(a: string, b: string): boolean {
+  const name = (turn: string) => turn.replace(/@\d+$/, "");
+  return a === b || name(a) === name(b);
 }
 
 /** Where a parser writes what a line says. */

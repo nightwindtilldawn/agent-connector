@@ -287,6 +287,11 @@ export class ProcessEvidence {
     return now - e.at < ttl ? e.evidence : undefined;
   }
 
+  /** Whether some process has this number now, whoever's it is. */
+  runs(pid: number): boolean {
+    return this.o.isAlive(pid);
+  }
+
   /** Evidence for each pid, looked up where nothing fresh enough is known. Never throws. */
   async get(pids: number[], maxAgeMs = this.o.startTtlMs): Promise<Map<number, StartEvidence>> {
     const out = new Map<number, StartEvidence>();
@@ -366,6 +371,18 @@ export const processEvidence = new ProcessEvidence();
 
 /** How fresh a start time strict checks (identity, eligibility) accept: a pid reused within it would go unnoticed. */
 export const STRICT_EVIDENCE_MS = 30_000;
+
+/**
+ * Whether the process that had the number `pid` at `at` still runs, for evidence that a turn was cut off
+ * (src/turn-records.ts). "gone": no process has the number, or the one that has it began later (Windows uses numbers
+ * again), a second's rounding aside. "unknown": Windows didn't say, now or for a process of another user.
+ */
+export async function processSince(evidence: ProcessEvidence, pid: number, at: number): Promise<"running" | "gone" | "unknown"> {
+  const e = (await evidence.get([pid], STRICT_EVIDENCE_MS)).get(pid);
+  if (!evidence.runs(pid)) return "gone";
+  if (e?.kind !== "start") return "unknown";
+  return fileTimeMs(e.start) > at + 1000 ? "gone" : "running";
+}
 
 /** Whether a FILETIME the registry recorded is this running process's start (within a second). */
 export function sameStart(recorded: unknown, actual: string | null | undefined): boolean {
