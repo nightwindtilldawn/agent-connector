@@ -461,7 +461,8 @@ export class Billing {
     const log = (result: string) => this.audit.record(system, "billing-cancel", provider, result, id);
     return watch(meter, id, source, (s) => this.observe(id, s), log, recover);
   }
-  guard(i: AgentIntegration): AgentIntegration {
+  /** `before`: what a handoff to a session waits for, asked after every wait here and before the caller's last look. */
+  guard(i: AgentIntegration, before: (session: string) => Promise<unknown> | undefined = () => undefined): AgentIntegration {
     const provider = i.billing?.provider ?? i.id;
     if (!validIntegrationId(provider)) throw Error("Invalid billing provider.");
     const localOnly = i.billing?.localOnly === true;
@@ -486,6 +487,13 @@ export class Billing {
     ): Promise<T> => {
       const unavailable = "Billing ledger unavailable. No turn was dispatched.";
       if (!localOnly && i.billing?.providerManaged === true && (op === "delivery" || op === "reply") && this.providerReady(provider, i.billing)) {
+        // Nothing is waited for on this route but this. After it the caller looks again.
+        const first = before(session);
+        if (first) {
+          await first;
+          const stopped = lastLook?.();
+          if (stopped) return deny(stopped);
+        }
         let reason: string | undefined;
         try {
           reason = this.admitQueue(provider, op, i.billing);
@@ -503,6 +511,8 @@ export class Billing {
       }
       if (localOnly && proof?.source !== "local") proof = undefined;
       if (!proof || !paid(proof.source)) {
+        const first = before(session);
+        if (first) await first;
         const stopped = lastLook?.();
         if (stopped) return deny(stopped);
         let reason: string | undefined;
@@ -515,6 +525,8 @@ export class Billing {
       }
       const source = proof.source;
       const start = usable(meter) && meter.sources.includes(source) ? await readMeter(meter, id, source) : undefined;
+      const first = before(session);
+      if (first) await first;
       const stopped = lastLook?.();
       if (stopped) return deny(stopped);
       let reason: string | undefined;

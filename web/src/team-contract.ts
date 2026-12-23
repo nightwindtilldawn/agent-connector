@@ -161,7 +161,7 @@ export type TeamRunChange =
   | { action: "set-reviewer"; task: string; reviewer: string | null }
   | { action: "set-agent"; task: string; agent: string | null }
   /** The engine offers a plan's task once. This has it offer the task again, to the session named for it. */
-  | { action: "offer-again"; task: string }
+  | { action: "offer-again"; task: string; held: string }
   /** `mark` names what the page showed: the engine refuses when more was found since. */
   | { action: "clear-mark"; task: string; mark: string }
   | { action: "pause-all" | "resume-all" };

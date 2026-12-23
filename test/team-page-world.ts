@@ -160,6 +160,7 @@ export function teamWorld(dir: string, server: { port: number; webDir: string; w
     reviewerChanged: (change) => claims.reviewerChanged(change),
     agentChanged: (change) => claims.agentChanged(change),
     acted: () => claims.runActed(),
+    approved: (task) => claims.taskApproved(task),
     onChange: changed,
   });
   const offered = (agent: string, tool: string) => offeredTool(registry, integrations.get(agent), integrations.get(agent), tool);
@@ -205,11 +206,11 @@ export function teamWorld(dir: string, server: { port: number; webDir: string; w
   }
   /** Every session's log is read to its end whenever it is asked: the turns are the ones a test records. */
   const readLogs: TurnLogs = {
-    refresh: async () => {},
-    look(sessions) {
+    async refresh(sessions) {
       for (const each of sessions)
         db.prepare("INSERT INTO turn_logs_read(session, at) VALUES (?, ?) ON CONFLICT(session) DO UPDATE SET at = excluded.at").run(each, Date.now());
     },
+    look: (sessions) => new Set(sessions),
   };
   const claims: WorkClaims = new WorkClaims(db, state, {
     access,
@@ -377,9 +378,10 @@ export function teamWorld(dir: string, server: { port: number; webDir: string; w
     },
     /**
      * A turn of a session, as the turn records hold it. `ended` null is one still running: the same turn given again
-     * with an ending ends it. With `files`, what it changed was measured in full.
+     * with an ending ends it. With `files`, what it changed was measured in full. `looked`: its folder had been looked
+     * at before it began.
      */
-    async turn(p: Player, startedAt: number, ended: string | null, files?: Array<{ path: string; status: string }>) {
+    async turn(p: Player, startedAt: number, ended: string | null, files?: Array<{ path: string; status: string }>, looked = true) {
       const endedAt = ended ? Math.max(startedAt, Date.now()) : null;
       const measured = files
         ? Number(
@@ -393,7 +395,15 @@ export function teamWorld(dir: string, server: { port: number; webDir: string; w
           "UPDATE turn_records SET ended_at = ?, ended = ?, closed_by = 'log' WHERE session = ? AND started_at = ? AND ended_at IS NULL AND ? IS NOT NULL",
         )
         .run(endedAt, ended, keyOf(p), startedAt, ended).changes;
+      /** What a look at its folder from before the turn found beside its measurement: nothing. */
+      const compared = () => {
+        if (!looked || claims.settings(project).team === "off") return;
+        const { id } = db.prepare("SELECT id FROM turn_records WHERE session = ? AND started_at = ?").get(keyOf(p), startedAt) as { id: number };
+        db.prepare("INSERT OR IGNORE INTO team_turn_checks(turn, state) VALUES (?, 'under-way')").run(id);
+        if (ended) db.prepare("UPDATE team_turn_checks SET state = 'complete', files = '[]' WHERE turn = ? AND state = 'under-way'").run(id);
+      };
       if (closed) {
+        compared();
         claims.turnsChanged();
         await claims.teamSettled();
         return changed();
@@ -407,6 +417,7 @@ export function teamWorld(dir: string, server: { port: number; webDir: string; w
         measured === null ? "none" : "recorded",
         measured,
       );
+      compared();
       claims.turnsChanged();
       await claims.teamSettled();
       changed();

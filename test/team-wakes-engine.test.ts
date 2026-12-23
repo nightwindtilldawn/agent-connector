@@ -117,7 +117,7 @@ const SCENARIOS: Record<WakeReason, Scenario> = {
       const { seq } = s.db.prepare("SELECT seq FROM work_events WHERE action = 'team-held' AND task = ?").get(c.one) as { seq: number };
       return { subject: `held:${seq}`, task: c.one };
     },
-    undone: (s, c) => s.workClaims.offerAgain(c.one),
+    undone: (s, c) => s.workClaims.offerAgain(c.one, s.workClaims.runTasks(c.run).find((t) => t.task === c.one)?.listed?.id),
   },
   "task-done": {
     what: "a task is confirmed done and the run goes on",

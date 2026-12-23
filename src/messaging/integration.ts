@@ -174,6 +174,9 @@ export interface StopStatus {
   note?: string;
 }
 
+/** What the ledger holds of a session's log: where it is, and the time of its last line. */
+export type SessionLog = (sessionId: string) => { file: string | null; at: number | null } | undefined;
+
 export interface AgentIntegration {
   billing?: BillingCapability;
   id: string;
@@ -196,7 +199,9 @@ export interface AgentIntegration {
   /**
    * What the session's runtime shows now, for a turn whose log never marked its end (src/turn-records.ts). "gone"
    * only when its process or thread is known to be no longer there: a turn is marked interrupted on that alone.
-   * An integration without it has no turn closed on evidence.
+   * An integration without it has no turn closed on evidence. Every agent whose log the engine reads has it
+   * (test/turn-records.test.ts holds that). The others need none: no turn marks of theirs are read, so they have no
+   * turn records to close.
    */
   turnEvidence?(sessionId: string): TurnEvidence | Promise<TurnEvidence>;
   /** The tools this integration may use, by name. Default-deny: omitted or empty enables none. */
@@ -256,6 +261,13 @@ export class Integrations {
   private readonly views = new WeakMap<AgentIntegration, AgentIntegration>();
   private readonly guarded = new WeakMap<SessionSource, SessionSource>();
 
+  /**
+   * What everything handed over to a session waits for first: an agent's message, a wake-up, the owner's reply. It is
+   * asked after every other wait of the billing guard and right before the last look, and answers undefined, at once,
+   * where there is nothing to wait for. Set by the engine's wiring (src/compose.ts) for Team; it never refuses.
+   */
+  beforeHandoff?: (agent: string, sessionId: string) => Promise<unknown> | undefined;
+
   private readonly billing?: Billing;
   constructor(options: { ownerOf?: OwnerLookup; billing?: Billing } = {}) {
     this.billing = options.billing;
@@ -265,7 +277,7 @@ export class Integrations {
   register(integration: AgentIntegration): this {
     if (!validIntegrationId(integration.id)) throw new Error("Invalid integration id.");
     if (this.byId.has(integration.id)) throw new Error(`Integration ${integration.id} is registered twice.`);
-    this.byId.set(integration.id, this.billing?.guard(integration) ?? integration);
+    this.byId.set(integration.id, this.billing?.guard(integration, (session) => this.beforeHandoff?.(integration.id, session)) ?? integration);
     return this;
   }
 

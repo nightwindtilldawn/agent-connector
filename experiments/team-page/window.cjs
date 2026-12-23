@@ -531,6 +531,17 @@ app
       await wait(says("Billing would refuse it", ".team-run"), "the wake-up billing holds");
       await real("settled");
 
+      // What the owner set aside themselves keeps the run open, and each opens in Plan, also one that left the project.
+      await ask({ step: "aside" });
+      await wait(`${card(titles.tablet)}?.textContent.includes("You cancelled it")`, "the cancelled task under Needs you");
+      await wait(`${card(titles.texts)}?.textContent.includes("You moved it out of this project")`, "the moved task under Needs you");
+      await real("aside");
+      await click(inCard(titles.texts, "Open in Plan"), "Open in Plan, for the moved task");
+      await wait(`!document.querySelector(".team") && document.body.innerText.includes("Translate the new texts")`, "the moved task in Plan");
+      await shot("real-aside-in-plan-light-1440", false);
+      await load("", "light");
+      await openTeam();
+
       await ask({ step: "hidden-run" });
       await wait(says("The leader can't propose a plan"), "the run whose workstream is hidden");
       await real("hidden");

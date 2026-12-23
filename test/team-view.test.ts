@@ -45,6 +45,7 @@ import {
   wakeFor,
   wakeHold,
   wakeRows,
+  whyYours,
   when,
 } from "../web/src/team-view.ts";
 
@@ -281,7 +282,7 @@ test("a task that changed after approval says so before anything else about it",
   // What the run's rules did with a ready task is said only where the engine reports it.
   const ready = { ...task("t-stay"), column: "ready" as const };
   const told = (more: Partial<TeamTaskView>) => ({ ...data, taskStates: { "t-stay": { ...data.taskStates!["t-stay"], ...more } } });
-  const listed = (reason: string) => told({ phase: "owner", queued: false, listed: { reason, at: 1, last: null } });
+  const listed = (reason: string, last: string | null = null) => told({ phase: "owner", queued: false, listed: { id: "held:1", reason, at: 1, last } });
   assert.deepEqual(
     [
       told({ queued: true }),
@@ -301,6 +302,26 @@ test("a task that changed after approval says so before anything else about it",
     assert.doesNotMatch(stoppedAs(listed(reason), ready)!.says, /[a-z]-[a-z]+ed\b/);
   // Who does a task can be named until it is finished, gone, or its run has ended.
   assert.deepEqual([canReassign(data, ready), canReassign(data, task("t-guide")), canReassign(teamSample("ended"), ready)], [true, false, false]);
+});
+
+test("a reviewer that can't take the work is the engine's to name: each reason says what settles it, and shows no code", () => {
+  const data = teamSample("run");
+  const task = { ...data.tasks.find((t) => t.id === "t-reset")!, proposal: { id: "p", verdict: null, confirmable: true }, needsOwner: [] };
+  for (const [last, says] of [
+    ["access-revoked", /access to Agent Connector is revoked.*Restore its access/],
+    ["needs-role", /hasn't the role to review.*Give it that role/],
+    ["not-separate", /held this task, or isn't separate enough.*Name another reviewer/],
+    ["separation-unknown", /can't be told now/],
+    ["scope-unavailable", /can't be verified now.*Make the project's folder and workstream available again/],
+    ["a-later-reason", /can't take this review now\. Name another reviewer/],
+  ] as const) {
+    const work = { ...data.taskStates!["t-reset"], needsOwner: [], listed: { id: null, reason: "reviewer-cannot-review", at: 1, last } };
+    const told = { ...data, taskStates: { "t-reset": work } };
+    const [why, ...more] = whyYours(told, task);
+    assert.deepEqual([more, taskState(told, task).label], [[], "Yours to confirm"], last);
+    assert.match(why, says);
+    assert.ok(!why.includes(last), why);
+  }
 });
 
 test("workstreams show progress and how many items need the owner", () => {
@@ -625,7 +646,10 @@ test("a task's controls are what the engine says the owner can do now, each made
   // Each reason the engine marks a task with has a control that settles it.
   for (const reason of NEEDS_OWNER_REASONS) {
     const can = reason === "unassignable" ? ["offer-again", "clear-mark"] : ["clear-mark"];
-    const marked = { ...data, taskStates: { "t-stay": { ...data.taskStates!["t-stay"], needsOwner: [reason], mark: "m", can } } };
+    const marked = {
+      ...data,
+      taskStates: { "t-stay": { ...data.taskStates!["t-stay"], needsOwner: [reason], mark: "m", can, listed: { id: "held:1", reason, at: 1, last: null } } },
+    };
     assert.deepEqual(
       taskActs(marked, task("t-stay")).map((a) => a.act),
       [reason === "unassignable" ? "offer-again" : "clear-mark"],

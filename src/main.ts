@@ -202,7 +202,7 @@ function begin() {
   setInterval(tidy, 24 * 60 * 60 * 1000).unref();
 
   // Each turn's record, and what it changes in its workspace.
-  const turns = watchTurns(parts, config.dataDir);
+  const turns = watchTurns(parts);
   setInterval(() => void turns.reconcile().catch((error) => logOnce("turns:reconcile", "[turns] couldn't check the open turns", error)), 20_000).unref();
 
   const t0 = Date.now();

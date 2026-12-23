@@ -4,6 +4,7 @@ import type {
   NeedsOwnerReason,
   PlanProposal,
   ProjectWorkSettings,
+  TeamFinding,
   TeamPlan,
   TeamPlanState,
   TeamTaskView,
@@ -391,6 +392,54 @@ const STALLED: Record<string, { label: string; says: string; reviews?: true; set
     settles: ["confirm"],
   },
 };
+/** A task the owner set aside while its run goes on, by what they did. Its record is theirs to change, so the engine waits. */
+const ASIDE: Record<string, { label: string; says: string }> = {
+  "task-cancelled": { label: "Cancelled", says: "You cancelled it, and the run can't end without it. Reopen it in Plan, or stop the run." },
+  "task-blocked": {
+    label: "Blocked by you",
+    says: "You set it to Blocked, so no session is asked to go on with it. Set it back to Open in Plan, or stop the run.",
+  },
+  "task-in_progress": {
+    label: "Set in progress by you",
+    says: "You set it to In progress, so no session is asked to go on with it. Set it back to Open in Plan, or stop the run.",
+  },
+  "task-moved": {
+    label: "Moved out of this project",
+    says: "You moved it out of this project, and the run can't end without it. Put it back in this project in Plan, or stop the run.",
+  },
+};
+/** Why a review that approved the work doesn't complete it, and never will as things stand, by the engine's code for it. */
+const RULE_CANNOT: Record<string, string> = {
+  "needs-report": "A review approved it, but its worker proposed it without a completion report, so the review doesn't complete it. Confirm it, or decline it.",
+  "criterion-not-met":
+    "A review approved it, but its worker didn't report every criterion as met, so the review doesn't complete it. Confirm it, or decline it.",
+  "reviewer-revoked":
+    "A review approved it, but its reviewer's access to Agent Connector was revoked since, so the review doesn't complete it. Confirm it, or name another reviewer.",
+  separation:
+    "A review approved it, but its reviewer isn't separate enough from the sessions that held the task, so the review doesn't complete it. Confirm it, or name another reviewer.",
+  "evidence-full":
+    "A review approved it, but the task has no room for all of its evidence, so nothing can complete it as it is. Decline it, and ask its worker to propose it again with less.",
+};
+const ruleCannot = (why: string | null): string =>
+  RULE_CANNOT[why ?? ""] ?? "A review approved it, but it can't complete it as things stand. Confirm it, or decline it.";
+/** Why the reviewer a task names can't take its review, by the engine's code for it, with what settles it. */
+function reviewerCannot(data: TeamPageData, task: TeamTask, why: string | null): string {
+  const who = sessionName(data, task.reviewer);
+  if (why === "access-revoked")
+    return `${who}'s access to Agent Connector is revoked, so it can't take this review. Restore its access, name another reviewer, or confirm it yourself.`;
+  if (why === "not-separate")
+    return `${who} held this task, or isn't separate enough from a session that did, so it can't take this review. Name another reviewer, or confirm it yourself.`;
+  if (why === "separation-unknown")
+    return `How ${who} relates to a session that held this task can't be told now, so it can't take this review yet. Name another reviewer, or confirm it yourself.`;
+  if (why === "scope-unavailable")
+    return `This task's part of the project can't be verified now, so ${who} can't take this review. Make the project's folder and workstream available again.`;
+  if (why !== "needs-role") return `${who} can't take this review now. Name another reviewer, or confirm it yourself.`;
+  return task.part === null
+    ? `${who} hasn't the role to review here, so it can't take this review. Give it that role in Project roles, name another reviewer, or confirm it yourself.`
+    : `${who} hasn't the role to review in ${partName(data, task.part)}, so it can't take this review: a role for the whole project doesn't reach this task. Give it that role in the workstream's details, name another reviewer, or confirm it yourself.`;
+}
+/** Listed for something this page says elsewhere: a mark, proposed work that is the owner's to decide, or an edit. */
+const SAID_ELSEWHERE = new Set(["advisory-review", "late-change", "unassignable", "rule-cannot-complete", "reviewer-cannot-review", "task-edited"]);
 /** The same for a code without words of its own: an offer or a claim that ended some other way, or one a later engine adds. */
 function listedAs(reason: string): { label: string; says: string } {
   if (LISTED[reason]) return LISTED[reason];
@@ -402,6 +451,17 @@ function listedAs(reason: string): { label: string; says: string } {
 
 /** What the engine says of a task's place in the run, or undefined where it says nothing. */
 export const workOf = (data: TeamPageData, task: Pick<TeamTask, "id">): TeamTaskView | undefined => data.taskStates?.[task.id];
+
+/**
+ * What the owner did to a task of an open run that keeps the run waiting, or null: they cancelled it, moved it out, or
+ * set its status themselves. The engine then says that only its record settles it (`edit-task`), also where it still
+ * lists the task for something that happened before.
+ */
+export function asideAs(data: TeamPageData, task: TeamTask): { label: string; says: string } | null {
+  const work = workOf(data, task);
+  if (!work?.can.includes("edit-task")) return null;
+  return ASIDE[work.applies ? `task-${work.status}` : "task-moved"] ?? null;
+}
 
 /** Why nothing more happens with a task by itself, though nothing about its work is the owner's to judge. */
 export interface Stopped {
@@ -420,8 +480,7 @@ export interface Stopped {
  */
 export function stoppedAs(data: TeamPageData, task: TeamTask): Stopped | null {
   const listed = workOf(data, task)?.listed;
-  if (!listed || listed.reason === "advisory-review" || listed.reason === "late-change" || listed.reason === "unassignable" || changedAfterApproval(task))
-    return null;
+  if (!listed || SAID_ELSEWHERE.has(listed.reason) || asideAs(data, task) || changedAfterApproval(task)) return null;
   if (listed.reason !== "stalled") return { ...listedAs(listed.reason), settles: ["offer-again"], talk: null };
   const by = STALLED[listed.last ?? ""];
   if (by) return { label: by.label, says: by.says, settles: by.settles, talk: by.reviews ? task.reviewer : (task.holder ?? task.agent) };
@@ -437,8 +496,8 @@ export function stoppedAs(data: TeamPageData, task: TeamTask): Stopped | null {
 /**
  * Why a task's proposed work is the owner's to decide, each reason a sentence; none while its review is on its way or
  * completes it by itself. These are the cases the engine's own rule leaves (TeamWork.complete): a mark, a verdict that
- * counts for nothing here, nobody who could review it, and a report that doesn't meet every criterion. Where no rule
- * runs, every proposal the owner could confirm now is theirs.
+ * counts for nothing here, nobody who could review it, and an approval the rule can never act on. Where no rule runs,
+ * every proposal the owner could confirm now is theirs.
  */
 export function whyYours(data: TeamPageData, task: TeamTask): string[] {
   const p = task.proposal;
@@ -447,15 +506,10 @@ export function whyYours(data: TeamPageData, task: TeamTask): string[] {
   const work = workOf(data, task);
   if (!work?.applies) return out.length || !p.confirmable ? out : ["Nothing completes it by itself. Confirm it, or decline it."];
   if (work.listed?.reason === "advisory-review") out.push(LISTED["advisory-review"].says);
+  else if (work.listed?.reason === "rule-cannot-complete") out.push(ruleCannot(work.listed.last));
+  else if (work.listed?.reason === "reviewer-cannot-review") out.push(reviewerCannot(data, task, work.listed.last));
   else if (p.verdict === null && !task.reviewer) out.push("Nobody is named to review it. Confirm it yourself, or name a reviewer.");
-  else if (p.verdict === null && task.reviewerMay === false)
-    out.push(
-      task.part === null
-        ? `${sessionName(data, task.reviewer)} hasn't the role to review here, so it can't take this review. Give it that role in Project roles, name another reviewer, or confirm it yourself.`
-        : `${sessionName(data, task.reviewer)} hasn't the role to review in ${partName(data, task.part)}, so it can't take this review: a role for the whole project doesn't reach this task. Give it that role in the workstream's details, name another reviewer, or confirm it yourself.`,
-    );
-  else if (p.verdict === "approved" && work.rubric.some((r) => r.reported?.status !== "met"))
-    out.push("A review approved it, but its worker didn't report every criterion as met, so the review doesn't complete it. Confirm it, or decline it.");
+  else if (p.verdict === null && task.reviewerMay === false) out.push(reviewerCannot(data, task, "needs-role"));
   return out;
 }
 
@@ -477,6 +531,9 @@ export interface TaskAct {
 /** What clearing a mark means for the task, by what it was marked with. */
 const clearLabel = (reasons: readonly string[]): string =>
   reasons.includes("late-change") ? "Accept the change" : reasons.includes("disagreement") ? "Let them go on" : "Let its review complete it";
+
+/** What stopping a run means, asked before it. */
+export const STOP_QUESTION = "Stop this run? Its tasks stay as they are, and nothing more is started for it. A stopped run can't be started again.";
 
 /** Why a task has no buttons for a moment, where the board and the run's answer differ about it. */
 export const SETTLING = "This task just changed. What you can do with it shows again once the page has read the whole change.";
@@ -503,7 +560,8 @@ export function taskActs(data: TeamPageData, task: TeamTask): TaskAct[] {
   const proposal = work?.proposal?.state === "pending" ? work.proposal.id : null;
   // The work, and the last verdict on it that the owner is shown: another of either is another button.
   const seen = [proposal, work?.reviews.at(-1)?.id].filter(Boolean).join(":");
-  if (proposal && can.includes("confirm"))
+  // With no room for its evidence, the owner's own confirmation is refused as well.
+  if (proposal && can.includes("confirm") && !(work?.listed?.reason === "rule-cannot-complete" && work.listed.last === "evidence-full"))
     out.push({
       act: "confirm",
       label: "Confirm it's done",
@@ -511,12 +569,13 @@ export function taskActs(data: TeamPageData, task: TeamTask): TaskAct[] {
       subject: seen,
     });
   // An unassignable mark goes when the task is offered again or another session is named: clearing it alone leaves the task where it was.
-  if (can.includes("offer-again"))
+  // It names what ended, as the page shows it: another offer or claim that has ended since is another thing to answer.
+  if (work?.listed?.id && can.includes("offer-again"))
     out.push({
       act: "offer-again",
       label: "Offer it again",
-      action: { to: "runs", change: { action: "offer-again", task: task.id } },
-      subject: `${work?.reservedFor}:${work?.listed?.at}`,
+      action: { to: "runs", change: { action: "offer-again", task: task.id, held: work.listed.id } },
+      subject: `${work.reservedFor}:${work.listed.id}`,
     });
   if (work?.mark && can.includes("clear-mark") && work.needsOwner.some((r) => r !== "unassignable"))
     out.push({
@@ -543,6 +602,15 @@ export function taskActs(data: TeamPageData, task: TeamTask): TaskAct[] {
       action: { to: "claim", claim: work.claim.id },
       subject: work.claim.id,
     });
+  if (work && can.includes("stop-run"))
+    out.push({
+      act: "stop-run",
+      label: "Stop the run",
+      danger: true,
+      question: STOP_QUESTION,
+      action: { to: "runs", change: { action: "stop", run: work.run } },
+      subject: work.run,
+    });
   return out;
 }
 
@@ -552,25 +620,37 @@ const changed = (files: ReadonlyArray<{ path: string; status: string; concern?: 
   return [kept.length ? `changed ${names(kept)}` : "", gone.length ? `deleted ${names(gone)}` : ""].filter(Boolean).join(" and ");
 };
 
-/** What the engine found in a task's turns that needs the owner, or recorded after its completion: one line for each. */
+/** Each thing the engine can find, in a sentence. A session offered the task is watched as one that holds it is, so none says that it held it unless it did. */
+const FOUND_WHY: Record<TeamFinding["why"], (who: string, files: string) => string> = {
+  files: (who, files) => `${who} ${files}.`,
+  "shared-folder": (who, files) => `In a folder ${who} shared with another session, someone ${files}.`,
+  "not-measured": (who) => `What a turn of ${who} changed wasn't measured.`,
+  "measured-late": (who) => `A turn of ${who} was measured only from partway through.`,
+  "no-baseline": (who) => `Nothing had looked at the folder of ${who} before one of its turns began, so what the turn changed isn't known in full.`,
+  "no-turns": (who) => `${who} held it, and no turn of that time is recorded.`,
+  "records-gone": (who) => `The record of a turn of ${who} was removed, so what that turn changed can't be known.`,
+  "clock-set-back": (who) => `The computer's clock was set back while ${who} held it or was offered it, so a turn of that time may have no record.`,
+  "log-unread": (who) => `The log of ${who} couldn't be read to its end.`,
+  "changes-twice": (who) => `${who} asked for changes the second time.`,
+};
+
+/** What the engine found about a task that needs the owner, or recorded after its completion: one line for each. */
 export function foundLines(data: TeamPageData, task: TeamTask): string[] {
   const work = workOf(data, task);
   const out = (work?.found ?? []).map((f): string => {
     const who = f.session === null ? "A session" : sessionName(data, f.session);
-    if (f.why === "files") return `${who} ${changed(f.files)}.`;
-    if (f.why === "shared-folder") return `In a folder ${who} shared with another session, someone ${changed(f.files)}.`;
-    if (f.why === "not-measured") return `What a turn of ${who} changed wasn't measured.`;
-    if (f.why === "measured-late") return `A turn of ${who} was measured only from partway through.`;
-    if (f.why === "no-turns") return `${who} held it, and no turn of that time is recorded.`;
-    if (f.why === "log-unread") return `The log of ${who} couldn't be read to its end.`;
-    return `Something about ${who}'s work needs you.`;
+    const said = (FOUND_WHY as Partial<typeof FOUND_WHY>)[f.why]?.(who, changed(f.files)) ?? `Something about ${who}'s work needs you.`;
+    // The work is somebody else's: this session had the task before, or was offered it and never took it.
+    const others = f.why !== "changes-twice" && f.session !== null && f.session !== work?.proposal?.by && f.session !== work?.claim?.session;
+    return others ? `${said} It had this task before, or was offered it.` : said;
   });
   if (work?.needsOwner.includes("late-change"))
     for (const l of work.late ?? [])
       out.push(
         `${sessionName(data, l.session)}'s turn from ${clock(l.startedAt)} ${l.files === null ? "changed files that weren't measured" : changed(l.files) || "changed no file"}.`,
       );
-  return out;
+  // The offer of a task and the claim that followed can each hold the same thing.
+  return [...new Set(out)];
 }
 
 // ---- wake-ups ----
@@ -685,10 +765,15 @@ export type Need =
   | { kind: "loop"; id: string; workstream: Filter; loop: string }
   | { kind: "wake"; id: string; workstream: Filter; wake: string }
   /**
-   * `changed`: the task isn't as the owner approved it, so the engine does nothing for it by itself. `stopped`: its offer
+   * `aside`: the owner cancelled the task, moved it out or set its status, and the run waits. `changed`: the task isn't as the owner approved it, so the engine does nothing for it by itself. `stopped`: its offer
    * or claim ended, nobody took it, or the session it waits for stopped. `asks`: a claim or an offer waits.
    */
-  | { kind: "blocker" | "changed" | "unassignable" | "stopped" | "disagreement" | "confirm" | "asks" | "late"; id: string; workstream: Filter; task: string };
+  | {
+      kind: "blocker" | "aside" | "changed" | "unassignable" | "stopped" | "disagreement" | "confirm" | "asks" | "late";
+      id: string;
+      workstream: Filter;
+      task: string;
+    };
 
 /** The workstream a plan's tasks are placed in, or null for one it would create. */
 const planStream = (p: TeamPlan): Filter => p.workstream ?? ("existing" in p.proposal.workstream ? p.proposal.workstream.existing : null);
@@ -696,13 +781,21 @@ const planStream = (p: TeamPlan): Filter => p.workstream ?? ("existing" in p.pro
 /** Whether a run's task stands at another revision than the one the owner approved. */
 export const changedAfterApproval = (task: TeamTask): boolean => !task.moved && task.revision !== task.approvedRevision;
 
+/** The same where it is still the owner's to approve: the run is open, and a finished task only where the engine says that it holds the run. */
+const toApprove = (data: TeamPageData, t: TeamTask): boolean =>
+  runOpen(data) && changedAfterApproval(t) && t.column !== "cancelled" && (t.column !== "done" || !!workOf(data, t)?.can.includes("approve-task"));
+
 /**
  * What that means (ADR 0007, "What changes, and only inside a run"): an edit stops what the engine does for the task by
  * itself, and lifts no restriction. Once the run has ended there is nothing left to approve.
  */
 export const changedText = (data: TeamPageData, task: TeamTask): string =>
   `You approved revision ${task.approvedRevision}, and the task is now at revision ${task.revision}.${
-    runOpen(data) ? " Its worker and reviewer stay as named, but Agent Connector does nothing for it by itself until you approve it as it now stands." : ""
+    !runOpen(data)
+      ? ""
+      : task.column === "done"
+        ? " It is done, but the run can't end until you approve it as it now stands."
+        : " Its worker and reviewer stay as named, but Agent Connector does nothing for it by itself until you approve it as it now stands."
   }`;
 
 /** The workstream of everything a session holds in the run, or null when that isn't one workstream. */
@@ -728,11 +821,13 @@ export function needs(data: TeamPageData, filter: Filter): Need[] {
   if (live && data.card) out.push({ kind: "plan", id: `plan:${data.card.plan.id}`, workstream: planStream(data.card.plan), plan: data.card.plan.id });
   for (const p of data.permissions) out.push({ kind: "permission", id: `permission:${p.id}`, workstream: streamHeldBy(data, p.session), permission: p.id });
   const add = (kind: Extract<Need, { task: string }>["kind"], t: TeamTask) => out.push({ kind, id: `${kind}:${t.id}`, workstream: t.workstream, task: t.id });
-  const here = data.tasks.filter((t) => !t.moved);
+  const aside = data.tasks.filter((t) => live && asideAs(data, t));
+  const here = data.tasks.filter((t) => !t.moved && !aside.includes(t));
   const open = here.filter((t) => t.column !== "done" && t.column !== "cancelled");
   for (const t of open) if (t.column === "blocked") add("blocker", t);
   for (const l of data.loops) out.push({ kind: "loop", id: `loop:${l.id}`, workstream: streamOf(l.steps[0].task), loop: l.id });
-  for (const t of open) if (live && changedAfterApproval(t)) add("changed", t);
+  for (const t of aside) add("aside", t);
+  for (const t of here) if (toApprove(data, t)) add("changed", t);
   for (const t of open) if (t.needsOwner.includes("unassignable")) add("unassignable", t);
   for (const t of open) if (live && stoppedAs(data, t)) add("stopped", t);
   for (const t of open) {
@@ -798,7 +893,10 @@ const COLUMN: Record<TeamTask["column"], [string, Tone]> = {
 
 /** A task's state in a few words: what the board says, sharpened by a review, a wait for the owner or the run's rules. */
 export function taskState(data: TeamPageData, task: TeamTask): { label: string; tone: Tone } {
+  const aside = runOpen(data) ? asideAs(data, task) : null;
+  if (aside) return { label: aside.label, tone: "warning" };
   if (task.moved) return { label: "Not in this project now", tone: "neutral" };
+  if (task.column === "done" && toApprove(data, task)) return { label: "Done, changed after approval", tone: "warning" };
   const work = workOf(data, task);
   if (task.column === "done" && work?.completed?.by === "rule") return { label: "Done, after its review", tone: "success" };
   if (task.column !== "done" && task.column !== "cancelled") {

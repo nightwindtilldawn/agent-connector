@@ -1577,15 +1577,14 @@ test("the card says when a named worker is at a limit claim_task would refuse it
   assert.equal(asked.state, "pending-approval");
   const words = String((await s.call(A2, "claim_task", { task: "x2" })).refused);
   assert.match(words, /claim requests waiting/);
-  assert.deepEqual((await a2()).cannotActYet, [`It couldn't claim a task now. claim_task would answer: ${words}`]);
-  // Under Allow a claim at corroborated trust makes no request, so that limit isn't in its way. Seen last at routing
-  // trust, it would be.
-  s.claims.setSettings(s.ids.P1, { mode: "allow" });
+  // That limit isn't in its way: accepting the plan's offer makes the claim at once and asks for nothing, under Ask and
+  // Allow, at any trust and with none ever seen.
   assert.deepEqual((await a2()).cannotActYet, []);
   await s.call({ ...A2, trust: "routing" }, "list_tasks");
-  assert.equal((await a2()).cannotActYet.length, 1);
-  await s.call(A2, "list_tasks");
   assert.deepEqual((await a2()).cannotActYet, []);
+  s.claims.setSettings(s.ids.P1, { mode: "allow" });
+  assert.deepEqual((await a2()).cannotActYet, []);
+  await s.call(A2, "list_tasks");
   // As many claims as it may hold: the card's words are what the claim is refused with once the plan is approved.
   assert.equal((await s.call(A2, "claim_task", { task: "x3" })).state, "active");
   const held = await a2();

@@ -386,6 +386,8 @@ export interface TaskContext {
     | (Omit<ProposalView, "confirmationNeeds"> & {
         acceptedRevision: number;
         confirmedAt: number;
+        /** Set when the project's Team rule confirmed it. Absent: the owner did. */
+        confirmedBy?: "team-rule";
         reportedBy: string;
         snapshot: string[] | null;
       })
@@ -413,7 +415,7 @@ export interface BoardTask extends TaskRecord {
   proposal: ProposalView | null;
   /** The newest ended claims, with what their holders reported: kept as long as the task. */
   endedClaims: EndedClaimView[];
-  /** Evidence on the record that came from an agent's proposal the owner confirmed: who reported it. */
+  /** Evidence on the record that came from an agent's confirmed proposal: who reported it, and that the Team rule confirmed it where the owner didn't. */
   reportedEvidence: ReportedEvidence[];
   /** The task's open offers: the one pending, if any, and those held for the owner's approval of a first contact. */
   offers: OfferView[];
@@ -447,6 +449,8 @@ export interface ReportedEvidence extends TaskEvidence {
   claim: string;
   proposal: string;
   confirmedAt: number;
+  /** Set when the project's Team rule confirmed it. Absent: the owner did. */
+  confirmedBy?: "team-rule";
 }
 
 /** Whether agents in a project may claim its tasks: Off (the default), Ask (each claim waits for the owner) or Allow. */
@@ -1640,15 +1644,30 @@ export interface TeamRunTask {
 }
 
 /**
- * One thing the change assessment of a run's task found that needs the owner. `files`: a turn changed files the owner
+ * One thing found about a run's task that needs the owner: by its change assessment, or in its reviews
+ * (`changes-twice`: two counting verdicts in a row on one claim each asked for changes; `session` is the second's
+ * reviewer). `files`: a turn changed files the owner
  * always decides (`concern` says why, `deleted` for a deletion). `not-measured`, `measured-late`: a turn's changes
- * weren't measured, or not from its start. `shared-folder`: files changed in a folder another session worked in, not
- * attributed to the turn. `no-turns`: a session held the task and no turn of it is recorded. `log-unread`: a
+ * weren't measured, or not from its start. `no-baseline`: nothing had looked at its folder before it began, so what
+ * changed before it was noticed can't be known. `shared-folder`: files changed in a folder another session worked in, not
+ * attributed to the turn. `no-turns`: a session held the task and no turn of it is recorded. `records-gone`: a turn
+ * recorded while a session held the task was removed since, so what it changed can't be known. `clock-set-back`: the
+ * computer's clock went back while a session held it, so a turn of that time may have no record. `log-unread`: a
  * session's log couldn't be read to its end in the time a review may stay open.
  */
 export interface TeamFinding {
-  reason: "sensitive-change" | "unassessed";
-  why: "files" | "not-measured" | "measured-late" | "shared-folder" | "no-turns" | "log-unread";
+  reason: "sensitive-change" | "unassessed" | "disagreement";
+  why:
+    | "files"
+    | "not-measured"
+    | "measured-late"
+    | "no-baseline"
+    | "shared-folder"
+    | "no-turns"
+    | "records-gone"
+    | "clock-set-back"
+    | "log-unread"
+    | "changes-twice";
   session: string | null;
   files: Array<{ path: string; status: string; concern: string | null }>;
 }
@@ -1673,9 +1692,9 @@ export interface TeamTaskView {
   reservedFor: string | null;
   reviewer: string | null;
   needsOwner: NeedsOwnerReason[];
-  /** Names the mark as it stands, reasons and findings: `clear-mark` sends it back, so nothing is cleared unseen. Null with no mark. */
+  /** Names the mark as it stands, and no other there was or will be: `clear-mark` sends it back, so nothing is cleared unseen. Null with no mark. */
   mark: string | null;
-  /** What the change assessment found that needs the owner. */
+  /** What was found about it that needs the owner. */
   found: TeamFinding[];
   /**
    * `waiting`: not offered yet. `offered`: the engine made its one offer. `claimed`: a session holds it. `owner`: the
@@ -1687,10 +1706,14 @@ export interface TeamTaskView {
   /**
    * Why the owner is shown it, when something stopped: its offer or claim ended (`offer-declined`, `offer-expired`,
    * `claim-released`, ...), it couldn't be offered (`unassignable`), nobody is acting on it (`stalled`), its named
-   * reviewer's verdict doesn't count in this project (`advisory-review`), or it was completed and a turn that began
-   * before that was recorded afterwards (`late-change`). `last`: the last thing that happened to it, as a code.
+   * reviewer's verdict doesn't count in this project (`advisory-review`), its proposal is approved and the rule can
+   * never complete it (`rule-cannot-complete`, with why in `last`), or it was completed and a turn that began before
+   * that was recorded afterwards (`late-change`). Or something the owner did keeps the run from going on or ending: an
+   * edit they haven't approved (`task-edited`), or the task set aside (`task-moved`, `task-cancelled`, `task-blocked`,
+   * `task-in_progress`). `last`: the last thing that happened to it, as a code. `id` names this listing: `offer-again`
+   * sends it back as `held`, so the owner answers what the page showed. Null for what is worked out when read.
    */
-  listed: { reason: string; at: number; last: string | null } | null;
+  listed: { id: string | null; reason: string; at: number; last: string | null } | null;
   /** The offer the engine made for the plan. */
   offer: { id: string; to: string; state: OfferState; reason: string | null; expiresAt: number | null } | null;
   /** The live claim, or else the latest one. */
@@ -1700,7 +1723,10 @@ export interface TeamTaskView {
    * task now. `confirmNeeds`: what the owner's own confirmation still needs, or null.
    */
   proposal: { id: string; by: string; state: string; revision: number; at: number; confirmNeeds: string | null } | null;
-  /** Each acceptance criterion with what the worker reported for it and what reviewers found. */
+  /**
+   * Each acceptance criterion with what the worker reported for it and what reviewers found. Both are empty when the
+   * latest proposal was made for other criteria: a report says nothing about a revision it wasn't written for.
+   */
   rubric: Array<{
     criterion: string;
     reported: { status: "met"; evidence: TaskEvidence[]; note: string | null } | { status: "not-applicable"; reason: string; note: string | null } | null;
@@ -1716,7 +1742,8 @@ export interface TeamTaskView {
   late: Array<{ session: string; turn: number; startedAt: number; files: Array<{ path: string; status: string }> | null }> | null;
   /**
    * What the owner can do now: `approve-task`, `confirm`, `decline`, `end-claim`, `name-worker`, `release`,
-   * `offer-again`, `name-reviewer`, `clear-mark`.
+   * `offer-again`, `name-reviewer`, `clear-mark`, and for a task set aside `edit-task` (open it again, or put it back
+   * in the project) and `stop-run`.
    */
   can: string[];
 }

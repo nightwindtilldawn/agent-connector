@@ -311,6 +311,17 @@ const steps = {
     await review("errors", "changes-requested", "One case is missing.", [{ blocking: true, criterion: 0, text: "Nothing is said when the server can't be reached." }]);
     await world.wake();
   },
+  /** The owner cancels one task and moves another out of the project, in Plan. Each keeps the run open. */
+  aside: () => {
+    for (const [key, change] of [
+      ["tablet", { status: "cancelled" }],
+      ["texts", { project: null }],
+    ]) {
+      const { schema: _s, revision: was, createdAt: _c, updatedAt: _u, ...stored } = world.state.task(taskId(key));
+      world.state.update({ ...stored, ...change }, was);
+    }
+    world.changed();
+  },
   "messaging-off": async () => {
     world.messaging(false);
     await world.wake();

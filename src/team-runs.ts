@@ -79,6 +79,8 @@ export interface TeamRunsDeps {
    * task approved as it stands, another leader named. Milestone 5 does it there. A throw undoes the act.
    */
   acted?: (run: string) => void;
+  /** Inside the owner's approval of a task as it now stands, before `acted`: what stood on it unsaid is said. */
+  approved?: (task: string) => void;
   /** Called after a committed change the owner's pages show. */
   onChange?: () => void;
   clock?: () => number;
@@ -410,6 +412,7 @@ export class TeamRuns {
         this.db.prepare("UPDATE team_run_tasks SET revision = ? WHERE task = ?").run(revision, row.task);
         this.event(row.run, "approve-task", "owner", { task: row.task, from: Number(row.revision), to: revision }, at);
         this.endIfComplete(row.run, at);
+        this.deps.approved?.(row.task);
         this.deps.acted?.(row.run);
       }
       return taskOf(this.db.prepare("SELECT * FROM team_run_tasks WHERE task = ?").get(row.task) as unknown as RunTaskRow);

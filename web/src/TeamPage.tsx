@@ -12,6 +12,7 @@ import type { TeamAction, TeamPageData, TeamTask, TeamWorkstream } from "./team-
 import { act, loadTeam, SAMPLE_ONLY, sampleState, type TeamLoad, type TeamResult } from "./team-source.ts";
 import {
   absentParts,
+  asideAs,
   canReassign,
   changedAfterApproval,
   changedText,
@@ -53,6 +54,7 @@ import {
   sessionOf,
   SETTLING,
   startLeaders,
+  STOP_QUESTION,
   stoppedAs,
   type StreamDraft,
   streamName,
@@ -103,7 +105,7 @@ type Props = {
   context: Omit<TeamContext, "project">;
   /** Engine change events: the page reads its data again on each. */
   changes: EventTarget;
-  /** Whether the board has this task, so the page can offer to open it there. */
+  /** Whether the board has this task, in this project or moved out of it, so the page can offer to open it there. */
   hasTask: (task: string) => boolean;
   openTask: (task: string) => void;
   openSession: (session: string) => void;
@@ -636,13 +638,14 @@ function TaskRow({ task, open, openTask, inPlan, ...shared }: Shared & TaskLinks
   const acts = taskActs(data, task);
   const turn = lastTurn(data, task);
   const stopped = stoppedAs(data, task);
+  const aside = runOpen(data) ? asideAs(data, task) : null;
   const found = foundLines(data, task);
   const earlier = earlierVerdicts(data, task);
   // Where its latest work isn't from the session that has it now.
   const author = workOf(data, task)?.proposal?.by;
   // Its marks as they stand, then what else makes its proposed work the owner's.
   const marks = task.needsOwner.map(needsOwner);
-  const reasons = [...marks, ...whyYours(data, task).filter((why) => !marks.includes(why)), ...(stopped ? [stopped.says] : [])];
+  const reasons = [...marks, ...whyYours(data, task).filter((why) => !marks.includes(why)), ...(stopped ? [stopped.says] : []), ...(aside ? [aside.says] : [])];
   return (
     <Disclosure
       className="team-task"
@@ -710,7 +713,7 @@ function TaskRow({ task, open, openTask, inPlan, ...shared }: Shared & TaskLinks
       ) : (
         <p className="team-meta">No criteria.</p>
       )}
-      {changedAfterApproval(task) && <FieldMessage tone="warning">{changedText(data, task)}</FieldMessage>}
+      {changedAfterApproval(task) && !aside && <FieldMessage tone="warning">{changedText(data, task)}</FieldMessage>}
       {reasons.length > 0 && (
         <div>
           <h3>Yours to decide</h3>
@@ -1011,6 +1014,31 @@ function NeedCard({
         </Actions>
       </Card>
     );
+  if (need.kind === "aside") {
+    const said = asideAs(data, task);
+    return (
+      <Card title={task.title} status={<Badge tone="warning">{said?.label ?? "Set aside"}</Badge>}>
+        <CardHelp>
+          {where} · {said?.says}
+        </CardHelp>
+        {settling}
+        <TaskActs
+          {...shared}
+          first={
+            inPlan(task.id) && (
+              <Button size="sm" variant="primary" onClick={() => openTask(task.id)}>
+                Open in Plan
+              </Button>
+            )
+          }
+          acts={acts("stop-run")}
+          at={need.id}
+        >
+          {view}
+        </TaskActs>
+      </Card>
+    );
+  }
   if (need.kind === "changed")
     return (
       <Card title={task.title} status={<Badge tone="warning">Changed after approval</Badge>}>
@@ -1045,7 +1073,13 @@ function NeedCard({
   const ask = talk(stopped?.talk ?? null, true);
   const needing = workOf(data, task)?.proposal?.confirmNeeds;
   const said = {
-    disagreement: { badge: "Disagreement", text: needsOwner("disagreement"), reasons: [], settles: ["clear-mark"], more: talk(task.holder) },
+    disagreement: {
+      badge: "Disagreement",
+      text: needsOwner("disagreement"),
+      reasons: foundLines(data, task),
+      settles: ["clear-mark"],
+      more: talk(task.holder),
+    },
     unassignable: { badge: "Not offered", text: needsOwner("unassignable"), reasons: [], settles: ["offer-again"], more: null },
     stopped: { badge: "Stopped", text: stopped?.says ?? "", reasons: [], settles: stopped?.settles ?? [], more: null },
     late: { badge: "Changed late", text: needsOwner("late-change"), reasons: foundLines(data, task), settles: ["clear-mark"], more: null },
@@ -1141,7 +1175,7 @@ function RunStatus({ openMessaging, ...shared }: Shared & { openMessaging: () =>
               label="Stop run"
               subject={run.id}
               danger
-              question="Stop this run? Its tasks stay as they are, and nothing more is started for it. A stopped run can't be started again."
+              question={STOP_QUESTION}
               disabled={control("run:stop").disabled}
               onConfirm={() => send("run:stop", { to: "runs", change: { action: "stop", run: run.id } })}
             />

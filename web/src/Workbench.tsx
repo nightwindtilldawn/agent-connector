@@ -1947,9 +1947,9 @@ export function Workspace({
               }}
               changes={changes}
               openMessaging={() => onSettings("messaging")}
-              hasTask={(id) => tasks.some((q) => q.id === id && q.project === project.id)}
+              hasTask={(id) => tasks.some((q) => q.id === id)}
               openTask={(id) => {
-                const q = tasks.find((x) => x.id === id && x.project === project.id);
+                const q = tasks.find((x) => x.id === id);
                 if (q) pick(q, undefined, "Plan");
               }}
               openSession={(key) => openSession(key)}
@@ -2723,7 +2723,7 @@ export function Workspace({
         <h2>{t.title}</h2>
         <p>{label(t.participants[0])}</p>
         <p>
-          Proposal {p.id} · {t.confirmed ? "Confirmed by owner" : "Pending owner decision"}
+          Proposal {p.id} · {t.confirmed ? (t.confirmed.confirmedBy ? "Completed by the project's rule" : "Confirmed by owner") : "Pending owner decision"}
         </p>
         {rev !== t.revision && (
           <div className="notice">

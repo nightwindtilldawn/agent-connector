@@ -113,13 +113,6 @@ export interface TeamWakesDeps {
    * list_tasks isn't woken. Without this, or where it says "unknown", the wake-up goes.
    */
   readiness?: (sessions: ReadinessSubject[]) => Promise<Map<string, SessionReadiness>>;
-  /**
-   * Notes the files in a session's folder as they are now, so what its next turn changes can be told from what was
-   * there, also what it changes before the engine sees that the turn began. Asked for each wake-up that is about to
-   * go, and waited for before anything about the send is decided. False when it couldn't: the wake-up goes all the
-   * same, and what the turn changed is then the owner's to look at. It never rejects.
-   */
-  baseline?: (session: string, folder: string) => Promise<boolean>;
   limits?: () => WakeLimits;
   unansweredMs?: number;
   clock?: () => number;
@@ -877,9 +870,6 @@ export class TeamWakes {
     const shown = next ?? found.find((c) => c.run.id === wake.run) ?? found[0]!;
     const moved = this.place(wake.id, shown.run.id, shown.hold);
     if (!next || !session || "hold" in session) return moved || first.wrote;
-    // Before the decision, which reads everything again: what is withdrawn while this waits stops the wake-up there.
-    const folder = this.deps.baseline ? this.folderOf(recipient) : null;
-    if (folder !== null) await this.deps.baseline?.(recipient, folder).catch(() => false);
     await this.send(wake.id, recipient, session.to, session.workspace, next.run.id, now);
     return true;
   }

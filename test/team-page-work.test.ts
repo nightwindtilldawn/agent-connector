@@ -14,7 +14,9 @@ import { act, loadTeam } from "../web/src/team-source.ts";
 import {
   absentParts,
   approvalText,
+  asideAs,
   canReassign,
+  changedText,
   criterionSaid,
   earlierVerdicts,
   foundLines,
@@ -173,9 +175,20 @@ test("an offer or a claim that ended waits for the owner, who offers it again wi
     await s.world.call("auth", "release_task", { offer });
     let data = await s.page();
     assert.deepEqual([s.label(data, "reset"), s.needsOf(data, "reset")], ["Offer declined", ["stopped"]]);
-    assert.deepEqual(await s.press(data, "reset", "offer-again"), [posted(RUNS, { action: "offer-again", task: s.id("reset") })]);
+    const { id: held } = data.taskStates![s.id("reset")].listed!;
+    assert.match(held ?? "", /^held:/);
+    const before = taskActs(data, s.task(data, "reset")).find((a) => a.act === "offer-again")!;
+    assert.deepEqual(await s.press(data, "reset", "offer-again"), [posted(RUNS, { action: "offer-again", task: s.id("reset"), held })]);
     data = await s.page();
     assert.deepEqual([s.label(data, "reset"), needs(data, null)], ["Offered", []]);
+    // Given back once more: the press made for the first time answers nothing now, and the button is another one.
+    const again = (await s.world.call("auth", "list_tasks")).tasks.find((t: { id: string }) => t.id === s.id("reset")).offer.id;
+    await s.world.call("auth", "release_task", { offer: again });
+    const late = await act(before.action, "");
+    assert.ok(!late.ok && /changed since the page showed it\. Look again/.test(late.message), JSON.stringify(late));
+    data = await s.page();
+    assert.notEqual(taskActs(data, s.task(data, "reset")).find((a) => a.act === "offer-again")!.subject, before.subject);
+    await s.press(data, "reset", "offer-again");
 
     // The owner ends the claim of the session that took it.
     const claim = await s.accept("auth", "reset");
@@ -272,6 +285,7 @@ test("two change requests in a row are the owner's to settle, and the page says 
     }
     const data = await s.page();
     assert.deepEqual([s.label(data, "reset"), s.needsOf(data, "reset")], ["Sent back twice", ["disagreement"]]);
+    assert.deepEqual(foundLines(data, s.task(data, "reset")), ["Claude Code · Docs and reviews asked for changes the second time."]);
     await s.press(data, "reset", "clear-mark");
     const after = await s.page();
     assert.deepEqual([s.label(after, "reset"), needs(after, null)], ["Changes requested", []]);
@@ -366,9 +380,17 @@ test("a task nobody is named for is listed when nobody takes it, and one the own
     );
     const { schema: _s, revision, createdAt: _c, updatedAt: _u, ...stored } = s.world.state.task(s.id("stay"))!;
     s.world.state.update({ ...stored, title: "Keep people signed in, always" }, revision);
-    await s.world.housekeeping();
-    data = await s.page();
-    assert.deepEqual([s.label(data, "stay"), s.needsOf(data, "stay")], ["Changed after approval", ["changed"]], "one card for one thing");
+    // The engine lists it for the edit at once, and later as stalled for the same: it is one thing to the owner.
+    for (const listed of [
+      ["task-edited", null],
+      ["stalled", "task-edited"],
+    ]) {
+      data = await s.page();
+      const now = data.taskStates![s.id("stay")].listed;
+      assert.deepEqual([now?.reason, now?.last], listed);
+      assert.deepEqual([s.label(data, "stay"), s.needsOf(data, "stay")], ["Changed after approval", ["changed"]], "one card for one thing");
+      await s.world.housekeeping();
+    }
     assert.deepEqual(await s.press(data, "stay", "approve-task"), [
       posted(RUNS, { action: "approve-task", task: s.id("stay"), revision: s.world.state.task(s.id("stay"))!.revision }),
     ]);
@@ -766,6 +788,152 @@ test("a task that was sent back once and then approved still says so", async () 
     await s.review("reset", "approved");
     assert.equal(s.label(await s.page(), "reset"), "Done, after its review");
     assert.equal(await line(), "Sent back once, then approved.");
+  } finally {
+    await s.world.stop();
+  }
+});
+
+/** The owner edits the record of a task in its own form. */
+function edit(s: Awaited<ReturnType<typeof started>>, key: string, change: Record<string, unknown>) {
+  const { schema: _s, revision, createdAt: _c, updatedAt: _u, ...stored } = s.world.state.task(s.id(key))!;
+  s.world.state.update({ ...stored, ...change }, revision);
+}
+
+test("a task the owner set aside keeps its run open: the page says what they did, and opening it again or stopping the run settles it", async () => {
+  for (const [change, label, says] of [
+    [{ status: "cancelled" }, "Cancelled", /^You cancelled it.*Reopen it in Plan, or stop the run\.$/],
+    [{ status: "blocked", blocker: "Waiting for a part." }, "Blocked by you", /^You set it to Blocked.*Set it back to Open/],
+    [{ status: "in_progress" }, "Set in progress by you", /^You set it to In progress.*Set it back to Open/],
+    [{ project: null }, "Moved out of this project", /^You moved it out of this project.*Put it back/],
+  ] as const) {
+    const s = await started(`aside-${label.length}`, one());
+    try {
+      edit(s, "reset", change);
+      let data = await s.page();
+      const acts = () => taskActs(data, s.task(data, "reset")).map((a) => a.act);
+      assert.deepEqual([s.label(data, "reset"), s.needsOf(data, "reset"), acts()], [label, ["aside"], ["stop-run"]], label);
+      assert.match(asideAs(data, s.task(data, "reset"))!.says, says);
+      assert.equal(stoppedAs(data, s.task(data, "reset")), null);
+      if (label === "Cancelled") {
+        const stop = taskActs(data, s.task(data, "reset"))[0];
+        assert.ok(stop.danger && /can't be started again/.test(stop.question ?? ""), "asked first");
+        assert.deepEqual(await s.press(data, "reset", "stop-run"), [posted(RUNS, { action: "stop", run: s.run.id })]);
+        data = await s.page();
+        assert.deepEqual([data.run?.state, s.label(data, "reset"), needs(data, null)], ["ended", "Cancelled", []]);
+      } else {
+        // Set back as it was: it is another revision, so what is left is to approve it.
+        edit(s, "reset", { status: "open", blocker: null, project: s.world.project });
+        data = await s.page();
+        assert.deepEqual(
+          [s.label(data, "reset"), s.needsOf(data, "reset"), acts().includes("approve-task")],
+          ["Changed after approval", ["changed"], true],
+          label,
+        );
+      }
+    } finally {
+      await s.world.stop();
+    }
+  }
+});
+
+test("a task that was listed for something else when the owner set it aside says what they did", async () => {
+  const s = await started("aside-later", (key) => [planTask("reset", "Fix the reset email", { reviewer: key("docs") })]);
+  try {
+    await s.world.housekeeping();
+    assert.equal(s.label(await s.page(), "reset"), "Nobody is acting on it");
+    edit(s, "reset", { project: null });
+    const data = await s.page();
+    assert.deepEqual([s.label(data, "reset"), s.needsOf(data, "reset")], ["Moved out of this project", ["aside"]]);
+  } finally {
+    await s.world.stop();
+  }
+});
+
+test("a finished task that was edited holds its run open until the owner approves it as it stands, and the page asks for that", async () => {
+  const s = await started("edited-done", (key) => [
+    planTask("reset", "Fix the reset email", { agent: key("auth"), reviewer: key("docs") }),
+    planTask("stay", "Keep people signed in", { agent: key("mobile"), reviewer: key("docs") }),
+  ]);
+  try {
+    for (const [p, key] of [
+      ["auth", "reset"],
+      ["mobile", "stay"],
+    ] as const) {
+      const at = Date.now();
+      await s.propose(p, key, await s.accept(p, key));
+      await s.world.turn(p, at, "finished", [{ path: `src/${key}.ts`, status: "M" }]);
+      await s.review(key, "approved");
+      if (key === "reset") edit(s, key, { title: "Fix the reset email, everywhere" });
+    }
+    let data = await s.page();
+    assert.deepEqual(
+      [data.run?.state, s.label(data, "stay"), s.label(data, "reset"), s.needsOf(data, "reset"), s.needsOf(data, "stay")],
+      ["running", "Done, after its review", "Done, changed after approval", ["changed"], []],
+    );
+    assert.match(changedText(data, s.task(data, "reset")), /It is done, but the run can't end until you approve it as it now stands\.$/);
+    await s.press(data, "reset", "approve-task");
+    data = await s.page();
+    assert.deepEqual([data.run?.state, needs(data, null)], ["ended", []]);
+  } finally {
+    await s.world.stop();
+  }
+});
+
+test("an approval that can never complete its task says why, and what does", async () => {
+  // Proposed without a report.
+  const bare = await started("bare", one());
+  try {
+    const claim = await bare.accept("auth", "reset");
+    await bare.world.call("auth", "report_progress", { claim, proposal: { revision: 1, evidence: [{ label: "tests", ref: "npm test" }] } });
+    await bare.review("reset", "approved");
+    const data = await bare.page();
+    assert.deepEqual([bare.label(data, "reset"), bare.needsOf(data, "reset")], ["Yours to confirm", ["confirm"]]);
+    assert.deepEqual(whyYours(data, bare.task(data, "reset")), [
+      "A review approved it, but its worker proposed it without a completion report, so the review doesn't complete it. Confirm it, or decline it.",
+    ]);
+    assert.deepEqual(
+      taskActs(data, bare.task(data, "reset")).map((a) => a.act),
+      ["confirm", "decline", "end-claim"],
+    );
+    // The engine's other reasons, each in words. With no room for its evidence, confirming would be refused as well.
+    const told = (last: string) => {
+      const work = data.taskStates![bare.id("reset")];
+      return { ...data, taskStates: { ...data.taskStates, [bare.id("reset")]: { ...work, listed: { ...work.listed!, last } } } };
+    };
+    for (const last of ["reviewer-revoked", "separation", "evidence-full", "a-later-reason"]) {
+      const [why, ...more] = whyYours(told(last), bare.task(data, "reset"));
+      assert.deepEqual([more, /^A review approved it, but /.test(why), why.includes(last)], [[], true, false], why);
+      const acts = taskActs(told(last), bare.task(data, "reset")).map((a) => a.act);
+      assert.deepEqual([acts.includes("confirm"), acts.includes("decline")], [last !== "evidence-full", true], last);
+    }
+  } finally {
+    await bare.world.stop();
+  }
+});
+
+test("each thing found about a session's turns is said, with the session it is about, also one that was only offered the task", async () => {
+  const s = await started("found", one());
+  try {
+    // Offered the task, it deletes a file and never takes it. A record of another turn is gone since.
+    await s.world.turn("auth", Date.now(), "finished", [{ path: "docs/notes.md", status: "D" }]);
+    await s.world.turn("auth", Date.now() + 1, "finished", []);
+    s.world.db.prepare("DELETE FROM turn_records WHERE id = (SELECT max(id) FROM turn_records)").run();
+    s.world.db.prepare("INSERT INTO turn_logs_read(session, at) VALUES (?, ?)").run(s.world.keyOf("mobile"), Date.now() + 60_000);
+    s.world.runs.setAgent(s.id("reset"), s.world.keyOf("mobile"));
+    await s.world.settled();
+    const at = Date.now() + 2;
+    await s.propose("mobile", "reset", await s.accept("mobile", "reset"));
+    // Nothing had looked at the folder of the one that did the work, and its log is read at an earlier time than before.
+    await s.world.turn("mobile", at, "finished", [{ path: "src/reset.ts", status: "M" }], false);
+    await s.review("reset", "approved");
+    const data = await s.page();
+    assert.deepEqual([s.label(data, "reset"), s.needsOf(data, "reset")], ["Yours to confirm", ["confirm"]]);
+    assert.deepEqual(foundLines(data, s.task(data, "reset")).sort(), [
+      "Codex · Auth deleted docs/notes.md. It had this task before, or was offered it.",
+      "Nothing had looked at the folder of Codex · Mobile before one of its turns began, so what the turn changed isn't known in full.",
+      "The computer's clock was set back while Codex · Mobile held it or was offered it, so a turn of that time may have no record.",
+      "The record of a turn of Codex · Auth was removed, so what that turn changed can't be known. It had this task before, or was offered it.",
+    ]);
   } finally {
     await s.world.stop();
   }

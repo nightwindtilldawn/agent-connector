@@ -7,9 +7,8 @@ import { once } from "node:events";
 import { test } from "node:test";
 import { Requests } from "../src/requests.ts";
 import { startServer } from "../src/server.ts";
-import type { WakeReason } from "../src/api-types.ts";
+import type { NeedsOwnerReason, WakeReason } from "../src/api-types.ts";
 import { engine, LEAD, OTHER, REVIEWER, type Setup, task, type Turn, WORKER } from "./team-engine.ts";
-
 import { freePort, WORKBENCH_INSTANCE, WORKBENCH_KEY, wb } from "./workbench-client.ts";
 
 /** A session's next step in its work, or null with nothing left to do. */
@@ -365,7 +364,7 @@ for (const what of ["the run", "everything"] as const)
       assert.deepEqual([s.dispatched.slice(from).map((d) => d.to), offered()], [[WORKER], ["sent"]]);
     }));
 
-test("nothing is raised for a task that needs the owner or isn't at the revision the owner approved", () =>
+test("nothing is raised for a task whose next step is the owner's or that isn't at the revision the owner approved", () =>
   within({}, async (s) => {
     const { run, ids } = await s.planned([task("one"), task("two")]);
     await s.quiet();
@@ -373,7 +372,7 @@ test("nothing is raised for a task that needs the owner or isn't at the revision
       await s.read(session);
       await s.accept(ids.one!, session);
       await s.accept(ids.two!, session);
-      s.db.prepare(`UPDATE team_run_tasks SET needs_owner = '["owner"]' WHERE task = ?`).run(ids.one!);
+      s.db.prepare(`UPDATE team_run_tasks SET needs_owner = '["disagreement"]' WHERE task = ?`).run(ids.one!);
       const { schema: _s, revision, createdAt: _c, updatedAt: _u, ...body } = s.workingState.task(ids.two!)!;
       s.workingState.update({ ...body, title: "Two, renamed" }, revision);
     });
@@ -386,6 +385,131 @@ test("nothing is raised for a task that needs the owner or isn't at the revision
       s.causes("work-open").map((c) => [c.task, c.recipient]),
       [[ids.one, WORKER]],
     );
+  }));
+
+const marked = (s: Setup, id: string, reason: NeedsOwnerReason) =>
+  s.db.prepare("UPDATE team_run_tasks SET needs_owner = ? WHERE task = ?").run(JSON.stringify([reason]), id);
+
+test("a task the plan leaves to the owner is still its worker's to do and its reviewer's to review: each is asked again after a cut-off turn, and then it waits for the owner", () =>
+  within({}, async (s) => {
+    const { run, ids } = await s.planned([task("one", { ownerOnly: true })]);
+    const roles = rolesOf(s);
+    const cut = new Set<string>();
+    /** The first turn of each does one step of its work, and the engine stops while it runs. */
+    const cutOnce =
+      (session: string): Turn =>
+      async (who) => {
+        if (cut.has(session)) return all(roles[session]!)(who);
+        cut.add(session);
+        await roles[session]!(who);
+        await s.stop();
+        await s.end(who);
+        await s.restart();
+      };
+    const ran = await s.play({ ...allOf(roles), [WORKER]: cutOnce(WORKER), [REVIEWER]: cutOnce(REVIEWER) });
+    assert.deepEqual([turnsOf(ran, WORKER), turnsOf(ran, REVIEWER)], [2, 2], ran.join(" "));
+    assert.deepEqual(
+      [reasons(s, WORKER), reasons(s, REVIEWER)],
+      [
+        [["task-offered"], ["work-open"]],
+        [["review-ready"], ["review-ready"]],
+      ],
+    );
+    // The turn that was cut off held the task, so what it changed can't be known in full either.
+    const [view] = s.workClaims.runTasks(run);
+    assert.deepEqual([view!.needsOwner, view!.reviews.at(-1)?.verdict, view!.listed], [["plan", "unassessed"], "approved", null]);
+    assert.deepEqual([s.teamRuns.run(run)!.state, s.causes("task-stalled")], ["running", []]);
+    assert.deepEqual(await s.play(allOf(roles)), [], "nobody owes it anything: it waits for the owner");
+    s.workClaims.decideProposal(view!.proposal!.id, true);
+    await s.workClaims.teamSettled();
+    assert.deepEqual([s.workingState.task(ids.one!)!.status, finished(s, run)], ["done", ["ended", "completed"]]);
+  }));
+
+for (const reason of ["plan", "owner", "sensitive-change", "unassessed", "disagreement", "unassignable"] as const) {
+  const owners = reason === "disagreement" || reason === "unassignable";
+  test(`a task marked ${reason}: ${owners ? "nothing is raised, since the next step is the owner's" : "its worker's claim, and then its reviewer's proposal, are raised once more, then listed"}`, () =>
+    within({}, async (s) => {
+      const { run, ids } = await s.planned([task("one")]);
+      await s.quiet();
+      let claim = "";
+      await s.turn(WORKER, async (session) => {
+        claim = await s.accept(ids.one!, session);
+      });
+      marked(s, ids.one!, reason);
+      const claimed = await s.play({});
+      assert.deepEqual([turnsOf(claimed, WORKER), listed(s, run)], owners ? [0, [["one", null, null]]] : [1, [["one", "stalled", "work-open"]]]);
+      await s.turn(WORKER, (session) => s.complete(ids.one!, claim, session));
+      await s.turn(REVIEWER, s.read);
+      const proposed = await s.play({});
+      assert.deepEqual([turnsOf(proposed, REVIEWER), listed(s, run)], owners ? [0, [["one", null, null]]] : [1, [["one", "stalled", "review-ready"]]]);
+      assert.equal(s.causes("task-stalled").length, owners ? 0 : 2);
+    }));
+}
+
+test("a stalled task the owner then edits or sets aside is listed once, for that, and nobody hears of it again; approved and offered again, it is asked for anew", () =>
+  within({}, async (s) => {
+    const { run, ids } = await s.planned([task("one"), task("two"), task("three")]);
+    await s.play({});
+    assert.deepEqual(
+      listed(s, run),
+      ["one", "two", "three"].map((key) => [key, "stalled", "task-offered"]),
+    );
+    const views = () => s.workClaims.runTasks(run);
+    // What a stall shows is an event of its own, as every other entry the engine recorded.
+    assert.ok(views().every((t) => /^held:\d+$/.test(t.listed!.id!)));
+    const edit = (id: string, change: object) => {
+      const { schema: _s, revision, createdAt: _c, updatedAt: _u, ...body } = s.workingState.task(id)!;
+      s.workingState.update({ ...body, ...change }, revision);
+    };
+    edit(ids.one!, { title: "One, renamed" });
+    edit(ids.two!, { status: "cancelled" });
+    const told = s.causes("task-stalled").length;
+    const shown = () => views().map((t) => [t.key, t.listed?.reason ?? null, t.listed?.last ?? null, t.listed?.id === null]);
+    const others = [
+      ["two", "task-cancelled", null, true],
+      ["three", "stalled", "task-offered", false],
+    ];
+    assert.deepEqual(shown(), [["one", "task-edited", null, true], ...others], "at once");
+    const from = s.dispatched.length;
+    await s.play({});
+    assert.deepEqual(
+      [shown(), s.causes("task-stalled").length, s.dispatched.length - from],
+      [
+        // Its offer ended with the edit, so the housekeeping pass records that nobody has it: the same entry, by its cause.
+        [["one", "stalled", "task-edited", false], ...others],
+        told,
+        0,
+      ],
+    );
+    // The owner approves the edited task and offers it again: its worker is asked as for any offer.
+    s.teamRuns.approveTask(ids.one!, s.workingState.task(ids.one!)!.revision);
+    await s.workClaims.teamSettled();
+    const [one] = views();
+    assert.deepEqual([one!.listed?.reason, one!.can.includes("offer-again")], ["offer-ended", true]);
+    await s.workClaims.offerAgain(ids.one!, one!.listed!.id);
+    const ran = await s.play(allOf(rolesOf(s)));
+    assert.ok(turnsOf(ran, WORKER) >= 1, ran.join(" "));
+    assert.deepEqual(
+      views().map((t) => [t.key, t.status]),
+      [
+        ["one", "done"],
+        ["two", "cancelled"],
+        ["three", "done"],
+      ],
+    );
+  }));
+
+test("a stalled reviewer is listed as stalled; once it gave a verdict that doesn't count, as that, never as both", () =>
+  within({}, async (s) => {
+    const { run } = await s.planned([task("one")]);
+    const roles = rolesOf(s);
+    await s.play({ ...allOf(roles), [REVIEWER]: s.read });
+    assert.deepEqual(listed(s, run), [["one", "stalled", "review-ready"]]);
+    s.trust.set(REVIEWER, "routing");
+    await s.turn(REVIEWER, some(roles[REVIEWER]!, 2));
+    await s.play(allOf(roles));
+    assert.deepEqual(listed(s, run), [["one", "advisory-review", null]]);
+    assert.equal(s.causes("task-stalled").length, 1);
   }));
 
 test("a proposal the owner declined leaves its worker with a claim to finish: it is told", () =>
