@@ -2773,14 +2773,17 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
         CREATE TRIGGER team_wake_causes_new BEFORE INSERT ON team_wake_causes
           WHEN NEW.state IS NOT 'waiting' OR NEW.attempt IS NOT NULL OR NOT EXISTS (SELECT 1 FROM team_runs WHERE id IS NEW.run AND state <> 'ended')
           BEGIN SELECT RAISE(ABORT, 'A cause is waiting when it is recorded, for a run that hasn''t ended.'); END;
-        -- A cause that left waiting waits again in five cases only. The journal says its wake-up's message definitely
-        -- didn't arrive, whenever it learned that. It was dropped because it no longer stood, which told nobody. What
+        -- A cause that left waiting waits again in six cases only. The journal says its wake-up's message definitely
+        -- didn't arrive, whenever it learned that. The last look left it out of the wake-up that goes for the others,
+        -- since it couldn't be acted on at that moment. It was dropped because it no longer stood, which told nobody. What
         -- its recipient itself did renews it, once each: only for a named recipient's, or the plan the leader is asked
         -- for. The owner dismissed the uncertain wake-up it went with. Or, for a leader's cause, another designation
         -- leads the run now. Nothing any other session does renews one.
         CREATE TRIGGER team_wake_causes_renewed BEFORE UPDATE OF state ON team_wake_causes
           WHEN NEW.state = 'waiting' AND OLD.state <> 'waiting' AND NOT (
             (OLD.state = 'sent' AND EXISTS (SELECT 1 FROM team_wakes w JOIN agent_messages m ON m.id = w.message WHERE w.id = OLD.wake AND m.state = 'failed'))
+            OR (OLD.state = 'sent' AND EXISTS (SELECT 1 FROM team_wakes w WHERE w.id = OLD.wake AND w.state = 'sending'
+              AND json_array_length(w.causes) < (SELECT count(*) FROM team_wake_causes c WHERE c.wake = w.id AND c.state = 'sent')))
             OR (OLD.state = 'sent' AND EXISTS (SELECT 1 FROM team_wakes w WHERE w.id = OLD.wake AND w.dismissed_at IS NOT NULL))
             OR (OLD.state = 'dropped' AND OLD.why = 'gone')
             OR ((OLD.recipient IS NOT NULL OR OLD.reason = 'plan-requested') AND NEW.attempt IS NOT NULL AND NEW.raised = OLD.raised + 1

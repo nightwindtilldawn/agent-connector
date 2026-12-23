@@ -77,11 +77,11 @@ const TOOL = "list_tasks";
 const NO_TURN = "team-wakes:no-turn";
 
 /**
- * Whether a cause still stands for this recipient now: the offer pending, the proposal reviewable, the plan needed. A
- * wake-up is something the engine does by itself, so for a worker's or a reviewer's cause the owning module asks
- * approvedRunTaskOf (src/team-runs.ts), never runTaskOf.
+ * Whether a cause still stands for this recipient now: for one that asks for something, whether the tool it asks for
+ * would let the session do it at this moment (teamStands, src/team-work.ts). Null: not at this moment, or it can't be
+ * told, and it isn't over. That cause keeps waiting and is asked about again; only `false` ends it.
  */
-export type Stands = (cause: WakeCause, recipient: string, run: TeamRun) => boolean;
+export type Stands = (cause: WakeCause, recipient: string, run: TeamRun) => boolean | null;
 /**
  * Whether this very list_tasks answer showed its caller what the cause is about: the offer itself, the proposal
  * itself, the run that needs a plan. `answer` is the tool's whole answer, for the run's own project.
@@ -163,6 +163,7 @@ const SINCE = "NOT EXISTS (SELECT 1 FROM team_wake_causes c WHERE c.wake = team_
 const OUTSTANDING = "(state IN ('sending', 'sent') OR (state = 'uncertain' AND dismissed_at IS NULL))";
 /** The journal's words for a message its recipient's client has. */
 const ARRIVED: readonly (MessageState | null)[] = ["queued", "observed"];
+const NOT_NOW = "What the team wake-up needs can't be done or can't be read at this moment, so it wasn't handed over. It is tried again.";
 const WITHDRAWN = "The team wake-up was withdrawn before it was handed over: what it was for, or the session's right to it, no longer stands.";
 const isReason = (v: unknown): v is WakeReason => (WAKE_REASONS as readonly unknown[]).includes(v);
 const causeOf = (r: CauseRow): WakeCause => ({ reason: r.reason, subject: r.subject, task: r.task, at: Number(r.at) });
@@ -401,17 +402,29 @@ export class TeamWakes {
     };
   }
 
-  /** Wake-ups, newest first, each with its causes, its state and why it waits: for the owner's page only. */
+  /**
+   * Wake-ups, newest first, each with its causes, its state and why it waits: for the owner's page only. Every one
+   * that isn't finished is in it, whatever its age, since it waits or holds others: waiting, being sent, sent, or
+   * uncertain until the owner dismisses it. `limit` counts the finished ones. Of one run or project, it also has what
+   * another run sent to a session that this one's wake-up waits behind (hold `outstanding`).
+   */
   list(filter: { run?: string | null; project?: string | null } = {}, limit = 100): TeamWake[] {
     const n = Math.max(1, Math.min(500, Math.floor(Number(limit)) || 100));
-    const rows = (filter.run
-      ? this.db.prepare("SELECT * FROM team_wakes WHERE run = ? ORDER BY created_at DESC, id LIMIT ?").all(filter.run, n)
+    const [asked, of] = filter.run
+      ? [[filter.run], (w: string) => `${w}.run = ?`]
       : filter.project
-        ? this.db
-            .prepare("SELECT w.* FROM team_wakes w JOIN team_runs r ON r.id = w.run WHERE r.project = ? ORDER BY w.created_at DESC, w.id LIMIT ?")
-            .all(filter.project, n)
-        : this.db.prepare("SELECT * FROM team_wakes ORDER BY created_at DESC, id LIMIT ?").all(n)) as unknown as WakeRow[];
-    return rows.map((r) => this.view(r));
+        ? [[filter.project], (w: string) => `(SELECT r.project FROM team_runs r WHERE r.id = ${w}.run) = ?`]
+        : [[], () => "1"];
+    const open = this.db
+      .prepare(
+        `SELECT w.* FROM team_wakes w WHERE w.settled_at IS NULL AND (${of("w")} OR (w.state <> 'waiting'
+           AND EXISTS (SELECT 1 FROM team_wakes behind WHERE behind.recipient = w.recipient AND behind.state = 'waiting' AND ${of("behind")})))`,
+      )
+      .all(...asked, ...asked) as unknown as WakeRow[];
+    const finished = this.db
+      .prepare(`SELECT w.* FROM team_wakes w WHERE w.settled_at IS NOT NULL AND ${of("w")} ORDER BY w.created_at DESC, w.id LIMIT ?`)
+      .all(...asked, n) as unknown as WakeRow[];
+    return [...open, ...finished].sort((a, b) => Number(b.created_at) - Number(a.created_at) || (a.id < b.id ? -1 : 1)).map((r) => this.view(r));
   }
 
   wake(id: string): TeamWake | null {
@@ -449,7 +462,7 @@ export class TeamWakes {
 
   /**
    * The owner dismisses an uncertain wake-up: it stops holding later ones, and isn't sent again itself. Nobody can
-   * tell whether its recipient ever heard of what it was for, so each of its causes that still stands and nobody has
+   * tell whether its recipient ever heard of what it was for, so each of its causes that isn't over and nobody has
    * read waits again, for another wake-up: once, since a wake-up is dismissed once.
    */
   dismiss(id: string, now = this.clock()): TeamWake {
@@ -459,7 +472,7 @@ export class TeamWakes {
       if (row.state !== "uncertain" || row.dismissed_at !== null) throw new ClaimError("wake-not-uncertain", "Only an uncertain wake-up can be dismissed.");
       this.db.prepare("UPDATE team_wakes SET dismissed_at = ?, settled_at = ? WHERE id = ?").run(now, now, id);
       const run = this.deps.runs.run(row.run);
-      if (run && run.state !== "ended") this.again(id, (c) => this.asked(c, c.recipient ?? run.leaderSession ?? row.recipient, run) === true);
+      if (run && run.state !== "ended") this.again(id, (c) => this.asked(c, c.recipient ?? run.leaderSession ?? row.recipient, run) !== false);
       return this.view(this.wakeRow(id)!);
     });
     this.deps.onChange?.();
@@ -572,12 +585,12 @@ export class TeamWakes {
     return Number(this.db.prepare("UPDATE team_wakes SET hold = ? WHERE id = ? AND state = 'waiting' AND hold IS NOT ?").run(hold, id, hold).changes);
   }
 
-  /** The owning module's word on one cause: null when nobody decides its reason, or it couldn't say. */
+  /** The owning module's word on one cause: null when nobody decides its reason, it isn't for this moment, or that can't be told. */
   private asked(row: CauseRow, recipient: string, run: TeamRun): boolean | null {
     const predicate = this.predicates.get(row.reason);
     if (!predicate) return null;
     try {
-      return predicate(causeOf(row), recipient, run) === true;
+      return predicate(causeOf(row), recipient, run) ?? null;
     } catch {
       return null;
     }
@@ -590,8 +603,9 @@ export class TeamWakes {
   }
 
   /**
-   * Each waiting cause asked by itself. One that no longer stands is dropped. One whose reason nobody decides, or
-   * whose predicate failed, keeps waiting and is never sent on a guess. Runs inside a transaction.
+   * Each waiting cause asked by itself. One that no longer stands is dropped. One that can't be acted on at this
+   * moment, whose reason nobody decides, or whose predicate failed, keeps waiting and is never sent on a guess. Runs
+   * inside a transaction.
    */
   private standing(recipient: string, run: TeamRun, now: number): { send: CauseRow[]; kept: number } {
     const send: CauseRow[] = [];
@@ -1003,20 +1017,23 @@ export class TeamWakes {
    * Here: the run hasn't ended, Team and agents are on in its project, the session is still in that project (`project`,
    * placed again for this look), may still be sent for it and hasn't begun a turn, no other has in its folder, and
    * each cause still stands. A session that has left is refused here, before the limiters could reserve a turn of
-   * another project's run. A cause that went away leaves the wake-up, which goes for the rest. A leader's cause goes
-   * only to the designation it was sent to: without it, it stays with the run for the next leader. With nothing left
-   * that stands, the wake-up isn't handed over. A string is the reason it stops.
+   * another project's run. A cause that went away leaves the wake-up, which goes for the rest, and so does one that
+   * can't be acted on at this moment or can't be told, which waits again. A leader's cause goes only to the designation
+   * it was sent to: without it, it stays with the run for the next leader. With nothing left that stands, the wake-up
+   * isn't handed over. A string is the reason it stops.
    */
   private look(id: string, recipient: string, to: { agent: string; sessionId: string }, project: string | null | undefined, runId: string): string | undefined {
     return this.tx(() => {
       const row = this.wakeRow(id);
       const run = this.deps.runs.run(runId);
-      if (!row || row.state !== "sending" || !run || run.state === "ended" || !this.permitted(to, project, run)) return WITHDRAWN;
+      if (!row || row.state !== "sending" || !run || run.state === "ended") return WITHDRAWN;
+      if (project === undefined) return NOT_NOW;
+      if (!this.permitted(to, project, run)) return WITHDRAWN;
       if (this.turnOpen(recipient)) return "The session began a turn before the team wake-up was handed over.";
       if (this.folderHolds(id, recipient, this.clock())) return "Another session began its turn in the same folder before the team wake-up was handed over.";
       const going = this.db.prepare("SELECT * FROM team_wake_causes WHERE wake = ? AND state = 'sent' ORDER BY armed, seq").all(id) as unknown as CauseRow[];
       const left: CauseRow[] = [];
-      let stand = 0;
+      const later: number[] = [];
       for (const cause of going) {
         if (cause.recipient === null && (cause.leader !== run.leader || run.leaderSession !== recipient)) continue;
         const stands = this.asked(cause, recipient, run);
@@ -1024,12 +1041,13 @@ export class TeamWakes {
           this.drop(cause, run, this.clock());
           continue;
         }
-        left.push(cause);
-        if (stands) stand++;
+        if (stands) left.push(cause);
+        else later.push(cause.seq);
       }
-      if (!stand) return WITHDRAWN;
+      if (!left.length) return later.length ? NOT_NOW : WITHDRAWN;
       if (left.length < (JSON.parse(row.causes!) as unknown[]).length)
         this.db.prepare("UPDATE team_wakes SET causes = ? WHERE id = ?").run(JSON.stringify(left.map(causeOf)), id);
+      if (later.length) this.again(id, (c) => later.includes(c.seq));
       return undefined;
     });
   }

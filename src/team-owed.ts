@@ -15,31 +15,25 @@
 // a pause is over, decides as one in time would have. Like the rest of Team's work it runs inside a transaction of
 // WorkClaims', sends nothing and starts no turn.
 import { TEAM_DEFAULTS } from "./api-types.ts";
-import { needsPlan } from "./team-plans.ts";
-import {
-  type MayReview,
-  type Stall,
-  openStalls,
-  ownersStep,
-  stallStands,
-  type TeamTask,
-  type TeamWorkHost,
-  teamStands,
-  teamTasks,
-  type ToldCause,
-} from "./team-work.ts";
+import type { Owed } from "./team-owes.ts";
+import { openStalls, type Stall, stallStands, type TeamWorkHost, teamTasks, type ToldCause } from "./team-work.ts";
 import { turnAct } from "./team-wakes.ts";
 import { lastTurn } from "./turn-records.ts";
 
-/** One thing a session still has to do in a run. `record`: the offer, claim, review or proposal, or the run for a plan. */
-interface Owed {
-  reason: Stall["reason"];
-  record: string;
-  session: string;
-  task: TeamTask | null;
-  /** When it became the session's to do, where nobody tells it: a claim it took itself. */
-  since: number | null;
-}
+/**
+ * What moves a run's work on, as the ledger records it: [action, outcome]. Only what is here counts, so a kind of event
+ * added later doesn't count by itself. A refused call moved nothing, whatever it asked for. Neither did reading, asking
+ * again for what was already granted, or giving a claim back.
+ */
+const PROGRESS: ReadonlyArray<readonly [action: string, outcome: string]> = [
+  ["claim", "active"],
+  ["report", "note"],
+  ["report", "in_progress"],
+  ["report", "blocked"],
+  ["propose", "pending"],
+  ["review-verdict", "approved"],
+  ["review-verdict", "changes-requested"],
+];
 
 interface Led {
   id: string;
@@ -51,7 +45,6 @@ export class TeamOwed {
   private readonly host: TeamWorkHost;
   /** Records that a task was listed for the owner, and names that event (TeamWork.held). */
   private readonly held: (task: string, reason: string, at: number) => string;
-  private readonly may: MayReview = (session, task) => this.host.reviewerStop(session, task) === null;
   /** The runs' sessions with the last turn of each, as `turnsEnded` last found them. */
   private ended = "";
 
@@ -102,13 +95,8 @@ export class TeamOwed {
   pass(at: number): void {
     const runs = this.runs();
     if (!runs.length) return;
-    const tasks = teamTasks(this.host.db);
     for (const run of runs) {
-      const owed = this.owed(
-        run,
-        tasks.filter((t) => t.run === run.id),
-        at,
-      );
+      const owed = this.host.owes(run.id).filter((o) => o.stop?.how !== "no");
       const stalls = openStalls(this.host.db, { run: run.id });
       const of = (o: Owed) => stalls.find((s) => s.session === o.session && s.reason === o.reason && s.subject === o.record);
       const lasting = new Set(owed.map((o) => of(o)?.seq));
@@ -117,60 +105,30 @@ export class TeamOwed {
     }
   }
 
-  /**
-   * What each session owes a run now. Whether something is still its to do is the word of the predicates the wake-ups
-   * themselves are asked before a send (teamStands), so nothing that no longer stands is raised or listed. A task
-   * whose next step is the owner's, or that isn't at the revision the owner approved, asks nothing of a session here.
-   * One the owner will complete does: its work and its review are still to be done.
-   */
-  private owed(run: Led, tasks: readonly TeamTask[], at: number): Owed[] {
-    const { db } = this.host;
-    const out: Owed[] = [];
-    if (run.leader !== null && needsPlan(db, run.id)) out.push({ reason: "plan-requested", record: run.id, session: run.leader, task: null, since: null });
-    for (const task of tasks) {
-      if (!task.approved || ownersStep(task) || this.host.task(task.task)?.status !== "open") continue;
-      const offer = this.row<{ id: string; session: string }>(
-        "SELECT id, session FROM work_offers WHERE task = ? AND state = 'pending' AND maker = 'plan'",
-        task.task,
-      );
-      if (offer) out.push({ reason: "task-offered", record: offer.id, session: offer.session, task, since: null });
-      const claim = this.row<{ id: string; session: string; acquired_at: number }>("SELECT * FROM work_claims WHERE task = ? AND state = 'active'", task.task);
-      if (!claim) continue;
-      const proposal = this.row<{ id: string }>("SELECT id FROM work_proposals WHERE claim = ? AND state = 'pending'", claim.id);
-      if (!proposal) {
-        out.push({ reason: "work-open", record: claim.id, session: claim.session, task, since: Number(claim.acquired_at) });
-        continue;
-      }
-      const settings = this.host.settings(task.project);
-      const counting = this.host.reviews.standing(proposal.id).filter((v) => this.host.reviews.counts(v.trust, settings));
-      const verdict = counting.at(-1);
-      if (verdict?.state === "changes-requested") out.push({ reason: "changes-requested", record: verdict.id, session: claim.session, task, since: null });
-      if (task.reviewer) out.push({ reason: "review-ready", record: proposal.id, session: task.reviewer, task, since: null });
-    }
-    const stands = teamStands(db, this.may);
-    return out.filter((o) => stands[o.reason]({ reason: o.reason, subject: o.record, task: o.task?.task ?? null, at }, o.session, run));
-  }
-
   /** One item: left as it is, raised, or recorded as stalled. */
   private raise(run: Led, o: Owed, stall: Stall | undefined, at: number) {
     const causes = this.host.causes;
-    const told = causes?.told?.({ reason: o.reason, record: o.task ? o.record : null }, o.session, run.id) ?? null;
+    const told = causes?.told?.({ reason: o.reason, record: o.task === null ? null : o.record }, o.session, run.id) ?? null;
+    // What it was told of the record, if that was the event that asks for it now. A plan is one request, whatever asked last.
+    const again = told !== null && (o.task === null || told.subject === o.subject);
     const arise = (turn?: { last: number; ended: number }) => {
       if (stall) this.over(stall, at);
       causes?.arise(
-        { reason: o.reason, subject: told?.subject ?? o.record, task: o.task?.task ?? null },
+        { reason: o.reason, subject: again ? told.subject : o.subject, task: o.task },
         o.reason === "plan-requested" ? null : o.session,
         run.id,
         turn ? { now: at, attempt: turnAct(o.session, turn.last), notBefore: turn.ended + TEAM_DEFAULTS.askAgainMs } : { now: at },
       );
     };
-    if (told?.state === "coming") {
+    if (again && told.state === "coming") {
       if (stall) this.over(stall, at);
       return;
     }
     // Nobody told it of something its event would have told it of: a mark the owner has cleared kept it back, or it
     // stopped standing before the send and stands again. A claim is no event: its session took it itself.
-    if (told?.state === "withdrawn" || (told === null && o.since === null)) return arise();
+    if (again ? told.state === "withdrawn" : o.since === null) return arise();
+    // Not now: it is neither raised nor given up on until it can be done.
+    if (o.stop) return;
     const turns = this.turnsSince(o.session, told, o.since, stall);
     if (!turns) return;
     if (told === null || told.turn === null || this.worked(run.id, o.session, turns.from)) arise(turns);
@@ -199,30 +157,34 @@ export class TeamOwed {
     return { from: Number(turns.start), last: Number(turns.last), ended: Number(turns.ended) };
   }
 
-  /** Whether the session changed the run's work since then: an offer accepted, a report, a proposal, a verdict, a release or a plan. */
+  /**
+   * Whether the session moved the run's work on since then: one of PROGRESS on one of its tasks, or a plan for it. A
+   * verdict counts where the project counts it: one that is only advice moves nothing.
+   */
   private worked(run: string, session: string, from: number): boolean {
+    const done = this.rows<{ project: string; trust: string | null; verdict: number }>(
+      `SELECT r.project, v.trust, v.id IS NOT NULL AS verdict FROM work_events e JOIN team_run_tasks t ON t.task = e.task AND t.run = ?
+         JOIN team_runs r ON r.id = t.run LEFT JOIN work_reviews v ON v.id = e.review
+        WHERE e.at >= ? AND json_extract(e.actor, '$.session') = ? AND json_array(e.action, e.outcome) IN (SELECT value FROM json_each(?))`,
+      run,
+      from,
+      session,
+      JSON.stringify(PROGRESS.map((p) => JSON.stringify(p))),
+    );
     return (
-      this.row(
-        `SELECT 1 FROM work_events WHERE at >= ? AND json_extract(actor, '$.session') = ? AND task IN (SELECT task FROM team_run_tasks WHERE run = ?)
-           AND ((action = 'claim' AND outcome = 'active') OR action IN ('report', 'propose', 'review-verdict') OR (action = 'claim-end' AND outcome = 'released'))
-         LIMIT 1`,
-        from,
-        session,
-        run,
-      ) !== undefined ||
+      done.some((d) => !d.verdict || this.host.reviews.counts(d.trust, this.host.settings(d.project))) ||
       this.row("SELECT 1 FROM team_plans WHERE run = ? AND author_session = ? AND proposed_at >= ? LIMIT 1", run, session, from) !== undefined
     );
   }
 
   /** The engine asks no more: the item is listed for the owner, and the leader is told once, unless it is the one that stalled. */
   private stop(run: Led, o: Owed, turn: number, at: number) {
-    const held = o.task ? this.held(o.task.task, "stalled", at) : null;
+    const held = o.task === null ? null : this.held(o.task, "stalled", at);
     this.host.db
       .prepare("INSERT INTO team_stalls(run, session, reason, subject, task, held, turn, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
-      .run(run.id, o.session, o.reason, o.record, o.task?.task ?? null, held && Number(held.split(":")[1]), turn, at);
+      .run(run.id, o.session, o.reason, o.record, o.task, held && Number(held.split(":")[1]), turn, at);
     this.host.touched();
-    if (o.task && held && run.leader !== o.session)
-      this.host.causes?.arise({ reason: "task-stalled", subject: held, task: o.task.task }, null, run.id, { now: at });
+    if (held && run.leader !== o.session) this.host.causes?.arise({ reason: "task-stalled", subject: held, task: o.task }, null, run.id, { now: at });
   }
 
   private over(stall: Stall, at: number) {
@@ -237,7 +199,7 @@ export class TeamOwed {
       run,
     );
     const stall = openStalls(this.host.db, { run }).find(
-      (s) => s.reason === "plan-requested" && s.session === leader?.session && stallStands(this.host.db, s, this.may),
+      (s) => s.reason === "plan-requested" && s.session === leader?.session && stallStands(this.host.owes, s),
     );
     return stall ? { session: stall.session, at: Number(stall.at) } : null;
   }

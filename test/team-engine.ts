@@ -16,7 +16,7 @@ import { ledgerOwners } from "../src/session-hierarchy.ts";
 import { roleTemplates } from "../src/working-roles.ts";
 
 export const TEAM_LEADER = roleTemplates().find((r) => r.actions.includes("propose"))!.id;
-const REVIEWS = roleTemplates().find((r) => r.actions.includes("review"))!.id;
+export const REVIEWS = roleTemplates().find((r) => r.actions.includes("review"))!.id;
 export const [LEAD, WORKER, WORKER2, REVIEWER, REVIEWER2, OTHER] = ["lead", "worker", "worker2", "reviewer", "reviewer2", "other"].map((id) => `test:${id}`);
 export const SESSIONS = [LEAD, WORKER, WORKER2, REVIEWER, REVIEWER2, OTHER];
 const idOf = (session: string) => session.slice("test:".length);
@@ -72,6 +72,8 @@ export async function engine(opts: EngineOptions = {}) {
   const inTurn = new Set<string>();
   /** Sessions whose process ended. */
   const closed = new Set<string>();
+  /** What a test does while a delivery is proved, before the last look, and what it sees at the handoff itself. */
+  const during: { proof?: () => void; handoff?: (session: string) => void } = {};
   const compose = () => {
     const parts = composeEngine({
       ledger: join(dataDir, "ledger.db"),
@@ -87,7 +89,12 @@ export async function engine(opts: EngineOptions = {}) {
           tools: ["list_tasks", "claim_task", "report_progress", "release_task", "review_task", "propose_plan"],
           // The calls below go to the tools themselves. The dispatcher lets an agent call only if it can be identified.
           identity: { resolve: async () => ({ ok: false, reason: "Not asked here." }), stillMatches: () => false, grantContextKey: () => "none" },
-          billing: { verify: () => ({ source: "subscription", paidFallback: false }) },
+          billing: {
+            verify: () => {
+              during.proof?.();
+              return { source: "subscription", paidFallback: false };
+            },
+          },
           sessions: {
             eligibility: async (id: string) => ({ ok: true as const, session: info(id) }),
             folderNow: () => folder,
@@ -99,6 +106,7 @@ export async function engine(opts: EngineOptions = {}) {
             turnActive: async (id: string) => inTurn.has(`test:${id}`),
             observe: (_id: string, message: { id: string }) => (taken.has(message.id) ? "observed" : "pending"),
             dispatch: async (session: string, message: { id: string; text: string }) => {
+              during.handoff?.(`test:${session}`);
               dispatched.push({ to: `test:${session}`, text: message.text });
               waiting.push({ to: `test:${session}`, id: message.id });
               return { state: "queued" as const, receipt: message.id };
@@ -124,26 +132,35 @@ export async function engine(opts: EngineOptions = {}) {
     folder,
     dataDir,
     dispatched,
+    waiting,
+    during,
     /** How far a session's identity is trusted, where it isn't corroborated. */
     trust: new Map<string, AgentSessionPrincipal["trust"]>(),
+    /** The designation each reviewer reviews under. */
+    reviews,
     pass: (ms: number) => mock.timers.tick(ms),
-    /** One call of a session's own, through the tool the relay's dispatcher would run. */
-    async call(session: string, name: string, args: Record<string, unknown> = {}): Promise<any> {
+    principal: (session: string): AgentSessionPrincipal => ({
+      kind: "agent-session",
+      agent: "test",
+      sessionId: idOf(session),
+      workspace: folder,
+      evidence: [{ kind: "runtime-corroborated", source: "test" }],
+      trust: s.trust.get(session) ?? "corroborated",
+    }),
+    /** One call of a session's own, through the tool the relay's dispatcher would run, whatever it answers. */
+    async ask(session: string, name: string, args: Record<string, unknown> = {}): Promise<any> {
       assert.ok(running, "the engine is stopped");
       mock.timers.tick(1000);
-      const principal: AgentSessionPrincipal = {
-        kind: "agent-session",
-        agent: "test",
-        sessionId: idOf(session),
-        workspace: folder,
-        evidence: [{ kind: "runtime-corroborated", source: "test" }],
-        trust: s.trust.get(session) ?? "corroborated",
-      };
       const answer: any = await s.tools
         .get(name)!
-        .run({ principal, integration: "test", args, idempotencyKey: `c${++calls}`, meta: undefined, grantExpiresAt: 0 } as never);
-      assert.notEqual(answer.ok, false, `${name}: ${JSON.stringify(answer)}`);
+        .run({ principal: s.principal(session), integration: "test", args, idempotencyKey: `c${++calls}`, meta: undefined, grantExpiresAt: 0 } as never);
       await s.workClaims.teamSettled();
+      return answer;
+    },
+    /** The same, for a call that is let through. */
+    async call(session: string, name: string, args: Record<string, unknown> = {}): Promise<any> {
+      const answer = await s.ask(session, name, args);
+      assert.notEqual(answer.ok, false, `${name}: ${JSON.stringify(answer)}`);
       return answer;
     },
     read: (session: string) => s.call(session, "list_tasks"),

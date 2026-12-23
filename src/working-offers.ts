@@ -222,10 +222,14 @@ export class WorkOffers {
   settleDue(at: number) {
     for (const o of this.rows("SELECT * FROM work_offers WHERE state IN ('held', 'pending') ORDER BY created_at, id")) {
       const to = named(o.session);
-      const due = o.state === "pending" ? (o.expires_at as number) : (o.held_until as number);
-      if (at >= due) this.end(o, "expired", "expired", ENGINE, at);
+      if (this.expired(o, at)) this.end(o, "expired", "expired", ENGINE, at);
       else if (!to || !this.host.access(to.principal, o.integration)) this.end(o, "ended", "revoked", ENGINE, at);
     }
+  }
+
+  /** Whether an open offer is past its time: the next call that settles what is due ends it. */
+  expired(o: OfferRow, at: number): boolean {
+    return at >= Number(o.state === "pending" ? o.expires_at : o.held_until);
   }
 
   /**

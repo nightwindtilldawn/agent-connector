@@ -195,6 +195,8 @@ function setup(
     limiters: (ledger, exchanges) => [exchangeBudget(exchanges), sessionRate(ledger), runs.limiter],
   });
   const gone = new Set<string>();
+  /** Records nothing can be done about at this moment, or that can't be told, by id. */
+  const later = new Set<string>();
   /** Records a list_tasks answer wouldn't show its caller, by id. */
   const hidden = new Set<string>();
   /** Sessions working is what a test says, or with null the engine's own count of open turn records. */
@@ -214,7 +216,7 @@ function setup(
     onChange: () => changes++,
   });
   for (const reason of ["task-offered", "review-ready", "changes-requested", "task-blocked", "task-done"] as const) {
-    wakes.stands.register(reason, (cause) => !gone.has(cause.subject));
+    wakes.stands.register(reason, (cause) => (later.has(cause.subject) ? null : !gone.has(cause.subject)));
     // The owning module says whether this very answer showed the record: here, any answer about the run's project does,
     // unless the test hides the record.
     wakes.shows.register(reason, (cause, _recipient, run, answer) => (answer as { project?: unknown }).project === run.project && !hidden.has(cause.subject));
@@ -269,6 +271,7 @@ function setup(
     policy,
     wakes,
     gone,
+    later,
     hidden,
     readings,
     read,
@@ -1623,6 +1626,8 @@ test("a session that moves while its wake-up waits for billing isn't handed it: 
       const [first] = s.wakes.list({ run: run.id }).slice(-1);
       assert.deepEqual([s.alpha.dispatched.length, first!.state, s.messenger.journal.get(first!.messageId!)!.state], [0, "refused", "failed"], label);
       assert.deepEqual([s.used(run.id), runB && s.used(runB)], [0, runB && 0], label);
+      // A folder that couldn't be read is no word on whether the session left.
+      assert.match(s.messenger.journal.get(first!.messageId!)!.reason!, other === "unreadable" ? /It is tried again/ : /no longer stands/, label);
       assert.equal(s.count(`SELECT COUNT(*) AS n FROM team_turns WHERE run IS NOT '${run.id}'`), 0, label);
       // Away, it isn't asked again. Back, it is.
       s.time.now += REFUSED_RETRY_MS;
@@ -1663,6 +1668,59 @@ test("at the last look each cause is asked again: one withdrawn during the wait 
   s.time.now += REFUSED_RETRY_MS * 40;
   await s.tick();
   assert.deepEqual([s.beta.dispatched.length, s.count("SELECT COUNT(*) AS n FROM team_wakes WHERE state = 'waiting'")], [1, 0]);
+});
+
+test("a cause nothing can be done about at this moment isn't over: it waits, the others go without it, and it goes once it can", async () => {
+  const s = setup();
+  const { run } = await s.settled();
+  const state = (subject: string) => (s.db.prepare("SELECT state FROM team_wake_causes WHERE subject = ?").get(subject) as { state: string }).state;
+  s.wakes.arise(offer("o1"), "beta:b2", run.id);
+  s.wakes.arise(offer("o2"), "beta:b2", run.id);
+  s.later.add("o2");
+  await s.tick();
+  assert.deepEqual([s.of("beta:b2"), state("o2")], [[["sent", null, "task-offered:o1"]], "waiting"]);
+  await s.read(B2);
+  assert.equal(state("o2"), "seen", "its own read shows it whatever it can do about it");
+
+  // It becomes so during the wait: it leaves the wake-up, which goes for the other, and waits for the next.
+  s.wakes.arise(offer("o3"), "beta:b2", run.id);
+  s.wakes.arise(offer("o4"), "beta:b2", run.id);
+  duringHandoff(s.beta, () => s.later.add("o4"));
+  await s.tick();
+  assert.deepEqual([s.of("beta:b2").at(-1), state("o4"), s.beta.dispatched.length], [["sent", null, "task-offered:o3"], "waiting", 2]);
+  s.hidden.add("o4");
+  await s.read(B2);
+  await s.tick();
+  assert.deepEqual([s.of("beta:b2").at(-1), s.beta.dispatched.length], [["waiting", "not-permitted", "task-offered:o4"], 2]);
+  s.later.clear();
+
+  // And with nothing else in it, the wake-up isn't handed over, its turn comes back and it is tried again.
+  const used = s.used(run.id);
+  duringHandoff(s.beta, () => s.later.add("o4"));
+  await s.tick();
+  const refused = s.wakes.list().find((w) => w.recipient === "beta:b2" && w.state === "refused")!;
+  assert.match(s.messenger.journal.get(refused.messageId!)!.reason!, /It is tried again/);
+  assert.deepEqual([state("o4"), s.beta.dispatched.length, s.used(run.id)], ["waiting", 2, used]);
+  s.later.clear();
+  s.time.now += REFUSED_RETRY_MS;
+  s.beta.state.next = "uncertain";
+  await s.tick();
+  assert.deepEqual([s.of("beta:b2").at(-1), s.beta.dispatched.length], [["uncertain", null, "task-offered:o4"], 3]);
+
+  // Dismissed while nothing can be done about it: it isn't over, so it waits again.
+  s.later.add("o4");
+  s.wakes.dismiss(s.wakes.list().find((w) => w.state === "uncertain")!.id);
+  assert.equal(state("o4"), "waiting");
+  // Storage lets a cause out of a wake-up only as the last look does: once the wake-up no longer names it.
+  s.later.clear();
+  s.beta.state.next = "hang";
+  void s.tick();
+  await new Promise((done) => setTimeout(done, 20));
+  assert.equal(state("o4"), "sent");
+  assert.throws(
+    () => s.db.prepare("UPDATE team_wake_causes SET state = 'waiting', wake = NULL, leader = NULL, settled_at = NULL WHERE subject = 'o4'").run(),
+    /renewed only by/,
+  );
 });
 
 test("a sent wake-up follows the journal: a delivery that turns uncertain holds later ones, and one that turns out refused is tried again", async () => {
@@ -2407,6 +2465,75 @@ test("a dismissal raises what still stands again, once, and nothing that no long
 
 // ---- the owner's routes ----
 
+/** A hundred and more wake-ups that finished after everything before them. */
+function finishedSince(s: ReturnType<typeof setup>, run: string, n = 120) {
+  const at = s.time.now + 1000;
+  for (let i = 0; i < n; i++) {
+    s.db.prepare("INSERT INTO team_wakes(id, run, recipient, state, created_at) VALUES (?, ?, 'alpha:a2', 'waiting', ?)").run(`w-new-${i}`, run, at + i);
+    s.db.prepare("UPDATE team_wakes SET state = 'cancelled', settled_at = ? WHERE id = ?").run(at + i, `w-new-${i}`);
+  }
+}
+
+test("whatever is still outstanding is always listed: only finished wake-ups count towards the limit, in every view that holds it", async () => {
+  const s = setup();
+  const { run } = await s.settled();
+  s.beta.state.next = "uncertain";
+  s.wakes.arise(offer("o1"), "beta:b2", run.id);
+  await s.tick();
+  s.wakes.arise(offer("o2"), "beta:b2", run.id);
+  await s.tick();
+  const both = [
+    ["uncertain", null, "task-offered:o1"],
+    ["waiting", "outstanding", "task-offered:o2"],
+  ];
+  assert.deepEqual(s.of("beta:b2"), both);
+  finishedSince(s, run.id);
+  for (const filter of [{}, { run: run.id }, { project: s.ids.P1 }]) {
+    const listed = s.wakes.list(filter);
+    const open = listed.filter((w) => w.recipient === "beta:b2").reverse();
+    assert.deepEqual(
+      open.map((w) => [w.state, w.hold, w.causes.map((c) => `${c.reason}:${c.subject}`).join(" ")]),
+      both,
+      JSON.stringify(filter),
+    );
+    assert.equal(listed.filter((w) => w.settledAt !== null).length, 100, "the newest of the finished ones");
+    const at = listed.map((w) => w.createdAt);
+    assert.deepEqual(
+      at,
+      at.toSorted((a, b) => b - a),
+      "newest first",
+    );
+  }
+  assert.equal(s.wakes.list({}, 1).length, 3);
+  // The run it went for ended, and the project's next run wants the session. What holds that is listed with it.
+  s.runs.stop(run.id);
+  const next = s.runs.start(s.ids.P1, { goal: GOAL, leader: run.leader! });
+  s.wakes.arise(offer("o3"), "beta:b2", next.id);
+  await s.tick();
+  assert.deepEqual(
+    s.wakes
+      .list({ run: next.id })
+      .filter((w) => w.recipient === "beta:b2")
+      .map((w) => [w.run === next.id, w.state, w.hold]),
+    [
+      [true, "waiting", "outstanding"],
+      [false, "uncertain", null],
+    ],
+  );
+  s.wakes.dismiss(s.wakes.list({ run: next.id }).find((w) => w.state === "uncertain")!.id);
+  s.beta.state.next = "queued";
+  await s.tick();
+  assert.deepEqual(
+    s.wakes
+      .list({ run: next.id })
+      .filter((w) => w.recipient === "beta:b2")
+      .map((w) => [w.run === next.id, w.state]),
+    [[true, "sent"]],
+    "once dismissed it holds nothing, and is another run's",
+  );
+  s.db.close();
+});
+
 test("the workbench routes: the owner reads wake-ups with their causes, holds and billing, and dismisses an uncertain one; nobody else", async () => {
   const s = setup();
   const { run } = await s.started();
@@ -2476,6 +2603,14 @@ test("the workbench routes: the owner reads wake-ups with their causes, holds an
       ],
     );
     assert.equal((await get(`?project=${encodeURIComponent(s.ids.P1)}`)).body!.wakes.length, 2);
+    finishedSince(s, run.id);
+    for (const query of ["", `?run=${encodeURIComponent(run.id)}`, `?project=${encodeURIComponent(s.ids.P1)}`]) {
+      const now = (await get(query)).body!.wakes;
+      assert.deepEqual(
+        [now.length, now.filter((w) => w.state === "uncertain" || w.state === "waiting").map((w) => w.id)],
+        [102, listed.wakes.map((w) => w.id)],
+      );
+    }
     assert.deepEqual((await get(`?project=${encodeURIComponent(s.ids.P2)}`)).body!.wakes, []);
     const [held, uncertain] = listed.wakes;
     assert.deepEqual(

@@ -1680,8 +1680,9 @@ export interface TeamTaskView {
    * `claim-released`, ...), it couldn't be offered (`unassignable`), nobody is acting on it (`stalled`), its named
    * reviewer's verdict doesn't count in this project (`advisory-review`), its proposal waits for its named reviewer,
    * which can't take it (`reviewer-cannot-review`, with why in `last`: `access-revoked`, `needs-role`, `not-separate`,
-   * `separation-unknown` or `scope-unavailable`), its proposal is approved and the rule can
-   * never complete it (`rule-cannot-complete`, with why in `last`), or it was completed and a turn that began before
+   * `separation-unknown`, `scope-unavailable` or `no-tool`), its session holds it and can't propose its
+   * completion (`worker-cannot-report`, with why in `last`), its proposal is approved and the rule can never complete
+   * it (`rule-cannot-complete`, with why in `last`), or it was completed and a turn that began before
    * that was recorded afterwards (`late-change`). Or something the owner did keeps the run from going on or ending: an
    * edit they haven't approved (`task-edited`), or the task set aside (`task-moved`, `task-cancelled`, `task-blocked`,
    * `task-in_progress`). `last`: the last thing that happened to it, as a code. `id` names this listing: `offer-again`
