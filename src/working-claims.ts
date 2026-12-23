@@ -871,7 +871,7 @@ export class WorkClaims {
       const project = allowed ? this.deps.projectOf(caller.principal.workspace) : null;
       if (!project) return { project: null, mode: "off" as AgentWriteMode, tasks: [], counts, designations: [] };
       const session = sessionKey(caller.principal);
-      if (this.plansAt(caller.principal.workspace)) this.sighted(session, caller.principal.trust, at);
+      if (this.plansIn(project)) this.sighted(session, caller.principal.trust, at);
       const all = this.state.tasks();
       const byId = new Map(all.map((t) => [t.id, t]));
       const visible = all.filter((t) => t.project === project);
@@ -883,23 +883,36 @@ export class WorkClaims {
       // to neither: the owner hasn't let it through.
       const offered = this.offers.pendingIn(project);
       const settings = this.settings(project);
-      // Whether this call could review now, under any of the caller's own live designations here: the write's own check.
+      // Which tasks this call could review now, under any of the caller's own live designations here: the write's own
+      // check. Worked out once, before anything is answered, and every part of the answer goes by it.
       const grants = this.rows<DesignationRow>("SELECT * FROM work_designations WHERE project=? AND session=? AND state='live'", project, session);
-      const canReview = (task: string) =>
-        settings.mode !== "off" &&
-        grants.some((d) => {
-          if (d.scope && this.deps.scopeProject?.(caller.principal.workspace) !== project) return false;
-          const actions = this.granted(d);
-          return this.covers(task, d.id, caller.integration) && actions !== null && actionRefusal(actions, "review", caller.principal.trust) === null;
-        });
+      const reviews = grants.filter((d) => {
+        const actions = settings.mode === "off" ? null : this.granted(d);
+        return actions !== null && actionRefusal(actions, "review", caller.principal.trust) === null;
+      });
+      const reviewable = new Set(
+        visible
+          .filter((t) =>
+            reviews.some((d) => (!d.scope || this.placement(caller.principal.workspace) === project) && this.covers(t.id, d.id, caller.integration)),
+          )
+          .map((t) => t.id),
+      );
       const me = { session, integration: caller.integration };
       // The leader's view: null for every caller but the session whose designation leads this project's run.
-      const oversees = this.overseer(caller, project, settings);
+      const led = this.runLedBy(grants, project, settings);
+      const oversees = led && this.overseer(caller, project, led);
+      // The run's leader isn't told which session worked on a task it could review. For it this goes by what is
+      // recorded alone, so that while its placement or the project's identity can't be read the name stays hidden:
+      // it could review the task again a moment later.
+      const unnamed = led
+        ? new Set(visible.filter((t) => reviewable.has(t.id) || reviews.some((d) => this.delegation(t.id)?.scope === d.scope)).map((t) => t.id))
+        : reviewable;
       const overseenTasks = new Set<string>();
       const tasks = visible.map((t): AgentTask => {
-        const reviewing = canReview(t.id);
-        const run = oversees?.(t.id) ?? null;
-        if (run) overseenTasks.add(t.id);
+        const reviewing = reviewable.has(t.id);
+        const hideHolder = unnamed.has(t.id);
+        const overseen = !!oversees?.(t.id);
+        if (overseen) overseenTasks.add(t.id);
         const claim = active.get(t.id);
         const offer = offered.get(t.id);
         const unmet = t.dependencies.filter((d) => byId.get(d)?.status !== "done");
@@ -936,14 +949,14 @@ export class WorkClaims {
             const by = reported.find((r) => r.label === e.label && r.ref === e.ref);
             // A caller that can review now isn't told which other session reported a task's evidence: that session held
             // the task, and may hold it again. The owner's board keeps the attribution.
-            return by && (!reviewing || by.reportedBy === session) ? { ...e, reportedBy: by.reportedBy } : e;
+            return by && (!hideHolder || by.reportedBy === session) ? { ...e, reportedBy: by.reportedBy } : e;
           }),
           ...(offer &&
             (offer.session === session
               ? { offer: { id: offer.id, from: offer.maker, expiresAt: iso(offer.expires_at as number) } }
               : { reservedForAnotherSession: true as const })),
           ...(reviewing && claim && this.reviewableBy(me, project, t, claim)),
-          ...(run && { overseen: this.overseenTask(run, t, claim, reviewing, inView) }),
+          ...(led && overseen && { overseen: this.overseenTask(led.id, t, claim, hideHolder, inView) }),
         };
       });
       const mode = this.settings(project).mode;
@@ -973,7 +986,7 @@ export class WorkClaims {
       const loops = waiting.loops.map((loop) => ({
         ...loop,
         // Where the leader could also review a task, it isn't told who holds it: here as in the task's own entry.
-        steps: loop.steps.map((step) => (canReview(step.task) ? { task: step.task, waitsOn: step.waitsOn } : step)),
+        steps: loop.steps.map((step) => (unnamed.has(step.task) ? { task: step.task, waitsOn: step.waitsOn } : step)),
       }));
       return {
         project,
@@ -1174,7 +1187,7 @@ export class WorkClaims {
   proposePlan(caller: AgentCaller, args: PlanRequestArgs): AgentOutcome {
     // The tool is offered to every session while any project has Team on. Where the caller's has it off, the call is
     // answered as it always would be and is no task write there: nothing is settled, counted or recorded for it.
-    if (!this.plansAt(caller.principal.workspace)) return refusal(new ClaimError("no-plan-request", NO_PLAN_REQUEST));
+    if (!this.plansIn(this.deps.projectOf(caller.principal.workspace))) return refusal(new ClaimError("no-plan-request", NO_PLAN_REQUEST));
     return this.agentWrite(caller, "propose", { ...args }, (at, project) => {
       if (!this.deps.plans) throw new ClaimError("no-plan-request", NO_PLAN_REQUEST);
       const proposer = this.planCaller(caller, project);
@@ -1185,10 +1198,9 @@ export class WorkClaims {
     });
   }
 
-  /** Whether a plan could be proposed from this folder at all: Team and agent claims are on in the project it is placed in. */
-  private plansAt(workspace: string | null): boolean {
-    const project = this.deps.plans ? this.deps.projectOf(workspace) : null;
-    if (!project) return false;
+  /** Whether plans can be proposed in this project at all: Team and agent claims are on there. */
+  private plansIn(project: string | null): boolean {
+    if (!project || !this.deps.plans) return false;
     const settings = this.settings(project);
     return settings.team !== "off" && settings.mode !== "off";
   }
@@ -1206,9 +1218,22 @@ export class WorkClaims {
   /**
    * What a plan's card reads of the sessions a plan names before its tasks exist: what claim_task and review_task
    * would find of a session itself, each from the check that call makes here and in src/working-reviews.ts. A plain
-   * read, for the owner: it settles nothing, records nothing and grants nothing.
+   * read, for the owner: it settles nothing, records nothing and grants nothing. What one call of this returns reads
+   * each folder once, as one list_tasks does (placement): ask for it once for each card.
    */
   planReview(): PlanReviewReadings {
+    const [probes, placements] = [new Map<string, string | null>(), new Map<string | null, string | null | undefined>()];
+    const reading = <T>(read: () => T): T => {
+      if (this.placements) return read();
+      this.probes = probes;
+      this.placements = placements;
+      try {
+        return read();
+      } finally {
+        this.probes = undefined;
+        this.placements = undefined;
+      }
+    };
     const named = (session: string) => ({ session, integration: SESSION_KEY.exec(session)?.[1] ?? "" });
     return {
       observed: (sessions) => this.lastObserved(sessions),
@@ -1221,7 +1246,7 @@ export class WorkClaims {
         const unsure = waits !== null && trust === null && this.claimsAtOnce(settings, "corroborated");
         return { refused: unsure ? null : (waits?.message ?? null), unsure: unsure ? waits.message : null };
       },
-      reviewing: (principal, trust, project, scope) => {
+      reviewing: (principal, trust, placed, project, scope) => {
         const caller: AgentCaller = { principal: { ...principal, trust: trust ?? "routing" }, integration: principal.agent, request: "" };
         const held = this.rows<DesignationRow>(
           "SELECT * FROM work_designations WHERE project = ? AND session = ? AND state = 'live'",
@@ -1231,16 +1256,17 @@ export class WorkClaims {
         if (!held.length) return "none";
         // As a review is taken (WorkReviews.take): the designated write's check, then that it covers the task, which
         // approval would delegate to this part of the project under the identity it has now.
-        const placed = this.deps.projectOf(principal.workspace);
-        const part = { scope, identity: scope ? this.identity(project) : null };
-        return held.some(
-          (d) => refusedBy(() => this.readDesignation(caller, placed, d.id, "review")) === null && this.coversPart(project, part, d.id, caller.integration),
-        )
-          ? "usable"
-          : "not-usable";
+        return reading(() => {
+          const part = { scope, identity: scope ? this.identity(project) : null };
+          return held.some(
+            (d) => refusedBy(() => this.readDesignation(caller, placed, d.id, "review")) === null && this.coversPart(project, part, d.id, caller.integration),
+          )
+            ? "usable"
+            : "not-usable";
+        });
       },
       delegable: (project) => {
-        const now = this.delegable(project);
+        const now = reading(() => this.delegable(project));
         return "refused" in now ? { code: now.refused.code, message: now.refused.message } : null;
       },
       separate: (reviewer, worker, required) => {
@@ -1491,7 +1517,7 @@ export class WorkClaims {
     args: Record<string, unknown>,
     why: "access" | "identity" = "access",
   ) {
-    if (operation === "propose" && !this.plansAt(caller.principal.workspace)) return;
+    if (operation === "propose" && !this.plansIn(this.deps.projectOf(caller.principal.workspace))) return;
     const at = this.clock();
     this.tx(() => {
       this.settleDue(at);
@@ -1770,7 +1796,7 @@ export class WorkClaims {
         throw new ClaimError("access-revoked", "That session's access to Agent Connector is revoked. Restore it before you designate the session.");
       const scope = scoped?.scope ?? "";
       const evidence = scoped?.verify() ?? null;
-      if ((scope && (!evidence || this.deps.scopeProject?.(listed.workspace) !== project)) || this.deps.projectOf(listed.workspace) !== project)
+      if ((scope && (!evidence || this.placement(listed.workspace) !== project)) || this.deps.projectOf(listed.workspace) !== project)
         throw new ClaimError("placement", "That session isn't in this project now.");
       const key = sessionKey(principal);
       if (
@@ -1925,8 +1951,8 @@ export class WorkClaims {
       d?.state !== "live" ||
       !project ||
       d.project !== project ||
-      (d.scope && this.deps.scopeProject?.(caller.principal.workspace) !== project) ||
-      !this.scopeStands(d, project, caller.integration)
+      (d.scope &&
+        (d.integration !== caller.integration || this.placement(caller.principal.workspace) !== project || this.identity(project) !== d.scope_identity))
     )
       throw noDesignation();
     const actions = this.granted(d);
@@ -1934,14 +1960,6 @@ export class WorkClaims {
     const refused = actionRefusal(actions, action, caller.principal.trust);
     if (refused) throw refused;
     return { id: d.id, project: d.project, session: d.session, actions };
-  }
-
-  /**
-   * Whether a designation for one workstream still stands for this integration: the one it was made for, in the
-   * project folder it was verified in. A designation for the whole project always does.
-   */
-  private scopeStands(d: DesignationRow, project: string, integration: string): boolean {
-    return !d.scope || (d.integration === integration && this.identity(project) === d.scope_identity);
   }
 
   // ---- the owner's board ----
@@ -2370,6 +2388,15 @@ export class WorkClaims {
     return this.probes.get(project) ?? null;
   }
 
+  // The project a folder is placed in, for a designation limited to a workstream. Like the identity above, a folder is
+  // read once in a decision or an answer: a second reading could differ, and one part would then contradict another.
+  private placements?: Map<string | null, string | null | undefined>;
+  private placement(folder: string | null) {
+    if (!this.placements) return this.deps.scopeProject?.(folder);
+    if (!this.placements.has(folder)) this.placements.set(folder, this.deps.scopeProject?.(folder));
+    return this.placements.get(folder);
+  }
+
   /** The folder identities the live workstream designations and the delegated tasks stand on, with their projects. */
   private scopeRoots() {
     return this.rows<{
@@ -2397,6 +2424,7 @@ export class WorkClaims {
     let failed = false;
     const result = this.state.transaction(() => {
       this.probes = new Map();
+      this.placements = new Map();
       try {
         if (this.deps.scopeIdentity) this.reconcileScopes();
         const changed = this.changed;
@@ -2415,6 +2443,7 @@ export class WorkClaims {
         }
       } finally {
         this.probes = undefined;
+        this.placements = undefined;
       }
     });
     if (this.changed) this.deps.onChange?.();
@@ -2932,9 +2961,7 @@ export class WorkClaims {
       .filter(
         (d) =>
           !d.scope ||
-          (caller.integration === d.integration &&
-            this.deps.scopeProject?.(caller.principal.workspace) === project &&
-            this.identity(project) === d.scope_identity),
+          (caller.integration === d.integration && this.placement(caller.principal.workspace) === project && this.identity(project) === d.scope_identity),
       )
       .map((d) => {
         const actions = this.granted(d);
@@ -3150,10 +3177,17 @@ export class WorkClaims {
     };
   }
 
+  /** The project's run that hasn't ended, when one of these designations leads it and agents and Team are on there, or null. */
+  private runLedBy(grants: DesignationRow[], project: string, settings: ProjectWorkSettings): { id: string; leader: string } | null {
+    if (settings.mode === "off" || settings.team === "off") return null;
+    const run = this.row<{ id: string; leader: string | null }>("SELECT id, leader FROM team_runs WHERE project = ? AND state <> 'ended'", project);
+    return run?.leader && grants.some((d) => d.id === run.leader) ? { id: run.id, leader: run.leader } : null;
+  }
+
   /**
    * The leader's view (docs/adr/0007-team-coordination-loop.md, "The leader's view"): for this call, which of the
-   * project's tasks the caller oversees, as a lookup that answers a task with its run's id, or null when the caller
-   * oversees nothing.
+   * project's tasks the caller oversees, as a test of a task's id, or null when the caller oversees nothing. `run` is
+   * the run one of the caller's own designations leads (`runLedBy`).
    *
    * The caller oversees a task when all of these hold, each read now: agents and Team are on in the project; the
    * project has a run that hasn't ended; the designation that run records as its leader is live, is this caller's
@@ -3161,18 +3195,14 @@ export class WorkClaims {
    * of that run's tasks at the revision the owner approved (runTaskOf); and the designation covers the task's scope.
    * A leader for the whole project and a leader for one workstream are told apart by that last check, as an offer is.
    */
-  private overseer(caller: AgentCaller, project: string, settings: ProjectWorkSettings): ((task: string) => string | null) | null {
-    if (settings.mode === "off" || settings.team === "off") return null;
-    const run = this.row<{ id: string; leader: string | null }>("SELECT id, leader FROM team_runs WHERE project = ? AND state <> 'ended'", project);
-    if (!run?.leader) return null;
+  private overseer(caller: AgentCaller, project: string, run: { id: string; leader: string }): ((task: string) => boolean) | null {
     try {
       this.readDesignation(caller, project, run.leader, "oversee");
     } catch (error) {
       if (error instanceof ClaimError) return null;
       throw error;
     }
-    const leader = run.leader;
-    return (task) => (runTaskOf(this.db, task)?.run.id === run.id && this.covers(task, leader, caller.integration) ? run.id : null);
+    return (task) => runTaskOf(this.db, task)?.run.id === run.id && this.covers(task, run.leader, caller.integration);
   }
 
   /**
@@ -3185,18 +3215,23 @@ export class WorkClaims {
    * - the proposal was made on a claim in the run's own project, and the task has been in that project at every one
    *   of those revisions: a completion made while the task was in another project stays there, wherever the task
    *   is now;
-   * - it was confirmed while the task was one of this run's tasks: at or after the run recorded the task.
+   * - it was confirmed while the task was one of this run's tasks: its event comes after the task joined the run in
+   *   the ledger's order of events. No time is compared: two can be equal, and a clock can be set back.
    */
   private completedInRun(run: string, task: TaskRecord): ConfirmedRow | null {
     if (task.status !== "done" || task.project === null) return null;
     const last = this.lastConfirmed(task.id);
     if (!last || last.claim_project !== task.project) return null;
-    const joined = this.row<{ created_at: number; project: string }>(
-      "SELECT rt.created_at, r.project FROM team_run_tasks rt JOIN team_runs r ON r.id = rt.run WHERE rt.task = ? AND rt.run = ?",
+    const inRun = this.row(
+      `SELECT 1 FROM team_run_tasks rt JOIN team_runs r ON r.id = rt.run
+         JOIN work_events e ON e.task = rt.task AND e.seq > rt.joined_after
+        WHERE rt.task = ? AND rt.run = ? AND r.project = ? AND e.proposal = ? AND e.action = 'proposal-close' AND e.outcome = 'confirmed'`,
       task.id,
       run,
+      task.project,
+      last.id,
     );
-    if (!joined || joined.project !== task.project || last.decided_at === null || last.decided_at < joined.created_at) return null;
+    if (!inRun) return null;
     return doneSince(task, last, this.state.history(task.id), task.project) ? last : null;
   }
 

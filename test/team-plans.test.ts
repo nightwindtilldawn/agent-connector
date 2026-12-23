@@ -1346,6 +1346,27 @@ test("the card asks the review's own check whether a named reviewer's designatio
   assert.equal((await fact()).reviewRole, "not-usable");
   s.world.identity = IDENTITY;
   assert.equal((await fact()).reviewRole, "usable");
+  // One card reads each folder once, its strict placement and the project's identity: a second reading could differ,
+  // and one session's line would contradict another's or the conflicts beside it.
+  await s.propose(
+    A2,
+    plan({
+      workstream: { existing: id },
+      tasks: [task("parse", { agent: "alpha:a4", reviewer: "beta:b2" }), task("store", { agent: "beta:b2", reviewer: "alpha:a2" })],
+    }),
+  );
+  const reads = { identity: 0, strict: 0 };
+  const strict = s.world.strict;
+  s.world.strict = (workspace) => {
+    reads.strict++;
+    return strict(workspace);
+  };
+  const moving = { get: () => (reads.identity++ ? "another-folder" : IDENTITY), set: undefined, configurable: true };
+  Object.defineProperty(s.world, "identity", moving);
+  const once = await s.plans.card(s.waiting(run.id).id);
+  assert.deepEqual([reads.identity, reads.strict], [1, 1]);
+  assert.deepEqual([once.sessions.find((f) => f.session === "beta:b2")!.reviewRole, once.conflicts], ["usable", []]);
+  Object.defineProperty(s.world, "identity", { value: IDENTITY, writable: true, configurable: true });
   // A designation to review the whole project doesn't cover one workstream's tasks.
   await s.claims.designate(s.ids.P1, "alpha:a1", REVIEWER);
   await s.propose(A2, plan({ workstream: { existing: id }, tasks: [task("parse", { agent: "alpha:a4", reviewer: "alpha:a1" })] }));

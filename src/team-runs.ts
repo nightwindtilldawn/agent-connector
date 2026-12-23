@@ -43,9 +43,9 @@ const LEADING_ACTION = "propose";
 const SESSION_NAME = /^[\w-]{1,40}:[\w-]{1,128}$/;
 
 /**
- * What leading a team run adds to offering, as actions a designation may or may not grant. A designation made before
- * Team grants none of them and still leads: the owner's page says what it lacks, and the owner appoints the session
- * again to give it the rest.
+ * What leading a team run adds to offering. A run started now is led only by a designation that grants proposing, and
+ * the Team leader role grants both. A ledger can hold a run whose leader was named before that was asked for: the
+ * owner's page says what it lacks, and the owner appoints the session again to give it the rest.
  */
 const TEAM_LEADING_ACTIONS: readonly string[] = ["oversee", "propose"];
 

@@ -2337,6 +2337,26 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
     },
   },
   {
+    version: 41,
+    description: "Team: where in the order of working-state events a task joined its run",
+    up(db) {
+      // docs/adr/0007-team-coordination-loop.md, "The leader's view" (src/working-claims.ts, completedInRun). A
+      // completion is the run's only when it was confirmed after the task joined the run. That is decided by the
+      // ledger's own order, never by comparing two times: they can be equal, and a clock can be set back.
+      db.exec(`
+        -- The number of the last working-state event (work_events.seq) when the task joined: every later event has a
+        -- higher one, since a number is never reused. Storage records it, whatever writes the row.
+        ALTER TABLE team_run_tasks ADD COLUMN joined_after INTEGER;
+        -- A task that joined before this was recorded: what completed it before now isn't known to be the run's.
+        UPDATE team_run_tasks SET joined_after = (SELECT coalesce(max(seq), 0) FROM work_events);
+        CREATE TRIGGER team_run_tasks_joined_fixed BEFORE UPDATE OF joined_after ON team_run_tasks WHEN OLD.joined_after IS NOT NULL
+          BEGIN SELECT RAISE(ABORT, 'Where a task joined its run never changes.'); END;
+        CREATE TRIGGER team_run_tasks_joined AFTER INSERT ON team_run_tasks
+          BEGIN UPDATE team_run_tasks SET joined_after = (SELECT coalesce(max(seq), 0) FROM work_events) WHERE task = NEW.task; END;
+      `);
+    },
+  },
+  {
     version: 42,
     description: "Team: a run's plans, and what a leader may read of a project's workstreams to plan",
     up(db) {
