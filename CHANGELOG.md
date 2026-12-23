@@ -74,9 +74,11 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 - **Team rehearsal: test agents and a harness (M8, in part; nothing changes for the app).** Test agents with
   small scripts call the real tools through the real relay client, against a real engine in a folder of its own,
   with no live agent, no provider request and no wall-clock wait. A test can stop the engine or an agent mid-turn
-  and restart it. A baseline with Team off counts 18 owner actions for three dependent tasks. With Team on, the
-  owner's goal reaches the test leader, its plan waits for one approval, and approving it creates the tasks. The
-  whole Team rehearsal and its failure variants are written and marked todo until offers, reviewed completion and
+  and restart it. A baseline with Team off counts 18 owner actions for three dependent tasks. With Team on, one goal
+  and one approval lead to the same three tasks offered, reviewed and completed by the engine, one of them sent back
+  and fixed. Wake-ups aren't built yet, so the test starts the turns one would, counts each and names them in the
+  result. The same run is rehearsed with the engine stopping, a worker's process ending, both pauses, the turn limit,
+  two sessions waiting on each other and a replaced leader. The run with nothing done by the test is marked todo until
   wake-ups are built. `npm run team:demo` fills a folder of its own with the same steps, never Agent Connector's
   data folder. The engine's parts are now put together in `src/compose.ts`, which `src/main.ts` and the rehearsal
   both call, and a process that starts several servers keeps one exit hook instead of one each. See

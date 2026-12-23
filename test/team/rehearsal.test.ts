@@ -1007,24 +1007,88 @@ test("Team, nudged: four independent tasks for one worker that takes one a turn 
     assert.deepEqual(deciders(end), ["p:engine", "q:engine", "r:engine", "s:engine"]);
   }));
 
-test("a session nudged for an offer it never takes is nudged once more, and then its leader is told, once", () =>
-  rehearse(async (h) => {
-    const { team, nudges } = await nudged(h);
-    h.agents.script(team.worker, onlooker);
-    const { card } = await goalToPlan(h, team, { nudges });
-    await approvePlan(h, card, nudges);
-    assert.deepEqual(
-      nudges.given.map((n) => [n.session, n.causes.map((c) => c.reason)]),
-      [
-        [team.leader, ["plan-requested"]],
-        [team.worker, ["task-offered"]],
-        [team.worker, ["task-offered"]],
-        [team.leader, ["task-stalled"]],
-      ],
-    );
-    assert.deepEqual(nudges.stalled, [(await shown(h, team)).work("a").offer!.id]);
-    assert.equal(await nudges.give(), 0);
-  }));
+/** A script that only reads in its first turn. */
+const readsFirst = (script: Script): Script => {
+  let turns = 0;
+  return (turn) => (turns++ ? script(turn) : onlooker(turn));
+};
+
+// A leader or a reviewer can see what it is asked for and end its turn without it, as a worker can: the engine went
+// away under it, or it just stopped. It is asked once more, and the run goes on with the owner's two steps.
+for (const [name, stops] of [
+  ["the engine stopped before it could propose", true],
+  ["it only read its tasks", false],
+] as const)
+  test(`Team, nudged: a leader whose turn ends without the plan it was asked for is asked again (${name})`, () =>
+    rehearse(async (h) => {
+      const { team, nudges } = await nudged(h);
+      const plans = leader({ plan: (goal) => teamPlan(goal, team) });
+      if (!stops) h.agents.script(team.leader, readsFirst(plans));
+      const stopped = once(h, { session: team.leader, tool: "propose_plan" }, () => (stops ? h.stop() : undefined));
+      const run = await h.owner.startRun(team.project, GOAL, team.leads);
+      await nudges.settle();
+      assert.equal(stopped(), true);
+      if (stops) {
+        assert.equal(h.running, false);
+        await h.start();
+        assert.equal((await h.owner.plans(run.id)).needsPlan, true);
+        await nudges.settle();
+      }
+      assert.deepEqual(nudges.reasons, ["plan-requested", "plan-requested"]);
+      await approvePlan(h, (await h.owner.plans(run.id)).card!, nudges);
+      const end = await finish(h, team.project);
+      assert.deepEqual(problems(end), [`the test started ${end.turns} of ${end.turns} turns in place of wake-ups`]);
+    }));
+
+for (const [name, made] of [
+  ["the engine stopped before it took the review", 1],
+  ["the engine stopped before its verdict", 2],
+  ["it only read its tasks", null],
+] as const)
+  test(`Team, nudged: a reviewer whose turn ends without a verdict is asked again (${name})`, () =>
+    rehearse(async (h) => {
+      const { team, nudges } = await nudged(h, { worker: { sloppyFirst: [] } });
+      if (made === null) h.agents.script(team.reviewer, readsFirst(reviewer()));
+      const { card } = await goalToPlan(h, team, { nudges });
+      const stopped = once(h, { session: team.reviewer, turn: 1, made: made ?? 0 }, () => (made === null ? undefined : h.stop()));
+      await approvePlan(h, card, nudges);
+      assert.equal(stopped(), true);
+      if (made !== null) {
+        assert.equal(h.running, false);
+        await h.start();
+        const { reviews, proposal } = (await shown(h, team)).work("a");
+        assert.deepEqual([reviews, proposal?.state], [[], "pending"]);
+        await nudges.settle();
+      }
+      assert.deepEqual(nudges.reasons.slice(0, 5), ["plan-requested", "task-offered", "review-ready", "review-ready", "task-offered"]);
+      // A reviewer holds no task, so a turn of its that couldn't be measured is nobody's concern.
+      const end = await finish(h, team.project);
+      assert.deepEqual(problems(end), [`the test started ${end.turns} of ${end.turns} turns in place of wake-ups`]);
+      assert.deepEqual(verdicts(h), ["a:approved", "b:approved", "c:approved"]);
+    }));
+
+// One that never does it isn't asked for ever. The leader is told of another session; of itself only the owner is.
+for (const role of ["leader", "worker", "reviewer"] as const)
+  test(`Team, nudged: a ${role} that only ever reads is asked twice, and then it is stalled`, () =>
+    rehearse(async (h) => {
+      const { team, nudges } = await nudged(h);
+      h.agents.script(team[role], onlooker);
+      const run = await h.owner.startRun(team.project, GOAL, team.leads);
+      await nudges.settle();
+      if (role !== "leader") await approvePlan(h, (await h.owner.plans(run.id)).card!, nudges);
+      const given = nudges.given.map((n) => [n.session, n.causes.map((c) => c.reason)]);
+      const asked = [team.leader, ["plan-requested"]];
+      const offered = [team.worker, ["task-offered"]];
+      const review = [team.reviewer, ["review-ready"]];
+      const told = [team.leader, ["task-stalled"]];
+      assert.deepEqual(given, { leader: [asked, asked], worker: [asked, offered, offered, told], reviewer: [asked, offered, review, review, told] }[role]);
+      assert.deepEqual(
+        nudges.stalled.map((s) => s.reason),
+        [{ leader: "plan-requested", worker: "task-offered", reviewer: "review-ready" }[role]],
+      );
+      assert.equal(await nudges.give(), 0);
+      assert.equal((await shown(h, team)).run.state, "running");
+    }));
 
 // ---- The target: the same run with nothing done by the test. ----
 

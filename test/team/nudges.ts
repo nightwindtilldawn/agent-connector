@@ -9,8 +9,10 @@
 // - One event is nudged for once. Several for one session are one nudge.
 // - It is not given while everything or the run is paused, or once the run's turns are used up.
 // - It waits while another session's turn is open in the same folder, for at most FOLDER_BUSY_MS.
-// - When a session's turn ends, a run's offer it still has, or a claim it left unfinished, is raised again if that
-//   turn made progress, or if it never was raised again before. Otherwise it is stalled, and the leader is told once.
+// - When a session's turn ends, whatever it still owes the run is raised again if that turn made progress, or if it
+//   never was raised again before: an offer it still has, a claim it left unfinished, a proposal it is named to review
+//   and gave no verdict on, a plan it was asked for. Otherwise that is stalled: the leader is told once, but of its own
+//   plan request, which is for the owner alone to see.
 // - Each is counted and its turn is marked as one (`woken: ["nudge"]`), and problems() names every run that had any.
 //
 // These are the rules a wake-up will follow, so the scripts don't change when M6 lands. They are the stand-in's own
@@ -33,6 +35,9 @@ export interface Nudge {
   causes: Cause[];
 }
 
+/** What a session can owe the run once its turn is over. */
+const OWED: ReadonlySet<NudgeReason> = new Set(["plan-requested", "task-offered", "review-ready", "claim-unfinished"]);
+
 /** The answers of a call that changed the run's work, for the tools that can: what "made progress" means here. */
 const WORK_DONE: Readonly<Record<string, readonly string[]>> = {
   claim_task: ["active"],
@@ -46,12 +51,12 @@ export class Nudges {
   readonly given: Nudge[] = [];
   /** Each time a nudge had to wait for another turn in its session's folder. */
   readonly waited: string[] = [];
-  /** The offers and claims raised again without any progress since: the leader was told of each. */
-  readonly stalled: string[] = [];
+  /** What was raised again and got no progress since: the leader was told of each but a plan request. */
+  readonly stalled: Cause[] = [];
   private readonly h: Harness;
   private readonly project: string;
   private readonly done = new Set<string>();
-  /** How often each offer or claim was raised again. */
+  /** How often each thing a session owes was raised again, by its subject. */
   private readonly again = new Map<string, number>();
   private readonly turnsSeen = new Set<string>();
   private readonly waitingSince = new Map<string, number>();
@@ -103,7 +108,7 @@ export class Nudges {
     return out;
   }
 
-  /** For each session whose turn ended since this last looked: what it left standing is raised again, or is stalled. */
+  /** For each session whose turn ended since this last looked: what it still owes is raised again, or is stalled. */
   private turnsEnded(standing: ReadonlyArray<Cause & { session: string }>) {
     const progress = new Map<string, boolean>();
     for (const t of this.h.agents.trace) {
@@ -115,12 +120,12 @@ export class Nudges {
     }
     for (const c of standing) {
       const did = progress.get(c.session);
-      if (did === undefined || (c.reason !== "task-offered" && c.reason !== "claim-unfinished")) continue;
-      // An offer nobody was nudged for yet is new, not left standing.
-      if (c.reason === "task-offered" && !this.done.has(this.key(c.session, c))) continue;
+      if (did === undefined || !OWED.has(c.reason)) continue;
+      // What nobody was nudged for yet is new, not left undone. A claim is only ever raised here.
+      if (c.reason !== "claim-unfinished" && !this.done.has(this.key(c.session, c))) continue;
       const before = this.again.get(c.subject) ?? 0;
       if (did || before === 0) this.again.set(c.subject, before + 1);
-      else if (!this.stalled.includes(c.subject)) this.stalled.push(c.subject);
+      else if (!this.stalled.some((s) => s.subject === c.subject)) this.stalled.push({ reason: c.reason, subject: c.subject });
     }
   }
 
@@ -135,8 +140,9 @@ export class Nudges {
     const standing = await this.standing(run);
     this.turnsEnded(standing);
     if (run.leaderSession)
-      for (const subject of this.stalled)
-        if (standing.some((c) => c.subject === subject)) standing.push({ session: run.leaderSession, reason: "task-stalled", subject });
+      for (const { reason, subject } of this.stalled)
+        if (reason !== "plan-requested" && standing.some((c) => c.subject === subject))
+          standing.push({ session: run.leaderSession, reason: "task-stalled", subject });
     const bySession = new Map<string, Cause[]>();
     for (const { session, ...cause } of standing) {
       if (cause.reason === "claim-unfinished" && !this.again.has(cause.subject)) continue;
