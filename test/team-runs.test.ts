@@ -322,8 +322,10 @@ test("storage holds a run's rules whatever writes: one open run, an ended run st
       .run(id, project, lead, state);
   assert.throws(() => insert("r2", s.ids.P1, leader), /UNIQUE/);
   // Team off in project two, with a live leader there: storage refuses the run for the setting alone.
-  s.claims.setSettings(s.ids.P2, { mode: "ask" });
+  // A Team leader is designated only where Team is on, and stays the project's leader when Team is turned off.
+  s.claims.setSettings(s.ids.P2, { mode: "ask", team: "ask" });
   const there = (await s.claims.designate(s.ids.P2, "alpha:a3", "leader-2")).designation;
+  s.claims.setSettings(s.ids.P2, { team: "off" });
   assert.throws(() => insert("r3", s.ids.P2, there), /Team and agent claims are on/);
   s.claims.setSettings(s.ids.P2, { team: "ask" });
   assert.throws(() => insert("r3", s.ids.P2, leader), /live designation of its own project/);

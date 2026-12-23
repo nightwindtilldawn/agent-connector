@@ -373,7 +373,7 @@ test("a leader at routing trust proposes; the answer says only that the plan was
   assert.equal(s.count("SELECT count(*) AS n FROM workstreams"), 0);
   assert.equal(s.count("SELECT count(*) AS n FROM team_run_tasks"), 0);
   // The same leader at routing trust still can't offer: proposing needs less than offering does.
-  assert.equal(((await s.call(routing, "list_tasks")).designations as Array<{ actions: Array<{ action: string; usable: boolean }> }>)[0].actions.length, 2);
+  assert.equal(((await s.call(routing, "list_tasks")).designations as Array<{ actions: Array<{ action: string; usable: boolean }> }>)[0].actions.length, 3);
   assert.deepEqual(
     ((await s.call(routing, "list_tasks")).designations as Array<{ actions: Array<{ action: string; usable: boolean }> }>)[0].actions.map((a) => [
       a.action,
@@ -381,6 +381,7 @@ test("a leader at routing trust proposes; the answer says only that the plan was
     ]),
     [
       ["offer", false],
+      ["oversee", false],
       ["propose", true],
     ],
   );

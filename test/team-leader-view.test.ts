@@ -244,15 +244,23 @@ test("the leader of a run sees, for each of the run's tasks: who holds it, the l
   assert.equal("overseeNote" in (await s.listTasks(s.caller("w1"))), false);
 });
 
-test("every agent's list_tasks is the same, word for word, with Team off, with Team on and no run, and with a run led by a designation that doesn't grant the action", async () => {
+test("every agent's list_tasks is the same, word for word, with Team off, with Team on and no run, and with a run whose leader was replaced by a leader appointed without Team", async () => {
   const scene = async (team: "off" | "ask", withRun: boolean) => {
     const s = setup();
     s.open({ team, acceptance: "owner-after-review", offers: "designated" });
     s.tasks("a", "b", "c");
-    // The earlier role: the one a project with Team off can have.
+    // A run is led only by a designation that grants "propose", so a Team leader starts it. The earlier role, the one
+    // a project with Team off can have, then replaces that leader, and the run is left without one.
+    if (withRun) s.run(await s.designate("first", TEAM_LEADER), "a", "b", "c");
     const leader = await s.designate("lead", PLAIN_LEADER);
     const reviewer = await s.designate("rev", "reviewer");
-    if (withRun) s.run(leader, "a", "b", "c");
+    if (withRun) {
+      assert.equal(s.runs.openRun(P)?.leader, null);
+      assert.throws(
+        () => s.runs.setLeader(s.runs.openRun(P)!.id, leader),
+        (error: unknown) => (error as { code?: string }).code === "run-leader-role",
+      );
+    }
     const a = s.claim("w1", "a");
     s.report("w1", { claim: a, note: "Started.", report: { revision: 1, summary: "Started.", criteria: [] } });
     const proposal = s.propose("w1", a, "a");
@@ -283,8 +291,8 @@ test("every agent's list_tasks is the same, word for word, with Team off, with T
   assert.deepEqual(on.answers, off.answers);
   assert.deepEqual(led.answers, off.answers);
   for (const each of [off, on, led]) assert.ok(!/overseen|overseeNote|waitingLoops|oversee/.test(JSON.stringify(each.answers)));
-  // The owner's page is told what the run's leader lacks, so it can ask the owner to appoint the session again.
-  assert.deepEqual(led.lacks, ["oversee"]);
+  // A run without a leader lacks nothing by this reading: the page asks for a leader, not for another appointment.
+  assert.deepEqual(led.lacks, []);
 });
 
 test("with Team off the owner's board is what it was: the same fields, the two earlier roles, and no loops", async () => {
@@ -406,9 +414,10 @@ test("a Team leader in a project later turned off keeps offering and nothing els
     [
       ["offer", true],
       ["oversee", true],
+      ["propose", true],
     ],
   ]);
-  assert.deepEqual(shown(), [["offer", "oversee"]]);
+  assert.deepEqual(shown(), [["offer", "oversee", "propose"]]);
 
   s.claims.setSettings(P, { team: "off" });
   assert.equal(s.runs.run(run.id)?.state, "ended");
@@ -420,13 +429,14 @@ test("a Team leader in a project later turned off keeps offering and nothing els
   // Appointing a plain Leader replaces it, as one leader replaces another.
   assert.deepEqual((await s.claims.designate(P, "claude:next", PLAIN_LEADER)).replaced, [leader]);
 
-  // Team back on: a Team leader can be designated again, and is told of both actions.
+  // Team back on: a Team leader can be designated again, and is told of every action.
   s.claims.setSettings(P, { team: "ask" });
   await s.designate("lead", TEAM_LEADER);
   assert.deepEqual(told(), [
     [
       ["offer", true],
       ["oversee", true],
+      ["propose", true],
     ],
   ]);
 });
@@ -882,8 +892,13 @@ test("the runs route tells the owner's page what the run's leader lacks, and the
   const s = setup();
   s.open();
   s.tasks("a");
+  // A leader appointed without Team can't lead a run, so there is nothing for the page to say it lacks.
   const earlier = await s.designate("lead", PLAIN_LEADER);
-  const run = s.run(earlier, "a");
+  assert.throws(
+    () => s.run(earlier, "a"),
+    (error: unknown) => (error as { code?: string }).code === "run-leader-role",
+  );
+  const run = s.run(await s.designate("lead", TEAM_LEADER), "a");
   const port = await freePort();
   const server = startServer({
     db: s.db,
@@ -908,9 +923,16 @@ test("the runs route tells the owner's page what the run's leader lacks, and the
       };
     assert.deepEqual(
       (await read()).runs.map((r) => [r.id, r.leaderLacks]),
-      [[run.id, ["oversee"]]],
+      [[run.id, []]],
     );
-    // The owner appoints the session again, with the role that leads a team run: the run follows, and lacks nothing.
+    // The earlier role replaces the Team leader and leaves the run without a leader, which lacks nothing either.
+    await s.designate("lead", PLAIN_LEADER);
+    assert.equal(s.runs.run(run.id)?.leader, null);
+    assert.deepEqual(
+      (await read()).runs.map((r) => r.leaderLacks),
+      [[]],
+    );
+    // The owner appoints the session again, with the role that leads a team run: it lacks nothing.
     await s.designate("lead", TEAM_LEADER);
     assert.deepEqual(
       (await read()).runs.map((r) => r.leaderLacks),
