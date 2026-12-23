@@ -84,16 +84,23 @@ A run is the owner's goal for one project (`src/team-runs.ts`, migration 40). On
 
 - **Starting.** The owner gives a goal, the designation that leads the run and a turn limit (30 by default, at most 1,000). It needs the project's `team` setting and agent claims on, and that designation live in the project. A project has one run that hasn't ended.
 - **Ending.** The owner stops it, or the owner turns `team` or agent claims off for the project: storage ends the run in the statement that records that settings decision, and the run carries the decision. Ended is final. A run also ends as completed when it has tasks and every one is done as one of its tasks; nothing gives a run tasks until plans are built.
-- **The leader.** The run records one designation.
+- **The leader.** The run records one designation. On this milestone alone, any leading designation can lead a run; the next milestone, which defines the Team leader role, requires `propose`.
   - When the owner replaces that designation with another in the same project and scope, the run follows it in the same decision.
   - When the designation ends any other way (removed, access revoked), the run has no leader until the owner names one.
 - **A run's tasks** (`team_run_tasks`) are recorded in the plan's order, each with the task's revision the owner approved. Rows are written from the plans milestone.
-  - `runTaskOf` answers for a task only while the run hasn't ended, the task is still in the run's own project, Team and agent claims are on there, and the task is at the recorded revision. It reads all four each time. The stored link alone decides nothing.
+  - Two lookups answer for a task, and each reads its conditions every time. The stored link alone decides nothing.
+
+    | Lookup | Used for | Answers while |
+    |---|---|---|
+    | `runTaskOf` | Restrictions: the task and its review are reserved for the sessions it names | The run hasn't ended, the task is in the run's own project, and Team and agent claims are on there. The revision doesn't matter; `approved` says whether it is the approved one |
+    | `approvedRunTaskOf` | What the engine does by itself: offers, completion by the rule, wake-ups | The same, and the task is at the revision the owner approved |
+
+  - So an edit stops the engine's own actions for the task, and lifts no reservation while it waits for the owner.
   - After an edit the owner approves the task as it stands, naming the revision they read. A revision that isn't the task's current one is refused, so an edit made since is never approved unseen.
   - A task transferred to another project is no longer one of the run's tasks. It can't be approved back while it is there, and storage refuses the write too.
   - Completing a task inside the run is not an edit: the completing transaction calls `taskCompleted`, which records the revision it produced and ends the run when that was the last task.
   - **Named sessions.** A run's task can name the session to do it and the session to review it. The owner names another, or none, with `set-agent` and `set-reviewer`. Changing or clearing the reviewer writes a working-state event about the task (`work_events`) and records that event's number as the task's review cutoff, in the same transaction. The cutoff is a place in the ledger's sequence of events, never a time, and only moves forward. These end no claim, offer or review themselves: a later milestone's part runs inside the same transaction (`agentChanged`, `reviewerChanged`).
-  - `runTaskOf` answers the named sessions, the approved revision, the review cutoff and why the task needs the owner in one read.
+  - Both lookups answer the named sessions, the approved revision, the review cutoff and why the task needs the owner in one read.
   - A task done any other way (the owner's own edit, or in another project) doesn't complete the run until the owner approves it as it stands.
 
 ### The turn limit

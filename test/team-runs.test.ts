@@ -26,7 +26,7 @@ import { Projects } from "../src/messaging/projects.ts";
 import { MIGRATIONS, migrate } from "../src/migrations.ts";
 import { Requests } from "../src/requests.ts";
 import { startServer } from "../src/server.ts";
-import { freeMemoryMb, runTaskOf, TEAM_REFUSALS, TeamRuns, TURN_LIMIT_MAX, wakeHold } from "../src/team-runs.ts";
+import { approvedRunTaskOf, freeMemoryMb, runTaskOf, TEAM_REFUSALS, TeamRuns, TURN_LIMIT_MAX, wakeHold } from "../src/team-runs.ts";
 import { WorkClaims } from "../src/working-claims.ts";
 import { ClaimError } from "../src/working-errors.ts";
 import { type TaskInput, WorkingState } from "../src/working-state.ts";
@@ -965,7 +965,7 @@ test("with Team off, and with Team on and no run, every delivery is decided exac
 
 // ---- a run's tasks ----
 
-test("the Team rules apply to a run's task only while Team is on, the run hasn't ended and the task is at the approved revision", async () => {
+test("a run's task stays reserved for its named sessions at any revision while Team is on and the run hasn't ended; the engine acts on it only at the approved one", async () => {
   const s = setup();
   const { run } = await s.started();
   const make = (id: string, project = s.ids.P1) => s.ws.create([{ id, title: `Task ${id}`, objective: `Do ${id}.`, acceptance: [`${id} works`], project }])[0];
@@ -987,16 +987,24 @@ test("the Team rules apply to a run's task only while Team is on, the run hasn't
     { run: run.id, task: "a", key: "first", revision: a.revision, agent: "beta:b2", reviewer: "alpha:a2", reviewCutoff: null, needsOwner: [] },
     { run: run.id, task: "b", key: "second", revision: b.revision, agent: null, reviewer: null, reviewCutoff: null, needsOwner: ["plan"] },
   ]);
-  assert.deepEqual(runTaskOf(s.db, "a"), { run: s.runs.run(run.id), task: s.runs.tasks(run.id)[0] });
-  assert.equal(runTaskOf(s.db, "plain"), null);
-  assert.equal(runTaskOf(s.db, "nope"), null);
+  const asApproved = { run: s.runs.run(run.id), task: s.runs.tasks(run.id)[0], approved: true };
+  assert.deepEqual([runTaskOf(s.db, "a"), approvedRunTaskOf(s.db, "a")], [asApproved, asApproved]);
+  for (const none of ["plain", "nope", "elsewhere"]) assert.deepEqual([runTaskOf(s.db, none), approvedRunTaskOf(s.db, none)], [null, null], none);
 
-  // An edit by the owner takes the task out of the Team rules until the owner approves it as it stands.
+  // An edit stops what the engine does for the task by itself until the owner approves it as it stands. It lifts no
+  // restriction: the sessions the task is reserved for, and all else the run records of it, are answered as before.
   const edited = edit(s.ws, "a", { title: "Task a, edited" });
-  assert.equal(runTaskOf(s.db, "a"), null);
+  assert.deepEqual(runTaskOf(s.db, "a"), { ...asApproved, approved: false });
+  assert.deepEqual([runTaskOf(s.db, "a")!.task.agent, runTaskOf(s.db, "a")!.task.reviewer], ["beta:b2", "alpha:a2"]);
+  assert.equal(approvedRunTaskOf(s.db, "a"), null);
+  // The owner can name another session meanwhile, and the task is then reserved for that one. It approves nothing.
+  s.runs.setAgent("a", "alpha:a2");
+  s.runs.setReviewer("a", "beta:b2");
+  assert.deepEqual([runTaskOf(s.db, "a")!.task.agent, runTaskOf(s.db, "a")!.task.reviewer, runTaskOf(s.db, "a")!.approved], ["alpha:a2", "beta:b2", false]);
+  assert.equal(approvedRunTaskOf(s.db, "a"), null);
   assert.throws(() => s.db.prepare("UPDATE team_run_tasks SET revision = 99 WHERE task = 'a'").run(), /revision the task has now/);
   assert.equal(s.runs.approveTask("a", edited.revision).revision, edited.revision);
-  assert.equal(runTaskOf(s.db, "a")?.task.revision, edited.revision);
+  assert.deepEqual([runTaskOf(s.db, "a")?.approved, approvedRunTaskOf(s.db, "a")?.task.revision], [true, edited.revision]);
   assert.equal(s.runs.approveTask("a", edited.revision).revision, edited.revision);
   assert.equal(s.count("SELECT COUNT(*) AS n FROM team_run_events WHERE action = 'approve-task'"), 1);
   assert.equal(
@@ -1009,9 +1017,12 @@ test("the Team rules apply to a run's task only while Team is on, the run hasn't
 
   // A paused run is still a run. An ended one is not: the rules of 12 December decide its tasks again.
   s.runs.pause(run.id);
-  assert.ok(runTaskOf(s.db, "a"));
+  const third = edit(s.ws, "b", { title: "Task b, edited again" });
+  assert.deepEqual([approvedRunTaskOf(s.db, "a")?.approved, runTaskOf(s.db, "b")?.approved, approvedRunTaskOf(s.db, "b")], [true, false, null]);
   s.claims.setSettings(s.ids.P1, { team: "off" });
-  assert.equal(runTaskOf(s.db, "a"), null);
+  // Neither form answers now, for a task at its approved revision or not.
+  for (const id of ["a", "b"]) assert.deepEqual([runTaskOf(s.db, id), approvedRunTaskOf(s.db, id)], [null, null], id);
+  assert.ok(third.revision > b2.revision);
   assert.equal(
     code(() => s.runs.approveTask("a", edited.revision)),
     "run-ended",
@@ -1151,7 +1162,7 @@ test("a run's task that left the run's project is not one of its tasks: it can't
   // The owner transfers it to a project where Team is off.
   const moved = edit(s.ws, "a", { project: s.ids.P2 });
   assert.equal(moved.project, s.ids.P2);
-  assert.equal(runTaskOf(s.db, "a"), null);
+  assert.deepEqual([runTaskOf(s.db, "a"), approvedRunTaskOf(s.db, "a")], [null, null], "no restriction follows it either");
   assert.equal(
     code(() => s.runs.approveTask("a", moved.revision)),
     "task-moved",
@@ -1168,8 +1179,8 @@ test("a run's task that left the run's project is not one of its tasks: it can't
   // The read checks for itself: with storage's rule taken away and the link forced, it still answers null.
   s.db.exec("DROP TRIGGER team_run_tasks_approved");
   s.db.prepare("UPDATE team_run_tasks SET revision = ? WHERE task = 'a'").run(moved.revision);
-  assert.equal(runTaskOf(s.db, "a"), null);
-  assert.ok(runTaskOf(s.db, "b"), "the run's other task is untouched");
+  assert.deepEqual([runTaskOf(s.db, "a"), approvedRunTaskOf(s.db, "a")], [null, null]);
+  assert.ok(approvedRunTaskOf(s.db, "b"), "the run's other task is untouched");
 
   // Done in the other project, it doesn't complete this run.
   edit(s.ws, "a", { status: "done", evidence: [{ label: "check", ref: "npm run check" }] });
@@ -1193,11 +1204,11 @@ test("approving a run's task names the revision the owner reviewed, and an edit 
   );
   for (const revision of [undefined, null, "3", 1.5, 0, a.revision])
     assert.ok(["invalid", "stale-revision"].includes(code(() => s.runs.approveTask("a", revision)) ?? ""), `revision ${String(revision)}`);
-  assert.equal(runTaskOf(s.db, "a"), null);
+  assert.deepEqual([runTaskOf(s.db, "a")?.approved, approvedRunTaskOf(s.db, "a")], [false, null]);
   assert.deepEqual([s.runs.tasks(run.id)[0].revision, s.count("SELECT COUNT(*) AS n FROM team_run_events WHERE action = 'approve-task'")], [a.revision, 0]);
   // Naming what stands now approves it, once.
   assert.equal(s.runs.approveTask("a", unseen.revision).revision, unseen.revision);
-  assert.equal(runTaskOf(s.db, "a")?.task.revision, unseen.revision);
+  assert.equal(approvedRunTaskOf(s.db, "a")?.task.revision, unseen.revision);
   assert.deepEqual(s.runs.events(run.id).at(-1)!.detail, { task: "a", from: a.revision, to: unseen.revision });
 });
 
@@ -1738,8 +1749,8 @@ test("the owner names another reviewer or worker for a run's task: a changed or 
       ["set-agent", "owner"],
     ],
   );
-  // Neither changes the task, so the Team rules still apply at the approved revision.
-  assert.equal(runs.runTaskOf("a")?.task.revision, a.revision);
+  // Neither changes the task, so it is still at the approved revision.
+  assert.equal(runs.approvedRunTaskOf("a")?.task.revision, a.revision);
 
   // Refused: a name that isn't a session, a task that isn't a run's, one that left the project, an ended run.
   for (const bad of ["nobody", "", 7, undefined, "a:b:c"])
@@ -1801,11 +1812,12 @@ test("a run with tasks ends as completed when every one is done as one of its ta
 
   // Completing a task inside the run isn't an edit that takes it out of the Team rules: the run records the new revision.
   assert.deepEqual(complete("a"), { run: run.id, ended: false });
-  assert.equal(runTaskOf(s.db, "a")?.task.revision, s.ws.task("a")!.revision);
-  // A write that doesn't complete the task is an edit like any other: nothing is recorded, and the task is out.
+  assert.equal(approvedRunTaskOf(s.db, "a")?.task.revision, s.ws.task("a")!.revision);
+  // A write that doesn't complete the task is an edit like any other: nothing is recorded, and the engine does
+  // nothing for the task by itself.
   assert.equal(complete("c", { title: "c, edited" }), null);
-  assert.equal(runTaskOf(s.db, "c"), null);
-  assert.equal(complete("c"), null, "nor is a completion of a task the rules no longer apply to");
+  assert.deepEqual([runTaskOf(s.db, "c")?.approved, approvedRunTaskOf(s.db, "c")], [false, null]);
+  assert.equal(complete("c"), null, "nor is a completion from a revision the owner didn't approve");
   assert.equal(s.runs.tasks(run.id)[0].revision, tasks[0].revision);
   // Every task is done now, but one of them outside the run: the run isn't complete.
   assert.deepEqual(complete("b"), { run: run.id, ended: false });
@@ -1944,9 +1956,9 @@ test("the workbench routes: the owner starts, pauses, resumes, limits and stops 
     assert.deepEqual([stale.status, stale.body.code], [409, "stale-revision"]);
     const unnamed = await post({ action: "approve-task", task: "routed" });
     assert.deepEqual([unnamed.status, unnamed.body.code], [409, "invalid"]);
-    assert.equal(s.runs.runTaskOf("routed"), null);
+    assert.deepEqual([s.runs.runTaskOf("routed")?.approved, s.runs.approvedRunTaskOf("routed")], [false, null]);
     assert.equal((await post({ action: "approve-task", task: "routed", revision: unseen.revision })).body.result?.revision, unseen.revision);
-    assert.equal(s.runs.runTaskOf("routed")?.task.revision, unseen.revision);
+    assert.equal(s.runs.approvedRunTaskOf("routed")?.task.revision, unseen.revision);
     // Naming another reviewer or worker for the task.
     const reviewer = await post({ action: "set-reviewer", task: "routed", reviewer: "alpha:a2" });
     assert.deepEqual([reviewer.status, reviewer.body.result?.reviewer, typeof reviewer.body.result?.reviewCutoff], [200, "alpha:a2", "number"]);
