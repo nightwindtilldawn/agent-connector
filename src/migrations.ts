@@ -2117,15 +2117,17 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
   {
     version: 39,
     description:
-      "turn records (docs/adr/0007-team-coordination-loop.md): one row per turn of a session, saved at its start and closed with how it ended, so a restart no longer loses open turns, and the claims held during each. No prompt or reply text. Private columns: who closed it, when the runtime was first seen idle, the client's own turn id. Also the turn marks kept because their record couldn't be written when they were read, and when each session's log was last read to its end",
+      "turn records (docs/adr/0007-team-coordination-loop.md): one row per turn of a session, saved at its start and closed with how it ended, so a restart no longer loses open turns, and the claims held during each. No prompt or reply text. Private columns: who closed it, whether its end's time is the log's, when the runtime was first seen idle, the client's own turn id. Also the turn marks kept because their record couldn't be written when they were read, and when each session's log was last read to its end",
     up(db) {
       // A session has at most one open turn, and an ended turn never changes. A turn is named by the client's
       // own turn id where its log gives one (two such turns can begin at the same instant), otherwise by its
       // session and start, the pair turn_changes has. `changes`
       // says where the turn's turn_changes row stands; it alone is written after the end. A turn's claims are
       // rows of their own, as many as there were, and go when the turn's record goes.
+      // `end_timed` is 0 when the mark that ended the turn had no time: `ended_at` is when it was read.
       // turn_marks_kept: a mark read from a log whose record couldn't be written then, as the log gave it (phase,
-      // time, the client's turn id, the manner of an end), in the order read. The same mark read again is one row.
+      // time, the client's turn id, the manner of an end), in the order read. `timed` is 0 when the log gave no
+      // time, and `at` is then when it was read. The same mark read again is one row.
       // turn_logs_read: per session, when the engine last read its log to the log's true end with every mark recorded.
       db.exec(`
         CREATE TABLE turn_records (
@@ -2139,6 +2141,7 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
           changes TEXT NOT NULL DEFAULT 'none' CHECK (changes IN ('pending', 'recorded', 'none')),
           changes_id INTEGER,
           closed_by TEXT CHECK (closed_by IS NULL OR closed_by IN ('log', 'next-start', 'evidence')),
+          end_timed INTEGER NOT NULL DEFAULT 1 CHECK (end_timed IN (0, 1)),
           idle_at INTEGER,
           turn_id TEXT,
           CHECK ((ended IS NULL) = (ended_at IS NULL)),
@@ -2150,7 +2153,7 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
         CREATE UNIQUE INDEX turn_records_client_turn ON turn_records(session, turn_id) WHERE turn_id IS NOT NULL;
         CREATE INDEX turn_records_ended ON turn_records(ended_at);
         CREATE TRIGGER turn_records_final
-          BEFORE UPDATE OF session, started_at, ended, ended_at, closed_by, branch, commit_sha, idle_at, turn_id ON turn_records WHEN OLD.ended IS NOT NULL
+          BEFORE UPDATE OF session, started_at, ended, ended_at, closed_by, end_timed, branch, commit_sha, idle_at, turn_id ON turn_records WHEN OLD.ended IS NOT NULL
           BEGIN SELECT RAISE(ABORT, 'An ended turn never changes.'); END;
         CREATE TABLE turn_record_claims (
           turn INTEGER NOT NULL,
@@ -2165,6 +2168,7 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
           session TEXT NOT NULL,
           phase TEXT NOT NULL CHECK (phase IN ('start', 'end')),
           at INTEGER NOT NULL,
+          timed INTEGER NOT NULL DEFAULT 1 CHECK (timed IN (0, 1)),
           turn_id TEXT,
           ended TEXT CHECK (ended IS NULL OR (phase = 'end' AND ended IN ('finished', 'stopped', 'error', 'usage-limit')))
         );

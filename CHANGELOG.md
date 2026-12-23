@@ -43,12 +43,14 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   longer loses the turns that were open, and records how each one ended: finished, stopped, error, usage limit,
   interrupted or unknown. The agent's own log is read first, also after a restart. Claude Code, Codex, Grok and
   the DeepSeek Harness logs give the ending where they state it. A turn is marked interrupted only when its
-  session's process or thread is known to be gone, soon after that happens, and never on a timer. A turn mark
-  whose record can't be written is kept and applied later, so a failed write never turns a finished turn into
-  an interrupted one. A record holds no prompt or reply text, names every task claim the session held during
-  the turn and the branch and commit where they are known, says where the turn's file-change record stands,
-  and expires with it after 30 days. For each session the ledger also notes when its log was last read to its
-  end. Nothing shows these records yet. The ledger moves to version 39. See [Team](docs/team.md).
+  session's process or thread is known to be gone, soon after that happens, and never on a timer. A process
+  counts only for a turn that began while it was seen running. An end that names its turn ends that turn, also
+  when it comes late or has no time, and a record whose end has no time says so. A turn mark whose record can't
+  be written is kept and applied later, so a failed write never turns a finished turn into an interrupted one.
+  A record holds no prompt or reply text, names every task claim the session held during the turn and the
+  branch and commit where they are known, says where the turn's file-change record stands, and expires with it
+  after 30 days. For each session the ledger also notes when its log was last read to its end. Nothing shows
+  these records yet. The ledger moves to version 39. See [Team](docs/team.md).
   File-change records are measured as before, whatever the Team setting, but for the changes listed here.
   `test/turn-changes-base.test.ts` compares them, for every agent's log, with what the code before this change
   gave. `test/turn-rules.test.ts` holds the turn records and the file-change records to one set of rules over
@@ -689,6 +691,10 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 - A Codex chat that is archived and then restored shows again. Its log's place was read only from the log's
   first line, so Agent Connector went on looking for it in the archive and kept the chat hidden. The same is
   fixed for any agent's log that moves away and comes back.
+- When a session's log had a second copy that was read and then removed, the session went on pointing at the
+  removed file. It now takes its other log again.
+- Codex can write the abort of an earlier turn after the next one began. The session then showed as idle while it
+  worked. An end is now matched to its turn by id.
 - A turn's file changes are measured only once the read of the log that found the turn is stored. Before, a read
   that failed part way and was made again left one more file-change record of the same turn each time.
 - Opening Claude Code from New session could time out on a computer with many PowerShell modules. The launcher
