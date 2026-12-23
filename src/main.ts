@@ -142,7 +142,6 @@ const policy = new PolicyStore(config.dataDir);
 // transaction that allows a delivery. With no run and nothing paused, the limiter allows everything and writes nothing.
 const teamRuns = new TeamRuns(db, {
   settings: (project) => workClaims.settings(project),
-  projectOf: (workspace) => projectOf(workspace),
   onChange: () => engine.emit("change"),
 });
 const messenger = new Messenger(db, integrations, {

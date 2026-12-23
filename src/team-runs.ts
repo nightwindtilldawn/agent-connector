@@ -38,19 +38,28 @@ export const TURN_LIMIT_MAX = 1000;
  * from a role's name.
  */
 const LEADING_ACTIONS: readonly string[] = ["offer", "oversee", "propose"];
+/** A session as the working state names it: "<agent>:<session id>". */
+const SESSION_NAME = /^[\w-]{1,40}:[\w-]{1,128}$/;
 
 /** What a refused sender is told. The same words whichever project the recipient is in. */
 export const TEAM_REFUSALS = {
   pausedAll: "The owner paused deliveries that agents start. Nothing was sent. Try again after the owner resumes.",
   runPaused: "The owner paused the team run in the recipient's project. Nothing was sent. Try again after the owner resumes.",
   turnLimit: "The team run in the recipient's project has used its turn limit. Nothing was sent. The owner can raise the limit.",
+  unplaced: "The recipient's project couldn't be read just now, so the message couldn't be counted. Nothing was sent. Try again shortly.",
 } as const;
 
 export interface TeamRunsDeps {
   /** The project's settings as they stand now (src/working-claims.ts). */
   settings: (project: string) => { mode: AgentWriteMode; team: TeamMode };
-  /** The project a session's folder is placed in now, by id, or null: the same placement claims decide by. */
-  projectOf: (workspace: string | null) => string | null;
+  /**
+   * Inside the transaction in which the owner changed or cleared the reviewer a run's task names, after the new
+   * name and the review cutoff are recorded: what follows from it (milestone 5 ends the reviews the change ends).
+   * A throw undoes the change.
+   */
+  reviewerChanged?: (change: { run: string; task: string; from: string | null; to: string | null; cutoff: number }) => void;
+  /** The same for the session named to do the task: no cutoff moves. */
+  agentChanged?: (change: { run: string; task: string; from: string | null; to: string | null }) => void;
   /** Called after a committed change the owner's pages show. */
   onChange?: () => void;
   clock?: () => number;
@@ -78,6 +87,7 @@ interface RunTaskRow {
   revision: number;
   agent: string | null;
   reviewer: string | null;
+  review_cutoff: number | null;
   needs_owner: string;
 }
 
@@ -105,6 +115,7 @@ const taskOf = (r: RunTaskRow): TeamRunTask => ({
   revision: Number(r.revision),
   agent: r.agent,
   reviewer: r.reviewer,
+  reviewCutoff: r.review_cutoff === null ? null : Number(r.review_cutoff),
   needsOwner: (JSON.parse(r.needs_owner) as unknown[]).filter((x): x is NeedsOwnerReason => (NEEDS_OWNER_REASONS as readonly unknown[]).includes(x)),
 });
 
@@ -130,16 +141,20 @@ function runOf(db: Db, r: RunRow): TeamRun {
 }
 
 /**
- * A task's place in a run, only when the Team rules apply to it now: its project's Team setting isn't off, the run
- * hasn't ended, and the task is at the revision the owner approved. Null means the rules of 12 December decide.
- * A plain read, for a caller's own transaction.
+ * A task's place in a run, only when the Team rules apply to it now: the run hasn't ended, the task is still in the
+ * run's own project, that project's Team setting and agent claims aren't off, and the task is at the revision the
+ * owner approved. Null means the rules of 12 December decide. Every condition is read here, from the task and the
+ * run as they stand: the stored link alone decides nothing. A plain read, for a caller's own transaction.
+ *
+ * The answer carries what the reservation rules read, as of this one read: the sessions named to do the task and
+ * to review it, the approved revision, the review cutoff, and why the task needs the owner.
  */
 export function runTaskOf(db: Db, task: string): { run: TeamRun; task: TeamRunTask } | null {
   const row = db
     .prepare(
       `SELECT rt.* FROM team_run_tasks rt
          JOIN team_runs r ON r.id = rt.run AND r.state <> 'ended'
-         JOIN work_tasks t ON t.id = rt.task AND t.revision = rt.revision
+         JOIN work_tasks t ON t.id = rt.task AND t.revision = rt.revision AND json_extract(t.body, '$.project') IS r.project
          JOIN work_project_settings s ON s.project = r.project AND s.team <> 'off' AND s.mode <> 'off'
        WHERE rt.task = ?`,
     )
@@ -293,23 +308,85 @@ export class TeamRuns {
   }
 
   /**
-   * The owner approves one of a run's tasks as it now stands: the run records the task's current revision, so the
-   * Team rules apply to it again after an edit. It clears no mark that the task needs the owner.
+   * The owner approves one of a run's tasks as it now stands, naming the revision they read: the run records that
+   * revision, so the Team rules apply to the task again after an edit. An edit made since the owner read it is not
+   * approved unseen: a revision that isn't the task's current one is refused. So is a task that is no longer in the
+   * run's own project. It clears no mark that the task needs the owner. A run whose every task is then done ends.
    */
-  approveTask(task: unknown): TeamRunTask {
+  approveTask(task: unknown, revision: unknown): TeamRunTask {
     const at = this.clock();
     return this.tx(() => {
       const row = typeof task === "string" ? (this.db.prepare("SELECT * FROM team_run_tasks WHERE task = ?").get(task) as RunTaskRow | undefined) : undefined;
       if (!row) throw new ClaimError("unknown", "That task isn't part of a run.");
-      this.open(row.run);
-      const current = this.db.prepare("SELECT revision FROM work_tasks WHERE id = ?").get(row.task) as { revision: number } | undefined;
+      const run = this.open(row.run);
+      if (typeof revision !== "number" || !Number.isSafeInteger(revision) || revision < 1)
+        throw new ClaimError("invalid", "Name the revision of the task you reviewed.");
+      const current = this.db.prepare("SELECT revision, json_extract(body, '$.project') AS project FROM work_tasks WHERE id = ?").get(row.task) as
+        | { revision: number; project: string | null }
+        | undefined;
       if (!current) throw new ClaimError("unknown", "There's no such task.");
-      if (Number(current.revision) !== Number(row.revision)) {
-        this.db.prepare("UPDATE team_run_tasks SET revision = ? WHERE task = ?").run(Number(current.revision), row.task);
-        this.event(row.run, "approve-task", "owner", { task: row.task, from: Number(row.revision), to: Number(current.revision) }, at);
+      if (current.project !== run.project)
+        throw new ClaimError("task-moved", "That task is no longer in the run's project, so it isn't one of the run's tasks.");
+      if (Number(current.revision) !== revision)
+        throw new ClaimError("stale-revision", `The task changed since you opened it (revision ${Number(current.revision)}). Read it again, then approve it.`);
+      if (revision !== Number(row.revision)) {
+        this.db.prepare("UPDATE team_run_tasks SET revision = ? WHERE task = ?").run(revision, row.task);
+        this.event(row.run, "approve-task", "owner", { task: row.task, from: Number(row.revision), to: revision }, at);
+        this.endIfComplete(row.run, at);
       }
       return taskOf(this.db.prepare("SELECT * FROM team_run_tasks WHERE task = ?").get(row.task) as unknown as RunTaskRow);
     });
+  }
+
+  /**
+   * The owner names another session to review one of a run's tasks, or none. Changing or clearing the name starts
+   * the task's review over: the run's task records the time as its review cutoff in the same transaction, and the
+   * cutoff only moves forward. Naming the session it already names changes nothing. It ends no review and touches
+   * no verdict itself: `reviewerChanged` runs what follows inside this transaction. Joins a caller's transaction.
+   */
+  setReviewer(task: unknown, reviewer: unknown): TeamRunTask {
+    const at = this.clock();
+    return this.tx(() => {
+      const { row, to } = this.naming(task, reviewer);
+      if (to !== row.reviewer) {
+        const cutoff = row.review_cutoff === null ? at : Math.max(at, Number(row.review_cutoff) + 1);
+        this.db.prepare("UPDATE team_run_tasks SET reviewer = ?, review_cutoff = ? WHERE task = ?").run(to, cutoff, row.task);
+        this.event(row.run, "set-reviewer", "owner", { task: row.task, from: row.reviewer, to, cutoff }, at);
+        this.deps.reviewerChanged?.({ run: row.run, task: row.task, from: row.reviewer, to, cutoff });
+      }
+      return taskOf(this.db.prepare("SELECT * FROM team_run_tasks WHERE task = ?").get(row.task) as unknown as RunTaskRow);
+    });
+  }
+
+  /**
+   * The owner names another session to do one of a run's tasks, or none: with none the task is released, reserved
+   * for nobody. It ends no claim or offer itself: `agentChanged` runs what follows inside this transaction.
+   */
+  setAgent(task: unknown, agent: unknown): TeamRunTask {
+    const at = this.clock();
+    return this.tx(() => {
+      const { row, to } = this.naming(task, agent);
+      if (to !== row.agent) {
+        this.db.prepare("UPDATE team_run_tasks SET agent = ? WHERE task = ?").run(to, row.task);
+        this.event(row.run, "set-agent", "owner", { task: row.task, from: row.agent, to }, at);
+        this.deps.agentChanged?.({ run: row.run, task: row.task, from: row.agent, to });
+      }
+      return taskOf(this.db.prepare("SELECT * FROM team_run_tasks WHERE task = ?").get(row.task) as unknown as RunTaskRow);
+    });
+  }
+
+  /** A run's task the owner may rename a session for (its run not ended, still in the run's project), and the name. */
+  private naming(task: unknown, session: unknown): { row: RunTaskRow; to: string | null } {
+    const row = typeof task === "string" ? (this.db.prepare("SELECT * FROM team_run_tasks WHERE task = ?").get(task) as RunTaskRow | undefined) : undefined;
+    if (!row) throw new ClaimError("unknown", "That task isn't part of a run.");
+    const run = this.open(row.run);
+    if (session !== null && (typeof session !== "string" || !SESSION_NAME.test(session)))
+      throw new ClaimError("invalid", "Name a session as <agent>:<session id>, or none.");
+    const placed = this.db.prepare("SELECT json_extract(body, '$.project') AS project FROM work_tasks WHERE id = ?").get(row.task) as
+      | { project: string | null }
+      | undefined;
+    if (placed?.project !== run.project) throw new ClaimError("task-moved", "That task is no longer in the run's project, so it isn't one of the run's tasks.");
+    return { row, to: session };
   }
 
   // ---- told by the claims, inside their transaction (src/working-claims.ts) ----
@@ -339,19 +416,50 @@ export class TeamRuns {
 
   // ---- for the milestones that follow ----
 
-  /** Records one task of a run, at the revision the owner approved (milestone 4's approval, in its own transaction). */
+  /**
+   * Records one task of a run, at the revision the owner approved (milestone 4's approval, in its own transaction).
+   * Call it for the plan's tasks in the plan's order: each takes the next place, and `tasks` answers in that order.
+   */
   recordTask(
     run: string,
     task: { task: string; key: string; revision: number; agent?: string | null; reviewer?: string | null; needsOwner?: NeedsOwnerReason[] },
   ): void {
     this.db
-      .prepare("INSERT INTO team_run_tasks(task, run, key, revision, agent, reviewer, needs_owner, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
-      .run(task.task, run, task.key, task.revision, task.agent ?? null, task.reviewer ?? null, JSON.stringify(task.needsOwner ?? []), this.clock());
+      .prepare(
+        `INSERT INTO team_run_tasks(task, run, key, position, revision, agent, reviewer, needs_owner, created_at)
+         VALUES (?, ?, ?, (SELECT COUNT(*) FROM team_run_tasks WHERE run = ?), ?, ?, ?, ?, ?)`,
+      )
+      .run(task.task, run, task.key, run, task.revision, task.agent ?? null, task.reviewer ?? null, JSON.stringify(task.needsOwner ?? []), this.clock());
   }
 
-  /** A run's tasks, as recorded: every one, whether or not the Team rules apply to it now. */
+  /**
+   * A run's tasks as recorded, in the plan's order: every one, whether or not the Team rules apply to it now. Ask
+   * `runTaskOf` before deciding anything about one of them.
+   */
   tasks(run: string): TeamRunTask[] {
-    return (this.db.prepare("SELECT * FROM team_run_tasks WHERE run = ? ORDER BY created_at, key").all(run) as unknown as RunTaskRow[]).map(taskOf);
+    return (this.db.prepare("SELECT * FROM team_run_tasks WHERE run = ? ORDER BY position").all(run) as unknown as RunTaskRow[]).map(taskOf);
+  }
+
+  /**
+   * For the transaction that completes one of a run's tasks (milestone 5), after its write. Completing a task inside
+   * the run is not an edit that takes it out of the Team rules: the run records the revision the completion
+   * produced, and ends as completed when that was its last task. `from` is the task's revision before the write.
+   * Null, and nothing changes, unless the Team rules applied to the task at `from` and it is now done.
+   */
+  taskCompleted(task: string, from: number, at = this.clock()): { run: string; ended: boolean } | null {
+    if (!this.db.isTransaction) throw new Error("taskCompleted belongs inside the transaction that completes the task.");
+    const row = this.db
+      .prepare(
+        `SELECT rt.run, t.revision FROM team_run_tasks rt
+           JOIN team_runs r ON r.id = rt.run AND r.state <> 'ended'
+           JOIN work_tasks t ON t.id = rt.task AND json_extract(t.body, '$.project') IS r.project AND json_extract(t.body, '$.status') IS 'done'
+           JOIN work_project_settings s ON s.project = r.project AND s.team <> 'off' AND s.mode <> 'off'
+         WHERE rt.task = ? AND rt.revision = ?`,
+      )
+      .get(task, from) as { run: string; revision: number } | undefined;
+    if (!row) return null;
+    this.db.prepare("UPDATE team_run_tasks SET revision = ? WHERE task = ?").run(Number(row.revision), task);
+    return { run: row.run, ended: this.endIfComplete(row.run, at) };
   }
 
   /** runTaskOf, with this ledger. */
@@ -360,8 +468,10 @@ export class TeamRuns {
   }
 
   /**
-   * Ends a run as completed when it has tasks and every one is done. For the transaction that completes a task
-   * (milestone 5): it reads the tasks as they stand in that transaction. Returns whether it ended the run.
+   * Ends a run as completed when it has tasks and every one is done as one of the run's tasks: still in the run's
+   * own project, at the revision the run records. A task done some other way (the owner's own edit, or after it
+   * left the project) doesn't complete the run until the owner approves it as it stands, or stops the run. It reads
+   * the tasks as they stand in the caller's transaction. Returns whether it ended the run.
    */
   endIfComplete(run: string, at = this.clock()): boolean {
     return this.tx(() => {
@@ -369,10 +479,12 @@ export class TeamRuns {
       if (!r || r.state === "ended") return false;
       const counts = this.db
         .prepare(
-          `SELECT COUNT(*) AS n, SUM(CASE WHEN json_extract(t.body, '$.status') IS 'done' THEN 1 ELSE 0 END) AS done
+          `SELECT COUNT(*) AS n,
+                  SUM(CASE WHEN json_extract(t.body, '$.status') IS 'done' AND t.revision IS rt.revision
+                            AND json_extract(t.body, '$.project') IS ? THEN 1 ELSE 0 END) AS done
              FROM team_run_tasks rt LEFT JOIN work_tasks t ON t.id = rt.task WHERE rt.run = ?`,
         )
-        .get(run) as { n: number; done: number | null };
+        .get(r.project, run) as { n: number; done: number | null };
       if (!Number(counts.n) || Number(counts.done ?? 0) !== Number(counts.n)) return false;
       this.end(r.id, "completed", "engine", null, at);
       return true;
@@ -420,13 +532,16 @@ export class TeamRuns {
   /**
    * Inside the transaction that allows a delivery: reserves one turn of the run in the recipient's project, or
    * refuses. The owner's own messages are never counted or held. With nothing paused and no run that hasn't ended,
-   * nothing is read past two rows and nothing is written.
+   * nothing is read past two rows and nothing is written, wherever the recipient is.
    */
   private reserveTurn(request: DeliveryRequest): { ok: true } | LimitRefusal {
     if (request.from.kind === "user") return { ok: true };
     if (this.pausedAll().paused) return { ok: false, forNow: true, reason: TEAM_REFUSALS.pausedAll };
     if (!this.db.prepare("SELECT 1 FROM team_runs WHERE state <> 'ended' LIMIT 1").get()) return { ok: true };
-    const project = this.deps.projectOf(request.toWorkspace);
+    // The recipient's project is the one messaging's guards read for this decision, never a second lookup of the
+    // folder. When it couldn't be read, the delivery can't be counted, or known to be outside every run: it waits.
+    const project = request.toProject;
+    if (project === undefined) return { ok: false, forNow: true, reason: TEAM_REFUSALS.unplaced };
     const run = project ? (this.db.prepare("SELECT * FROM team_runs WHERE project = ? AND state <> 'ended'").get(project) as RunRow | undefined) : undefined;
     if (!run) return { ok: true };
     // The same message asked again (a repeated decision) holds the turn it already has.

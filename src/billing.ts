@@ -563,7 +563,12 @@ export class Billing {
             run<import("./messaging/integration.ts").DispatchResult>(
               session,
               "delivery",
-              (id) => delivery.dispatch(session, message, id ? { ...opts, billingId: id } : opts),
+              (id) => {
+                // Everything this guard waits for is over: the caller's last look comes now, right before the handoff.
+                const stopped = opts.lastLook?.();
+                if (stopped) return { state: "refused", reason: stopped };
+                return delivery.dispatch(session, message, id ? { ...opts, billingId: id } : opts);
+              },
               (reason) => ({ state: "refused", reason }),
             ),
         },
