@@ -1624,9 +1624,19 @@ export interface TeamPlan {
 
 /**
  * What a wake-up can be for. The first is for a run's leader when it needs a plan. The next three are for the worker
- * or the reviewer a task names. The last three are gathered for the leader.
+ * or the reviewer a task names. The last four are gathered for the leader. `task-stalled`: a Ready task of the run
+ * that nobody is acting on, because its offer or claim ended or nothing was ever offered.
  */
-export const WAKE_REASONS = ["plan-requested", "task-offered", "review-ready", "changes-requested", "task-blocked", "task-done", "plan-decided"] as const;
+export const WAKE_REASONS = [
+  "plan-requested",
+  "task-offered",
+  "review-ready",
+  "changes-requested",
+  "task-blocked",
+  "task-stalled",
+  "task-done",
+  "plan-decided",
+] as const;
 export type WakeReason = (typeof WAKE_REASONS)[number];
 
 /** One event a wake-up stands for, with the record it is about. Each is checked by itself before the send. */
