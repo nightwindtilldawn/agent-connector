@@ -71,7 +71,11 @@ const GROUPED: readonly WakeReason[] = ["task-blocked", "task-stalled", "task-do
 const TOOL = "list_tasks";
 const NO_TURN = "team-wakes:no-turn";
 
-/** Whether a cause still stands for this recipient now: the offer pending, the proposal reviewable, the plan needed. */
+/**
+ * Whether a cause still stands for this recipient now: the offer pending, the proposal reviewable, the plan needed. A
+ * wake-up is something the engine does by itself, so for a worker's or a reviewer's cause the owning module asks
+ * approvedRunTaskOf (src/team-runs.ts), never runTaskOf.
+ */
 export type Stands = (cause: WakeCause, recipient: string, run: TeamRun) => boolean;
 /**
  * Whether this very list_tasks answer showed its caller what the cause is about: the offer itself, the proposal
