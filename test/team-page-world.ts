@@ -10,7 +10,9 @@ import { PLAN_SCHEMA, type PlanProposal, type PlanTask } from "../src/api-types.
 import { openDb } from "../src/db.ts";
 import { Engine } from "../src/engine.ts";
 import { AgentAccess } from "../src/messaging/access.ts";
-import { Integrations } from "../src/messaging/integration.ts";
+import { offeredTool } from "../src/messaging/agent-api.ts";
+import { AgentTools } from "../src/messaging/agent-tools.ts";
+import { type AgentIntegration, Integrations } from "../src/messaging/integration.ts";
 import type { AgentSessionPrincipal, TrustLevel } from "../src/messaging/principal.ts";
 import { Projects } from "../src/messaging/projects.ts";
 import { Requests } from "../src/requests.ts";
@@ -19,7 +21,7 @@ import { startServer } from "../src/server.ts";
 import { TeamPlans } from "../src/team-plans.ts";
 import { TeamRuns } from "../src/team-runs.ts";
 import { WorkClaims } from "../src/working-claims.ts";
-import { workingStateTools } from "../src/working-claims-tools.ts";
+import { WORKING_STATE_TOOLS, workingStateTools } from "../src/working-claims-tools.ts";
 import { roleTemplates } from "../src/working-roles.ts";
 import { WorkingState } from "../src/working-state.ts";
 import { sessionStanding, Workstreams } from "../src/workstreams.ts";
@@ -84,7 +86,10 @@ export function teamWorld(dir: string, server: { port: number; webDir: string; w
   /** Sessions whose agent doesn't list them now, and whose log has gone quiet: they show as closed. */
   const closed = new Set<Player>();
 
-  const integrations = new Integrations().register({ id: "codex", name: "Codex" }).register({ id: "claude", name: "Claude Code" });
+  // Each agent declares the working-state tools, as the real integrations do: the plan's card reads that.
+  const declares = { identity: {} as AgentIntegration["identity"], tools: WORKING_STATE_TOOLS };
+  const integrations = new Integrations().register({ id: "codex", name: "Codex", ...declares }).register({ id: "claude", name: "Claude Code", ...declares });
+  const registry = new AgentTools();
   const access = new AgentAccess(db);
   const engine = new Engine(db, [claude]);
   const changed = () => engine.emit("change");
@@ -109,6 +114,7 @@ export function teamWorld(dir: string, server: { port: number; webDir: string; w
     sessionNow,
     delegate: (id, scope, at) => claims.delegateWithin(id, scope, at),
     review: () => claims.planReview(),
+    offered: (agent, tool) => offeredTool(registry, integrations.get(agent), integrations.get(agent), tool),
     onChange: changed,
   });
   const claims: WorkClaims = new WorkClaims(db, state, {
@@ -125,6 +131,7 @@ export function teamWorld(dir: string, server: { port: number; webDir: string; w
     onChange: changed,
   });
   const tools = new Map(workingStateTools(claims).map((t) => [t.name, t]));
+  for (const tool of tools.values()) registry.register(tool);
   const requests = new Requests();
   let n = 0;
   type Answer = Record<string, any>;

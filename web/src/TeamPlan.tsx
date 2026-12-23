@@ -138,9 +138,15 @@ function Decision({ data, send, control, outcome, card, startEdit }: Shared & { 
                     {why}
                   </FieldMessage>
                 ))}
+                {s.cannotTell.map((what) => (
+                  <FieldMessage key={what} tone="info">
+                    {what}
+                  </FieldMessage>
+                ))}
               </li>
             ))}
           </ul>
+          <CardHelp>{card.notKnown}</CardHelp>
         </CardSection>
       )}
       {card.notes.map((n) => (

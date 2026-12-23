@@ -186,6 +186,8 @@ export const claude: Agent = {
       // The client's own notice names the message it cut short (interruptedMessageId): the user stopped the turn
       // there, and no duration follows. A line the client marks as sent by someone (origin, promptSource) is a
       // prompt like any other. With neither, it can't be told from an older client's notice, so it is no mark.
+      // Its promptId is not passed on as the turn's id. It names a prompt: a turn that ended and one that follows can
+      // carry the same one, and prompts that arrive together have each their own and are answered in one turn.
       const notice = interrupted(v);
       if (notice && typeof v.interruptedMessageId === "string") sink.turn?.({ sessionId, phase: "end", at, ended: "stopped" });
       else if (!notice || v.origin !== undefined || v.promptSource !== undefined) {

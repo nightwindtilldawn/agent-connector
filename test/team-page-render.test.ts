@@ -41,10 +41,12 @@ test("the plan card shows every note, conflict and fact the engine gives, and ap
   assert.doesNotMatch(noted, /can't be approved as it is/);
   assert.ok(approve(noted) && !/disabled/.test(approve(noted).replace(/class="[^"]*"/, "")), "a note doesn't block approval");
 
-  const conflicts = ["workstream-name", "workstream-refused", "task-id", "tasks-refused", "a-later-code"].map((code) => ({
-    code,
-    message: `Refused by ${code}.`,
-  }));
+  const conflicts = ["workstream-name", "workstream-refused", "task-id", "tasks-refused", "project-replaced", "scope-unavailable", "a-later-code"].map(
+    (code) => ({
+      code,
+      message: `Refused by ${code}.`,
+    }),
+  );
   const refused = render({ notes: [], conflicts, approvable: false });
   assert.match(refused, /This revision can't be approved as it is/);
   for (const c of conflicts) assert.ok(refused.includes(c.message), c.code);
@@ -54,6 +56,11 @@ test("the plan card shows every note, conflict and fact the engine gives, and ap
   const [first] = data.card!.sessions;
   const said = "It can't review api: it works for claude:x, which is named to do it.";
   assert.ok(render({ sessions: [{ ...first, cannotActYet: [said] }] }).includes(said));
+  // So is what the engine couldn't tell, and what no card can know in advance is said once for them all.
+  const untold = "It is designated to review here. Whether it could use that from where it is now couldn't be checked.";
+  const open = render({ sessions: [{ ...first, cannotTell: [untold] }], notKnown: "Each call is checked again when it is made." });
+  assert.ok(open.includes(untold));
+  assert.equal(open.split("Each call is checked again when it is made.").length, 2);
 });
 
 test("Project details offers Team where the engine has it, says it only where it is on, and is otherwise as before", async () => {

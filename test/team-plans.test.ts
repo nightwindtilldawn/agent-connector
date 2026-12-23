@@ -12,19 +12,20 @@ import { PLAN_SCHEMA, type PlanProposal, type PlanTask, TEAM_LIMITS, WORKSTREAM_
 import { type Db, openDb } from "../src/db.ts";
 import { Engine } from "../src/engine.ts";
 import { AgentAccess } from "../src/messaging/access.ts";
-import { handleAgentApi, listedTools } from "../src/messaging/agent-api.ts";
+import { handleAgentApi, listedTools, offeredTool } from "../src/messaging/agent-api.ts";
 import { AgentTools } from "../src/messaging/agent-tools.ts";
 import { Grants } from "../src/messaging/grants.ts";
-import { Integrations } from "../src/messaging/integration.ts";
+import { type AgentIntegration, Integrations } from "../src/messaging/integration.ts";
+import { peerTools } from "../src/messaging/integrations/grok-peer-frames.ts";
 import type { AgentSessionPrincipal, TrustLevel } from "../src/messaging/principal.ts";
 import { Projects } from "../src/messaging/projects.ts";
 import { MIGRATIONS } from "../src/migrations.ts";
 import { Requests } from "../src/requests.ts";
 import { startServer } from "../src/server.ts";
 import { NO_PLAN_REQUEST, needsPlan, PLAN_KEY_LIMIT, PLAN_RECEIVED, type PlanCard, planProposal, planTaskId, TeamPlans } from "../src/team-plans.ts";
-import { runTaskOf, TeamRuns } from "../src/team-runs.ts";
+import { approvedRunTaskOf, TeamRuns } from "../src/team-runs.ts";
 import { type SessionNow, WorkClaims } from "../src/working-claims.ts";
-import { workingStateTools } from "../src/working-claims-tools.ts";
+import { WORKING_STATE_TOOLS, workingStateTools } from "../src/working-claims-tools.ts";
 import { ClaimError } from "../src/working-errors.ts";
 import { roleTemplate, roleTemplates } from "../src/working-roles.ts";
 import { TASK_LIMITS, WorkingState } from "../src/working-state.ts";
@@ -40,6 +41,8 @@ const folder = (name: string) => {
 };
 const P1 = folder("project-one");
 const P2 = folder("project-two");
+/** A folder of project one that strict placement may still refuse, as it does one it can't verify. */
+const P1_SUB = folder(join("project-one", "sub"));
 const PLANS = MIGRATIONS.find((m) => m.description.startsWith("Team: a run's plans"))!;
 /** The role a team run's leader is appointed with, and the one from before Team: both are the registry's. */
 const TEAM_LEADER = roleTemplates().find((r) => r.actions.includes("propose"))!.id;
@@ -78,6 +81,7 @@ const A2 = who("alpha", "a2", P1);
 const A3 = who("alpha", "a3", P2);
 const A4 = who("alpha", "a4", P1);
 const B2 = who("beta", "b2", P1);
+const G1 = who("gamma", "g1", P1);
 
 const task = (key: string, more: Partial<PlanTask> = {}): PlanTask => ({
   key,
@@ -123,13 +127,22 @@ function setup(opts: { db?: Db; team?: boolean; related?: (a: string, b: string)
   const ids = { P1: projectOf(P1)!, P2: projectOf(P2)! };
   assert.ok(ids.P1 && ids.P2 && ids.P1 !== ids.P2);
   const access = new AgentAccess(db);
-  const folders: Record<string, string> = { "alpha:a1": P1, "alpha:a2": P1, "alpha:a3": P2, "alpha:a4": P1, "beta:b2": P1 };
+  const folders: Record<string, string> = { "alpha:a1": P1, "alpha:a2": P1, "alpha:a3": P2, "alpha:a4": P1, "beta:b2": P1, "gamma:g1": P1 };
   const listing = new Map<string, SessionNow>();
   const sessionNow = async (p: AgentSessionPrincipal): Promise<SessionNow> => {
     const key = `${p.agent}:${p.sessionId}`;
     if (listing.has(key)) return listing.get(key) as SessionNow;
     return key in folders ? { workspace: folders[key] } : null;
   };
+  // What a test changes of the world: the project folder's identity, and the strict placement a scoped designation needs.
+  const world: { identity: string | null; strict: (workspace: string | null) => string | null } = { identity: IDENTITY, strict: projectOf };
+  // Each integration with the tools it declares, as the dispatcher reads them. gamma is a managed Grok session that
+  // was started to collaborate: its declared tools are that module's own list.
+  const integrations = new Integrations();
+  const identity = {} as AgentIntegration["identity"];
+  for (const id of ["alpha", "beta"]) integrations.register({ id, identity, tools: WORKING_STATE_TOOLS });
+  integrations.register({ id: "gamma", identity, tools: peerTools });
+  const registry = new AgentTools();
   const ws = new WorkingState(db);
   let now = 1_700_000_000_000;
   const clock = () => ++now;
@@ -145,6 +158,7 @@ function setup(opts: { db?: Db; team?: boolean; related?: (a: string, b: string)
     access: (principal, integration) => access.check(principal, integration).ok,
     sessionNow,
     review: () => claims.planReview(),
+    offered: (agent, tool) => offeredTool(registry, integrations.get(agent), integrations.get(agent), tool),
     delegate: (id, scope, at) => claims.delegateWithin(id, scope, at),
     onChange: () => {
       announced++;
@@ -155,8 +169,8 @@ function setup(opts: { db?: Db; team?: boolean; related?: (a: string, b: string)
     access,
     projectOf,
     sessionNow,
-    scopeIdentity: () => IDENTITY,
-    scopeProject: projectOf,
+    scopeIdentity: () => world.identity,
+    scopeProject: (workspace) => world.strict(workspace),
     contact: { check: () => "allow", hierarchy: () => "ok" },
     // The session hierarchy a review reads: nobody owns anybody, unless a test says otherwise.
     related: opts.related ?? (() => "none"),
@@ -165,6 +179,7 @@ function setup(opts: { db?: Db; team?: boolean; related?: (a: string, b: string)
     clock,
   });
   const tools = new Map(workingStateTools(claims).map((t) => [t.name, t]));
+  for (const tool of tools.values()) registry.register(tool);
   let n = 0;
   const keys = `s${++setups}-`;
   /** One call through a tool's own handler, as the relay's dispatcher makes it. */
@@ -236,6 +251,11 @@ function setup(opts: { db?: Db; team?: boolean; related?: (a: string, b: string)
     stream,
     written,
     waiting,
+    world,
+    projectOf,
+    tick: (ms: number) => {
+      now += ms;
+    },
     announced: () => announced,
   };
 }
@@ -507,7 +527,7 @@ test("Team off: propose_plan refuses with the fixed answer and list_tasks shows 
 });
 
 test("with Team off, every agent call is answered byte for byte as by an engine with no Team wiring, and no Team table is written", async () => {
-  const TEAM_TABLES = ["team_runs", "team_run_tasks", "team_run_events", "team_plans", "team_workstream_notes"];
+  const TEAM_TABLES = ["team_runs", "team_run_tasks", "team_run_events", "team_plans", "team_workstream_notes", "team_plan_calls", "team_sightings"];
   const through = async (wired: boolean) => {
     const s = setup({ team: wired });
     s.claims.setSettings(s.ids.P1, { mode: "ask", offers: "designated" });
@@ -552,6 +572,54 @@ test("with Team off, every agent call is answered byte for byte as by an engine 
     wired.team,
     TEAM_TABLES.map((name) => [name, 0]),
   );
+});
+
+test("propose_plan has a budget of its own: refused proposals never use up the writes the other task tools share, and with Team off in the caller's project they leave nothing behind", async () => {
+  const s = setup();
+  const { leader } = await s.started();
+  const one = (id: string, project: string) => ({ id, title: id, objective: `Do ${id}.`, acceptance: ["works"], project });
+  s.ws.create([one("a", s.ids.P1), one("b", s.ids.P1), one("c", s.ids.P2), one("d", s.ids.P2)]);
+  s.claims.setSettings(s.ids.P2, { mode: "allow", limits: { writesPerMinute: 2 } });
+  const records = () =>
+    JSON.stringify(
+      ["work_agent_writes", "work_agent_requests", "work_events", "work_claims", "audit_log", "team_plan_calls", "team_sightings"].map((name) =>
+        s.db.prepare(`SELECT * FROM ${name} ORDER BY 1`).all(),
+      ),
+    );
+  // Team is on in project one, so the tool is offered everywhere. In project two it is off: a3 holds a claim there.
+  assert.equal((await s.call(A3, "claim_task", { task: "c" })).state, "active");
+  const before = records();
+  for (let i = 0; i < 30; i++) assert.deepEqual(await s.propose(A3, plan(), { run: "r", designation: leader }), REFUSED);
+  // Not even its claim ends when the refused call came at a lower trust, as an unknown tool's call would end nothing.
+  assert.deepEqual(await s.propose({ ...A3, trust: "routing" }), REFUSED);
+  // Refused by the dispatcher, before the tool ran: the same.
+  for (const why of ["access", "identity"] as const)
+    s.tools.get("propose_plan")!.refused!({ principal: A3, integration: "alpha", idempotencyKey: `early-${why}`, args: {} }, why);
+  assert.deepEqual(await s.call(A3, "propose_plan", { plan: plan() }, "same-id"), REFUSED);
+  assert.equal(records(), before, "a refused proposal where Team is off records nothing");
+  // The one write left of the two a minute is still there, under the very id a proposal used.
+  assert.equal((await s.call(A3, "claim_task", { task: "d" }, "same-id")).state, "active");
+  assert.equal((await s.call(A3, "claim_task", { task: "d" })).code, "rate");
+
+  // Where Team is on, a loop of refused proposals is held to the same number a minute, counted on its own.
+  s.claims.setSettings(s.ids.P1, { limits: { writesPerMinute: 2 } });
+  s.tick(60_000);
+  assert.deepEqual([await s.propose(A2), await s.propose(A2)], [REFUSED, REFUSED]);
+  assert.equal((await s.propose(A2)).code, "rate");
+  s.tools.get("propose_plan")!.refused!({ principal: A2, integration: "alpha", idempotencyKey: "early", args: {} }, "access");
+  assert.equal((await s.call(A2, "claim_task", { task: "a" })).ok, true);
+  assert.equal((await s.call(A2, "claim_task", { task: "b" })).ok, true);
+  assert.equal((await s.call(A2, "claim_task", { task: "b" })).code, "rate");
+  // And the other way: a leader that used up its ordinary writes can still propose.
+  for (let i = 0; i < 3; i++) await s.call(A1, "claim_task", { task: "none" });
+  assert.equal((await s.call(A1, "claim_task", { task: "none" })).code, "rate");
+  assert.deepEqual(await s.propose(A1), { ok: true, state: "received" });
+  // A minute later there is room again, and housekeeping keeps no charge that no longer counts.
+  s.tick(60_000);
+  assert.deepEqual(await s.propose(A2), REFUSED);
+  s.tick(60_000);
+  s.claims.sweep();
+  assert.equal(s.count("SELECT count(*) AS n FROM team_plan_calls"), 0);
 });
 
 test("a new proposal replaces the leader's earlier undecided one; revision numbers are never reused", async () => {
@@ -846,7 +914,7 @@ test("approval creates exactly the tasks the owner was shown, with their depende
       ["store", id("store"), 1, null, null, []],
     ],
   );
-  for (const key of ["parse", "store", "report"]) assert.equal(runTaskOf(s.db, id(key))?.run.id, run.id);
+  for (const key of ["parse", "store", "report"]) assert.equal(approvedRunTaskOf(s.db, id(key))?.run.id, run.id);
   // Approving designates nobody, offers nothing and claims nothing.
   assert.equal(s.count("SELECT count(*) AS n FROM work_designations"), designations);
   assert.equal(s.count("SELECT count(*) AS n FROM work_offers"), 0);
@@ -1184,14 +1252,184 @@ test("a leader of one workstream plans for that workstream only, creates none, a
   for (const t of s.runs.tasks(run.id)) {
     assert.equal(t.revision, s.ws.task(t.task)!.revision);
     assert.equal(t.revision, 2);
-    assert.equal(runTaskOf(s.db, t.task)?.run.id, run.id);
+    assert.equal(approvedRunTaskOf(s.db, t.task)?.run.id, run.id);
   }
   // The leader's designation covers them: list_tasks names them under it.
   const designations = (await s.call(A2, "list_tasks")).designations as Array<{ id: string; applicableTasks?: string[] }>;
   assert.deepEqual(designations.find((d) => d.id === leader)?.applicableTasks?.sort(), Object.values(approved.tasks!).sort());
 });
 
+/** Project one led for one workstream by a2, with b2 its reviewer there, and the leader's plan waiting. */
+async function lane() {
+  const s = setup();
+  s.claims.setSettings(s.ids.P1, { mode: "ask", team: "ask" });
+  const id = s.stream(s.ids.P1, "Lane");
+  const leader = (await s.claims.designate(s.ids.P1, "alpha:a2", TEAM_LEADER, { scope: id, verify: () => IDENTITY })).designation;
+  const reviewer = (await s.claims.designate(s.ids.P1, "beta:b2", REVIEWER, { scope: id, verify: () => IDENTITY })).designation;
+  const run = s.runs.start(s.ids.P1, { goal: "Tidy the lane.", leader });
+  const proposal = plan({ workstream: { existing: id }, tasks: [task("parse", { agent: "alpha:a4", reviewer: "beta:b2" })] });
+  assert.deepEqual(await s.propose(A2, proposal), { ok: true, state: "received" });
+  return { s, id, leader, reviewer, run, proposal };
+}
+
+test("a plan for one workstream isn't approved once the project's folder isn't the one its leader was designated for: nothing is created", async () => {
+  for (const owned of [false, true]) {
+    const { s, run, proposal } = await lane();
+    // The owner's own revision is delegated the same way, so it is held to the same rule.
+    const waiting = owned ? s.plans.edit(s.waiting(run.id).id, 1, proposal) : s.waiting(run.id);
+    const refused = async (why: string, words: RegExp) => {
+      const before = s.written();
+      const card = await s.plans.card(waiting.id);
+      assert.deepEqual([card.conflicts.map((c) => c.code), card.approvable], [[why], false]);
+      assert.throws(
+        () => s.plans.approve(waiting.id, waiting.revision),
+        (error) => error instanceof ClaimError && words.test(error.message) && /Nothing was created/.test(error.message),
+      );
+      assert.equal(s.written(), before, "a refused approval writes nothing");
+    };
+    // Another folder stands where the project's was. No call has told the engine yet, so the leader still leads.
+    s.world.identity = "another-folder";
+    await refused("project-replaced", /folder was replaced/);
+    // It can't be read at all: nothing can be delegated until it can.
+    s.world.identity = null;
+    await refused("scope-unavailable", /can't verify this project's folder/);
+    // The folder the leader was designated for is there again: the same plan is approved, and its task can be worked on.
+    s.world.identity = IDENTITY;
+    assert.equal((await s.plans.card(waiting.id)).approvable, true);
+    const ids = s.plans.approve(waiting.id, waiting.revision).tasks!;
+    assert.equal((await s.call(A4, "claim_task", { task: ids.parse })).ok, true);
+  }
+  // Another folder between the delegation of one task and the next leaves nothing half done either.
+  const { s, id, run } = await lane();
+  await s.propose(A2, plan({ workstream: { existing: id }, tasks: [task("one"), task("two")] }));
+  const waiting = s.waiting(run.id);
+  let reads = 0;
+  Object.defineProperty(s.world, "identity", { get: () => (++reads > 2 ? "another-folder" : IDENTITY) });
+  const before = s.written();
+  assert.throws(() => s.plans.approve(waiting.id, waiting.revision), /folder was replaced/);
+  assert.equal(s.written(), before);
+  // A leader of the whole project is designated for no folder in particular: its plan is delegated nowhere.
+  const t = setup();
+  const whole = await t.started();
+  await t.propose(A1);
+  t.world.identity = "another-folder";
+  assert.equal(t.plans.approve(t.waiting(whole.run.id).id, 1).state, "approved");
+});
+
 // ---- the card ----
+
+test("the card asks the review's own check whether a named reviewer's designation can be used from where the session is", async () => {
+  const { s, id, reviewer, run } = await lane();
+  const fact = async () => (await s.plans.card(s.waiting(run.id).id)).sessions.find((f) => f.session === "beta:b2")!;
+  const own = async (principal: AgentSessionPrincipal) =>
+    ((await s.call(principal, "list_tasks")).designations as Array<{ id: string }>).map((d) => d.id).includes(reviewer);
+  let b2 = await fact();
+  assert.deepEqual([b2.reviewerDesignated, b2.cannotActYet], [true, []]);
+  assert.equal(await own(B2), true);
+  // It moved to a folder of the project that ordinary placement takes and strict placement doesn't. A designation for
+  // one workstream needs the strict one, so its own list_tasks shows none, and the card says so.
+  s.listing.set("beta:b2", { workspace: P1_SUB });
+  s.world.strict = (workspace) => (workspace === P1_SUB ? null : s.projectOf(workspace));
+  assert.equal(await own({ ...B2, workspace: P1_SUB }), false);
+  b2 = await fact();
+  assert.deepEqual([b2.inProject, b2.reviewerDesignated, b2.cannotActYet.length], [true, false, 1]);
+  assert.equal(b2.reviewRole, "not-usable");
+  assert.match(b2.cannotActYet[0], /designated to review here, but/);
+  // Its listing can't be read: the card says it can't tell, and doesn't call it usable.
+  s.listing.set("beta:b2", { unavailable: true });
+  b2 = await fact();
+  assert.deepEqual([b2.reviewRole, b2.reviewerDesignated], ["unknown", false]);
+  assert.ok(b2.cannotTell.some((why) => /designat/.test(why)));
+  // Back in the project's own folder, but the folder was replaced: the designation was made for the other one.
+  s.listing.delete("beta:b2");
+  s.world.identity = "another-folder";
+  assert.equal((await fact()).reviewRole, "not-usable");
+  s.world.identity = IDENTITY;
+  assert.equal((await fact()).reviewRole, "usable");
+  // One card reads each folder once, its strict placement and the project's identity: a second reading could differ,
+  // and one session's line would contradict another's or the conflicts beside it.
+  await s.propose(
+    A2,
+    plan({
+      workstream: { existing: id },
+      tasks: [task("parse", { agent: "alpha:a4", reviewer: "beta:b2" }), task("store", { agent: "beta:b2", reviewer: "alpha:a2" })],
+    }),
+  );
+  const reads = { identity: 0, strict: 0 };
+  const strict = s.world.strict;
+  s.world.strict = (workspace) => {
+    reads.strict++;
+    return strict(workspace);
+  };
+  const moving = { get: () => (reads.identity++ ? "another-folder" : IDENTITY), set: undefined, configurable: true };
+  Object.defineProperty(s.world, "identity", moving);
+  const once = await s.plans.card(s.waiting(run.id).id);
+  assert.deepEqual([reads.identity, reads.strict], [1, 1]);
+  assert.deepEqual([once.sessions.find((f) => f.session === "beta:b2")!.reviewRole, once.conflicts], ["usable", []]);
+  Object.defineProperty(s.world, "identity", { value: IDENTITY, writable: true, configurable: true });
+  // A designation to review the whole project doesn't cover one workstream's tasks.
+  await s.claims.designate(s.ids.P1, "alpha:a1", REVIEWER);
+  await s.propose(A2, plan({ workstream: { existing: id }, tasks: [task("parse", { agent: "alpha:a4", reviewer: "alpha:a1" })] }));
+  const a1 = (await s.plans.card(s.waiting(run.id).id)).sessions.find((f) => f.session === "alpha:a1")!;
+  assert.deepEqual([a1.reviewRole, a1.cannotActYet], ["none", ["It isn't designated to review here. Approving the plan designates nobody."]]);
+});
+
+test("the card says when a named session isn't offered the tool its part needs, from the declarations the dispatcher reads", async () => {
+  const s = setup();
+  const { run } = await s.started();
+  // gamma g1 is listed, in the project and has access, but a Grok session started to collaborate declares no task tool.
+  assert.ok(!(peerTools as readonly string[]).includes("claim_task") && !(peerTools as readonly string[]).includes("review_task"));
+  await s.claims.designate(s.ids.P1, "gamma:g1", REVIEWER);
+  await s.claims.designate(s.ids.P1, "beta:b2", REVIEWER);
+  await s.propose(A1, plan({ tasks: [task("parse", { agent: "gamma:g1", reviewer: "beta:b2" }), task("store", { agent: "alpha:a2", reviewer: "gamma:g1" })] }));
+  const card = await s.plans.card(s.waiting(run.id).id);
+  const facts = new Map(card.sessions.map((f) => [f.session, f]));
+  const g1 = facts.get("gamma:g1")!;
+  assert.deepEqual([g1.listed, g1.inProject, g1.accessRevoked], ["yes", true, false]);
+  assert.deepEqual(g1.cannotActYet, [
+    "It isn't offered claim_task, so it can't claim parse. Which tools a session has is set by how its agent connects.",
+    "It isn't offered review_task, so it can't review store. Which tools a session has is set by how its agent connects.",
+  ]);
+  assert.deepEqual([facts.get("alpha:a2")!.cannotActYet, facts.get("beta:b2")!.cannotActYet, card.approvable], [[], [], true]);
+  // An agent no integration serves is offered nothing.
+  await s.propose(A1, plan({ tasks: [task("parse", { agent: "delta:d1" })] }));
+  const unknown = (await s.plans.card(s.waiting(run.id).id)).sessions[0];
+  assert.ok(unknown.cannotActYet.some((why) => /claim_task/.test(why)));
+});
+
+test("the card says when a named worker is at a limit claim_task would refuse it for, in claim_task's own words", async () => {
+  const s = setup();
+  const { run } = await s.started();
+  const others = ["x1", "x2", "x3"].map((id) => ({ id, title: id, objective: "o", acceptance: ["a"], project: s.ids.P1 }));
+  s.ws.create(others);
+  await s.propose(A1, plan({ tasks: [task("parse", { agent: "alpha:a2" })] }));
+  const waiting = s.waiting(run.id);
+  const a2 = async () => (await s.plans.card(waiting.id)).sessions.find((f) => f.session === "alpha:a2")!;
+  // Never seen, and the owner approves each claim: nothing against it, and the card says what it can't know.
+  assert.deepEqual([(await a2()).cannotActYet, (await a2()).trust, (await a2()).cannotTell.length], [[], null, 1]);
+  // As many requests waiting for the owner as it may have.
+  s.claims.setSettings(s.ids.P1, { limits: { pendingRequestsPerSession: 1, claimsPerSession: 1 } });
+  const asked = await s.call(A2, "claim_task", { task: "x1" });
+  assert.equal(asked.state, "pending-approval");
+  const words = String((await s.call(A2, "claim_task", { task: "x2" })).refused);
+  assert.match(words, /claim requests waiting/);
+  assert.deepEqual((await a2()).cannotActYet, [`It couldn't claim a task now. claim_task would answer: ${words}`]);
+  // Under Allow a claim at corroborated trust makes no request, so that limit isn't in its way. Seen last at routing
+  // trust, it would be.
+  s.claims.setSettings(s.ids.P1, { mode: "allow" });
+  assert.deepEqual((await a2()).cannotActYet, []);
+  await s.call({ ...A2, trust: "routing" }, "list_tasks");
+  assert.equal((await a2()).cannotActYet.length, 1);
+  await s.call(A2, "list_tasks");
+  assert.deepEqual((await a2()).cannotActYet, []);
+  // As many claims as it may hold: the card's words are what the claim is refused with once the plan is approved.
+  assert.equal((await s.call(A2, "claim_task", { task: "x3" })).state, "active");
+  const held = await a2();
+  const id = s.plans.approve(waiting.id, 1).tasks!.parse;
+  const refused = await s.call(A2, "claim_task", { task: id });
+  assert.equal(refused.code, "session-cap");
+  assert.deepEqual(held.cannotActYet, [`It couldn't claim a task now. claim_task would answer: ${refused.refused}`]);
+});
 
 test("the card says which named sessions can't act yet, which are at routing trust, and whether a named reviewer's verdict would count", async () => {
   const s = setup();
@@ -1276,6 +1514,39 @@ test("the card reads a session's identity trust from its latest observation, whi
   // With the project counting routing-level verdicts, the same reading counts.
   s.claims.setSettings(s.ids.P1, { reviewTrust: "routing" });
   assert.deepEqual(await b2(), ["routing", true]);
+});
+
+test("the card's trust follows a session with no designation too: its last list_tasks counts, also one from before any plan named it", async () => {
+  const s = setup();
+  const { run } = await s.started();
+  const a2 = async () => {
+    const f = (await s.plans.card(s.waiting(run.id).id)).sessions.find((x) => x.session === "alpha:a2")!;
+    return { trust: f.trust, at: f.trustAt };
+  };
+  // A write at corroborated trust, then list_tasks at routing trust. Only then does a plan name the session.
+  await s.call(A2, "claim_task", { task: "none" });
+  await s.call({ ...A2, trust: "routing" }, "list_tasks");
+  await s.propose(A1, plan({ tasks: [task("parse", { agent: "alpha:a2" })] }));
+  const first = await a2();
+  assert.equal(first.trust, "routing");
+  // Each later call is the latest at once, whichever it is, and the time says how old the reading is.
+  await s.call(A2, "list_tasks");
+  const second = await a2();
+  assert.equal(second.trust, "corroborated");
+  assert.ok(second.at! > first.at!);
+  await s.call({ ...A2, trust: "routing" }, "claim_task", { task: "none" });
+  assert.equal((await a2()).trust, "routing");
+  await s.call(A2, "list_tasks");
+  assert.equal((await a2()).trust, "corroborated");
+  // One row for a session, however often it calls. Nothing is kept of a session in a project with Team off, and what
+  // was kept goes with housekeeping once it is old.
+  assert.equal(s.count("SELECT count(*) AS n FROM team_sightings WHERE session = 'alpha:a2'"), 1);
+  s.claims.setSettings(s.ids.P2, { mode: "ask" });
+  await s.call(A3, "list_tasks");
+  assert.equal(s.count("SELECT count(*) AS n FROM team_sightings WHERE session = 'alpha:a3'"), 0);
+  s.tick(91 * 24 * 60 * 60_000);
+  s.claims.sweep();
+  assert.equal(s.count("SELECT count(*) AS n FROM team_sightings"), 0);
 });
 
 test("the card holds each named reviewer to the review's own separation rule, and says what the review itself would refuse", async () => {

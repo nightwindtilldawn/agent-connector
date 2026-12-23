@@ -43,10 +43,17 @@ export interface PlanSessionFacts {
   inProject: boolean | null;
   accessRevoked: boolean;
   trust: "verified" | "corroborated" | "routing" | null;
+  /** When the engine last saw it at that trust. */
+  trustAt: number | null;
+  /** Its designation to review here: one it could use now, one it couldn't, one that couldn't be checked, or none. */
+  reviewRole: "usable" | "not-usable" | "unknown" | "none";
+  /** Whether `reviewRole` is usable. */
   reviewerDesignated: boolean;
   verdictWouldCount: boolean | null;
   /** Why it couldn't act on the plan yet, in the engine's words. */
   cannotActYet: string[];
+  /** What the engine couldn't tell of it that would matter, in its words. */
+  cannotTell: string[];
 }
 
 export interface PlanRemark {
@@ -66,6 +73,8 @@ export interface PlanCard {
   notes: PlanRemark[];
   conflicts: PlanRemark[];
   approvable: boolean;
+  /** What the engine can't know in advance of any session, in its words. */
+  notKnown: string;
 }
 
 /** GET /api/v1/working-state/plans?run=… */

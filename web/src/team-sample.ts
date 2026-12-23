@@ -305,9 +305,12 @@ const card: PlanCard = {
       inProject: true,
       accessRevoked: false,
       trust: "routing",
+      trustAt: AT - 600_000,
+      reviewRole: "none",
       reviewerDesignated: false,
       verdictWouldCount: false,
       cannotActYet: [],
+      cannotTell: [],
     },
     {
       session: DOCS,
@@ -317,14 +320,18 @@ const card: PlanCard = {
       inProject: true,
       accessRevoked: false,
       trust: "corroborated",
+      trustAt: AT - 600_000,
+      reviewRole: "usable",
       reviewerDesignated: true,
       verdictWouldCount: true,
       cannotActYet: [],
+      cannotTell: [],
     },
   ],
   notes: [],
   conflicts: [],
   approvable: true,
+  notKnown: "Each call is checked again when it is made. The card can't know that in advance.",
 };
 
 function base(): TeamPageData {

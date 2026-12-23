@@ -599,6 +599,13 @@ export const PLAN_STATE: Record<TeamPlanState, string> = {
   stale: "Its leader changed",
 };
 
+/** Its role to review in the plan's part of the project, by the check a review makes. Holding one isn't being able to use it. */
+const REVIEW_ROLE: Record<PlanSessionFacts["reviewRole"], string> = {
+  usable: "May review here",
+  "not-usable": "Has the role to review here, but can't use it now",
+  unknown: "Has the role to review here, and whether it can use it now isn't known",
+  none: "Hasn't the role to review here",
+};
 const TRUST: Record<NonNullable<PlanSessionFacts["trust"]>, string> = {
   verified: "Verified identity",
   corroborated: "Corroborated identity",
@@ -607,18 +614,18 @@ const TRUST: Record<NonNullable<PlanSessionFacts["trust"]>, string> = {
 
 /**
  * What the engine could read about one session a plan names, in words. Each line is what is known now, and a thing
- * that isn't known says so. `cannotActYet` comes beside these, in the engine's own words.
+ * that isn't known says so. `cannotActYet` and `cannotTell` come beside these, in the engine's own words.
  */
 export function sessionFacts(f: PlanSessionFacts): string[] {
   const lines = [
     { yes: "Listed by its agent", no: "Not listed by its agent now", unknown: "Whether its agent lists it isn't known" }[f.listed],
     f.inProject === null ? "Its project isn't known" : f.inProject ? "In this project" : "In another project",
-    f.trust === null ? "Identity not seen yet" : TRUST[f.trust],
+    f.trust === null ? "Identity not seen yet" : `${TRUST[f.trust]}${f.trustAt === null ? "" : `, last seen ${when(f.trustAt)}`}`,
   ];
   if (f.accessRevoked) lines.push("Access revoked");
   if (f.reviews.length)
     lines.push(
-      f.reviewerDesignated ? "May review here" : "Hasn't the role to review here",
+      REVIEW_ROLE[f.reviewRole] ?? "Whether it may review here isn't known",
       f.verdictWouldCount === null
         ? "Whether its verdict would count isn't known"
         : f.verdictWouldCount
@@ -633,5 +640,8 @@ export const approvalText = (data: TeamPageData): string =>
   `Approving creates every task above, or nothing, for exactly this revision. It gives nobody a role.${
     data.taskStates === null ? " This version offers no task by itself: you assign each one in Plan." : ""
   }`;
+
+/** A moment that may be on another day. */
+export const when = (at: number): string => new Date(at).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
 
 export const clock = (at: number): string => new Date(at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });

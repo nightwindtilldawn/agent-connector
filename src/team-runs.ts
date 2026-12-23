@@ -43,9 +43,9 @@ const LEADING_ACTION = "propose";
 const SESSION_NAME = /^[\w-]{1,40}:[\w-]{1,128}$/;
 
 /**
- * What leading a team run adds to offering, as actions a designation may or may not grant. A designation made before
- * Team grants none of them and still leads: the owner's page says what it lacks, and the owner appoints the session
- * again to give it the rest.
+ * What leading a team run adds to offering. A run started now is led only by a designation that grants proposing, and
+ * the Team leader role grants both. A ledger can hold a run whose leader was named before that was asked for: the
+ * owner's page says what it lacks, and the owner appoints the session again to give it the rest.
  */
 const TEAM_LEADING_ACTIONS: readonly string[] = ["oversee", "propose"];
 
@@ -148,28 +148,48 @@ function runOf(db: Db, r: RunRow): TeamRun {
   };
 }
 
+/** A task as one of a run's tasks, as one read found it. */
+export interface RunTask {
+  run: TeamRun;
+  /** What the run records of the task: the sessions named for it, the approved revision, the review cutoff, the owner's reasons. */
+  task: TeamRunTask;
+  /** Whether the task is now at the revision the owner approved (`task.revision`). False after an edit, until the owner approves the task as it stands. */
+  approved: boolean;
+}
+
 /**
- * A task's place in a run, only when the Team rules apply to it now: the run hasn't ended, the task is still in the
- * run's own project, that project's Team setting and agent claims aren't off, and the task is at the revision the
- * owner approved. Null means the rules of 12 December decide. Every condition is read here, from the task and the
- * run as they stand: the stored link alone decides nothing. A plain read, for a caller's own transaction.
+ * For a **restriction** (a task reserved for its named worker, a proposal reserved for its named reviewer): the task
+ * as one of a run's tasks, at any revision (docs/adr/0007-team-coordination-loop.md, "What changes, and only inside a
+ * run", conditions 1, 2 and 4). It answers while the run hasn't ended, the task is still in the run's own project,
+ * and that project's Team setting and agent claims aren't off. An edit doesn't lift a restriction, so an edited task
+ * is answered with `approved: false`. Null means the rules of 12 December decide.
  *
- * The answer carries what the reservation rules read, as of this one read: the sessions named to do the task and
- * to review it, the approved revision, the review cutoff, and why the task needs the owner.
+ * What the engine does by itself asks `approvedRunTaskOf` instead. Every condition is read here, from the task and
+ * the run as they stand: the stored link alone decides nothing. A plain read, for a caller's own transaction.
  */
-export function runTaskOf(db: Db, task: string): { run: TeamRun; task: TeamRunTask } | null {
+export function runTaskOf(db: Db, task: string): RunTask | null {
   const row = db
     .prepare(
-      `SELECT rt.* FROM team_run_tasks rt
+      `SELECT rt.*, t.revision AS current_revision FROM team_run_tasks rt
          JOIN team_runs r ON r.id = rt.run AND r.state <> 'ended'
-         JOIN work_tasks t ON t.id = rt.task AND t.revision = rt.revision AND json_extract(t.body, '$.project') IS r.project
+         JOIN work_tasks t ON t.id = rt.task AND json_extract(t.body, '$.project') IS r.project
          JOIN work_project_settings s ON s.project = r.project AND s.team <> 'off' AND s.mode <> 'off'
        WHERE rt.task = ?`,
     )
-    .get(task) as RunTaskRow | undefined;
+    .get(task) as (RunTaskRow & { current_revision: number }) | undefined;
   if (!row) return null;
   const run = db.prepare("SELECT * FROM team_runs WHERE id = ?").get(row.run) as unknown as RunRow;
-  return { run: runOf(db, run), task: taskOf(row) };
+  return { run: runOf(db, run), task: taskOf(row), approved: Number(row.current_revision) === Number(row.revision) };
+}
+
+/**
+ * For **what the engine does by itself** (an offer, a completion by the rule, a wake-up): the same answer, only when
+ * the task is also at the revision the owner approved (condition 3 as well). Null means the engine does nothing for
+ * the task by itself; it doesn't mean the task is free (`runTaskOf`).
+ */
+export function approvedRunTaskOf(db: Db, task: string): RunTask | null {
+  const found = runTaskOf(db, task);
+  return found?.approved ? found : null;
 }
 
 export class TeamRuns {
@@ -191,10 +211,10 @@ export class TeamRuns {
       id: "team",
       // A direct reply that waits for get_replies starts no turn: its requester's own running turn reads it. If it
       // goes natively later, `claim` reserves then.
-      reserve: (request) => (request.delivers ? this.admit(request) : { ok: true }),
-      claim: (request) => this.admit(request),
+      reserve: (request) => (request.delivers ? this.admit(request, () => request.toProject) : { ok: true }),
+      claim: (request) => this.admit(request, () => request.toProject),
       // The last look runs outside the messenger's transaction: its read and its reservation are one of its own.
-      recheck: (request) => this.tx(() => this.admit(request)),
+      recheck: (request) => this.tx(() => this.admit(request, () => request.projectNow())),
       settled: (message, outcome, now) => this.settleTurn(message, outcome, now),
     };
   }
@@ -463,8 +483,8 @@ export class TeamRuns {
   }
 
   /**
-   * A run's tasks as recorded, in the plan's order: every one, whether or not the Team rules apply to it now. Ask
-   * `runTaskOf` before deciding anything about one of them.
+   * A run's tasks as recorded, in the plan's order: every one, whether or not the Team rules apply to it now. Before
+   * deciding anything about one of them, ask `runTaskOf` (a restriction) or `approvedRunTaskOf` (an automatic action).
    */
   tasks(run: string): TeamRunTask[] {
     return (this.db.prepare("SELECT * FROM team_run_tasks WHERE run = ? ORDER BY position").all(run) as unknown as RunTaskRow[]).map(taskOf);
@@ -474,7 +494,8 @@ export class TeamRuns {
    * For the transaction that completes one of a run's tasks (milestone 5), after its write. Completing a task inside
    * the run is not an edit that takes it out of the Team rules: the run records the revision the completion
    * produced, and ends as completed when that was its last task. `from` is the task's revision before the write.
-   * Null, and nothing changes, unless the Team rules applied to the task at `from` and it is now done.
+   * Null, and nothing changes, unless `from` is the revision the owner approved and the task is now done: ending the
+   * run is something the engine does by itself, so `approvedRunTaskOf`'s conditions hold here too.
    */
   taskCompleted(task: string, from: number, at = this.clock()): { run: string; ended: boolean } | null {
     if (!this.db.isTransaction) throw new Error("taskCompleted belongs inside the transaction that completes the task.");
@@ -492,9 +513,14 @@ export class TeamRuns {
     return { run: row.run, ended: this.endIfComplete(row.run, at) };
   }
 
-  /** runTaskOf, with this ledger. */
-  runTaskOf(task: string) {
+  /** runTaskOf, with this ledger: for a restriction. */
+  runTaskOf(task: string): RunTask | null {
     return runTaskOf(this.db, task);
+  }
+
+  /** approvedRunTaskOf, with this ledger: for what the engine does by itself. */
+  approvedRunTaskOf(task: string): RunTask | null {
+    return approvedRunTaskOf(this.db, task);
   }
 
   /**
@@ -582,19 +608,21 @@ export class TeamRuns {
   /**
    * Decides one delivery by what stands now, and reserves its turn: asked inside the transaction that allows the
    * delivery, and again as the last look before its handoff. Both times it reads the same things, as they are then:
-   * Pause all, the run in the recipient's project that hasn't ended (whichever run that is now), its pause and its
-   * limit. So a run started, paused or replaced while a delivery waited is not bypassed: a delivery that holds no
-   * turn of the run that exists now reserves one, or is refused. The owner's own messages are never counted or held.
-   * With nothing paused and no run that hasn't ended, nothing is read past two rows and nothing is written,
-   * wherever the recipient is.
+   * Pause all, the recipient's project, the run there that hasn't ended (whichever run that is now), its pause and
+   * its limit. So a run started, paused or replaced while a delivery waited is not bypassed, nor is the run of a
+   * project the recipient came to be in meanwhile: a delivery that holds no turn of the run that exists now reserves
+   * one, or is refused. The owner's own messages are never counted or held. With nothing paused and no run that
+   * hasn't ended, nothing is read past two rows, nothing is placed and nothing is written, wherever the recipient is.
+   *
+   * `projectOf` answers for the decision with the project messaging's guards read for it, and for the last look with
+   * the project as it is then: never a lookup of this limiter's own.
    */
-  private admit(request: DeliveryRequest): { ok: true } | LimitRefusal {
+  private admit(request: Pick<DeliveryRequest, "messageId" | "from" | "now">, projectOf: () => string | null | undefined): { ok: true } | LimitRefusal {
     if (request.from.kind === "user") return { ok: true };
     if (this.pausedAll().paused) return { ok: false, forNow: true, reason: TEAM_REFUSALS.pausedAll };
     if (!this.db.prepare("SELECT 1 FROM team_runs WHERE state <> 'ended' LIMIT 1").get()) return { ok: true };
-    // The recipient's project is the one messaging's guards read for this decision, never a second lookup of the
-    // folder. When it couldn't be read, the delivery can't be counted, or known to be outside every run: it waits.
-    const project = request.toProject;
+    // When the project couldn't be read, the delivery can't be counted, or known to be outside every run: it waits.
+    const project = projectOf();
     if (project === undefined) return { ok: false, forNow: true, reason: TEAM_REFUSALS.unplaced };
     const run = project ? (this.db.prepare("SELECT * FROM team_runs WHERE project = ? AND state <> 'ended'").get(project) as RunRow | undefined) : undefined;
     if (!run) return { ok: true };
@@ -608,19 +636,24 @@ export class TeamRuns {
   }
 
   /**
-   * How an allowed handoff went, in the transaction that records it. Only a definite refusal gives the turn back;
-   * an uncertain one keeps it. Once settled a turn isn't settled again, so a repeated call changes nothing. A
-   * delivery that waited through a run's replacement holds a turn of each run, and each is settled the same way.
+   * How an allowed handoff went, in the transaction that records it. Only a definite refusal gives the turn back,
+   * whether the client refused the message at the handoff or after taking it; an uncertain outcome keeps it, for
+   * good. A turn given back stays so, and a repeated call changes nothing. A delivery that waited through a run's
+   * replacement holds a turn of each run, and each is settled the same way.
    */
   private settleTurn(message: string, outcome: "queued" | "refused" | "uncertain", now: number): void {
-    const state = outcome === "refused" ? "returned" : outcome === "queued" ? "used" : "uncertain";
-    this.db.prepare("UPDATE team_turns SET state = ?, settled_at = ? WHERE message = ? AND state = 'reserved'").run(state, now, message);
+    if (outcome === "refused")
+      this.db.prepare("UPDATE team_turns SET state = 'returned', settled_at = ? WHERE message = ? AND state IN ('reserved', 'used')").run(now, message);
+    else
+      this.db
+        .prepare("UPDATE team_turns SET state = ?, settled_at = ? WHERE message = ? AND state = 'reserved'")
+        .run(outcome === "queued" ? "used" : "uncertain", now, message);
   }
 
   /**
    * Settles turns whose handoff was recorded without the messenger telling (an engine that stopped between
    * reserving and recording, a message the follower settled later), from the journal's own state. It never gives a
-   * turn back: only the handoff itself knows a refusal was definite. Run at start and with housekeeping.
+   * turn back: a definite refusal does that in the transaction that records it. Run at start and with housekeeping.
    */
   reconcile(now = this.clock()): number {
     return this.tx(() => {

@@ -40,7 +40,7 @@ import { grokBotQuota } from "./agents/grok-bot.ts";
 import { deepseekQuota } from "./agents/deepseek-quota.ts";
 import { workbenchIntegrations } from "./messaging/integrations/index.ts";
 import { isUnavailable, toolAllowed, type AgentIntegration } from "./messaging/integration.ts";
-import { listedTools } from "./messaging/agent-api.ts";
+import { listedTools, offeredTool } from "./messaging/agent-api.ts";
 import { Readiness, readinessOf, readinessView, type ReadinessDeps, type ReadinessSubject } from "./messaging/readiness.ts";
 import { BindLimiter, GRANT_SWEEP_MS, Grants } from "./messaging/grants.ts";
 import { AgentAccess, type AccessSubject } from "./messaging/access.ts";
@@ -216,8 +216,10 @@ const teamPlans = new TeamPlans(db, {
   projectOf,
   access: (principal, integration) => access.check(principal, integration).ok,
   sessionNow,
-  // What the card says of a review comes from the review's own rules.
+  // What the card says of a named session comes from the checks its calls get: the claim's and the review's own rules,
+  // and the dispatcher's reading of the tools its agent's integration declares.
   review: () => workClaims.planReview(),
+  offered: (agent, tool) => offeredTool(tools, integrations.get(agent), integrations.get(agent), tool),
   delegate: (task, scope, at) => workClaims.delegateWithin(task, scope, at),
   onChange: () => engine.emit("change"),
 });
@@ -449,7 +451,9 @@ function begin() {
     report: (error) => logOnce("turns:record", "[turns] couldn't record a turn mark: kept, and tried again", error),
   });
   const turnChanges = new TurnChanges(db, engine, config.dataDir);
-  const reconcileTurns = followTurns(engine, turnRecords, turnChanges);
+  const reconcileTurns = followTurns(engine, turnRecords, turnChanges, (error) =>
+    logOnce("turns:measure", "[changes] couldn't take a turn mark: it is given again", error),
+  );
   setInterval(() => void reconcileTurns().catch((error) => logOnce("turns:reconcile", "[turns] couldn't check the open turns", error)), 20_000).unref();
 
   const t0 = Date.now();

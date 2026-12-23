@@ -38,6 +38,7 @@ import {
   troubledTurns,
   updateText,
   wakeFor,
+  when,
 } from "../web/src/team-view.ts";
 
 const read = (path: string) => readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
@@ -365,25 +366,40 @@ test("a plan's card says whom it names, what is known of them, and only what app
     inProject: true,
     accessRevoked: false,
     trust: "routing",
+    trustAt: 1_000,
+    reviewRole: "none",
     reviewerDesignated: false,
     verdictWouldCount: false,
     cannotActYet: [],
+    cannotTell: [],
   };
-  assert.deepEqual(sessionFacts(base), ["Listed by its agent", "In this project", "Identity by session id only"]);
+  assert.deepEqual(sessionFacts(base), ["Listed by its agent", "In this project", `Identity by session id only, last seen ${when(1_000)}`]);
   // Reviewing is spoken of only for a session the plan names to review.
-  assert.deepEqual(sessionFacts({ ...base, reviews: ["y"], trust: "corroborated", reviewerDesignated: true, verdictWouldCount: true }).slice(3), [
-    "May review here",
-    "Its verdict would count",
-  ]);
+  // Its role to review is one of four, by the check a review makes: holding a role isn't being able to use it.
+  const role = (reviewRole: PlanSessionFacts["reviewRole"]) =>
+    sessionFacts({ ...base, reviews: ["y"], trust: "corroborated", reviewRole, reviewerDesignated: reviewRole === "usable", verdictWouldCount: true }).slice(3);
+  assert.deepEqual(
+    (["usable", "not-usable", "unknown", "none"] as const).map((r) => role(r)[0]),
+    [
+      "May review here",
+      "Has the role to review here, but can't use it now",
+      "Has the role to review here, and whether it can use it now isn't known",
+      "Hasn't the role to review here",
+    ],
+  );
+  assert.equal(role("usable")[1], "Its verdict would count");
   // What isn't known is said to be unknown, never left out.
-  assert.deepEqual(sessionFacts({ ...base, listed: "unknown", inProject: null, trust: null, accessRevoked: true, reviews: ["y"], verdictWouldCount: null }), [
-    "Whether its agent lists it isn't known",
-    "Its project isn't known",
-    "Identity not seen yet",
-    "Access revoked",
-    "Hasn't the role to review here",
-    "Whether its verdict would count isn't known",
-  ]);
+  assert.deepEqual(
+    sessionFacts({ ...base, listed: "unknown", inProject: null, trust: null, trustAt: null, accessRevoked: true, reviews: ["y"], verdictWouldCount: null }),
+    [
+      "Whether its agent lists it isn't known",
+      "Its project isn't known",
+      "Identity not seen yet",
+      "Access revoked",
+      "Hasn't the role to review here",
+      "Whether its verdict would count isn't known",
+    ],
+  );
   assert.doesNotMatch(approvalText(data), /This version offers no task/);
   assert.match(approvalText({ ...data, taskStates: null }), /This version offers no task by itself: you assign each one in Plan/);
 });
