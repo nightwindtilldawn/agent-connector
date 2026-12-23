@@ -1,14 +1,23 @@
 // The rules the turn records and the file-change tracker keep between them (src/turn-records.ts, at its top), held
-// to over generated histories. Each history is a few turns of one session as they really happened, written as its
-// agent writes its log, and read by the engine as main.ts runs it. What happened is known, so what must be recorded
-// and measured is known, whatever happens on the way:
+// to over generated histories. Each history is a few turns of one session as they really happen, one thing after
+// another: the agent writes its log as they do, and the engine reads it as main.ts runs it. What the records and the
+// measurements say is held against what really happened and when (Turn, World), after every step of the engine's:
 //
-// - marks repeated, reordered within a read, split between reads, a line half written when it is read;
+// - what they say is true: a turn said to be finished is finished, and one said to be interrupted was cut off; it
+//   ended by the time given; and one whose files are said to be measured was running at its first snapshot;
+// - where the log tells how a turn ended, that is what the record says. Only where it can't be told, for a reason
+//   named here (toldApart), the record may say `unknown`, and nothing else that isn't so;
+// - whether a turn is open, as the messenger and the session list ask it of the log itself, is answered alike.
+//
+// On the way there are:
+// - marks written again, split between reads, a line half written when it is read;
 // - the client's own turn names there, missing, or used again;
+// - the computer's clock set back and forward at any point;
 // - the session's folder changing from turn to turn;
 // - the agent dying at any point, and going on later, with what its client leaves behind of the process: a registry
 //   that still names a dead one, or never named the one that runs now, looked at by the engine or not;
-// - an end written after the next turn began, and an end with no time;
+// - ends written after the next turn began, with the time they are written or their own, and ends with no time;
+// - snapshots that take a while;
 // - a second copy of the log that appears, and is gone again;
 // - a read undone at any point, at its start or at its last write;
 // - a line too long to hold at any point, one that can still be read and one that can't;
@@ -38,9 +47,9 @@ process.env.DSH_HOME = join(root, "dsh");
 const { openDb } = await import("../src/db.ts");
 const { Engine } = await import("../src/engine.ts");
 const { claude } = await import("../src/agents/claude.ts");
-const { codex } = await import("../src/agents/codex.ts");
-const { grok } = await import("../src/agents/grok.ts");
-const { deepseek } = await import("../src/agents/deepseek.ts");
+const { codex, codexTurnOpen } = await import("../src/agents/codex.ts");
+const { grok, grokTurnOpen } = await import("../src/agents/grok.ts");
+const { deepseek, deepseekTurnOpen } = await import("../src/agents/deepseek.ts");
 const { TurnChanges } = await import("../src/turn-changes.ts");
 const { WorkspaceSnapshots } = await import("../src/workspace-snapshots.ts");
 const { TurnRecords, followTurns, readThrough } = await import("../src/turn-records.ts");
@@ -157,82 +166,103 @@ function formats(id: string, home: string): Record<string, Format> {
   };
 }
 
-// --- What happened -------------------------------------------------------------------------------------------------
+// --- What happens --------------------------------------------------------------------------------------------------
 
-/** A line of the log, and what it says. `unread`: it is too long to be read at all. */
-interface Said {
-  at: number;
-  /** What the line is, in a word, for a failure to tell. */
+/** The time there really is, and the time the computer's clock shows, which is set back and forward. */
+class World {
+  /** Milliseconds that have passed. */
+  r = 1000;
+  private order = 0;
+  private readonly settings = [{ from: 0, by: 0 }];
+
+  now = () => T + this.shows();
+  ticks = () => this.r;
+  /** What the clock shows, in milliseconds after T. */
+  shows() {
+    return this.r + this.settings.at(-1)!.by;
+  }
+  wait(ms: number) {
+    this.r += ms;
+  }
+  set(by: number) {
+    this.settings.push({ from: this.r, by: this.settings.at(-1)!.by + by });
+  }
+  /** Something happens: when, and as the how manieth. */
+  moment() {
+    return { r: this.r, order: ++this.order };
+  }
+  /** How often the clock was set, and when last. */
+  get sets() {
+    return this.settings.length - 1;
+  }
+  get lastSet() {
+    return this.settings.at(-1)!.from;
+  }
+  /** Whether the clock showed this time at some moment from `from` on. */
+  showed(time: number, from: number) {
+    return this.settings.some((s, n) => {
+      const r = time - s.by;
+      return r >= Math.max(s.from, from) && r <= (this.settings[n + 1]?.from ?? this.r);
+    });
+  }
+  /** The latest time it showed between two moments. */
+  latest(from: number, to: number) {
+    return Math.max(
+      ...this.settings
+        .map((s, n) => ({ a: Math.max(s.from, from), b: Math.min(this.settings[n + 1]?.from ?? to, to), by: s.by }))
+        .filter((s) => s.a <= s.b)
+        .map((s) => s.b + s.by),
+    );
+  }
+}
+type Moment = ReturnType<World["moment"]>;
+
+/** A line of the log. */
+interface Line {
+  /** What it is, in a word, for a failure to tell. */
   what: string;
   text: string;
+  phase?: "start" | "end";
+  /** The turn it is of, and the name it gives it. */
+  turn?: Turn;
+  name?: string;
+  /** The time it gives. */
+  stamp?: number;
+  /** It is too long to be read at all. */
   unread?: true;
-  /** It has no time of its own. */
-  untimed?: true;
-  /** The turn whose start it is, or a part of it. */
-  starts?: Turn;
-  /** The turn that begins with it, and the one that ends with it. */
-  begins?: Turn;
-  ends?: Turn;
+  /** It is an earlier line, written again. */
+  again?: true;
+  /** The read that took it in, by its number. */
+  readIn?: number;
 }
-/** A turn as it really was, and how it must be recorded. */
+/** A turn as it really is. */
 interface Turn {
-  start: number;
+  name: string;
   cwd: string;
-  /** When and how it ended. Null while it is still open when the history ends. */
-  end: number | null;
-  ended: "finished" | "interrupted" | "unknown" | null;
-  /** The next turn the log tells of. */
-  next?: Turn;
-  /** Its end has no time in the log: `end` is the latest it can have been. */
-  untimed?: true;
-  /** The next turn began in the same instant, and that is all that ended this one. */
-  instant?: true;
-  /** Its files can't be measured: an engine that never saw it begin, or was gone before it ended. */
-  unmeasured?: true;
-  /** When the engine that measures it began, and first looked at its folder. */
-  looked?: { since: number; at: number };
+  began: Moment;
+  /** When it ended, and how: as its log says it, or cut off with its process, or in a way nobody writes down. */
+  ended?: Moment;
+  how?: "finished" | "cut off" | "silent";
+  /** The line that tells of its start, if that can be read, and the one that tells of its end. */
+  start?: Line;
+  end?: Line;
+  /** How often the clock had been set when it began. */
+  sets: number;
+  /** The next line was half written when its start was read. */
+  cut?: true;
+  /** The engine run that read its start, and whether it saw the turn's process running, and that after its first snapshot. */
+  run?: number;
+  seen?: { run: number; measured: boolean };
   /** Its record or its measurement met a ledger that couldn't be written: its record may name no row. */
   unlinked?: true;
-}
-/** What the test does next: more of the log is written and read, or the agent dies. */
-type Step =
-  | {
-      do: "read";
-      lines: string[];
-      text: string;
-      at: number;
-      said: Said[];
-      passes: boolean;
-      undo?: "at a mark" | "at the end";
-      unwritable?: true;
-      /** The engine was down while these lines were written, and for this long after. */
-      down?: number;
-      /** The engine looks at the open turns twice, while the agent runs. */
-      look: boolean;
-      settle: boolean;
-    }
-  /** The agent runs, in a process its client names or not. */
-  | { do: "open"; at: number; listed: boolean }
-  /** `tidy`: what named its process is gone with it. */
-  | { do: "die"; turn?: Turn; tidy: boolean }
-  | { do: "copy" }
-  | { do: "uncopy" }
-  | { do: "restart" };
-interface History {
-  format: Format;
-  /**
-   * Its lines stand out of order or twice, and carry no name that is one turn's alone: what the client says of its
-   * open turn, by its own log, can be of another. (With such names that is so only after an older turn's start.)
-   */
-  doubtful: boolean;
-  turns: Turn[];
-  steps: Step[];
+  /** Its files can't be compared: an engine that measured it stopped before it ended. */
+  left?: true;
 }
 
 /** What a history has in it. One thing at a time, or several at once. */
 const FEATURES = [
   "repeats",
-  "reorder",
+  "clock",
   "split",
   "deaths",
   "processes",
@@ -241,6 +271,7 @@ const FEATURES = [
   "long lines",
   "unreadable lines",
   "untimed",
+  "slow snapshots",
   "copies",
   "unwritable",
   "restarts",
@@ -257,188 +288,90 @@ const unreadable = (v: Record<string, any>) => ({ ...v, rows: Array(CHUNK).fill(
 /** A session id made of the history's name: Codex and Grok only take ids of this form. */
 const idOf = (name: string) => `0190aaaa-0000-7000-8000-${createHash("sha256").update(name).digest("hex").slice(0, 12)}`;
 
-function history(name: string, r: Random, kind: string, features: Set<Feature>): History {
-  const id = idOf(name);
-  const home = r.pick(FOLDERS);
-  const format = formats(id, home)[kind];
-  const named = format.names !== "none";
-  const has = (f: Feature, chance: number) => features.has(f) && r.chance(chance);
-  const turns: Turn[] = [];
-  /** Lines in the order they were written, in stretches the agent didn't die in. */
-  const lives: Array<{ said: Said[]; died?: Turn | true }> = [{ said: [] }];
-  const say = (what: "start" | "end" | "other", at: number, turn: string, cwd: string, unread = false, of: Pick<Said, "begins" | "ends" | "starts"> = {}) => {
-    const line = what === "other" ? format.other(at, cwd) : format[what](at, turn, cwd);
-    // An end that names its turn needs no time to say which it ends. (No reader could place one that names none.)
-    const untimed = what === "end" && named && !unread && has("untimed", 0.6);
-    if (untimed) for (const time of ["timestamp", "time"]) delete line[time];
-    if (untimed && of.ends) of.ends.untimed = true;
-    const size = unread ? "unreadable " : has("long lines", 0.25) ? "long " : "";
-    const text = lineOf(unread ? unreadable(line) : size ? long(r, line) : line);
-    const which = what === "other" || !named ? "" : ` ${turn}`;
-    lives.at(-1)!.said.push({
-      at,
-      what: `${size}${what} ${untimed ? "?" : at}${which}${format.folders ? ` in ${basename(cwd)}` : ""}`,
-      text,
-      ...(untimed && { untimed }),
-      ...(unread && { unread: true }),
-      ...of,
-    });
-  };
+// --- What the log can tell -----------------------------------------------------------------------------------------
 
-  // The turns, one after another. Each ends as its log says, or some other way.
-  let at = 1000;
-  let number = 0;
-  const count = r.int(2, 5);
-  /** An end that is written only after the next turn began: the client's name says whose it is. */
-  let late: string | undefined;
-  for (let n = 0; n < count; n++) {
-    const last = turns.at(-1);
-    const cwd = format.folders ? r.pick(FOLDERS) : home;
-    // The Harness counts its turns up, and starts again lower when a session is taken back to an earlier one.
-    // (Not where nothing could tell the two of one number apart: the first one's end still to be written, or its
-    // start less than two seconds before, or ends that only a number tells of.)
-    const apart = (last === undefined || at - last.start >= 2000) && !features.has("untimed");
-    number = number > 0 && !late && apart && r.chance(0.25) ? r.int(1, number) : number + 1;
-    const turnName = format.names === "number" ? String(number) : `turn-${n}`;
-    // Its start can't be read: the log doesn't tell of this turn. Only after one that ended, so nothing is unclear.
-    // (What became of a turn whose process died may be unclear, where its client can leave that process unnamed.)
-    const unclear = format.leaves && lives.length > 1 && !lives.at(-1)!.said.length;
-    const untold = last?.ended !== null && !late && !unclear && has("unreadable lines", 0.15);
-    const turn: Turn = { start: at, cwd, end: null, ended: null };
-    // One the log said nothing more of is over by the time the next begins.
-    if (last?.ended === null) Object.assign(last, { end: at, ended: "unknown", ...(last.start === at && { instant: true }) });
-    say("start", at, turnName, cwd, untold, untold ? {} : { begins: turn, starts: turn, ends: last });
-    if (!untold) {
-      if (last) last.next = turn;
-      turns.push(turn);
-    }
-    const overlapped = late !== undefined;
-    if (late) {
-      at += r.int(1, 400);
-      say("end", at, late, cwd); // too late: that turn was over when this one began
-      late = undefined;
-    } else if (!untold && r.chance(0.3)) {
-      // The prompt in several parts. Codex names each task once: there it is the same line again.
-      const part = format.names === "id" ? at : at + r.int(0, 1500);
-      say("start", part, turnName, cwd, false, { starts: turn });
-      at = part;
-    }
-    at += r.int(2100, 9000);
-    for (let k = r.int(0, 2); k > 0; k--) {
-      say("other", at, turnName, cwd, has("unreadable lines", 0.2));
-      at += r.int(1, 3000);
-    }
-    const final = n === count - 1;
-    if (has("deaths", 0.35) || (overlapped && has("late ends", 0.5))) {
-      // The agent dies here: what it did is in the log, and that it died is not.
-      if (!untold) turn.ended = "interrupted";
-      lives.at(-1)!.died = untold ? true : turn;
-      lives.push({ said: [] });
-      at += r.pick([30_000, 60_000]);
-      continue;
-    }
-    const how = r.pick([
-      "ends",
-      "ends",
-      "ends",
-      ...(named && !final ? ([...Array(features.has("late ends") ? 4 : 1).fill("late" as const), "close"] as const) : []),
-      "nothing",
-    ] as const);
-    if (untold) {
-      if (how === "ends") say("end", at, turnName, cwd);
-      at += r.int(2100, 5000);
-    } else if (how === "ends") {
-      const lost = has("unreadable lines", 0.3);
-      say("end", at, turnName, cwd, lost, lost ? {} : { ends: turn });
-      if (!lost) Object.assign(turn, { end: at, ended: "finished" });
-      at += lost ? r.int(2100, 5000) : r.pick([0, 1, r.int(2, 60_000)]);
-    } else if (how === "late") {
-      late = turnName;
-      at += r.int(1, 5000);
-    } else if (how === "close") {
-      // The next one begins within two seconds of this one's start, or in the same instant: only the names tell.
-      // Nothing else is said in between.
-      const said = lives.at(-1)!.said;
-      while (said.at(-1)!.at > turn.start) said.pop();
-      at = turn.start + r.pick([0, r.int(1, 1900)]);
-    } else at += r.int(2100, 9000);
-  }
+/**
+ * Whether a reader of the log can know that the turn's end line is its end, and not something else that would look
+ * the same. A name that is one turn's alone always says it. Otherwise the line must be the turn's by its place and
+ * its time, with no other story to it:
+ */
+function toldApart(log: Line[], turn: Turn, names: Format["names"]): boolean {
+  if (names === "id") return true;
+  const { end } = turn;
+  const at = log.indexOf(end!);
+  const from = log.indexOf(turn.start!);
+  const before = log.slice(0, at);
+  // The next turn's start stands before it: with no name, it looks like that one's end.
+  if (names === "none" && before.slice(from + 1).some((l) => l.phase === "start" && !l.unread && !l.again && l.turn !== turn)) return false;
+  /** Another turn that the line could be the late end of: one it may name, with no end in the log until here. */
+  const other = before.some(
+    (l) =>
+      l.phase === "start" &&
+      !l.unread &&
+      l.turn !== turn &&
+      (names === "none" || l.name === end!.name) &&
+      !(l.turn!.end && before.includes(l.turn!.end) && toldApart(log, l.turn!, names)),
+  );
+  const since = before.slice(from + 1);
+  // It is dated before the turn began. The clock was set back, or it is that other turn's.
+  // (Or that of one whose start nobody can read.)
+  if (end!.stamp !== undefined && end!.stamp < turn.start!.stamp! && (other || before.some((l) => l.unread))) return false;
+  if (names === "number" && since.some((l) => l.unread)) return false;
+  // It has no time, and an end like it stands before it: it may be that one, written again.
+  if (names === "number")
+    return end!.stamp !== undefined || !before.some((l) => l.phase === "end" && l.name === end!.name && l.stamp === undefined && !l.unread);
+  // With no name either, it may be any turn's. So may one before it have been, or a line nobody can read: then the
+  // turn may have been over, and another begun.
+  return (
+    end!.stamp !== undefined && !since.some((l) => l.unread || (l.phase === "end" && (l.stamp === undefined || (!l.again && l.stamp < turn.start!.stamp!))))
+  );
+}
 
-  // Marks read again: the same line, somewhere later in the log.
-  if (features.has("repeats"))
-    for (const [n, life] of lives.entries())
-      for (const line of life.said.filter((l) => !l.unread && r.chance(0.35))) {
-        const into = lives[r.int(n, lives.length - 1)].said;
-        into.splice(into === life.said ? r.int(into.indexOf(line) + 1, into.length) : r.int(0, into.length), 0, line);
-      }
-
-  // How it is written and read: cut into reads, with what goes wrong in each.
-  const steps: Step[] = [];
-  /** Lines stand as they were written: one with no time has only its place to say when. */
-  const reorder = features.has("reorder") && !features.has("untimed");
-  let head = format.head.map(lineOf).join("");
-  /** The start of a line that was half written when the read before came. */
-  let half = "";
-  for (const [n, life] of lives.entries()) {
-    const reads: Said[][] = [[]];
-    if (life.said.length) steps.push({ do: "open", at: Math.min(...life.said.map((l) => l.at)) - 400, listed: !(format.leaves && has("processes", 0.4)) });
-    for (const line of life.said) {
-      reads.at(-1)!.push(line);
-      if (has("split", 0.4)) reads.push([]);
-    }
-    for (const [k, lines] of reads.entries()) {
-      if (reorder && r.chance(0.7)) {
-        // Lines of one instant keep their order: nothing else could tell it.
-        const times = [...new Set(lines.map((l) => l.at))].map((t) => ({ t, by: r.int(0, 1000) })).sort((a, b) => a.by - b.by);
-        const place = new Map(times.map(({ t }, i) => [t, i]));
-        lines.sort((a, b) => place.get(a.at)! - place.get(b.at)!);
-      }
-      let text = lines.map((l) => l.text).join("");
-      if (half) text = text.slice(half.length);
-      half = "";
-      const next = reads[k + 1]?.[0];
-      if (next && has("split", 0.5)) half = next.text.slice(0, r.int(1, next.text.length - 2));
-      // The next read's own order is only known when it comes: with reordering on, nothing is half written.
-      if (reorder) half = "";
-      at = Math.max(0, ...lines.map((l) => l.at), half ? next!.at : 0);
-      steps.push({
-        do: "read",
-        lines: lines.map((l) => l.what),
-        text: head + text + half,
-        at,
-        said: lines,
-        passes: lines.some((l) => l.unread),
-        settle: r.chance(0.5),
-        ...(has("undone", 0.4) && { undo: r.pick(["at a mark", "at the end"] as const) }),
-        ...(has("unwritable", 0.3) && { unwritable: true as const }),
-        ...(has("downtime", 0.4) && { down: r.pick([10, 4000, 25_000, 60_000]) }),
-        // Just before it dies the engine has seen it run, unless what that is needed for is the point. (Not with a
-        // line half written: whether the turn is over is what that line is about to say.)
-        look: !half && (k === reads.length - 1 && life.died ? !features.has("processes") || r.chance(0.5) : r.chance(0.3)),
-      });
-      head = "";
-      if (has("restarts", 0.25)) steps.push({ do: "restart" });
-    }
-    if (life.died) steps.push({ do: "die", ...(life.died !== true && { turn: life.died }), tidy: has("processes", 0.4) });
-    else if (n < lives.length - 1) throw new Error("only a death ends a life");
-  }
-  if (features.has("copies")) {
-    const from = r.int(2, steps.length); // once something was written
-    const to = r.int(from, steps.length);
-    steps.splice(to, 0, { do: "uncopy" });
-    steps.splice(from, 0, { do: "copy" });
-  }
-  return { format, turns, steps, doubtful: !["claude", "codex"].includes(kind) && (reorder || features.has("repeats")) };
+/**
+ * Whether nothing in the log speaks against a turn having been cut off: no end of it, no line that may be one, and
+ * none that would make its client's own reader take the last turn for ended.
+ */
+function plainlyOpen(log: Line[], turn: Turn, format: Format, sets: number, copied: boolean): boolean {
+  const from = log.indexOf(turn.start!);
+  const since = log.slice(from + 1);
+  // What is known of a line passed over is the read it was in, and the newest time in the log by then.
+  const unread = log.some(
+    (l, n) =>
+      l.unread &&
+      (n > from || copied || sets > 0 || l.readIn === turn.start!.readIn || turn.start!.stamp! <= Math.max(...log.slice(0, n).map((x) => x.stamp ?? 0))),
+  );
+  if (unread) return false;
+  const ends = since.filter((l) => l.phase === "end");
+  if (format.names === "id") return !ends.some((l) => !l.turn!.start) && !(ends.length && since.some((l) => l.phase === "start"));
+  if (format.agent === claude) return !ends.some((l) => l.stamp === undefined || !l.again);
+  return !ends.length;
 }
 
 // --- Living it -----------------------------------------------------------------------------------------------------
 
-/** Stands in for the git work: a snapshot names the folder it was taken in. */
+/** The snapshots under way, each done when it is let be; and of each one done, its folder and moment. */
+const taking: Array<{ asked: Moment; done: () => void }> = [];
+const taken = new Map<string, { cwd: string; asked: Moment; at: Moment }>();
+let world = new World();
+
+/** Stands in for the git work: a snapshot is of its folder at the moment it is done. */
 function stubSnapshots(context: any) {
-  let taken = 0;
-  context.mock.method(WorkspaceSnapshots.prototype, "snapshot", async (cwd: string) => `${basename(cwd)}#${++taken}`);
-  context.mock.method(WorkspaceSnapshots.prototype, "diff", async (cwd: string, from: string, to: string) => [
-    { status: "M", path: `${basename(cwd)} ${from.split("#")[0]} ${to.split("#")[0]}`, binary: false, added: 1, removed: 0 },
+  let n = 0;
+  context.mock.method(
+    WorkspaceSnapshots.prototype,
+    "snapshot",
+    (cwd: string) =>
+      new Promise<string>((resolve) => {
+        const asked = world.moment();
+        const done = () => {
+          taken.set(`#${++n}`, { cwd, asked, at: world.moment() });
+          resolve(`#${n}`);
+        };
+        taking.push({ asked, done });
+      }),
+  );
+  context.mock.method(WorkspaceSnapshots.prototype, "diff", async (_cwd: string, from: string, to: string) => [
+    { status: "M", path: `${from} ${to}`, binary: false, added: 1, removed: 0 },
   ]);
   context.mock.method(WorkspaceSnapshots.prototype, "tidy", () => {});
 }
@@ -447,7 +380,7 @@ const UNDO = {
   "at a mark": `
     CREATE TRIGGER undo_record BEFORE INSERT ON turn_records BEGIN SELECT RAISE(ABORT, 'undone'); END;
     CREATE TRIGGER undo_end BEFORE UPDATE OF ended ON turn_records BEGIN SELECT RAISE(ABORT, 'undone'); END;
-    CREATE TRIGGER undo_kept BEFORE INSERT ON turn_marks_kept BEGIN SELECT RAISE(ABORT, 'undone'); END;`,
+    CREATE TRIGGER undo_kept BEFORE INSERT ON turn_marks WHEN NEW.waiting = 1 BEGIN SELECT RAISE(ABORT, 'undone'); END;`,
   "at the end": "CREATE TRIGGER undo_offset BEFORE UPDATE OF offset ON files BEGIN SELECT RAISE(ABORT, 'undone'); END;",
 };
 const REDO = "DROP TRIGGER IF EXISTS undo_record; DROP TRIGGER IF EXISTS undo_end; DROP TRIGGER IF EXISTS undo_kept; DROP TRIGGER IF EXISTS undo_offset;";
@@ -456,8 +389,9 @@ const UNWRITABLE = `
   CREATE TRIGGER no_change BEFORE UPDATE ON turn_records BEGIN SELECT RAISE(ABORT, 'not now'); END;`;
 const WRITABLE = "DROP TRIGGER no_record; DROP TRIGGER no_change;";
 
-/** What the agent's client shows of its process, and the processes there are. */
-function clients(db: ReturnType<typeof openDb>, h: History, id: string, key: string, clock: { t: number }) {
+/** What the agent's client shows of its process, and the processes there are. `running`: it is in a turn. */
+function clients(db: ReturnType<typeof openDb>, format: Format, id: string, key: string, running: () => boolean) {
+  /** Each process that runs, and when it started, as the clock showed it. */
   const table = new Map<number, number>();
   const channel = new ClaudeChannel(join(root, "channel"));
   const registry = join(root, "grok", "active_sessions.json");
@@ -469,234 +403,453 @@ function clients(db: ReturnType<typeof openDb>, h: History, id: string, key: str
   const log = () => db.prepare("SELECT file, updated_at AS at FROM sessions WHERE key = ?").get(key) as { file: string; at: number } | undefined;
   /** The plugin in the Harness says every few seconds that the session is open. */
   const speak = () => {
-    if (listed && table.has(pid) && h.format.agent === deepseek) writeFileSync(checkIn, JSON.stringify({ at: clock.t, host: pid }));
+    if (listed && table.has(pid) && format.agent === deepseek) writeFileSync(checkIn, JSON.stringify({ at: world.now(), host: pid }));
   };
   return {
     speak,
+    alive: () => table.has(pid),
     /** Its client names the process it runs in now. */
     listed: () => listed && table.has(pid),
-    open(at: number, named: boolean) {
-      table.set(++pid, T + at);
+    open(named: boolean) {
+      table.set(++pid, world.now());
       listed = named;
-      if (named && h.format.agent === grok) writeFileSync(registry, JSON.stringify([{ session_id: id, pid, cwd: root, opened_at: iso(at + 100) }]));
+      if (named && format.agent === grok) writeFileSync(registry, JSON.stringify([{ session_id: id, pid, cwd: root, opened_at: iso(world.shows() + 100) }]));
       speak();
     },
     die(tidy: boolean) {
+      speak();
       table.delete(pid);
       if (tidy) writeFileSync(registry, "[]");
-      if (tidy && listed && h.format.agent === deepseek) writeFileSync(checkIn, JSON.stringify({ ended: clock.t }));
+      if (tidy && listed && format.agent === deepseek) writeFileSync(checkIn, JSON.stringify({ ended: world.now() }));
     },
     /** What an engine that starts now makes of it: the integrations' own evidence. */
     evidence() {
-      const running = new ProcessEvidence({
+      const evidence = new ProcessEvidence({
         isAlive: (n) => table.has(n),
         lookUp: async (pids) =>
           new Map(pids.map((n) => [n, table.has(n) ? { start: String((BigInt(table.get(n)!) + 11_644_473_600_000n) * 10_000n), path: null } : null])),
       });
-      const busy = () => db.prepare("SELECT 1 FROM turn_records WHERE session = ? AND ended IS NULL").get(key) !== undefined;
-      const view = () => ({ live: new Map(table.has(pid) ? [[id, { pid, status: busy() ? "running" : "idle" }]] : []), unavailable: new Map() });
+      const view = () => ({ live: new Map(table.has(pid) ? [[id, { pid, status: running() ? "running" : "idle" }]] : []), unavailable: new Map() });
       const says = {
         claude: claudeTurnEvidence(view as any),
         codex: codexIntegration(db, { threadOpen: () => table.has(pid) } as any).turnEvidence!,
-        grok: grokTurnEvidence(dirname(registry), log, running, () => clock.t),
-        deepseek: deepseekTurnEvidence(channel, log, running, () => clock.t),
-      }[h.format.agent.id as "claude" | "codex" | "grok" | "deepseek"];
+        grok: grokTurnEvidence(dirname(registry), log, evidence, world.now),
+        deepseek: deepseekTurnEvidence(channel, log, evidence, world.now),
+      }[format.agent.id as "claude" | "codex" | "grok" | "deepseek"];
       return (_session: string, turnAt: number) => says(id, turnAt);
     },
   };
 }
 
-async function live(db: ReturnType<typeof openDb>, name: string, h: History) {
-  const { format, turns } = h;
+/** Lives one history, and holds what is recorded against it. Returns how many turns it had, and how many couldn't be told. */
+async function live(db: ReturnType<typeof openDb>, name: string, r: Random, kind: string, features: Set<Feature>, tell: (what: string) => void) {
+  world = new World();
+  taking.length = 0;
+  taken.clear();
   const id = idOf(name);
+  const home = r.pick(FOLDERS);
+  const format = formats(id, home)[kind];
   const key = `${format.agent.id}:${id}`;
-  const clock = { t: T };
-  const client = clients(db, h, id, key, clock);
-  const start = (since: number) => {
+  const named = format.names !== "none";
+  const has = (f: Feature, chance: number) => features.has(f) && r.chance(chance);
+
+  // The agent's side: its turns, and the lines of its log.
+  const turns: Turn[] = [];
+  const log: Line[] = [];
+  /** Ends still to be written: their turns are over, and the next one has begun or will have. */
+  const owed: Array<{ turn: Turn; stamp: number }> = [];
+  /** The rest of a line half written. */
+  let rest = "";
+  const running = () => turns.at(-1)?.ended === undefined && turns.length > 0;
+  const client = clients(db, format, id, key, running);
+  mkdirSync(dirname(format.path), { recursive: true });
+  const head = format.head.map(lineOf).join("");
+  writeFileSync(format.path, head);
+  /** How long each file is up to its last whole line, in bytes. */
+  const whole = new Map([[format.path, Buffer.byteLength(head)]]);
+  /** Writes a line's text, or with `then` its beginning, with that still to come. */
+  const write = (text: string, then = "") => {
+    appendFileSync(format.path, text);
+    rest = then;
+    if (!then) whole.set(format.path, whole.get(format.path)! + Buffer.byteLength(log.at(-1)!.text));
+  };
+
+  // The engine's side. It can be down.
+  let run: { n: number; since: number; tracker: InstanceType<typeof TurnChanges>; pass: () => Promise<unknown[]>; read: () => void } | undefined;
+  let runs = 0;
+  let reads = 0;
+  let copied = false;
+  const up = () => {
     const engine = new Engine(db, [{ ...format.agent, discover: () => [format.path, format.copy].filter((path) => existsSync(path)) }], CHUNK);
-    const records = new TurnRecords(db, { since, now: () => clock.t, evidence: client.evidence(), chunk: CHUNK });
-    const tracker = new TurnChanges(db, engine, join(root, "data"), since, () => clock.t);
+    const since = world.now();
+    const records = new TurnRecords(db, { since, now: world.now, ticks: world.ticks, evidence: client.evidence(), chunk: CHUNK });
+    const tracker = new TurnChanges(db, engine, join(root, "data"), since, world.now, world.ticks);
     const pass = followTurns(engine, records, tracker);
     const read = () => {
       engine.discover();
       engine.poll();
     };
-    return { since, tracker, pass, read };
+    run = { n: ++runs, since, tracker, pass, read };
+    tell(`${world.r}: engine ${runs} starts, at ${since - T}`);
   };
-  const offset = () => (db.prepare("SELECT offset FROM files WHERE path = ?").get(format.path) as { offset: number } | undefined)?.offset ?? 0;
-  const kept = () => (db.prepare("SELECT COUNT(*) AS n FROM turn_marks_kept").get() as { n: number }).n;
-  const rows = () => db.prepare("SELECT * FROM turn_records WHERE session = ? ORDER BY started_at, id").all(key) as any[];
-  mkdirSync(dirname(format.path), { recursive: true });
-  writeFileSync(format.path, "");
+  const file = () =>
+    db.prepare("SELECT f.path, f.offset FROM sessions s JOIN files f ON f.path = s.file WHERE s.key = ?").get(key) as
+      | { path: string; offset: number }
+      | undefined;
+  const waiting = () => (db.prepare("SELECT COUNT(*) AS n FROM turn_marks WHERE waiting = 1").get() as { n: number }).n;
+  const rows = () => db.prepare("SELECT * FROM turn_records WHERE session = ? ORDER BY id").all(key) as any[];
+  const measurements = () => db.prepare("SELECT id, turn_at, end_at, files FROM turn_changes WHERE session = ? ORDER BY id").all(key) as any[];
+  /** The turns the log tells of, in its order, as far as it was read. */
+  const told = () => turns.filter((t) => t.start?.readIn !== undefined);
 
-  let run = start(T);
-  /** Something was passed over, by the read so far; and the last time the log had been read through. */
-  let passed: number | undefined;
-  let through: number | null = null;
-  /** As `passed`, for the second copy of the log. */
-  let copied: number | undefined;
-  const logOf = () => (db.prepare("SELECT file FROM sessions WHERE key = ?").get(key) as { file: string | null } | undefined)?.file;
-  /** The newest time in the log so far. */
-  const reached = () => (db.prepare("SELECT updated_at AS at FROM sessions WHERE key = ?").get(key) as { at: number | null } | undefined)?.at ?? T;
-  /** The turns that are over, and the ones that have begun, by the lines read so far and the agent's deaths. */
-  const over = new Set<Turn | undefined>();
-  const begun = new Set<Turn | undefined>();
-  /** The turn that began last, of what was read. */
-  let latest: Turn | undefined;
-  /** Those with an older turn's start after theirs in the log. */
-  const doubted = new Set<Turn>();
-  /** Until when this engine has known the process that runs now, where its client names it. */
-  let known: number | undefined;
-  /** This engine is gone, and another starts: what it was measuring is lost, and what it knew. */
-  const restart = async () => {
-    await run.tracker.settled();
-    for (const t of begun) if (t && !over.has(t)) t.unmeasured = true;
-    known = undefined;
-    run = start(clock.t);
+  /** Lets every snapshot under way be done, and what waits for them. */
+  const calm = async () => {
+    do {
+      for (const { done } of taking.splice(0)) done();
+      await new Promise((ok) => setImmediate(ok));
+    } while (taking.length);
+    await run?.tracker.settled();
   };
-  /** A pass of the engine's, or two, over the open turns while the agent runs: it concludes nothing. */
-  const look = async () => {
-    for (let n = 0; n < 2; n++) {
-      clock.t += 1;
-      client.speak();
-      assert.deepEqual(await run.pass(), [], "an agent that isn't known to be gone has no turn closed for it");
-      if (client.listed() && rows().some((x) => x.ended === null)) known = clock.t;
+
+  /** Whether the session's turn is open, by its log alone: what a message that waits for its end goes by. */
+  const openly = () => {
+    const isOpen = { claude: undefined, codex: codexTurnOpen, grok: grokTurnOpen, deepseek: deepseekTurnOpen }[format.agent.id as "claude"];
+    const marks = log.filter((l) => l.phase);
+    const last = turns.findLast((t) => t.start && log.includes(t.start));
+    if (!isOpen || !last || rest || log.some((l) => l.unread)) return;
+    const says = (isOpen as (file: string) => boolean | null)(format.path);
+    const after = marks.slice(marks.indexOf(last.start!) + 1);
+    // The last mark is a start: of a turn that runs, for all the log says. (One written again looks the same.)
+    if (marks.at(-1)!.phase === "start") assert.equal(says, true, "a turn has begun, and nothing follows it");
+    else if (after.includes(last.end!)) assert.equal(says, false, `the end of the turn at ${last.start!.stamp} is in its log`);
+    else if (named && !after.some((l) => l.phase === "end" && l.name === last.name && (!l.again || l.stamp === undefined)))
+      assert.equal(says, true, `no end of the turn at ${last.start!.stamp} is in its log`);
+  };
+
+  /** What the ledger says is so. Held after everything the engine does. */
+  const holds = () => {
+    openly();
+    const recorded = rows();
+    const those = told();
+    const changes = new Map(measurements().map((m) => [m.id, m]));
+    const inWords = () => `${recorded.map((x) => `${x.started_at - T} ${x.ended ?? "open"} ${x.ended_at && x.ended_at - T}`).join(", ")}`;
+    if (!waiting())
+      assert.deepEqual(
+        recorded.map((x) => x.started_at - T),
+        those.map((t) => t.start!.stamp),
+        "one record per turn the log tells of, in the order they began",
+      );
+    for (const [n, x] of recorded.entries()) {
+      const t = those[n];
+      const which = `the turn at ${t.start!.stamp} (${inWords()})`;
+      assert.equal(x.started_at - T, t.start!.stamp, which);
+      if (x.ended === null) assert.equal(n, recorded.length - 1, `${which} is open with another begun`);
+      else {
+        assert.ok(t.ended, `${which} still runs, and is said to be over`);
+        if (x.ended === "finished") assert.equal(t.how, "finished", which);
+        if (x.ended === "interrupted") assert.equal(t.how, "cut off", which);
+        const at = x.ended_at - T;
+        if (x.end_timed && x.closed_by === "log") assert.equal(at, t.end?.stamp, `${which}: the time its log gives`);
+        else assert.ok(world.showed(at, t.ended.r) || at === t.start!.stamp, `${which} had not ended by ${at}`);
+      }
+      if (x.changes === "recorded") {
+        const row = changes.get(x.changes_id);
+        assert.deepEqual([row?.turn_at, row?.end_at], [x.started_at, x.ended_at], `${which}: its row`);
+        const [from, to] = JSON.parse(row.files)[0]
+          .path.split(" ")
+          .map((shot: string) => taken.get(shot)!);
+        assert.ok(from.at.order > t.began.order && from.at.order < t.ended!.order, `${which}: its first snapshot was taken while it ran`);
+        assert.ok(to.at.order > t.ended!.order, `${which}: its last snapshot was taken once it was over`);
+      }
     }
-    await run.tracker.settled();
-    through = readThrough(db, key);
+    const measured = [...changes.values()].map((m) => {
+      // (From its start, or from a later part of its prompt where the engine started between the two.)
+      const at = (l: Line) => l.phase === "start" && l.stamp === m.turn_at - T;
+      const t = those.find((t) => at(t.start!)) ?? those.find((t) => runs > 1 && log.some((l) => l.turn === t && at(l)));
+      assert.ok(t, `a measurement at ${m.turn_at - T}, where no turn began`);
+      for (const shot of JSON.parse(m.files)[0].path.split(" ")) assert.equal(taken.get(shot)!.cwd, t.cwd, `the folder of the turn at ${t.start!.stamp}`);
+      return t;
+    });
+    assert.equal(new Set(measured).size, measured.length, "one measurement per turn");
   };
 
-  for (const [n, step] of h.steps.entries()) {
-    if (step.do === "open") client.open(step.at, step.listed);
-    else if (step.do === "copy" || step.do === "uncopy") {
-      if (step.do === "uncopy") rmSync(format.copy);
+  /** A read, with what goes wrong in it, and what it reads through. */
+  const read = async () => {
+    if (!run) return;
+    world.wait(r.int(1, 5));
+    client.speak();
+    const before = { through: readThrough(db, key), at: file() };
+    const unread = log.some((l) => l.unread);
+    const attempt = (how: string) => {
+      run!.read();
+      tell(`${world.r}: a read${how}, at ${world.shows()}`);
+      const now = readThrough(db, key);
+      const at = file();
+      const all = at && !waiting() && at.offset >= whole.get(at.path)!;
+      // (Of two files of one session, the ledger knows one, the one it read last.)
+      if (now !== before.through) assert.ok(all && (!unread || copied) && now === world.now(), "a time by which the log had been read, and all of it recorded");
+      else if (all && !unread && at.offset !== before.at?.offset) assert.equal(now, world.now(), "read through");
+      before.through = now;
+      before.at = at;
+    };
+    if (has("undone", 0.4)) {
+      const how = r.pick(["at a mark", "at the end"] as const);
+      db.exec(UNDO[how]);
+      attempt(` undone ${how}`);
+      await calm();
+      db.exec(REDO);
+      world.wait(7);
+    }
+    const unwritable = has("unwritable", 0.3);
+    if (unwritable) db.exec(UNWRITABLE);
+    attempt(unwritable ? " that can write no record" : "");
+    // (Nor can it be written that a turn was measured, if that is known only now.)
+    if (unwritable) for (const [n, x] of rows().entries()) if (x.changes === "pending") told()[n].unlinked = true;
+    if (unwritable)
+      for (const t of turns)
+        if (t === turns.at(-1) || t.start?.readIn === undefined || !rows().some((x) => x.ended && x.started_at - T === t.start!.stamp)) t.unlinked = true;
+    reads++;
+    // (With an undone read before it, or alone: by now the log's lines are taken in. The last one may be half there.)
+    for (const line of log)
+      if (line.readIn === undefined) {
+        line.readIn = reads;
+        if (line === line.turn?.start) Object.assign(line.turn, { run: run.n, ...(rest && { cut: true }) });
+      }
+    if (!has("slow snapshots", 0.6)) await calm();
+    if (unwritable) db.exec(WRITABLE);
+    holds();
+  };
+  /** The engine looks at the open turns, once or twice. */
+  const look = async (times = r.int(1, 2)) => {
+    if (!run) return;
+    for (let n = 0; n < times; n++) {
+      world.wait(1);
+      client.speak();
+      const before = turns.at(-1);
+      const shot = taking.length === 0;
+      await run.pass();
+      tell(`${world.r}: a pass`);
+      // It saw the turn's process where that is listed, with the log read.
+      if (before && running() && before.start?.readIn !== undefined && (format.leaves ? client.listed() : client.alive()) && log.every((l) => l.readIn))
+        before.seen = { run: run.n, measured: shot && before.run === run.n && !before.unlinked };
+    }
+    if (!has("slow snapshots", 0.6)) await calm();
+    holds();
+    for (const x of rows()) if (x.changes === "pending" && !taking.length) assert.equal(x.ended, null, "no pending record outlives its turn");
+  };
+  const down = async () => {
+    if (!run) return;
+    // What it was measuring is lost, and what it knew. (A git process of its own isn't waited for.)
+    await calm();
+    tell(`${world.r}: engine ${run.n} stops`);
+    for (const t of turns) if (t.run === run.n && t === turns.at(-1)) t.left = true;
+    run = undefined;
+  };
+
+  /** Writes a line: whole, or its beginning first. */
+  const put = async (line: Line) => {
+    log.push(line);
+    tell(`${world.r}: ${line.what}`);
+    if (!line.unread && has("split", 0.3)) {
+      const cut = r.int(1, line.text.length - 2);
+      write(line.text.slice(0, cut), line.text.slice(cut));
+      // Whatever is read now, the line is not in it.
+      log.pop();
+      await read();
+      if (r.chance(0.3)) await look();
+      world.wait(r.int(0, 3));
+      log.push(line);
+      write(rest);
+    } else write(line.text);
+  };
+  const say = async (what: "start" | "end" | "other", turn: Turn, { unread = false, stamp = world.shows() } = {}) => {
+    // (No two marks of one kind and name have one time, unless they are one mark: nothing could tell them apart.)
+    while (what !== "other" && log.some((l) => l.phase === what && l.name === (named ? turn.name : undefined) && l.stamp === stamp)) {
+      if (stamp === world.shows()) world.wait(1);
+      stamp++;
+    }
+    const line = what === "other" ? format.other(stamp, turn.cwd) : format[what](stamp, turn.name, turn.cwd);
+    const untimed = what === "end" && !unread && has("untimed", 0.6);
+    if (untimed) {
+      for (const time of ["timestamp", "time"]) delete line[time];
+      if (line.params) delete line.params._meta;
+    }
+    const size = unread ? "unreadable " : has("long lines", 0.25) ? "long " : "";
+    const said: Line = {
+      what: `${size}${what}${what !== "other" && named ? ` ${turn.name}` : ""}, dated ${untimed ? "?" : stamp}${format.folders ? `, in ${basename(turn.cwd)}` : ""}`,
+      text: lineOf(unread ? unreadable(line) : size ? long(r, line) : line),
+      turn,
+      ...(what !== "other" && { phase: what }),
+      ...(what !== "other" && named && { name: turn.name }),
+      ...(!untimed && { stamp }),
+      ...(unread && { unread: true }),
+    };
+    if (what === "start" && !unread) turn.start ??= said;
+    if (what === "end" && !unread) turn.end ??= said;
+    await put(said);
+  };
+
+  /** What can happen at any moment. `quiet`: not a line of another turn's, nor the clock. */
+  const meanwhile = async () => {
+    // (Codex's reader takes what is dated before the session, and stands before its first turn, for another session's.)
+    if (has("clock", 0.35) && log.some((l) => l.phase === "start" && !l.unread) && !(taking.length && world.lastSet > taking[0].asked.r)) {
+      const by = r.pick([-1, -1, 1]) * r.pick([r.int(1, 900), r.int(1000, 9000), r.int(10_000, 120_000), 3_600_000]);
+      world.set(by);
+      tell(`${world.r}: the clock is set by ${by}, to ${world.shows()}`);
+    }
+    const before = log.filter((l) => l.phase && !l.unread);
+    if (before.length && has("repeats", 0.35)) {
+      const { what, ...line } = r.pick(before);
+      await put({ ...line, what: `${what}, again`, again: true, readIn: undefined });
+    }
+    if (owed.length && r.chance(0.6)) {
+      const { turn, stamp } = owed.shift()!;
+      // With no name it has its own time, and only where that is before the last turn's start: else all that the log
+      // says is that it is that turn's. (No client without names is known to write an end late at all.)
+      if (named) await say("end", turn, { stamp: r.chance(0.6) ? world.shows() : stamp });
+      else if (stamp < (turns.findLast((t) => t.start)?.start?.stamp ?? stamp)) await say("end", turn, { stamp });
+    }
+    if (turns.length && has("unreadable lines", 0.15)) await say("other", turns.at(-1)!, { unread: true });
+    if (run && has("downtime", 0.15)) await down();
+    else if (!run && r.chance(0.4)) up();
+    if (has("restarts", 0.2)) {
+      await down();
+      up();
+    }
+    if (features.has("copies") && r.chance(0.25) && log.length) {
+      if (existsSync(format.copy)) rmSync(format.copy);
       else {
         mkdirSync(dirname(format.copy), { recursive: true });
         writeFileSync(format.copy, readFileSync(format.path));
+        whole.set(format.copy, whole.get(format.path)!);
+        copied = true;
       }
-      clock.t += 1;
-      run.read();
-      const now = readThrough(db, key);
-      if (passed !== undefined) assert.equal(now, through, "nothing past a line that wasn't read");
-      through = now;
-      // The copy's lines were read just now, those that couldn't be read among them.
-      copied = step.do === "copy" && passed !== undefined ? reached() : undefined;
-      assert.ok(!logOf() || existsSync(logOf()!), "a session's log is one that is there");
-    } else if (step.do === "read") {
-      appendFileSync(format.path, step.text);
-      clock.t = Math.max(clock.t, T + 1) + 1;
-      // The engine reads soon after a line is written, never before.
-      clock.t = Math.max(clock.t, T + step.at + 5);
-      client.speak();
-      if (step.down !== undefined) {
-        // It comes back before anything more is written.
-        const next = h.steps.slice(n + 1).find((s) => s.do === "read" && s.said.length) as { said: Said[] } | undefined;
-        const dies = next && h.steps.slice(n, h.steps.indexOf(next as Step)).some((s) => s.do === "die");
-        const until = next ? T + Math.min(...next.said.map((l) => l.at)) - (dies ? 30_000 : 1) : Number.POSITIVE_INFINITY;
-        clock.t = Math.max(clock.t, Math.min(clock.t + step.down, until));
-        await restart();
-        clock.t += 1;
-      }
-      const before = offset();
-      if (step.undo) {
-        db.exec(UNDO[step.undo]);
-        run.read();
-        await run.tracker.settled();
-        db.exec(REDO);
-        if (offset() === before) assert.equal(readThrough(db, key), through, "an undone read reads nothing through");
-        through = readThrough(db, key);
-        clock.t += 7;
-      }
-      if (step.unwritable) {
-        db.exec(UNWRITABLE);
-        for (const t of [...begun, ...step.said.map((l) => l.begins)]) if (t && !over.has(t)) t.unlinked = true;
-      }
-      run.read();
-      for (const line of step.said) {
-        const { begins, ends } = line;
-        if (begins && !begun.has(begins)) {
-          // An engine measures a turn that began a little before it did, not one from long before.
-          if (T + begins.start < run.since - 30_000) begins.unmeasured = true;
-          begins.looked = { since: run.since, at: clock.t };
-        }
-        if (ends && line.untimed && !over.has(ends)) {
-          ends.end = clock.t - T; // it had ended by the time it was read
-        }
-        if (line.starts && latest && turns.indexOf(line.starts) < turns.indexOf(latest)) doubted.add(latest);
-        else latest = line.starts ?? latest;
-        begun.add(begins);
-        over.add(ends);
-      }
-      if (step.passes) passed = Math.max(passed ?? 0, reached());
-      const now = readThrough(db, key);
-      if (passed !== undefined || kept()) assert.equal(now, through, "nothing past a line that wasn't read, or a mark that waits");
-      else if (step.text && offset() > before && !step.undo) assert.equal(now, clock.t, "read through");
-      through = now;
-      if (step.settle) await run.tracker.settled();
-      if (step.unwritable) db.exec(WRITABLE);
-      if (step.look) await look();
-    } else if (step.do === "restart") await restart();
-    else {
-      // The plugin in the Harness spoke for the session until it died: later than the engine last looked.
-      if (known !== undefined && format.agent === deepseek && !step.tidy) known = clock.t;
-      client.die(step.tidy);
-      clock.t += 20_000;
-      await run.pass();
-      clock.t += 1000;
-      await run.pass();
-      await run.tracker.settled();
-      through = readThrough(db, key);
-      const { turn } = step;
-      // That its process is gone is known where the client would name every process there is, or where this very
-      // engine saw the one the turn began in.
-      const told = !format.leaves || (known !== undefined && turn !== undefined && T + turn.start <= known);
-      known = undefined;
-      if (turn && told) {
-        turn.end = clock.t - T;
-        over.add(turn);
-        // A line that couldn't be read may have said how it ended, if it began by then.
-        const unread = logOf() === format.copy ? copied : passed;
-        if (unread !== undefined && T + turn.start <= unread) turn.ended = "unknown";
-        // Where the client's word for whether its last turn is open can be of another turn, the ending may not be
-        // known, which is never the wrong word for it.
-        else if ((h.doubtful || doubted.has(turn)) && rows().at(-1).ended === "unknown") turn.ended = "unknown";
-      } else if (turn) Object.assign(turn, turn.next ? { end: turn.next.start, ended: "unknown" } : { end: null, ended: null });
+      tell(`${world.r}: a copy of the log ${existsSync(format.copy) ? "appears" : "is gone"}`);
+      await read();
+      if (run && file()) assert.ok(existsSync(file()!.path), "a session's log is one that is there");
     }
-    await run.tracker.settled();
-    // After every pass: a record waits for its measurement only while its turn is open.
-    const looked = step.do === "die" || step.do === "restart" || (step.do === "read" && step.look);
-    for (const x of rows()) if (x.changes === "pending" && looked) assert.equal(x.ended, null, "no pending record outlives its turn");
-  }
-  await run.pass(); // what couldn't be written is written now
-  await run.tracker.settled();
+    if (r.chance(0.6)) await read();
+    if (r.chance(0.3)) await look();
+    if (taking.length && r.chance(0.5)) {
+      await calm();
+      holds();
+    }
+  };
 
-  // One record per turn, as it was.
-  const ends = (x: { ended: string | null; ended_at: number | null }) => (x.ended === null ? "open" : `${x.ended} ${x.ended_at! - T}`);
-  const all = [...turns].sort((a, b) => a.start - b.start);
-  assert.deepEqual(
-    rows().map((x) => `${x.started_at - T} ${ends(x)}${x.end_timed ? "" : ", or before"}`),
-    all.map((t) => `${t.start} ${t.ended ? `${t.ended} ${t.end}` : "open"}${t.untimed ? ", or before" : ""}`),
-    "one record per turn, each ended as it did",
-  );
-  // One measurement per turn, from its start to its end, in the folder it began in.
-  const measured = db.prepare("SELECT id, turn_at, end_at, files FROM turn_changes WHERE session = ? ORDER BY turn_at, id").all(key) as any[];
-  const whole = all.filter((t) => t.end !== null && !t.instant && !t.unmeasured);
-  assert.deepEqual(
-    measured.map((m) => `${m.turn_at - T} ${m.end_at - T} ${JSON.parse(m.files)[0].path}`),
-    whole.map((t) => `${t.start} ${t.end} ${Array(3).fill(basename(t.cwd)).join(" ")}`),
-    "one measurement per turn, in its folder",
-  );
-  // And each record says where its own stands.
-  for (const [n, x] of rows().entries()) {
-    const t = all[n];
-    const row = measured.find((m) => m.id === x.changes_id);
-    // One that was over before its engine first looked at its folder has a row, as it always had, and wasn't measured.
-    const missed = t.end !== null && t.looked !== undefined && T + t.start < t.looked.since && T + t.end <= t.looked.at;
-    const must = t.unmeasured || t.instant || missed ? "none" : t.end === null ? "pending" : "recorded";
-    if (!(t.unlinked && x.changes === "none")) assert.equal(x.changes, must, `the turn at ${t.start}`);
-    if (x.changes === "recorded") assert.deepEqual([row?.turn_at, row?.end_at], [x.started_at, x.ended_at]);
+  up();
+  let number = 0;
+  const count = r.int(2, 5);
+  for (let n = 0; n < count; n++) {
+    if (!client.alive()) client.open(!(format.leaves && has("processes", 0.4)));
+    world.wait(r.int(300, 500));
+    const last = turns.at(-1);
+    // One that ended in a way nobody writes down is over by now.
+    if (last && !last.ended) Object.assign(last, { ended: world.moment(), how: "silent" });
+    // The Harness counts its turns up, and starts again lower when a session is taken back to an earlier one.
+    // (Not to a number whose turn's end is still to be written: it would be the new turn's.)
+    const free = (n: number) => !owed.some((o) => o.turn.name === String(n));
+    const reuse = number > 0 && r.chance(0.3) ? r.int(1, number) : number + 1;
+    number = free(reuse) ? reuse : number + 1;
+    while (!free(number)) number++;
+    const turnName = format.names === "number" ? String(number) : `turn-${n}`;
+    // Where its name doesn't say that a prompt is another turn's, it comes two seconds from the last one's, by the
+    // clock, if that one's end isn't known: nearer it is a part of the same prompt.
+    const near = turns.findLast((t) => t.start);
+    if (near?.start && (!named || near.name === turnName)) while (Math.abs(world.shows() - near.start.stamp!) < 2100) world.wait(700);
+    const turn: Turn = { name: turnName, cwd: format.folders ? r.pick(FOLDERS) : home, began: world.moment(), sets: world.sets };
+    turns.push(turn);
+    await say("start", turn, { unread: has("unreadable lines", 0.12) });
+    if (turn.start && format.names !== "id" && r.chance(0.25)) {
+      world.wait(r.int(1, 1400));
+      await say("start", turn); // the prompt in several parts
+    }
+    turn.sets = world.sets;
+    const final = n === count - 1;
+    // The next one begins at once, or within two seconds: only the names tell the two apart.
+    if (named && !final && r.chance(0.12)) {
+      world.wait(r.pick([0, r.int(1, 1500)]) - 0);
+      if (r.chance(0.5)) await read();
+      continue;
+    }
+    for (let k = r.int(1, 3); k > 0; k--) {
+      await meanwhile();
+      world.wait(r.int(100, 4000));
+      if (r.chance(0.4)) await say("other", turn);
+    }
+    if (has("deaths", 0.4)) {
+      // The agent dies here: what it did is in the log, and that it died is not.
+      if (r.chance(features.has("processes") ? 0.5 : 0.9)) {
+        await read();
+        await look(1);
+      }
+      Object.assign(turn, { ended: world.moment(), how: "cut off" });
+      tell(`${world.r}: its process dies`);
+      client.die(has("processes", 0.4));
+      owed.length = 0;
+      await read();
+      world.wait(20_000);
+      await look(1);
+      world.wait(1000);
+      await look(1);
+      if (r.chance(0.5)) await meanwhile();
+      world.wait(r.int(1000, 20_000));
+      continue;
+    }
+    const how = r.pick(["ends", "ends", "ends", "nothing", ...(features.has("late ends") ? (["late", "late", "late"] as const) : [])] as const);
+    if (how === "ends" || (how === "late" && final)) {
+      Object.assign(turn, { ended: world.moment(), how: "finished" });
+      await say("end", turn, { unread: has("unreadable lines", 0.2) });
+    } else if (how === "late") {
+      Object.assign(turn, { ended: world.moment(), how: "finished" });
+      owed.push({ turn, stamp: world.shows() });
+    } else if (!final) Object.assign(turn, { ended: world.moment(), how: "silent" });
+    world.wait(r.pick([0, 1, r.int(2, 60_000)]));
+    if (r.chance(0.5)) await meanwhile();
   }
-  assert.equal(kept(), 0);
+
+  // Everything is read, what couldn't be written is written now, and every snapshot is done.
+  if (!run) up();
+  await calm();
+  run!.read();
+  reads++;
+  for (const line of log)
+    if (line.readIn === undefined) Object.assign(line, { readIn: reads }, line === line.turn?.start && Object.assign(line.turn, { run: run!.n }) && {});
+  await run!.pass();
+  await calm();
+  await run!.pass();
+  await calm();
+  holds();
+  assert.equal(waiting(), 0);
+
+  // And where the log tells it, it is said.
+  let unsure = 0;
+  const those = told();
+  for (const [n, x] of rows().entries()) {
+    const t = those[n];
+    const which = `the turn at ${t.start!.stamp}`;
+    const sure = t.how === "finished" && t.end !== undefined && toldApart(log, t, format.names);
+    if (sure) assert.equal(x.ended, "finished", `${which}: its log says how it ended`);
+    if (n < those.length - 1) assert.notEqual(x.ended, null, `${which}: another has begun`);
+    const gone =
+      t.how === "cut off" &&
+      plainlyOpen(log, t, format, world.sets, copied) &&
+      t.sets === world.sets &&
+      !t.unlinked &&
+      (!format.leaves || (t.seen !== undefined && t.seen.run === t.run && world.sets === 0)) &&
+      !t.left;
+    if (gone && n === those.length - 1) assert.equal(x.ended, "interrupted", `${which}: it was cut off, and that could be known`);
+    if (t.how === "finished" && !sure) unsure++;
+    // Its files were measured: from a snapshot known to be of a time it ran.
+    const row = measurements().find((m) => m.turn_at - T === t.start!.stamp && m.end_at - T === t.end?.stamp);
+    if (sure && row && !t.unlinked && x.end_timed) {
+      const [from] = JSON.parse(row.files)[0].path.split(" ");
+      const shot = taken.get(from)!;
+      if (!t.cut && shot.at.order < t.ended!.order && t.end!.stamp! > world.latest(shot.asked.r, shot.at.r))
+        assert.equal(x.changes, "recorded", `${which}: it was measured`);
+    }
+    if (x.changes === "pending") assert.equal(x.ended, null, `${which}: no record waits for a measurement that is over`);
+  }
+  return { turns: turns.length, finished: turns.filter((t) => t.how === "finished").length, unsure };
 }
 
 /** Every history: each agent's log with each thing by itself, then with several at once. */
@@ -712,27 +865,27 @@ function* names(): Generator<{ name: string; kind: string; features: Set<Feature
   }
 }
 
-test("one record and one settled measurement per turn, in its own folder, and nothing unread is read through: over generated histories", async (context) => {
+test("what is recorded and measured of a session's turns is what happened, or says that it isn't known: over generated histories", async (context) => {
   stubSnapshots(context);
   // One ledger for them all, each a session of its own: to make one takes longer than to live through a history.
   let db = openDb(":memory:");
   const only = process.env.AC_TURN_RULES_ONLY;
   if (!only) for (const say of ["log", "error"] as const) context.mock.method(console, say, () => {});
   let lived = 0;
-  let turns = 0;
+  const all = { turns: 0, finished: 0, unsure: 0 };
   const failed: string[] = [];
   for (const { name, kind, features } of names()) {
     if (only && name !== only) continue;
     const seed = [...name].reduce((sum, c) => Math.imul(sum, 31) + c.charCodeAt(0), SEED);
-    const h = history(name, random(seed), kind, features);
-    if (only)
-      console.log([...h.turns, ...h.steps].map((x) => JSON.stringify(x, (k, v) => (k === "text" || k === "said" || k === "next" ? undefined : v))).join("\n"));
     try {
-      await live(db, name, h);
+      const had = await live(db, name, random(seed), kind, features, only ? (what) => console.log(what) : () => {});
       lived++;
-      turns += h.turns.length;
+      for (const what of ["turns", "finished", "unsure"] as const) all[what] += had[what];
+      // Where every end is written in its place with its time, and every line can be read, the log always tells.
+      if (!(["clock", "late ends", "unreadable lines", "untimed"] as const).some((f) => features.has(f)))
+        assert.equal(had.unsure, 0, "the log tells how each of its turns ended");
       // Nothing of it is left for the next one to look at.
-      for (const table of ["files", "turn_records", "turn_changes", "turn_logs_read", "events", "sessions"]) db.exec(`DELETE FROM ${table}`);
+      for (const table of ["files", "turn_records", "turn_marks", "turn_changes", "turn_logs_read", "events", "sessions"]) db.exec(`DELETE FROM ${table}`);
     } catch (error) {
       if (only) throw error;
       db = openDb(":memory:"); // whatever it left behind is no other history's
@@ -744,5 +897,7 @@ test("one record and one settled measurement per turn, in its own folder, and no
     0,
     `${failed.length} of ${failed.length + lived} histories broke a rule. The first of them:\n\n${failed.slice(0, 5).join("\n\n")}`,
   );
-  if (!only) assert.ok(lived >= 600 && turns >= 1500, `${lived} histories, ${turns} turns`);
+  if (only) return;
+  assert.ok(lived >= 600 && all.turns >= 1500, `${lived} histories, ${all.turns} turns`);
+  assert.ok(all.unsure < all.finished / 4, `of ${all.finished} turns that ended, the log can't tell it of ${all.unsure}`);
 });

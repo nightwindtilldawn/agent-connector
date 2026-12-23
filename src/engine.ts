@@ -22,6 +22,12 @@ export interface TurnEvent extends TurnMark {
    * session may be somewhere else. The engine always gives it.
    */
   cwd?: string | null;
+  /** The session's log was read past this line before, in the file it was in then: one that was copied, or moved. */
+  again?: true;
+  /** A line between the mark before and this one was passed over unread (passedOver): it may have been a mark. */
+  missed?: true;
+  /** The log went on with the beginning of a line when this was read: what it says was already being written. */
+  cut?: true;
 }
 
 /** The most of a file taken in at once. A line longer than this is read piece by piece (long-line.ts). */
@@ -32,6 +38,8 @@ const KEPT_OF_CHUNK = 64;
 
 /** The engine's own entry in a file's stored state, beside what the agent's parser keeps there: see passedOver. */
 const PASSED_OVER = "engine:passed-over";
+/** Beside it, until the next turn mark: there is a line before that mark which nobody read. */
+const MISSED = "engine:missed";
 
 /**
  * Whether a line of the file was passed over unread, by the state stored with the file: too long to hold, however
@@ -84,22 +92,6 @@ export function readLongLine(read: ReadAt, offset: number, size: number, chunk =
   return { whole: line.whole, record: line.record };
 }
 
-/**
- * Puts the turn marks of one read in the order they happened: by their own times. A log is written in that order, so
- * this changes nothing in one that is; two writers can leave lines the other way round. Marks of one time keep the
- * log's order. A mark with no time stands behind all the marks before it.
- */
-function putInOrder(marks: TurnEvent[]) {
-  const times = new Map<TurnEvent, number>();
-  let at = Number.NEGATIVE_INFINITY;
-  for (const mark of marks) {
-    at = Math.max(at, mark.at ?? at);
-    times.set(mark, mark.at ?? at);
-  }
-  const time = (mark: TurnEvent) => times.get(mark)!;
-  marks.sort((a, b) => (time(a) === time(b) ? 0 : time(a) - time(b)));
-}
-
 interface FileRow {
   path: string;
   agent: string;
@@ -144,13 +136,14 @@ export class Engine extends EventEmitter {
    * Reads every file that grew. Returns how many files changed. The sessions whose records were stored in this pass
    * are then named once, by key ("sessions" event): whatever times the records carry, they were read now.
    *
-   * Turn marks are given twice, in the order they happened. Each mark of a file's read is given by itself ("turn"
-   * event) at the end of that read, inside the transaction that stores it: what a listener writes to the ledger
-   * there is stored with the file's new offset or not at all, and a listener that throws undoes the read, which is
-   * made again on the next pass. So nothing else may be done there: whatever it started would go on, and be started
-   * again. The same marks are given together once that read is stored ("turns" event): that is where work that
-   * outlives the call begins. By then the whole read has been stored, so what a mark needs of its own moment (the
-   * session's folder) goes with it.
+   * Turn marks are given twice, in the log's order: that is the order they happened in, whatever their times say. (A
+   * computer's clock can be set back.) Each mark of a file's read is given by itself ("turn" event) at the end of
+   * that read, inside the transaction that stores it: what a listener writes to the ledger there is stored with the
+   * file's new offset or not at all, and a listener that throws undoes the read, which is made again on the next
+   * pass. So nothing else may be done there: whatever it started would go on, and be started again. The same marks
+   * are given together once that read is stored ("turns" event): that is where work that outlives the call begins.
+   * By then the whole read has been stored, so what a mark needs of its own moment (the session's folder) goes with
+   * it.
    */
   poll(): number {
     const rows = this.db.prepare("SELECT * FROM files").all() as unknown as FileRow[];
@@ -237,7 +230,21 @@ export class Engine extends EventEmitter {
       state = {};
     }
     const seen = new Set<string>();
-    const sink = this.sink(agent.id, seen, marks);
+    /** Where the line being read begins, and what was read before of each session it is about, in another file. */
+    let here = 0;
+    const before = new Map<string, { offset: number; at: number | null } | undefined>();
+    const sink = this.sink(agent.id, seen, marks, {
+      meet: (key) => before.set(key, this.readElsewhere(key, row.path)),
+      again: (key, at) => {
+        const was = before.get(key);
+        return was !== undefined && here < was.offset && (at === undefined || (was.at !== null && at <= was.at));
+      },
+      missed: () => {
+        const missed = state[MISSED] === true;
+        delete state[MISSED];
+        return missed;
+      },
+    });
     /** A line said whose log this is, or could have. */
     let told = false;
     const { session } = sink;
@@ -256,14 +263,15 @@ export class Engine extends EventEmitter {
       const take = (text: string, at: number): boolean => {
         const value = wholeRecord(text);
         if (value === undefined) return false;
+        here = at;
         const line: Line = { path: row.path, offset: at, state };
         agent.parseLine(value, line, sink);
         any = true;
         return true;
       };
       const beginsLine = (at: number) => {
-        const before = Buffer.alloc(1);
-        return at === 0 || (readAt(before, at - 1) === 1 && before[0] === 0x0a);
+        const byte = Buffer.alloc(1);
+        return at === 0 || (readAt(byte, at - 1) === 1 && byte[0] === 0x0a);
       };
       while (offset < size) {
         const length = Math.min(this.chunk, size - offset);
@@ -283,7 +291,7 @@ export class Engine extends EventEmitter {
             const record = begins && long.whole;
             const taken = record && long.record !== undefined && take(long.record, offset);
             // Too long however its texts are cut, or the rest of a line whose beginning an older engine skipped.
-            if (begins ? record && long.record === undefined : long.end !== undefined) passed = true;
+            if (begins ? record && long.record === undefined : long.end !== undefined) passed = state[MISSED] = true;
             else if (long.end === undefined && !taken) break;
             offset = long.end ?? size;
             continue;
@@ -301,7 +309,7 @@ export class Engine extends EventEmitter {
           const nl = buffer.indexOf(0x0a, start);
           const text = buffer.toString("utf8", start, nl).trim();
           // (The rest of a line whose beginning an older engine skipped: nobody has read what that line said.)
-          if (text && !take(text, offset + start) && start === 0 && !beginsLine(offset)) passed = true;
+          if (text && !take(text, offset + start) && start === 0 && !beginsLine(offset)) passed = state[MISSED] = true;
           start = nl + 1;
         }
         offset += end + 1;
@@ -317,7 +325,7 @@ export class Engine extends EventEmitter {
         }
       }
       if (passed) state[PASSED_OVER] = this.reached(row.path);
-      putInOrder(marks);
+      if (offset < size) for (const mark of marks) mark.cut = true;
       for (const mark of marks) this.emit("turn", mark);
       this.db
         .prepare("UPDATE files SET offset = ?, size = ?, mtime = ?, state = ? WHERE path = ?")
@@ -331,6 +339,13 @@ export class Engine extends EventEmitter {
       if (fd >= 0) closeSync(fd);
     }
     return any;
+  }
+
+  /** How far the session's log was read, and the time it had reached, in the file it is known by: when that isn't `path`. */
+  private readElsewhere(key: string, path: string) {
+    return this.db
+      .prepare("SELECT f.offset, s.updated_at AS at FROM sessions s JOIN files f ON f.path = s.file WHERE s.key = ? AND f.path <> ?")
+      .get(key, path) as { offset: number; at: number | null } | undefined;
   }
 
   /** The newest time the log has given, in this read or before it: what its session was last seen at. */
@@ -407,9 +422,16 @@ export class Engine extends EventEmitter {
 
   /**
    * What a parser stores through. `seen` collects the key of each session it stores a record for, `marks` each
-   * turn mark, with the folder its session is in by then.
+   * turn mark, with the folder its session is in by then. `meet` is called with each session before anything is
+   * stored of it; `again` says whether the line being read had been read before, and `missed`, once, whether one was
+   * passed over since the mark before.
    */
-  private sink(agent: string, seen: Set<string>, marks: TurnEvent[]): Sink {
+  private sink(
+    agent: string,
+    seen: Set<string>,
+    marks: TurnEvent[],
+    { meet, again, missed }: { meet(key: string): void; again(key: string, at: number | undefined): boolean; missed(): boolean },
+  ): Sink {
     const db = this.db;
     const ensure = db.prepare("INSERT OR IGNORE INTO sessions (key, agent, session_id) VALUES (?, ?, ?)");
     const fields = db.prepare(`
@@ -447,6 +469,7 @@ export class Engine extends EventEmitter {
       if (!seen.has(key)) {
         ensure.run(key, agent, id);
         seen.add(key);
+        meet(key);
       }
       return key;
     };
@@ -455,9 +478,9 @@ export class Engine extends EventEmitter {
     const folder = db.prepare("SELECT cwd FROM sessions WHERE key = ?");
     return {
       turn(mark: TurnMark) {
-        seen.add(keyOf(mark.sessionId)); // also a mark with no time, whose line stores nothing else
-        const cwd = (folder.get(`${agent}:${mark.sessionId}`) as { cwd: string | null } | undefined)?.cwd ?? null;
-        marks.push({ agent, ...mark, cwd });
+        const key = keyOf(mark.sessionId); // also for a mark with no time, whose line stores nothing else
+        const cwd = (folder.get(key) as { cwd: string | null } | undefined)?.cwd ?? null;
+        marks.push({ agent, ...mark, cwd, ...(again(key, mark.at) && { again: true as const }), ...(missed() && { missed: true as const }) });
       },
       session(u: SessionUpdate) {
         const key = keyOf(u.sessionId);

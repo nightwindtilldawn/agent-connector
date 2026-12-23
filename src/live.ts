@@ -395,12 +395,15 @@ const ELSEWHERE_MS = 60_000;
  * What is written down counts only for a turn that began while that process was known alive with the session open in
  * it: at or after its start, as Windows gave it, and no later than when it was last seen running. A session can run
  * on in a process nobody wrote down, so a process that was already gone when first looked at, or was last seen
- * before the turn began, says nothing about the turn.
+ * before the turn began, says nothing about the turn. Nor does one that went after the computer's clock was set back
+ * and before it was seen running again: times from before that can't be held against times from after it.
  */
 export class SessionProcesses {
-  private known = new Map<string, { pid: number; at: number; start?: number; until: number }>();
+  private known = new Map<string, { pid: number; at: number; start?: number; until: number; unsure?: boolean }>();
   private evidence: ProcessEvidence;
   private now: () => number;
+  /** The clock against one that nobody sets, at the last look: it only falls when the clock is set back. */
+  private set = Number.NEGATIVE_INFINITY;
 
   constructor(evidence: ProcessEvidence = processEvidence, now: () => number = Date.now) {
     this.evidence = evidence;
@@ -418,6 +421,9 @@ export class SessionProcesses {
     said: { pid: number; at: number; open: boolean } | undefined,
     wroteAt: number | null,
   ): Promise<"running" | "gone" | "unknown"> {
+    const set = this.now() - performance.now();
+    if (set < this.set - 1000) for (const other of this.known.values()) other.unsure = true;
+    this.set = set;
     let known = this.known.get(session);
     if (said && said.pid !== known?.pid) this.known.set(session, (known = { pid: said.pid, at: said.at, until: Number.NEGATIVE_INFINITY }));
     if (!known) return "unknown";
@@ -427,10 +433,13 @@ export class SessionProcesses {
     if (found !== "gone") {
       if (known.start !== undefined && Math.abs(found.start - known.start) > 1000) known.until = Number.NEGATIVE_INFINITY; // another process, with the same number
       known.start = found.start;
-      if (said?.open) known.until = this.now();
+      if (said?.open) {
+        known.until = this.now();
+        known.unsure = false;
+      }
       return "running";
     }
-    if (known.start === undefined) return "unknown"; // never seen alive
+    if (known.start === undefined || known.unsure) return "unknown"; // never seen alive, or not since the clock was set
     // Its last word can be later than the last look at it.
     if (said) known.until = Math.max(known.until, said.at);
     if (turnAt < known.start || turnAt > known.until) return "unknown";

@@ -13,7 +13,7 @@
 import { join } from "node:path";
 import { config } from "../config.ts";
 import { findFiles, readText, statOrNull } from "../files.ts";
-import { lastTurnOpen, num, titleFrom, turnNamedAgain, type Agent, type ConversationItem } from "./types.ts";
+import { lastTurnOpen, num, titleFrom, type Agent, type ConversationItem } from "./types.ts";
 
 const isSession = (name: string) => /^session\.v\d+\.jsonl(\.zstd?)?$/.test(name);
 
@@ -27,6 +27,8 @@ export function words(content: unknown): string {
     .join("\n");
 }
 
+/** A turn's number, where the line gives one. */
+const turnNumber = (v: unknown) => (Number.isSafeInteger(v) ? (v as number) : undefined);
 const at = (v: unknown) => (typeof v === "number" ? v : typeof v === "string" ? Date.parse(v) || undefined : undefined);
 
 export const deepseek: Agent = {
@@ -58,11 +60,12 @@ export const deepseek: Agent = {
       return;
     }
     const time = at(v.time);
+    const turn = turnNumber(d.turn);
     const seq = typeof v.seq === "number" ? v.seq : 0;
     if (time === undefined) {
       // A line with no time says when nothing. A turn's end still says which turn it ends, by the turn's number.
-      if (kind === "turn/end" && typeof d.turn === "number" && seq >= (s.seed === Infinity ? Number.MAX_SAFE_INTEGER : (s.seed ?? 0)))
-        sink.turn?.({ sessionId: s.id, phase: "end", ...(d.reason?.kind === "completed" && { ended: "finished" as const }), turn: String(d.turn) });
+      if (kind === "turn/end" && turn !== undefined && seq >= (s.seed === Infinity ? Number.MAX_SAFE_INTEGER : (s.seed ?? 0)))
+        sink.turn?.({ sessionId: s.id, phase: "end", ...(d.reason?.kind === "completed" && { ended: "finished" as const }), turn });
       return;
     }
     if (kind === "session/end-seed" && d.inherited === true && (s.seed === Infinity || seq < s.seed)) {
@@ -76,13 +79,13 @@ export const deepseek: Agent = {
     // Each line names the file: a session has two while its compressed copy stands beside its log.
     if (kind !== "session/title") sink.session({ sessionId: s.id, file: line.path, at: time });
     // The Harness numbers a session's turns, and an end carries its own turn's number. A number can be used again (a
-    // session taken back to an earlier turn), so a turn is its number and its start: the start gives both.
-    const turn = typeof d.turn === "number" ? { turn: kind === "turn/start" ? turnNamedAgain(d.turn, time) : String(d.turn) } : {};
-    if (kind === "turn/start") sink.turn?.({ sessionId: s.id, phase: "start", at: time, ...turn });
+    // session taken back to an earlier turn).
+    const named = turn !== undefined && { turn };
+    if (kind === "turn/start") sink.turn?.({ sessionId: s.id, phase: "start", at: time, ...named });
     // A turn's end gives its reason. "completed" is a turn that ran to its end, the one reason seen in the
     // Harness's logs so far. Any other, or none, says only that the turn ended.
     else if (kind === "turn/end")
-      sink.turn?.({ sessionId: s.id, phase: "end", at: time, ...(d.reason?.kind === "completed" && { ended: "finished" as const }), ...turn });
+      sink.turn?.({ sessionId: s.id, phase: "end", at: time, ...(d.reason?.kind === "completed" && { ended: "finished" as const }), ...named });
     if (kind === "session/title" && typeof d.title === "string") {
       const title = titleFrom(d.title);
       if (title) sink.session({ sessionId: s.id, title: { text: title, rank: 1 } });
@@ -157,8 +160,8 @@ export const deepseek: Agent = {
 
 /**
  * Whether a session's last turn is still going: a turn/start with no turn/end
- * of that turn after it, by its number. The Harness writes live sessions
- * compressed too.
+ * after it, but for the end of another turn, by its number (lastTurnOpen).
+ * The Harness writes live sessions compressed too.
  */
 const turns = new Map<string, { stamp: string; open: boolean }>();
 export function deepseekTurnOpen(file: string): boolean {
@@ -170,10 +173,16 @@ export function deepseekTurnOpen(file: string): boolean {
   let open = false;
   try {
     const text = readText(file).toString("utf8");
-    open = lastTurnOpen(text, '"type":"turn/start"', '"type":"turn/end"', (v) => ({
-      at: at(v.time),
-      turn: typeof v.data?.turn === "number" ? String(v.data.turn) : undefined,
-    }));
+    open = lastTurnOpen(
+      [...text.matchAll(/"type":"turn\/(start|end)"/g)].map((m) => {
+        const end = text.indexOf("\n", m.index);
+        let v: any;
+        try {
+          v = JSON.parse(text.slice(text.lastIndexOf("\n", m.index) + 1, end < 0 ? undefined : end));
+        } catch {} // a line cut short: it names no turn
+        return { phase: m[1] as "start" | "end", turn: turnNumber(v?.data?.turn), at: at(v?.time) };
+      }),
+    );
   } catch {} // unreadable for now: not open
   turns.set(file, { stamp, open });
   return open;

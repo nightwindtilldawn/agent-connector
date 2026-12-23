@@ -106,11 +106,13 @@ export function tidyLedger(db: Db, now = Date.now()): { removed: number; turns: 
   // Turn records go with them, by their end. One still open is left to src/turn-records.ts, which drops it only
   // once its log is read to its end: at startup this runs before the logs are read, and an end may be waiting there.
   const turns = Number(db.prepare("DELETE FROM turn_records WHERE ended_at < ?").run(now - TURN_CHANGES_KEEP_MS).changes);
-  // Marks kept because their record couldn't be written go too, a session's together and only once its newest is
-  // that old: an older one may begin a turn that a newer one ends inside the time records are kept.
-  db.prepare("DELETE FROM turn_marks_kept WHERE session IN (SELECT session FROM turn_marks_kept GROUP BY session HAVING MAX(at) < ?)").run(
-    now - TURN_CHANGES_KEEP_MS,
-  );
+  // So do the marks they were made of. Those that wait for their record go a session's together, and only once its
+  // newest is that old: an older one may begin a turn that a newer one ends inside the time records are kept.
+  const before = now - TURN_CHANGES_KEEP_MS;
+  db.prepare("DELETE FROM turn_marks WHERE waiting = 0 AND COALESCE(at, read_at) < ?").run(before);
+  db.prepare(
+    "DELETE FROM turn_marks WHERE waiting = 1 AND session IN (SELECT session FROM turn_marks WHERE waiting = 1 GROUP BY session HAVING MAX(COALESCE(at, read_at)) < ?)",
+  ).run(before);
   const r = db.prepare("PRAGMA wal_checkpoint(TRUNCATE)").get() as { busy: number; log: number } | undefined;
   return { removed, turns, logPages: r?.busy ? -1 : (r?.log ?? 0) };
 }

@@ -63,11 +63,12 @@ export interface TurnMark {
   /** When the log says it happened. */
   at?: number;
   /**
-   * The client's own name for the turn, where its log gives one: two names are two turns, however close their marks.
-   * Where the client can use a name again for another turn, its start gives the name with its own time
-   * (turnNamedAgain), and its end the name alone.
+   * The client's own name for the turn, where its log gives one. An id (a string) is one turn's for good. A number is
+   * given again when a session is taken back to an earlier turn, so there a turn is its number and its start. Two
+   * names are two turns, however close their marks. Which turn a mark is of is worked out in one place
+   * (src/turn-records.ts, decide).
    */
-  turn?: string;
+  turn?: string | number;
   /**
    * On an end mark, how the turn ended, only where the log itself says so. Left out, the log says no more than
    * that the turn ended. That a turn was cut off by its process going is never a log's to say (src/turn-records.ts).
@@ -75,42 +76,27 @@ export interface TurnMark {
   ended?: Exclude<TurnEnding, "interrupted" | "unknown">;
 }
 
-/** The name of a turn whose client may use `name` again: only with its start does it say which turn. */
-export const turnNamedAgain = (name: string | number, startedAt: number) => `${name}@${startedAt}`;
-
-/** Whether two marks' names for their turns are one name, whichever start either was given with. */
-export function sameTurnName(a: string, b: string): boolean {
-  const name = (turn: string) => turn.replace(/@\d+$/, "");
-  return a === b || name(a) === name(b);
-}
-
 /**
- * Whether an end mark is the end of the turn a start mark began, for reading a log back from its end: not another
- * turn's by the client's names, where both give one, and not from before the start, where both have a time.
+ * Whether the last turn of a log is open, by its turn marks, oldest first. The last mark says it: a start is an open
+ * turn, an end a closed one. But where every mark is named, an end can be of an earlier turn and be written after the
+ * last one began: the last turn is still open when no end after its start is its own. A mark written again says
+ * nothing new. Whether an end came before or after a start is asked of the log's order and never of the times: a
+ * clock can be set back while a turn runs, and an end is its turn's all the same.
  */
-export function endsTurn(start: Pick<TurnMark, "turn" | "at">, end: Pick<TurnMark, "turn" | "at">): boolean {
-  if (start.turn !== undefined && end.turn !== undefined && !sameTurnName(start.turn, end.turn)) return false;
-  return start.at === undefined || end.at === undefined || end.at >= start.at;
-}
-
-/**
- * Whether the last turn a log tells of is open: the last line that holds `start`, with no line after it that holds
- * `end` and is that turn's (endsTurn). `mark` takes from a line whose turn it marks, and when.
- */
-export function lastTurnOpen(text: string, start: string, end: string, mark: (line: any) => Pick<TurnMark, "turn" | "at">): boolean {
-  const read = (at: number) => {
-    const stop = text.indexOf("\n", at);
-    try {
-      return mark(JSON.parse(text.slice(text.lastIndexOf("\n", at) + 1, stop < 0 ? undefined : stop)));
-    } catch {
-      return {}; // a line cut short: it says no more than that it is one
-    }
-  };
-  const from = text.lastIndexOf(start);
-  if (from < 0) return false;
-  const last = read(from);
-  for (let at = text.indexOf(end, from); at >= 0; at = text.indexOf(end, at + 1)) if (endsTurn(last, read(at))) return false;
-  return true;
+export function lastTurnOpen(marks: ReadonlyArray<Pick<TurnMark, "phase" | "turn" | "at">>): boolean {
+  if (marks.at(-1)?.phase !== "end") return marks.length > 0;
+  if (marks.some((m) => m.turn === undefined)) return false;
+  const known = new Set<string>();
+  let open: string | number | undefined;
+  for (const { phase, turn, at } of marks) {
+    // An id's mark is known by the id, a number's by its time as well. With neither, it can be another turn's.
+    const mark = typeof turn === "string" ? `${phase} ${turn}` : at === undefined ? undefined : `${phase} ${turn} ${at}`;
+    if (mark !== undefined && known.has(mark)) continue;
+    if (mark !== undefined) known.add(mark);
+    if (phase === "start") open = turn;
+    else if (turn === open) open = undefined;
+  }
+  return open !== undefined;
 }
 
 /** Where a parser writes what a line says. */

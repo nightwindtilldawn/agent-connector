@@ -2117,17 +2117,21 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
   {
     version: 39,
     description:
-      "turn records (docs/adr/0007-team-coordination-loop.md): one row per turn of a session, saved at its start and closed with how it ended, so a restart no longer loses open turns, and the claims held during each. No prompt or reply text. Private columns: who closed it, whether its end's time is the log's, when the runtime was first seen idle, the client's own turn id. Also the turn marks kept because their record couldn't be written when they were read, and when each session's log was last read to its end",
+      "turn records (docs/adr/0007-team-coordination-loop.md): one row per turn of a session, saved at its start and closed with how it ended, so a restart no longer loses open turns, and the claims held during each. No prompt or reply text. Private columns: who closed it, whether its end's time is the log's, when the runtime was first seen idle, the client's own name for the turn, whether a mark that couldn't be told may have ended it. Also every turn mark read, so one read again is known, with those that wait because their record couldn't be written, and when each session's log was last read to its end",
     up(db) {
-      // A session has at most one open turn, and an ended turn never changes. A turn is named by the client's
-      // own turn id where its log gives one (two such turns can begin at the same instant), otherwise by its
-      // session and start, the pair turn_changes has. `changes`
-      // says where the turn's turn_changes row stands; it alone is written after the end. A turn's claims are
-      // rows of their own, as many as there were, and go when the turn's record goes.
-      // `end_timed` is 0 when the mark that ended the turn had no time: `ended_at` is when it was read.
-      // turn_marks_kept: a mark read from a log whose record couldn't be written then, as the log gave it (phase,
-      // time, the client's turn id, the manner of an end), in the order read. `timed` is 0 when the log gave no
-      // time, and `at` is then when it was read. The same mark read again is one row.
+      // A session has at most one open turn, and an ended turn never changes, but for one thing: a turn that its log
+      // hadn't ended when the next one began takes the ending its log gives it later, once.
+      // turn_id: the client's own name for the turn, where its log gives one, an id as text and a number as a
+      // number (so the column has no type of its own). A turn is that name and its start. Turns begin in the order
+      // of their ids: their times can go back with the computer's clock. `changes` says where the turn's
+      // turn_changes row stands, and is written after the end too. A turn's claims are rows of their own, as many as
+      // there were, and go when the turn's record goes.
+      // `end_timed` is 0 when `ended_at` is no time the log gives for it, but the latest it can have been.
+      // `end_unsure` is 1 when a mark was read that may have ended the turn, and can't be told to have.
+      // turn_marks: every turn mark read, as the log gave it (phase, time, the client's name for the turn, the manner
+      // of an end), in the order read. One known to be read again isn't written again. `read_at` is when it was read.
+      // `missed` is 1 when a line before it, after the mark before, was passed over unread.
+      // `waiting` is 1 while its record couldn't be written: it is applied later, before any mark after it.
       // turn_logs_read: per session, when the engine last read its log to the log's true end with every mark recorded.
       db.exec(`
         CREATE TABLE turn_records (
@@ -2142,18 +2146,25 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
           changes_id INTEGER,
           closed_by TEXT CHECK (closed_by IS NULL OR closed_by IN ('log', 'next-start', 'evidence')),
           end_timed INTEGER NOT NULL DEFAULT 1 CHECK (end_timed IN (0, 1)),
+          end_unsure INTEGER NOT NULL DEFAULT 0 CHECK (end_unsure IN (0, 1)),
           idle_at INTEGER,
-          turn_id TEXT,
+          turn_id BLOB,
           CHECK ((ended IS NULL) = (ended_at IS NULL)),
           CHECK ((ended IS NULL) = (closed_by IS NULL)),
           CHECK ((changes = 'recorded') = (changes_id IS NOT NULL))
         );
         CREATE UNIQUE INDEX turn_records_turn ON turn_records(session, started_at) WHERE turn_id IS NULL;
         CREATE UNIQUE INDEX turn_records_open ON turn_records(session) WHERE ended IS NULL;
-        CREATE UNIQUE INDEX turn_records_client_turn ON turn_records(session, turn_id) WHERE turn_id IS NOT NULL;
+        CREATE UNIQUE INDEX turn_records_client_turn ON turn_records(session, turn_id, started_at) WHERE turn_id IS NOT NULL;
+        CREATE UNIQUE INDEX turn_records_client_id ON turn_records(session, turn_id) WHERE typeof(turn_id) = 'text';
         CREATE INDEX turn_records_ended ON turn_records(ended_at);
         CREATE TRIGGER turn_records_final
-          BEFORE UPDATE OF session, started_at, ended, ended_at, closed_by, end_timed, branch, commit_sha, idle_at, turn_id ON turn_records WHEN OLD.ended IS NOT NULL
+          BEFORE UPDATE OF session, started_at, ended, ended_at, closed_by, end_timed, end_unsure, branch, commit_sha, idle_at, turn_id ON turn_records
+          WHEN OLD.ended IS NOT NULL AND NOT (
+            OLD.closed_by = 'next-start' AND NEW.closed_by = 'log' AND NEW.end_timed = 0 AND NEW.ended <> 'interrupted'
+            AND (NEW.session, NEW.started_at, NEW.ended_at, NEW.branch, NEW.commit_sha, NEW.idle_at, NEW.turn_id, NEW.end_unsure)
+              IS (OLD.session, OLD.started_at, OLD.ended_at, OLD.branch, OLD.commit_sha, OLD.idle_at, OLD.turn_id, OLD.end_unsure)
+          )
           BEGIN SELECT RAISE(ABORT, 'An ended turn never changes.'); END;
         CREATE TABLE turn_record_claims (
           turn INTEGER NOT NULL,
@@ -2163,16 +2174,19 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
         ) WITHOUT ROWID;
         CREATE TRIGGER turn_records_gone AFTER DELETE ON turn_records
           BEGIN DELETE FROM turn_record_claims WHERE turn = OLD.id; END;
-        CREATE TABLE turn_marks_kept (
+        CREATE TABLE turn_marks (
           id INTEGER PRIMARY KEY AUTOINCREMENT,
           session TEXT NOT NULL,
           phase TEXT NOT NULL CHECK (phase IN ('start', 'end')),
-          at INTEGER NOT NULL,
-          timed INTEGER NOT NULL DEFAULT 1 CHECK (timed IN (0, 1)),
-          turn_id TEXT,
-          ended TEXT CHECK (ended IS NULL OR (phase = 'end' AND ended IN ('finished', 'stopped', 'error', 'usage-limit')))
+          at INTEGER,
+          turn_id BLOB,
+          ended TEXT CHECK (ended IS NULL OR (phase = 'end' AND ended IN ('finished', 'stopped', 'error', 'usage-limit'))),
+          read_at INTEGER NOT NULL,
+          missed INTEGER NOT NULL DEFAULT 0 CHECK (missed IN (0, 1)),
+          waiting INTEGER NOT NULL DEFAULT 0 CHECK (waiting IN (0, 1))
         );
-        CREATE UNIQUE INDEX turn_marks_kept_mark ON turn_marks_kept(session, phase, at, COALESCE(turn_id, ''));
+        CREATE INDEX turn_marks_mark ON turn_marks(session, phase, at);
+        CREATE INDEX turn_marks_waiting ON turn_marks(session) WHERE waiting = 1;
         CREATE TABLE turn_logs_read (
           session TEXT PRIMARY KEY,
           at INTEGER NOT NULL

@@ -7,7 +7,18 @@ import { PlanReader, planInputs, type PlanInput, type PlanAdapter } from "../run
 import { closeSync, openSync, readFileSync, readSync } from "node:fs";
 import { findFiles, statOrNull } from "../files.ts";
 import { questionReplyText } from "./codex-questions.ts";
-import { endsTurn, num, titleFrom, toMs, type Agent, type ConversationItem, type SessionRef, type SessionRole, type Tokens, type TurnMark } from "./types.ts";
+import {
+  lastTurnOpen,
+  num,
+  titleFrom,
+  toMs,
+  type Agent,
+  type ConversationItem,
+  type SessionRef,
+  type SessionRole,
+  type Tokens,
+  type TurnMark,
+} from "./types.ts";
 
 const isRollout = (name: string) => name.startsWith("rollout-") && name.endsWith(".jsonl");
 
@@ -204,7 +215,10 @@ export const codex: Agent = {
 
     if (v.type === "turn_context" && typeof payload.model === "string") s.model = payload.model;
 
-    if (!inherited && v.type === "event_msg") {
+    // What was copied stands before the session's first turn. After that a turn mark is its own, also when the
+    // computer's clock was set back to before the session began.
+    if (!inherited && v.type === "event_msg" && payload.type === "task_started") s.began = true;
+    if ((!inherited || s.began) && v.type === "event_msg") {
       // Codex names each turn (turn_id): two tasks are two turns however close their starts, and an end is its own turn's.
       const turn = typeof payload.turn_id === "string" && payload.turn_id ? { turn: payload.turn_id as string } : {};
       if (payload.type === "task_started") sink.turn?.({ sessionId: s.sessionId, phase: "start", at, ...turn });
@@ -221,6 +235,8 @@ export const codex: Agent = {
         });
       else if (payload.type === "turn_aborted")
         sink.turn?.({ sessionId: s.sessionId, phase: "end", at, ...(payload.reason === "interrupted" && { ended: "stopped" as const }), ...turn });
+    }
+    if (!inherited && v.type === "event_msg") {
       let words: string | undefined;
       if (payload.type === "user_message") words = payload.message;
       else if (payload.type === "item_completed" && payload.item?.type === "UserMessage") {
@@ -344,67 +360,77 @@ export function codexImportedThreads(home = config.codexHome): Set<string> {
 
 /**
  * Whether a rollout's last turn is still going: task_started with no
- * task_complete or turn_aborted of that turn after it. Codex can write a
- * turn's abort after the next turn has begun: it names the turn it is of. Null
- * when the end of the file names no turn at all (an old Codex). Read from the
- * file's end, again only when it changed: by size as well as time, since
- * Windows doesn't move the modified time of a file Codex keeps open while it
- * appends.
+ * task_complete or turn_aborted after it, but for one of another turn
+ * (runsOn). Null when the end of the file names no turn at all (an old Codex).
+ * Read from the file's end, again only when it changed: by size as well as
+ * time, since Windows doesn't move the modified time of a file Codex keeps
+ * open while it appends.
  */
-const turns = new Map<string, { stamp: string; size: number; open: boolean | null; last?: Pick<TurnMark, "turn" | "at"> }>();
+const turns = new Map<string, { stamp: string; size: number; open: boolean | null }>();
 const TURN_SCAN_CHUNK = 256 * 1024;
 const TURN_SCAN_MAX = 16 * 1024 * 1024;
-/** Chunks overlap by this much: what tells a turn event stands within it, from the line's start. */
-const TURN_SCAN_OVERLAP = 1024;
-const TURN_EVENT = /(?:"timestamp":"([^"]+)",(?:"ordinal":\d+,)?)?"type":"event_msg","payload":\{"type":"(task_started|task_complete|turn_aborted)"/g;
+const TURN_EVENT = /"type":"event_msg","payload":\{"type":"(task_started|task_complete|turn_aborted)"/g;
 /** Codex writes the turn's id among an event's first keys, before anything long. (Never text: quotes in it are escaped.) */
 const TURN_ID = /^[^\n]{0,512}?"turn_id":"([^"]+)"/;
+
+/**
+ * Whether the last turn runs on although the last turn event is an end: Codex can write the abort of one turn after
+ * the next has begun, and names the turn it is of (lastTurnOpen). Read back to the last turn's start, and further
+ * only where the end isn't its own.
+ */
+function runsOn(fd: number, size: number): boolean {
+  let marks: Array<Pick<TurnMark, "phase" | "turn">> = [];
+  const floor = Math.max(0, size - TURN_SCAN_MAX);
+  for (let end = size; end > floor; end -= TURN_SCAN_CHUNK) {
+    const start = Math.max(floor, end - TURN_SCAN_CHUNK);
+    const buf = Buffer.alloc(Math.min(size, end + 1024) - start); // overlap, so an event across two chunks is read whole
+    readSync(fd, buf, 0, buf.length, start);
+    const text = buf.toString("latin1"); // a character a byte: an event in the overlap was read with the chunk after
+    const events = [...text.matchAll(TURN_EVENT)].filter((m) => start + m.index < end);
+    marks = [
+      ...events.map((m) => {
+        const after = m.index + m[0].length;
+        return { phase: m[1] === "task_started" ? ("start" as const) : ("end" as const), turn: TURN_ID.exec(text.slice(after, after + 1024))?.[1] };
+      }),
+      ...marks,
+    ];
+    if (marks.some((m) => m.turn === undefined)) return false;
+    const last = marks.findLast((m) => m.phase === "start");
+    if (last && marks.some((m) => m.phase === "end" && m.turn === last.turn)) break;
+  }
+  return lastTurnOpen(marks);
+}
+
 export function codexTurnOpen(file: string): boolean | null {
   const stat = statOrNull(file);
   if (!stat) return null;
   const stamp = `${stat.size}:${stat.mtimeMs}`;
   const known = turns.get(file);
   if (known?.stamp === stamp) return known.open;
-  // Only what was appended since a reading that found an event; otherwise backwards, chunk by chunk, up to a bound:
-  // a long turn can write far more than one chunk after its task_started.
-  const from = known && known.open !== null && known.size <= stat.size ? known.size : 0;
-  const floor = Math.max(from - TURN_SCAN_OVERLAP, stat.size - TURN_SCAN_MAX, 0);
+  // Only what was appended since a reading that found an event, and a little before it: the file may have ended in the
+  // middle of an event then. Otherwise backwards, chunk by chunk, up to a bound: a long turn can write far more than
+  // one chunk after its task_started.
+  const from = known && known.open !== null && known.size <= stat.size ? Math.max(0, known.size - 1024) : 0;
+  const floor = Math.max(from, stat.size - TURN_SCAN_MAX);
   let open: boolean | null = null;
-  /** The last start, and the ends after it. */
-  let last: Pick<TurnMark, "turn" | "at"> | undefined;
-  const ends: Array<Pick<TurnMark, "turn" | "at">> = [];
   try {
     const fd = openSync(file, "r");
     try {
-      for (let end = stat.size; end > floor && !last; end -= TURN_SCAN_CHUNK) {
+      for (let end = stat.size; end > floor && open === null; end -= TURN_SCAN_CHUNK) {
         const start = Math.max(floor, end - TURN_SCAN_CHUNK);
-        const stop = Math.min(stat.size, end + TURN_SCAN_OVERLAP);
+        const stop = Math.min(stat.size, end + 1024); // overlap, so an event across two chunks is read whole
         const buf = Buffer.alloc(stop - start);
         readSync(fd, buf, 0, buf.length, start);
-        const text = buf.toString("utf8");
-        for (const m of [...text.matchAll(TURN_EVENT)].reverse()) {
-          // Its line begins before this chunk: it is read whole with the chunk before.
-          if (start > 0 && text.lastIndexOf("\n", m.index) < 0) continue;
-          const after = m.index + m[0].length;
-          const event = { at: toMs(m[1]), turn: TURN_ID.exec(text.slice(after, after + TURN_SCAN_OVERLAP))?.[1] };
-          if (m[2] === "task_started") {
-            last = event;
-            break;
-          }
-          ends.push(event);
-        }
+        const kinds = [...buf.toString("utf8").matchAll(TURN_EVENT)];
+        const last = kinds.at(-1)?.[1];
+        if (last) open = last === "task_started" || runsOn(fd, stat.size);
       }
     } finally {
       closeSync(fd);
     }
-    if (last) open = !ends.some((e) => endsTurn(last!, e));
-    else if (from > 0) {
-      // No new start: the turn is as it was, unless its end is new.
-      last = known!.last;
-      open = known!.open && !ends.some((e) => endsTurn(last ?? {}, e));
-    } else if (ends.length) open = false;
+    if (open === null && from > 0) open = known!.open; // nothing new since: the turn is as it was
   } catch {} // unreadable for now: the state stays unknown
-  turns.set(file, { stamp, size: stat.size, open, last });
+  turns.set(file, { stamp, size: stat.size, open });
   return open;
 }
 
