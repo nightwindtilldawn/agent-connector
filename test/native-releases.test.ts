@@ -389,6 +389,31 @@ test("a trial cannot outlast the earliest audit purge or move to another ledger"
   }
 });
 
+test("a conversation review can last thirty days, a trial still one", windows, async (t) => {
+  const f = await setup(t);
+  const day = 86_400_000;
+  const input = { ...f.input, expires: Date.now() + 29 * day };
+  // The trial keeps its limit for the same release.
+  await assert.rejects(prepareRelease(input));
+  await assert.rejects(prepareRelease({ ...input, expires: Date.now() + 30 * day + 10_000 }, "owner"));
+  const preview = await prepareRelease(input, "owner");
+  const results = Object.fromEntries(Object.keys(preview.results).map((op) => [op, { passed: true, evidence: "offline-" + op }]));
+  const report = { ...preview, results, firstExchange: "synthetic reference", reviewer: "independent", reviewedAt: Date.now() - 100 };
+  await assert.rejects(f.record({ ...report, reviewedAt: input.expires - 30 * day - 10_000 }));
+  await f.record(report);
+  assert.equal(releaseQualified(f.registry, preview.release, "owner"), true);
+  assert.equal(releaseQualified(f.registry, preview.release), false);
+  assert.equal(releaseQualified(f.registry, preview.release, "coding"), false);
+  const choices = nativeReleases(f.db, f.registry, config.dataDir, async () => assert.fail("nothing is prepared by a view"), ["owner"]).view().choices;
+  assert.deepEqual(
+    choices.map((c) => [c.mode, c.qualified]),
+    [
+      [undefined, false],
+      ["owner", true],
+    ],
+  );
+});
+
 test("the monitored CLI and scoped desktop transcripts must remain disjoint", windows, async (t) => {
   const f = await setup(t);
   const profile = join(f.input.home, ".grok");
