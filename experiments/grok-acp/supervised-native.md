@@ -213,6 +213,22 @@ Before any account action, record the owner-approved local account name (`AC-Gro
 
 Keep the account disabled. Future reuse requires fresh owner authorization, private credential setup and new qualification.
 
+## Result of the supervised trial
+
+An operator record from the owner's reports and local checks. It is not provider evidence.
+
+| Item | What happened |
+| --- | --- |
+| Setup | Unified 2.0.15 (`7e3a8ac9…`), `grok-4.7`, Cursor sign-in, Provider Managed. Main at `9deac93` in a disposable copy with its own ledger and ports, under the disposable Windows account. |
+| First attempt, 22 December 2026 | Spent without an exchange. The session was created, then closed with "This supervised exchange is unavailable." The 60-second session limit, which includes startup, is the likely cause. That was not established. |
+| Second attempt, same evening | The owner extended the acceptance of a resent prompt to one more attempt and recorded a new review in person. At about 22:23 local time the Workbench showed the prompt, the reply `AC_GROK_OK_01` and the success footer. The client processes had exited a minute later. |
+| Not verified | How many requests the provider received, and any charge. |
+| Sign-in | Four dashboard rows appeared at sign-in. The owner's dashboard shows no last-active time, so rows cannot be told apart by use. The owner revoked the Grok Build sign-in row, confirmed it gone and chose to leave the others. |
+| Windows access | 23 December 2026, 05:02 UTC: account disabled, password replaced with a random value that was never shown. 06:41 UTC: no process as the account, profile unloaded, local sign-in file removed. One logon session record that no process used remained. Windows drops it at restart. |
+| Kept | The stopped test ledger with its attempt records, the review files and the client logs, in the disabled account's run folder, which is marked closed. Removing them is the owner's decision. |
+
+**For the next operator.** Open the session from **Settings → Agents**, not from the Workbench's new-session dialog. **Start session** leaves 60 seconds in all. A spent attempt needs a new review with a new expiry, recorded while the app is stopped. The client gives its sign-in file a permission list that an administrator cannot read: `Remove-Item` was refused there, and `[IO.File]::Delete` removed it.
+
 ## Proposed routine desktop workflow
 
 This is a proposal for later development. It confers no additional authority today.
