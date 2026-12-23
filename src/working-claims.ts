@@ -63,7 +63,7 @@ import {
   type TeamMode,
   type WaitingLoop,
 } from "./api-types.ts";
-import { runTaskOf } from "./team-runs.ts";
+import { approvedRunTaskOf } from "./team-runs.ts";
 import { lastEndedTurn, lastTurn } from "./turn-records.ts";
 import { ClaimError } from "./working-errors.ts";
 import { waitingLoops } from "./working-loops.ts";
@@ -2929,7 +2929,7 @@ export class WorkClaims {
    * The caller oversees a task when all of these hold, each read now: agents and Team are on in the project; the
    * project has a run that hasn't ended; the designation that run records as its leader is live, is this caller's
    * own, and grants "oversee" at this call's trust, by the predicate every designated write applies; the task is one
-   * of that run's tasks at the revision the owner approved (runTaskOf); and the designation covers the task's scope.
+   * of that run's tasks at the revision the owner approved (approvedRunTaskOf); and the designation covers the task's scope.
    * A leader for the whole project and a leader for one workstream are told apart by that last check, as an offer is.
    */
   private overseer(caller: AgentCaller, project: string, run: { id: string; leader: string }): ((task: string) => boolean) | null {
@@ -2939,7 +2939,7 @@ export class WorkClaims {
       if (error instanceof ClaimError) return null;
       throw error;
     }
-    return (task) => runTaskOf(this.db, task)?.run.id === run.id && this.covers(task, run.leader, caller.integration);
+    return (task) => approvedRunTaskOf(this.db, task)?.run.id === run.id && this.covers(task, run.leader, caller.integration);
   }
 
   /**

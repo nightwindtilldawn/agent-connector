@@ -426,7 +426,9 @@ function begin() {
     report: (error) => logOnce("turns:record", "[turns] couldn't record a turn mark: kept, and tried again", error),
   });
   const turnChanges = new TurnChanges(db, engine, config.dataDir);
-  const reconcileTurns = followTurns(engine, turnRecords, turnChanges);
+  const reconcileTurns = followTurns(engine, turnRecords, turnChanges, (error) =>
+    logOnce("turns:measure", "[changes] couldn't take a turn mark: it is given again", error),
+  );
   setInterval(() => void reconcileTurns().catch((error) => logOnce("turns:reconcile", "[turns] couldn't check the open turns", error)), 20_000).unref();
 
   const t0 = Date.now();

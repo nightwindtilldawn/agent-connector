@@ -23,6 +23,18 @@ export interface DeliveryRequest {
   now: number;
 }
 
+/**
+ * The delivery at the last look before its handoff. What the decision read about the recipient isn't carried here:
+ * the delivery may have waited since, and the owner may have registered or unregistered a project meanwhile.
+ */
+export interface LastLookRequest extends Omit<DeliveryRequest, "toProject"> {
+  /**
+   * The recipient's project as it is at this look, in the terms of `toProject`. Placed when a limiter first asks and
+   * once per look, so a limiter that doesn't need it costs nothing.
+   */
+  projectNow(): string | null | undefined;
+}
+
 export interface LimitRequest extends DeliveryRequest {
   exchangeId: string;
   policy: MessagingPolicy;
@@ -53,13 +65,14 @@ export interface Limiter {
    * A last look right before the handoff, after the transaction that allowed it and after everything the delivery
    * waits for first (a billing check). It decides by what stands now, not by what was reserved: it may reserve
    * what the delivery now needs (in a transaction of its own) or refuse. A refusal means the message is not handed
-   * over: it is recorded as failed, as a delivery its client refused, and `settled` is told. `toProject` is the
-   * reading the decision was made by.
+   * over: it is recorded as failed, as a delivery its client refused, and `settled` is told.
    */
-  recheck?(request: DeliveryRequest): { ok: true } | { ok: false; reason: string };
+  recheck?(request: LastLookRequest): { ok: true } | { ok: false; reason: string };
   /**
-   * Inside the transaction that records how an allowed handoff went: `refused` only when the message definitely did
-   * not reach the recipient's client. Called at most once per outcome written; safe to call again for a message.
+   * Inside the transaction that records how an allowed handoff went: `refused` only when the recipient's client
+   * definitely did not run the message. That can come after `queued`: a client that took the message can still
+   * refuse it (Claude Code refuses a prompt that expired before it was submitted). It never comes after
+   * `uncertain`. Called at most once per outcome written; safe to call again for a message.
    */
   settled?(messageId: string, outcome: "queued" | "refused" | "uncertain", now: number): void;
 }
