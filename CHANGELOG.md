@@ -23,11 +23,20 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   (`src/team-work.ts`, migration 43). A task that names a session is reserved for it. The engine offers
   it once, when it is Ready and the session has room, and `claim_task` accepts with no card. Only the
   reviewer the plan names can take its proposals. After an approving review the engine reads the log of
-  every session that held the task, and completes the task when each turn is accounted for. A task goes
+  every session that held the task or was offered it, and completes the task when each turn is accounted for. A task goes
   to the owner instead when a turn deleted a file, changed one that concerns migrations, billing,
   authorization or releases, or can't be assessed, and when a review asks for changes twice in a row.
-  The runs route shows where each task stands and what the owner can do. Completing merges and deploys
-  nothing. With Team off, the default, nothing changes ([docs/team.md](docs/team.md)).
+  Each condition is proved in the step that completes: a log counts as read only by that step's own look,
+  records of an unfinished task's claims and offers are kept past 30 days, and one that is gone sends the
+  task to the owner, as does a computer clock set back meanwhile. In a project with Team on, the engine also
+  looks at a session's folder right before a message is handed over to it and at each turn's start and end
+  (`src/team-baselines.ts`), so a file deleted before a turn was noticed is found, and so is a change to a
+  secret the snapshots leave out, by its size and time alone. A turn with no such look before it is the
+  owner's to decide. Whatever keeps a run open is in the owner's list with what settles it. The board, the activity list and `list_tasks` say when the project's rule completed a task, not the
+  owner. Clearing a mark and offering a task again name what the page showed, so a repeated or late request
+  does nothing. The runs route shows where each task stands and what the owner can do. Completing merges and
+  deploys nothing. With Team off, the default, nothing changes and nothing in Team's tables is written
+  ([docs/team.md](docs/team.md)).
 - **Team, milestone 4: plans.** A run's leader proposes a plan with the new `propose_plan` tool: one workstream, existing or new, and 1 to 20 tasks with their dependencies (`src/team-plans.ts`, `/api/v1/working-state/plans`, migration 42). A proposal creates nothing and is answered only as received. Every session that may not propose gets one fixed refusal. The owner approves, edits or declines one revision; approval creates the workstream, the tasks, their dependencies and the run's task records in one transaction, or nothing. A second approval, an earlier revision and a stale plan change nothing. A name or task id that is taken is shown to the owner and blocks approval, and the agent is never told. A leader's undecided plan goes stale when the run's leader changes. The owner can give a workstream a one-line purpose and hide it from agents; the leader reads its own project's other workstreams in `list_tasks`. A proposal names the run and the designation it answers, as `list_tasks` shows them, so a late one is never taken for a later run or under a newer designation; and a revision the owner wrote is never replaced by a leader's proposal. The owner's card asks the claim's and the review's own checks about each named session: whether it is offered the tool, has room for a claim, can use its designation to review from where it is, and is separate enough from the session named to do the work. It takes a session's trust from its latest observation, says when that was, and says what it can't know. Proposals have their own limit, so they never use up a session's task writes, and one refused where Team is off leaves no record. Each plan for one workstream records the project folder it was written for, and isn't approved once that folder was replaced, whatever has ended since. A leader whose one workstream is hidden from agents can't start or be named to lead a run; when it is hidden later, no plan is asked of the leader and the owner's run entry says why. The **Team leader** role (`leader-2`) also grants `propose`; the earlier Leader role and its designations are unchanged, and a run is led only by a designation that grants `propose`. The tool is listed only while some project has Team on, so with Team off everywhere agents are told exactly what they were told before; in a Team-off project it refuses in fixed words. See [Team](docs/team.md).
 - **Team, milestone 3: the leader's view.** The session that leads a run now sees, in `list_tasks`, the
   work on that run's tasks: who holds each, the holder's latest note and latest progress report, a
@@ -60,9 +69,10 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   the turn and the branch and commit where they are known, says where the turn's file-change record stands,
   and expires with it after 30 days. For each session the ledger also notes when its log was last read to its
   end. Nothing shows these records yet. The ledger moves to version 39. See [Team](docs/team.md).
-  File-change records are measured as before, by the same rules, whatever the Team setting.
+  File-change records are measured as before, whatever the Team setting, but for the changes listed here.
   `test/turn-changes-base.test.ts` compares them, for every agent's log, with what the code before this change
-  gave. These changes to them are intended:
+  gave. `test/turn-rules.test.ts` holds the turn records and the file-change records to one set of rules over
+  generated histories. These changes to file-change records are intended:
   - A Claude Code turn that was stopped or hit a failed request is measured when it stops, not at the next
     prompt. The log marks that end, and it is now read.
   - A background task's result that Claude Code marks as metadata starts a measured turn. Claude Code starts
@@ -70,7 +80,12 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   - A prompt that begins with the words of Claude Code's stop notice starts a measured turn when the client
     marks who sent it. Before, the words alone decided, so such a prompt was never measured.
   - A turn whose process or thread is gone is measured when that is known, not at the session's next prompt.
-    Before, the measurement ran on to the next prompt, or was lost when the engine stopped.
+    Before, the measurement ran on to the next prompt, or was lost when the engine stopped. Claude Code, Codex,
+    Grok and the DeepSeek Harness each give what they can know of that.
+  - Two turns that the client itself names are measured as two, even when they start less than two seconds apart.
+    Codex and the DeepSeek Harness name theirs. Before, they were one, and it ended with the first end.
+  - Turn marks that are read again measure nothing. Before, a log read again from its start could give a second
+    file-change record of the same turn.
 - **Team, milestone 0: the decision record, the record shapes and the setting.** [ADR 0007](docs/adr/0007-team-coordination-loop.md), status Proposed, describes a coordination loop the owner starts with one goal and one approved plan, and the five decisions of 12 December 2026 it changes for a project that has Team on. `src/api-types.ts` gains the shapes of a run, a plan, a wake-up and a turn record. Each project gains a `team` setting (`off`, `ask` or `auto`; migration 38), off by default and changed only by the owner's settings decision, which records the old and new value. `auto` is refused until it is built. Nothing acts on the setting yet, so a project set to `ask` is decided exactly as one left off (`test/team-setting.test.ts`). [What is built so far](docs/team.md).
 - **Team rehearsal: test agents and a harness (M8; nothing changes for the app).** Test agents with
   small scripts call the real tools through the real relay client, against a real engine in a folder of its own,
@@ -699,10 +714,10 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Fixed
 
-- The engine now reads a log's last line when it is whole but has no newline yet, and reads on after a line
-  longer than 4 MiB in the same pass. Before, an agent that stopped before the newline, or wrote nothing after
-  such a line, left the rest of its log unread for good: its last tokens were not counted and its turn's end
-  was not seen. A line still being written is left for the next pass, as before.
+- The engine now reads a log's last line when it is whole but has no newline yet, and reads a line longer than
+  4 MiB with its long texts cut short. Before, such a line was skipped, and an agent that stopped before the
+  newline, or wrote nothing after such a line, left the rest of its log unread for good: its last tokens were
+  not counted and its turn's end was not seen. A line still being written is left for the next pass, as before.
 - A Codex chat that is archived and then restored shows again. Its log's place was read only from the log's
   first line, so Agent Connector went on looking for it in the archive and kept the chat hidden. The same is
   fixed for any agent's log that moves away and comes back.

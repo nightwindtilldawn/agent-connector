@@ -186,7 +186,7 @@ export function TaskEvidenceList({ task }: { task: BoardTask }) {
               {by && (
                 <span className="muted">
                   {" "}
-                  · reported by <code>{by.reportedBy}</code>, you confirmed {timeAgo(by.confirmedAt)}
+                  · reported by <code>{by.reportedBy}</code>, {by.confirmedBy ? "completed by the project's rule" : "you confirmed"} {timeAgo(by.confirmedAt)}
                 </span>
               )}
             </li>

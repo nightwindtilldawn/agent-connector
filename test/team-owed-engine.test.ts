@@ -446,6 +446,72 @@ for (const reason of ["plan", "owner", "sensitive-change", "unassessed", "disagr
     }));
 }
 
+test("a stalled task the owner then edits or sets aside is listed once, for that, and nobody hears of it again; approved and offered again, it is asked for anew", () =>
+  within({}, async (s) => {
+    const { run, ids } = await s.planned([task("one"), task("two"), task("three")]);
+    await s.play({});
+    assert.deepEqual(
+      listed(s, run),
+      ["one", "two", "three"].map((key) => [key, "stalled", "task-offered"]),
+    );
+    const views = () => s.workClaims.runTasks(run);
+    // What a stall shows is an event of its own, as every other entry the engine recorded.
+    assert.ok(views().every((t) => /^held:\d+$/.test(t.listed!.id!)));
+    const edit = (id: string, change: object) => {
+      const { schema: _s, revision, createdAt: _c, updatedAt: _u, ...body } = s.workingState.task(id)!;
+      s.workingState.update({ ...body, ...change }, revision);
+    };
+    edit(ids.one!, { title: "One, renamed" });
+    edit(ids.two!, { status: "cancelled" });
+    const told = s.causes("task-stalled").length;
+    const shown = () => views().map((t) => [t.key, t.listed?.reason ?? null, t.listed?.last ?? null, t.listed?.id === null]);
+    const others = [
+      ["two", "task-cancelled", null, true],
+      ["three", "stalled", "task-offered", false],
+    ];
+    assert.deepEqual(shown(), [["one", "task-edited", null, true], ...others], "at once");
+    const from = s.dispatched.length;
+    await s.play({});
+    assert.deepEqual(
+      [shown(), s.causes("task-stalled").length, s.dispatched.length - from],
+      [
+        // Its offer ended with the edit, so the housekeeping pass records that nobody has it: the same entry, by its cause.
+        [["one", "stalled", "task-edited", false], ...others],
+        told,
+        0,
+      ],
+    );
+    // The owner approves the edited task and offers it again: its worker is asked as for any offer.
+    s.teamRuns.approveTask(ids.one!, s.workingState.task(ids.one!)!.revision);
+    await s.workClaims.teamSettled();
+    const [one] = views();
+    assert.deepEqual([one!.listed?.reason, one!.can.includes("offer-again")], ["offer-ended", true]);
+    await s.workClaims.offerAgain(ids.one!, one!.listed!.id);
+    const ran = await s.play(allOf(rolesOf(s)));
+    assert.ok(turnsOf(ran, WORKER) >= 1, ran.join(" "));
+    assert.deepEqual(
+      views().map((t) => [t.key, t.status]),
+      [
+        ["one", "done"],
+        ["two", "cancelled"],
+        ["three", "done"],
+      ],
+    );
+  }));
+
+test("a stalled reviewer is listed as stalled; once it gave a verdict that doesn't count, as that, never as both", () =>
+  within({}, async (s) => {
+    const { run } = await s.planned([task("one")]);
+    const roles = rolesOf(s);
+    await s.play({ ...allOf(roles), [REVIEWER]: s.read });
+    assert.deepEqual(listed(s, run), [["one", "stalled", "review-ready"]]);
+    s.trust.set(REVIEWER, "routing");
+    await s.turn(REVIEWER, some(roles[REVIEWER]!, 2));
+    await s.play(allOf(roles));
+    assert.deepEqual(listed(s, run), [["one", "advisory-review", null]]);
+    assert.equal(s.causes("task-stalled").length, 1);
+  }));
+
 test("a proposal the owner declined leaves its worker with a claim to finish: it is told", () =>
   within({}, async (s) => {
     const { run, ids } = await s.planned([task("one")]);

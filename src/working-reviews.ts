@@ -417,16 +417,24 @@ export class WorkReviews {
   }
 
   /**
+   * The verdict a completion by the rule stands or falls on: the latest that stands, counts under the project's trust
+   * setting and is the named reviewer's where the task names one. No other verdict starts, moves or ends anything.
+   */
+  deciding(p: { id: string; task: string }, settings: ProjectWorkSettings): ReviewRow | undefined {
+    const named = this.host.named?.(p.task)?.reviewer ?? null;
+    return this.standing(p.id)
+      .filter((v) => this.counts(v.trust, settings) && (named === null || v.session === named))
+      .at(-1);
+  }
+
+  /**
    * What completion by a project's Team rule needs of a proposal's reviews that it doesn't have, or null: every
    * check the owner's own confirmation makes under `owner-after-review`, whatever the project's completion setting,
    * read over the verdicts that stand (`standing`) and, for a task that names a reviewer, only that reviewer's.
    */
   ruleNeeds(p: { id: string; task: string; report: string | null }, settings: ProjectWorkSettings): string | null {
     if (p.report === null) return "needs-report";
-    const named = this.host.named?.(p.task)?.reviewer ?? null;
-    const latest = this.standing(p.id)
-      .filter((v) => this.counts(v.trust, settings) && (named === null || v.session === named))
-      .at(-1);
+    const latest = this.deciding(p, settings);
     const task = latest && this.host.task(p.task);
     if (!latest || !approves(latest, task && task.revision === latest.revision ? task.acceptance.length : null)) return "needs-approving-review";
     if (!this.host.access(JSON.parse(latest.principal) as AgentSessionPrincipal, latest.integration)) return "reviewer-revoked";

@@ -23,7 +23,8 @@ const MAX_FILES = 20_000;
 const PATCH_FILE_LIMIT = 30_000;
 const PATCH_TOTAL_LIMIT = 300_000;
 
-const EXCLUDE = [
+/** Folders no snapshot takes in, wherever they stand: dependencies, build output and caches. */
+export const SKIPPED_FOLDERS = [
   "node_modules/",
   "bower_components/",
   "vendor/bundle/",
@@ -45,6 +46,10 @@ const EXCLUDE = [
   ".cache/",
   "coverage/",
   ".gradle/",
+];
+
+const EXCLUDE = [
+  ...SKIPPED_FOLDERS,
   ".env",
   ".env.*",
   "*.pem",
@@ -133,6 +138,22 @@ function run(args: string[], env: Record<string, string>, maxBuffer = 50 * 1024 
   );
 }
 
+type Named = Pick<FileChange, "status" | "path" | "old">;
+
+/** What `diff-tree --name-status -z` says: a letter, then a path, or for a rename the old one and the new. */
+function named(output: string): Named[] {
+  const status = output.split("\0");
+  const files: Named[] = [];
+  for (let i = 0; i < status.length - 1; ) {
+    const code = status[i++];
+    if (!code) continue;
+    const letter = code[0] as FileChange["status"] | "C" | "T";
+    if (letter === "R" || letter === "C") files.push({ status: "R", old: status[i++], path: status[i++] });
+    else files.push({ status: letter === "T" ? "M" : (letter as FileChange["status"]), path: status[i++] });
+  }
+  return files;
+}
+
 export class WorkspaceSnapshots {
   private root: string;
   /** Per workspace: one git command at a time. */
@@ -140,6 +161,8 @@ export class WorkspaceSnapshots {
   /** Workspaces found too large, with why: not tried again this run. */
   private tooLarge = new Map<string, string>();
   private lastGc = new Map<string, number>();
+  /** Per workspace: earlier states something still compares with (keep). */
+  private kept = new Map<string, readonly string[]>();
 
   constructor(dataDir: string) {
     this.root = join(dataDir, "snapshots");
@@ -166,8 +189,12 @@ export class WorkspaceSnapshots {
     return untrackable(cwd) ?? (cwd ? this.tooLarge.get(resolve(cwd).toLowerCase()) : undefined);
   }
 
-  /** The workspace's files now, as a tree id in its shadow store. */
-  snapshot(cwd: string): Promise<string> {
+  /**
+   * The workspace's files now, as a tree id in its shadow store. Files git can't take in (locked, or a nested
+   * repository with no commit) stay as they were in the last one. `whole`: that is a failure instead, for whoever
+   * may not take an unread file for an unchanged one.
+   */
+  snapshot(cwd: string, { whole = false } = {}): Promise<string> {
     return this.serial(cwd, async () => {
       const why = this.skipReason(cwd);
       if (why) throw new Error(`not tracked: ${why}`);
@@ -178,7 +205,9 @@ export class WorkspaceSnapshots {
         mkdirSync(join(gitDir, "info"), { recursive: true });
         writeFileSync(join(gitDir, "info", "exclude"), EXCLUDE + "\n");
       }
-      await run(["add", "-A", "--ignore-errors"], env).catch(() => {});
+      await run(["add", "-A", "--ignore-errors"], env).catch((error) => {
+        if (whole) throw error;
+      });
       const files = Number((await run(["ls-files", "--cached", "-z"], env)).split("\0").filter(Boolean).length);
       if (files > MAX_FILES) {
         this.tooLarge.set(resolve(cwd).toLowerCase(), `over ${MAX_FILES.toLocaleString()} files`);
@@ -188,6 +217,21 @@ export class WorkspaceSnapshots {
     });
   }
 
+  /** Which files changed between two snapshots of a workspace, and how: diff without the counts and the text. */
+  changed(cwd: string, from: string, to: string): Promise<Named[]> {
+    return this.serial(cwd, async () => (from === to ? [] : named(await run(["diff-tree", "-r", "-M", "-z", "--name-status", from, to], this.store(cwd).env))));
+  }
+
+  /** The path of every file in a snapshot. */
+  paths(cwd: string, tree: string): Promise<string[]> {
+    return this.serial(cwd, async () => (await run(["ls-tree", "-r", "-z", "--name-only", tree], this.store(cwd).env)).split("\0").filter(Boolean));
+  }
+
+  /** The earlier states of a workspace that are still compared with, in place of those named before: tidy leaves them. */
+  keep(cwd: string, trees: readonly string[]) {
+    this.kept.set(resolve(cwd).toLowerCase(), [...new Set(trees)]);
+  }
+
   /** What changed between two snapshots of a workspace. */
   diff(cwd: string, from: string, to: string): Promise<FileChange[]> {
     return this.serial(cwd, async () => {
@@ -195,16 +239,7 @@ export class WorkspaceSnapshots {
       const { env } = this.store(cwd);
       // Status and counts, NUL-separated: "<added>\t<removed>\t<path>" or, for a rename, "\t\0<old>\0<new>".
       const numstat = (await run(["diff-tree", "-r", "-M", "-z", "--numstat", from, to], env)).split("\0");
-      const status = (await run(["diff-tree", "-r", "-M", "-z", "--name-status", from, to], env)).split("\0");
-      const files: FileChange[] = [];
-      for (let i = 0; i < status.length - 1; ) {
-        const code = status[i++];
-        if (!code) continue;
-        const letter = code[0] as FileChange["status"] | "C" | "T";
-        if (letter === "R" || letter === "C") {
-          files.push({ status: "R", old: status[i++], path: status[i++], binary: false });
-        } else files.push({ status: letter === "T" ? "M" : (letter as FileChange["status"]), path: status[i++], binary: false });
-      }
+      const files: FileChange[] = named(await run(["diff-tree", "-r", "-M", "-z", "--name-status", from, to], env)).map((f) => ({ ...f, binary: false }));
       // Counts come in the same order.
       let f = 0;
       for (let i = 0; i < numstat.length - 1 && f < files.length; ) {
@@ -240,13 +275,19 @@ export class WorkspaceSnapshots {
     });
   }
 
-  /** Drops snapshot data older than the latest state (the index keeps it), at most every few hours. */
+  /** Drops snapshot data older than the latest state (the index keeps it) but what `keep` names, at most every few hours. */
   tidy(cwd: string) {
     const key = resolve(cwd).toLowerCase();
     if (Date.now() - (this.lastGc.get(key) ?? 0) < 3 * 60 * 60 * 1000) return;
     this.lastGc.set(key, Date.now());
     const { env } = this.store(cwd);
-    this.serial(cwd, () => run(["gc", "--prune=now", "--quiet"], env).catch(() => "")).catch(() => {});
+    this.serial(cwd, async () => {
+      // A ref holds each state that is still needed. Those of the last tidy go with what only they held.
+      const refs = (await run(["for-each-ref", "--format=%(refname)", "refs/kept"], env)).split("\n").filter(Boolean);
+      for (const ref of refs) await run(["update-ref", "-d", ref], env);
+      for (const tree of this.kept.get(key) ?? []) await run(["update-ref", `refs/kept/${tree}`, tree], env);
+      await run(["gc", "--prune=now", "--quiet"], env);
+    }).catch(() => {});
   }
 
   /**

@@ -2668,7 +2668,7 @@ export function Workspace({
         <h2>{t.title}</h2>
         <p>{label(t.participants[0])}</p>
         <p>
-          Proposal {p.id} · {t.confirmed ? "Confirmed by owner" : "Pending owner decision"}
+          Proposal {p.id} · {t.confirmed ? (t.confirmed.confirmedBy ? "Completed by the project's rule" : "Confirmed by owner") : "Pending owner decision"}
         </p>
         {rev !== t.revision && (
           <div className="notice">

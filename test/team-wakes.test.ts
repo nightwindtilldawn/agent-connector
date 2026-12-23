@@ -147,8 +147,9 @@ function setup(
     wakes?: boolean;
     showsPlan?: boolean;
     alphaProof?: () => Promise<BillingProof>;
+    /** Alpha's provider bills its own queue, which the owner accepted: nothing is proved before a delivery. */
+    alphaManaged?: boolean;
     readiness?: TeamWakesDeps["readiness"];
-    baseline?: TeamWakesDeps["baseline"];
   } = {},
 ) {
   const db = opts.db ?? openDb(":memory:");
@@ -164,9 +165,16 @@ function setup(
   const beta = fakeAgent("beta", { b1: P2, b2: P1 });
   // With `alphaProof`, the agents are behind the engine's own billing gate, and alpha proves each delivery with this.
   if (opts.alphaProof) alpha.integration.billing = { verify: opts.alphaProof };
-  const integrations = (opts.alphaProof ? new Integrations({ billing: new Billing(db) }) : new Integrations())
+  if (opts.alphaManaged) alpha.integration.billing = { providerManaged: true };
+  const billing = new Billing(db);
+  const integrations = (opts.alphaProof || opts.alphaManaged ? new Integrations({ billing }) : new Integrations())
     .register(alpha.integration)
     .register(beta.integration);
+  if (opts.alphaManaged) {
+    const rule = { mode: "provider", monthlyCents: 0, taskCents: 0, stopPercent: 80, sources: [] };
+    const change = { provider: "alpha", revision: billing.view(integrations.all()).revision, rule, acceptProviderBilling: true };
+    assert.equal(billing.change({ kind: "user" }, change, integrations.all()), undefined);
+  }
   const ws = new WorkingState(db);
   const runs: TeamRuns = new TeamRuns(db, { settings: (project) => claims.settings(project), clock });
   const claims: WorkClaims = new WorkClaims(db, ws, {
@@ -202,7 +210,6 @@ function setup(
     workingSessions: () => readings.workingSessions ?? openTurns(db),
     freeMemoryMb: () => readings.freeMemoryMb,
     ...(opts.readiness && { readiness: opts.readiness }),
-    ...(opts.baseline && { baseline: opts.baseline }),
     clock,
     onChange: () => changes++,
   });
@@ -1515,6 +1522,66 @@ test("a wake-up isn't handed over once what allowed it is withdrawn during the d
   }
 });
 
+test("a wake-up waits for the look at its recipient's folder, then the last look, then goes with nothing between; what is withdrawn during that look stops it, and the turn comes back only if it surely never left", async () => {
+  type S = ReturnType<typeof setup>;
+  const cases: Array<{ name: string; change?: (s: S, run: string) => void; client?: "uncertain"; after: string[]; turn: string; messages: number }> = [
+    { name: "nothing changes", after: ["sent"], turn: "used", messages: 1 },
+    { name: "the run is paused", change: (s, run) => s.runs.pause(run), after: ["refused", "waiting"], turn: "returned", messages: 0 },
+    { name: "everything is paused", change: (s) => s.runs.pauseAll(), after: ["refused", "waiting"], turn: "returned", messages: 0 },
+    { name: "the run is stopped", change: (s, run) => s.runs.stop(run), after: ["refused"], turn: "returned", messages: 0 },
+    {
+      name: "the recipient's access is revoked",
+      change: (s) => s.access.revoke({ kind: "session", agent: "alpha", sessionId: "a1" }),
+      // It leads no more, so what it was asked waits for whoever leads next.
+      after: ["refused"],
+      turn: "returned",
+      messages: 0,
+    },
+    // It may have left, so nothing is given back.
+    { name: "the client can't tell", client: "uncertain", after: ["uncertain"], turn: "uncertain", messages: 1 },
+  ];
+  for (const route of ["a proved delivery", "a delivery its provider bills"] as const)
+    for (const each of cases) {
+      const name = `${each.name}, ${route}`;
+      const s = setup(route === "a proved delivery" ? { alphaProof: async () => ({ source: "subscription", paidFallback: false }) } : { alphaManaged: true });
+      s.alpha.state.looks = false;
+      if (each.client) s.alpha.state.next = each.client;
+      const { run } = await s.started();
+      const said: string[] = [];
+      s.integrations.beforeHandoff = async (agent, session) => {
+        said.push(`look at ${agent}:${session}`);
+        // It takes a while, and meanwhile the turn is reserved, the journal has the message and nothing has left.
+        await new Promise((done) => setTimeout(done, 20));
+        assert.deepEqual(
+          [s.wakes.list()[0]!.state, s.count("SELECT COUNT(*) AS n FROM team_turns WHERE state = 'reserved'"), s.alpha.dispatched.length],
+          ["sending", 1, 0],
+          name,
+        );
+        each.change?.(s, run.id);
+        await new Promise((done) => setTimeout(done, 20));
+        // From here to the handover nothing else runs: a task queued now is still waiting when the message leaves.
+        setImmediate(() => said.push(`later, with ${s.alpha.dispatched.length} handed over`));
+      };
+      await s.tick();
+      await new Promise((done) => setImmediate(done));
+      assert.deepEqual(said, ["look at alpha:a1", `later, with ${each.messages} handed over`], name);
+      const states = s.wakes.list().reverse();
+      assert.deepEqual([states.map((w) => w.state), s.alpha.dispatched.length], [each.after, each.messages], name);
+      assert.deepEqual(
+        s.db
+          .prepare("SELECT state FROM team_turns")
+          .all()
+          .map((r) => r.state),
+        [each.turn],
+        name,
+      );
+      s.integrations.beforeHandoff = undefined;
+      s.time.now += REFUSED_RETRY_MS * 40;
+      for (let i = 0; i < 3; i++) await s.tick();
+      assert.equal(s.alpha.dispatched.length, each.messages, name);
+    }
+});
+
 test("a session that moves while its wake-up waits for billing isn't handed it: the wake-up's own run gets its turn back, and no other project's run pays", async () => {
   for (const other of ["paused", "running", "none", "no folder", "unreadable"] as const) {
     for (const gate of ["a scripted wait", "the engine's own billing gate"] as const) {
@@ -2245,46 +2312,6 @@ test("a turn that begins in the folder while a wake-up waits for billing stops i
   over();
   await s.tick();
   assert.deepEqual([s.of("beta:b2")[1], s.used(run.id)], [["sent", null, "task-offered:o1"], 2]);
-});
-
-test("the recipient's folder is noted before each wake-up goes, once; what is withdrawn meanwhile stops it, and a folder that can't be noted doesn't", async () => {
-  const asked: string[][] = [];
-  let during = () => {};
-  let answer: () => Promise<boolean> = async () => true;
-  const s = setup({
-    baseline: async (session, folder) => {
-      asked.push([session, folder, String(s.beta.dispatched.length)]);
-      during();
-      return answer();
-    },
-  });
-  const { run } = await s.settled();
-  assert.deepEqual(asked, [], "no folder is known for the leader");
-  works(s, { "alpha:a2": P1, "beta:b2": P1 });
-  s.wakes.arise(offer("o1"), "beta:b2", run.id);
-  // One that waits for something else isn't about to go.
-  const over = turnOf(s, "alpha:a2");
-  await s.tick();
-  assert.deepEqual(asked, []);
-  over();
-  // A pause while the folder is read is seen in the decision that follows: no turn is used and nothing is handed over.
-  during = () => s.runs.pause(run.id);
-  await s.tick();
-  assert.deepEqual([asked.splice(0), s.of("beta:b2"), s.used(run.id)], [[["beta:b2", P1, "0"]], [["waiting", "paused", "task-offered:o1"]], 1]);
-  during = () => {};
-  s.runs.resume(run.id);
-  await s.tick();
-  assert.deepEqual([asked.splice(0), s.of("beta:b2"), s.used(run.id)], [[["beta:b2", P1, "0"]], [["sent", null, "task-offered:o1"]], 2]);
-  await s.tick();
-  assert.deepEqual(asked, []);
-  await s.read(B2);
-  for (const [i, no] of [async () => false, () => Promise.reject(new Error("no"))].entries()) {
-    answer = no;
-    s.wakes.arise(offer(`n${i}`), "beta:b2", run.id);
-    await s.tick();
-    assert.deepEqual([asked.splice(0).length, s.of("beta:b2").at(-1)], [1, ["sent", null, `task-offered:n${i}`]]);
-    await s.read(B2);
-  }
 });
 
 // ---- what a session is told of again ----
