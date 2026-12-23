@@ -179,6 +179,16 @@ A second approval, an earlier revision, a different revision number and a stale 
 
 A refused decision answers 409 with a code, such as `plan-approved`, `plan-superseded`, `plan-changed`, `plan-stale` or `plan-conflict`. Text that fails its checks answers 400.
 
+**With Team off in a project:**
+
+- `propose_plan` gives the fixed refusal.
+- `list_tasks` has no `run` field.
+- The `project` read answers an empty list, and `describe-workstream` is refused as `team-off`.
+- No plan or workstream note is written for the project.
+- Every other agent call is answered exactly as by an engine with no Team code wired in. A test compares the two byte for byte.
+
+One difference is visible whatever the setting: the tool list names `propose_plan`. A relay asks for the list once per integration, before any session is known, so the list can't follow a project's setting.
+
 `needsPlan` says whether a run has a leader and no proposed or approved plan. Nothing calls it until wake-ups are built.
 
 ## Built so far

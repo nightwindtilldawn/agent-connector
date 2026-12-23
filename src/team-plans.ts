@@ -516,6 +516,8 @@ export class TeamPlans {
     return this.tx(() => {
       const w = typeof workstream === "string" ? this.one<StreamRow>(`${STREAMS} WHERE w.id = ?`, workstream) : undefined;
       if (!w) throw new ClaimError("unknown", "There's no such workstream.");
+      // With Team off nothing of Team's is written for the project: what agents may read to plan is part of it.
+      if (this.deps.settings(w.project).team === "off") throw new ClaimError("team-off", "Team is off in this project. Nothing changed.");
       const next = { purpose: purpose ?? w.purpose ?? "", hidden: (change.hideFromAgents as boolean | undefined) ?? !!w.hidden };
       if (next.purpose !== (w.purpose ?? "") || next.hidden !== !!w.hidden) {
         this.note(w.id, next.purpose, next.hidden, at);
@@ -547,8 +549,13 @@ export class TeamPlans {
     return needsPlan(this.db, run);
   }
 
-  /** A project's workstreams with what the owner wrote for agents, hidden ones included: the owner's own list. */
+  /**
+   * A project's workstreams with what the owner wrote for agents, hidden ones included: the owner's own list, for
+   * planning. With Team off in the project it is empty, as for a project with no workstream: nothing of Team's is
+   * read for it. The owner's organization (src/workstreams.ts) shows the workstreams themselves whatever the setting.
+   */
   workstreams(project: string): Array<PlanningWorkstream & { state: "active" | "archived"; hiddenFromAgents: boolean }> {
+    if (this.deps.settings(project).team === "off") return [];
     return this.all<StreamRow>(`${STREAMS} WHERE w.project = ? ORDER BY w.state, w.position, w.id`, project).map((w) => ({
       id: w.id,
       name: w.name,
