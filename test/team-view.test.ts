@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { TEAM_MODES, WAKE_HOLDS, NEEDS_OWNER_REASONS } from "../src/api-types.ts";
+import { type ProjectWorkSettings, TEAM_MODES, WAKE_HOLDS, NEEDS_OWNER_REASONS } from "../src/api-types.ts";
 import type { PlanSessionFacts, TeamEntry, TeamPageData } from "../web/src/team-contract.ts";
 import { SAMPLE_STATES, isSampleState, teamSample } from "../web/src/team-sample.ts";
 import { SAMPLE_ONLY, act, loadTeam, sampleState } from "../web/src/team-source.ts";
@@ -18,6 +18,7 @@ import {
   changedText,
   conversation,
   criterionClaims,
+  describeChange,
   firstLines,
   heldWakes,
   leaderChange,
@@ -25,6 +26,7 @@ import {
   leaderState,
   needs,
   notices,
+  pageParts,
   pageState,
   planBy,
   planTarget,
@@ -36,6 +38,7 @@ import {
   taskState,
   teamShown,
   troubledTurns,
+  turnsCounted,
   updateText,
   wakeFor,
   when,
@@ -53,6 +56,11 @@ test("the Team view exists only where the owner turned Team on", () => {
       ["auto", true],
     ],
   );
+  // An engine from before Team answers settings without it, and a later one may answer a mode this page doesn't know.
+  // Neither says that the owner turned Team on.
+  for (const team of [undefined, null, "", "on", "later-mode", true])
+    assert.equal(teamShown({ team } as unknown as ProjectWorkSettings), false, `team: ${String(team)}`);
+  assert.equal(teamShown({} as ProjectWorkSettings), false);
 });
 
 test("the workbench draws the Team view, and the control that opens it, only under that check", () => {
@@ -410,6 +418,7 @@ test("what this engine doesn't report is named once, and nothing stands in for i
   const real = { ...data, wakes: null, taskStates: null, turns: null, billingHeld: null };
   assert.equal(absentParts(real).length, 4);
   assert.match(absentParts(real)[0], /Wake-ups\. Agent Connector starts no session's turn by itself/);
+  assert.doesNotMatch(absentParts(real).join(" "), /counts no turns/, "agents' messages are counted whether or not anything is woken");
   assert.deepEqual([heldWakes(real), troubledTurns(real)], [[], []]);
   assert.ok(!needs(real, null).some((n) => n.kind === "wake"));
   // Without a wake-up, the owner is told to ask for the plan; with them, that the engine does.
@@ -423,15 +432,15 @@ test("choosing a leader sends what makes that session lead, and nothing when it 
   const [LEAD, AUTH] = ["claude:sample-lead", "codex:sample-auth"];
   const role = data.roles.lead!.id;
   assert.equal(leaderChange(data, LEAD), null);
-  // The run's leader is replaced: the run follows, so nothing more is sent. A run without one is given the new one.
+  // One decision that names the run, whether it has a leader or lost it: the engine makes both changes, or neither.
   assert.deepEqual(leaderChange(data, AUTH), {
     label: "Make leader",
-    action: { to: "designate", project: data.project, session: AUTH, role, lead: null },
+    action: { to: "designate", project: data.project, session: AUTH, role, run: "run-sample" },
   });
   const lost = teamSample("no-leader");
   assert.deepEqual(leaderChange(lost, AUTH), {
     label: "Make leader",
-    action: { to: "designate", project: lost.project, session: AUTH, role, lead: "run-sample" },
+    action: { to: "designate", project: lost.project, session: AUTH, role, run: "run-sample" },
   });
   // A session that may lead already is given the run it doesn't lead.
   const able = { designation: "d-auth", session: AUTH, scope: null, lacks: [], leads: true, offers: true };
@@ -439,18 +448,89 @@ test("choosing a leader sends what makes that session lead, and nothing when it 
     label: "Let it lead this run",
     action: { to: "runs", change: { action: "set-leader", run: "run-sample", leader: "d-auth" } },
   });
-  assert.equal(leaderChange({ ...lost, run: null, leaders: [able] }, AUTH), null, "with no run it is the project's leader already");
+  const idle = { ...lost, run: null, runScope: null };
+  assert.equal(leaderChange({ ...idle, leaders: [able] }, AUTH), null, "with no run it is the project's leader already");
+  assert.deepEqual(leaderChange(idle, AUTH)?.label && (leaderChange(idle, AUTH) as { action: unknown }).action, {
+    to: "designate",
+    project: lost.project,
+    session: AUTH,
+    role,
+    run: null,
+  });
   assert.equal(leaderChange(teamSample("reappoint"), LEAD)?.label, "Appoint again as Team leader");
   // A run led for one workstream takes only a leader of that workstream, and the page can't designate one there.
-  const scoped = { ...data, leader: { ...data.leader!, scope: "ws-login" } };
-  const refused = leaderChange(scoped, AUTH);
-  assert.ok(refused && refused.label === null && /led for Login fixes only/.test(refused.why));
-  assert.deepEqual(leaderChange({ ...scoped, leaders: [{ ...able, scope: "ws-login" }] }, AUTH)?.label, "Let it lead this run");
+  // The engine says which part the run is led for, so this holds just as well once its leader is gone.
+  const scoped = { ...data, runScope: { workstream: "ws-login" }, leader: { ...data.leader!, scope: "ws-login" } };
+  for (const one of [scoped, { ...scoped, leader: null, leaders: [] }, { ...scoped, leader: null, leaders: [able] }]) {
+    const refused = leaderChange(one, AUTH);
+    assert.ok(refused && refused.label === null && /led for Login fixes only/.test(refused.why));
+    assert.deepEqual(leaderChange({ ...one, leaders: [able, { ...able, designation: "d-lane", scope: "ws-login" }] }, AUTH), {
+      label: "Let it lead this run",
+      action: { to: "runs", change: { action: "set-leader", run: "run-sample", leader: "d-lane" } },
+    });
+  }
+  // And a leader of one workstream is no leader of a run of the whole project: it is appointed for that.
+  assert.equal(leaderChange({ ...lost, leaders: [{ ...able, scope: "ws-login" }] }, AUTH)?.label, "Make leader");
+  // Where the engine doesn't say, nothing is guessed and nobody is appointed.
+  for (const one of [data, lost]) {
+    const unknown = leaderChange({ ...one, runScope: null }, AUTH);
+    assert.ok(unknown && unknown.label === null && /doesn't say which part of the project/.test(unknown.why));
+  }
   assert.equal(leaderChange({ ...lost, roles: { lead: null, review: null } }, AUTH)?.label, null);
   // A run starts only with a leader that may lead, in a project whose agents are on.
   assert.equal(startLeaders(data).why, null);
   assert.match(startLeaders({ ...data, mode: "off" }).why ?? "", /Agent claims are Off/);
   assert.match(startLeaders(teamSample("reappoint")).why ?? "", /A run needs a leader/);
+});
+
+test("two sessions that read the same are told apart by the start of their ids, and no other is", () => {
+  const data = teamSample("run");
+  const [LEAD, AUTH] = ["claude:sample-lead", "codex:sample-auth"];
+  assert.equal(sessionName(data, AUTH), "Codex · Auth");
+  const twin = (id: string, title: string | null) => ({ ...data.sessions.find((s) => s.session === AUTH)!, session: `codex:${id}`, title });
+  const two = { ...data, sessions: [...data.sessions, twin("0a1b2c3d-1111-aaaa", null), twin("0a1b2c3d-2222-bbbb", null), twin("9f8e7d6c-3333", "Auth")] };
+  assert.equal(sessionName(two, "codex:0a1b2c3d-1111-aaaa"), "Codex · 0a1b2c3d-1…");
+  assert.equal(sessionName(two, "codex:0a1b2c3d-2222-bbbb"), "Codex · 0a1b2c3d-2…");
+  assert.notEqual(sessionName(two, "codex:9f8e7d6c-3333"), sessionName(two, AUTH));
+  assert.match(sessionName(two, "codex:9f8e7d6c-3333"), /^Codex · Auth · 9f8e7d6c/);
+  assert.equal(sessionName(two, LEAD), "Claude Code · Lead the login work", "one that reads like no other stays as it was");
+});
+
+test("what is saved of a workstream is what the owner changed, and nothing else", () => {
+  const stream = { id: "ws-login", name: "Login fixes", purpose: "Sign-in", archived: false, hiddenFromAgents: false };
+  const change = (more: object) => ({ action: "describe-workstream", workstream: "ws-login", ...more });
+  assert.equal(describeChange(stream, {}), null);
+  assert.deepEqual(describeChange(stream, { purpose: "Sign-in and reset " }), change({ purpose: "Sign-in and reset" }));
+  assert.deepEqual(describeChange(stream, { hidden: true }), change({ hideFromAgents: true }));
+  assert.deepEqual(describeChange(stream, { purpose: "", hidden: true }), change({ purpose: "", hideFromAgents: true }));
+  assert.equal(describeChange(stream, { purpose: " Sign-in ", hidden: false }), null, "typed back to what it was");
+  // Another window hid it while the purpose was being written: the purpose is saved, and it stays hidden.
+  assert.deepEqual(describeChange({ ...stream, hiddenFromAgents: true }, { purpose: "Sign-in and reset" }), change({ purpose: "Sign-in and reset" }));
+  assert.equal(describeChange({ ...stream, hiddenFromAgents: true }, { hidden: true }), null, "it is as the owner wants it already");
+});
+
+test("the run's status says what counts as a turn, also where nothing is woken yet", () => {
+  const data = teamSample("run");
+  for (const one of [data, { ...data, wakes: null }]) {
+    assert.match(turnsCounted(one), /Each message an agent sends to a session in this project/);
+    assert.match(turnsCounted(one), /Yours aren't counted/);
+    assert.match(turnsCounted(one), /At 30,/);
+    assert.doesNotMatch(turnsCounted(one), /none are counted/);
+  }
+  assert.match(turnsCounted(data), /each wake-up/);
+  assert.doesNotMatch(turnsCounted({ ...data, wakes: null }), /each wake-up/);
+  assert.equal(turnsCounted(teamSample("ended")), "The run has ended.");
+});
+
+test("the page's parts are written in the order they are shown, at every width", () => {
+  assert.deepEqual(pageParts(390), ["side", "main", "streams"], "narrow: what waits for the owner comes first");
+  assert.deepEqual(pageParts(719), ["side", "main", "streams"]);
+  for (const width of [720, 1040, 1440]) assert.deepEqual(pageParts(width), ["streams", "main", "side"]);
+  // The stylesheet moves nothing out of that order, and changes its columns at the same width.
+  const css = read("web/src/team.css").replace(/\/\*[\s\S]*?\*\//g, "");
+  assert.doesNotMatch(css, /[\s{;]order\s*:/);
+  assert.match(css, /@container team \(min-width: 720px\)/);
+  assert.doesNotMatch(css, /@container team \(max-width/);
 });
 
 // The page composes web/src/ui: no control, notice or colour of its own (docs/ui-components.md).

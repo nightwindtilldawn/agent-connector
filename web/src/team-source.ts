@@ -6,7 +6,7 @@
 // - With `?team-sample=<state>` in the address, the page shows made-up data instead (web/src/team-sample.ts, loaded
 //   only then), reads nothing and sends nothing. That switch is for screenshots of states no engine answers yet.
 import { api, ApiReadError, ApiWriteError } from "./api.ts";
-import type { TeamAction, TeamAnswers, TeamPageData } from "./team-contract.ts";
+import type { LeaderTalk, TeamAction, TeamAnswers, TeamPageData } from "./team-contract.ts";
 
 export type TeamLoad =
   /** `stale`: a later read failed, so this is what the engine last answered. */
@@ -31,6 +31,23 @@ const optional = <T>(read: Promise<T>, signal?: AbortSignal): Promise<T | null> 
     return null;
   });
 
+/** The most items read of one leader's conversation: more than a pane shows, since it may have led some time ago. */
+const TALK_ITEMS = 1000;
+async function talkOf(session: string, signal?: AbortSignal): Promise<LeaderTalk> {
+  const items = await api.transcript(session, TALK_ITEMS, signal);
+  return { items, cut: items.length >= TALK_ITEMS };
+}
+
+/** Whether Pause all is on, for the whole app. An engine without Team has none. Rejects when the engine doesn't answer. */
+export async function pausedEverywhere(signal?: AbortSignal): Promise<boolean> {
+  try {
+    return (await api.teamPause(signal)).paused;
+  } catch (error) {
+    if (error instanceof ApiReadError && error.status === 404) return false;
+    throw error;
+  }
+}
+
 export async function loadTeam(project: string, signal?: AbortSignal, search?: string): Promise<TeamLoad> {
   const sample = sampleState(search);
   if (sample !== null) {
@@ -46,13 +63,14 @@ export async function loadTeam(project: string, signal?: AbortSignal, search?: s
     ]);
     // The one that hasn't ended, or the newest: the page shows how the last run went until another starts.
     const run = runs.runs.find((r) => r.state !== "ended") ?? runs.runs[0];
-    const [plans, talk] = await Promise.all([
+    const led = [...new Set((run?.leaders ?? []).flatMap((l) => l.session ?? []))];
+    const [plans, talks] = await Promise.all([
       run ? api.teamPlans(run.id, signal) : null,
-      run?.leaderSession ? optional(api.conversation(run.leaderSession, signal), signal) : null,
+      Promise.all(led.map(async (session) => [session, await optional(talkOf(session, signal), signal)] as const)),
     ]);
     return {
       state: "ready",
-      answers: { runs, plans, workstreams: streams.workstreams, candidates: candidates?.candidates ?? null, talk: talk?.items ?? null },
+      answers: { runs, plans, workstreams: streams.workstreams, candidates: candidates?.candidates ?? null, talks: Object.fromEntries(talks) },
     };
   } catch (error) {
     if (signal?.aborted) throw error;
@@ -65,17 +83,7 @@ export type TeamResult = { ok: true } | { ok: false; message: string };
 async function send(a: TeamAction): Promise<TeamResult> {
   if (a.to === "runs") await api.changeTeamRun(a.change);
   else if (a.to === "plans") await api.changeTeamPlan(a.change);
-  else {
-    const { result } = await api.designate(a.project, a.session, a.role);
-    // A run whose leader was replaced follows the new designation by itself. One that had none is given it here.
-    if (a.lead !== null)
-      try {
-        await api.changeTeamRun({ action: "set-leader", run: a.lead, leader: result.designation });
-      } catch (error) {
-        if (error instanceof ApiWriteError) return { ok: false, message: `The session was appointed, but it doesn't lead the run. ${error.message}` };
-        throw error;
-      }
-  }
+  else await api.designate(a.project, a.session, a.role, a.run ?? undefined);
   return { ok: true };
 }
 

@@ -165,7 +165,11 @@ export interface ClaimDeps {
    * run it leads is handed to the new one in the same decision. Called with the designations about to end as
    * replaced; its answer is called with the one that replaced them. Without it no run exists to tell.
    */
-  team?: { replacing(designations: readonly string[]): (by: string, at: number) => void };
+  team?: {
+    replacing(designations: readonly string[]): (by: string, at: number) => void;
+    /** The owner names a run's leader. Refuses one the run can't take. Joins this module's transaction. */
+    setLeader(run: unknown, designation: string): unknown;
+  };
   /**
    * Team plans (src/team-plans.ts): what propose_plan stores, inside this module's agent write, and what the session
    * leading a run reads in list_tasks. Without it no plan can be proposed and list_tasks shows no run.
@@ -1771,6 +1775,8 @@ export class WorkClaims {
     session: unknown,
     role: unknown,
     scoped?: { scope: string; verify: () => string | null | undefined },
+    /** The run the new designation is to lead: one decision, so a run that can't take it leaves everything as it was. */
+    leads?: { id: unknown },
   ): Promise<{ state: DesignationState; designation: string; replaced: string[] }> {
     if (typeof project !== "string" || !project.trim() || project.length > TASK_LIMITS.project) throw new ClaimError("invalid", "A project is required.");
     const named = typeof session === "string" ? SESSION_KEY.exec(session) : null;
@@ -1848,6 +1854,10 @@ export class WorkClaims {
         );
       this.event({ kind: "owner" }, { action: "designate", outcome: "live", designation: id }, at);
       handOver?.(id, at);
+      if (leads) {
+        if (!this.deps.team) throw new ClaimError("unknown", "There's no such run.");
+        this.deps.team.setLeader(leads.id, id);
+      }
       return { state: "live", designation: id, replaced };
     });
   }

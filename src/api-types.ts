@@ -1566,6 +1566,29 @@ export interface TeamRun {
   endedAt: number | null;
 }
 
+/** One time a designation led a run, from the run's own history. */
+export interface TeamRunLeader {
+  designation: string;
+  /** Its session, as "<agent>:<session id>", or null when the designation ended so long ago that it is no longer kept. */
+  session: string | null;
+  from: number;
+  /** When it stopped leading, or null while it leads. Null too when nothing kept says when it stopped (`session` is null then). */
+  until: number | null;
+}
+
+/** What the owner's page reads of a run beside its present state (GET /api/v1/working-state/runs). */
+export interface TeamRunRecord {
+  /** The workstream the run was started for, or null for the whole project. It never changes, and stays when the leader is gone. */
+  leaderScope: string | null;
+  /** Everyone who led it, oldest first. A gap between two is a time nobody led it. */
+  leaders: TeamRunLeader[];
+  /**
+   * The last turn of each session in the run, when it is still open or ended since the run began: its leader, the
+   * sessions named to do and to review its tasks, and those that hold one now. Empty for a run that has ended.
+   */
+  turns: TurnRecord[];
+}
+
 /**
  * Why one of a run's tasks waits for the owner's own confirmation: the plan marked it, the owner marked it, a
  * holder's turn changed something that always needs the owner, those changes couldn't be assessed, two counting
@@ -1762,6 +1785,7 @@ export const WAKE_HOLDS = [
   "turn-limit",
   "busy",
   "closed",
+  "not-ready",
   "sessions-working",
   "low-memory",
   "billing",

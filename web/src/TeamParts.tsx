@@ -1,5 +1,5 @@
 // What the parts of the Team page share: what each is given, how a session is named, and how an agent's words are shown.
-import type { ReactNode } from "react";
+import { type ReactNode, useState } from "react";
 import { AgentLogo } from "./AgentLogo.tsx";
 import type { TeamAction, TeamPageData } from "./team-contract.ts";
 import { sessionName, sessionOf } from "./team-view.ts";
@@ -13,6 +13,15 @@ export type Shared = {
   /** Why that control's last change wasn't made, or nothing. */
   outcome: (id: string) => ReactNode;
 };
+
+/**
+ * What the owner typed or chose while `about` stood, or null. It is dropped when that changes, here or in another
+ * window, so it is never applied to a run, a leader or a name it wasn't chosen for (as useDraft in Workstreams.tsx).
+ */
+export function useChoice(about: string): [string | null, (value: string) => void] {
+  const [held, hold] = useState<{ about: string; value: string } | null>(null);
+  return [held?.about === about ? held.value : null, (value) => hold({ about, value })];
+}
 
 /** An agent's own words: inert text, with who wrote it. Never rendered as markup, and nothing is decided from it. */
 export function Said({ by, children }: { by: string; children: string }) {

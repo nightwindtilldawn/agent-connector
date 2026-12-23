@@ -1,6 +1,7 @@
 // What the owner reads on the Team page's plan card and in Project details, rendered by the page's own components:
 // everything the engine says about a plan is on the card, and a project with Team off looks as it did before Team.
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { after, test } from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -92,4 +93,22 @@ test("Project details offers Team where the engine has it, says it only where it
   assert.doesNotMatch(off, /automatic/i, "a plan that starts without an approval isn't offered");
   // On: the saved policies say so.
   assert.match(on.slice(0, on.indexOf("policyEditor")), /Team/);
+});
+
+test("Pause all shows on every view while it is on, with the way to lift it, and nothing is drawn while it is off", async () => {
+  const { PausedBar, PausedNotice } = await vite.ssrLoadModule("/src/PausedNotice.tsx");
+  const bar = (more: object) => text(renderToStaticMarkup(createElement(PausedBar, { paused: true, busy: false, failed: null, resume() {}, ...more })));
+  assert.equal(bar({ paused: false }), "");
+  // The app's error line stays exactly as it was while nothing is paused, and keeps its place above the pause.
+  const error = createElement("div", { className: "error" }, "Disconnected");
+  assert.equal(bar({ paused: false, children: error }), '<div class="error">Disconnected</div>');
+  assert.match(bar({ children: error }), /^<div class="app-paused"><div class="error">Disconnected<\/div>/);
+  assert.equal(renderToStaticMarkup(createElement(PausedNotice, { changes: new EventTarget() })), "", "nothing before the engine answered");
+  assert.match(bar({}), /Everything is paused/);
+  assert.match(bar({}), /<button[^>]*>(?:<span[^>]*>)?Resume all/);
+  assert.match(bar({ failed: "Agent Connector didn't answer." }), /role="alert".*Agent Connector didn't answer\./);
+  // The app draws it once, around its own error line: outside the workbench and the other views, and under no condition.
+  const app = readFileSync(new URL("../web/src/App.tsx", import.meta.url), "utf8");
+  assert.equal(app.match(/<PausedNotice\b/g)?.length, 1);
+  assert.match(app, /\n {6}<PausedNotice changes=\{changes\}>.*<\/PausedNotice>\n {6}<UpdateNotice \/>\n\n {6}\{inWorkspace \? \(/);
 });

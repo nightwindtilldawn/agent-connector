@@ -11,23 +11,8 @@ import type { AgentWriteMode, Board, DesignationCandidate, DesignationView } fro
 import { api, type Session, timeAgo } from "./api.ts";
 import { rolesFor } from "./roles-view.ts";
 import { providerName, SESSION_KEY } from "./settingsParts.tsx";
+import { shortIds } from "./short-ids.ts";
 import { watchQuery } from "./watchQuery.ts";
-
-/**
- * For each session key shown, the start of its own id: at least 8 characters, and as many as it takes for no two of
- * the ids shown to look alike. The full key goes in the element's title.
- */
-function shortIds(keys: Iterable<string>): (key: string) => string {
-  const ids = new Map([...keys].map((key) => [key, key.slice(key.indexOf(":") + 1)]));
-  const distinct = new Set(ids.values()).size;
-  const longest = Math.max(0, ...[...ids.values()].map((id) => id.length));
-  let length = 8;
-  while (length < longest && new Set([...ids.values()].map((id) => id.slice(0, length))).size < distinct) length++;
-  return (key) => {
-    const id = ids.get(key) ?? key.slice(key.indexOf(":") + 1);
-    return id.length > length ? `${id.slice(0, length)}…` : id;
-  };
-}
 
 /** Why a live designation can't be used yet, as far as the engine has seen; null when it can, or nothing needs saying. */
 function cantActNote(d: DesignationView): string | null {

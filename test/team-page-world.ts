@@ -126,6 +126,8 @@ export function teamWorld(dir: string, server: { port: number; webDir: string; w
     contact: { check: () => "allow", hierarchy: () => "ok" },
     // Every session here is a top-level one of its own.
     related: () => "none",
+    scopeIdentity: () => "example-root",
+    scopeProject: projectOf,
     team: runs,
     plans,
     onChange: changed,
@@ -212,9 +214,32 @@ export function teamWorld(dir: string, server: { port: number; webDir: string; w
       db.prepare(
         "INSERT INTO team_runs(id, project, leader, leader_scope, goal, state, turn_limit, turns_used, started_at) VALUES ('earlier-run', ?, ?, '', ?, 'running', 30, 0, ?)",
       ).run(project, leader, goal, Date.now());
+      db.prepare("INSERT INTO team_run_events(run, action, actor, detail, at) VALUES ('earlier-run', 'start', 'owner', ?, ?)").run(
+        JSON.stringify({ leader, turnLimit: 30 }),
+        Date.now(),
+      );
       db.exec(rule.sql);
       changed();
       return "earlier-run";
+    },
+    /** The owner gives a session a role for one workstream, as the workstream's details do; and takes it away. */
+    async scoped(p: Player, role: string, workstream: string): Promise<string> {
+      const { token } = claims.previewScope({ project, kind: "grant", scope: workstream, role, session: keyOf(p) });
+      return ((await claims.applyScope(token)) as unknown as { designation: string }).designation;
+    },
+    async unscoped(designation: string, workstream: string) {
+      await claims.applyScope(claims.previewScope({ project, kind: "remove", scope: workstream, designation }).token);
+    },
+    /** A turn of a session, as the turn records hold it. `ended` null is one still running. */
+    turn(p: Player, startedAt: number, ended: string | null) {
+      db.prepare("INSERT INTO turn_records(session, started_at, ended_at, ended, closed_by) VALUES (?, ?, ?, ?, ?)").run(
+        keyOf(p),
+        startedAt,
+        ended ? startedAt + 5 : null,
+        ended,
+        ended ? "log" : null,
+      );
+      changed();
     },
     /** One more task of the project, which no plan made. */
     task: (id: string, title: string) =>

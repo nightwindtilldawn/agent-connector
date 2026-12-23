@@ -108,6 +108,7 @@ function Decision({ data, send, control, outcome, card, startEdit }: Shared & { 
   const titles = (keys: string[]) => keys.map((k) => names.find((t) => t.key === k)?.title ?? k).join(", ");
   const decide = (action: "approve" | "decline"): TeamAction => ({ to: "plans", change: { action, plan: plan.id, revision: plan.revision } });
   const open = runOpen(data);
+  const revision = `${plan.id}:${plan.revision}`;
   return (
     <Card
       title={plan.revision === 1 ? "Approve the plan?" : `Approve revision ${plan.revision} of the plan?`}
@@ -166,7 +167,9 @@ function Decision({ data, send, control, outcome, card, startEdit }: Shared & { 
       <CardSection>
         <CardHelp>{approvalText(data)}</CardHelp>
         <Actions>
+          {/* A new revision is a new button: a press begun on the one before doesn't land on it. */}
           <Button
+            key={revision}
             variant="primary"
             {...control("plan:approve")}
             disabled={control("plan:approve").disabled || !card.approvable || !open}
@@ -179,6 +182,7 @@ function Decision({ data, send, control, outcome, card, startEdit }: Shared & { 
           </Button>
           <Confirm
             label="Decline"
+            subject={revision}
             danger
             question="Decline this plan? Nothing is created, and the run needs another plan."
             disabled={control("plan:decline").disabled || !open}
@@ -262,7 +266,12 @@ function PlanEditor({ data, send, control, outcome, edit, setEdit }: Shared & { 
             Save as the next revision
           </Button>
           {changed ? (
-            <Confirm label="Discard the edit" question="Discard what you wrote? The plan stays as it was." onConfirm={() => setEdit(null)} />
+            <Confirm
+              label="Discard the edit"
+              subject={edit.plan}
+              question="Discard what you wrote? The plan stays as it was."
+              onConfirm={() => setEdit(null)}
+            />
           ) : (
             <Button onClick={() => setEdit(null)}>Close</Button>
           )}

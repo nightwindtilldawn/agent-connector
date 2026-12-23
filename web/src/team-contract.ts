@@ -16,6 +16,7 @@ import type {
   TeamMode,
   TeamPlan,
   TeamRun,
+  TeamRunRecord,
   TeamRunTask,
   TeamWake,
   TurnEnding,
@@ -29,8 +30,11 @@ import type { ConversationItem } from "./api.ts";
 export interface TeamRunsAnswer {
   /** Pause all, for the whole app. */
   pausedAll: { paused: boolean; at: number };
-  /** Newest first. `leaderLacks`: the Team actions the run's leader designation doesn't grant. */
-  runs: Array<TeamRun & { tasks: TeamRunTask[]; leaderLacks: string[] }>;
+  /**
+   * Newest first. `leaderLacks`: the Team actions the run's leader designation doesn't grant. What the engine reads of
+   * a run beside its state (TeamRunRecord) is missing from one built before it: the page then says what it can't know.
+   */
+  runs: Array<TeamRun & { tasks: TeamRunTask[]; leaderLacks: string[] } & Partial<TeamRunRecord>>;
 }
 
 /** One session a plan names, as the engine could read it for the card. Every field is a reading, not a grant. */
@@ -93,6 +97,12 @@ export interface TeamWorkstreamsAnswer {
   workstreams: Array<{ id: string; name: string; purpose: string; state: "active" | "archived"; hiddenFromAgents: boolean }>;
 }
 
+/** Part of a session's own conversation. `cut`: there may be more of it, older than its first item. */
+export interface LeaderTalk {
+  items: ConversationItem[];
+  cut: boolean;
+}
+
 /** One read of everything the page asks for itself. The board, the sessions and the requests come from the workbench. */
 export interface TeamAnswers {
   runs: TeamRunsAnswer;
@@ -101,8 +111,8 @@ export interface TeamAnswers {
   workstreams: TeamWorkstreamsAnswer["workstreams"];
   /** The sessions the engine places in the project now, or null when they couldn't be read. */
   candidates: DesignationCandidate[] | null;
-  /** The newest part of the leader's own conversation, or null when it can't be read. */
-  talk: ConversationItem[] | null;
+  /** For each session that led the shown run: the newest part of its own conversation, or null when it can't be read. */
+  talks: Record<string, LeaderTalk | null>;
 }
 
 // ---- what the page can ask to change ----
@@ -124,16 +134,17 @@ export type TeamRunChange =
 export type TeamPlanChange =
   | { action: "approve" | "decline"; plan: string; revision: number }
   | { action: "edit"; plan: string; revision: number; proposal: PlanProposal }
-  | { action: "describe-workstream"; workstream: string; purpose: string; hideFromAgents: boolean };
+  /** Only what the owner changed: the engine leaves a field that isn't named as it is. */
+  | { action: "describe-workstream"; workstream: string; purpose?: string; hideFromAgents?: boolean };
 
 export type TeamAction =
   | { to: "runs"; change: TeamRunChange }
   | { to: "plans"; change: TeamPlanChange }
   /**
-   * Designates a session with a role the board names (POST /api/v1/working-state/designations). With `lead`, the run
-   * of that id is then given the new designation: a run that lost its leader follows no new one by itself.
+   * Designates a session with a role the board names (POST /api/v1/working-state/designations). With `run`, it also
+   * becomes that run's leader: one decision of the engine's, so a run that can't take it leaves everything as it was.
    */
-  | { to: "designate"; project: string; session: string; role: string; lead: string | null };
+  | { to: "designate"; project: string; session: string; role: string; run: string | null };
 
 // ---- what the page draws ----
 
@@ -228,7 +239,7 @@ export interface TeamTask {
 /** What an agent did when it sent an update: Agent Connector's own record, never the agent's words. */
 export type UpdateKind = "progress" | "blocked" | "proposed" | "approved" | "changes-requested";
 
-export type RunEvent = "started" | "paused" | "plan-proposed" | "plan-edited" | "plan-approved" | "plan-declined" | "plan-stale" | "ended";
+export type RunEvent = "started" | "leader-lost" | "paused" | "plan-proposed" | "plan-edited" | "plan-approved" | "plan-declined" | "plan-stale" | "ended";
 
 /** One line of the one conversation with the leader, oldest first. */
 export type TeamEntry =
@@ -247,8 +258,13 @@ export type TeamEntry =
       summary: string | null;
       original: string | null;
     }
-  /** The owner named another leader. What came before stays in the conversation. */
-  | { kind: "leader-changed"; id: string; at: number; to: string }
+  /** The owner named another leader. What came before stays in the conversation. `to`: null when that is no longer kept. */
+  | { kind: "leader-changed"; id: string; at: number; to: string | null }
+  /**
+   * What a leader said while it led, from here on, isn't shown, or not all of it: its conversation couldn't be read,
+   * only its newest part was, or the engine no longer keeps who it was.
+   */
+  | { kind: "missing"; id: string; at: number; of: string | null; why: "unread" | "cut" | "unkept" }
   /** Something Agent Connector did or recorded, in its own fixed words. */
   | { kind: "run"; id: string; at: number; event: RunEvent };
 
@@ -278,6 +294,8 @@ export interface TeamPageData {
   pausedAll: boolean;
   /** The project's run that hasn't ended, or its latest ended one, or null when it never had one. */
   run: TeamRun | null;
+  /** The part of the project the open run is led for, as the engine says: one workstream, or null for all of it. Null itself with no open run, and when the engine doesn't say. */
+  runScope: { workstream: string | null } | null;
   /** The designation that leads the open run; with no open run, the project's own leader. */
   leader: TeamLeader | null;
   /** Every live designation that may lead a run here, the project's own first. */
@@ -307,7 +325,7 @@ export interface TeamPageData {
   taskStates: Record<string, TeamTaskState> | null;
   /** Milestone 6: the run's wake-ups that are waiting, uncertain or unanswered. */
   wakes: TeamWake[] | null;
-  /** Turns of the run's sessions that are open or didn't finish. Recorded since milestone 1; no route answers them. */
+  /** The last turn of each of the run's sessions since it began. Null from an engine that doesn't answer it. */
   turns: TurnRecord[] | null;
   /** Agents whose deliveries billing would refuse now, with why. No route answers it. */
   billingHeld: Array<{ agent: string; agentName: string; reason: string }> | null;

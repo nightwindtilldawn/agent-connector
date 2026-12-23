@@ -148,6 +148,35 @@ const steps = {
     await world.call("auth", "report_progress", { claim, proposal: { revision: revision("reset"), evidence, report: report("reset", "Added a test for an expired link.") } });
     await review("reset", "approved", "Both criteria hold.", []);
   },
+  /** The owner edits the waiting plan in another window. */
+  "other-window": () => {
+    const { id, revision, proposal } = world.plans.waitingFor(runId());
+    world.plans.edit(id, revision, { ...proposal, tasks: proposal.tasks.map((t, i) => (i ? t : { ...t, objective: `${t.objective} Start with the time zones.` })) });
+    world.changed();
+  },
+  "still-waits": () => {
+    if (world.plans.waitingFor(runId())?.state !== "proposed") throw Error("The plan of another revision was decided.");
+  },
+  /** A turn that the worker's session never finished. */
+  interrupted: () => world.turn("auth", Date.now(), "interrupted"),
+  /** Pause all, and then Team off in the only project: nothing of Team is left to lift it from. */
+  "paused-team-off": () => {
+    world.runs.pauseAll();
+    world.claims.setSettings(world.project, { team: "off" });
+    world.changed();
+  },
+  resumed: () => {
+    if (world.runs.pausedAll().paused) throw Error("Resume all was pressed, and everything is still paused.");
+  },
+  /** A run led for one workstream, whose leader is gone. The project has a leader of its own. */
+  "lane-run": async () => {
+    for (const r of world.runs.list(world.project)) if (r.state !== "ended") world.runs.stop(r.id);
+    const lane = world.streams.snapshot().workstreams.find((w) => w.name === "Login fixes").id;
+    const leader = await world.scoped("lead", ROLE.lead, lane);
+    world.runs.start(world.project, { goal: "Tidy the sign-in code.", leader });
+    await world.unscoped(leader, lane);
+    world.changed();
+  },
   "leader-gone": () => world.claims.removeDesignation(world.runs.list(world.project)[0].leader),
   /** A run that was open when its ledger was upgraded: its leader has the role from before Team. */
   "earlier-run": async () => {

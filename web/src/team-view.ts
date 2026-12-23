@@ -12,6 +12,7 @@ import type {
   WakeHold,
   WakeReason,
 } from "../../src/api-types.ts";
+import { shortIds } from "./short-ids.ts";
 import { counted } from "./taskForms.ts";
 import type {
   CriterionClaim,
@@ -23,26 +24,37 @@ import type {
   TeamLeader,
   TeamLoop,
   TeamPageData,
+  TeamPlanChange,
   TeamSession,
   TeamTask,
+  TeamWorkstream,
   UpdateKind,
 } from "./team-contract.ts";
 
 export type Tone = "neutral" | "info" | "success" | "warning" | "danger";
 
-/** The Team view exists for a project only when its owner turned Team on. */
-export const teamShown = (settings: Pick<ProjectWorkSettings, "team"> | undefined): boolean => !!settings && settings.team !== "off";
+/**
+ * The Team view exists for a project only when its owner turned Team on: a setting this page knows, and not Off. Settings
+ * without one (an engine from before Team answers those) and a word it doesn't know say no such thing.
+ */
+export const teamShown = (settings: Pick<ProjectWorkSettings, "team"> | undefined): boolean => settings?.team === "ask" || settings?.team === "auto";
 
 /** Every workstream, or one of them: the page's one filter over the conversation, the tasks and what needs the owner. */
 export type Filter = string | null;
 
 export const sessionOf = (data: TeamPageData, key: string | null): TeamSession | undefined => data.sessions.find((s) => s.session === key);
 
-/** A session as people read it: its agent and its title. An unknown one shows its key. */
+const label = (s: TeamSession) => (s.title ? `${s.agentName} · ${s.title}` : s.agentName);
+
+/**
+ * A session as people read it: its agent and its title. Two that would read the same carry the start of their ids too,
+ * as in the project's designations. An unknown one shows its key.
+ */
 export function sessionName(data: TeamPageData, key: string | null): string {
   const s = sessionOf(data, key);
   if (!s) return key ?? "Nobody";
-  return s.title ? `${s.agentName} · ${s.title}` : s.agentName;
+  const alike = data.sessions.filter((x) => label(x) === label(s)).map((x) => x.session);
+  return alike.length < 2 ? label(s) : `${label(s)} · ${shortIds(alike)(s.session)}`;
 }
 
 export const streamName = (data: TeamPageData, id: string | null): string => data.workstreams.find((w) => w.id === id)?.name ?? "No workstream";
@@ -110,30 +122,38 @@ export const leaderChoices = (data: TeamPageData): string[] => [
   ...new Set([...(data.leader ? [data.leader.session] : []), ...data.leaders.map((l) => l.session), ...(data.candidates ?? [])]),
 ];
 
+/** The part of the project a run or a leader is for, when it is one workstream. */
+export const partName = (data: TeamPageData, workstream: string): string => data.workstreams.find((w) => w.id === workstream)?.name ?? "one workstream";
+
 /**
- * What choosing a session to lead sends, or null when it already leads or the page has no way to make it lead. A
- * session whose designation may already lead is given the open run; any other is designated with the role that leads.
- * A run led for one workstream takes only a leader designated for that workstream.
+ * What choosing a session to lead sends, or null when it already leads. A session whose designation may already lead
+ * is given the open run; any other is designated with the role that leads, naming the run, so the engine makes both
+ * changes or neither. A run led for one workstream takes only a leader designated for that workstream, whether it has
+ * a leader now or not: the engine says which part a run is led for, and without its word nobody is appointed.
  */
 export function leaderChange(data: TeamPageData, session: string): { label: string; action: TeamAction } | { label: null; why: string } | null {
   const run = runOpen(data) ? data.run : null;
-  const scope = run && data.leader ? data.leader.scope : null;
+  const scope = data.runScope?.workstream ?? null;
   const able = data.leaders.filter((l) => l.session === session && !l.lacks.length);
   if (run) {
     if (data.leader?.session === session && !data.leader.lacks.length) return null;
-    const existing = able.find((l) => (data.leader ? l.scope === scope : true) && l.designation !== data.leader?.designation);
+    if (!data.runScope)
+      return {
+        label: null,
+        why: "This engine doesn't say which part of the project this run is led for, so nobody can be appointed to lead it here. Restart Agent Connector to update it, or stop the run.",
+      };
+    const existing = able.find((l) => l.scope === scope && l.designation !== data.leader?.designation);
     if (existing) return { label: "Let it lead this run", action: { to: "runs", change: { action: "set-leader", run: run.id, leader: existing.designation } } };
     if (scope !== null)
       return {
         label: null,
-        why: `This run is led for ${streamName(data, scope)} only. Give the session its role for that workstream first, in the workstream's details.`,
+        why: `This run is led for ${partName(data, scope)} only. Give the session its role for that workstream first, in the workstream's details.`,
       };
   } else if (able.some((l) => l.scope === null)) return null;
   if (!data.roles.lead) return { label: null, why: "This engine offers no role that leads a team run here." };
   return {
     label: data.leader?.session === session ? `Appoint again as ${data.roles.lead.label}` : "Make leader",
-    // A run follows when its own leader is replaced. One without a leader has to be given the new one.
-    action: { to: "designate", project: data.project, session, role: data.roles.lead.id, lead: run && !data.leader ? run.id : null },
+    action: { to: "designate", project: data.project, session, role: data.roles.lead.id, run: run?.id ?? null },
   };
 }
 
@@ -146,7 +166,35 @@ export function startLeaders(data: TeamPageData): { leaders: TeamLeader[]; why: 
 
 /** A leader as the start form lists it: who it is, and what part of the project it leads. */
 export const leaderLabel = (data: TeamPageData, leader: TeamLeader): string =>
-  `${sessionName(data, leader.session)}${leader.scope === null ? "" : ` · ${streamName(data, leader.scope)} only`}`;
+  `${sessionName(data, leader.session)}${leader.scope === null ? "" : ` · ${partName(data, leader.scope)} only`}`;
+
+/** What the owner changed of a workstream here, unsaved. A field they didn't touch isn't in it. */
+export interface StreamDraft {
+  purpose?: string;
+  hidden?: boolean;
+}
+
+/** What saving that draft sends: each field the owner changed and nothing else, or null when nothing differs. */
+export function describeChange(stream: TeamWorkstream, draft: StreamDraft): TeamPlanChange | null {
+  const purpose = draft.purpose?.trim();
+  const change = {
+    ...(purpose !== undefined && purpose !== stream.purpose && { purpose }),
+    ...(draft.hidden !== undefined && draft.hidden !== stream.hiddenFromAgents && { hideFromAgents: draft.hidden }),
+  };
+  return Object.keys(change).length ? { action: "describe-workstream", workstream: stream.id, ...change } : null;
+}
+
+// ---- the page's parts ----
+
+export type PagePart = "streams" | "main" | "side";
+/** From this width of the page its parts stand side by side (the same width in team.css). */
+const WIDE = 720;
+const SIDE_BY_SIDE: readonly PagePart[] = ["streams", "main", "side"];
+/** One under another: what waits for the owner first, then the conversation, then the filter and the leader. */
+const STACKED: readonly PagePart[] = ["side", "main", "streams"];
+
+/** The page's parts in the order they are shown at a width: the page writes them in it, so the keyboard goes the way the eye does. */
+export const pageParts = (width: number): readonly PagePart[] => (width < WIDE ? STACKED : SIDE_BY_SIDE);
 
 // ---- the run ----
 
@@ -167,6 +215,13 @@ export function runMeter(data: TeamPageData): RunMeter | null {
     reached: run.state !== "ended" && run.turnsUsed >= run.turnLimit,
     text: `${run.turnsUsed} of ${run.turnLimit}`,
   };
+}
+
+/** What the count is of, as the engine counts it, and what its limit does. */
+export function turnsCounted(data: TeamPageData): string {
+  if (!runOpen(data)) return "The run has ended.";
+  const wakes = data.wakes === null ? "" : ", and so does each wake-up";
+  return `Each message an agent sends to a session in this project counts as one turn${wakes}. Yours aren't counted, nor is a reply that waits to be read. At ${data.run?.turnLimit}, no more are delivered.`;
 }
 
 const ENDED: Record<string, string> = {
@@ -221,21 +276,21 @@ export function notices(data: TeamPageData): PageNotice[] {
       id: "paused-all",
       tone: "info",
       title: "Everything is paused",
-      text: "Agent Connector starts no agent's turn in any project. Your own messages still go through, and turns already running finish.",
+      text: "No agent's message is delivered in any project until you resume. Your own messages still go through, and turns already running finish.",
     });
   if (state === "paused")
     out.push({
       id: "paused",
       tone: "info",
       title: "This run is paused",
-      text: "Agent Connector starts no turn for it until you resume. Your own messages still go through, and turns already running finish.",
+      text: "No agent's message is delivered to this project's sessions until you resume. Your own messages still go through, and turns already running finish.",
     });
   if (state === "limit")
     out.push({
       id: "limit",
       tone: "warning",
       title: "The turn limit is reached",
-      text: `This run used ${data.run?.turnsUsed} of ${data.run?.turnLimit} turns, so nothing more is started for it. Raise the limit to go on, or stop the run.`,
+      text: `This run used ${data.run?.turnsUsed} of ${data.run?.turnLimit} turns, so no more agents' messages are delivered to this project's sessions. Raise the limit to go on, or stop the run.`,
     });
   if (state === "ended") out.push({ id: "ended", tone: "neutral", title: "This run has ended", text: ENDED[data.run?.reason ?? ""] ?? "It ended." });
   if (state === "nothing")
@@ -266,7 +321,7 @@ export function notices(data: TeamPageData): PageNotice[] {
 /** Parts of Team this engine reports nothing about: said once, plainly, and never drawn as if they were empty. */
 export function absentParts(data: TeamPageData): string[] {
   const out: string[] = [];
-  if (data.wakes === null) out.push("Wake-ups. Agent Connector starts no session's turn by itself, and counts no turns yet.");
+  if (data.wakes === null) out.push("Wake-ups. Agent Connector starts no session's turn by itself.");
   if (data.taskStates === null) out.push("What it does with a task by your rules: reserve it, offer it, notice that it stalled, complete it after a review.");
   if (data.turns === null) out.push("How each turn of a session ended.");
   if (data.billingHeld === null) out.push("Which agents your billing setting would hold back now.");
@@ -303,6 +358,7 @@ export const WAKE_HOLD: Record<WakeHold, string> = {
   "turn-limit": "The turn limit is reached",
   busy: "Its session is in a turn",
   closed: "Its session is closed",
+  "not-ready": "Its session hasn't loaded the task tools yet",
   "sessions-working": "Too many sessions are working",
   "low-memory": "Free memory is low",
   billing: "Billing would refuse it",
@@ -545,6 +601,7 @@ export function updateText(entry: Extract<TeamEntry, { kind: "update" }>): { sum
 
 const RUN_EVENT: Record<Extract<TeamEntry, { kind: "run" }>["event"], string> = {
   started: "The run started.",
+  "leader-lost": "The run lost its leader.",
   paused: "You paused the run.",
   "plan-proposed": "The leader proposed a plan.",
   "plan-edited": "You edited the plan.",
@@ -554,6 +611,19 @@ const RUN_EVENT: Record<Extract<TeamEntry, { kind: "run" }>["event"], string> = 
   ended: "The run ended.",
 };
 export const runEvent = (event: Extract<TeamEntry, { kind: "run" }>["event"]): string => RUN_EVENT[event];
+
+/** That a leader's words, or some of them, aren't here, and why. */
+export function missingText(data: TeamPageData, entry: Extract<TeamEntry, { kind: "missing" }>): string {
+  if (entry.why === "unkept") return "Agent Connector no longer keeps who led the run then, so what was said isn't shown.";
+  const name = sessionName(data, entry.of);
+  return entry.why === "unread"
+    ? `What ${name} said couldn't be read just now.`
+    : `Only the newest part of ${name}'s conversation is shown. Its own conversation has the rest.`;
+}
+
+/** Who leads the run from here. */
+export const leaderChanged = (data: TeamPageData, to: string | null): string =>
+  `${to === null ? "Another session led the run from here." : `Leader changed to ${sessionName(data, to)}.`} What came before stays here.`;
 
 export type Block =
   | { kind: "entry"; entry: Exclude<TeamEntry, { kind: "update" }> }

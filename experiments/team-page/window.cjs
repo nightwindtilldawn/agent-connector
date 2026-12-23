@@ -184,6 +184,15 @@ app
             const image = await picture(false);
             out[`project-${theme}-${width}`] = image.toBitmap();
             if (theme === "light" && width === 1440) out.shown = image;
+            // The same with "Edit policies" open, whole. The one thing Team adds there is its own control: it must be the
+            // only difference, so it is taken out before the two builds are compared.
+            if (!(await run(`Boolean(document.querySelector(".policyEditor > summary"))`))) await click(`document.querySelector('[aria-label="Open inspector"]')`, "the project's details");
+            await click(`document.querySelector(".policyEditor > summary")`, "Edit policies");
+            await run(`document.querySelector(".policyEditor").scrollIntoView({ block: "start" }); void 0`);
+            const own = await run(`(() => { const l = [...document.querySelectorAll(".policyEditor label")].filter((x) => x.textContent.trim() === "Team"); for (const x of l) x.closest(".ui-field").style.display = "none"; return l.length; })()`);
+            (out.controls ??= []).push(own);
+            await sleep(200);
+            out[`policies-${theme}-${width}`] = (await picture(false)).toBitmap();
           }
         return out;
       };
@@ -198,11 +207,49 @@ app
       if (process.env.TEAM_PREVIEW_AGAINST) {
         await open({ web: "other" });
         const other = await pages();
-        const names = Object.keys(mine).filter((n) => n !== "shown");
+        const names = Object.keys(mine).filter((n) => n !== "shown" && n !== "controls");
+        if (mine.controls.some((n) => n !== 1) || other.controls.some((n) => n !== 0)) failures.push(`Team off: Edit policies has ${mine.controls} Team controls here and ${other.controls} in the other build`);
         const differ = names.filter((n) => !mine[n].equals(other[n]));
         if (differ.length) failures.push(`Team off: not the same pixels as the other build: ${differ.join(", ")}`);
-        else console.log(`Team off: ${names.length} pages are the same as in the other build, pixel for pixel.`);
+        else console.log(`Team off: ${names.length} pages are the same as in the other build, pixel for pixel. In "Edit policies" that is with the Team control taken out: it is the one thing added.`);
       }
+
+      // Pause all holds every project's messages, so it shows, and can be lifted, with Team off everywhere.
+      await open({ web: "this" });
+      await ask({ step: "paused-team-off" });
+      const paused = `document.querySelector(".app-paused")`;
+      /** Under the top bar, across the window, covered by nothing, and the view fills what is left below it. */
+      const inPlace = async (name, view) => {
+        const bar = await run(`(() => {
+          const el = ${paused}; const r = el.getBoundingClientRect(); const shown = document.querySelector(${JSON.stringify(view)})?.getBoundingClientRect();
+          const free = [0.1, 0.5, 0.9].every((x) => el.contains(document.elementFromPoint(innerWidth * x, r.top + r.height / 2)));
+          return { across: r.left === 0 && Math.round(r.right) === innerWidth, under: r.top >= document.querySelector(".topbar").getBoundingClientRect().bottom - 1, free, below: shown && Math.round(shown.top - r.bottom), end: shown && Math.round(shown.bottom - innerHeight) };
+        })()`);
+        if (!bar.across || !bar.under || !bar.free || Math.abs(bar.below ?? 9) > 1 || Math.abs(bar.end ?? 9) > 1) failures.push(`Pause all, ${name}: out of place: ${JSON.stringify(bar)}`);
+      };
+      for (const theme of THEMES)
+        for (const width of WIDTHS) {
+          w.setSize(width, HEIGHT);
+          await load("", theme);
+          await wait(paused, "Pause all at the top of the workbench");
+          await openProject();
+          if (await run(`Boolean(document.querySelector('[aria-label="Project view"]'))`)) failures.push("Team off: the pause brings the Team view back");
+          await inPlace(`${theme} ${width}`, ".workspaceRoot");
+          await shot(`paused-team-off-${theme}-${width}`, false);
+        }
+      w.setSize(1440, HEIGHT);
+      await load("", "light");
+      for (const view of ["messages", "stats", "sessions"]) {
+        await w.loadURL(`${origin}/?view=${view}`);
+        await wait(paused, `Pause all on ${view}`);
+        await sleep(200);
+        await inPlace(view, ".sidebar");
+        await shot(`paused-${view}-light-1440`, false);
+      }
+      await load("", "light");
+      await click(button("Resume all", ".app-paused"), "Resume all");
+      await wait(`!${paused}`, "the pause gone");
+      await ask({ step: "resumed" });
 
       // An engine with the setting and without the Team routes.
       await open({ team: false });
@@ -270,6 +317,16 @@ app
       await click(button("Save as the next revision", ".team"), "Save as the next revision");
       await wait(says("Approve revision 2 of the plan?", ".team-main"), "the owner's revision");
 
+      // Decline is opened on revision 2 while another window saves revision 3: nothing is declined, and the page says so.
+      await click(button("Decline", ".team-main"), "Decline");
+      await wait(`document.querySelector(".team-main .ui-confirm")`, "the question about revision 2");
+      await ask({ step: "other-window" });
+      await wait(says("Approve revision 3 of the plan?", ".team-main"), "the other window's revision");
+      await wait(`!document.querySelector(".team-main .ui-confirm")`, "the question about revision 2 closed");
+      if (!(await run(says("so the question was closed. Nothing was done.", ".team-main")))) failures.push("Decline: the page doesn't say why its question closed");
+      await ask({ step: "still-waits" });
+      if (ONLY.includes("real")) await shot("real-plan-moved-light-1440");
+
       await ask({ step: "take-name" });
       await wait(says("This revision can't be approved as it is"), "the conflict");
       if (await run(`Boolean(${button("Approve", ".team-main")})`)) failures.push("A plan with a conflict can be approved");
@@ -278,12 +335,14 @@ app
       await click(button("Edit", ".team-main"), "Edit");
       await choose("Workstream", "Login fixes");
       await click(button("Save as the next revision", ".team"), "Save as the next revision");
-      await wait(says("Approve revision 3 of the plan?", ".team-main"), "the revision in the existing workstream");
+      await wait(says("Approve revision 4 of the plan?", ".team-main"), "the revision in the existing workstream");
       await click(button("Approve", ".team-main"), "Approve");
       await wait(says("1 task is ready to start"), "the approved plan's tasks");
 
       await ask({ step: "work" });
       await wait(says("Changed after approval"), "the work under way");
+      await ask({ step: "interrupted" });
+      await wait(says("was interrupted", ".team-run"), "the turn that didn't finish");
       await pictures("working");
       await pictures("working-tasks", async () => {
         await click(button("View task and rubric", ".team-side"), "View task and rubric");
@@ -307,6 +366,8 @@ app
       await choose("Choose a leader", "Claude Code · Lead the login work");
       await click(button("Make leader", ".team"), "Make leader");
       await wait(`document.querySelector(".team-leader").textContent.includes("Ready")`, "the run's new leader");
+      await wait(says("Leader changed to Claude Code · Lead the login work."), "the new leader's line in the conversation");
+      for (const kept of ["Login comes first.", "The run lost its leader."]) if (!(await run(says(kept)))) failures.push(`A new leader took "${kept}" out of the conversation`);
       await click(button("Stop run", ".team"), "Stop run");
       await click(`[...document.querySelectorAll(".team .ui-confirm button")].find((b) => b.textContent.trim() === "Stop run")`, "Stop run, confirmed");
       await wait(says("You stopped it."), "the stopped run");
@@ -317,6 +378,16 @@ app
       await click(button("Appoint again as Team leader", ".team-side"), "Appoint again");
       await wait(`!${says("Appoint the leader again", ".team-side")}`, "the prompt gone");
       await wait(`document.querySelector(".team-leader").textContent.includes("Ready")`, "the leader appointed again");
+      // A run led for one workstream has lost its leader: the project's leaders and sessions can't take it.
+      await ask({ step: "lane-run" });
+      await wait(says("This run is led for Login fixes only.", ".team-leader"), "the workstream's run without a leader");
+      const pick = async () => {
+        await choose("Choose a leader", "Claude Code · Docs and reviews");
+        await wait(says("Give the session its role for that workstream first", ".team-leader"), "why the session can't take the run");
+      };
+      await pictures("lane-lost-leader", pick);
+      await pick();
+      if (await run(`Boolean(${button("Make leader", ".team-leader")})`)) failures.push("A workstream's run: a project leader can be appointed for it");
       console.log("Team page: Team on, a leader, a run, an edited plan, its approval, a pause, a new leader and a stop were all pressed in the page.");
     }
 
@@ -375,6 +446,24 @@ app
       await shot("real-stop-confirm-light-1440");
       await key("Escape");
       await wait(`!document.querySelector(".team-side .ui-confirm") && document.activeElement.textContent === "Stop run"`, "focus back on Stop run after Escape");
+      // One column: Tab goes through the page's parts in the order they are shown.
+      w.setSize(390, HEIGHT);
+      await load("", "light");
+      await openTeam();
+      await run(`document.querySelector(".team-head button").focus(); void 0`);
+      const narrow = [];
+      for (let i = 0; i < 80; i++) {
+        await key("Tab");
+        const at = await run(`(() => { const part = document.activeElement?.closest(".team-side, .team-main, .team-streams"); return part && { name: part.className, top: Math.round(part.getBoundingClientRect().top + part.closest(".content").scrollTop) }; })()`);
+        if (!at) break;
+        if (narrow.at(-1)?.name !== at.name) narrow.push(at);
+      }
+      const order = narrow.map((p) => p.name).join(", ");
+      if (order !== "team-side, team-main, team-streams") failures.push(`Keyboard at 390: Tab goes through ${order}`);
+      if (narrow.some((p, i) => i > 0 && p.top < narrow[i - 1].top)) failures.push(`Keyboard at 390: Tab goes back up the page: ${JSON.stringify(narrow)}`);
+      w.setSize(1440, HEIGHT);
+      await load("", "light");
+      await openTeam();
       w.webContents.debugger.detach();
       console.log(`Team page: Tab reached ${seen.length} controls, each with a focus outline; arrows, Enter and Escape work.`);
     }

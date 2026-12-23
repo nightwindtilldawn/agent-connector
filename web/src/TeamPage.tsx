@@ -5,7 +5,7 @@
 // It reads the engine's owner routes through web/src/team-source.ts, joins them with what the workbench holds in
 // web/src/team-compose.ts, and computes every sentence and count in web/src/team-view.ts. Controls are the shared
 // components of web/src/ui/. An agent's words are always shown as inert text beside who wrote them.
-import { type RefObject, useCallback, useEffect, useId, useRef, useState } from "react";
+import { Fragment, type ReactNode, type RefObject, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { TEAM_DEFAULTS, TEAM_LIMITS } from "../../src/api-types.ts";
 import { composeTeam, type TeamContext } from "./team-compose.ts";
 import type { TeamAction, TeamPageData, TeamTask, TeamWorkstream } from "./team-contract.ts";
@@ -18,20 +18,26 @@ import {
   clock,
   conversation,
   criterionClaims,
+  describeChange,
   DID,
   type Filter,
   heldWakes,
   leaderChange,
+  leaderChanged,
   leaderChoices,
   leaderLabel,
   leaderMode,
   leaderState,
   loopLines,
+  missingText,
   type Need,
   NEEDS_OWNER,
   needs,
   notices,
+  type PagePart,
+  pageParts,
   pageState,
+  partName,
   planBy,
   planTarget,
   runEvent,
@@ -41,17 +47,19 @@ import {
   sessionName,
   sessionOf,
   startLeaders,
+  type StreamDraft,
   streamName,
   streamRows,
   taskState,
   tasksIn,
   troubledTurns,
   turnEnding,
+  turnsCounted,
   updateText,
   WAKE_HOLD,
   wakeFor,
 } from "./team-view.ts";
-import { Said, type Shared, Who } from "./TeamParts.tsx";
+import { Said, type Shared, useChoice, Who } from "./TeamParts.tsx";
 import { type PlanEdit, PlanView } from "./TeamPlan.tsx";
 import {
   Actions,
@@ -92,6 +100,21 @@ type Tab = "talk" | "plan" | "tasks";
 const ALL = "";
 const key = (filter: Filter) => filter ?? ALL;
 
+/** The page's parts in the order they are shown at its width now, measured before anything is painted. */
+function useParts(): [(body: HTMLElement | null) => void, readonly PagePart[]] {
+  const [body, ref] = useState<HTMLElement | null>(null);
+  const [parts, order] = useState(() => pageParts(Number.POSITIVE_INFINITY));
+  useLayoutEffect(() => {
+    if (!body) return;
+    const measure = () => order(pageParts(body.getBoundingClientRect().width));
+    measure();
+    const watch = new ResizeObserver(measure);
+    watch.observe(body);
+    return () => watch.disconnect();
+  }, [body]);
+  return [ref, parts];
+}
+
 export function TeamPage({ project, context, changes, hasTask, openTask, openSession }: Props) {
   const [load, show] = useState<TeamLoad>();
   const [filter, setFilter] = useState<Filter>(null);
@@ -103,6 +126,7 @@ export function TeamPage({ project, context, changes, hasTask, openTask, openSes
   const [refresh] = useState(() => new EventTarget());
   const streamsLabel = useId();
   const leading = useRef<HTMLElement>(null);
+  const [body, parts] = useParts();
 
   useEffect(() => {
     const again = () => refresh.dispatchEvent(new Event("change"));
@@ -182,6 +206,78 @@ export function TeamPage({ project, context, changes, hasTask, openTask, openSes
     setTab("tasks");
   };
   const inPlan = (task: string) => !sample && hasTask(task);
+  const part: Record<PagePart, ReactNode> = {
+    streams: (
+      <nav className="team-streams" aria-label="Workstreams">
+        <h2 id={streamsLabel}>Workstreams</h2>
+        <ChoiceList
+          value={key(shown)}
+          labelledBy={streamsLabel}
+          onChange={(v) => setFilter(v === ALL ? null : v)}
+          options={rows.map((r) => [key(r.id), r.name, r.needs ? `${r.note} · ${r.needs} ${r.needs === 1 ? "needs" : "need"} you` : r.note] as const)}
+        />
+        <Leader {...shared} section={leading} openSession={sample ? undefined : openSession} />
+        <WhatLeadersRead {...shared} />
+      </nav>
+    ),
+    main: (
+      <main className="team-main">
+        <div className="team-main-head">
+          <h2>{tab === "plan" ? "The run's plan" : shown === null ? "All workstreams" : streamName(data, shown)}</h2>
+          <Segmented
+            label="What to show"
+            value={tab}
+            onChange={setTab}
+            options={[
+              ["talk", "Conversation"],
+              ["plan", "Plan"],
+              ["tasks", "Tasks and rubrics"],
+            ]}
+          />
+        </div>
+        {tab === "talk" && <Conversation data={data} filter={shown} seeTask={seeTask} />}
+        {tab === "plan" && <PlanView {...shared} edit={edit} setEdit={setEdit} />}
+        {tab === "tasks" && <Tasks {...shared} filter={shown} open={openTaskId} openTask={openTask} inPlan={inPlan} />}
+        {tab === "talk" && data.leader && (
+          <div className="team-reply">
+            <Actions align="end">
+              <Button disabled={sample || sessionOf(data, data.leader.session)?.open !== true} onClick={() => data.leader && openSession(data.leader.session)}>
+                Reply in the leader's conversation
+              </Button>
+            </Actions>
+          </div>
+        )}
+      </main>
+    ),
+    side: (
+      <aside className="team-side" aria-label="Decisions and run status">
+        <section aria-label="Needs you">
+          <h2>{waiting.length ? `Needs you (${waiting.length})` : "Needs you"}</h2>
+          {waiting.length === 0 ? (
+            <EmptyState>{shown === null ? "Nothing needs you." : "Nothing needs you in this workstream."}</EmptyState>
+          ) : (
+            <div className="ui-stack">
+              {waiting.map((n) => (
+                <NeedCard
+                  key={n.id}
+                  {...shared}
+                  need={n}
+                  seeTask={seeTask}
+                  seePlan={() => setTab("plan")}
+                  seeLeader={() => leading.current?.querySelector("select")?.focus()}
+                  openTask={openTask}
+                  inPlan={inPlan}
+                  openSession={sample ? undefined : openSession}
+                />
+              ))}
+            </div>
+          )}
+          {data.moreLoops && <FieldMessage tone="info">More sessions wait on each other than are listed here.</FieldMessage>}
+        </section>
+        <RunStatus {...shared} />
+      </aside>
+    ),
+  };
 
   return (
     <div className="team" data-state={state} data-sample={sample || undefined}>
@@ -229,82 +325,19 @@ export function TeamPage({ project, context, changes, hasTask, openTask, openSes
           Agent Connector didn't answer, so this may be out of date.
         </Notice>
       )}
-      {notices(data).map((n) => (
-        <Notice key={n.id} tone={n.tone} title={n.title} live={false}>
-          {n.text}
-        </Notice>
-      ))}
+      {/* Pause all is said at the top of every view (PausedNotice.tsx). A sample's isn't the app's, so it is said here. */}
+      {notices(data)
+        .filter((n) => sample || n.id !== "paused-all")
+        .map((n) => (
+          <Notice key={n.id} tone={n.tone} title={n.title} live={false}>
+            {n.text}
+          </Notice>
+        ))}
 
-      <div className="team-body">
-        <nav className="team-streams" aria-label="Workstreams">
-          <h2 id={streamsLabel}>Workstreams</h2>
-          <ChoiceList
-            value={key(shown)}
-            labelledBy={streamsLabel}
-            onChange={(v) => setFilter(v === ALL ? null : v)}
-            options={rows.map((r) => [key(r.id), r.name, r.needs ? `${r.note} · ${r.needs} ${r.needs === 1 ? "needs" : "need"} you` : r.note] as const)}
-          />
-          <Leader {...shared} section={leading} openSession={sample ? undefined : openSession} />
-          <WhatLeadersRead {...shared} />
-        </nav>
-
-        <main className="team-main">
-          <div className="team-main-head">
-            <h2>{tab === "plan" ? "The run's plan" : shown === null ? "All workstreams" : streamName(data, shown)}</h2>
-            <Segmented
-              label="What to show"
-              value={tab}
-              onChange={setTab}
-              options={[
-                ["talk", "Conversation"],
-                ["plan", "Plan"],
-                ["tasks", "Tasks and rubrics"],
-              ]}
-            />
-          </div>
-          {tab === "talk" && <Conversation data={data} filter={shown} seeTask={seeTask} />}
-          {tab === "plan" && <PlanView {...shared} edit={edit} setEdit={setEdit} />}
-          {tab === "tasks" && <Tasks {...shared} filter={shown} open={openTaskId} openTask={openTask} inPlan={inPlan} />}
-          {tab === "talk" && data.leader && (
-            <div className="team-reply">
-              <Actions align="end">
-                <Button
-                  disabled={sample || sessionOf(data, data.leader.session)?.open !== true}
-                  onClick={() => data.leader && openSession(data.leader.session)}
-                >
-                  Reply in the leader's conversation
-                </Button>
-              </Actions>
-            </div>
-          )}
-        </main>
-
-        <aside className="team-side" aria-label="Decisions and run status">
-          <section aria-label="Needs you">
-            <h2>{waiting.length ? `Needs you (${waiting.length})` : "Needs you"}</h2>
-            {waiting.length === 0 ? (
-              <EmptyState>{shown === null ? "Nothing needs you." : "Nothing needs you in this workstream."}</EmptyState>
-            ) : (
-              <div className="ui-stack">
-                {waiting.map((n) => (
-                  <NeedCard
-                    key={n.id}
-                    {...shared}
-                    need={n}
-                    seeTask={seeTask}
-                    seePlan={() => setTab("plan")}
-                    seeLeader={() => leading.current?.querySelector("select")?.focus()}
-                    openTask={openTask}
-                    inPlan={inPlan}
-                    openSession={sample ? undefined : openSession}
-                  />
-                ))}
-              </div>
-            )}
-            {data.moreLoops && <FieldMessage tone="info">More sessions wait on each other than are listed here.</FieldMessage>}
-          </section>
-          <RunStatus {...shared} />
-        </aside>
+      <div className="team-body" ref={body}>
+        {parts.map((p) => (
+          <Fragment key={p}>{part[p]}</Fragment>
+        ))}
       </div>
     </div>
   );
@@ -323,9 +356,12 @@ function Leader({
   const leader = leaderState(data);
   const current = data.leader ? sessionOf(data, data.leader.session) : undefined;
   const choices = leaderChoices(data);
-  const [chosen, choose] = useState("");
-  const pick = choices.includes(chosen) ? chosen : (choices[0] ?? "");
+  // A choice made over one run and its leader is never applied to what came instead. Without one nobody is picked for
+  // the owner: a run or a project that nobody leads waits for them to choose.
+  const [held, choose] = useChoice(`${runOpen(data) ? data.run?.id : ""}:${data.leader?.designation ?? ""}`);
+  const pick = held !== null && choices.includes(held) ? held : (data.leader?.session ?? "");
   const change = pick ? leaderChange(data, pick) : null;
+  const lane = data.leader ? data.leader.scope : (data.runScope?.workstream ?? null);
   return (
     <section className="team-leader" aria-label="Leader" ref={section}>
       <h2>Leader</h2>
@@ -337,10 +373,13 @@ function Leader({
           note={leader.note ?? (data.leader ? `${leaderMode(data.leader)}.` : undefined)}
         />
       </StatusList>
-      {data.leader && data.leader.scope !== null && <p className="team-meta">Leads {streamName(data, data.leader.scope)} only.</p>}
+      {lane !== null && (
+        <p className="team-meta">{data.leader ? `Leads ${partName(data, lane)} only.` : `This run is led for ${partName(data, lane)} only.`}</p>
+      )}
       {choices.length > 0 && (
         <div className="ui-form-row">
           <Select label={data.leader ? "Change leader" : "Choose a leader"} value={pick} onChange={(e) => choose(e.target.value)}>
+            {!pick && <option value="">Choose a session</option>}
             {choices.map((c) => (
               <option key={c} value={c}>
                 {sessionName(data, c)}
@@ -386,11 +425,10 @@ function WhatLeadersRead(shared: Shared) {
 }
 
 function StreamNote({ stream, send, control, outcome }: Shared & { stream: TeamWorkstream }) {
-  const [draft, setDraft] = useState<{ purpose: string; hidden: boolean } | null>(null);
-  const purpose = draft?.purpose ?? stream.purpose;
-  const hidden = draft?.hidden ?? stream.hiddenFromAgents;
+  // Only what the owner touches here: the rest shows, and stays, as it is stored, whoever changes it meanwhile.
+  const [draft, setDraft] = useState<StreamDraft>({});
+  const change = describeChange(stream, draft);
   const id = `stream:${stream.id}`;
-  const changed = purpose.trim() !== stream.purpose || hidden !== stream.hiddenFromAgents;
   return (
     <Disclosure summary={stream.name} meta={stream.hiddenFromAgents ? "Hidden" : undefined}>
       <div className="ui-stack">
@@ -398,28 +436,24 @@ function StreamNote({ stream, send, control, outcome }: Shared & { stream: TeamW
           label="What it is for"
           rows={2}
           maxLength={TEAM_LIMITS.workstreamPurposeChars}
-          value={purpose}
+          value={draft.purpose ?? stream.purpose}
           // One line, as the engine stores it.
-          onChange={(e) => setDraft({ purpose: e.target.value.replace(/[\r\n]+/g, " "), hidden })}
+          onChange={(e) => setDraft({ ...draft, purpose: e.target.value.replace(/[\r\n]+/g, " ") })}
         />
         <Checkbox
           label="Hide from agents"
           help="No leader reads its name or this line."
-          checked={hidden}
-          onChange={(e) => setDraft({ purpose, hidden: e.target.checked })}
+          checked={draft.hidden ?? stream.hiddenFromAgents}
+          onChange={(e) => setDraft({ ...draft, hidden: e.target.checked })}
         />
         <Actions>
           <Button
             size="sm"
             aria-label={`Save what leaders read of ${stream.name}`}
             {...control(id)}
-            disabled={control(id).disabled || !changed}
+            disabled={control(id).disabled || !change}
             onClick={async () => {
-              const saved = await send(id, {
-                to: "plans",
-                change: { action: "describe-workstream", workstream: stream.id, purpose: purpose.trim(), hideFromAgents: hidden },
-              });
-              if (saved) setDraft(null);
+              if (change && (await send(id, { to: "plans", change }))) setDraft({});
             }}
           >
             Save
@@ -491,7 +525,7 @@ function Conversation({ data, filter, seeTask }: { data: TeamPageData; filter: F
         return (
           <li key={e.id} className="team-divider">
             <span>
-              {e.kind === "leader-changed" ? `Leader changed to ${sessionName(data, e.to)}. What came before stays here.` : runEvent(e.event)} {clock(e.at)}
+              {e.kind === "leader-changed" ? leaderChanged(data, e.to) : e.kind === "missing" ? missingText(data, e) : runEvent(e.event)} {clock(e.at)}
             </span>
           </li>
         );
@@ -583,6 +617,7 @@ function TaskRow({ task, open, openTask, inPlan, ...shared }: Shared & TaskLinks
           {runOpen(data) && (
             <Actions>
               <Button
+                key={task.revision}
                 size="sm"
                 {...control(approve)}
                 onClick={() => send(approve, { to: "runs", change: { action: "approve-task", task: task.id, revision: task.revision } })}
@@ -620,8 +655,9 @@ function TaskRow({ task, open, openTask, inPlan, ...shared }: Shared & TaskLinks
 
 /** Who the owner names to do a task and to review it. Naming a session gives it no role and offers it nothing. */
 function Named({ data, send, control, outcome, task }: Shared & { task: TeamTask }) {
-  const [agent, setAgent] = useState(task.agent ?? "");
-  const [reviewer, setReviewer] = useState(task.reviewer ?? "");
+  // Each choice is over the name that stands: one changed elsewhere meanwhile is shown, and a choice over it is dropped.
+  const [agent, setAgent] = useChoice(`agent:${task.agent ?? ""}`);
+  const [reviewer, setReviewer] = useChoice(`reviewer:${task.reviewer ?? ""}`);
   const sessions = sessionChoices(data, task.agent, task.reviewer);
   const row = (
     id: string,
@@ -657,8 +693,12 @@ function Named({ data, send, control, outcome, task }: Shared & { task: TeamTask
   return (
     <Disclosure summary="Change who does or reviews it">
       <div className="ui-stack">
-        {row(`agent:${task.id}`, "Worker", agent, task.agent, setAgent, (s) => ({ action: "set-agent", task: task.id, agent: s }))}
-        {row(`reviewer:${task.id}`, "Reviewer", reviewer, task.reviewer, setReviewer, (s) => ({ action: "set-reviewer", task: task.id, reviewer: s }))}
+        {row(`agent:${task.id}`, "Worker", agent ?? task.agent ?? "", task.agent, setAgent, (s) => ({ action: "set-agent", task: task.id, agent: s }))}
+        {row(`reviewer:${task.id}`, "Reviewer", reviewer ?? task.reviewer ?? "", task.reviewer, setReviewer, (s) => ({
+          action: "set-reviewer",
+          task: task.id,
+          reviewer: s,
+        }))}
         <p className="team-meta">Naming a reviewer gives it no role: a session reviews only with the reviewer's role in this project.</p>
       </div>
     </Disclosure>
@@ -689,6 +729,7 @@ function NeedCard({
           {data.leader && `${sessionName(data, data.leader.session)}. `}
           {leaderState(data).note}
         </CardHelp>
+        {again && again.label === null && <CardHelp>{again.why}</CardHelp>}
         <Actions>
           {again && again.label !== null && (
             <Button variant="primary" {...control(need.id)} onClick={() => send(need.id, again.action)}>
@@ -807,6 +848,7 @@ function NeedCard({
         </CardHelp>
         <Actions>
           <Button
+            key={task.revision}
             variant="primary"
             {...control(need.id)}
             onClick={() => send(need.id, { to: "runs", change: { action: "approve-task", task: task.id, revision: task.revision } })}
@@ -867,7 +909,8 @@ function RunStatus(shared: Shared) {
   const run = data.run;
   const meter = runMeter(data);
   const live = runOpen(data);
-  const [limit, setLimit] = useState<string | null>(null);
+  // A limit typed for one run, over the limit it had, is never set on another or over a newer one.
+  const [limit, setLimit] = useChoice(`${run?.id}:${run?.turnLimit}`);
   const turns = troubledTurns(data);
   const held = heldWakes(data);
   const absent = absentParts(data);
@@ -883,13 +926,7 @@ function RunStatus(shared: Shared) {
             <span>{meter.text}</span>
           </div>
           <progress value={Math.min(meter.used, meter.limit)} max={meter.limit} aria-label={`Agent turns used: ${meter.text}`} />
-          <p className="team-meta">
-            {!live
-              ? "The run has ended."
-              : data.wakes === null
-                ? "This version starts no turn by itself, so none are counted."
-                : `At ${meter.limit}, nothing more is started and you are asked.`}
-          </p>
+          <p className="team-meta">{turnsCounted(data)}</p>
         </>
       )}
       {run && live && (
@@ -906,9 +943,7 @@ function RunStatus(shared: Shared) {
             <Button
               {...control("limit")}
               disabled={control("limit").disabled || !Number.isInteger(wanted) || wanted < least || wanted > LIMIT_MAX || wanted === run.turnLimit}
-              onClick={async () => {
-                if (await send("limit", { to: "runs", change: { action: "limit", run: run.id, turnLimit: wanted } })) setLimit(null);
-              }}
+              onClick={() => send("limit", { to: "runs", change: { action: "limit", run: run.id, turnLimit: wanted } })}
             >
               Set limit
             </Button>
@@ -924,6 +959,7 @@ function RunStatus(shared: Shared) {
             </Button>
             <Confirm
               label="Stop run"
+              subject={run.id}
               danger
               question="Stop this run? Its tasks stay as they are, and nothing more is started for it. A stopped run can't be started again."
               disabled={control("run:stop").disabled}
@@ -983,7 +1019,9 @@ function StartRun({ data, send, control, outcome }: Shared) {
   const [goal, setGoal] = useState("");
   const [limit, setLimit] = useState(String(TEAM_DEFAULTS.turnLimit));
   const [chosen, choose] = useState("");
-  const leader = leaders.find((l) => l.designation === chosen) ?? leaders[0];
+  // One the owner chose that can't lead any more isn't swapped for another behind their back.
+  const leader = chosen ? leaders.find((l) => l.designation === chosen) : leaders[0];
+  const lost = chosen !== "" && !leader && leaders.length > 0;
   const wanted = Number(limit);
   const valid = Number.isInteger(wanted) && wanted >= 1 && wanted <= LIMIT_MAX;
   const closed = leader && sessionOf(data, leader.session)?.open !== true;
@@ -997,8 +1035,14 @@ function StartRun({ data, send, control, outcome }: Shared) {
         value={goal}
         onChange={(e) => setGoal(e.target.value)}
       />
-      {leader && (
-        <Select label="Leader" value={leader.designation} onChange={(e) => choose(e.target.value)}>
+      {leaders.length > 0 && (
+        <Select
+          label="Leader"
+          value={leader?.designation ?? ""}
+          error={lost ? "The leader you chose can't lead a run now. Choose again." : undefined}
+          onChange={(e) => choose(e.target.value)}
+        >
+          {!leader && <option value="">Choose a leader</option>}
           {leaders.map((l) => (
             <option key={l.designation} value={l.designation}>
               {leaderLabel(data, l)}

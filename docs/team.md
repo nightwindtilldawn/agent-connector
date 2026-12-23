@@ -154,7 +154,8 @@ All are the owner's, on the workbench, beside the other working-state routes.
 
 | Route | Body or query | Does |
 |---|---|---|
-| `GET /api/v1/working-state/runs` | `project` (optional) | Whether everything is paused, and the runs with their tasks, newest first |
+| `GET /api/v1/working-state/runs` | `project` (optional) | Whether everything is paused, and the runs with their tasks, newest first. Each run also has `leaderScope`, `leaders` and `turns` ([below](#what-a-run-records-of-its-leaders-and-turns)) |
+| `GET /api/v1/working-state/runs/pause` | | Whether everything is paused, and since when. It answers whatever any project's Team setting |
 | `POST /api/v1/working-state/runs` | `action: start`, `project`, `goal`, `leader`, `turnLimit` | Starts a run |
 | | `action: pause`, `resume` or `stop`, `run` | Pauses, resumes or stops it |
 | | `action: limit`, `run`, `turnLimit` | Sets the limit, never below the turns used |
@@ -163,6 +164,16 @@ All are the owner's, on the workbench, beside the other working-state routes.
 | | `action: set-reviewer`, `task`, `reviewer` (a session, or null) | Names the session that reviews a run's task, or none, and moves its review cutoff |
 | | `action: set-agent`, `task`, `agent` (a session, or null) | Names the session that does a run's task, or releases it |
 | | `action: pause-all` or `resume-all` | Pauses or resumes every delivery agents start |
+
+### What a run records of its leaders and turns
+
+Nothing here is stored a second time: the engine reads it from the run, its history and the turn records.
+
+| Field | What it says |
+|---|---|
+| `leaderScope` | The workstream the run was started for, or null for the whole project. It never changes, and stays when the leader is gone. |
+| `leaders` | Everyone who led the run, oldest first: `designation`, `session`, `from` and `until`. A leader's time ends with the next one, with its designation, or with the run. `until` is null while it leads. `session` is null when its designation ended so long ago that it is no longer kept. |
+| `turns` | The last turn of each session in the run, when it is open or ended since the run began: the leader, the sessions named to do and to review its tasks, and those that hold one now. Empty for a run that has ended. |
 
 ### Before a wake-up
 
@@ -250,14 +261,15 @@ A blocked holder may name the task it waits on. When the session holding that ta
 
 ### What the page needs
 
-Both role pickers follow `teamRoles` (`rolesFor` in `web/src/roles-view.ts`), and [the Team page](#the-team-page) shows the rest. It reads these fields and adds nothing to the engine:
+Both role pickers follow `teamRoles` (`rolesFor` in `web/src/roles-view.ts`), and [the Team page](#the-team-page) shows the rest. It reads these fields:
 
 | For | Read |
 |---|---|
 | A role picker | `rolesFor(board, project)`: every role in `roles` that isn't marked `team`, and the marked ones `teamRoles[project]` names. Never `roles` itself, and never `projects[].team`: the engine says where a role can be designated. |
 | A refused designation | The 409 from `POST /api/v1/working-state/designations`. Its `error` says Team is Off in the project and names the role. |
 | A run that can't be led by the chosen session | The 409 from `POST /api/v1/working-state/runs` when it starts a run or names its leader. Its `code` is `run-leader-role`, and its `error` says to appoint the session as Team leader first. |
-| A run with no leader | `runs[].leader` is null while the run goes on: ask the owner to name one. This is what a replacement by the earlier `leader` role leaves. |
+| A run with no leader | `runs[].leader` is null while the run goes on: ask the owner to name one. This is what a replacement by the earlier `leader` role leaves. `runs[].leaderScope` says which part of the project the new one must be designated for: a workstream's id, or null for the whole project. |
+| Appointing a session and giving it the run | `POST /api/v1/working-state/designations` with `action: designate` and the run's id as `run`. One decision: when the run can't take the session, nobody is designated and nobody is replaced. |
 | "Appoint again as Team leader" | `runs[].leaderLacks` from `GET /api/v1/working-state/runs`: the Team actions the run's leader designation doesn't grant. Empty when it lacks none, when the run has no leader and when it has ended. No run started now has a leader that lacks any. Designating the session with a role from `teamRoles[project]` replaces its designation, and the run follows. |
 | Loops | `waitingLoops[]` on the board: `project`, `sessions`, `steps[]` (each with `session`, `task` and `waitsOn`) and `truncated`. Where `truncated` is set, say that the loop has `sessions` sessions and only the first steps are shown. `waitingLoopsMore` beside it says there may be more loops than are listed. `waitingLoops` is absent while Team is off in every project. |
 
@@ -384,13 +396,13 @@ The page reads and changes everything through the owner's routes described above
 |---|---|
 | Leader | Who leads, whether it assigns directly or proposes for approval, and whether it's ready. A list of the project's sessions to choose from, and "Appoint again as Team leader" when the leader's role lacks something. |
 | What leaders can read | Each workstream's purpose, and whether it's hidden from agents that plan. |
-| Conversation | One conversation: the goal, what the owner and the leader said in the leader's own conversation since the run began, the run's events, and updates from agents. Text Agent Connector or another agent put there is left out, so nobody's words appear as someone else's. |
+| Conversation | One conversation: the goal, what the owner and each leader said in that leader's own conversation while it led the run, the run's events, and updates from agents. A change of leader is marked, and so is a time without one. Where a leader's words can't be shown, or not all of them, the page says so. Text Agent Connector or another agent put there is left out, so nobody's words appear as someone else's. |
 | Updates from agents | Each note, completion proposal and review of the run's tasks. It shows the report's summary, or the first two lines when there is none, with the full text underneath. No model is called. |
 | Plan | The revision that waits, with its tasks, everything the card says about each session it names, its notes and its conflicts. Approve, Edit and Decline. Earlier revisions underneath. |
 | Tasks and rubrics | Each task's criteria, what the worker claims for each and what the reviewer found. Who does it and who reviews it can be changed here. |
 | Workstreams | A filter over the same conversation and tasks, with each workstream's progress and the count that needs the owner. |
 | Needs you | A run without a usable leader, plans to approve, permission requests, blockers, sessions that wait on each other, tasks changed after approval, disagreements and work to confirm. |
-| Run status | Turns used of the limit, the limit, pause or stop this run, and starting a run with a goal and a limit. "Not in this version yet" names what the engine doesn't report. |
+| Run status | Turns used of the limit and what counts as one, turns of the run's sessions that didn't finish, the limit, pause or stop this run, and starting a run with a goal and a limit. "Not in this version yet" names what the engine doesn't report. |
 
 Text an agent wrote is shown as a quotation with its author's name. It is never rendered as a control or a link.
 
@@ -404,7 +416,15 @@ Text an agent wrote is shown as a quotation with its author's name. It is never 
 | `web/src/team-view.ts` | The words and the rules of the page: states, needs, notices, and what choosing a leader sends. |
 | `web/src/TeamPage.tsx`, `TeamPlan.tsx`, `TeamSetting.tsx` | The page, the plan card with its editor, and the setting's control in Project details. |
 
-Choosing a leader is a designation, so it uses the designations route with the role the board names in `teamRoles` for the project. A run follows when its own leader is replaced. A run that has no leader is given the new one with `set-leader`, a second request.
+Choosing a leader is a designation, so it uses the designations route with the role the board names in `teamRoles` for the project. With a run open, the request names the run as well. The engine then designates the session and gives it the run in one transaction, or changes nothing. A run led for one workstream takes only a leader designated for that workstream, so the page says so and appoints nobody. If the engine doesn't say which part a run is led for, the page also says that and appoints nobody.
+
+The page sends only what the owner changed. Saving a workstream's purpose doesn't send "Hide from agents", so a mark set in another window stays.
+
+A confirmation belongs to what stood when it was opened: a plan's revision, or a run. If that changes while the question is open, the question closes, says so, and does nothing. A limit, a leader, a worker or a reviewer that was chosen but not saved is dropped when the value it would replace changes.
+
+Pause all holds agents' messages in every project, so the app shows it under the top bar on every view while it is on, with "Resume all", whatever any project's Team setting (`web/src/PausedNotice.tsx`). While it is off, nothing is added.
+
+The page's parts are written in the order they are shown, so the keyboard follows the eye: side by side the workstreams come first, and one under another "Needs you" does.
 
 An edit of a plan is kept in the page until it is saved or discarded, also while the page reads its data again. Saving names the revision it began from, so it can't replace a revision the owner hasn't seen.
 
@@ -415,12 +435,12 @@ These parts of `TeamPageData` are `null` until the engine reports them. The page
 | Field | Filled by |
 |---|---|
 | `taskStates` | M5: whether a run's task is reserved, offered or stalled. Until then a task shows its board state, and the owner assigns ready tasks in Plan. |
-| `wakes`, `turns` | M6: wake-ups that wait or are uncertain, and turns that didn't finish. |
+| `wakes` | M6: wake-ups that wait or are uncertain. |
 | `billingHeld` | M6: agents whose wake-ups billing would refuse. |
 
 When a milestone adds one, `composeTeam` fills the field and the matching sentence goes away by itself.
 
-The engine keeps no history of a run's leader changes or pauses, so the conversation shows only the pause that stands now. An open run without a leader doesn't say which workstream it was led for.
+The conversation shows only the pause that stands now. Earlier pauses are in the run's history, and no route answers them yet.
 
 ### Sample data
 
@@ -428,9 +448,9 @@ The engine keeps no history of a run's leader changes or pauses, so the conversa
 
 ### Checking it
 
-`test/team-requests.test.ts` runs the page's modules against a real server on a private in-memory ledger, and checks each request the page sends. `test/team-page-render.test.ts` checks the plan card and the setting as rendered.
+`test/team-requests.test.ts` runs the page's modules against a real server on a private in-memory ledger, and checks each request the page sends. `test/team-run-record.test.ts` checks what the routes say of a run's leaders and turns, and that appointing its leader is one decision. `test/team-page-render.test.ts` checks the plan card, the setting and the pause as rendered.
 
-`node experiments/team-page/capture.mjs --out <folder>` opens the built page in a hidden window on the same private engine. It presses the owner's part of a whole run in the page, checks that nothing is wider than the page, and that Tab, the arrow keys, Enter and Escape work. It saves each state in light and dark at 1440, 1024 and 390 pixels. With `--against <dist>`, a build of the page from another commit, it also checks that a project with Team off looks the same in both, pixel for pixel. Run `npm run build:web` first.
+`node experiments/team-page/capture.mjs --out <folder>` opens the built page in a hidden window on the same private engine. It presses the owner's part of a whole run in the page. It checks that nothing is wider than the page, that Tab, the arrow keys, Enter and Escape work, that Tab goes down a narrow page and never back up, that a Decline opened on one revision doesn't decline the next, and that Pause all can be lifted with Team off. It saves each state in light and dark at 1440, 1024 and 390 pixels. With `--against <dist>`, a build of the page from another commit, it also checks that a project with Team off looks the same in both, pixel for pixel. That includes "Edit policies" when it is open, with the Team control taken out: it is the one thing added. Run `npm run build:web` first.
 
 ### Not built
 

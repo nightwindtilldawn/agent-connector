@@ -12,9 +12,22 @@ import type { TeamRuns } from "../src/team-runs.ts";
 import { criteriaOf, composeTeam, leaderTalk, type TeamContext } from "../web/src/team-compose.ts";
 import type { PlanCard, TeamAction, TeamPageData, TeamRunsAnswer } from "../web/src/team-contract.ts";
 import { TEAM_CHOICES, TEAM_SETTING, teamEffects } from "../web/src/project-settings.ts";
-import { act, loadTeam } from "../web/src/team-source.ts";
+import { act, loadTeam, pausedEverywhere } from "../web/src/team-source.ts";
 import { changeTask, draftOf, proposalOf } from "../web/src/team-plan-edit.ts";
-import { conversation, leaderChange, leaderState, loopLines, needs, notices, pageState, startLeaders, taskState } from "../web/src/team-view.ts";
+import {
+  absentParts,
+  conversation,
+  describeChange,
+  leaderChange,
+  leaderState,
+  loopLines,
+  needs,
+  notices,
+  pageState,
+  startLeaders,
+  taskState,
+  troubledTurns,
+} from "../web/src/team-view.ts";
 import { api } from "../web/src/api.ts";
 import { type Player, planTask, ROLE, teamWorld, type TeamWorld } from "./team-page-world.ts";
 import { freePort, WORKBENCH_INSTANCE, WORKBENCH_KEY, wb } from "./workbench-client.ts";
@@ -35,7 +48,8 @@ after(() => {
 const toPage = (card: EngineCard): PlanCard => card;
 const toEngine = (card: PlanCard): EngineCard => card;
 type EngineRuns = ReturnType<TeamRuns["list"]>;
-const runsToPage = (runs: Array<EngineRuns[number] & { tasks: ReturnType<TeamRuns["tasks"]>; leaderLacks: string[] }>): TeamRunsAnswer["runs"] => runs;
+type EngineRun = EngineRuns[number] & ReturnType<TeamRuns["record"]> & { tasks: ReturnType<TeamRuns["tasks"]>; leaderLacks: string[] };
+const runsToPage = (runs: EngineRun[]): TeamRunsAnswer["runs"] => runs;
 const streamsToPage = (list: ReturnType<TeamPlans["workstreams"]>) => list;
 void [toPage, toEngine, runsToPage, streamsToPage];
 
@@ -287,16 +301,13 @@ test("a run that lost its leader is given one, and a leader from before Team is 
     let data = await page();
     assert.deepEqual([data.leader, leaderState(data).state], [null, "none"]);
     assert.match(leaderState(data).note ?? "", /This run lost its leader/);
-    // No run follows a designation made afterwards, so it is given the new one in a second request.
+    // No run follows a designation made afterwards, so the owner's one decision names the run too.
     const choose = leaderChange(data, world.keyOf("auth"))!;
     assert.ok(choose.label === "Make leader");
-    const requests = await press(choose.action);
-    const now = world.runs.list(world.project).find((r) => r.id === run.id)!;
-    assert.deepEqual(requests, [
-      posted(DESIGNATIONS, { action: "designate", project: world.project, session: world.keyOf("auth"), role: ROLE.lead }),
-      posted(RUNS, { action: "set-leader", run: run.id, leader: now.leader }),
+    assert.deepEqual(await press(choose.action), [
+      posted(DESIGNATIONS, { action: "designate", project: world.project, session: world.keyOf("auth"), role: ROLE.lead, run: run.id }),
     ]);
-    assert.equal(now.leaderSession, world.keyOf("auth"));
+    assert.equal(world.runs.run(run.id)?.leaderSession, world.keyOf("auth"));
 
     // Replacing a leader that is there: the run follows in the same decision, so one request does it.
     data = await page();
@@ -306,13 +317,13 @@ test("a run that lost its leader is given one, and a leader from before Team is 
     assert.equal((await page()).leader?.session, world.keyOf("lead"));
 
     // The owner gives that session the role from before Team instead: it can't lead this run, so the run has no leader,
-    // and the page asks the owner for one before anything else. Appointing the session again takes two requests.
+    // and the page asks the owner for one before anything else. Appointing the session again gives it back the run.
     await world.claims.designate(world.project, world.keyOf("lead"), ROLE.earlierLead);
     data = await page();
     assert.deepEqual([data.leader, leaderState(data).state, needs(data, null)[0].kind], [null, "none", "leading"]);
     const back = leaderChange(data, world.keyOf("lead"))!;
     assert.ok(back.label === "Make leader");
-    assert.equal((await press(back.action)).length, 2);
+    assert.equal((await press(back.action)).length, 1);
     data = await page();
     assert.deepEqual([data.run?.id, data.leader?.session, leaderState(data).state], [run.id, world.keyOf("lead"), "ready"]);
     assert.ok(!needs(data, null).some((n) => n.kind === "leading"));
@@ -340,7 +351,7 @@ test("a run that lost its leader is given one, and a leader from before Team is 
     const same = leaderChange(data, world.keyOf("docs"))!;
     assert.ok(same.label === "Appoint again as Team leader");
     assert.deepEqual(await press(same.action), [
-      posted(DESIGNATIONS, { action: "designate", project: world.project, session: world.keyOf("docs"), role: ROLE.lead }),
+      posted(DESIGNATIONS, { action: "designate", project: world.project, session: world.keyOf("docs"), role: ROLE.lead, run: "earlier-run" }),
     ]);
     data = await page();
     assert.deepEqual([data.run?.id, data.run?.state, data.leader?.lacks, leaderState(data).state], ["earlier-run", "running", [], "ready"]);
@@ -405,7 +416,7 @@ test("what the sessions did is told from the records: reports, a blocker, a revi
     );
     // Nothing in this engine completes a task by itself, so an approved proposal is the owner's to confirm.
     assert.ok(needs(data, null).some((n) => n.kind === "confirm" && n.task === id("reset")));
-    assert.deepEqual([data.taskStates, data.wakes, data.turns, data.billingHeld], [null, null, null, null], "what the engine doesn't answer stays unsaid");
+    assert.deepEqual([data.taskStates, data.wakes, data.billingHeld], [null, null, null], "what the engine doesn't answer stays unsaid");
     const updates = data.conversation.filter((e) => e.kind === "update");
     assert.deepEqual(
       updates.sort((a, b) => a.at - b.at).map((e) => [e.did, e.summary, e.original?.split("\n").length ?? 0]),
@@ -452,6 +463,188 @@ test("what the sessions did is told from the records: reports, a blocker, a revi
   }
 });
 
+test("a workstream's run that lost its leader takes none of the project's: nobody is appointed, and the project keeps its own", async () => {
+  const { world, page, press } = await opened("lane");
+  try {
+    world.claims.setSettings(world.project, { mode: "allow", team: "ask" });
+    const lane = world.stream("Login fixes");
+    await world.claims.designate(world.project, world.keyOf("docs"), ROLE.lead);
+    const scoped = await world.scoped("lead", ROLE.lead, lane);
+    const run = world.runs.start(world.project, { goal: "Tidy the lane.", leader: scoped });
+    let data = await page();
+    assert.deepEqual([data.runScope, data.leader?.scope], [{ workstream: lane }, lane]);
+    await world.unscoped(scoped, lane);
+    data = await page();
+    assert.deepEqual([data.leader, data.runScope], [null, { workstream: lane }]);
+    // Neither a session without a role nor the project's own leader can lead it, and the page has no button that tries.
+    for (const p of ["auth", "docs"] as const) {
+      const change = leaderChange(data, world.keyOf(p));
+      assert.ok(change && change.label === null && /led for Login fixes only/.test(change.why), p);
+    }
+    // Were it asked anyway, the engine changes nothing: the project's leader stays.
+    const forced = await act({ to: "designate", project: world.project, session: world.keyOf("auth"), role: ROLE.lead, run: run.id }, "");
+    assert.ok(!forced.ok && /same part of the project/.test(forced.message));
+    data = await page();
+    assert.deepEqual([data.leader, data.leaders.map((l) => l.session)], [null, [world.keyOf("docs")]]);
+    // The owner gives a session the role for that workstream in its details. Then the page can hand it the run.
+    await world.scoped("auth", ROLE.lead, lane);
+    data = await page();
+    const change = leaderChange(data, world.keyOf("auth"));
+    assert.ok(change?.label === "Let it lead this run");
+    assert.equal((await press(change.action)).length, 1);
+    data = await page();
+    assert.deepEqual([data.leader?.session, data.leader?.scope], [world.keyOf("auth"), lane]);
+  } finally {
+    await world.stop();
+  }
+});
+
+test("a new leader doesn't take the earlier one's words away: each is shown for the time it led, with the change marked", async () => {
+  const { world, page, run } = await running("handover");
+  const wait = () => new Promise((done) => setTimeout(done, 5));
+  try {
+    world.say("docs", "owner", "Docs, before you led.");
+    world.say("docs", "agent", "Fixing the manual.");
+    world.say("lead", "owner", "Start with the reset bug.");
+    world.say("lead", "agent", "The reset bug comes first.");
+    await wait();
+    const { designation } = await world.claims.designate(world.project, world.keyOf("docs"), ROLE.lead);
+    await wait();
+    world.say("lead", "agent", "Lead, after it was replaced.");
+    world.say("docs", "owner", "Carry on with sign-in.");
+    world.say("docs", "agent", "I have the team's work.");
+    const told = async () =>
+      conversation(await page(), null)
+        .flatMap((b) => (b.kind === "entry" ? [b.entry] : []))
+        .flatMap((e) =>
+          e.kind === "leader-said"
+            ? [`${e.session}: ${e.text}`]
+            : e.kind === "owner" && e.id !== "goal"
+              ? [`you: ${e.text}`]
+              : e.kind === "leader-changed"
+                ? [`leader: ${e.to}`]
+                : e.kind === "run" && e.event === "leader-lost"
+                  ? ["no leader"]
+                  : [],
+        );
+    const [lead, docs] = [world.keyOf("lead"), world.keyOf("docs")];
+    const handed = [
+      "you: Start with the reset bug.",
+      `${lead}: The reset bug comes first.`,
+      `leader: ${docs}`,
+      "you: Carry on with sign-in.",
+      `${docs}: I have the team's work.`,
+    ];
+    assert.deepEqual(await told(), handed);
+
+    // Nobody leads it for a while, then the first leader does again: what was said in between isn't the run's.
+    await wait();
+    world.claims.removeDesignation(designation);
+    await wait();
+    world.say("docs", "agent", "Docs, with no role.");
+    world.say("lead", "agent", "Lead, with no role.");
+    await wait();
+    const back = await world.claims.designate(world.project, lead, ROLE.lead);
+    world.runs.setLeader(run.id, back.designation);
+    await wait();
+    world.say("lead", "agent", "Back to it.");
+    const all = [...handed, "no leader", `leader: ${lead}`, `${lead}: Back to it.`];
+    assert.deepEqual(await told(), all);
+    // Once the run ended, what its leader says later isn't the run's either, and its end isn't a lost leader.
+    await wait();
+    world.runs.stop(run.id);
+    await wait();
+    world.say("lead", "agent", "Another matter.");
+    assert.deepEqual(await told(), all);
+  } finally {
+    await world.stop();
+  }
+});
+
+test("a leader's words that can't be shown are said to be missing, never left out in silence", async () => {
+  const { world, run } = await running("missing-words");
+  try {
+    const load = await loadTeam(world.project, undefined, "");
+    assert.ok(load.state === "ready");
+    const board = world.claims.board(true) as Board;
+    const context: TeamContext = { project: world.project, board, sessions: [], placed: new Map(), requests: [], agentName: (id) => id };
+    const lines = (talks: (typeof load.answers)["talks"]) =>
+      composeTeam({ ...load.answers, talks }, context).conversation.flatMap((e) => (e.kind === "missing" ? [e.why] : []));
+    const session = world.keyOf("lead");
+    const item = (at: number) => ({ id: `i${at}`, role: "assistant" as const, text: "Said.", at });
+    assert.deepEqual(lines({ [session]: { items: [item(run.startedAt + 1)], cut: false } }), []);
+    assert.deepEqual(lines({ [session]: null }), ["unread"]);
+    // The newest part of a long conversation: only when it begins after this leader did is something of the run missing.
+    assert.deepEqual(lines({ [session]: { items: [item(run.startedAt + 1)], cut: true } }), ["cut"]);
+    assert.deepEqual(lines({ [session]: { items: [item(run.startedAt - 1), item(run.startedAt + 1)], cut: true } }), []);
+    // A leader whose designation is no longer kept can't be read at all: its time still shows.
+    const gone = { ...load.answers.runs, runs: load.answers.runs.runs.map((r) => ({ ...r, leaders: r.leaders!.map((l) => ({ ...l, session: null })) })) };
+    const data = composeTeam({ ...load.answers, runs: gone, talks: {} }, context);
+    assert.deepEqual(
+      data.conversation.flatMap((e) => (e.kind === "missing" ? [e.why] : [])),
+      ["unkept"],
+    );
+  } finally {
+    await world.stop();
+  }
+});
+
+test("a purpose saved here leaves alone what another window hid meanwhile", async () => {
+  const { world, page, press } = await running("two-windows");
+  try {
+    const stream = (await page()).workstreams[0];
+    // This page still shows it as visible to agents; another window hides it.
+    world.plans.describeWorkstream(stream.id, { hideFromAgents: true });
+    const change = describeChange(stream, { purpose: "Sign-in and reset" })!;
+    assert.deepEqual(await press({ to: "plans", change }), [
+      posted(PLANS, { action: "describe-workstream", workstream: stream.id, purpose: "Sign-in and reset" }),
+    ]);
+    const now = (await page()).workstreams[0];
+    assert.deepEqual([now.purpose, now.hiddenFromAgents], ["Sign-in and reset", true]);
+  } finally {
+    await world.stop();
+  }
+});
+
+test("a turn of the run's sessions that didn't finish is shown", async () => {
+  const { world, page, run } = await running("turns");
+  try {
+    assert.deepEqual((await page()).turns, []);
+    world.turn("lead", run.startedAt + 1_000, "interrupted");
+    const data = await page();
+    assert.deepEqual(
+      troubledTurns(data).map((t) => [t.session, t.ended]),
+      [[world.keyOf("lead"), "interrupted"]],
+    );
+    assert.ok(!absentParts(data).some((p) => /How each turn/.test(p)), "it is no longer named as missing");
+  } finally {
+    await world.stop();
+  }
+});
+
+test("Pause all is read by itself, and lifted, whatever any project's Team setting", async () => {
+  const { world, sent } = await opened("pause");
+  try {
+    assert.equal(await pausedEverywhere(), false);
+    world.runs.pauseAll();
+    assert.equal(await pausedEverywhere(), true);
+    sent.length = 0;
+    assert.deepEqual(await act({ to: "runs", change: { action: "resume-all" } }, ""), { ok: true });
+    assert.deepEqual(sent, [posted(RUNS, { action: "resume-all" })]);
+    assert.equal(await pausedEverywhere(), false);
+  } finally {
+    await world.stop();
+  }
+  // An engine without Team can't be paused. No answer isn't one: what was last known stays on the page.
+  await assert.rejects(pausedEverywhere());
+  const old = await opened("pause-unbuilt", { team: false });
+  try {
+    assert.equal(await pausedEverywhere(), false);
+  } finally {
+    await old.world.stop();
+  }
+});
+
 test("the conversation has the owner's and the leader's own words since the run began, and nobody else's as theirs", async () => {
   const { world, page, run } = await running("words");
   try {
@@ -480,7 +673,7 @@ test("the conversation has the owner's and the leader's own words since the run 
         ["leader-said", "Login comes first."],
       ],
     );
-    assert.deepEqual(leaderTalk([{ id: "x", role: "assistant", text: "No time on it." }], "s", 0), []);
+    assert.deepEqual(leaderTalk([{ id: "x", role: "assistant", text: "No time on it." }], "s", 0, null), []);
     // A permission is the run's only when one of its sessions asks for it.
     const asks = (sessionId: string): Pick<RequestView, "id" | "agent" | "sessionId" | "toolName"> => ({
       id: `r-${sessionId}`,

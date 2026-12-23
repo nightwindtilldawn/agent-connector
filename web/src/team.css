@@ -33,17 +33,13 @@
 .team-streams, .team-main, .team-side { display: flex; flex-direction: column; gap: var(--gap-stack); min-width: 0; }
 .team-side > section, .team-leader, .team-run { display: flex; flex-direction: column; gap: var(--space-2); min-width: 0; }
 .team-leader, .team-run { padding-top: var(--space-4); border-top: var(--border-width) solid var(--color-border-subtle); }
-/* Narrow: what waits for the owner comes first, then the conversation, then the filter and the leader. */
-.team-side { order: 1; }
-.team-main { order: 2; }
-.team-streams { order: 3; }
+/* The parts are written in the order they are shown (pageParts in team-view.ts), so the keyboard follows the eye: nothing
+   here moves one past another. */
 @container team (min-width: 720px) {
   .team-body { grid-template-columns: minmax(0, 1fr) minmax(260px, 320px); }
-  .team-streams { order: 0; grid-column: 1 / -1; }
+  .team-streams { grid-column: 1 / -1; }
   /* Across the page's width, the filter's rows sit side by side. */
   .team-streams .ui-choice-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); }
-  .team-main { order: 1; }
-  .team-side { order: 2; }
 }
 @container team (min-width: 1040px) {
   .team-body { grid-template-columns: minmax(200px, 240px) minmax(0, 1fr) minmax(280px, 340px); }

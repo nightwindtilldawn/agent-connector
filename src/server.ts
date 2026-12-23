@@ -659,7 +659,9 @@ export function startServer({
                 // The exact project id from the board, as for a setting; the session and role are checked by the decision.
                 if (body?.action === "scope-preview") result = workClaims.previewScope(body.request as import("./api-types.ts").ScopeRequest);
                 else if (body?.action === "scope-apply") result = await workClaims.applyScope(body.token);
-                else if (body?.action === "designate" && !("scope" in body)) result = await workClaims.designate(body.project, body.session, body.role);
+                // With a run, the session also becomes that run's leader, or nothing changes.
+                else if (body?.action === "designate" && !("scope" in body))
+                  result = await workClaims.designate(body.project, body.session, body.role, undefined, "run" in body ? { id: body.run } : undefined);
                 else if (body?.action === "remove") result = workClaims.removeDesignation(body.designation);
                 else return json(res, 400, { error: "Unsupported designation action." });
               } else if (path.endsWith("/offers")) {
@@ -695,9 +697,13 @@ export function startServer({
             const project = url.searchParams.get("project");
             return json(res, 200, {
               pausedAll: teamRuns.pausedAll(),
-              runs: teamRuns.list(project).map((run) => ({ ...run, tasks: teamRuns.tasks(run.id), leaderLacks: teamRuns.leaderLacks(run.id) })),
+              runs: teamRuns
+                .list(project)
+                .map((run) => ({ ...run, ...teamRuns.record(run.id), tasks: teamRuns.tasks(run.id), leaderLacks: teamRuns.leaderLacks(run.id) })),
             });
           }
+          // Pause all by itself: the workbench shows it on every view while it is on, whatever any project's Team setting.
+          if (teamRuns && path === "/api/v1/working-state/runs/pause" && method === "GET") return json(res, 200, teamRuns.pausedAll());
           if (teamRuns && path === "/api/v1/working-state/runs" && method === "POST") {
             try {
               const body = await readBody(req);

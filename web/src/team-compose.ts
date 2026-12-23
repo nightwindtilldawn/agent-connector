@@ -5,6 +5,7 @@
 import type { Board, BoardTask, DesignationView, LiveState, NoteView, RequestView, ReviewView } from "../../src/api-types.ts";
 import type { ConversationItem } from "./api.ts";
 import { rolesFor } from "./roles-view.ts";
+import { teamShown } from "./team-view.ts";
 import { transcriptFrame } from "./transcriptFrame.ts";
 import type {
   CriterionClaim,
@@ -70,11 +71,11 @@ export function criteriaOf(t: BoardTask): TeamCriterion[] {
 const framed = (text: string) => transcriptFrame(text) !== null || text.trimStart().startsWith("[Agent Connector ·");
 
 /**
- * What was said in the leader's own conversation since the run began: the owner's messages, and the last thing the
- * leader said in each turn. What it said between tool calls, its tool calls, and what Agent Connector put there are
- * left out: the leader's conversation has them all.
+ * What was said in a leader's own conversation while it led the run, from `since` until `until` (null: it still
+ * leads): the owner's messages, and the last thing the leader said in each turn. What it said between tool calls, its
+ * tool calls, and what Agent Connector put there are left out: the leader's conversation has them all.
  */
-export function leaderTalk(items: readonly ConversationItem[], session: string, since: number): TeamEntry[] {
+export function leaderTalk(items: readonly ConversationItem[], session: string, since: number, until: number | null): TeamEntry[] {
   const out: TeamEntry[] = [];
   let last: Extract<TeamEntry, { kind: "leader-said" }> | null = null;
   const close = () => {
@@ -82,12 +83,12 @@ export function leaderTalk(items: readonly ConversationItem[], session: string, 
     last = null;
   };
   for (const item of items) {
-    if (item.at === undefined || item.at < since || !item.text?.trim()) continue;
+    if (item.at === undefined || item.at < since || (until !== null && item.at >= until) || !item.text?.trim()) continue;
     if (item.role === "user") {
       close();
-      if (!framed(item.text)) out.push({ kind: "owner", id: `talk:${item.id}`, at: item.at, text: item.text });
+      if (!framed(item.text)) out.push({ kind: "owner", id: `talk:${session}:${item.id}`, at: item.at, text: item.text });
     } else if (item.role === "assistant" && !item.tool && !item.planEvent)
-      last = { kind: "leader-said", id: `talk:${item.id}`, at: item.at, session, text: item.text };
+      last = { kind: "leader-said", id: `talk:${session}:${item.id}`, at: item.at, session, text: item.text };
   }
   close();
   return out;
@@ -166,7 +167,7 @@ export function composeTeam(answers: TeamAnswers, context: TeamContext, now = Da
   const leader: TeamLeader | null = open
     ? run.leader && run.leaderSession
       ? {
-          ...(runLeader ?? { designation: run.leader, session: run.leaderSession, scope: null, leads: true, offers: null }),
+          ...(runLeader ?? { designation: run.leader, session: run.leaderSession, scope: run.leaderScope ?? null, leads: true, offers: null }),
           lacks: run.leaderLacks,
         }
       : null
@@ -223,7 +224,19 @@ export function composeTeam(answers: TeamAnswers, context: TeamContext, now = Da
       const t = byId.get(rt.id);
       if (t && !rt.moved) conversation.push(...updatesOf(t, rt.workstream, run.startedAt));
     }
-    if (run.leaderSession && answers.talk) conversation.push(...leaderTalk(answers.talk, run.leaderSession, run.startedAt));
+    // Each leader's words for the time it led, by the engine's own record of it. An engine without one can't say whose
+    // words are the run's, so none are shown and the page says so.
+    const led = run.leaders ?? [{ designation: "", session: null, from: run.startedAt, until: null }];
+    for (const [i, l] of led.entries()) {
+      if (i > 0) conversation.push({ kind: "leader-changed", id: `leader:${i}`, at: l.from, to: l.session });
+      const talk = l.session === null ? null : answers.talks[l.session];
+      const first = talk?.items.find((x) => x.at !== undefined)?.at;
+      const why = l.session === null ? "unkept" : !talk ? "unread" : talk.cut && (first === undefined || first > l.from) ? "cut" : null;
+      if (why) conversation.push({ kind: "missing", id: `leader:${i}:missing`, at: l.from, of: l.session, why });
+      if (talk && l.session !== null) conversation.push(...leaderTalk(talk.items, l.session, l.from, l.until));
+      // The next leader and the run's end each have a line of their own.
+      if (l.until !== null && l.until !== led[i + 1]?.from && l.until !== run.endedAt) line(`leader:${i}:lost`, l.until, "leader-lost");
+    }
   }
 
   // ---- loops among this project's tasks ----
@@ -257,7 +270,7 @@ export function composeTeam(answers: TeamAnswers, context: TeamContext, now = Da
     for (const t of p.proposal.tasks) for (const s of [t.agent, t.reviewer]) if (s) named.add(s);
   }
   for (const t of tasks) for (const s of [t.agent, t.reviewer, t.holder]) if (s) named.add(s);
-  for (const e of conversation) if ("session" in e) named.add(e.session);
+  for (const e of conversation) for (const s of ["session" in e && e.session, "to" in e && e.to, "of" in e && e.of]) if (s) named.add(s);
   for (const l of loops) for (const s of l.steps) if (s.session) named.add(s.session);
   const inRun = new Set<string>([
     ...(leader && open ? [leader.session] : []),
@@ -281,10 +294,11 @@ export function composeTeam(answers: TeamAnswers, context: TeamContext, now = Da
   return {
     at: now,
     project,
-    team: settings?.team ?? "off",
+    team: teamShown(settings) && settings ? settings.team : "off",
     mode: settings?.mode ?? "off",
     pausedAll: answers.runs.pausedAll.paused,
     run,
+    runScope: open && run.leaderScope !== undefined ? { workstream: run.leaderScope } : null,
     leader,
     leaders: leading.filter((l) => l.leads).sort((a, b) => Number(a.scope !== null) - Number(b.scope !== null)),
     roles: { lead: role(LEAD), review: role(REVIEW) },
@@ -309,7 +323,7 @@ export function composeTeam(answers: TeamAnswers, context: TeamContext, now = Da
       .filter((r) => open && inRun.has(r.session)),
     taskStates: null,
     wakes: null,
-    turns: null,
+    turns: run ? (run.turns ?? null) : [],
     billingHeld: null,
   };
 }

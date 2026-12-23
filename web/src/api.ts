@@ -338,6 +338,8 @@ export const api = {
   /** Team runs and their plans, for the owner (docs/team.md, "Routes" and "Plan routes"; web/src/team-contract.ts). */
   teamRuns: (project: string, signal?: AbortSignal) =>
     get<import("./team-contract.ts").TeamRunsAnswer>("/api/v1/working-state/runs?" + new URLSearchParams({ project }), signal),
+  /** Pause all by itself, for the whole app: read on every view, whatever any project's Team setting. */
+  teamPause: (signal?: AbortSignal) => get<{ paused: boolean; at: number }>("/api/v1/working-state/runs/pause", signal),
   teamPlans: (run: string, signal?: AbortSignal) =>
     get<import("./team-contract.ts").TeamPlansAnswer>("/api/v1/working-state/plans?" + new URLSearchParams({ run }), signal),
   teamWorkstreams: (project: string, signal?: AbortSignal) =>
@@ -369,12 +371,14 @@ export const api = {
   previewScope: (request: import("../../src/api-types.ts").ScopeRequest) =>
     post<{ ok: true; result: import("../../src/api-types.ts").ScopeSummary }>("/api/v1/working-state/designations", { action: "scope-preview", request }),
   applyScope: (token: string) => post<{ ok: true }>("/api/v1/working-state/designations", { action: "scope-apply", token }),
-  designate: (project: string, session: string, role: string) =>
+  /** With `run`, the session also becomes that team run's leader: one decision, made whole or not at all. */
+  designate: (project: string, session: string, role: string, run?: string) =>
     post<{ ok: true; result: { state: string; designation: string; replaced: string[] } }>("/api/v1/working-state/designations", {
       action: "designate",
       project,
       session,
       role,
+      run,
     }),
   /** The sessions the engine places in a project now and would let the owner designate there. */
   designationCandidates: (project: string, signal?: AbortSignal) =>
@@ -462,6 +466,9 @@ export const api = {
     if (Array.isArray(result)) return { items: result, supported: false, ...planViewFromEngine(result) };
     return { items: result.items, supported: result.supported, ...planViewFromEngine(result) };
   },
+  /** The newest `limit` items of a session's conversation, without its plan. */
+  transcript: (key: string, limit: number, signal?: AbortSignal) =>
+    get<ConversationItem[]>(`/api/sessions/${encodeURIComponent(key)}/conversation?limit=${limit}`, signal),
   requests: () => get<PendingRequest[]>("/api/requests"),
   decide: (id: string, decision: Decision) => post<{ ok: true }>(`/api/requests/${id}/decision`, decision),
   /** Messages between agents waiting for the user's first-contact approval. */

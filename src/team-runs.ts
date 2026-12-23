@@ -22,12 +22,15 @@ import {
   type TeamMode,
   type TeamRun,
   type TeamRunEndReason,
+  type TeamRunLeader,
+  type TeamRunRecord,
   type TeamRunState,
   type TeamRunTask,
 } from "./api-types.ts";
 import type { Db } from "./db.ts";
 import type { DeliveryRequest, Limiter, LimitRefusal } from "./messaging/limiters.ts";
 import { AuditLog } from "./messaging/audit.ts";
+import { lastTurn } from "./turn-records.ts";
 import { ClaimError } from "./working-errors.ts";
 
 /** The most turns a run's limit can be set to. A bound on the setting, not a default. */
@@ -586,6 +589,52 @@ export class TeamRuns {
       // Unreadable actions grant nothing.
     }
     return TEAM_LEADING_ACTIONS.filter((action) => !granted.includes(action));
+  }
+
+  /** What the owner's page reads of a run beside its present state (TeamRunRecord). Readings of what is stored, for a run that exists. */
+  record(run: string): TeamRunRecord {
+    const r = this.known(run);
+    const sessions = r.state === "ended" ? [] : this.sessionsOf(r);
+    return {
+      leaderScope: r.leader_scope || null,
+      leaders: this.leaders(r),
+      turns: sessions.flatMap((session) => {
+        const turn = lastTurn(this.db, session);
+        return turn && (turn.endedAt === null || turn.endedAt >= Number(r.started_at)) ? [turn] : [];
+      }),
+    };
+  }
+
+  /**
+   * Who led a run and when. The run's history says when each began; it ended with the next one, with the designation
+   * itself (storage leaves the run without a leader then, and writes no history of it), or with the run.
+   */
+  private leaders(r: RunRow): TeamRunLeader[] {
+    const began = this.db
+      .prepare(
+        `SELECT coalesce(json_extract(e.detail, '$.to'), json_extract(e.detail, '$.leader')) AS designation, e.at, d.session, d.ended_at
+           FROM team_run_events e
+           LEFT JOIN work_designations d ON d.id = coalesce(json_extract(e.detail, '$.to'), json_extract(e.detail, '$.leader'))
+          WHERE e.run = ? AND e.action IN ('start', 'set-leader') ORDER BY e.seq`,
+      )
+      .all(r.id) as Array<{ designation: string; at: number; session: string | null; ended_at: number | null }>;
+    return began.map((b, i) => {
+      const ends = [began[i + 1]?.at, b.ended_at, r.ended_at].filter((at) => at !== null && at !== undefined).map(Number);
+      return { designation: b.designation, session: b.session, from: Number(b.at), until: ends.length ? Math.min(...ends) : null };
+    });
+  }
+
+  /** The sessions in a run now: its leader, those named to do and to review its tasks, and those that hold one. */
+  private sessionsOf(r: RunRow): string[] {
+    const rows = this.db
+      .prepare(
+        `SELECT session FROM work_designations WHERE id = :leader
+         UNION SELECT agent FROM team_run_tasks WHERE run = :run
+         UNION SELECT reviewer FROM team_run_tasks WHERE run = :run
+         UNION SELECT c.session FROM work_claims c JOIN team_run_tasks t ON t.task = c.task WHERE t.run = :run AND c.state = 'active'`,
+      )
+      .all({ leader: r.leader, run: r.id }) as Array<{ session: string | null }>;
+    return rows.flatMap((x) => x.session ?? []);
   }
 
   pausedAll(): { paused: boolean; at: number } {

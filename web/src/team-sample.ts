@@ -342,6 +342,7 @@ function base(): TeamPageData {
     mode: "ask",
     pausedAll: false,
     run: run(),
+    runScope: { workstream: null },
     leader: LEADS,
     leaders: [LEADS],
     roles: { lead: { id: "sample-lead-role", label: "Team leader" }, review: { id: "sample-review-role", label: "Reviewer" } },
@@ -405,7 +406,7 @@ export function teamSample(state: SampleState): TeamPageData {
     case "run":
       return data;
     case "no-run":
-      return { ...data, run: null, plans: [], card: null, tasks: [], conversation: [], wakes: [], turns: [], permissions: [], taskStates: {} };
+      return { ...data, run: null, runScope: null, plans: [], card: null, tasks: [], conversation: [], wakes: [], turns: [], permissions: [], taskStates: {} };
     case "no-leader":
       return {
         ...data,
@@ -461,6 +462,7 @@ export function teamSample(state: SampleState): TeamPageData {
       return {
         ...done,
         run: run({ state: "ended", reason: "completed", endedAt: min(-1), turnsUsed: 22 }),
+        runScope: null,
         conversation: [...done.conversation.filter((c) => c.id !== "c9"), { kind: "run", id: "c10", at: min(-1), event: "ended" }],
       };
     }
