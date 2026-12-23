@@ -5,6 +5,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { setTimeout as wait } from "node:timers/promises";
@@ -83,7 +84,28 @@ function setup(t: TestContext, account = "auth0|user_SYNTHETIC") {
         if (file.startsWith("reviewed-")) found.push(JSON.parse(readFileSync(join(folder, sitting, file), "utf8")));
     return found;
   };
-  return { root, data, sessions, client, env, run, qualified, reports };
+  // A review that stays open: answers are typed as the test goes on.
+  const open = (args: string[]) => {
+    const child = spawn(process.execPath, [tool, ...args], { env, windowsHide: true, stdio: "pipe" });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (chunk) => (stdout += chunk));
+    child.stderr.on("data", (chunk) => (stderr += chunk));
+    const ended = new Promise<number | null>((resolve) => child.once("exit", resolve));
+    t.after(() => void child.kill());
+    return {
+      type: (...answers: string[]) => void child.stdin.write(answers.join("\n") + "\n"),
+      async shows(text: string) {
+        const until = Date.now() + 60_000;
+        while (!stdout.includes(text)) {
+          assert.ok(Date.now() < until && child.exitCode === null, "waiting for: " + text + "\n" + stdout + stderr);
+          await wait(50);
+        }
+      },
+      ended: async () => ({ status: await ended, stdout, stderr }),
+    };
+  };
+  return { root, data, sessions, client, env, run, open, qualified, reports };
 }
 const none = { releases: [], offered: [], modes: [] };
 
@@ -367,4 +389,59 @@ test("the client is named once by its full path, and a failed start still clears
   assert.equal(failed.error.code, "ENOENT");
   assert.equal(elsewhere.remove(), true);
   assert.equal(existsSync(elsewhere.path), false);
+});
+
+test("a review cannot clear a warning that arrived while it was open, and one review records at a time", windows, async (t) => {
+  const f = setup(t);
+  const marker = join(f.sessions, "rehearsal-unreconciled.json");
+  assert.equal(f.run(["review", "owner"], [...start, "pass", "RECORD"]).status, 0);
+  // A coding review waits at its last question. It began without any warning and without --reconciled.
+  const coding = f.open(["review", "coding"]);
+  coding.type(...start, "pass");
+  await coding.shows("Type RECORD");
+  // Meanwhile another review's import ends with an error and leaves its warning.
+  chmodSync(catalogPath(f.data), 0o444);
+  const other = f.run(["review", "collaboration"], [...start, "pass", "peers", "RECORD"]);
+  assert.equal(other.status, 2, other.stdout + other.stderr);
+  chmodSync(catalogPath(f.data), 0o666);
+  const left = readFileSync(marker, "utf8");
+  assert.equal(JSON.parse(left).uncertain, "collaboration");
+  // The waiting review is confirmed. It records nothing and the warning it never saw stays.
+  coding.type("RECORD");
+  const late = await coding.ended();
+  assert.equal(late.status, 1, late.stdout + late.stderr);
+  assert.match(late.stderr, /appeared or changed while this review was open\. Nothing was recorded\./);
+  assert.equal(late.stdout.includes("coding: recorded"), false);
+  assert.equal(readFileSync(marker, "utf8"), left);
+  assert.deepEqual(f.qualified().modes, ["owner", "collaboration"]);
+
+  // The same holds for a review that began with --reconciled on one warning and meets another at the end.
+  const reconciling = f.open(["review", "coding", "--reconciled"]);
+  reconciling.type(...start, "pass");
+  await reconciling.shows("Type RECORD");
+  const changed = JSON.stringify({ ...JSON.parse(left), uncertain: "coding", at: "later" });
+  writeFileSync(marker, changed);
+  reconciling.type("RECORD");
+  const stale = await reconciling.ended();
+  assert.equal(stale.status, 1, stale.stdout + stale.stderr);
+  assert.match(stale.stderr, /appeared or changed while this review was open/);
+  assert.equal(readFileSync(marker, "utf8"), changed);
+
+  // While one review records, another stops before it looks at the warning or imports anything.
+  const recording = new DatabaseSync(join(f.sessions, "rehearsal-recording.sqlite"));
+  recording.exec("BEGIN EXCLUSIVE");
+  try {
+    const busy = f.run(["review", "coding", "--reconciled"], [...start, "pass", "RECORD"]);
+    assert.equal(busy.status, 1, busy.stdout + busy.stderr);
+    assert.match(busy.stderr, /another review is recording its decisions/);
+    assert.equal(readFileSync(marker, "utf8"), changed);
+  } finally {
+    recording.exec("ROLLBACK");
+    recording.close();
+  }
+  // With the warning it saw at its start, and nothing in its way, the review goes through and clears that warning.
+  const done = f.run(["review", "coding", "--reconciled"], [...start, "pass", "RECORD"]);
+  assert.equal(done.status, 0, done.stdout + done.stderr);
+  assert.equal(existsSync(marker), false);
+  assert.deepEqual(f.qualified().modes, ["owner", "coding", "collaboration"]);
 });

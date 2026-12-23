@@ -17,6 +17,7 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, w
 import { connect } from "node:net";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
+import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 import { makeScratch, runClient } from "./client-scratch.mjs";
 import { baseEnvironment, loginEnvironment } from "./trial-environment.mjs";
@@ -52,6 +53,9 @@ const rehearsal = process.env.AC_GROK_SETUP_REHEARSAL === "1";
 // Left by a review whose import ended with an error. The next review waits until the owner has checked what was recorded.
 // A rehearsal has a marker of its own and never reads or removes the owner's.
 const UNRECONCILED = join(ROOT, rehearsal ? "rehearsal-unreconciled.json" : "review-unreconciled.json");
+// Held from the last look at that marker until the imports end, so two reviews cannot clear each other's warning.
+const RECORDING = join(ROOT, rehearsal ? "rehearsal-recording.sqlite" : "review-recording.sqlite");
+const markerNow = () => (existsSync(UNRECONCILED) ? readFileSync(UNRECONCILED, "utf8") : null);
 // A rehearsal uses a stand-in file for the client and therefore never starts it.
 if (rehearsal && mode !== "check" && mode !== "review") stop("a rehearsal never starts the client. Only check and review can be rehearsed.");
 
@@ -119,7 +123,9 @@ async function review() {
   if (appRunning) stop("Agent Connector is running. Quit it from its tray icon, run this again, then start it again.");
   if (!existsSync(join(config.dataDir, "ledger.db"))) stop("Agent Connector has not been started on this computer yet.");
   if (!existsSync(LOGIN)) stop("sign in first: node experiments/grok-acp/grok-setup.mjs login");
-  if (existsSync(UNRECONCILED)) {
+  // The warning this sitting saw when it began. Only that one can be reconciled by it.
+  const seenMarker = markerNow();
+  if (seenMarker !== null) {
     if (!args.includes("--reconciled"))
       stop(
         "an earlier review's import ended with an error, so some of its decisions may or may not be recorded.\n" +
@@ -321,7 +327,22 @@ async function review() {
   rule();
   console.log("TO BE RECORDED" + (rehearsal ? " AS A REHEARSAL" : "") + ": " + reviews.map((r) => r.kind).join(", ") + "   reviewer: " + reviewer + "   model: " + model);
   if ((await ask("Type RECORD to record these decisions:")) !== "RECORD") stop("not confirmed. Nothing was recorded.");
-  if (existsSync(UNRECONCILED)) rmSync(UNRECONCILED);
+  // One review records at a time. The lock ends with this process, however it ends.
+  const recording = new DatabaseSync(RECORDING);
+  try {
+    recording.exec("PRAGMA busy_timeout=0; BEGIN EXCLUSIVE");
+  } catch {
+    stop("another review is recording its decisions. Run this again when it has finished. Nothing was recorded.");
+  }
+  // A warning that appeared or changed since this sitting began was never seen by it, with or without --reconciled.
+  if (markerNow() !== seenMarker)
+    stop(
+      "a warning about an unfinished import appeared or changed while this review was open. Nothing was recorded.\n" +
+        "Details: " +
+        UNRECONCILED +
+        "\nCheck Settings > Agents > Grok Build as described there, then run the review with --reconciled.",
+    );
+  if (seenMarker !== null) rmSync(UNRECONCILED);
   const recorded = [];
   for (const [index, { kind, report }] of reviews.entries()) {
     const file = join(folder, "reviewed-" + kind + ".json");
