@@ -31,17 +31,19 @@ const { claudeTurnEvidence } = await import("../src/messaging/integrations/claud
 const { codexIntegration } = await import("../src/messaging/integrations/codex.ts");
 type TurnEvidence = import("../src/turn-records.ts").TurnEvidence;
 type TurnMark = import("../src/agents/types.ts").TurnMark;
+type TurnMove = import("../src/turn-records.ts").TurnMove;
 
 const T = Date.UTC(2026, 11, 20, 12);
 const MIN = 60_000;
 const iso = (at: number) => new Date(at).toISOString();
 const rows = (db: any) => db.prepare("SELECT * FROM turn_records ORDER BY id").all() as any[];
-const mark = (sessionId: string, phase: "start" | "end", at: number, ended?: TurnMark["ended"]) => ({
+const mark = (sessionId: string, phase: "start" | "end", at: number, ended?: TurnMark["ended"], turn?: string) => ({
   agent: "claude",
   sessionId,
   phase,
   at,
   ...(ended && { ended }),
+  ...(turn && { turn }),
 });
 
 /** A recorder on a clock the test moves, with evidence the test sets. */
@@ -95,12 +97,39 @@ test("a version-38 ledger upgrades: what it held stays, and the new table holds 
   for (const [n, ended] of TURN_ENDINGS.entries()) add.run(`claude:e${n}`, T, T + 1, ended);
   assert.throws(() => add.run("claude:bad", T, T + 1, "paused"), /CHECK/);
   assert.throws(() => add.run("claude:bad", T, null, "finished"), /CHECK/, "an ending needs its time");
-  // One open turn per session, and one record per start.
+  // One open turn per session, one record per start and per turn id of the client's, and an ended turn never changes.
   const open = db.prepare("INSERT INTO turn_records (session, started_at) VALUES (?, ?)");
   open.run("claude:o", T);
   assert.throws(() => open.run("claude:o", T + 5000), /UNIQUE/);
   assert.throws(() => open.run("claude:e0", T), /UNIQUE/);
   assert.throws(() => db.prepare("UPDATE turn_records SET changes = 'recorded' WHERE session = 'claude:o'").run(), /CHECK/, "recorded names its row");
+  db.prepare("UPDATE turn_records SET turn_id = 'turn-1' WHERE session = 'claude:o'").run();
+  assert.throws(
+    () =>
+      db
+        .prepare("INSERT INTO turn_records (session, started_at, ended_at, ended, closed_by, turn_id) VALUES ('claude:o', ?, ?, 'finished', 'log', 'turn-1')")
+        .run(T - 9, T - 8),
+    /UNIQUE/,
+  );
+  for (const change of [
+    "ended = 'finished'",
+    "ended_at = ended_at + 1",
+    "started_at = 1",
+    "closed_by = 'evidence'",
+    "branch = 'x'",
+    "commit_sha = 'x'",
+    "session = 'x'",
+    "turn_id = 'x'",
+  ])
+    assert.throws(() => db.prepare(`UPDATE turn_records SET ${change} WHERE session = 'claude:e4'`).run(), /An ended turn never changes/, change);
+  // Where its file changes stand is the one thing written after a turn's end.
+  db.prepare("UPDATE turn_records SET changes = 'pending' WHERE session = 'claude:e4'").run();
+  db.prepare("UPDATE turn_records SET changes = 'recorded', changes_id = 3 WHERE session = 'claude:e4'").run();
+  // A turn's claims are rows of their own, and go with it.
+  const e4 = (db.prepare("SELECT id FROM turn_records WHERE session = 'claude:e4'").get() as any).id;
+  db.prepare("INSERT INTO turn_record_claims (turn, claim, acquired_at) VALUES (?, 'c1', 1), (?, 'c2', 2)").run(e4, e4);
+  db.prepare("DELETE FROM turn_records WHERE session = 'claude:e4'").run();
+  assert.equal((db.prepare("SELECT COUNT(*) AS n FROM turn_record_claims").get() as any).n, 0);
   db.close();
 });
 
@@ -108,7 +137,11 @@ test("no column can hold a prompt or a reply, and a turn read from a real log st
   const db = openDb(":memory:");
   assert.deepEqual(
     (db.prepare("PRAGMA table_info(turn_records)").all() as any[]).map((c) => c.name),
-    ["id", "session", "started_at", "ended_at", "ended", "claims", "branch", "commit_sha", "changes", "changes_id", "closed_by", "idle_at"],
+    ["id", "session", "started_at", "ended_at", "ended", "branch", "commit_sha", "changes", "changes_id", "closed_by", "idle_at", "turn_id"],
+  );
+  assert.deepEqual(
+    (db.prepare("PRAGMA table_info(turn_record_claims)").all() as any[]).map((c) => c.name),
+    ["turn", "claim", "acquired_at"],
   );
   const file = join(root, "claude", "projects", "words", "words-1.jsonl");
   mkdirSync(join(root, "claude", "projects", "words"), { recursive: true });
@@ -169,16 +202,38 @@ test("Claude Code's log: a duration is a finished turn, the stop notice a stoppe
 
   assert.deepEqual(one(user("do the thing")), [["start", undefined]]);
   assert.deepEqual(one(duration), [["end", "finished"]]);
-  assert.deepEqual(one(user([{ type: "text", text: "[Request interrupted by user]" }])), [["end", "stopped"]]);
-  assert.deepEqual(one(user([{ type: "text", text: "[Request interrupted by user for tool use]" }])), [["end", "stopped"]]);
+  // The client's own stop notice names the message it cut short. That, not its words, is what makes it one.
+  const notice = (text: string, extra: object = {}) => user([{ type: "text", text }], extra);
+  assert.deepEqual(one(notice("[Request interrupted by user]", { interruptedMessageId: "msg_1" })), [["end", "stopped"]]);
+  assert.deepEqual(one(notice("[Request interrupted by user for tool use]", { interruptedMessageId: "msg_2" })), [["end", "stopped"]]);
   assert.deepEqual(one(failed("rate_limit", 429)), [["end", "usage-limit"]]);
   assert.deepEqual(one(failed("billing_error", 400)), [["end", "error"]]);
+
+  // The same words in a prompt stop nothing: another agent quoting the notice, the user pasting it, a plugin's message.
+  const quoted = "[Request interrupted by user] is what the log showed, what does it mean?";
+  for (const origin of [{ kind: "peer" }, { kind: "human" }, { kind: "plugin", name: "x" }]) {
+    assert.deepEqual(one(user(quoted, { origin })), [["start", undefined]], origin.kind);
+    assert.deepEqual(one(user(quoted, { origin, isMeta: origin.kind === "peer" })), [["start", undefined]], origin.kind);
+    assert.deepEqual(one(notice("[Request interrupted by user]", { origin })), [["start", undefined]], origin.kind);
+  }
+  assert.deepEqual(one(user(quoted, { promptSource: "typed" })), [["start", undefined]]);
+  // Words alone, with nothing in the line to say who wrote them (an older client's notice looks like this): no
+  // mark at all. Not `stopped`, and not a new turn either.
+  assert.deepEqual(one(notice("[Request interrupted by user]")), []);
+  assert.deepEqual(one(user(quoted)), []);
+
+  // A background task's result continues the work: Claude Code starts that turn itself, marked as metadata or not.
+  const done = "<task-notification><status>completed</status></task-notification>";
+  assert.deepEqual(one(user(done, { origin: { kind: "task-notification" }, isMeta: true })), [["start", undefined]]);
+  assert.deepEqual(one(user(done, { origin: { kind: "task-notification" } })), [["start", undefined]]);
+  assert.deepEqual(one(user("a note Claude Code wrote", { isMeta: true })), [], "other metadata starts nothing");
+  assert.deepEqual(one(user(done, { origin: { kind: "task-notification" }, isMeta: true, isSidechain: true })), []);
   // Not a turn's end: a tool's result, an ordinary reply, and anything a sub-agent wrote.
   assert.deepEqual(one(user([{ type: "tool_result", tool_use_id: "t", content: "ok" }])), []);
   assert.deepEqual(one({ ...failed("rate_limit", 429), isApiErrorMessage: undefined, error: undefined }), []);
   assert.deepEqual(one(failed("rate_limit", 429, { isSidechain: true })), []);
   assert.deepEqual(one({ ...duration, isSidechain: true }), []);
-  assert.deepEqual(one(user([{ type: "text", text: "[Request interrupted by user]" }], { isSidechain: true })), []);
+  assert.deepEqual(one(notice("[Request interrupted by user]", { interruptedMessageId: "msg_1", isSidechain: true })), []);
 });
 
 test("Codex's rollout: a completed task finished unless it carries an error, and an aborted turn gives its reason", () => {
@@ -194,6 +249,17 @@ test("Codex's rollout: a completed task finished unless it carries an error, and
   assert.deepEqual(one({ type: "turn_aborted", turn_id: "t1", reason: "interrupted" }), [["end", "stopped"]]);
   // A reason this reader doesn't know says only that the turn ended.
   assert.deepEqual(one({ type: "turn_aborted", turn_id: "t1", reason: "replaced" }), [["end", undefined]]);
+  // Codex's own turn id goes with every mark, and is left out where a rollout has none.
+  const turns = (payloads: object[]) => marks(codex, [head, ...payloads.map(event)], path).map((m) => m.turn);
+  assert.deepEqual(
+    turns([
+      { type: "task_started", turn_id: "t1" },
+      { type: "task_complete", turn_id: "t1" },
+      { type: "turn_aborted", turn_id: "t2", reason: "interrupted" },
+    ]),
+    ["t1", "t1", "t2"],
+  );
+  assert.deepEqual(turns([{ type: "task_started" }, { type: "task_complete", turn_id: 7 }]), [undefined, undefined]);
 });
 
 // --- Marks into records --------------------------------------------------------------------------------------------
@@ -262,6 +328,76 @@ test("repeated log marks change nothing: a start or end read again, a prompt in 
   assert.equal(lastTurn(db, "claude:s3")?.ended, null);
 });
 
+test("a log read again from its top makes no second turn and no second file-change row, with nothing after it to hide behind", async () => {
+  const m = measured("ws-replay");
+  const t = Date.now();
+  const log = [
+    ["start", t],
+    ["start", t + 800], // the same prompt, in parts
+    ["end", t + 5000, "finished"],
+  ] as const;
+  for (const [phase, at, ended] of log) {
+    m.both(phase, at, ended);
+    await m.tracker.settled();
+  }
+  const first = rows(m.db);
+  assert.deepEqual(
+    first.map((r) => [r.started_at, r.ended_at, r.ended]),
+    [[t, t + 5000, "finished"]],
+  );
+  assert.equal(turnChangesOf(m.db, "claude:s1").length, 1);
+  for (let again = 0; again < 2; again++) {
+    for (const [phase, at, ended] of log) {
+      m.both(phase, at, ended);
+      await m.tracker.settled();
+    }
+  }
+  assert.deepEqual(rows(m.db), first);
+  assert.equal(turnChangesOf(m.db, "claude:s1").length, 1);
+});
+
+test("the client's own turn id tells turns apart: two Codex tasks a second apart are two turns, and each end is its own turn's", async () => {
+  const m = measured("ws-ids");
+  const t = Date.now();
+  m.both("start", t, undefined, "turn-1");
+  m.both("start", t + 1000, undefined, "turn-2"); // no end for the first: it ended by here
+  m.both("end", t + 1500, "stopped", "turn-1"); // the first one's end, written late: not the open turn's
+  m.both("end", t + 4000, "finished", "turn-2");
+  await m.tracker.settled();
+  const two = rows(m.db).map((r) => [r.turn_id, r.started_at, r.ended_at, r.ended]);
+  assert.deepEqual(two, [
+    ["turn-1", t, t + 1000, "unknown"],
+    ["turn-2", t + 1000, t + 4000, "finished"],
+  ]);
+  // Each turn has its own file-change row.
+  assert.deepEqual(
+    turnChangesOf(m.db, "claude:s1").map((c) => [c.turnAt, c.endAt]),
+    [
+      [t, t + 1000],
+      [t + 1000, t + 4000],
+    ],
+  );
+  // Read again, in any order: the ids say these turns are recorded.
+  m.both("start", t + 1000, undefined, "turn-2");
+  m.both("start", t, undefined, "turn-1");
+  m.both("end", t + 4000, "finished", "turn-2");
+  m.both("start", t + 2000, undefined, "turn-2"); // even at another time
+  assert.deepEqual(
+    rows(m.db).map((r) => [r.turn_id, r.started_at, r.ended_at, r.ended]),
+    two,
+  );
+  // A log without ids keeps the old rule: a second start within two seconds is the same prompt in parts.
+  const plain = measured("ws-no-ids");
+  plain.both("start", t);
+  plain.both("start", t + 1000);
+  plain.both("end", t + 4000, "finished");
+  await plain.tracker.settled();
+  assert.deepEqual(
+    rows(plain.db).map((r) => [r.started_at, r.ended_at, r.ended]),
+    [[t, t + 4000, "finished"]],
+  );
+});
+
 test("a new turn with the last one still open closes the last there, manner unknown", () => {
   const db = openDb(":memory:");
   const { records } = recorder(db);
@@ -289,6 +425,14 @@ function claudeLog(name: string) {
     file,
     prompt: (at: number) => write({ type: "user", timestamp: iso(at), message: { role: "user", content: "go" } }),
     duration: (at: number) => write({ type: "system", subtype: "turn_duration", timestamp: iso(at), durationMs: 1 }),
+    notification: (at: number) =>
+      write({
+        type: "user",
+        timestamp: iso(at),
+        isMeta: true,
+        origin: { kind: "task-notification" },
+        message: { role: "user", content: "<task-notification><status>completed</status></task-notification>" },
+      }),
     limit: (at: number) =>
       write({
         type: "assistant",
@@ -331,6 +475,27 @@ test("engine killed mid-turn, and the turn finished while it was down: the log's
   assert.deepEqual([turn?.startedAt, turn?.endedAt, turn?.ended], [T + 1000, T + 5 * MIN, "finished"]);
   assert.equal(rows(again.db).filter((r) => r.session === "claude:down-finished").length, 1, "the same record, not a second one");
   again.db.close();
+});
+
+test("a background task's result after a finished turn is a turn of its own, as the plan reader already takes it", () => {
+  const log = claudeLog("continued");
+  const live = run(join(root, "continued.db"), T);
+  log.prompt(T + 1000);
+  log.duration(T + 5000);
+  log.notification(T + 60_000);
+  live.read();
+  log.duration(T + 90_000);
+  live.read();
+  assert.deepEqual(
+    rows(live.db)
+      .filter((r) => r.session === "claude:continued")
+      .map((r) => [r.started_at, r.ended_at, r.ended]),
+    [
+      [T + 1000, T + 5000, "finished"],
+      [T + 60_000, T + 90_000, "finished"],
+    ],
+  );
+  live.db.close();
 });
 
 test("engine killed mid-turn, and the plan's limit ended the turn while it was down", () => {
@@ -472,9 +637,10 @@ test("evidence is never stretched: a young turn, a failed check, one sighting, a
   sync();
   assert.deepEqual(await records.reconcile(), []);
   assert.equal(ended("moving"), null);
-  // Unmoved since the last look: now it is closed, dated by the last thing its log recorded.
+  // Unmoved since the last look: now it is closed, at the moment that was established, not at its log's last line.
+  clock.t = T + 5 * MIN;
   const [closed] = await records.reconcile();
-  assert.deepEqual([closed.session, closed.ended, closed.endedAt], ["claude:moving", "interrupted", T]);
+  assert.deepEqual([closed.session, closed.ended, closed.endedAt], ["claude:moving", "interrupted", T + 5 * MIN]);
 });
 
 test("a turn the runtime showed as over, whose process went later, ended some way the log didn't say: unknown, not interrupted", async () => {
@@ -492,8 +658,21 @@ test("a turn the runtime showed as over, whose process went later, ended some wa
   assert.equal(lastTurn(db, "claude:s1")?.ended, null);
   says.set("claude:s1", "gone");
   await records.reconcile();
+  clock.t = T + 61 * MIN;
   const [closed] = await records.reconcile();
-  assert.deepEqual([closed.ended, closed.endedAt], ["unknown", T + 2 * MIN]);
+  assert.deepEqual([closed.ended, closed.endedAt], ["unknown", T + 61 * MIN]);
+
+  // Seen idle, then busy again: the turn went on, so a process that goes after that cut it off.
+  records.onTurn(mark("s2", "start", T));
+  says.set("claude:s2", "idle");
+  await records.reconcile();
+  await records.reconcile();
+  says.set("claude:s2", "busy");
+  await records.reconcile();
+  says.set("claude:s2", "gone");
+  await records.reconcile();
+  const [cut] = await records.reconcile();
+  assert.deepEqual([cut.session, cut.ended], ["claude:s2", "interrupted"]);
 });
 
 test("Claude Code and Codex give the evidence from what they already keep: the session registry, and the thread's lock with its rollout", async () => {
@@ -578,7 +757,7 @@ test("a checkout's branch and commit are read from git's own files, and what can
   assert.deepEqual(checkoutHead(linked), { branch: "side", commit: SHA2 });
 });
 
-test("a turn names every claim its session held while it ran, oldest first, by the claims' own times", () => {
+test("a turn names every claim its session held while it ran, oldest first, by the claims' own times, however many", async () => {
   const db = openDb(":memory:");
   const claim = db.prepare(
     `INSERT INTO work_claims (id, task, project, session, integration, principal, trust, basis, state, progress, acquired_at, renewed_at, ended_at)
@@ -590,39 +769,57 @@ test("a turn names every claim its session held while it ran, oldest first, by t
   held("c-second", "claude:s1", T - 3 * MIN);
   held("c-first", "claude:s1", T - 5 * MIN);
   held("c-other", "claude:s2", T - 5 * MIN); // another session's
-  const { records } = recorder(db, T);
+  const { records, clock, says } = recorder(db, T);
   const claims = (id = "s1") => lastTurn(db, `claude:${id}`)?.claims;
 
   records.onTurn(mark("s1", "start", T));
   records.onTurn(mark("none", "start", T));
-  assert.deepEqual(claims(), ["c-first", "c-second"], "an open turn: what it held when it started");
+  assert.deepEqual(claims(), ["c-first", "c-second"]);
   assert.deepEqual(claims("none"), []);
-  // During the turn one claim is released and another taken. One more is taken after the turn.
+  // During the turn one claim is released and another taken: an open turn already shows both.
   db.prepare("UPDATE work_claims SET state = 'released', ended_at = ? WHERE id = 'c-first'").run(T + 2 * MIN);
   held("c-during", "claude:s1", T + 3 * MIN);
-  held("c-after", "claude:s1", T + 9 * MIN);
-  records.onTurn(mark("s1", "end", T + 5 * MIN, "finished"));
   assert.deepEqual(claims(), ["c-first", "c-second", "c-during"]);
-  assert.equal(rows(db)[0].claims, '["c-first","c-second","c-during"]');
+  // One more is taken after the turn: it isn't this turn's.
+  records.onTurn(mark("s1", "end", T + 5 * MIN, "finished"));
+  held("c-after", "claude:s1", T + 9 * MIN);
+  assert.deepEqual(claims(), ["c-first", "c-second", "c-during"]);
+  assert.deepEqual(
+    (db.prepare("SELECT claim FROM turn_record_claims ORDER BY acquired_at").all() as any[]).map((r) => r.claim),
+    ["c-first", "c-second", "c-during"],
+    "stored with the ended turn",
+  );
 
   // A turn read as history is told the same way: the claims are dated, so nothing is guessed from today.
   records.onTurn(mark("s2", "start", T - 30 * MIN));
-  assert.deepEqual(claims("s2"), [], "the claim came later");
-  records.onTurn(mark("s2", "end", T - 4 * MIN, "finished"));
-  assert.deepEqual(claims("s2"), ["c-other"]);
+  assert.deepEqual(claims("s2"), ["c-other"], "an open turn: every claim since its start");
+  records.onTurn(mark("s2", "end", T - 6 * MIN, "finished"));
+  assert.deepEqual(claims("s2"), [], "it ended before the claim began");
 
-  // Bounded: a turn that somehow saw more claims than a record names keeps the oldest.
-  for (let n = 0; n < 20; n++) held(`many-${String(n).padStart(2, "0")}`, "claude:many", T + n, T + MIN);
+  // Every claim, with no cut: a session may hold 50 at once (src/working-claims.ts), and more can come and go.
+  const many = Array.from({ length: 60 }, (_, n) => `many-${String(n).padStart(2, "0")}`);
+  many.forEach((id, n) => void held(id, "claude:many", T + n, n < 50 ? null : T + MIN));
   records.onTurn(mark("many", "start", T + 100));
+  assert.deepEqual(claims("many"), many);
+  records.onTurn(mark("many", "end", T + 2 * MIN, "finished"));
+  assert.deepEqual(claims("many"), many);
+
+  // A claim taken during a quiet tool call, after the log's last line, by a session that then dies: the turn is
+  // not ended before the evidence showed it, so the claim is inside it and a reader asking about that claim's
+  // time finds the turn.
+  db.prepare("INSERT INTO sessions (key, agent, session_id, updated_at) VALUES ('claude:quiet', 'claude', 'quiet', ?)").run(T + 10 * MIN);
+  records.onTurn(mark("quiet", "start", T + 10 * MIN));
+  held("c-quiet", "claude:quiet", T + 30 * MIN);
+  says.set("claude:quiet", "gone");
+  clock.t = T + 40 * MIN;
+  await records.reconcile();
+  clock.t = T + 41 * MIN;
+  const [dead] = await records.reconcile();
+  assert.deepEqual([dead.ended, dead.endedAt, dead.claims], ["interrupted", T + 41 * MIN, ["c-quiet"]]);
   assert.deepEqual(
-    claims("many"),
-    Array.from({ length: 16 }, (_, n) => `many-${String(n).padStart(2, "0")}`),
+    turnsBetween(db, "claude:quiet", T + 30 * MIN, T + 35 * MIN).map((t) => [t.startedAt, t.claims]),
+    [[T + 10 * MIN, ["c-quiet"]]],
   );
-  assert.throws(
-    () => db.prepare("UPDATE turn_records SET claims = ? WHERE session = 'claude:many'").run(JSON.stringify(Array(40).fill("x".repeat(36)))),
-    /CHECK/,
-  );
-  assert.throws(() => db.prepare("UPDATE turn_records SET claims = 'c-first' WHERE session = 'claude:many'").run(), /CHECK/);
 });
 
 test("a live turn shows its checkout's branch and commit from its start, and ends with them as it left them", () => {
@@ -654,6 +851,40 @@ test("a live turn shows its checkout's branch and commit from its start, and end
   assert.deepEqual([lastTurn(db, "claude:down")?.ended, ...where("down")], ["finished", null, null]);
 });
 
+test("a turn found interrupted gets the checkout only from an engine that saw its session alive: never one another session may have switched since", async () => {
+  const db = openDb(":memory:");
+  const ws = checkout("co-died", "ref: refs/heads/team/work", { "refs/heads/team/work": SHA1, "refs/heads/other": SHA2 });
+  const session = db.prepare("INSERT INTO sessions (key, agent, session_id, cwd) VALUES (?, 'claude', ?, ?)");
+  for (const id of ["down", "up", "next"]) session.run(`claude:${id}`, id, ws);
+  const where = (id: string) => [lastTurn(db, `claude:${id}`)?.ended, lastTurn(db, `claude:${id}`)?.branch, lastTurn(db, `claude:${id}`)?.commit];
+
+  // The engine stops with a turn open. The agent dies, and another session switches the folder's branch.
+  const first = recorder(db, T);
+  first.records.onTurn(mark("down", "start", T + 1000));
+  assert.deepEqual(where("down"), [null, "team/work", SHA1]);
+  writeFileSync(join(ws, ".git", "HEAD"), "ref: refs/heads/other\n");
+  const again = recorder(db, T + 60 * MIN);
+  again.says.set("claude:down", "gone");
+  again.clock.t += MIN;
+  await again.records.reconcile();
+  await again.records.reconcile();
+  assert.deepEqual(where("down"), ["interrupted", null, null], "the other session's branch is not written on it");
+
+  // An engine that was running throughout saw the session alive, then gone: what the turn left is read.
+  again.records.onTurn(mark("up", "start", again.clock.t));
+  again.says.set("claude:up", "gone");
+  again.clock.t += MIN;
+  await again.records.reconcile();
+  await again.records.reconcile();
+  assert.deepEqual(where("up"), ["interrupted", "other", SHA2]);
+
+  // A turn closed by the next turn's start ended at some time nobody saw: no checkout is claimed for it.
+  again.records.onTurn(mark("next", "start", again.clock.t));
+  again.records.onTurn(mark("next", "start", again.clock.t + 5 * MIN));
+  const before = db.prepare("SELECT ended, branch, commit_sha FROM turn_records WHERE session = 'claude:next' ORDER BY id LIMIT 1").get() as any;
+  assert.deepEqual([before.ended, before.branch, before.commit_sha], ["unknown", null, null]);
+});
+
 // --- File changes --------------------------------------------------------------------------------------------------
 
 /** Both trackers on one ledger, given each mark as main.ts gives it: the record first, the same time to both. */
@@ -668,12 +899,13 @@ function measured(name: string, cwd: string | null = join(root, name)) {
   const records = new TurnRecords(db, { evidence: (session: string) => says.get(session) ?? "unknown" });
   const tracker = new TurnChanges(db, new Engine(db, []), join(root, "data"));
   trackers.push(tracker);
-  const both = (phase: "start" | "end", at: number, ended?: TurnMark["ended"]) => {
-    const m = mark("s1", phase, at, ended);
-    records.onTurn(m);
-    tracker.onTurn(m);
+  // As main.ts wires them: the records say which marks begin and end a turn, and the tracker is told of each.
+  const moved = (move: TurnMove) =>
+    move.endedAt === null ? tracker.begin(move.session, move.startedAt) : tracker.end(move.session, move.startedAt, move.endedAt);
+  const both = (phase: "start" | "end", at: number, ended?: TurnMark["ended"], turn?: string) => {
+    for (const move of records.onTurn(mark("s1", phase, at, ended, turn))) moved(move);
   };
-  return { db, records, tracker, both, says, file: cwd && join(cwd, "src", "a.ts") };
+  return { db, records, tracker, both, moved, says, file: cwd && join(cwd, "src", "a.ts") };
 }
 
 test("a measured turn: pending while it runs, then recorded with its file-change row, which has the record's own start time", async () => {
@@ -738,6 +970,16 @@ test("a measurement a stopped engine left pending becomes none, and can never be
       "INSERT INTO turn_records (session, started_at, ended_at, ended, closed_by, changes, changes_id) VALUES ('claude:kept', ?, ?, 'finished', 'log', 'recorded', 7)",
     )
     .run(T, T + 1);
+  // An engine that stopped between writing a turn's file-change row and linking it: the row exists.
+  first
+    .prepare(
+      "INSERT INTO turn_records (session, started_at, ended_at, ended, closed_by, changes) VALUES ('claude:written', ?, ?, 'finished', 'log', 'pending')",
+    )
+    .run(T, T + 1);
+  first.prepare("INSERT INTO turn_changes (session, turn_at, end_at, status, files) VALUES ('claude:written', ?, ?, 'complete', '[]')").run(T - 5000, T - 4000); // an earlier turn's
+  const written = first
+    .prepare("INSERT INTO turn_changes (session, turn_at, end_at, status, files) VALUES ('claude:written', ?, ?, 'complete', '[]')")
+    .run(T, T + 1);
   first.close();
 
   const db = openDb(ledger);
@@ -748,6 +990,7 @@ test("a measurement a stopped engine left pending becomes none, and can never be
       ["claude:open", "none", null],
       ["claude:ended", "none", null],
       ["claude:kept", "recorded", 7],
+      ["claude:written", "recorded", Number(written.lastInsertRowid)],
     ],
   );
   // Nothing can write a row for them now: `recorded` is only ever given to a measurement under way.
@@ -756,9 +999,68 @@ test("a measurement a stopped engine left pending becomes none, and can never be
   markTurnChanges(db, "claude:ended", T, "pending");
   assert.deepEqual(
     rows(db).map((r) => r.changes),
-    ["none", "none", "recorded"],
+    ["none", "none", "recorded", "recorded"],
   );
   db.close();
+});
+
+test("a turn's file-change row and its record's link to it are one write: if the link fails, there is no row", async () => {
+  const m = measured("ws-atomic");
+  // Stands in for the engine stopping between the two: the second write can't be made.
+  m.db.exec(
+    "CREATE TRIGGER stop_between BEFORE UPDATE OF changes ON turn_records WHEN NEW.changes = 'recorded' BEGIN SELECT RAISE(ABORT, 'stopped here'); END",
+  );
+  const t = Date.now();
+  m.both("start", t);
+  await m.tracker.settled();
+  writeFileSync(m.file!, "one\ntwo\n");
+  m.both("end", t + 300, "finished");
+  await m.tracker.settled();
+  assert.equal((m.db.prepare("SELECT COUNT(*) AS n FROM turn_changes").get() as any).n, 0, "no row is left that no record names");
+  assert.deepEqual([lastTurn(m.db, "claude:s1")?.ended, lastTurn(m.db, "claude:s1")?.changes], ["finished", "none"]);
+});
+
+test("a measurement is its session's and its start's: an end that arrives late leaves the next turn's measurement alone", async () => {
+  // Reconciliation closes one session's turn, then waits on another session's evidence. Meanwhile the first
+  // session begins a new turn. Each closure is told at once, and by the start of the turn it ended.
+  const db = openDb(":memory:");
+  let other: TurnEvidence | Promise<TurnEvidence> = "busy";
+  const clock = { t: T };
+  const records = new TurnRecords(db, { since: T, now: () => clock.t, evidence: (session: string) => (session === "claude:a" ? "gone" : other) });
+  const told: string[] = [];
+  const tell = (move: TurnMove) => told.push(`${move.session} ${move.startedAt - T} ${move.endedAt === null ? "began" : `ended ${move.endedAt - T}`}`);
+  for (const id of ["a", "b"]) for (const move of records.onTurn(mark(id, "start", T))) tell(move);
+  clock.t = T + MIN;
+  await records.reconcile(tell); // first sight of a's process gone
+  let answer!: (found: TurnEvidence) => void;
+  other = new Promise<TurnEvidence>((ok) => {
+    answer = ok;
+  });
+  clock.t = T + 2 * MIN;
+  const pass = records.reconcile(tell); // closes a's turn, then waits on b's evidence
+  await new Promise((ok) => setImmediate(ok));
+  assert.deepEqual(told.slice(2), ["claude:a 0 ended 120000"], "told before the wait on b is over");
+  for (const move of records.onTurn(mark("a", "start", T + 2 * MIN + 500))) tell(move); // a's next turn begins meanwhile
+  answer("busy");
+  await pass;
+  assert.deepEqual(told.slice(2), ["claude:a 0 ended 120000", "claude:a 120500 began"]);
+
+  // And the tracker itself: told that an earlier turn ended, it doesn't end the one it is measuring.
+  const m = measured("ws-late-end");
+  const t = Date.now();
+  m.tracker.begin("claude:s1", t - 5000);
+  m.records.onTurn(mark("s1", "start", t - 5000));
+  await m.tracker.settled();
+  m.tracker.end("claude:s1", t - 60_000, t - 9000); // a turn that isn't the one open
+  await m.tracker.settled();
+  assert.equal(turnChangesOf(m.db, "claude:s1").length, 0, "the open measurement wasn't closed by another turn's end");
+  writeFileSync(m.file!, "one\nlater\n");
+  m.tracker.end("claude:s1", t - 5000, t);
+  await m.tracker.settled();
+  assert.deepEqual(
+    turnChangesOf(m.db, "claude:s1").map((c) => [c.turnAt, c.endAt, c.files.length]),
+    [[t - 5000, t, 1]],
+  );
 });
 
 test("a turn closed because its process is gone has its file changes measured then", async () => {
@@ -768,11 +1070,10 @@ test("a turn closed because its process is gone has its file changes measured th
   await m.tracker.settled(); // the baseline is taken
   writeFileSync(m.file!, "one\nchanged before it died\n");
   m.says.set("claude:s1", "gone");
-  assert.deepEqual(await m.records.reconcile(), []);
-  const closed = await m.records.reconcile();
+  assert.deepEqual(await m.records.reconcile(m.moved), []);
+  // main.ts has each closed turn told to the file-change tracker as that turn's end.
+  const closed = await m.records.reconcile(m.moved);
   assert.equal(closed.length, 1);
-  // main.ts hands each closed turn to the file-change tracker as that turn's end.
-  for (const turn of closed) m.tracker.onTurn({ agent: "claude", sessionId: "s1", phase: "end", at: turn.endedAt! });
   await m.tracker.settled();
   const turn = lastTurn(m.db, "claude:s1")!;
   assert.deepEqual([turn.ended, turn.changes], ["interrupted", "recorded"]);
@@ -816,7 +1117,7 @@ test("turnsBetween gives every turn that overlaps a time range, the open one inc
   assert.equal(lastTurn(db, "claude:s1")?.startedAt, T + 20 * MIN);
 });
 
-test("turn records expire with file-change records, after 30 days, and a first read of old logs writes none that would", () => {
+test("turn records expire with file-change records, 30 days after they end, and a first read of old logs keeps exactly those", async () => {
   const db = openDb(":memory:");
   const now = T + 90 * 24 * 60 * MIN;
   const day = 24 * 60 * MIN;
@@ -839,11 +1140,35 @@ test("turn records expire with file-change records, after 30 days, and a first r
   );
   assert.equal(tidyLedger(db, now).turns, 0);
 
-  // Reading months of old logs for the first time: only what is within the 30 days becomes a record.
-  const { records } = recorder(db, now);
+  // Reading months of old logs for the first time: a turn counts by its end, as the upkeep above counts it.
+  const { records, clock, says } = recorder(db, now);
   records.onTurn(mark("ancient", "start", now - 31 * day));
   records.onTurn(mark("ancient", "end", now - 31 * day + 1000, "finished"));
+  assert.equal(lastTurn(db, "claude:ancient"), null, "ended outside the 30 days: no record");
+  records.onTurn(mark("long", "start", now - 31 * day));
+  records.onTurn(mark("long", "end", now - 29 * day, "finished"));
+  const long = lastTurn(db, "claude:long");
+  assert.deepEqual([long?.startedAt, long?.endedAt, long?.ended], [now - 31 * day, now - 29 * day, "finished"], "began outside, ended inside: kept");
+  assert.equal(tidyLedger(db, now).turns, 0, "and the upkeep agrees");
   records.onTurn(mark("recent", "start", now - 29 * day));
-  assert.equal(lastTurn(db, "claude:ancient"), null);
   assert.equal(lastTurn(db, "claude:recent")?.startedAt, now - 29 * day);
+  // Two old turns in a row: the first ended, by the second's start, outside the 30 days.
+  records.onTurn(mark("pair", "start", now - 40 * day));
+  records.onTurn(mark("pair", "start", now - 35 * day));
+  records.onTurn(mark("pair", "end", now - 20 * day, "finished"));
+  assert.deepEqual(
+    rows(db)
+      .filter((r) => r.session === "claude:pair")
+      .map((r) => r.started_at),
+    [now - 35 * day],
+  );
+  // A turn from long ago that its log never ended is left to the upkeep: nothing is concluded about it now.
+  records.onTurn(mark("dangling", "start", now - 45 * day));
+  says.set("claude:dangling", "gone");
+  clock.t = now + MIN;
+  await records.reconcile();
+  assert.deepEqual(await records.reconcile(), []);
+  assert.equal(lastTurn(db, "claude:dangling")?.ended, null);
+  assert.equal(tidyLedger(db, now).turns, 1);
+  assert.equal(lastTurn(db, "claude:dangling"), null);
 });
