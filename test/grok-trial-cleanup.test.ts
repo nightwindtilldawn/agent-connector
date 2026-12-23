@@ -1,0 +1,19 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+
+// The account cleanup for the supervised Grok trial is a PowerShell script. Its own tests replace every
+// reader of the system and write only inside a temporary folder.
+test("the trial account cleanup keeps unknown readings unknown and writes its mark anew", { skip: process.platform !== "win32", timeout: 120_000 }, () => {
+  const tests = fileURLToPath(new URL("../experiments/grok-acp/cleanup-account.test.ps1", import.meta.url));
+  const run = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", tests], { encoding: "utf8", windowsHide: true });
+  const lines = run.stdout.split(/\r?\n/);
+  assert.deepEqual(
+    lines.filter((line) => line.startsWith("FAIL")),
+    [],
+  );
+  assert.equal(run.status, 0, run.stderr);
+  assert.ok(lines.includes("all cleanup-account tests passed"));
+  assert.ok(lines.filter((line) => line.startsWith("ok - ")).length >= 60);
+});

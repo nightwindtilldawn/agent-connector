@@ -17,9 +17,11 @@
 #   4. waits for zero logon sessions, zero processes and an unloaded profile,
 #   5. removes the trial's sign-in file and marks the run folder closed,
 #   6. reads everything back and reports. It prints no secret.
-# A failed step does not stop the later ones. An inspection that fails is reported as unknown, never as absent.
+# A failed step does not stop the later ones. A reading that fails stays unknown: it is never taken as
+# absent, zero or unloaded, and anything unknown keeps the result incomplete.
 # It changes no group and no permission, signs out no desktop, and removes nothing else: the test ledger,
 # the review files and the client's logs stay, and the report says so.
+# Tests: experiments/grok-acp/cleanup-account.test.ps1, run by test/grok-trial-cleanup.test.ts.
 param([switch]$CheckOnly)
 $ErrorActionPreference = 'Stop'
 
@@ -28,6 +30,7 @@ $sid = 'REPLACE_WITH_THE_TRIAL_ACCOUNT_SID'
 $name = 'AC-Grok-Qual'
 $machine = 'REPLACE_WITH_THE_MACHINE_NAME'
 $runFolder = 'AppData\Local\ACGrokTrial\run-01'
+$account = $machine + '\' + $name
 
 $admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 
@@ -36,6 +39,34 @@ function Stop-Unchanged([string]$why) {
   Write-Host 'Nothing was changed. Account cleanup is NOT complete. Paste these lines to the agent.'
   exit 1
 }
+
+# ---- Readers of the system. Each is small, and the tests replace them. ----
+
+# Every process with its ID, name and, in an administrator window, its owner's name.
+function Get-ListedProcesses {
+  if ($admin) { return @(Get-Process -IncludeUserName | ForEach-Object { [pscustomobject]@{ Id = [int]$_.Id; Name = $_.ProcessName; UserName = $_.UserName; Cim = $null } }) }
+  @(Get-CimInstance Win32_Process | ForEach-Object { [pscustomobject]@{ Id = [int]$_.ProcessId; Name = $_.Name; UserName = $null; Cim = $_ } })
+}
+
+# The owner SID of one listed process, 'gone' if it has ended, or $null when Windows will not say.
+function Get-OwnerSid($item) {
+  try {
+    $process = $item.Cim
+    if (-not $process) {
+      $process = Get-CimInstance Win32_Process -Filter ('ProcessId=' + $item.Id) -ErrorAction Stop
+      if (-not $process) { return 'gone' }
+    }
+    $answer = Invoke-CimMethod -InputObject $process -MethodName GetOwnerSid -ErrorAction Stop
+    if ($answer.ReturnValue -eq 0 -and $answer.Sid) { return [string]$answer.Sid }
+  } catch {}
+  $null
+}
+
+function Get-LogonRecords { @(Get-CimInstance Win32_LoggedOnUser | Where-Object { $_.Antecedent.Name -eq $name -and $_.Antecedent.Domain -eq $machine }) }
+function Get-ProfileRecords { @(Get-CimInstance Win32_UserProfile | Where-Object { $_.SID -eq $sid }) }
+function Test-HiveLoaded { Test-Path -LiteralPath ('Registry::HKEY_USERS\' + $sid) }
+
+# ---- Decisions. No reading of the system below this line except through the readers above. ----
 
 # missing | file | folder | redirected | unknown. Only a clean "not found" answer counts as missing.
 function Get-PathKind([string]$path) {
@@ -50,56 +81,79 @@ function Get-PathKind([string]$path) {
   return 'file'
 }
 
-# Processes owned by the account, and how many processes would not tell their owner.
+# Processes owned by the account, and the processes whose owner could not be established.
+# A process is left out only on a positive answer: it has ended, its owner has another name, or its owner
+# SID was read and is another one. The idle pseudo-process (ID 0) has no owner and is not a process.
 function Get-TrialProcesses {
   $owned = @()
-  $unreadable = 0
-  if ($admin) {
-    # One quick listing with owner names, then the SID of each candidate is read to confirm it.
-    # A local account name maps to exactly one SID, and that pair was matched above.
-    foreach ($listed in @(Get-Process -IncludeUserName)) {
-      if (-not $listed.UserName) { $unreadable++; continue }
-      if ($listed.UserName -ne ($machine + '\' + $name)) { continue }
-      $answer = $null
-      try {
-        $process = Get-CimInstance Win32_Process -Filter ('ProcessId=' + $listed.Id) -ErrorAction Stop
-        if ($process) { $answer = Invoke-CimMethod -InputObject $process -MethodName GetOwnerSid -ErrorAction Stop }
-      } catch {}
-      if ($answer -and $answer.ReturnValue -eq 0 -and $answer.Sid) { if ($answer.Sid -eq $sid) { $owned += $process } }
-      else { $unreadable++ }
-    }
-  } else {
-    # Without administrator rights (check only) every process is asked for its owner SID. Slow.
-    foreach ($process in @(Get-CimInstance Win32_Process)) {
-      $answer = $null
-      try { $answer = Invoke-CimMethod -InputObject $process -MethodName GetOwnerSid -ErrorAction Stop } catch {}
-      if ($answer -and $answer.ReturnValue -eq 0 -and $answer.Sid) { if ($answer.Sid -eq $sid) { $owned += $process } }
-      else { $unreadable++ }
-    }
+  $unresolved = @()
+  foreach ($item in @(Get-ListedProcesses)) {
+    if ($item.Id -eq 0) { continue }
+    if ($item.UserName -and $item.UserName -ne $account) { continue }
+    $owner = Get-OwnerSid $item
+    if ($owner -eq 'gone') { continue }
+    if (-not $owner) { $unresolved += $item; continue }
+    if ($owner -eq $sid) { $owned += $item }
   }
-  [pscustomobject]@{ Owned = $owned; Unreadable = $unreadable }
+  [pscustomobject]@{ Owned = $owned; Unresolved = $unresolved }
 }
 
-function Get-TrialLogons {
-  @(Get-CimInstance Win32_LoggedOnUser | Where-Object { $_.Antecedent.Name -eq $name -and $_.Antecedent.Domain -eq $machine }).Count
+# $true, $false, or $null when it cannot be established. Unloaded needs both the profile record and the
+# registry to say so.
+function Get-ProfileLoaded {
+  try {
+    $found = @(Get-ProfileRecords)
+    if ($found.Count -ne 1) { return $null }
+    $recorded = $found[0].Loaded
+    if ($recorded -isnot [bool]) { return $null }
+    $hive = Test-HiveLoaded
+    if ($hive -isnot [bool]) { return $null }
+    return ($recorded -or $hive)
+  } catch { return $null }
 }
 
-function Get-TrialProfile {
-  $found = @(Get-CimInstance Win32_UserProfile | Where-Object { $_.SID -eq $sid })
-  if ($found.Count -ne 1) { throw 'profile record' }
-  $found[0]
-}
-
-# One reading of the three things that must be zero. -1 or $null means the inspection failed.
+# One reading of the things that must be zero. $null means that reading failed.
 function Read-State {
-  $state = [pscustomobject]@{ Processes = -1; Unreadable = -1; Logons = -1; Loaded = $null }
-  try { $p = Get-TrialProcesses; $state.Processes = $p.Owned.Count; $state.Unreadable = $p.Unreadable } catch {}
-  try { $state.Logons = Get-TrialLogons } catch {}
-  try { $state.Loaded = [bool](Get-TrialProfile).Loaded } catch {}
+  $state = [pscustomobject]@{ Processes = $null; Unresolved = $null; UnresolvedNames = ''; Logons = $null; Loaded = $null }
+  try {
+    $found = Get-TrialProcesses
+    $state.Processes = [int]@($found.Owned).Count
+    $state.Unresolved = [int]@($found.Unresolved).Count
+    $state.UnresolvedNames = (@($found.Unresolved) | Select-Object -First 8 | ForEach-Object { $_.Name + ' ' + $_.Id }) -join ', '
+  } catch { $state.Processes = $null; $state.Unresolved = $null }
+  try { $state.Logons = [int]@(Get-LogonRecords).Count } catch { $state.Logons = $null }
+  $state.Loaded = Get-ProfileLoaded
   $state
 }
-# With no logon session of the account, a process that hides its owner cannot be the account's.
-function Test-Quiet($state) { $state.Processes -eq 0 -and $state.Logons -eq 0 -and $state.Loaded -eq $false }
+
+# Zero owned processes with every other process's owner established, zero logon sessions, profile unloaded.
+function Test-Quiet($state) {
+  ($state.Processes -is [int]) -and ($state.Processes -eq 0) -and
+  ($state.Unresolved -is [int]) -and ($state.Unresolved -eq 0) -and
+  ($state.Logons -is [int]) -and ($state.Logons -eq 0) -and
+  ($state.Loaded -is [bool]) -and ($state.Loaded -eq $false)
+}
+
+# Writes the mark anew and reads it back. 'written' only when this call created the contents that are there.
+function Write-ClosedMark([string]$path) {
+  $kind = Get-PathKind $path
+  if ($kind -ne 'missing' -and $kind -ne 'file') { return 'NOT WRITTEN: the place is ' + $kind }
+  $text = 'closed by cleanup ' + (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ') + ' ' + [guid]::NewGuid().ToString()
+  try { [IO.File]::WriteAllText($path, $text, [Text.Encoding]::ASCII) } catch { return 'NOT WRITTEN: the write failed' }
+  try { $back = [IO.File]::ReadAllText($path, [Text.Encoding]::ASCII) } catch { return 'NOT WRITTEN: it could not be read back' }
+  if ((Get-PathKind $path) -ne 'file' -or $back -cne $text) { return 'NOT WRITTEN: the contents are not the ones just written' }
+  'written'
+}
+
+function Show-Count($value) { if ($value -is [int]) { [string]$value } else { 'UNKNOWN' } }
+function Show-Flag($value) { if ($value -is [bool]) { [string]$value } else { 'UNKNOWN' } }
+
+# 'finished' only when every item was established. Anything false or unknown is 'incomplete'.
+function Get-Outcome($disabled, $rotated, $state, [string]$loginResult, [string]$closed) {
+  $signInGone = @('removed', 'not found') -contains $loginResult
+  if (($disabled -is [bool]) -and $disabled -and ($rotated -is [bool]) -and $rotated -and (Test-Quiet $state) -and $signInGone -and ($closed -ceq 'written')) { return 'finished' }
+  'incomplete'
+}
 
 # ---- Match the live account against the inventory. Nothing is changed in this part. ----
 if (-not $admin -and -not $CheckOnly) { Stop-Unchanged 'this window is not an administrator PowerShell.' }
@@ -116,10 +170,12 @@ if ($builtIn.Count -ne 1 -or $builtIn[0].SID.AccountDomainSid.Value -ne $user.SI
 # no administrator rights, and a profile that holds the trial run.
 if ([Security.Principal.WindowsIdentity]::GetCurrent().User.Value -eq $sid) { Stop-Unchanged 'this window runs as the trial account itself.' }
 try { $console = (Get-CimInstance Win32_ComputerSystem).UserName } catch { Stop-Unchanged 'the signed-in user could not be read.' }
-if ($console -and $console -eq ($machine + '\' + $name)) { Stop-Unchanged 'the trial account is the one signed in at the screen.' }
+if ($console -and $console -eq $account) { Stop-Unchanged 'the trial account is the one signed in at the screen.' }
 try { $admins = @(Get-LocalGroupMember -SID 'S-1-5-32-544' | ForEach-Object { $_.SID.Value }) } catch { Stop-Unchanged 'the Administrators group could not be read, so exclusive trial use is unconfirmed.' }
 if ($admins -contains $sid) { Stop-Unchanged 'the account is an administrator, which the trial account never was.' }
-try { $userDir = (Get-TrialProfile).LocalPath } catch { Stop-Unchanged 'the account profile record could not be read.' }
+try { $records = @(Get-ProfileRecords) } catch { Stop-Unchanged 'the account profile record could not be read.' }
+if ($records.Count -ne 1) { Stop-Unchanged 'the account profile record could not be read.' }
+$userDir = $records[0].LocalPath
 if ($userDir -ne "C:\Users\$name") { Stop-Unchanged 'the trial account profile is not where it was recorded.' }
 $walk = $userDir
 foreach ($part in $runFolder.Split('\')) {
@@ -127,12 +183,12 @@ foreach ($part in $runFolder.Split('\')) {
   if ((Get-PathKind $walk) -ne 'folder') { Stop-Unchanged 'the trial run folder is missing, redirected or unreadable, so exclusive trial use is unconfirmed.' }
 }
 $run = $walk
-try { $first = Get-TrialProcesses } catch { Stop-Unchanged 'the running processes could not be read.' }
-foreach ($process in @(Get-CimInstance Win32_Process -Filter "Name='explorer.exe'")) {
-  $answer = $null
-  try { $answer = Invoke-CimMethod -InputObject $process -MethodName GetOwnerSid -ErrorAction Stop } catch {}
-  if (-not $answer -or $answer.ReturnValue -ne 0 -or -not $answer.Sid) { Stop-Unchanged 'a desktop shell would not tell its owner, so exclusive trial use is unconfirmed.' }
-  if ($answer.Sid -eq $sid) { Stop-Unchanged 'the account has a desktop of its own open. Sign it out yourself first.' }
+try { $shells = @(Get-ListedProcesses | Where-Object { $_.Name -like 'explorer*' }) } catch { Stop-Unchanged 'the running processes could not be read.' }
+foreach ($shell in $shells) {
+  $owner = Get-OwnerSid $shell
+  if ($owner -eq 'gone') { continue }
+  if (-not $owner) { Stop-Unchanged 'a desktop shell would not tell its owner, so exclusive trial use is unconfirmed.' }
+  if ($owner -eq $sid) { Stop-Unchanged 'the account has a desktop of its own open. Sign it out yourself first.' }
 }
 
 # The sign-in file's place, checked folder by folder.
@@ -145,19 +201,25 @@ foreach ($part in 'native-home', '.grok') {
 }
 $login = Join-Path $loginFolder 'auth.json'
 $loginKind = if ($loginPlace -eq 'folder') { Get-PathKind $login } elseif ($loginPlace -eq 'missing') { 'missing' } else { 'unknown' }
+$mark = Join-Path $run 'CLOSED'
+
+function Write-StateLines($state) {
+  Write-Host ('Processes as account:    ' + (Show-Count $state.Processes))
+  Write-Host ('Owner not established:   ' + (Show-Count $state.Unresolved) + $(if ($state.UnresolvedNames) { '  (' + $state.UnresolvedNames + ')' }))
+  Write-Host ('Logon sessions:          ' + (Show-Count $state.Logons))
+  Write-Host ('Profile loaded:          ' + (Show-Flag $state.Loaded))
+}
 
 if ($CheckOnly) {
   $state = Read-State
   Write-Host ''
   Write-Host 'Check only. Nothing was changed.'
-  Write-Host ('Administrator window:    ' + $admin + $(if (-not $admin) { '  (counts below may be partial)' }))
+  Write-Host ('Administrator window:    ' + $admin)
   Write-Host ('Machine and account:     match the run inventory')
   Write-Host ('Account enabled:         ' + $user.Enabled)
-  Write-Host ('Processes as account:    ' + $(if ($state.Processes -lt 0) { 'UNKNOWN' } else { $state.Processes }) + '  (owner unreadable: ' + $state.Unreadable + ')')
-  Write-Host ('Logon sessions:          ' + $(if ($state.Logons -lt 0) { 'UNKNOWN' } else { $state.Logons }))
-  Write-Host ('Profile loaded:          ' + $(if ($null -eq $state.Loaded) { 'UNKNOWN' } else { $state.Loaded }))
+  Write-StateLines $state
   Write-Host ('Sign-in file:            ' + $loginKind)
-  Write-Host ('Run folder CLOSED mark:  ' + (Get-PathKind (Join-Path $run 'CLOSED')))
+  Write-Host ('Run folder CLOSED mark:  ' + (Get-PathKind $mark))
   exit 0
 }
 
@@ -186,11 +248,8 @@ try {
 # 3. End the account's own processes. The owner is read again for each one just before it is ended.
 $ended = 0
 try {
-  foreach ($process in (Get-TrialProcesses).Owned) {
-    try {
-      $again = Invoke-CimMethod -InputObject $process -MethodName GetOwnerSid -ErrorAction Stop
-      if ($again.ReturnValue -eq 0 -and $again.Sid -eq $sid) { Stop-Process -Id $process.ProcessId -Force -ErrorAction Stop; $ended++ }
-    } catch {}
+  foreach ($item in (Get-TrialProcesses).Owned) {
+    try { if ((Get-OwnerSid $item) -eq $sid) { Stop-Process -Id $item.Id -Force -ErrorAction Stop; $ended++ } } catch {}
   }
 } catch {}
 
@@ -210,30 +269,29 @@ if ($loginKind -eq 'file') {
   try { Remove-Item -LiteralPath $login -Force } catch {}
   $loginResult = switch (Get-PathKind $login) { 'missing' { 'removed' } 'unknown' { 'UNKNOWN: could not be inspected after removal' } default { 'STILL PRESENT' } }
 }
-$mark = Join-Path $run 'CLOSED'
-try { Set-Content -LiteralPath $mark -Value ('closed by cleanup ' + (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')) -Encoding ascii } catch {}
-$closed = if ((Get-PathKind $mark) -eq 'file') { 'written' } else { 'NOT WRITTEN' }
+$closed = Write-ClosedMark $mark
 
 # ---- Verify and report. Everything is read again. ----
 $after = $null
-try { $after = @(Get-LocalUser | Where-Object { $_.SID.Value -eq $sid })[0] } catch {}
-$disabled = $after -and $after.Enabled -eq $false
-$rotated = $after -and $after.PasswordLastSet -and (-not $before -or $after.PasswordLastSet -gt $before)
+try { $found = @(Get-LocalUser | Where-Object { $_.SID.Value -eq $sid }); if ($found.Count -eq 1) { $after = $found[0] } } catch {}
+$disabled = $null
+$rotated = $null
+if ($after) {
+  if ($after.Enabled -is [bool]) { $disabled = -not $after.Enabled }
+  if ($after.PasswordLastSet -is [datetime]) { $rotated = (-not $before) -or ($after.PasswordLastSet -gt $before) }
+}
 
 Write-Host ''
 Write-Host ('Time (UTC):              ' + (Get-Date).ToUniversalTime().ToString('yyyy-MM-dd HH:mm:ss'))
 Write-Host ('Machine and account:     matched the run inventory before any change')
-Write-Host ('Account disabled:        ' + $(if (-not $after) { 'UNKNOWN' } else { [bool]$disabled }))
-Write-Host ('Password replaced:       ' + $(if (-not $after) { 'UNKNOWN' } else { [bool]$rotated }))
+Write-Host ('Account disabled:        ' + (Show-Flag $disabled))
+Write-Host ('Password replaced:       ' + (Show-Flag $rotated))
 Write-Host ('Processes ended:         ' + $ended)
-Write-Host ('Processes as account:    ' + $(if ($state.Processes -lt 0) { 'UNKNOWN' } else { $state.Processes }) + '  (owner unreadable: ' + $state.Unreadable + ')')
-Write-Host ('Logon sessions:          ' + $(if ($state.Logons -lt 0) { 'UNKNOWN' } else { $state.Logons }))
-Write-Host ('Profile loaded:          ' + $(if ($null -eq $state.Loaded) { 'UNKNOWN' } else { $state.Loaded }))
+Write-StateLines $state
 Write-Host ('Sign-in file:            ' + $loginResult)
 Write-Host ('Run folder CLOSED mark:  ' + $closed)
 Write-Host ('Kept, still to retire:   test ledger, review files, client logs')
-$signInGone = @('removed', 'not found') -contains $loginResult
-if ($disabled -and $rotated -and (Test-Quiet $state) -and $signInGone -and ($closed -eq 'written')) {
+if ((Get-Outcome $disabled $rotated $state $loginResult $closed) -eq 'finished') {
   Write-Host 'Account cleanup finished. The kept items above still keep the whole cleanup open. Paste these lines to the agent.'
   exit 0
 }
