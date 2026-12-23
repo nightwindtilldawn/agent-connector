@@ -226,6 +226,13 @@ export function proposalReviewableBy(db: Db, proposal: string, session: string):
   return given.seq === null || (t.cutoff !== null && Number(given.seq) <= t.cutoff);
 }
 
+/**
+ * Whether the next step on a run's task is the owner's, so nothing about it is asked of a session: two change requests
+ * in a row, or an offer that couldn't be made. Every other mark only says who completes the task. Until its work is
+ * proposed and has its verdict, that is still its worker's and its reviewer's to do.
+ */
+export const ownersStep = (t: Pick<TeamTask, "needsOwner">): boolean => t.needsOwner.includes("disagreement") || t.needsOwner.includes("unassignable");
+
 /** Whether a counting change request still asks its worker for something: the review's proposal is the claim's latest, the claim is live and the task isn't the owner's. */
 export function changesRequestedStands(db: Db, review: string, session: string): boolean {
   const v = db
@@ -235,15 +242,15 @@ export function changesRequestedStands(db: Db, review: string, session: string):
     .get(review) as { task: string; claim: string; proposal: string; claim_state: string; session: string } | undefined;
   if (!v || v.claim_state !== "active" || v.session !== session) return false;
   const t = teamTask(db, v.task);
-  if (!t?.approved || t.needsOwner.includes("disagreement")) return false;
+  if (!t?.approved || ownersStep(t)) return false;
   // A newer proposal on the claim means the worker has answered.
   const latest = latestOf(db, "proposal", "claim", v.claim);
   return latest === v.proposal;
 }
 
 /**
- * Whether a claim is work its session still has to do: live, on a task the engine still acts for that doesn't need the
- * owner, not reported blocked, and with no proposal that waits for a review.
+ * Whether a claim is work its session still has to do: live, on a task the engine still acts for whose next step isn't
+ * the owner's, not reported blocked, and with no proposal that waits for a review.
  */
 export function workOpenStands(db: Db, claim: string, session: string): boolean {
   const c = db
@@ -253,7 +260,7 @@ export function workOpenStands(db: Db, claim: string, session: string): boolean 
     )
     .get(claim, session) as { task: string } | undefined;
   const t = c && teamTask(db, c.task);
-  return !!t?.approved && !t.needsOwner.length;
+  return !!t?.approved && !ownersStep(t);
 }
 
 /** Something a session left undone turn after turn, as src/team-owed.ts recorded it. */
