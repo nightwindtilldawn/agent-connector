@@ -149,8 +149,11 @@ const steps = {
     await review("reset", "approved", "Both criteria hold.", []);
   },
   "leader-gone": () => world.claims.removeDesignation(world.runs.list(world.project)[0].leader),
-  "leader-closes": () => world.close("lead"),
-  "earlier-leader": () => world.claims.designate(world.project, world.keyOf("auth"), ROLE.earlierLead),
+  /** A run that was open when its ledger was upgraded: its leader has the role from before Team. */
+  "earlier-run": async () => {
+    const { designation } = await world.claims.designate(world.project, world.keyOf("auth"), ROLE.earlierLead);
+    world.earlierRun(designation, "Bring the old records in without losing any.");
+  },
 };
 
 let code = 0;

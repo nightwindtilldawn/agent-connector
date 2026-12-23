@@ -4,6 +4,7 @@
 // nothing up: what this engine doesn't answer is null, and the page says so.
 import type { Board, BoardTask, DesignationView, LiveState, NoteView, RequestView, ReviewView } from "../../src/api-types.ts";
 import type { ConversationItem } from "./api.ts";
+import { rolesFor } from "./roles-view.ts";
 import { transcriptFrame } from "./transcriptFrame.ts";
 import type {
   CriterionClaim,
@@ -35,19 +36,6 @@ export interface TeamContext {
 const LEAD = "propose";
 const OFFER = "offer";
 const REVIEW = "review";
-
-/** Fields the board gains with the next revision of milestone 3. Read when they are there, and never required. */
-interface LaterBoard {
-  /** The Team roles the owner can give, by project. */
-  teamRoles?: Record<string, string[]>;
-  /** More loops of waiting sessions exist than the board lists. */
-  waitingLoopsMore?: boolean;
-}
-interface LaterLoop {
-  /** How many sessions the whole loop has, and whether `steps` is only its first part. */
-  sessions?: number;
-  truncated?: boolean;
-}
 
 const grants = (d: DesignationView, action: string) => d.actions.some((a) => a.action === action);
 
@@ -150,11 +138,7 @@ export function composeTeam(answers: TeamAnswers, context: TeamContext, now = Da
   const open = run !== null && run.state !== "ended";
 
   // ---- roles and leaders ----
-  const later = board as Board & LaterBoard;
-  // A Team role is offered only where the engine says so, project by project, when it says that at all.
-  const offered = board.roles.filter(
-    (r) => !r.team || !later.teamRoles || (Object.hasOwn(later.teamRoles, project) && later.teamRoles[project].includes(r.id)),
-  );
+  const offered = rolesFor(board, project);
   const role = (action: string): TeamRole | null => {
     const found = offered.find((r) => r.actions.includes(action));
     return found ? { id: found.id, label: found.label } : null;
@@ -246,14 +230,12 @@ export function composeTeam(answers: TeamAnswers, context: TeamContext, now = Da
   const loops = (board.waitingLoops ?? [])
     .filter((l) => l.project === project && l.steps.length > 0)
     .map((l) => {
-      const { sessions, truncated } = l as typeof l & LaterLoop;
       const steps = l.steps.map((s) => ({ session: s.session ?? null, task: s.task, waitsOn: s.waitsOn, title: byId.get(s.waitsOn)?.title ?? null }));
       return {
         id: steps.map((s) => `${s.task}>${s.waitsOn}`).join("|"),
-        sessions: sessions ?? steps.length,
+        sessions: l.sessions,
         steps,
-        // A whole loop ends on a task its first session holds. Anything else is the first part of a longer one.
-        cut: truncated ?? (byId.get(steps.at(-1)?.waitsOn ?? "")?.claim?.holder ?? null) !== steps[0].session,
+        cut: l.truncated === true,
       };
     });
 
@@ -321,7 +303,7 @@ export function composeTeam(answers: TeamAnswers, context: TeamContext, now = Da
     tasks,
     conversation,
     loops,
-    moreLoops: later.waitingLoopsMore === true,
+    moreLoops: board.waitingLoopsMore === true,
     permissions: context.requests
       .map((r) => ({ id: r.id, session: `${r.agent}:${r.sessionId}`, title: r.toolName }))
       .filter((r) => open && inRun.has(r.session)),

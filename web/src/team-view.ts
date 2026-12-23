@@ -92,7 +92,7 @@ export function leaderState(data: TeamPageData): LeaderState {
       state: "reappoint",
       tone: "warning",
       label: "Appoint again",
-      note: `Its role doesn't let it ${list(leader.lacks.map((a) => LEADER_CAN[a] ?? a))}. Appoint it again${data.roles.lead ? ` as ${data.roles.lead.label}` : ""}, and the run keeps going.`,
+      note: `Its role doesn't let it ${list(leader.lacks.map((a) => LEADER_CAN[a] ?? a))}. Appoint it again${data.roles.lead ? ` as ${data.roles.lead.label}` : ""}${runOpen(data) ? ", and the run keeps going" : ""}.`,
     };
   const session = sessionOf(data, leader.session);
   if (!session?.open)
@@ -240,7 +240,8 @@ export function notices(data: TeamPageData): PageNotice[] {
   if (state === "ended") out.push({ id: "ended", tone: "neutral", title: "This run has ended", text: ENDED[data.run?.reason ?? ""] ?? "It ended." });
   if (state === "nothing")
     out.push({ id: "nothing", tone: "neutral", title: "Nothing to do right now", text: "No task is ready or being worked on, and nothing waits for you." });
-  if (state === "running" && data.leader && data.needsPlan)
+  // Not while its role can't propose one: the page asks for that to be put right first.
+  if (state === "running" && data.leader && !data.leader.lacks.length && data.needsPlan)
     out.push({
       id: "needs-plan",
       tone: "info",
@@ -319,6 +320,8 @@ export const heldWakes = (data: TeamPageData): TeamWake[] =>
   (data.wakes ?? []).filter((w) => w.state === "waiting" && w.hold !== null && w.hold !== "grouping");
 
 export type Need =
+  /** An open run that nobody leads, or whose leader's role can't lead a team run: it goes nowhere until the owner acts. */
+  | { kind: "leading"; id: "leading"; workstream: null }
   | { kind: "plan"; id: string; workstream: Filter; plan: string }
   | { kind: "permission"; id: string; workstream: Filter; permission: string }
   /** Sessions that wait on each other: none of them can go on. */
@@ -340,7 +343,7 @@ function streamHeldBy(data: TeamPageData, session: string): Filter {
 }
 
 /**
- * Everything that waits for the owner, in the order to deal with it: the plan (nothing is created before it),
+ * Everything that waits for the owner, in the order to deal with it: who leads, the plan (nothing is created before it),
  * permissions, blockers and loops (a session is stopped), then what stops a task, then uncertain wake-ups. With a
  * filter, only what belongs to that workstream.
  */
@@ -348,6 +351,7 @@ export function needs(data: TeamPageData, filter: Filter): Need[] {
   const out: Need[] = [];
   const streamOf = (id: string | null) => data.tasks.find((t) => t.id === id)?.workstream ?? null;
   const live = runOpen(data);
+  if (live && (!data.leader || data.leader.lacks.length)) out.push({ kind: "leading", id: "leading", workstream: null });
   if (live && data.card) out.push({ kind: "plan", id: `plan:${data.card.plan.id}`, workstream: planStream(data.card.plan), plan: data.card.plan.id });
   for (const p of data.permissions) out.push({ kind: "permission", id: `permission:${p.id}`, workstream: streamHeldBy(data, p.session), permission: p.id });
   const add = (kind: Extract<Need, { task: string }>["kind"], t: TeamTask) => out.push({ kind, id: `${kind}:${t.id}`, workstream: t.workstream, task: t.id });
@@ -373,8 +377,7 @@ export function needs(data: TeamPageData, filter: Filter): Need[] {
 /** A loop as sentences, one per session: who waits, on which task. A loop listed in part says so. */
 export function loopLines(data: TeamPageData, loop: TeamLoop): string[] {
   const lines = loop.steps.map((s) => `${sessionName(data, s.session)} waits on “${s.title ?? s.waitsOn}”.`);
-  const rest = loop.sessions - loop.steps.length;
-  if (loop.cut) lines.push(rest > 0 ? `And ${counted(rest, "more session")} in the same loop.` : "The loop goes on: only its first part is listed.");
+  if (loop.cut) lines.push(`The loop has ${counted(loop.sessions, "session")}. Only its first ${loop.steps.length} are listed.`);
   return lines;
 }
 

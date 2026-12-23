@@ -5,7 +5,7 @@
 // It reads the engine's owner routes through web/src/team-source.ts, joins them with what the workbench holds in
 // web/src/team-compose.ts, and computes every sentence and count in web/src/team-view.ts. Controls are the shared
 // components of web/src/ui/. An agent's words are always shown as inert text beside who wrote them.
-import { useCallback, useEffect, useId, useState } from "react";
+import { type RefObject, useCallback, useEffect, useId, useRef, useState } from "react";
 import { TEAM_DEFAULTS, TEAM_LIMITS } from "../../src/api-types.ts";
 import { composeTeam, type TeamContext } from "./team-compose.ts";
 import type { TeamAction, TeamPageData, TeamTask, TeamWorkstream } from "./team-contract.ts";
@@ -101,6 +101,7 @@ export function TeamPage({ project, context, changes, hasTask, openTask, openSes
   const [result, setResult] = useState<{ id: string; outcome: TeamResult } | null>(null);
   const [refresh] = useState(() => new EventTarget());
   const streamsLabel = useId();
+  const leading = useRef<HTMLElement>(null);
 
   useEffect(() => {
     const again = () => refresh.dispatchEvent(new Event("change"));
@@ -242,7 +243,7 @@ export function TeamPage({ project, context, changes, hasTask, openTask, openSes
             onChange={(v) => setFilter(v === ALL ? null : v)}
             options={rows.map((r) => [key(r.id), r.name, r.needs ? `${r.note} · ${r.needs} ${r.needs === 1 ? "needs" : "need"} you` : r.note] as const)}
           />
-          <Leader {...shared} openSession={sample ? undefined : openSession} />
+          <Leader {...shared} section={leading} openSession={sample ? undefined : openSession} />
           <WhatLeadersRead {...shared} />
         </nav>
 
@@ -291,6 +292,7 @@ export function TeamPage({ project, context, changes, hasTask, openTask, openSes
                     need={n}
                     seeTask={seeTask}
                     seePlan={() => setTab("plan")}
+                    seeLeader={() => leading.current?.querySelector("select")?.focus()}
                     openTask={openTask}
                     inPlan={inPlan}
                     openSession={sample ? undefined : openSession}
@@ -309,7 +311,14 @@ export function TeamPage({ project, context, changes, hasTask, openTask, openSes
 
 // ---- the leader ----
 
-function Leader({ data, send, control, outcome, openSession }: Shared & { openSession?: (session: string) => void }) {
+function Leader({
+  data,
+  send,
+  control,
+  outcome,
+  openSession,
+  section,
+}: Shared & { openSession?: (session: string) => void; section: RefObject<HTMLElement | null> }) {
   const leader = leaderState(data);
   const current = data.leader ? sessionOf(data, data.leader.session) : undefined;
   const choices = leaderChoices(data);
@@ -317,7 +326,7 @@ function Leader({ data, send, control, outcome, openSession }: Shared & { openSe
   const pick = choices.includes(chosen) ? chosen : (choices[0] ?? "");
   const change = pick ? leaderChange(data, pick) : null;
   return (
-    <section className="team-leader" aria-label="Leader">
+    <section className="team-leader" aria-label="Leader" ref={section}>
       <h2>Leader</h2>
       <StatusList wrap>
         <StatusItem
@@ -668,11 +677,36 @@ function NeedCard({
   outcome,
   seeTask,
   seePlan,
+  seeLeader,
   openTask,
   inPlan,
   openSession,
-}: Shared & TaskLinks & { need: Need; seeTask: (task: string) => void; seePlan: () => void; openSession?: (session: string) => void }) {
+}: Shared & TaskLinks & { need: Need; seeTask: (task: string) => void; seePlan: () => void; seeLeader: () => void; openSession?: (session: string) => void }) {
   const where = need.workstream === null ? "All workstreams" : streamName(data, need.workstream);
+  if (need.kind === "leading") {
+    const again = data.leader && leaderChange(data, data.leader.session);
+    return (
+      <Card title={data.leader ? "Appoint the leader again" : "Choose who leads this run"} status={<Badge tone="warning">{leaderState(data).label}</Badge>}>
+        <CardHelp>
+          {data.leader && `${sessionName(data, data.leader.session)}. `}
+          {leaderState(data).note}
+        </CardHelp>
+        <Actions>
+          {again && again.label !== null && (
+            <Button variant="primary" {...control(need.id)} onClick={() => send(need.id, again.action)}>
+              {again.label}
+            </Button>
+          )}
+          {leaderChoices(data).length > 0 && (
+            <Button size="sm" onClick={seeLeader}>
+              {data.leader ? "Choose another leader" : "Choose a leader"}
+            </Button>
+          )}
+        </Actions>
+        {outcome(need.id)}
+      </Card>
+    );
+  }
   if (need.kind === "plan") {
     const plan = data.card?.plan;
     if (!plan || !data.card) return null;

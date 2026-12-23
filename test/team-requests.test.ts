@@ -6,7 +6,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
-import { AGENT_WRITE_MODES, type Board, type RequestView } from "../src/api-types.ts";
+import { AGENT_WRITE_MODES, type Board, OVERSEE_LIMITS, type RequestView } from "../src/api-types.ts";
 import type { PlanCard as EngineCard, TeamPlans } from "../src/team-plans.ts";
 import type { TeamRuns } from "../src/team-runs.ts";
 import { criteriaOf, composeTeam, leaderTalk, type TeamContext } from "../web/src/team-compose.ts";
@@ -305,6 +305,18 @@ test("a run that lost its leader is given one, and a leader from before Team is 
     assert.equal((await press(replace.action)).length, 1);
     assert.equal((await page()).leader?.session, world.keyOf("lead"));
 
+    // The owner gives that session the role from before Team instead: it can't lead this run, so the run has no leader,
+    // and the page asks the owner for one before anything else. Appointing the session again takes two requests.
+    await world.claims.designate(world.project, world.keyOf("lead"), ROLE.earlierLead);
+    data = await page();
+    assert.deepEqual([data.leader, leaderState(data).state, needs(data, null)[0].kind], [null, "none", "leading"]);
+    const back = leaderChange(data, world.keyOf("lead"))!;
+    assert.ok(back.label === "Make leader");
+    assert.equal((await press(back.action)).length, 2);
+    data = await page();
+    assert.deepEqual([data.run?.id, data.leader?.session, leaderState(data).state], [run.id, world.keyOf("lead"), "ready"]);
+    assert.ok(!needs(data, null).some((n) => n.kind === "leading"));
+
     // The project's leader had its role from before Team: it can lead nothing until it is appointed again.
     world.runs.stop(run.id);
     await world.claims.designate(world.project, world.keyOf("docs"), ROLE.earlierLead);
@@ -316,6 +328,23 @@ test("a run that lost its leader is given one, and a leader from before Team is 
     assert.ok(again.label === "Appoint again as Team leader");
     await press(again.action);
     assert.deepEqual(startLeaders(await page()).why, null);
+
+    // A run that was open before plans existed keeps its leader, whose role lacks what leading needs now. The engine
+    // says so for the run, and one press appoints the session again: the run follows, and goes on.
+    const earlier = await world.claims.designate(world.project, world.keyOf("docs"), ROLE.earlierLead);
+    world.earlierRun(earlier.designation, "Ship the importer.");
+    data = await page();
+    assert.deepEqual([data.run?.id, data.leader?.lacks, needs(data, null)[0].kind], ["earlier-run", ["oversee", "propose"], "leading"]);
+    assert.match(leaderState(data).note ?? "", /Appoint it again as Team leader, and the run keeps going\.$/);
+    assert.ok(!notices(data).some((n) => n.id === "needs-plan"), "nobody is told to have it propose a plan yet");
+    const same = leaderChange(data, world.keyOf("docs"))!;
+    assert.ok(same.label === "Appoint again as Team leader");
+    assert.deepEqual(await press(same.action), [
+      posted(DESIGNATIONS, { action: "designate", project: world.project, session: world.keyOf("docs"), role: ROLE.lead }),
+    ]);
+    data = await page();
+    assert.deepEqual([data.run?.id, data.run?.state, data.leader?.lacks, leaderState(data).state], ["earlier-run", "running", [], "ready"]);
+    assert.ok(!needs(data, null).some((n) => n.kind === "leading"));
   } finally {
     await world.stop();
   }
@@ -468,22 +497,25 @@ test("the conversation has the owner's and the leader's own words since the run 
   }
 });
 
-test("the composer reads the fields a later engine adds, and never needs them", async () => {
-  const { world, page } = await running("later");
+test("the composer follows the board: which Team roles a project has, how long a loop is, and what a report was about", async () => {
+  const { world, page } = await running("board");
   try {
-    const board = world.claims.board(true) as Board & Record<string, unknown>;
+    const board = world.claims.board(true);
+    assert.equal((await page()).roles.lead?.id, ROLE.lead, "the engine names it for a project with Team on");
     // Where the engine names the Team roles of each project, a project it doesn't name has none.
     assert.deepEqual((await page({ board: { ...board, teamRoles: { [world.project]: [ROLE.lead] } } as Board })).roles.lead?.id, ROLE.lead);
     assert.equal((await page({ board: { ...board, teamRoles: {} } as Board })).roles.lead, null);
-    const steps = [{ session: "codex:auth", task: "a", waitsOn: "b" }];
-    const loop = { project: world.project, steps, sessions: 41, truncated: true };
-    const data = await page({ board: { ...board, waitingLoops: [loop], waitingLoopsMore: true } as Board });
-    assert.deepEqual([data.loops[0].cut, data.moreLoops, loopLines(data, data.loops[0]).at(-1)], [true, true, "And 40 more sessions in the same loop."]);
-    // Without those fields, a loop that doesn't come back to its first session is known to be cut.
-    const cut = await page({ board: { ...board, waitingLoops: [{ project: world.project, steps }] } as Board });
-    assert.deepEqual([cut.loops[0].cut, loopLines(cut, cut.loops[0]).at(-1)], [true, "The loop goes on: only its first part is listed."]);
+    // A loop longer than one answer lists: its whole length is said, and that only its first part is shown.
+    const steps = Array.from({ length: OVERSEE_LIMITS.loopSteps }, (_, i) => ({ session: `codex:s${i}`, task: `t${i}`, waitsOn: `t${i + 1}` }));
+    const loop = { project: world.project, steps, sessions: 41, truncated: true as const };
+    const data = await page({ board: { ...board, waitingLoops: [loop], waitingLoopsMore: true } });
+    const lines = loopLines(data, data.loops[0]);
+    assert.deepEqual([lines.length, lines.at(-1)], [OVERSEE_LIMITS.loopSteps + 1, "The loop has 41 sessions. Only its first 20 are listed."]);
+    assert.equal(data.moreLoops, true);
+    const whole = await page({ board: { ...board, waitingLoops: [{ project: world.project, steps: steps.slice(0, 2), sessions: 2 }] } });
+    assert.deepEqual([loopLines(whole, whole.loops[0]).length, whole.moreLoops], [2, false]);
     // Another project's loop isn't this page's.
-    assert.deepEqual((await page({ board: { ...board, waitingLoops: [{ project: "elsewhere", steps }] } as Board })).loops, []);
+    assert.deepEqual((await page({ board: { ...board, waitingLoops: [{ ...loop, project: "elsewhere" }] } })).loops, []);
     // A report about another revision of the task says nothing about today's criteria.
     const task = board.tasks[0];
     const note = { seq: 1, at: 1, text: null, progress: null, blockedOn: null };

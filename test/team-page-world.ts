@@ -108,6 +108,7 @@ export function teamWorld(dir: string, server: { port: number; webDir: string; w
     access: (p, integration) => access.check(p, integration).ok,
     sessionNow,
     delegate: (id, scope, at) => claims.delegateWithin(id, scope, at),
+    review: () => claims.planReview(),
     onChange: changed,
   });
   const claims: WorkClaims = new WorkClaims(db, state, {
@@ -188,7 +189,26 @@ export function teamWorld(dir: string, server: { port: number; webDir: string; w
       changed();
     },
     stream: (name: string) => streams.apply({ action: "create", expectedRevision: streams.snapshot().revision, project, name }).workstream as string,
-    propose: (p: Player, proposal: Omit<PlanProposal, "schema">) => call(p, "propose_plan", { plan: { schema: PLAN_SCHEMA, ...proposal } }),
+    /** The session proposes for the project's open run, under the designation that leads it. */
+    propose(p: Player, proposal: Omit<PlanProposal, "schema">) {
+      const run = runs.list(project).find((r) => r.state !== "ended");
+      return call(p, "propose_plan", { run: run?.id, designation: run?.leader, plan: { schema: PLAN_SCHEMA, ...proposal } });
+    },
+    /**
+     * An open run as a ledger from before plans holds it, led by a role from before Team. No run starts so now, but
+     * one that was open when the ledger was upgraded keeps its leader. So the rule is lifted for this one row and put
+     * back as it was (as in test/team-leader-view.test.ts).
+     */
+    earlierRun(leader: string, goal: string) {
+      const rule = db.prepare("SELECT sql FROM sqlite_schema WHERE type = 'trigger' AND name = 'team_runs_led_to_plan'").get() as { sql: string };
+      db.exec("DROP TRIGGER team_runs_led_to_plan");
+      db.prepare(
+        "INSERT INTO team_runs(id, project, leader, leader_scope, goal, state, turn_limit, turns_used, started_at) VALUES ('earlier-run', ?, ?, '', ?, 'running', 30, 0, ?)",
+      ).run(project, leader, goal, Date.now());
+      db.exec(rule.sql);
+      changed();
+      return "earlier-run";
+    },
     /** One more task of the project, which no plan made. */
     task: (id: string, title: string) =>
       state.create([

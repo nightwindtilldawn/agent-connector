@@ -300,19 +300,22 @@ app
       await click(button("Resume this run", ".team"), "Resume this run");
       await ask({ step: "leader-gone" });
       await wait(says("This run lost its leader."), "the run without its leader");
+      await wait(says("Choose who leads this run", ".team-side"), "the missing leader under Needs you");
       await pictures("lost-leader");
+      await click(button("Choose a leader", ".team-side"), "Choose a leader");
+      if (!(await run(`document.activeElement === ${field("Choose a leader", ".team-leader")}`))) failures.push("Choose a leader doesn't bring the list of sessions into focus");
       await choose("Choose a leader", "Claude Code · Lead the login work");
       await click(button("Make leader", ".team"), "Make leader");
       await wait(`document.querySelector(".team-leader").textContent.includes("Ready")`, "the run's new leader");
       await click(button("Stop run", ".team"), "Stop run");
       await click(`[...document.querySelectorAll(".team .ui-confirm button")].find((b) => b.textContent.trim() === "Stop run")`, "Stop run, confirmed");
       await wait(says("You stopped it."), "the stopped run");
-      await ask({ step: "earlier-leader" });
-      await load("", "light");
-      await openTeam();
-      await wait(says("Appoint again as Team leader"), "the leader from before Team");
-      await pictures("ended-reappoint");
-      await click(button("Appoint again as Team leader", ".team"), "Appoint again");
+      await pictures("ended");
+      await ask({ step: "earlier-run" });
+      await wait(says("Appoint the leader again", ".team-side"), "the prompt to appoint a leader from before Team again");
+      await pictures("reappoint");
+      await click(button("Appoint again as Team leader", ".team-side"), "Appoint again");
+      await wait(`!${says("Appoint the leader again", ".team-side")}`, "the prompt gone");
       await wait(`document.querySelector(".team-leader").textContent.includes("Ready")`, "the leader appointed again");
       console.log("Team page: Team on, a leader, a run, an edited plan, its approval, a pause, a new leader and a stop were all pressed in the page.");
     }

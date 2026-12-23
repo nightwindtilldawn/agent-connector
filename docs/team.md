@@ -226,7 +226,7 @@ A blocked holder may name the task it waits on. When the session holding that ta
 
 ### What the page needs
 
-Both role pickers already follow `teamRoles` (`rolesFor` in `web/src/roles-view.ts`). No page shows the rest yet. The page milestone reads these fields and adds nothing to the engine:
+Both role pickers follow `teamRoles` (`rolesFor` in `web/src/roles-view.ts`), and [the Team page](#the-team-page) shows the rest. It reads these fields and adds nothing to the engine:
 
 | For | Read |
 |---|---|
@@ -323,62 +323,73 @@ While some project has Team on, a session in another project also sees the tool'
 |---|---|
 | M0 | The decision record, the record shapes in `src/api-types.ts`, and the setting. The setting is stored and read. Nothing acts on it yet, so `ask` changes no behavior. |
 | M1 | Turn records. Each turn is saved when it starts and closed with how it ended. Nothing reads them yet except two small read functions for later milestones. |
-| M2 | Runs, the turn limit, the pause of one run and Pause all, with the owner's routes. No page, no agent tool, and nothing gives a run tasks yet. |
-| M3 | The leader's view and the loops of waiting sessions. Read-only, and nothing changes where Team is off. Nothing gives a run tasks yet, so a leader sees them only in tests. The page parts are left to the page milestone ("What the page needs"). |
-| M4 | Plans. A run's leader proposes with `propose_plan`, and the owner approves, edits or declines through the owner's routes. Approval creates the workstream and the tasks in one transaction. No page yet. Offers, claims and completion of those tasks follow the earlier rules until M5. |
+| M2 | Runs, the turn limit, the pause of one run and Pause all, with the owner's routes. No agent tool, and nothing gives a run tasks yet. |
+| M3 | The leader's view and the loops of waiting sessions. Read-only, and nothing changes where Team is off. Nothing gives a run tasks yet, so a leader sees them only in tests. The Team page shows the loops and asks for the leader to be appointed again (M7). |
+| M4 | Plans. A run's leader proposes with `propose_plan`, and the owner approves, edits or declines through the owner's routes. Approval creates the workstream and the tasks in one transaction. Offers, claims and completion of those tasks follow the earlier rules until M5. |
+| M7 | [The Team page](#the-team-page), on the routes of M2 to M4. What M5 and M6 will report is named there as missing. |
 
 ## The Team page
 
-**State: built on sample data. The engine has no Team routes yet, so in a normal run the page says so and shows nothing else.**
+A project's page in the workbench gains a second view, Team, beside Workstreams. The control that switches between them appears only when the project's `team` setting isn't `off`, and the project's page still opens on Workstreams. With Team off in every project the workbench looks as it does without Team. The one difference is inside Project details, in the closed "Edit policies": the control that turns Team on.
 
-A project's page in the workbench gains a second view, Team, beside Workstreams. The control that switches between them appears only when the project's `team` setting isn't `off`. The project's page still opens on Workstreams. With Team off, the workbench renders as before.
+The page reads and changes everything through the owner's routes described above. It decides nothing itself: every rule is the engine's, and a refusal is shown in the engine's words.
 
 ### Sections
 
-| Section | What it shows |
+| Section | What it shows and does |
 |---|---|
-| Leader | The leading session, whether it assigns directly or proposes for approval, and whether it's ready. A list of sessions to choose from. |
-| Conversation | One conversation with the leader: what the owner said, what the leader said, and the run's events. A marker shows where the leader changed. |
-| Updates from agents | Each report's summary, or its first two lines when it has none. The full reply opens underneath. No model is called. |
+| Leader | Who leads, whether it assigns directly or proposes for approval, and whether it's ready. A list of the project's sessions to choose from, and "Appoint again as Team leader" when the leader's role lacks something. |
+| What leaders can read | Each workstream's purpose, and whether it's hidden from agents that plan. |
+| Conversation | One conversation: the goal, what the owner and the leader said in the leader's own conversation since the run began, the run's events, and updates from agents. Text Agent Connector or another agent put there is left out, so nobody's words appear as someone else's. |
+| Updates from agents | Each note, completion proposal and review of the run's tasks. It shows the report's summary, or the first two lines when there is none, with the full text underneath. No model is called. |
+| Plan | The revision that waits, with its tasks, everything the card says about each session it names, its notes and its conflicts. Approve, Edit and Decline. Earlier revisions underneath. |
+| Tasks and rubrics | Each task's criteria, what the worker claims for each and what the reviewer found. Who does it and who reviews it can be changed here. |
 | Workstreams | A filter over the same conversation and tasks, with each workstream's progress and the count that needs the owner. |
-| Tasks and rubrics | Each task's criteria, what the worker claims for each, and what the reviewer confirmed. |
-| Needs you | Plans to approve, blockers, permission requests, tasks changed after approval, tasks marked as the owner's with the reason, disagreements, and uncertain wake-ups. |
-| Run status | Turns used of the limit, the limit itself, Pause all, pause or stop this run, wake-ups that are waiting, and turns that didn't finish. |
-
-The page tells these states apart: no run, no leader, leader closed, leader must be chosen again, Subscription Only holding a wake-up, paused, everything paused, limit reached, nothing to do, and a run that ended.
+| Needs you | A run without a usable leader, plans to approve, permission requests, blockers, sessions that wait on each other, tasks changed after approval, disagreements and work to confirm. |
+| Run status | Turns used of the limit, the limit, pause or stop this run, and starting a run with a goal and a limit. "Not in this version yet" names what the engine doesn't report. |
 
 Text an agent wrote is shown as a quotation with its author's name. It is never rendered as a control or a link.
 
-### The data contract
+### How it is put together
 
-The whole page reads one object, `TeamPageData` in `web/src/team-contract.ts`. It is built from the record shapes in `src/api-types.ts` and from what the board already returns. The file has types only, so the engine can import it.
-
-`web/src/team-source.ts` is the only module between the page and the engine. It expects these owner routes, none of which exists yet:
-
-| Route | Purpose |
+| File | What it does |
 |---|---|
-| `GET /api/v1/team/projects?project=<id>` | The page's data. The project is a query parameter because a project id is a folder path. |
-| `POST /api/v1/team/pause` | Pause or resume everything. |
-| `POST /api/v1/team/runs` | Start a run, pause, resume or stop one, or change its turn limit. |
-| `POST /api/v1/team/leader` | Choose the project's leader. |
-| `POST /api/v1/team/plans` | Approve or decline a plan at a stated revision. |
-| `POST /api/v1/team/tasks` | Approve a task as it now stands, after it changed. |
-| `POST /api/v1/team/wakes` | Dismiss an uncertain wake-up. |
+| `web/src/team-source.ts` | The only module between the page and the engine. It reads the routes and sends each change. A 404 from the runs route means this engine has no Team, and the page says so. |
+| `web/src/team-contract.ts` | The shapes of what the routes answer and take, and `TeamPageData`, the one object the page draws. Types only. |
+| `web/src/team-compose.ts` | `composeTeam` joins the routes' answers with the board, the sessions and the workstreams the workbench already has. It is one pure function. What the engine doesn't report becomes `null`, never an empty list. |
+| `web/src/team-view.ts` | The words and the rules of the page: states, needs, notices, and what choosing a leader sends. |
+| `web/src/TeamPage.tsx`, `TeamPlan.tsx`, `TeamSetting.tsx` | The page, the plan card with its editor, and the setting's control in Project details. |
 
-When the data route answers 404, the page shows "Team isn't in this engine yet". When an action's route answers 404, its control is disabled and gives that reason.
+Choosing a leader is a designation, so it uses the designations route with the role the board names in `teamRoles` for the project. A run follows when its own leader is replaced. A run that has no leader is given the new one with `set-leader`, a second request.
+
+An edit of a plan is kept in the page until it is saved or discarded, also while the page reads its data again. Saving names the revision it began from, so it can't replace a revision the owner hasn't seen.
+
+### What it doesn't show yet
+
+These parts of `TeamPageData` are `null` until the engine reports them. The page then says "This version offers no task by itself" and "This version starts no turn by itself", and shows no placeholder.
+
+| Field | Filled by |
+|---|---|
+| `taskStates` | M5: whether a run's task is reserved, offered or stalled. Until then a task shows its board state, and the owner assigns ready tasks in Plan. |
+| `wakes`, `turns` | M6: wake-ups that wait or are uncertain, and turns that didn't finish. |
+| `billingHeld` | M6: agents whose wake-ups billing would refuse. |
+
+When a milestone adds one, `composeTeam` fills the field and the matching sentence goes away by itself.
+
+The engine keeps no history of a run's leader changes or pauses, so the conversation shows only the pause that stands now. An open run without a leader doesn't say which workstream it was led for.
 
 ### Sample data
 
-`?team-sample=<state>` in the address shows invented data in place of the engine's. The states are `run`, `no-run`, `no-leader`, `leader-closed`, `reappoint`, `subscription-only`, `paused`, `paused-all`, `limit`, `nothing` and `ended`. The page marks itself as sample data, and a control pressed there sends nothing. The sample module is loaded only when the switch is present, so a normal run never loads it.
+`?team-sample=<state>` in the address shows invented data, for screenshots of what no engine reports yet. The states are `run`, `no-run`, `no-leader`, `leader-closed`, `reappoint`, `subscription-only`, `paused`, `paused-all`, `limit`, `nothing` and `ended`. The page is then titled "Sample project", carries a "Made-up data" badge and a border, and says nothing on it is real. A control pressed there sends nothing. The sample module is loaded only when the switch is present, and it shows nothing where Team is off.
 
 ### Checking it
 
-`node experiments/team-page/capture.mjs --out <folder>` starts a private engine on an in-memory ledger with one made-up project, and opens the built page in a hidden window. It checks that the Team control is absent while Team is off, that Team isn't the view a project opens on, that no sample data shows without the switch, that nothing is wider than the page, and that Tab, the arrow keys, Enter and Escape work. It saves every state in light and dark at 1440, 1024 and 390 pixels. Run `npm run build:web` first.
+`test/team-requests.test.ts` runs the page's modules against a real server on a private in-memory ledger, and checks each request the page sends. `test/team-page-render.test.ts` checks the plan card and the setting as rendered.
+
+`node experiments/team-page/capture.mjs --out <folder>` opens the built page in a hidden window on the same private engine. It presses the owner's part of a whole run in the page, checks that nothing is wider than the page, and that Tab, the arrow keys, Enter and Escape work. It saves each state in light and dark at 1440, 1024 and 390 pixels. With `--against <dist>`, a build of the page from another commit, it also checks that a project with Team off looks the same in both, pixel for pixel. Run `npm run build:web` first.
 
 ### Not built
 
-- The real routes. Every control is wired to the routes above and none has been tried against an engine.
 - Writing to the leader on the page. A button opens the leader's own conversation.
-- Editing a plan before approving it. The card has Approve and Decline.
 - Answering a permission request on the page. The card points to the session's conversation.
-- A control for the `team` setting in Project details.
+- Designating a leader for one workstream. That is done in the workstream's details; the page can then give such a leader its run.

@@ -144,7 +144,7 @@ function Decision({ data, send, control, outcome, card, startEdit }: Shared & { 
         </CardSection>
       )}
       {card.notes.map((n) => (
-        <FieldMessage key={n.code + (n.key ?? "")} tone="info">
+        <FieldMessage key={n.code + (n.key ?? "")} tone="warning">
           {n.message}
         </FieldMessage>
       ))}
