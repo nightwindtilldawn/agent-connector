@@ -72,11 +72,12 @@ test("the composed engine: a plan's tasks are offered, assessed from real logs a
     instance: WORKBENCH_INSTANCE,
   });
   await once(server, "listening");
-  const turns = watchTurns(parts, dataDir);
+  const turns = watchTurns(parts);
   t.after(async () => {
     server.closeAllConnections();
     await new Promise<void>((done) => server.close(() => done()));
     await turns.turnChanges.settled();
+    await parts.teamBaselines.settled();
     parts.db.close();
     rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
@@ -101,6 +102,7 @@ test("the composed engine: a plan's tasks are offered, assessed from real logs a
   const settled = async () => {
     await parts.workClaims.teamSettled();
     await turns.turnChanges.settled();
+    await parts.teamBaselines.settled();
     await parts.workClaims.teamSettled();
   };
   let calls = 0;
@@ -127,6 +129,9 @@ test("the composed engine: a plan's tasks are offered, assessed from real logs a
     appendFileSync(join(logs, `${id}.jsonl`), `${JSON.stringify({ session: id, at: last, phase })}\n`);
   };
   const begin = async (session: string) => {
+    // As a message handed over to it does first.
+    assert.equal(await parts.teamBaselines.baselineFor(session, project), true);
+    last = Date.now() + 1;
     log(session, "start");
     parts.engine.poll();
     await turns.turnChanges.settled();

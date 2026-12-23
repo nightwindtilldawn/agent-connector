@@ -261,6 +261,13 @@ export class Integrations {
   private readonly views = new WeakMap<AgentIntegration, AgentIntegration>();
   private readonly guarded = new WeakMap<SessionSource, SessionSource>();
 
+  /**
+   * What everything handed over to a session waits for first: an agent's message, a wake-up, the owner's reply. It is
+   * asked after every other wait of the billing guard and right before the last look, and answers undefined, at once,
+   * where there is nothing to wait for. Set by the engine's wiring (src/compose.ts) for Team; it never refuses.
+   */
+  beforeHandoff?: (agent: string, sessionId: string) => Promise<unknown> | undefined;
+
   private readonly billing?: Billing;
   constructor(options: { ownerOf?: OwnerLookup; billing?: Billing } = {}) {
     this.billing = options.billing;
@@ -270,7 +277,7 @@ export class Integrations {
   register(integration: AgentIntegration): this {
     if (!validIntegrationId(integration.id)) throw new Error("Invalid integration id.");
     if (this.byId.has(integration.id)) throw new Error(`Integration ${integration.id} is registered twice.`);
-    this.byId.set(integration.id, this.billing?.guard(integration) ?? integration);
+    this.byId.set(integration.id, this.billing?.guard(integration, (session) => this.beforeHandoff?.(integration.id, session)) ?? integration);
     return this;
   }
 

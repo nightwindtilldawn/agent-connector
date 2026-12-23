@@ -9,7 +9,7 @@ import { mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
-import { type NeedsOwnerReason, PLAN_SCHEMA, type PlanProposal, type PlanTask, type TeamTaskView } from "../src/api-types.ts";
+import { type NeedsOwnerReason, PLAN_SCHEMA, type PlanProposal, type PlanTask, type TeamFinding, type TeamTaskView } from "../src/api-types.ts";
 import { type Db, openDb, tidyLedger } from "../src/db.ts";
 import { AgentAccess } from "../src/messaging/access.ts";
 import type { AgentSessionPrincipal, TrustLevel } from "../src/messaging/principal.ts";
@@ -281,11 +281,20 @@ function setup(opts: { db?: Db; team?: boolean } = {}) {
             .run(session, from, to, status, JSON.stringify(list)).lastInsertRowid,
         );
       }
-      return Number(
+      const id = Number(
         db
           .prepare("INSERT INTO turn_records(session, started_at, ended_at, ended, closed_by, changes, changes_id) VALUES (?, ?, ?, ?, ?, ?, ?)")
           .run(session, from, to, to === null ? null : "finished", to === null ? null : "log", to === null ? "pending" : "recorded", changes).lastInsertRowid,
       );
+      s.check(id, to === null ? "under-way" : "complete");
+      return id;
+    },
+    /** What a look at the turn's folder from before it found beside its measurement (src/team-baselines.ts). */
+    check(turn: number, state: "under-way" | "complete" | "failed" = "complete", files: TeamFinding["files"] = []) {
+      if (claims.settings(P).team === "off") return; // nothing looks at a folder then
+      db.prepare("INSERT OR IGNORE INTO team_turn_checks(turn, state) VALUES (?, 'under-way')").run(turn);
+      if (state !== "under-way")
+        db.prepare("UPDATE team_turn_checks SET state = ?, files = ? WHERE turn = ?").run(state, state === "complete" ? JSON.stringify(files) : null, turn);
     },
     /** A turn recorded as open ends, measured, with these files. */
     close(id: number, at: number, files: string[] = []) {
@@ -298,6 +307,7 @@ function setup(opts: { db?: Db; team?: boolean } = {}) {
         changes,
         id,
       );
+      if (rows("SELECT state FROM team_turn_checks WHERE turn = ?", id)[0]?.state === "under-way") s.check(id);
     },
     /** The worker's completion proposal with a report that meets every criterion, inside a measured turn of its own. */
     async propose(session: string, id: string, claim: string, files: Array<string | { path: string; status?: string }> = ["src/importer.ts"], measured = true) {
@@ -932,6 +942,10 @@ test("a completion waits for a turn that is open or not yet measured, and is tri
   s.db.prepare("UPDATE turn_records SET changes = 'recorded', changes_id = ? WHERE id = ?").run(id, turn);
   s.claims.turnsChanged();
   await s.claims.teamSettled();
+  assert.deepEqual([s.ws.task(ids.a)!.status, s.marks(ids.a)], ["open", []], "measured, but its folder is still compared with the look before it");
+  s.check(turn);
+  s.claims.turnsChanged();
+  await s.claims.teamSettled();
   assert.equal(s.ws.task(ids.a)!.status, "done");
   s.db.close();
 });
@@ -947,12 +961,40 @@ test("a turn that changed what the owner always decides, or that can't be assess
     ["a shared folder", (s) => s.turn(W1, s.clock(), s.clock(), [{ path: "src/a.ts", attributed: false }], "shared"), "unassessed", "shared-folder"],
     [
       "no measurement",
-      (s) =>
-        s.db
+      (s) => {
+        const turn = s.db
           .prepare("INSERT INTO turn_records(session, started_at, ended_at, ended, closed_by, changes) VALUES (?, ?, ?, 'interrupted', 'next-start', 'none')")
-          .run(W1, s.clock(), s.clock()),
+          .run(W1, s.clock(), s.clock()).lastInsertRowid;
+        s.check(Number(turn));
+      },
       "unassessed",
       "not-measured",
+    ],
+    [
+      "no look at its folder before it",
+      (s) => s.db.prepare("DELETE FROM team_turn_checks WHERE turn = ?").run(s.turn(W1, s.clock(), s.clock())),
+      "unassessed",
+      "no-baseline",
+    ],
+    [
+      "a folder that couldn't be compared with the look before it",
+      (s) => {
+        const turn = s.turn(W1, s.clock(), null);
+        s.check(turn, "failed");
+        s.close(turn, s.clock());
+      },
+      "unassessed",
+      "not-measured",
+    ],
+    [
+      "a deletion only that comparison saw",
+      (s) => {
+        const turn = s.turn(W1, s.clock(), null);
+        s.check(turn, "complete", [{ path: "notes.txt", status: "D", concern: "deleted" }]);
+        s.close(turn, s.clock());
+      },
+      "sensitive-change",
+      "files",
     ],
     ["no turn at all", () => undefined, "unassessed", "no-turns"],
   ];
@@ -1653,9 +1695,9 @@ test("one holder's unread log stops a completion, whichever of a task's holders 
 
 test("records of a claim on a run's unfinished task are kept past 30 days, so a sensitive change made at its start is still found at its end", async () => {
   const s = setup();
-  const { run, ids } = await s.begin([task("a"), task("b", { agent: W2 })]);
-  // Sessions the run has nothing to do with, and this one's turns outside its claim, go as they always did.
+  // Sessions the run has nothing to do with, and this one's turns from before its offer, go as they always did.
   const earlier = s.turn(W1, s.clock() - 2 * DAY, s.clock() - 2 * DAY + 5, ["src/earlier.ts"]);
+  const { run, ids } = await s.begin([task("a"), task("b", { agent: W2 })]);
   const claim = await s.accept(W1, ids.a);
   const billing = s.turn(W1, s.clock(), s.clock(), ["src/billing.ts"]);
   const other = s.turn(OUT, s.clock(), s.clock(), ["src/other.ts"]);
@@ -2018,9 +2060,9 @@ test("a measurement of another turn is no measurement of this one, and a noted l
   await s.claims.teamSettled();
   assert.deepEqual([s.ws.task(ids.a)!.status, s.view(run, ids.a).found.map((f) => f.why)], ["open", ["not-measured"]]);
   s.db.prepare("DELETE FROM turn_records WHERE session = ?").run(W1);
-  assert.equal(s.rows("SELECT count(*) AS n FROM team_claim_gaps WHERE claim = ?", claim)[0].n, 1);
-  assert.throws(() => s.db.prepare("DELETE FROM team_claim_gaps").run(), /stays noted/);
-  assert.throws(() => s.db.prepare("UPDATE team_claim_gaps SET claim = 'x'").run(), /stays noted/);
+  assert.equal(s.rows("SELECT count(*) AS n FROM team_hold_gaps WHERE hold = ?", claim)[0].n, 1);
+  assert.throws(() => s.db.prepare("DELETE FROM team_hold_gaps").run(), /stays noted/);
+  assert.throws(() => s.db.prepare("UPDATE team_hold_gaps SET hold = 'x'").run(), /stays noted/);
   s.db.close();
 });
 
@@ -2128,6 +2170,7 @@ function recorderOf(s: ReturnType<typeof setup>, session: string) {
         .prepare("INSERT INTO turn_changes(session, turn_at, end_at, status, files) VALUES (?, ?, ?, 'complete', ?)")
         .run(session, ended.startedAt, ended.endedAt, list).lastInsertRowid;
       s.db.prepare("UPDATE turn_records SET changes = 'recorded', changes_id = ? WHERE session = ? AND started_at = ?").run(id, session, ended.startedAt);
+      s.check(s.rows("SELECT id FROM turn_records WHERE changes_id = ?", Number(id))[0].id);
       return true;
     },
   };
@@ -2182,15 +2225,15 @@ test("a claim that ends at an earlier time than its session's log was read was l
   s.db.close();
 });
 
-test("a clock that only goes on notes nothing, and one set back after the run ended or with nobody holding a task of it neither", async () => {
+test("a clock that only goes on notes nothing, and one set back after the run ended or before anybody was offered a task of it neither", async () => {
   const s = setup();
-  const { ids } = await s.begin([task("a")]);
   const log = recorderOf(s, W1);
-  const noted = () => Number(s.rows("SELECT count(*) AS n FROM team_claim_gaps")[0].n);
+  const noted = () => Number(s.rows("SELECT count(*) AS n FROM team_hold_gaps")[0].n);
   log.turn(60_000);
   s.pass(-30_000);
   log.read();
   s.pass(60_000);
+  const { ids } = await s.begin([task("a")]);
   const claim = await s.accept(W1, ids.a);
   for (let i = 0; i < 3; i++) log.turn(60_000);
   assert.equal(noted(), 0);
@@ -2269,10 +2312,11 @@ test("a turn is a claim's by the order it was recorded in, where its times say i
   assert.deepEqual([e.ws.task(two.ids.a)!.status, e.view(two.run, two.ids.a).found.map((f) => f.files[0]?.path)], ["open", ["src/billing.ts"]]);
   e.db.close();
 
-  // And a turn recorded and over before the claim was made isn't the claim's.
+  // And a turn recorded and over before the task was offered isn't one of its own.
   const o = setup();
-  const three = await o.begin([task("a")]);
   o.turn(W1, o.clock(), o.clock(), ["src/billing.ts"]);
+  o.pass(1000);
+  const three = await o.begin([task("a")]);
   await o.review(REV, await o.propose(W1, three.ids.a, await o.accept(W1, three.ids.a)));
   assert.equal(o.ws.task(three.ids.a)!.status, "done");
   o.db.close();
@@ -2291,8 +2335,14 @@ test("a record removed from under a claim is noted, and housekeeping keeps one, 
   assert.equal(s.rows("SELECT count(*) AS n FROM turn_changes")[0].n, 1);
   s.db.prepare("DELETE FROM turn_records WHERE id = ?").run(odd);
   assert.deepEqual(
-    s.rows("SELECT claim, turn FROM team_claim_gaps").map((r) => ({ ...r })),
-    [{ claim, turn: odd }],
+    s
+      .rows("SELECT kind, turn FROM team_hold_gaps JOIN team_holds USING (hold) WHERE hold = ? OR kind = 'offer' ORDER BY kind", claim)
+      .map((r) => [r.kind, r.turn]),
+    [
+      ["claim", odd],
+      ["offer", odd],
+    ],
+    "it was recorded in the claim's time, and by its times it ran while the task was offered",
   );
   s.db.close();
 });
@@ -2411,6 +2461,95 @@ test("the plan's card doesn't hold a worker's waiting requests against it: accep
   await s.claims.teamSettled();
   assert.ok(await s.accept(W1, planTaskId(run, "a")));
   s.db.close();
+});
+
+test("a session that was offered the task and changed something needs the owner, whether it took the task later, another did, or nobody told it to", async () => {
+  const deleted = [{ path: "docs/notes.md", status: "D" }];
+  // Woken for the offer, it deletes a file and ends its turn without a word. Woken again, it takes the task.
+  const s = setup();
+  const { run, ids } = await s.begin([task("a")]);
+  s.turn(W1, s.clock(), s.clock(), deleted);
+  await s.review(REV, await s.propose(W1, ids.a, await s.accept(W1, ids.a)));
+  assert.deepEqual([s.ws.task(ids.a)!.status, s.marks(ids.a)], ["open", ["sensitive-change"]]);
+  assert.deepEqual(
+    s.view(run, ids.a).found.map((f) => [f.why, f.session, f.files.map((x) => x.path)]),
+    [["files", W1, ["docs/notes.md"]]],
+  );
+  s.db.close();
+
+  // It never takes it: the owner names another session, which does the work. What the first one's log says is needed too.
+  const t = setup();
+  const other = await t.begin([task("a")]);
+  t.turn(W1, t.clock(), t.clock(), deleted);
+  await t.claims.readWaiting([W2]);
+  t.runs.setAgent(other.ids.a, W2);
+  await t.claims.teamSettled();
+  assert.equal(t.pendingOffer(other.ids.a).session, W2);
+  await t.review(REV, await t.propose(W2, other.ids.a, await t.accept(W2, other.ids.a)));
+  assert.deepEqual([t.ws.task(other.ids.a)!.status, t.marks(other.ids.a)], ["open", ["sensitive-change"]]);
+  assert.equal(t.view(other.run, other.ids.a).found[0].session, W1);
+  t.db.close();
+
+  // Not its turns from before the offer or after it, and none at all is needed of a session that never took the task.
+  const u = setup();
+  u.turn(W1, u.clock(), u.clock(), deleted);
+  u.pass(1000);
+  const last = await u.begin([task("a")]);
+  await u.claims.readWaiting([W2]);
+  u.runs.setAgent(last.ids.a, W2);
+  await u.claims.teamSettled();
+  u.pass(1000);
+  u.turn(W1, u.clock(), u.clock(), deleted);
+  u.unread.add(W1);
+  await u.review(REV, await u.propose(W2, last.ids.a, await u.accept(W2, last.ids.a)));
+  assert.deepEqual([u.ws.task(last.ids.a)!.status, u.marks(last.ids.a)], ["open", []], "but its log is read to its end first, as every other's");
+  u.unread.clear();
+  u.claims.sweep();
+  await u.claims.teamSettled();
+  assert.deepEqual([u.ws.task(last.ids.a)!.status, u.marks(last.ids.a)], ["done", []]);
+  u.db.close();
+});
+
+test("what a session changed while a task was offered to it is kept past 30 days too, and a record removed or a clock set back meanwhile is noted", async () => {
+  const s = setup();
+  const { run, ids } = await s.begin([task("a")]);
+  const offered = s.turn(W1, s.clock(), s.clock(), [{ path: "docs/notes.md", status: "D" }]);
+  const removed = s.turn(W1, s.clock(), s.clock());
+  await s.claims.readWaiting([W2]);
+  s.runs.setAgent(ids.a, W2);
+  await s.claims.teamSettled();
+  const claim = await s.accept(W2, ids.a);
+  s.turn(W2, s.clock(), s.clock());
+  await s.holding(W2, claim, 32);
+  tidyLedger(s.db, s.clock());
+  assert.deepEqual(
+    s.rows("SELECT id FROM turn_records WHERE session = ? ORDER BY id", W1).map((r) => r.id),
+    [offered, removed],
+  );
+  s.db.prepare("DELETE FROM turn_records WHERE id = ?").run(removed);
+  await s.review(REV, await s.propose(W2, ids.a, claim));
+  assert.equal(s.ws.task(ids.a)!.status, "open");
+  assert.deepEqual(
+    s.view(run, ids.a).found.map((f) => [f.why, f.session]),
+    [
+      ["records-gone", W1],
+      ["files", W1],
+    ],
+  );
+  s.db.close();
+
+  const c = setup();
+  const back = await c.begin([task("a")]);
+  c.db.prepare("INSERT INTO turn_logs_read(session, at) VALUES (?, ?)").run(W1, c.clock() + 60_000);
+  await c.claims.readWaiting([W2]);
+  c.runs.setAgent(back.ids.a, W2);
+  await c.claims.teamSettled();
+  await c.review(REV, await c.propose(W2, back.ids.a, await c.accept(W2, back.ids.a)));
+  assert.deepEqual(
+    c.view(back.run, back.ids.a).found.map((f) => [f.why, f.session]),
+    [["clock-set-back", W1]],
+  );
+  c.db.close();
 });
 
 /** Numbers that look random and are the same on every run: a failure names its seed. */

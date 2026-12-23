@@ -39,6 +39,9 @@ export const SENSITIVE_PATHS: ReadonlyArray<{ concern: SensitiveConcern; pattern
   },
   { concern: "authorization", pattern: words("signers?", "polic(y|ies)", "principals?", "trust", "consent", "login", "sign-in", "codeowners", "npmrc", "env") },
   { concern: "authorization", pattern: /(^|[/.-])tokens?(?=[/.-])(?!.*\.css$)/ },
+  // Key files, by their usual names.
+  { concern: "authorization", pattern: /\.(pem|key|pfx|p12)$/ },
+  { concern: "authorization", pattern: /(^|\/)id-(rsa|dsa|ecdsa|ed25519)[^/]*$/ },
   // Releases: packaging, dependencies and their locks, installers, and the pipelines that build and publish.
   { concern: "release", pattern: words("releases?", "deploy(ment|ments)?", "publish(er|ing)?", "install(er|ers|ation)?", "dockerfile") },
   { concern: "release", pattern: /(^|\/)(package|package-lock|npm-shrinkwrap)\.json$/ },

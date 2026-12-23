@@ -1615,7 +1615,8 @@ export interface TeamRunTask {
  * (`changes-twice`: two counting verdicts in a row on one claim each asked for changes; `session` is the second's
  * reviewer). `files`: a turn changed files the owner
  * always decides (`concern` says why, `deleted` for a deletion). `not-measured`, `measured-late`: a turn's changes
- * weren't measured, or not from its start. `shared-folder`: files changed in a folder another session worked in, not
+ * weren't measured, or not from its start. `no-baseline`: nothing had looked at its folder before it began, so what
+ * changed before it was noticed can't be known. `shared-folder`: files changed in a folder another session worked in, not
  * attributed to the turn. `no-turns`: a session held the task and no turn of it is recorded. `records-gone`: a turn
  * recorded while a session held the task was removed since, so what it changed can't be known. `clock-set-back`: the
  * computer's clock went back while a session held it, so a turn of that time may have no record. `log-unread`: a
@@ -1623,7 +1624,17 @@ export interface TeamRunTask {
  */
 export interface TeamFinding {
   reason: "sensitive-change" | "unassessed" | "disagreement";
-  why: "files" | "not-measured" | "measured-late" | "shared-folder" | "no-turns" | "records-gone" | "clock-set-back" | "log-unread" | "changes-twice";
+  why:
+    | "files"
+    | "not-measured"
+    | "measured-late"
+    | "no-baseline"
+    | "shared-folder"
+    | "no-turns"
+    | "records-gone"
+    | "clock-set-back"
+    | "log-unread"
+    | "changes-twice";
   session: string | null;
   files: Array<{ path: string; status: string; concern: string | null }>;
 }

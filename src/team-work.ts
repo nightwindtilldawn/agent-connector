@@ -297,11 +297,22 @@ interface WorkRow {
 /** One thing the change assessment found. `key` names it for good: a turn's measured changes are final. */
 type Finding = TeamFinding & { key: string };
 
+/** One time a session had to do with a task: a claim it held, or an offer it was made (team_holds, migration 43). */
+interface Hold {
+  hold: string;
+  kind: "claim" | "offer";
+  task: string;
+  session: string;
+  began: number;
+  ended: number | null;
+}
+
 /** What a completion by the rule assessed, kept so a turn recorded afterwards can be told from one it read. */
 interface Completed {
   at: number;
   proposal: string;
-  claims: Array<{ session: string; from: number; to: number }>;
+  /** Each time a session held the task or had an offer of it. */
+  holds: Array<{ session: string; from: number; to: number }>;
   turns: number[];
 }
 
@@ -927,7 +938,7 @@ export class TeamWork {
 
   /** The sessions a task's change assessment covers: every one that ever held a claim on it. */
   covered(task: string): string[] {
-    return (this.db.prepare("SELECT DISTINCT session FROM work_claims WHERE task = ? ORDER BY session").all(task) as Array<{ session: string }>).map(
+    return (this.db.prepare("SELECT DISTINCT session FROM team_holds WHERE task = ? ORDER BY session").all(task) as Array<{ session: string }>).map(
       (r) => r.session,
     );
   }
@@ -953,8 +964,9 @@ export class TeamWork {
       ? JSON.stringify(
           this.db
             .prepare(
-              `SELECT session, max(id), sum(ended IS NULL), sum(changes = 'pending') FROM turn_records
-                WHERE session IN (SELECT value FROM json_each(?)) GROUP BY session ORDER BY session`,
+              `SELECT t.session, max(t.id), sum(t.ended IS NULL), sum(t.changes = 'pending'), sum(k.state = 'under-way')
+                 FROM turn_records t LEFT JOIN team_turn_checks k ON k.turn = t.id
+                WHERE t.session IN (SELECT value FROM json_each(?)) GROUP BY t.session ORDER BY t.session`,
             )
             .all(JSON.stringify(sessions)),
         )
@@ -1017,7 +1029,7 @@ export class TeamWork {
     const w = this.work(t);
     // A task the rule completed before, that the owner reopened: this assessment covers every claim there has been, so
     // it replaces what the earlier completion assessed.
-    const completed: Completed = { at, proposal: p.id, claims: found.claims, turns: found.turns };
+    const completed: Completed = { at, proposal: p.id, holds: found.holds, turns: found.turns };
     this.keep({ ...w, listed: null, listed_at: null, last: "completed", completed: JSON.stringify(completed), late: null }, at);
     this.host.confirm(p.id, evidence, TEAM_RULE, "team-rule", at);
     return { state: "completed", task: t.task };
@@ -1077,22 +1089,24 @@ export class TeamWork {
   }
 
   /**
-   * The change assessment of a task: every claim there has been on it, and for each every turn of its session that is
-   * the claim's by its times or by the order it was recorded in (turnsOf). A session's history is current only if this step's own look found its log read to its end (`looked`).
+   * The change assessment of a task: every claim there has been on it and every offer of it to a session, taken or not,
+   * and for each every turn of its session that is its own by its times or by the order it was recorded in (turnsOf).
+   * So a session that was offered the task, changed something and never took it counts too. A session's history is current only if this step's own look found its log read to its end (`looked`).
    *
    * `wait`: something isn't there yet (a log not read to its end, a turn still open, a measurement under way).
-   * `findings`: what needs the owner. `unassessed`: a turn's changes weren't or can't be measured in full, a record of
-   * the claim's time was removed since, the clock went back while it was live, or it has no recorded turn at all
+   * `findings`: what needs the owner. `unassessed`: a turn's changes weren't or can't be measured in full, also from
+   * the last look at its folder before it to its beginning (src/team-baselines.ts), a record of
+   * that time was removed since, the clock went back during it, or it has no recorded turn at all
    * though its session's log is read through. `sensitive-change`: a turn changed a file the owner always decides
    * (src/team-sensitive.ts), or deleted one. Each turn's measured changes are final, so a finding is named by its turn.
    */
-  private turnsOf(claim: string) {
+  private turnsOf(hold: string) {
     return this.db
       .prepare(
         `SELECT t.id, t.started_at AS startedAt, t.ended_at AS endedAt, t.ended, t.changes, t.changes_id AS changesId
-           FROM team_claim_turns v JOIN turn_records t ON t.id = v.turn WHERE v.claim = ? ORDER BY t.id`,
+           FROM team_hold_turns v JOIN turn_records t ON t.id = v.turn WHERE v.hold = ? ORDER BY t.id`,
       )
-      .all(claim) as unknown as Array<{
+      .all(hold) as unknown as Array<{
       id: number;
       startedAt: number;
       endedAt: number | null;
@@ -1106,44 +1120,51 @@ export class TeamWork {
     task: string,
     looked: Looked,
     at: number,
-  ): { wait: string | null; unread: string[]; findings: Finding[]; claims: Completed["claims"]; turns: number[] } {
-    const claims = this.db.prepare("SELECT * FROM work_claims WHERE task = ? ORDER BY acquired_at, rowid").all(task) as unknown as ClaimRow[];
+  ): { wait: string | null; unread: string[]; findings: Finding[]; holds: Completed["holds"]; turns: number[] } {
+    const holds = this.db.prepare("SELECT * FROM team_holds WHERE task = ? ORDER BY began, hold").all(task) as unknown as Hold[];
     let wait: string | null = null;
     const unread: string[] = [];
     const findings = new Map<string, Finding>();
     const turns = new Set<number>();
-    const windows: Completed["claims"] = [];
+    const windows: Completed["holds"] = [];
     const find = (key: string, reason: Finding["reason"], why: Finding["why"], session: string, files: Finding["files"] = []) => {
       if (!findings.has(key)) findings.set(key, { key, reason, why, session, files });
     };
-    for (const c of claims) {
-      const to = Number(c.ended_at ?? at);
-      windows.push({ session: c.session, from: Number(c.acquired_at), to });
+    for (const c of holds) {
+      windows.push({ session: c.session, from: Number(c.began), to: Number(c.ended ?? at) });
       const current = looked.read.has(c.session);
       if (!current) {
         wait ??= "history";
         unread.push(c.session);
       }
-      const gaps = (this.db.prepare("SELECT turn FROM team_claim_gaps WHERE claim = ?").all(c.id) as Array<{ turn: number }>).map((g) => Number(g.turn));
+      const gaps = (this.db.prepare("SELECT turn FROM team_hold_gaps WHERE hold = ?").all(c.hold) as Array<{ turn: number }>).map((g) => Number(g.turn));
       // Named with how many there are: one more, after the owner accepted these, is another thing to accept.
       const gone = gaps.filter((turn) => turn > 0).length;
-      if (gone) find(`gone:${c.id}:${gone}`, "unassessed", "records-gone", c.session);
+      if (gone) find(`gone:${c.hold}:${gone}`, "unassessed", "records-gone", c.session);
       const back = gaps.length - gone;
-      if (back) find(`clock:${c.id}:${back}`, "unassessed", "clock-set-back", c.session);
-      const during = this.turnsOf(c.id);
+      if (back) find(`clock:${c.hold}:${back}`, "unassessed", "clock-set-back", c.session);
+      const during = this.turnsOf(c.hold);
       // No turn recorded for the time a session held the task: once its log is read through, that is a holder the
-      // engine can say nothing about.
-      if (!during.length && current) find(`claim:${c.id}`, "unassessed", "no-turns", c.session);
+      // engine can say nothing about. A session that was only offered it needs none.
+      if (!during.length && current && c.kind === "claim") find(`claim:${c.hold}`, "unassessed", "no-turns", c.session);
       for (const turn of during) {
         if (turn.ended === null) {
           wait ??= "turn-open";
           continue;
         }
-        if (turn.changes === "pending") {
+        const check = this.db.prepare("SELECT state, files FROM team_turn_checks WHERE turn = ?").get(turn.id) as
+          | { state: string; files: string | null }
+          | undefined;
+        if (turn.changes === "pending" || check?.state === "under-way") {
           wait ??= "changes-pending";
           continue;
         }
         turns.add(turn.id);
+        // What its own measurement can't show: changes from before it was noticed, and files the snapshots leave out
+        // (src/team-baselines.ts). A turn nobody could compare with the time before it isn't one that changed nothing.
+        const beside = check?.state === "complete" ? parsed<TeamFinding["files"] | null>(check.files, null) : null;
+        if (!check) find(`baseline:${turn.id}`, "unassessed", "no-baseline", c.session);
+        else if (!Array.isArray(beside)) find(`check:${turn.id}`, "unassessed", "not-measured", c.session);
         const measured =
           turn.changesId === null
             ? undefined
@@ -1151,8 +1172,13 @@ export class TeamWork {
                 .prepare("SELECT status, files FROM turn_changes WHERE id = ? AND session = ? AND turn_at = ? AND end_at = ?")
                 .get(turn.changesId, c.session, turn.startedAt, turn.endedAt) as { status: string; files: string } | undefined);
         const list = measured && parsed<Array<{ path: string; old?: string; status: string; attributed?: boolean }> | null>(measured.files, null);
+        const sensitive = new Map((Array.isArray(beside) ? beside : []).map((f) => [`${f.status} ${f.path}`, f]));
+        const decided = () => {
+          if (sensitive.size) find(`sensitive:${turn.id}`, "sensitive-change", "files", c.session, [...sensitive.values()].slice(0, FILES_SHOWN));
+        };
         if (!measured || !Array.isArray(list)) {
           find(`unmeasured:${turn.id}`, "unassessed", "not-measured", c.session);
+          decided();
           continue;
         }
         // Measured in full only by a status that says so: any but these two, known to this engine or not, isn't.
@@ -1168,18 +1194,14 @@ export class TeamWork {
             c.session,
             others.slice(0, FILES_SHOWN).map((f) => ({ path: f.path, status: f.status, concern: null })),
           );
-        const sensitive = list
-          .filter(own)
-          .map((f) => ({
-            path: f.path,
-            status: f.status,
-            concern: f.status === "D" ? "deleted" : (sensitiveConcern(f.path) ?? (f.old ? sensitiveConcern(f.old) : null)),
-          }))
-          .filter((f) => f.concern !== null);
-        if (sensitive.length) find(`sensitive:${turn.id}`, "sensitive-change", "files", c.session, sensitive.slice(0, FILES_SHOWN));
+        for (const f of list.filter(own)) {
+          const concern = f.status === "D" ? "deleted" : (sensitiveConcern(f.path) ?? (f.old ? sensitiveConcern(f.old) : null));
+          if (concern) sensitive.set(`${f.status} ${f.path}`, { path: f.path, status: f.status, concern });
+        }
+        decided();
       }
     }
-    return { wait, unread, findings: [...findings.values()], claims: windows, turns: [...turns] };
+    return { wait, unread, findings: [...findings.values()], holds: windows, turns: [...turns] };
   }
 
   // ---- housekeeping ----
@@ -1230,7 +1252,7 @@ export class TeamWork {
       if (!done) continue;
       const known = parsed<Late[]>(w.late, []);
       const late: Late[] = [];
-      for (const c of done.claims)
+      for (const c of done.holds)
         for (const turn of turnsBetween(this.db, c.session, c.from, Math.min(c.to, done.at)))
           if (turn.startedAt < done.at && !done.turns.includes(turn.id) && ![...known, ...late].some((l) => l.turn === turn.id))
             late.push({ session: c.session, turn: turn.id, startedAt: turn.startedAt });

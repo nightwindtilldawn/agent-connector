@@ -7,8 +7,9 @@ import { Engine } from "./engine.ts";
 import { sameGrokConversation } from "./grok-recovery.ts";
 import { Registry } from "./registry/registry.ts";
 import { recordedToolStartup, seedAgents, toolStartupFeed } from "./registry/feed.ts";
-import { followTurns, TurnRecords } from "./turn-records.ts";
+import { followTurns, type TurnMeasurer, TurnRecords } from "./turn-records.ts";
 import { TurnChanges } from "./turn-changes.ts";
+import { WorkspaceSnapshots } from "./workspace-snapshots.ts";
 import { isUnavailable, toolAllowed, type AgentIntegration, type Integrations } from "./messaging/integration.ts";
 import { listedTools, offeredTool } from "./messaging/agent-api.ts";
 import { Readiness, readinessOf, readinessView, type ReadinessDeps, type ReadinessSubject } from "./messaging/readiness.ts";
@@ -23,6 +24,7 @@ import { AgentTools, PROJECT_MEMORY_TOOLS, whoamiTool, type AgentTool, type Tool
 import { getRepliesTool, listSessionsTool, sendMessageTool } from "./messaging/messaging-tools.ts";
 import { publishPlanTool } from "./plan-reports.ts";
 import { Contact } from "./messaging/contact.ts";
+import { TeamBaselines } from "./team-baselines.ts";
 import { TeamPlans } from "./team-plans.ts";
 import { TeamRuns } from "./team-runs.ts";
 import type { TurnLogs } from "./team-work.ts";
@@ -79,6 +81,31 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
     approved: (task) => workClaims.taskApproved(task),
     onChange: () => engine.emit("change"),
   });
+  // One store of folder snapshots for the turns' own measurements and for Team's looks before and after them.
+  const snapshots = new WorkspaceSnapshots(dataDir);
+  const anyTeam = db.prepare("SELECT 1 FROM work_project_settings WHERE team <> 'off' LIMIT 1");
+  const teamBaselines = new TeamBaselines(db, {
+    snapshots,
+    teamOn: (folder) => {
+      // With Team off everywhere, no folder is even placed.
+      if (!anyTeam.get()) return false;
+      const project = projects.contactPlacement(folder)?.project?.id;
+      return project !== undefined && workClaims.settings(project).team !== "off";
+    },
+    onChange: () => engine.emit("change"),
+  });
+  // Everything handed over to a session in a project with Team on waits for a look at its folder. The folder is the
+  // one its source gives now, or the one its records carry.
+  const folderOf = db.prepare("SELECT cwd FROM sessions WHERE key = ?");
+  integrations.beforeHandoff = (agent, sessionId) => {
+    const key = `${agent}:${sessionId}`;
+    try {
+      const now = integrations.get(agent)?.sessions?.folderNow?.(sessionId);
+      return teamBaselines.beforeHandoff(key, now ?? (folderOf.get(key) as { cwd: string | null } | undefined)?.cwd);
+    } catch {
+      return undefined;
+    }
+  };
   const messenger = new Messenger(db, integrations, {
     projects,
     access,
@@ -300,6 +327,8 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
     teamRuns,
     teamPlans,
     turnLogs,
+    snapshots,
+    teamBaselines,
     workGuidelines,
     sessionMemory,
     workstreams,
@@ -320,10 +349,15 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
  *
  * Call it before the first read of the logs. `reconcile` is the pass for turns whose process is gone.
  */
-export function watchTurns(
-  { db, engine, integrations, turnLogs, workClaims }: Pick<EngineParts, "db" | "engine" | "integrations" | "turnLogs" | "workClaims">,
-  dataDir: string,
-) {
+export function watchTurns({
+  db,
+  engine,
+  integrations,
+  turnLogs,
+  workClaims,
+  snapshots,
+  teamBaselines,
+}: Pick<EngineParts, "db" | "engine" | "integrations" | "turnLogs" | "workClaims" | "snapshots" | "teamBaselines">) {
   const turnRecords = new TurnRecords(db, {
     evidence(session) {
       const split = session.indexOf(":");
@@ -331,8 +365,23 @@ export function watchTurns(
     },
     report: (error) => logOnce("turns:record", "[turns] couldn't record a turn mark: kept, and tried again", error),
   });
-  const turnChanges = new TurnChanges(db, engine, dataDir);
-  const reconcile = followTurns(engine, turnRecords, turnChanges, (error) =>
+  const turnChanges = new TurnChanges(db, engine, snapshots);
+  // Each turn is told to both. The second never throws, so a mark is given again only for the first.
+  const both: TurnMeasurer = {
+    onTurn(e, taken) {
+      turnChanges.onTurn(e, taken);
+      teamBaselines.onTurn(e, taken);
+    },
+    end(session, turnAt, endAt, record) {
+      turnChanges.end(session, turnAt, endAt, record);
+      teamBaselines.end(session, turnAt, endAt, record);
+    },
+    settle() {
+      turnChanges.settle();
+      teamBaselines.settle();
+    },
+  };
+  const reconcile = followTurns(engine, turnRecords, both, (error) =>
     logOnce("turns:measure", "[changes] couldn't take a turn mark: it is given again", error),
   );
   turnLogs.now = {

@@ -22,12 +22,16 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   (`src/team-work.ts`, migration 43). A task that names a session is reserved for it. The engine offers
   it once, when it is Ready and the session has room, and `claim_task` accepts with no card. Only the
   reviewer the plan names can take its proposals. After an approving review the engine reads the log of
-  every session that held the task, and completes the task when each turn is accounted for. A task goes
+  every session that held the task or was offered it, and completes the task when each turn is accounted for. A task goes
   to the owner instead when a turn deleted a file, changed one that concerns migrations, billing,
   authorization or releases, or can't be assessed, and when a review asks for changes twice in a row.
   Each condition is proved in the step that completes: a log counts as read only by that step's own look,
-  records of an unfinished task's claims are kept past 30 days, and one that is gone sends the task to the
-  owner, as does a computer clock set back during a claim. The board, the activity list and `list_tasks` say when the project's rule completed a task, not the
+  records of an unfinished task's claims and offers are kept past 30 days, and one that is gone sends the
+  task to the owner, as does a computer clock set back meanwhile. In a project with Team on, the engine also
+  looks at a session's folder right before a message is handed over to it and at each turn's start and end
+  (`src/team-baselines.ts`), so a file deleted before a turn was noticed is found, and so is a change to a
+  secret the snapshots leave out, by its size and time alone. A turn with no such look before it is the
+  owner's to decide. Whatever keeps a run open is in the owner's list with what settles it. The board, the activity list and `list_tasks` say when the project's rule completed a task, not the
   owner. Clearing a mark and offering a task again name what the page showed, so a repeated or late request
   does nothing. The runs route shows where each task stands and what the owner can do. Completing merges and
   deploys nothing. With Team off, the default, nothing changes and nothing in Team's tables is written

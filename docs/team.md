@@ -99,7 +99,7 @@ A start with no time makes no record, so the row measured from it is no record's
 
 **Expiry.** Turn records are removed with file-change records, 30 days after they end. A first read of old logs keeps a turn by the same rule: by its end, not its start. The daily upkeep leaves open turns alone, because at startup it runs before the logs are read. An open turn that began more than 30 days ago is dropped by the recorder itself, once its log is read to its end with no end for it and its session isn't seen alive. A session's kept marks go together, once the newest of them is 30 days old.
 
-Two exceptions, only while a run hasn't ended. Turn and file-change records that overlap a claim on one of its unfinished tasks are kept until the task is finished, because the task is [completed by what they say](#completed-by-the-projects-rule). And the kept marks of a session that held one of its tasks stay. With Team off no run is open, so everything expires as above.
+Two exceptions, only while a run hasn't ended. Turn and file-change records that overlap a claim on one of its unfinished tasks, or an offer of one, are kept until the task is finished, because the task is [completed by what they say](#completed-by-the-projects-rule). And the kept marks of a session that held one of its tasks, or was offered it, stay. With Team off no run is open, so everything expires as above.
 
 ## Runs
 
@@ -425,8 +425,18 @@ The engine offers a task once. After that the task is the owner's to offer again
 | `claim-released`, `claim-lapsed` and the like | The claim ended without completing the task |
 | `unassignable` | The offer couldn't be made: the session isn't listed or isn't in the project, its access is revoked, or its agent isn't given `claim_task` |
 | `stalled` | Ready, and nobody holds it, is offered it or is queued for it. Found at the housekeeping pass, once a minute |
-| `advisory-review` | Its reviewer's verdict doesn't count under the project's review trust |
 | `late-change` | Completed by the rule, and a turn that began before that was recorded afterwards |
+
+Whatever else keeps a run open is listed as well, with what settles it in `can`. These are worked out when the list is read, not stored, so `listed.id` is null:
+
+| `listed.reason` | What keeps the run open |
+|---|---|
+| `task-edited` | The owner edited the task and hasn't approved it as it stands, also after it was done |
+| `task-cancelled`, `task-blocked`, `task-in_progress`, `task-moved` | The owner set the task aside or moved it out of the project |
+| `advisory-review` | Its reviewer's verdict doesn't count under the project's review trust |
+| `rule-cannot-complete` | It has an approved proposal that the rule can never complete as things stand. `listed.last` says why: `needs-report`, `criterion-not-met`, `reviewer-revoked`, `separation` or `evidence-full` |
+
+An open run always has something an agent can do, something here for the owner, or a wait the page states: for a dependency, for a session's room, or for a turn to end. A test walks generated sequences of what the owner and the agents can do and checks it after each.
 
 A task that names no session is listed as `stalled` at the first pass while it is Ready and free.
 
@@ -440,7 +450,7 @@ Naming another reviewer, or none, starts the review over in that transaction. Ac
 
 An approving verdict completes nothing in its own transaction. The engine then makes an attempt:
 
-1. It reads the log of every session that ever held the task to its end.
+1. It reads the log of every session that ever held the task, or was offered it, to its end.
 2. In one step nothing else can run inside, it looks at each of those logs again and decides, with every condition read in that transaction. Only the answer of this look says that a log is read to its end. No earlier reading and no time counts.
 3. If a log changed since it was read, the attempt starts over, up to 3 times. The next housekeeping pass tries again.
 
@@ -453,11 +463,40 @@ It completes the task only when each of these is shown. Where the proof of one i
 - the report marks every criterion `met`, each with evidence, by every check a report passes when it is sent;
 - the review stands as the owner's own confirmation would need it to: the latest counting verdict since the last change of reviewer approves, by the named reviewer where there is one, not revoked and still separate from every holder;
 - the task isn't marked as needing the owner;
-- every turn of every holder, in the time it held the task, has ended, was measured in full and changed nothing that needs the owner. For the live claim that is every turn since it was made. Storage notes each turn record removed from under a claim, whatever removed it, and such a claim is `unassessed`. It also notes each time the computer's clock went back while a claim was live, because a turn of that time may have no record or seem to lie outside the claim. It sees that when the session's log is read, or its claim ends, at an earlier time than the log was read before.
+- every turn of every session that held the task or was offered it, in that time, has ended, was measured in full from before it began, and changed nothing that needs the owner ([below](#which-changes-are-assessed)).
 
-A verdict given while an owner's edit waits for approval counts once the owner approves that very revision. One given on an earlier revision doesn't.
+A verdict given while an owner's edit waits for approval counts once the owner approves that very revision. One given on an earlier revision doesn't. Approving an edited task also raises what stands on it by then: its offer, a proposal to review, changes asked for or a blocked claim.
+
+A log may stay unread for as long as a review may stay open, counted from the verdict the completion stands on. An advisory verdict neither starts nor moves that time.
 
 The history names the engine as the decider, with the reason `team-rule`. The board, the task's evidence, the activity list and `list_tasks` say so too (`confirmedBy: "team-rule"`), and say the owner confirmed only what the owner did. The owner's own confirmation works as before, names the owner, and moves the run on in the same way. A task the owner reopens is no longer the rule's completion: that is read from the task's history, not stored. Completing changes Agent Connector's records only. It merges, pushes and deploys nothing.
+
+### Which changes are assessed
+
+**Whose turns.** Each claim there has been on the task, and each offer of it to a session, also one nobody took. A session woken for an offer can change a file and end its turn without a word, so its turns count from the offer on. The time runs until the claim or the offer ended, or until the task is decided. Turns of the reviewer and the leader aren't covered. A session offered two tasks at once has its turns assessed for both.
+
+**Which turns lie in that time.** A turn does if its times say so, or if the order it was recorded in does (`team_hold_turns`, migration 43). Storage marks where each claim and offer begins and ends among the turn records, so a clock set back leaves out no turn that has a record. It also notes, in `team_hold_gaps`:
+- each turn record removed that lay in such a time, whatever removed it;
+- each time the clock went back during one, because a turn of that time may have no record at all. It sees that when the session's log is read, or the claim or offer ends, at an earlier time than the log was read before.
+
+Either note makes the task `unassessed`.
+
+**From before the turn began.** The engine notices a turn up to two seconds after it starts, and a turn's own measurement begins there. So in a project with Team on, `src/team-baselines.ts` looks at folders itself:
+- right before anything is handed over to a session there, whoever sent it. This is one place, in the billing guard, after every other wait and before the last look for a pause. A message waits up to 5 seconds, then goes without it;
+- when a turn is noticed, and when it ends.
+
+A turn is compared from the latest look finished before its own start mark to the one at its end. What needs the owner in that difference is stored for the turn in `team_turn_checks`, whoever changed it. With no look from before the turn the finding is `no-baseline`. A turn the owner starts in the agent's own window has no message before it, so it is compared from the end of the last turn in that folder, or not at all. Looks are kept in memory, so after a restart a folder has none until the next.
+
+**Files the snapshots leave out.** They take in nothing the project's `.gitignore` names, no secrets (`.env*`, key files) and no logs, archives, databases or other large files. Each look therefore also lists every such file whose path is on the owner's list, by its size and modified time alone. It looks through at most 100,000 entries, for at most 10 seconds, and follows no link. A folder that is larger, slower or unreadable gives no look.
+
+Still not watched:
+- anything in dependency folders, build output and caches (`node_modules`, `vendor/bundle`, `.venv`, `dist`, `build`, `out`, `target`, `coverage` and the others in `SKIPPED_FOLDERS`), and in `.git`;
+- a change to, or the deletion of, an ignored or left-out file whose path isn't on the list, such as a log or a database;
+- ordinary files in a repository nested in the folder;
+- a file changed and changed back within one turn, or changed with its size and modified time kept;
+- files outside the session's folder.
+
+With Team off in a project none of this runs there: nothing is looked at, nothing is stored, and a message waits for nothing new.
 
 ### Needs the owner
 
@@ -466,8 +505,8 @@ A mark on the task. While it is set, no review completes it. The owner confirms 
 | Reason | Set when |
 |---|---|
 | `plan` | The plan says the task's completion needs the owner. Marked when the plan is approved, and read from the approved plan again whenever the task is decided |
-| `sensitive-change` | A holder's turn deleted a file, or changed one on the short list in `src/team-sensitive.ts`: migrations, billing, authorization and releases |
-| `unassessed` | A holder's changes can't be known in full: no turn recorded, a record gone since, the clock set back meanwhile, not measured, measured late, changes in a shared folder that aren't its own, or a log that couldn't be read for as long as a review may stay open |
+| `sensitive-change` | A turn that is assessed deleted a file, or changed one on the short list in `src/team-sensitive.ts`: migrations, billing, authorization (key files too) and releases |
+| `unassessed` | What those turns changed can't be known in full: a holder with no turn recorded, a record gone since, the clock set back meanwhile, no look at the folder from before the turn, not measured, measured late, changes in a shared folder that aren't its own, or a log that couldn't be read for as long as a review may stay open |
 | `unassignable` | As above. Naming a session or offering the task again clears it |
 | `disagreement` | Two counting change requests in a row on one claim, at whatever revision each was given. Marked at the second, and worked out from the verdicts again whenever the task is decided. The engine sends nothing more for the task |
 | `late-change` | As above. The task stays done |
@@ -493,6 +532,8 @@ The engine raises a cause in the transaction that made it (`TeamCauses.arise`): 
 | `clear-mark` | `POST /api/v1/working-state/runs`: `clear-mark`, `task`, `mark` |
 | `confirm`, `decline` | `POST /api/v1/working-state/proposals` |
 | `end-claim` | `POST /api/v1/working-state/claims`: `revoke` |
+| `edit-task` | The task's own route: set it back to open, or into the project |
+| `stop-run` | `POST /api/v1/working-state/runs`: `stop` |
 
 **Known limit.** The descriptions of `claim_task`, `report_progress` and `review_task` are one text for every project, and still say that a claim follows the owner's setting and that only the owner marks a task done. Changing them would change the tool list where Team is off. In a run, each call's own answer says what holds: the claim is active at once, and the proposal waits for an approving review or the owner.
 
