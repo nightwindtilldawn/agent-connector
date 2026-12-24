@@ -1,47 +1,23 @@
 // Context selectors (docs/retrieval-and-citations.md §5): a registry of rankers over the unit's visible set, one shared
 // packer. Generated data only.
 import assert from "node:assert/strict";
-import { createHash, randomUUID } from "node:crypto";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { randomUUID } from "node:crypto";
 import { test, type TestContext } from "node:test";
-import { openDb } from "../src/db.ts";
 import { contextSelector, contextSelectorIds, markedSpans, spansWithin } from "../src/knowledge/context-selectors.ts";
-import { OwnerCuration } from "../src/knowledge/curation.ts";
-import { KnowledgeEnrollment } from "../src/knowledge/enrollment.ts";
-import { ClaudeTaskReads, jsonBytes, TASK_LIFETIME_MS, type ReadUnitGrant } from "../src/knowledge/task-reads.ts";
-import { Projects } from "../src/messaging/projects.ts";
+import { jsonBytes, TASK_LIFETIME_MS, type ReadUnitGrant } from "../src/knowledge/task-reads.ts";
 import { contextText, toolResultText } from "../src/tool-text.ts";
+import { evidenceStore } from "./evidence-store.ts";
 
 const live = () => true;
-const sha = (text: string) => createHash("sha256").update(text).digest("hex");
 const SELECTORS = ["substring-v1", "fts5-bm25-v1"];
 
 function setup(t: TestContext) {
-  const temp = realpathSync.native(tmpdir());
-  const dir = mkdtempSync(join(temp, "ac-select-"));
-  const workspace = join(dir, "workspace");
-  mkdirSync(workspace);
-  const db = openDb(join(dir, "test.db"));
-  t.after(() => {
-    db.close();
-    const target = realpathSync.native(dir);
-    assert.ok(target === dir && dirname(target) === temp && basename(target).startsWith("ac-select-"));
-    rmSync(target, { recursive: true, maxRetries: 3, retryDelay: 200 });
+  const { db, store, curation, enrollment, audience, profile, clock } = evidenceStore(t, {
+    prefix: "ac-select-",
+    profile: "generated selector profile",
+    collection: { name: "Generated evidence", includeNew: false },
   });
-  const p = new Projects(db).register(workspace);
-  assert.ok(p.ok);
-  const enrollment = randomUUID(),
-    audience = randomUUID(),
-    profile = sha("generated selector profile");
-  const owner = new KnowledgeEnrollment(db);
-  owner.change({ action: "enroll", id: enrollment, root: p.root });
-  const curation = new OwnerCuration(db, owner);
-  const now = Date.now();
-  const store = new ClaudeTaskReads(db, undefined, () => now);
-  store.configure(enrollment, { name: "Generated evidence", audience, includeNew: false }, null);
-  store.setTrust(profile, null);
+  const now = clock();
   const collection = () => store.view(enrollment).collection!.id;
   /** A new item, shared with the unit's collection or kept from it. */
   const submit = (body: string, shared = true) => {
