@@ -2124,7 +2124,8 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
       // later, once. And one that was called interrupted is `unknown` once the log has a line that may have said otherwise.
       // turn_id: the client's own name for the turn, where its log gives one, an id as text and a number as a
       // number (so the column has no type of its own). A turn is that name and its start. Turns begin in the order
-      // of their ids: their times can go back with the computer's clock. `changes` says where the turn's
+      // of their ids: their times can go back with the computer's clock. But one with `late` stood only in a
+      // copy of the log, found after a later turn was recorded, and is placed by its own time. `changes` says where the turn's
       // turn_changes row stands, and is written after the end too. A turn's claims are rows of their own, as many as
       // there were, and go when the turn's record goes.
       // `end_timed` is 0 when `ended_at` is no time the log gives for it, but the latest it can have been.
@@ -2162,6 +2163,7 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
           end_unsure INTEGER NOT NULL DEFAULT 0 CHECK (end_unsure IN (0, 1)),
           idle_at INTEGER,
           turn_id BLOB,
+          late INTEGER NOT NULL DEFAULT 0 CHECK (late IN (0, 1)),
           CHECK ((ended IS NULL) = (ended_at IS NULL)),
           CHECK ((ended IS NULL) = (closed_by IS NULL)),
           CHECK ((changes = 'recorded') = (changes_id IS NOT NULL))
@@ -2172,12 +2174,12 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
         CREATE UNIQUE INDEX turn_records_client_id ON turn_records(session, turn_id) WHERE typeof(turn_id) = 'text';
         CREATE INDEX turn_records_ended ON turn_records(ended_at);
         CREATE TRIGGER turn_records_final
-          BEFORE UPDATE OF session, started_at, ended, ended_at, closed_by, end_timed, end_unsure, branch, commit_sha, idle_at, turn_id ON turn_records
+          BEFORE UPDATE OF session, started_at, ended, ended_at, closed_by, end_timed, end_unsure, branch, commit_sha, idle_at, turn_id, late ON turn_records
           WHEN OLD.ended IS NOT NULL AND NOT (
             OLD.closed_by IN ('next-start', 'evidence') AND NEW.end_timed = 0 AND NEW.ended <> 'interrupted'
             AND (NEW.closed_by = 'log' OR (NEW.closed_by = 'evidence' AND OLD.ended = 'interrupted' AND NEW.ended = 'unknown'))
-            AND (NEW.session, NEW.started_at, NEW.ended_at, NEW.branch, NEW.commit_sha, NEW.idle_at, NEW.turn_id, NEW.end_unsure)
-              IS (OLD.session, OLD.started_at, OLD.ended_at, OLD.branch, OLD.commit_sha, OLD.idle_at, OLD.turn_id, OLD.end_unsure)
+            AND (NEW.session, NEW.started_at, NEW.ended_at, NEW.branch, NEW.commit_sha, NEW.idle_at, NEW.turn_id, NEW.end_unsure, NEW.late)
+              IS (OLD.session, OLD.started_at, OLD.ended_at, OLD.branch, OLD.commit_sha, OLD.idle_at, OLD.turn_id, OLD.end_unsure, OLD.late)
           )
           BEGIN SELECT RAISE(ABORT, 'An ended turn never changes.'); END;
         CREATE TABLE turn_record_claims (

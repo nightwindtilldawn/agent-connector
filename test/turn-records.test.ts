@@ -190,6 +190,7 @@ test("no column can hold a prompt or a reply, and a turn read from a real log st
       "end_unsure",
       "idle_at",
       "turn_id",
+      "late",
     ],
   );
   assert.deepEqual(
@@ -3116,6 +3117,235 @@ test("a copy that turns up after the next turn began still says how the one befo
       assert.deepEqual(turns()[1], [50_000, "interrupted", 100_000], `${key}, ${holdsNext}`);
       l.gone();
       live.db.close();
+    }
+});
+
+test("a turn that only a late copy of the log holds, between two that are recorded, gets its record, placed by its own time, and the last turn stays the last", async () => {
+  const id = "0190cccc-0000-7ccc-8ddd-000000000041";
+  for (const l of copied(id))
+    for (const [holds, lines, middle] of [
+      ["both", [l.start(T + 20_000, 2), l.end(T + 25_000, 2), l.start(T + 50_000, 3)], ["finished", 25_000, 1]],
+      ["not the last", [l.start(T + 20_000, 2), l.end(T + 25_000, 2)], ["finished", 25_000, 1]],
+      ["no end of it", [l.start(T + 20_000, 2), l.start(T + 50_000, 3)], ["unknown", 50_000, 0]],
+      ["no end of it, and not the last", [l.start(T + 20_000, 2)], ["unknown", 50_000, 0]],
+    ] as const) {
+      const key = `${l.agent.id}:${id}`;
+      const which = `${key}, the copy holds ${holds}`;
+      const ledger = join(root, `between-${l.agent.id}-${holds.replaceAll(/\W/g, "")}.db`);
+      let live = wiredFor([l.agent], ledger, T, key);
+      const turns = () =>
+        (live.db.prepare("SELECT * FROM turn_records WHERE session = ? ORDER BY started_at").all(key) as any[]).map((r) => [
+          r.started_at - T,
+          r.ended,
+          r.ended_at && r.ended_at - T,
+          r.end_timed,
+        ]);
+      const claims = () =>
+        (
+          live.db
+            .prepare(
+              "SELECT t.started_at AS at, c.claim FROM turn_record_claims c JOIN turn_records t ON t.id = c.turn WHERE t.session = ? ORDER BY t.started_at",
+            )
+            .all(key) as any[]
+        ).map((c) => [c.at - T, c.claim]);
+      l.jsonl(l.home, [...l.head, l.start(T + 1000, 1), l.end(T + 9000, 1)]);
+      live.read();
+      claimFor(live.db, "c-middle", key, T + 21_000);
+      l.copy(...lines);
+      renameSync(l.away, `${l.away}.later`);
+      l.jsonl(l.home, [l.start(T + 50_000, 3)]);
+      live.clock.t = T + 60_000;
+      live.read();
+      const [first, last] = [
+        [1000, "finished", 9000, 1],
+        [50_000, null, null, 1],
+      ];
+      assert.deepEqual(turns(), [first, last], which);
+      renameSync(`${l.away}.later`, l.away);
+      const said: unknown[] = [];
+      const take = live.records.take.bind(live.records);
+      live.records.take = (e) => {
+        const taken = take(e);
+        if (taken.said) said.push(taken.said);
+        return taken;
+      };
+      live.read();
+      const between = [20_000, ...middle];
+      assert.deepEqual(turns(), [first, between, last], which);
+      const record = (live.db.prepare("SELECT id FROM turn_records WHERE session = ? AND started_at = ?").get(key, T + 20_000) as any).id;
+      assert.deepEqual(said, [{ record, ended: middle[0] }], `${which}: whoever assesses the session is told`);
+      assert.deepEqual(claims(), [[20_000, "c-middle"]], which);
+      assert.equal(lastTurn(live.db, key)?.startedAt, T + 50_000, which);
+      assert.notEqual(readThrough(live.db, key), null, which);
+      // Read again, by the same engine and by the next, it says nothing new.
+      live.db.close();
+      live = wiredFor([l.agent], ledger, T + 70_000, key);
+      live.db.prepare("UPDATE files SET offset = 0, size = 0, state = '{}' WHERE path = ?").run(l.away);
+      live.read();
+      assert.deepEqual(turns(), [first, between, last], which);
+      // And the last turn ends as its log says, and is followed as ever.
+      l.jsonl(l.home, [l.end(T + 71_000, 3), l.start(T + 80_000, 4)]);
+      live.clock.t = T + 81_000;
+      live.read();
+      assert.deepEqual(turns(), [first, between, [50_000, "finished", 71_000, 1], [80_000, null, null, 1]], which);
+      live.db.close();
+      l.gone();
+    }
+});
+
+test("a turn that only a late copy holds is never passed over in silence: while its record can't be written, the read is made again", async (context) => {
+  context.mock.method(console, "error", () => {});
+  const id = "0190cccc-0000-7ccc-8ddd-000000000042";
+  const l = copied(id).find((x) => x.agent === codex)!;
+  const key = `codex:${id}`;
+  const live = wiredFor([codex], join(root, "between-unwritable.db"), T, key);
+  const turns = () =>
+    (live.db.prepare("SELECT started_at FROM turn_records WHERE session = ? ORDER BY started_at").all(key) as any[]).map((r) => r.started_at - T);
+  l.jsonl(l.home, [...l.head, l.start(T + 1000, 1), l.end(T + 9000, 1)]);
+  l.copy(l.start(T + 20_000, 2), l.end(T + 25_000, 2));
+  renameSync(l.away, `${l.away}.later`);
+  l.jsonl(l.home, [l.start(T + 50_000, 3)]);
+  live.clock.t = T + 60_000;
+  live.read();
+  const through = readThrough(live.db, key);
+  live.db.exec(`CREATE TRIGGER stop_late BEFORE INSERT ON turn_records WHEN NEW.started_at = ${T + 20_000} BEGIN SELECT RAISE(ABORT, 'stopped here'); END`);
+  renameSync(`${l.away}.later`, l.away);
+  live.clock.t = T + 70_000;
+  live.read();
+  assert.deepEqual(turns(), [1000, 50_000]);
+  assert.ok((readThrough(live.db, key) ?? 0) <= through!, "what was read isn't said to be read");
+  live.db.exec("DROP TRIGGER stop_late");
+  live.read();
+  assert.deepEqual(turns(), [1000, 20_000, 50_000]);
+  live.db.close();
+  l.gone();
+});
+
+test("what the log says while the files are looked through is read before anything is concluded: the turn ended, and the next one's claim isn't its", async () => {
+  const id = "0190cccc-0000-7ccc-8ddd-000000000043";
+  for (const l of movable(id)) {
+    const key = `${l.agent.id}:${id}`;
+    const live = wiredFor([l.agent], join(root, `grows-meanwhile-${l.agent.id}.db`), T, key);
+    l.jsonl(l.home, [...l.head, l.start(T + 1000, 1)]);
+    live.clock.t = T + 2000;
+    live.read();
+    // The log grows in the very step that looks for new files, before the turn is closed.
+    const discover = live.engine.discover.bind(live.engine);
+    let grown = false;
+    live.engine.discover = () => {
+      if (live.clock.t > T + 30_000 && !grown) {
+        grown = true;
+        l.jsonl(l.home, [l.end(T + 9000, 1), l.start(T + 20_000, 2)]);
+        claimFor(live.db, "c-next", key, T + 21_000);
+      }
+      return discover();
+    };
+    for (let n = 0; n < 2; n++) {
+      live.clock.t += 20_000;
+      assert.deepEqual(await live.reconcile(), [], key);
+    }
+    assert.ok(grown, key);
+    live.read();
+    const claims = live.db.prepare("SELECT t.started_at AS at, c.claim FROM turn_record_claims c JOIN turn_records t ON t.id = c.turn").all() as any[];
+    assert.deepEqual(
+      turnsBetween(live.db, key, 0, Number.MAX_SAFE_INTEGER).map((t) => [t.startedAt - T, t.ended, t.endedAt && t.endedAt - T, t.endTimed]),
+      [
+        [1000, "finished", 9000, true],
+        [20_000, null, null, true],
+      ],
+      key,
+    );
+    assert.deepEqual(claims, [], key);
+    live.db.close();
+    rmSync(l.home, { force: true });
+  }
+});
+
+test("a turn that was closed as interrupted gives up the claims taken after its real end, once its log tells of that, or of the next turn's start", async () => {
+  const id = "0190cccc-0000-7ccc-8ddd-000000000044";
+  for (const l of copied(id))
+    for (const says of ["its end", "the next start"]) {
+      const key = `${l.agent.id}:${id}`;
+      const live = wiredFor([l.agent], join(root, `gives-up-${l.agent.id}-${says.length}.db`), T, key);
+      const claims = () =>
+        (live.db.prepare("SELECT t.started_at AS at, c.claim FROM turn_record_claims c JOIN turn_records t ON t.id = c.turn ORDER BY 1, 2").all() as any[]).map(
+          (c) => [c.at - T, c.claim],
+        );
+      l.jsonl(l.home, [...l.head, l.start(T + 1000, 1)]);
+      live.clock.t = T + 2000;
+      live.read();
+      claimFor(live.db, "c-its", key, T + 5000);
+      claimFor(live.db, "c-next", key, T + 21_000);
+      for (let n = 0; n < 2; n++) {
+        live.clock.t += 20_000;
+        await live.reconcile();
+      }
+      assert.equal(lastTurn(live.db, key)?.ended, "interrupted", key);
+      assert.deepEqual(
+        claims(),
+        [
+          [1000, "c-its"],
+          [1000, "c-next"],
+        ],
+        key,
+      );
+      live.db.exec("UPDATE work_claims SET state = 'released', ended_at = " + (T + 8000) + " WHERE id = 'c-its'");
+      l.jsonl(l.home, [...(says === "its end" ? [l.end(T + 9000, 1)] : []), l.start(T + 20_000, 2), l.end(T + 30_000, 2)]);
+      live.read();
+      assert.deepEqual(
+        claims(),
+        [
+          [1000, "c-its"],
+          [20_000, "c-next"],
+        ],
+        `${key}: ${says}`,
+      );
+      live.db.close();
+      l.gone();
+    }
+});
+
+test("a fork's log whose first line was read by itself: its parent's turns are never taken for its own, nor after a restart", () => {
+  const id = "session-forked-alone";
+  const file = join(root, "dsh", "sessions", "ws", id, "session.v4.jsonl");
+  const write = (...lines: object[]) => {
+    mkdirSync(dirname(file), { recursive: true });
+    appendFileSync(file, lines.map((l) => JSON.stringify(l) + "\n").join(""));
+  };
+  const turn = (phase: "start" | "end", seq: number, at: number, n: number) => ({
+    type: `turn/${phase}`,
+    seq,
+    time: at,
+    data: { turn: n, ...(phase === "end" && { reason: { kind: "completed" } }) },
+  });
+  for (const restarts of [false, true])
+    for (const marker of ["before", "after"]) {
+      const ledger = join(root, `fork-alone-${restarts}-${marker}.db`);
+      let live = wiredFor([deepseek], ledger, T);
+      const again = () => {
+        if (restarts) {
+          live.db.close();
+          live = wiredFor([deepseek], ledger, T);
+        }
+        live.read();
+      };
+      const turns = () =>
+        turnsBetween(live.db, `deepseek:${id}`, 0, Number.MAX_SAFE_INTEGER).map((t) => [t.startedAt - T, t.ended, t.endedAt && t.endedAt - T]);
+      write({ type: "session", version: 4, id, cwd: "C:\\work", createdAt: T + 1000, isSeeded: true });
+      again();
+      write(turn("start", 1, T + 100, 1), turn("end", 2, T + 200, 1));
+      again();
+      // The line that ends what was taken over is dated as the parent's or as the fork's own.
+      write({ type: "session/end-seed", seq: 3, time: marker === "before" ? T + 300 : T + 1000, data: { inherited: true } });
+      again();
+      assert.deepEqual(turns(), [], `restarts ${restarts}, marker ${marker}`);
+      write(turn("start", 4, T + 2000, 2));
+      again();
+      write(turn("end", 5, T + 3000, 2));
+      again();
+      assert.deepEqual(turns(), [[2000, "finished", 3000]], `restarts ${restarts}, marker ${marker}`);
+      live.db.close();
+      rmSync(file);
     }
 });
 

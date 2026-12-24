@@ -29,6 +29,8 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   when it comes late, has no time, or has an earlier one because the computer's clock was set back. A record whose
   end isn't the log's own time says so. What can't be told is `unknown`. A turn mark whose record can't be written
   is kept and applied later, so a failed write never turns a finished turn into an interrupted one.
+  A turn that only a late copy of the log holds gets its record too, and a claim taken after a turn's real end
+  isn't counted for it. The turns a forked DeepSeek session took over from its parent are never its own.
   A record holds no prompt or reply text, names every task claim the session held during the turn and the
   branch and commit where they are known, says where the turn's file-change record stands, and expires with it
   after 30 days. For each session the ledger also notes when its log was last read to its end. Nothing shows

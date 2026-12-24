@@ -13,7 +13,7 @@
 import { join } from "node:path";
 import { config } from "../config.ts";
 import { findFiles, readText, statOrNull } from "../files.ts";
-import { num, titleFrom, type Agent, type ConversationItem } from "./types.ts";
+import { num, titleFrom, type Agent, type ConversationItem, type Line } from "./types.ts";
 
 const isSession = (name: string) => /^session\.v\d+\.jsonl(\.zstd?)?$/.test(name);
 
@@ -30,6 +30,27 @@ export function words(content: unknown): string {
 /** A turn's number, where the line gives one. */
 const turnNumber = (v: unknown) => (Number.isSafeInteger(v) ? (v as number) : undefined);
 const at = (v: unknown) => (typeof v === "number" ? v : typeof v === "string" ? Date.parse(v) || undefined : undefined);
+
+/**
+ * Whether a line is of the session's own turns, and not of the history it took over from its parent. That ends at a
+ * line of its own (`endsSeed`). What is known of it is kept from read to read as JSON, so "not reached yet" has a word
+ * for itself: Infinity would come back as null. A log that was read before there was this note may be past that line
+ * already ("not known"): then what is dated before the session was created is its parent's.
+ *
+ * (`seed` beside it is what the sessions and their usage go by, as they always have.)
+ */
+function ownTurn(s: Line["state"], seq: number, time: number | undefined, endsSeed: boolean): boolean {
+  s.turnsFrom ??= s.seed === null ? "not known" : s.seed === Infinity ? "not reached" : (s.seed ?? 0);
+  const created = time !== undefined && time >= (s.createdAt ?? Infinity);
+  if (endsSeed && (typeof s.turnsFrom !== "number" || seq < s.turnsFrom)) {
+    if (created) s.turnsFrom = seq;
+    else s.turnsMarker = seq;
+    return false;
+  }
+  if (s.turnsFrom === "not reached" && s.turnsMarker !== undefined && created) s.turnsFrom = s.turnsMarker;
+  if (s.turnsFrom === "not known") return created || s.createdAt === undefined;
+  return s.turnsFrom !== "not reached" && seq >= s.turnsFrom;
+}
 
 export const deepseek: Agent = {
   id: "deepseek",
@@ -48,6 +69,7 @@ export const deepseek: Agent = {
       s.createdAt = at(v.createdAt);
       // A seeded session's parent history ends where its seed does: unknown until that line.
       s.seed = typeof v.seedLength === "number" ? v.seedLength : Number(v.version) >= 2 && v.isSeeded === true ? Infinity : 0;
+      s.turnsFrom = s.seed === Infinity ? "not reached" : s.seed;
       sink.session({ sessionId: v.id, file: line.path, cwd: typeof v.cwd === "string" ? v.cwd : undefined, client: "DeepSeek Harness", at: s.createdAt });
       return;
     }
@@ -62,9 +84,10 @@ export const deepseek: Agent = {
     const time = at(v.time);
     const turn = turnNumber(d.turn);
     const seq = typeof v.seq === "number" ? v.seq : 0;
+    const own = ownTurn(s, seq, time, time !== undefined && kind === "session/end-seed" && d.inherited === true);
     if (time === undefined) {
       // A line with no time says when nothing. A turn's end still says which turn it ends, by the turn's number.
-      if (kind === "turn/end" && turn !== undefined && seq >= (s.seed === Infinity ? Number.MAX_SAFE_INTEGER : (s.seed ?? 0)))
+      if (own && kind === "turn/end" && turn !== undefined)
         sink.turn?.({ sessionId: s.id, phase: "end", ...(d.reason?.kind === "completed" && { ended: "finished" as const }), turn });
       return;
     }
@@ -80,10 +103,10 @@ export const deepseek: Agent = {
     // The Harness numbers a session's turns, and an end carries its own turn's number. A number can be used again (a
     // session taken back to an earlier turn).
     const named = turn !== undefined && { turn };
-    if (kind === "turn/start") sink.turn?.({ sessionId: s.id, phase: "start", at: time, ...named });
+    if (own && kind === "turn/start") sink.turn?.({ sessionId: s.id, phase: "start", at: time, ...named });
     // A turn's end gives its reason. "completed" is a turn that ran to its end, the one reason seen in the
     // Harness's logs so far. Any other, or none, says only that the turn ended.
-    else if (kind === "turn/end")
+    else if (own && kind === "turn/end")
       sink.turn?.({ sessionId: s.id, phase: "end", at: time, ...(d.reason?.kind === "completed" && { ended: "finished" as const }), ...named });
     if (kind === "session/title" && typeof d.title === "string") {
       const title = titleFrom(d.title);
