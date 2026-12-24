@@ -10,6 +10,7 @@ import { TEAM_DEFAULTS, TEAM_LIMITS, TEAM_UPDATES_SHOWN } from "../../src/api-ty
 import { CHECKED_WHEN_NAMED, SESSION_KEY } from "./roles-view.ts";
 import { composeTeam, rolesHeld, type TeamContext } from "./team-compose.ts";
 import type { TeamAction, TeamPageData, TeamPermission, TeamTask, TeamWorkstream } from "./team-contract.ts";
+import { arriveAt, onceOnSummary } from "./team-jump.ts";
 import { MOVED } from "./team-pick.ts";
 import { IDLE, oneAtATime, type Sending } from "./team-sending.ts";
 import { act, loadTeam, SAMPLE_ONLY, sampleState, type TeamAsks, type TeamLoad } from "./team-source.ts";
@@ -162,6 +163,13 @@ export function TeamPage({ project, context, changes, hasTask, openTask, openSes
   const [refresh] = useState(() => new EventTarget());
   const streamsLabel = useId();
   const leading = useRef<HTMLElement>(null);
+  // Where a control that jumps takes the owner: the shown part's heading, or the task's own. A new object is a new jump.
+  const heading = useRef<HTMLHeadingElement>(null);
+  const jumpedTo = useRef<HTMLSpanElement>(null);
+  const [jump, setJump] = useState<{ to: "plan" | "task" } | null>(null);
+  useLayoutEffect(() => {
+    if (jump) arriveAt((jump.to === "task" && jumpedTo.current?.closest("summary")) || heading.current);
+  }, [jump]);
   const [body, parts] = useParts();
   // What each read asks for, as things stand when it is made. The workbench lists only the newest sessions, so those of
   // the run and of the project's roles that it doesn't have are looked up.
@@ -256,6 +264,11 @@ export function TeamPage({ project, context, changes, hasTask, openTask, openSes
     if (t && shown !== null && t.workstream !== shown) setFilter(null);
     setOpenTaskId(task);
     setTab("tasks");
+    setJump({ to: "task" });
+  };
+  const seePlan = () => {
+    setTab("plan");
+    setJump({ to: "plan" });
   };
   const inPlan = (task: string) => !sample && hasTask(task);
   const part: Record<PagePart, ReactNode> = {
@@ -275,7 +288,7 @@ export function TeamPage({ project, context, changes, hasTask, openTask, openSes
     main: (
       <main className="team-main">
         <div className="team-main-head">
-          <h2>{tab === "plan" ? "The run's plan" : shown === null ? "All workstreams" : streamName(data, shown)}</h2>
+          <h2 ref={heading}>{tab === "plan" ? "The run's plan" : shown === null ? "All workstreams" : streamName(data, shown)}</h2>
           <Segmented
             label="What to show"
             value={tab}
@@ -291,7 +304,7 @@ export function TeamPage({ project, context, changes, hasTask, openTask, openSes
           <Conversation data={data} filter={shown} seeTask={seeTask} seeEarlier={sample ? undefined : () => read((n) => n + TEAM_UPDATES_SHOWN)} />
         )}
         {tab === "plan" && <PlanView {...shared} edit={edit ?? null} setEdit={(next) => keepEdit(next ?? undefined)} savedEdit={savedEdit} />}
-        {tab === "tasks" && <Tasks {...shared} filter={shown} open={openTaskId} openTask={openTask} inPlan={inPlan} />}
+        {tab === "tasks" && <Tasks {...shared} filter={shown} open={openTaskId} heading={jumpedTo} openTask={openTask} inPlan={inPlan} />}
         {tab === "talk" && data.leader && (
           <div className="team-reply">
             <Actions align="end">
@@ -322,8 +335,8 @@ export function TeamPage({ project, context, changes, hasTask, openTask, openSes
                   data={"earlier" in n ? inEarlier(data, n.earlier) : data}
                   need={n}
                   seeTask={seeTask}
-                  seePlan={() => setTab("plan")}
-                  seeLeader={() => leading.current?.querySelector("select")?.focus()}
+                  seePlan={seePlan}
+                  seeLeader={() => arriveAt(leading.current?.querySelector("select"))}
                   openTask={openTask}
                   inPlan={inPlan}
                   openSession={sample ? undefined : openSession}
@@ -760,11 +773,19 @@ function TaskActs({
 
 type TaskLinks = { openTask: (task: string) => void; inPlan: (task: string) => boolean };
 
-export function Tasks({ filter, open, ...rest }: Shared & TaskLinks & { filter: Filter; open: string | null }) {
+/** `heading` is given the title of the task that is `open`: a control that shows a task moves the focus there. */
+export function Tasks({
+  filter,
+  open,
+  heading,
+  ...rest
+}: Shared & TaskLinks & { filter: Filter; open: string | null; heading?: RefObject<HTMLSpanElement | null> }) {
   const { data } = rest;
   const list = tasksIn(data, filter);
   const rows = (of: TeamPageData, tasks: TeamTask[]) =>
-    tasks.map((t) => <TaskRow key={t.id + (open === t.id ? ":open" : "")} {...rest} data={of} task={t} open={open === t.id} />);
+    tasks.map((t) => (
+      <TaskRow key={t.id + (open === t.id ? ":open" : "")} {...rest} data={of} task={t} open={open === t.id} heading={open === t.id ? heading : undefined} />
+    ));
   // Of a run that isn't shown, only what still waits for the owner.
   const earlier = data.earlier.flatMap(({ run }) => {
     const of = inEarlier(data, run.id);
@@ -772,7 +793,7 @@ export function Tasks({ filter, open, ...rest }: Shared & TaskLinks & { filter: 
     return waiting.length ? [{ of, run, waiting }] : [];
   });
   return (
-    <div className="team-tasks">
+    <div className="team-tasks" onKeyDown={onceOnSummary}>
       {list.length ? (
         <>
           <p className="ui-group-help">Each task with how it will be judged: what its worker reports, and what its latest review that counts found.</p>
@@ -792,7 +813,14 @@ export function Tasks({ filter, open, ...rest }: Shared & TaskLinks & { filter: 
   );
 }
 
-function TaskRow({ task, open, openTask, inPlan, ...shared }: Shared & TaskLinks & { task: TeamTask; open: boolean }) {
+function TaskRow({
+  task,
+  open,
+  heading,
+  openTask,
+  inPlan,
+  ...shared
+}: Shared & TaskLinks & { task: TeamTask; open: boolean; heading?: RefObject<HTMLSpanElement | null> }) {
   const { data } = shared;
   const state = taskState(data, task);
   const acts = taskActs(data, task);
@@ -815,7 +843,9 @@ function TaskRow({ task, open, openTask, inPlan, ...shared }: Shared & TaskLinks
       open={open}
       summary={
         <span className="team-task-summary">
-          <span className="team-task-title">{task.title}</span>
+          <span className="team-task-title" ref={heading}>
+            {task.title}
+          </span>
           <Badge tone={state.tone} icon={state.tone === "warning"}>
             {state.label}
           </Badge>

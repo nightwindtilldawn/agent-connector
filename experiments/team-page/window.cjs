@@ -799,6 +799,32 @@ app
       const order = narrow.map((p) => p.name).join(", ");
       if (order !== "team-side, team-main, team-streams") failures.push(`Keyboard at 390: Tab goes through ${order}`);
       if (narrow.some((p, i) => i > 0 && p.top < narrow[i - 1].top)) failures.push(`Keyboard at 390: Tab goes back up the page: ${JSON.stringify(narrow)}`);
+      // What a control shows can be several cards further down: the focus goes there, and it is in sight.
+      const inSight = (code) => `(() => { const at = ${code}; const top = at?.getBoundingClientRect().top; return at && document.activeElement === at && top >= at.closest(".content, .detailScroll").getBoundingClientRect().top && top < ${HEIGHT} / 2; })()`;
+      const shownTask = `document.querySelector(".team-task[open] > summary")`;
+      const view = `[...document.querySelectorAll(".team-side button")].find((b) => b.textContent === "View task and rubric")`;
+      await run(`${view}.focus(); void 0`);
+      // Held down, Enter goes on pressing: what it opened stays open.
+      send("keyDown", "Return");
+      send("char", "\r");
+      await wait(inSight(shownTask), "the task's own title, in sight and with the focus, at 390");
+      for (let i = 0; i < 3; i++) {
+        send("keyDown", "Return", ["isautorepeat"]);
+        send("char", "\r", ["isautorepeat"]);
+        await sleep(100);
+      }
+      send("keyUp", "Return");
+      if (!(await run(inSight(shownTask)))) failures.push("Keyboard at 390: a held Enter folded the task it had opened");
+      // Folded by hand, it opens again.
+      await key("Return");
+      await wait(`!${shownTask}`, "the task folded with Enter");
+      await run(`${view}.focus(); void 0`);
+      await key("Return");
+      await wait(inSight(shownTask), "the same task, opened and in sight again");
+      await run(`[...document.querySelectorAll(".team-task[open] button")].find((b) => b.textContent === "Open in Plan").focus(); void 0`);
+      const title = await run(`${shownTask}.querySelector(".team-task-title").textContent`);
+      await key("Return");
+      await wait(inSight(`[...document.querySelectorAll(".inspection h2")].find((h) => h.textContent === ${JSON.stringify(title)})`), "the task's heading in Plan, in sight and with the focus, at 390");
       w.setSize(1440, HEIGHT);
       await load("", "light");
       await openTeam();

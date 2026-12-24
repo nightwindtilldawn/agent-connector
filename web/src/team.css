@@ -51,6 +51,9 @@
 }
 
 .team-main-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2) var(--space-3); }
+/* Where a control that jumps takes the focus (team-jump.ts), clear of the edge it is scrolled to. */
+.team-main-head h2, .team-task > summary { scroll-margin-top: var(--space-3); }
+.team-main-head h2:focus-visible { outline: var(--focus-ring-width) solid var(--color-focus-ring); outline-offset: var(--focus-ring-offset); }
 .team-meta { font-size: var(--font-size-sm); color: var(--color-fg-secondary); }
 .team-meta b { font-weight: var(--font-weight-semibold); color: var(--color-fg-primary); }
 .team-who { display: inline-flex; align-items: center; gap: var(--space-1); vertical-align: bottom; }

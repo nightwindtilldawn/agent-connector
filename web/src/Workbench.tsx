@@ -26,6 +26,7 @@ import { TaskCard, TaskEvidenceList } from "./TaskCard.tsx";
 import { GroupingPreview, SUGGEST } from "./GroupingPreview.tsx";
 import { ProjectSettings } from "./ProjectSettings.tsx";
 import { TeamPage } from "./TeamPage.tsx";
+import { arriveAt } from "./team-jump.ts";
 import { teamShown } from "./team-view.ts";
 import { Segmented } from "./ui/index.ts";
 import type { AgentWriteMode, Board, OfferView, WorkstreamImportEntry } from "../../src/api-types.ts";
@@ -763,10 +764,15 @@ export function Workspace({
     go(loc.stream === id && loc.project === undefined && !s ? { stream: id, view: "Plan" } : resume(id, "Plan"));
   }
   const revealTask = useRef("");
+  /** The Team page opened the task, and its button is gone: the focus goes to the task's own heading, in its details. */
+  const revealFocused = useRef(false);
+  const taskHeading = useRef<HTMLHeadingElement>(null);
   useLayoutEffect(() => {
     if (revealTask.current) {
       document.getElementById(revealTask.current)?.scrollIntoView({ block: "nearest" });
+      if (revealFocused.current) arriveAt(taskHeading.current);
       revealTask.current = "";
+      revealFocused.current = false;
     }
   });
   // ---- the owner's task forms ----
@@ -1960,7 +1966,9 @@ export function Workspace({
               hasTask={(id) => tasks.some((q) => q.id === id)}
               openTask={(id) => {
                 const q = tasks.find((x) => x.id === id);
-                if (q) pick(q, undefined, "Plan");
+                if (!q) return;
+                pick(q, undefined, "Plan");
+                revealFocused.current = true;
               }}
               openSession={(key) => openSession(key)}
             />
@@ -2107,7 +2115,7 @@ export function Workspace({
           {q.id} · Rev {q.revision}
           <Tag t={q} />
         </div>
-        <h2>{q.title}</h2>
+        <h2 ref={taskHeading}>{q.title}</h2>
         {scopeControls(q)}
         {q.participants.length ? (
           q.participants.map((id) => (
