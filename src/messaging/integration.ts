@@ -224,7 +224,7 @@ export interface AgentIntegration {
   tools?: readonly string[];
 }
 
-/** What was handed over to a session, and by which route. `written`: when the owner sent the reply. */
+/** What was handed over to a session, and by which route. `written`: the last work event there was when the owner sent the reply, so what came before it is told by order. */
 export type HandedOver = { route: "message"; id: string } | { route: "reply"; id: string; written: number };
 
 /** The authenticated user's raw replies. A check-in also counts as live presence; a wakeable queue doesn't. */
