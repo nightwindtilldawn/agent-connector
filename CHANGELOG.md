@@ -95,7 +95,9 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   is kept and applied later, so a failed write never turns a finished turn into an interrupted one.
   A turn that only a late copy of the log holds gets its record too, also when its end was read first or the copy
   is read in parts. A log that was written again at the same length while the engine was off is read again, so a
-  turn that finished there isn't called interrupted. A claim taken after a turn's real end isn't counted for it.
+  turn that finished there isn't called interrupted. If a copy has an end that nothing places, and that may be
+  the open turn's, the turn is `unknown` once its process is gone, not interrupted. A claim taken after a turn's
+  real end isn't counted for it.
   The turns a forked DeepSeek session took over from its parent are never its own.
   A record holds no prompt or reply text, names every task claim the session held during the turn and the
   branch and commit where they are known, says where the turn's file-change record stands, and expires with it

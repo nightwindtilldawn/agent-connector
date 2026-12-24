@@ -3260,6 +3260,106 @@ test("an end that was read without its start waits for it: a later copy with bot
       }
 });
 
+/** Every agent's log with a second one of the session's beside it, and Codex's from before it gave its turns ids. */
+const besides = (id: string) => {
+  const all = movable(id).map((l) => (l.agent === deepseek ? { ...l, away: join(root, "dsh", "sessions", "elsewhere", id, "session.v4.jsonl") } : l));
+  const plain = (line: any) => ({ ...line, payload: { type: line.payload.type } });
+  const codexes = all.filter((l) => l.agent === codex);
+  const unnamed = codexes.map((l) => ({ ...l, start: (at: number, n: number) => plain(l.start(at, n)), end: (at: number, n: number) => plain(l.end(at, n)) }));
+  return [
+    ...all.map((l) => ({ l, names: l.agent === codex ? "ids" : l.agent === deepseek ? "numbers" : "none" })),
+    ...unnamed.map((l) => ({ l, names: "none" })),
+  ];
+};
+
+test("a turn isn't called interrupted where a copy has an end that may be its, with no start before it, or the start of another turn after it", async () => {
+  const id = "0190cccc-0000-7ccc-8ddd-000000000048";
+  type Log = ReturnType<typeof besides>[number]["l"];
+  const cases: Array<{ what: string; copy: (l: Log) => object[]; ended: (names: string) => string; own?: true }> = [
+    { what: "an end from after it began", copy: (l) => [l.end(T + 25_000, 2)], ended: (names) => (names === "ids" ? "finished" : "unknown") },
+    { what: "an end from before it began", copy: (l) => [l.end(T + 9000, 2)], ended: (names) => (names === "ids" ? "finished" : "interrupted") },
+    { what: "an end of another name", copy: (l) => [l.end(T + 25_000, 7)], ended: (names) => (names === "none" ? "unknown" : "interrupted") },
+    { what: "another's start and end", copy: (l) => [l.start(T + 10_000, 1), l.end(T + 25_000, 1)], ended: () => "interrupted" },
+    { what: "another's start from after it began", copy: (l) => [l.start(T + 30_000, 3)], ended: () => "unknown" },
+    { what: "an end, and the turn has its own", copy: (l) => [l.end(T + 25_000, 2)], ended: () => "finished", own: true },
+  ];
+  for (const { l, names } of besides(id))
+    for (const [n, { what, copy, ended, own }] of cases.entries())
+      for (const when of ["while it runs", "once its process is gone"] as const) {
+        const key = `${l.agent.id}:${id}`;
+        const which = `${l.agent.name} (${names}): ${what}, read ${when}`;
+        const live = wiredFor([l.agent], join(root, `lone-${l.agent.id}-${names}-${n}-${when.length}.db`), T, key);
+        const read = (path: string, lines: object[]) => {
+          l.jsonl(path, lines);
+          live.read();
+        };
+        const gone = async () => {
+          for (let pass = 0; pass < 2; pass++) {
+            live.clock.t += 20_000;
+            await live.reconcile();
+          }
+        };
+        live.clock.t = T + 60_000;
+        read(l.home, [...l.head, l.start(T + 20_000, 2), ...(own ? [l.end(T + 24_000, 2)] : [])]);
+        const turn = () => rows(live.db).find((r) => r.session === key && r.started_at === T + 20_000)!;
+        if (when === "while it runs") {
+          read(l.away, [...l.head, ...copy(l)]);
+          if (names !== "ids" && !own) assert.equal(turn().ended, null, `${which}: it isn't over for that`);
+          await gone();
+        } else {
+          await gone();
+          assert.equal(turn().ended, own ? "finished" : "interrupted", which);
+          read(l.away, [...l.head, ...copy(l)]);
+        }
+        assert.equal(turn().ended, ended(names), which);
+        // What is known of it by now stays: the next turn is one of its own, and cut off, if nothing speaks against it.
+        read(l.home, [l.start(T + 200_000, 4)]);
+        live.clock.t = T + 220_000;
+        await gone();
+        const all = rows(live.db).filter((r) => r.session === key && r.late === 0);
+        assert.deepEqual(
+          all.map((r) => [r.started_at - T, r.ended]),
+          [
+            [20_000, ended(names)],
+            [200_000, "interrupted"],
+          ],
+          which,
+        );
+        live.db.close();
+        for (const file of [l.home, l.away]) rmSync(file, { force: true });
+      }
+});
+
+test("an end that stood by itself in one copy says nothing of the turn that runs once another copy says whose it is", async () => {
+  const id = "lone-end-placed";
+  const l = besides(id).find((x) => x.l.agent === claude)!.l;
+  const key = `claude:${id}`;
+  const third = l.home.replace("moved-from", "moved-third");
+  const live = wiredFor([claude], join(root, "lone-end-placed.db"), T, key);
+  l.jsonl(l.home, [l.start(T + 20_000, 2)]);
+  live.clock.t = T + 60_000;
+  live.read();
+  l.jsonl(l.away, [l.end(T + 25_000, 1)]);
+  live.read();
+  l.jsonl(third, [l.start(T + 1000, 1), l.end(T + 25_000, 1)]);
+  live.read();
+  for (let pass = 0; pass < 2; pass++) {
+    live.clock.t += 20_000;
+    await live.reconcile();
+  }
+  assert.deepEqual(
+    rows(live.db)
+      .filter((r) => r.session === key)
+      .map((r) => [r.started_at - T, r.ended]),
+    [
+      [20_000, "interrupted"],
+      [1000, "finished"],
+    ],
+  );
+  live.db.close();
+  for (const file of [l.home, l.away, third]) rmSync(file, { force: true });
+});
+
 test("a late copy read in two passes says what it says in one: the older turn hit its limit, and the newer one finished", () => {
   const id = "limit-in-parts";
   const l = copied(id).find((x) => x.agent === claude)!;
