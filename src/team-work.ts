@@ -106,15 +106,23 @@ export function loggedFolder(db: Db, session: string): string[] {
 }
 
 /**
- * Notes, for every claim and offer there is of a run's task, or of this one, the folders its session may be at work in
- * now: what changes in one of them is the task's to answer for.
+ * Notes, for every claim and offer there is of a run's task (or of this task, or this session's), the folders its
+ * session may be at work in now. They stay with it, wherever the session goes next: what changes in one of them is the
+ * task's to answer for, and each of them is looked at from then on whenever one is.
  */
-export function noteFolders(db: Db, foldersOf: (session: string) => string[], task: string | null = null): void {
+export function noteFolders(db: Db, foldersOf: (session: string) => string[], of: { task?: string; session?: string } = {}): void {
   const live = db
-    .prepare("SELECT h.hold, h.session FROM team_holds h JOIN team_ruled_tasks rt ON rt.task = h.task WHERE h.ended IS NULL AND (?1 IS NULL OR h.task = ?1)")
-    .all(task) as Array<{ hold: string; session: string }>;
+    .prepare(
+      `SELECT h.hold, h.session FROM team_holds h JOIN team_ruled_tasks rt ON rt.task = h.task
+        WHERE h.ended IS NULL AND (?1 IS NULL OR h.task = ?1) AND (?2 IS NULL OR h.session = ?2)`,
+    )
+    .all(of.task ?? null, of.session ?? null) as Array<{ hold: string; session: string }>;
   const note = db.prepare("INSERT OR IGNORE INTO team_hold_folders(hold, folder) VALUES (?, ?)");
-  for (const { hold, session } of live) for (const folder of foldersOf(session)) note.run(hold, folder);
+  const known = new Map<string, string[]>();
+  for (const { hold, session } of live) {
+    if (!known.has(session)) known.set(session, foldersOf(session));
+    for (const folder of known.get(session)!) note.run(hold, folder);
+  }
 }
 
 /** What this module uses of WorkClaims, inside that module's transactions. */
@@ -627,9 +635,13 @@ export class TeamWork {
     return [...new Set([...(this.host.foldersOf?.(session) ?? []), ...(workspace ? [workspace] : [])])];
   }
 
-  /** A claim or an offer was just made, and its session is at work in these folders: what changes there is the task's to answer for. */
-  worksIn(hold: string, folders: readonly (string | null)[]): void {
+  /**
+   * A claim or an offer was just made, and its session is at work in these folders: what changes there is the task's to
+   * answer for. So is what changes where it was seen while it had the offer that the claim accepts.
+   */
+  worksIn(hold: string, folders: readonly (string | null)[], offer: string | null = null): void {
     if (!this.host.foldersOf || !this.active()) return;
+    if (offer) folders = [...folders, ...this.workedIn(offer)];
     const note = this.db.prepare(
       `INSERT OR IGNORE INTO team_hold_folders(hold, folder)
          SELECT h.hold, ?2 FROM team_holds h JOIN team_ruled_tasks rt ON rt.task = h.task WHERE h.hold = ?1`,
@@ -1160,11 +1172,28 @@ export class TeamWork {
     ).map((r) => r.folder);
   }
 
+  /** The folders a claim or an offer's session was seen in while it lasted. */
+  private workedIn(hold: string): string[] {
+    const rows = this.db.prepare("SELECT folder FROM team_hold_folders WHERE hold = ? ORDER BY folder").all(hold) as Array<{ folder: string }>;
+    return rows.map((r) => r.folder);
+  }
+
   /** Where the folders a claim or an offer's session worked in are, by their paths from the repository's root. */
   private placesOf(hold: string, { places }: FoldersLooked): string[] {
-    const rows = this.db.prepare("SELECT folder FROM team_hold_folders WHERE hold = ? ORDER BY folder").all(hold) as Array<{ folder: string }>;
-    const found = rows.map((r) => places?.get(r.folder) ?? "");
+    const found = this.workedIn(hold).map((folder) => places?.get(folder) ?? "");
     return found.length ? [...new Set(found)] : [""];
+  }
+
+  /** When a done task became done, by its own history: an edit since that left it done isn't its completion. */
+  private doneAt(task: TaskRecord): number {
+    const first = this.db
+      .prepare(
+        `SELECT at FROM work_task_history WHERE task = ?1 AND revision > (
+           SELECT coalesce(max(revision), 0) FROM work_task_history WHERE task = ?1 AND json_extract(body, '$.status') <> 'done')
+          ORDER BY revision LIMIT 1`,
+      )
+      .get(task.id) as { at: number } | undefined;
+    return Number(first?.at ?? task.updatedAt);
   }
 
   /** Whether the owner is already asked about a task. */
@@ -1856,7 +1885,7 @@ export class TeamWork {
             countsForOwner: trusted(v),
             at: Number(v.verdict_at ?? 0),
           })),
-          completed: completedBy ? { by: completedBy, at: task.updatedAt } : null,
+          completed: completedBy ? { by: completedBy, at: this.doneAt(task) } : null,
           late: w.late === null ? null : parsed<Late[]>(w.late, []).map((l) => ({ ...l, files: this.filesOf(l.turn) })),
           can,
         },

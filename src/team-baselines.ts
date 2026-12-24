@@ -81,13 +81,13 @@ interface Open {
   cwd: string;
   folder: string;
   key: string;
-  /** The checkouts, by key, its session may be at work in: that one, and where its client has it. */
-  at: ReadonlySet<string>;
+  /** The checkouts, by key, its session may be at work in: that one, where its client has it, and each it was seen in since it was offered a task it still has. */
+  at: Set<string>;
   record: number;
   /** How many looks had been begun when the turn was noticed: every later one was begun while it went on. */
   noticed: number;
-  /** A look begun after it ended, or its check is over: what changes after that isn't this turn's. */
-  over: boolean;
+  /** The checkouts, by key, looked at since it ended, or all of them once its check is over: what changes there after that isn't this turn's. */
+  over: Set<string>;
   /** The look before the turn, which its check begins at. */
   before: Look | undefined;
   /** What each look saw since that one, also of what was put back later. */
@@ -96,8 +96,8 @@ interface Open {
   early: "soon" | "anyone";
   /** The checkouts, by key, of other sessions that had a turn while this one went on. */
   beside: Set<string>;
-  /** The look at the turn's start: whether it was made. Null: there was none before the turn to compare with. */
-  start: Promise<boolean> | null;
+  /** The looks at the turn's start: whether each was made. */
+  start: Promise<boolean>;
 }
 
 /** A claim or an offer of a run's task whose session worked in a folder, until the folder was looked at after it ended. */
@@ -396,13 +396,25 @@ export class TeamBaselines implements TurnMeasurer, TeamFolders {
   }
 
   /**
-   * What a message to a session waits for right before it is handed over: a look at each folder it may be at work in.
-   * Undefined, at once and with nothing to wait for, where Team is off or no folder is known.
+   * The folders to look at for a session: where it may be at work now, and for each task it is offered or holds every
+   * other one it was seen in since the offer, which this one is noted among. Its own way back to one isn't always told,
+   * so all of them are looked at whenever one is. Each by the checkout whose looks show it (holds).
+   */
+  private setOf(session: string): string[] {
+    noteFolders(this.db, (s) => this.foldersOf(s), { session });
+    const held = this.holds({ session }).filter((h) => !h.ended);
+    const folders = held.length ? held.map((h) => h.seenAt) : this.foldersOf(session);
+    return [...new Map(folders.map((folder) => [this.keyOf(folder), folder])).values()];
+  }
+
+  /**
+   * What a message to a session waits for right before it is handed over: a look at each of its folders. Undefined, at
+   * once and with nothing to wait for, where Team is off or no folder is known.
    */
   beforeHandoff(session: string): Promise<unknown> | undefined {
     try {
       if (!this.deps.teamOn()) return undefined;
-      const folders = this.foldersOf(session).filter((folder) => this.teamOn(folder));
+      const folders = this.setOf(session).filter((folder) => this.teamOn(folder));
       return folders.length ? Promise.all(folders.map((folder) => this.baselineFor(session, folder))) : undefined;
     } catch {
       return undefined;
@@ -413,8 +425,8 @@ export class TeamBaselines implements TurnMeasurer, TeamFolders {
 
   /** Looks now at every folder the sessions of a task worked in, for the step that decides whether it is completed. */
   async lookAt(task: string): Promise<FoldersLooked> {
-    noteFolders(this.db, (session) => this.foldersOf(session), task);
-    const holds = this.holds(task);
+    noteFolders(this.db, (session) => this.foldersOf(session), { task });
+    const holds = this.holds({ task });
     const came = new Map<string, "seen" | "never" | "failed">();
     await Promise.all(
       [...new Map(holds.map((h) => [h.key, h.seenAt]))].map(async ([key, folder]) => {
@@ -540,9 +552,19 @@ export class TeamBaselines implements TurnMeasurer, TeamFolders {
     for (const folder of [turn.cwd, ...this.foldersOf(turn.session)]) note.run(folder, turn.record);
   }
 
-  /** The turns whose time a look can still say something of. */
-  private going(): Open[] {
-    return [...this.open.values(), ...this.closing].filter((t) => !t.over);
+  /** The turns whose time a look at a checkout can still say something of: at the turn's own with none named, and at one its session was never seen in. */
+  private going(key?: string): Open[] {
+    return [...this.open.values(), ...this.closing].filter((t) => !t.over.has(key !== undefined && t.at.has(key) ? key : t.key));
+  }
+
+  /**
+   * Looks at every folder of a turn's session, the turn's own first. It fails when one of them couldn't be: what was put
+   * back since would never be known. One where nothing can ever be looked at is the completion's to say.
+   */
+  private async lookAround(turn: Open, own: boolean): Promise<void> {
+    const others = this.setOf(turn.session).filter((folder) => this.keyOf(folder) !== turn.key);
+    for (const folder of others) turn.at.add(this.keyOf(folder));
+    await Promise.all([own ? this.look(turn.folder) : undefined, ...others.map((folder) => this.lookNow(folder))]);
   }
 
   private begin(session: string, record: number, startedAt: number, cwd: string | null | undefined) {
@@ -565,13 +587,13 @@ export class TeamBaselines implements TurnMeasurer, TeamFolders {
         at: keys,
         record,
         noticed: this.begun,
-        over: false,
+        over: new Set(),
         before,
         // Looks finished since the turn began, before it was noticed. A later one tells it itself (follow).
         saw: before ? looks.slice(looks.indexOf(before) + 1).map((l) => ({ key, files: l.since, early: true })) : [],
         early: before && !around.length && startedAt - before.finished <= SOON_MS ? "soon" : "anyone",
         beside: new Set(around.flatMap((t) => (t.session === session ? [] : [...t.at]))),
-        start: null,
+        start: Promise.resolve(false),
       };
       const on = this.write(at, () => {
         this.worksIn(turn);
@@ -582,16 +604,16 @@ export class TeamBaselines implements TurnMeasurer, TeamFolders {
           .run(record, before ? "under-way" : "none", fromRoot(place));
       });
       if (!on) return;
-      for (const t of this.going()) if (t.session !== session) for (const k of keys) t.beside.add(k);
       this.open.set(record, turn);
-      if (!before) return;
-      turn.start = this.look(folder).then(
+      // With no look before it, its own folder has nothing to be compared with until it ends.
+      turn.start = this.lookAround(turn, before !== undefined).then(
         () => true,
         (error) => {
-          this.say(session, "couldn't look at the folder at a turn's start", error);
+          this.say(session, "couldn't look at the folders at a turn's start", error);
           return false;
         },
       );
+      for (const t of this.going()) if (t.session !== session) for (const k of turn.at) t.beside.add(k);
     } catch (error) {
       this.say(session, "couldn't begin a turn's check", error);
     }
@@ -618,7 +640,6 @@ export class TeamBaselines implements TurnMeasurer, TeamFolders {
     if (!turn) return;
     this.open.delete(record);
     this.closing.add(turn);
-    for (const key of turn.at) this.lastEnded.set(key, this.begun);
     const check = async () => {
       let files: Checked[] | null = null;
       try {
@@ -627,15 +648,15 @@ export class TeamBaselines implements TurnMeasurer, TeamFolders {
           this.besides(turn);
         };
         if (!this.write(turn.folder, noted)) return;
-        const started = await turn.start;
-        await this.look(turn.folder);
+        // Asked for at once: what is put back from here on must have been seen.
+        const [started] = await Promise.all([turn.start, this.lookAround(turn, true)]);
         if (started) files = this.sawIn(turn);
       } catch (error) {
-        this.say(turn.session, "couldn't look at the folder at a turn's end", error);
+        this.say(turn.session, "couldn't look at the folders at a turn's end", error);
       }
       // Nothing a look tells from here on would be in it, so none leaves anything to it.
-      turn.over = true;
-      if (turn.start === null) return;
+      for (const key of [turn.key, ...turn.at]) turn.over.add(key);
+      if (!turn.before) return;
       this.write(turn.folder, () => {
         this.besides(turn);
         this.store(record, files && this.sawIn(turn));
@@ -652,6 +673,8 @@ export class TeamBaselines implements TurnMeasurer, TeamFolders {
           this.deps.onChange?.();
         }),
     );
+    // Also those it was only just seen in: the check began with looking at them.
+    for (const key of turn.at) this.lastEnded.set(key, this.begun);
   }
 
   /**
@@ -767,7 +790,7 @@ export class TeamBaselines implements TurnMeasurer, TeamFolders {
     const n = ++this.begun;
     // What had ended by now changed nothing after this look.
     const ended = this.holds().filter((h) => h.key === key && h.ended);
-    const finished = [...this.closing].filter((t) => t.key === key);
+    const finished = [...this.closing].filter((t) => t.at.has(key));
     const tree = await this.deps.snapshots.snapshot(folder, { whole: true });
     // Held from here on: the store may be tidied while the rest of the folder is looked through.
     const taking = {};
@@ -786,7 +809,7 @@ export class TeamBaselines implements TurnMeasurer, TeamFolders {
           return null;
         });
       this.follow(folder, key, last, look, ended, logs);
-      for (const turn of finished) turn.over = true;
+      for (const turn of finished) turn.over.add(key);
       return look;
     } finally {
       this.taking.delete(taking);
@@ -799,14 +822,15 @@ export class TeamBaselines implements TurnMeasurer, TeamFolders {
    * completion was the run's end, team_watched_tasks), each with the checkout whose looks show it: its own, or the
    * outermost one of the same claim or offer it is inside, as a registered folder in a project's own is.
    */
-  private holds(task: string | null = null): HoldIn[] {
+  private holds(of: { task?: string; session?: string } = {}): HoldIn[] {
     const rows = this.db
       .prepare(
         `SELECT f.hold, f.folder, f.closed, h.task, rt.run, h.ended IS NOT NULL AS ended FROM team_hold_folders f JOIN team_holds h ON h.hold = f.hold
            JOIN team_watched_tasks rt ON rt.task = h.task
-          WHERE f.hold IN (SELECT hold FROM team_hold_folders WHERE closed = 0) AND (?1 IS NULL OR h.task = ?1)`,
+          WHERE f.hold IN (SELECT hold FROM team_hold_folders WHERE closed = 0) AND (?1 IS NULL OR h.task = ?1)
+            AND (?2 IS NULL OR h.session = ?2)`,
       )
-      .all(task) as unknown as Array<Omit<HoldIn, "key" | "seenAt"> & { closed: number }>;
+      .all(of.task ?? null, of.session ?? null) as unknown as Array<Omit<HoldIn, "key" | "seenAt"> & { closed: number }>;
     const places = new Map(rows.map((r) => [r.folder, this.placeOf(r.folder)]));
     return rows.flatMap((r) => {
       if (r.closed) return [];
@@ -834,7 +858,9 @@ export class TeamBaselines implements TurnMeasurer, TeamFolders {
    */
   private follow(folder: string, key: string, last: Look | undefined, look: Look, ended: readonly HoldIn[], logs: Record<string, number>) {
     const files = look.since;
-    const going = this.going();
+    // Whoever is here by now, by its client too, was seen here.
+    noteFolders(this.db, (session) => this.foldersOf(session));
+    const going = this.going(key);
     const throughout = (t: Open) => last !== undefined && t.noticed < last.n;
     // Its own check began no later than the last look and goes on at least to this one.
     const told = going.filter(

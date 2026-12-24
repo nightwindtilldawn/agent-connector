@@ -252,6 +252,7 @@ function setup(
     count,
     seen,
     lastKey,
+    policy,
   };
 }
 
@@ -1575,6 +1576,54 @@ test("the last look reads the folder the recipient works in now: a session that 
       else assert.deepEqual([result.state, result.reason, s.beta.dispatched.length], ["failed", TEAM_REFUSALS.unplaced, 0]);
     }
   }
+});
+
+test("a message that waited for the look at its recipient's folder asks again who may write to whom: refused then, nothing is sent and the turn is given back", async () => {
+  const included = { source: "subscription", paidFallback: false } as const;
+  type S = ReturnType<typeof setup>;
+  const session = (agent: string, sessionId: string) => ({ kind: "session", agent, sessionId }) as const;
+  /** What the owner does while the message waits, and what its sender is told. */
+  const acts: Record<string, [(s: S, policy: MessagingPolicy) => void, RegExp?]> = {
+    nothing: [() => {}],
+    "the recipient's access": [(s) => s.access.revoke(session("beta", "b2")), /isn't one this session can reach/],
+    "its integration's access": [(s) => s.access.revoke({ kind: "integration", integration: "beta" }), /isn't one this session can reach/],
+    "the sender's access": [(s) => s.access.revoke(session("alpha", "a3")), /revoked/],
+    "its own integration's access": [(s) => s.access.revoke({ kind: "integration", integration: "alpha" }), /revoked/],
+    "the direction between the projects": [(s) => s.projects.removeDirection(s.ids.P2, s.ids.P1), /isn't one this session can reach/],
+    "the pair's approval": [(s) => s.projects.revokePair("alpha:a3", "beta:b2"), /needs approval/],
+    "the switch": [(_s, policy) => (policy.enabled = false), /turned off/],
+    "the exchange": [(s) => s.messenger.stopExchange(s.messenger.journal.recent()[0].exchangeId), /stopped this exchange/],
+    "the run": [(s) => s.runs.pauseAll(), new RegExp(TEAM_REFUSALS.pausedAll.slice(0, 20))],
+  };
+  for (const client of ["at once", "after a wait of its own"])
+    for (const [what, [act, told]] of Object.entries(acts)) {
+      const policy: Partial<MessagingPolicy> = { firstContactApproval: true };
+      const s = setup({ policy, betaProof: () => included });
+      const { run } = await s.started(5);
+      s.projects.allow(s.ids.P2, s.ids.P1);
+      s.projects.approvePair("alpha:a3", "beta:b2");
+      const [look, own] = [gate(), gate()];
+      s.integrations.beforeHandoff = () => look.promise;
+      if (client !== "at once") s.beta.state.preparing = own.promise;
+      const sending = s.send(A3, toB2, "while its folder is looked at");
+      await new Promise((r) => setTimeout(r, 10));
+      assert.equal(s.runs.run(run.id)!.turnsUsed, 1);
+      if (client !== "at once") {
+        look.open();
+        await new Promise((r) => setTimeout(r, 10));
+      }
+      act(s, s.policy);
+      look.open();
+      own.open();
+      const sent = await sending;
+      const label = `${what}, ${client}`;
+      if (!told) assert.deepEqual([sent.state, s.beta.dispatched.length, s.runs.run(run.id)!.turnsUsed], ["queued", 1, 1], label);
+      else {
+        assert.equal(sent.state, "failed", label);
+        assert.match(sent.reason!, told, label);
+        assert.deepEqual([s.beta.dispatched.length, s.runs.run(run.id)!.turnsUsed, s.turns()], [0, 0, { [sent.id!]: "returned" }], label);
+      }
+    }
 });
 
 test("the engine's last look goes to the client's own handoff: a pause during a client's own preparation is honoured", async () => {

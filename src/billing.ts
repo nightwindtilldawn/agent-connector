@@ -477,13 +477,14 @@ export class Billing {
       for (const t of pending) this.monitor(meter, t.id, t.source, provider, true);
     }
     // `lastLook` is the caller's final check. It is asked after everything this guard waits for and before the guard
-    // reserves anything, with nothing awaited from there to `dispatch`: a refusal there leaves nothing reserved.
+    // reserves anything, with nothing awaited from there to `dispatch`: a refusal there leaves nothing reserved. It is
+    // told whether `before` made it wait, since it then has more to ask again.
     const run = async <T>(
       session: string,
       op: Operation,
       dispatch: (id?: string) => T | Promise<T>,
       deny: (reason: string) => T,
-      lastLook?: () => string | undefined,
+      lastLook?: (looked?: boolean) => string | undefined,
     ): Promise<T> => {
       const unavailable = "Billing ledger unavailable. No turn was dispatched.";
       if (!localOnly && i.billing?.providerManaged === true && (op === "delivery" || op === "reply") && this.providerReady(provider, i.billing)) {
@@ -491,7 +492,7 @@ export class Billing {
         const first = before(session);
         if (first) {
           await first;
-          const stopped = lastLook?.();
+          const stopped = lastLook?.(true);
           if (stopped) return deny(stopped);
         }
         let reason: string | undefined;
@@ -513,7 +514,7 @@ export class Billing {
       if (!proof || !paid(proof.source)) {
         const first = before(session);
         if (first) await first;
-        const stopped = lastLook?.();
+        const stopped = lastLook?.(!!first);
         if (stopped) return deny(stopped);
         let reason: string | undefined;
         try {
@@ -527,7 +528,7 @@ export class Billing {
       const start = usable(meter) && meter.sources.includes(source) ? await readMeter(meter, id, source) : undefined;
       const first = before(session);
       if (first) await first;
-      const stopped = lastLook?.();
+      const stopped = lastLook?.(!!first);
       if (stopped) return deny(stopped);
       let reason: string | undefined;
       try {

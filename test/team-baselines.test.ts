@@ -1408,6 +1408,119 @@ test("where its client has a session by now counts beside the folder its log nam
   }
 });
 
+test("every folder a session was seen in since it was offered the task is looked at from then on, wherever it is by now: before a message, at a turn's start and at its end", async (t) => {
+  /** Where its client has the worker by now. Its log names the project's folder all the while. */
+  const place = (s: Awaited<ReturnType<typeof setup>>, at: "tree" | "other" | null) =>
+    at ? s.now.set(WORKER, join(s.project, "..", at)) : s.now.delete(WORKER);
+  const begin = async (t: TestContext, looked: readonly string[]) => {
+    const s = await setup(folder(t, "ac-team-set-"), { repository: "project", tree: true });
+    git(s.project, "worktree", "add", "-q", "--detach", "../other");
+    s.moves = true;
+    for (const at of looked) assert.equal(await s.parts.teamBaselines.baselineFor(OTHER, join(s.project, "..", at)), true);
+    return s;
+  };
+  const turn = async (s: Awaited<ReturnType<typeof setup>>, during: () => unknown) => {
+    await s.baseline();
+    s.log(WORKER, "start");
+    await s.poll();
+    await during();
+    s.write("work.txt", "more\n");
+    s.log(WORKER, "end");
+    await s.poll();
+  };
+  /** Deletes a file somewhere, and answers with how it is put back. */
+  const gone = (s: Awaited<ReturnType<typeof setup>>, path: string) => {
+    const said = readFileSync(join(s.project, path));
+    s.delete(path);
+    return () => writeFileSync(join(s.project, path), said);
+  };
+  const deleted = (path: string) => `D ${path} deleted`;
+  const files = (s: Awaited<ReturnType<typeof setup>>) => found(s).flatMap((f) => f.slice(2));
+
+  // It goes to a second and a third checkout, a file is gone there between two messages, and it returns.
+  for (const looked of [["tree", "other"], []]) {
+    const s = await begin(t, looked);
+    const claim = await s.claim();
+    await turn(s, () => {});
+    for (const [n, at] of (["tree", "other"] as const).entries()) {
+      place(s, at);
+      await s.baseline();
+      const back = gone(s, `../${at}/old-${n}.txt`);
+      await s.baseline();
+      back();
+    }
+    place(s, null);
+    assert.equal(await s.finish(claim), "open", `${looked}: ${JSON.stringify(found(s))}`);
+    assert.deepEqual(files(s).sort(), [deleted("old-0.txt"), deleted("old-1.txt")]);
+    // One never looked at before it was seen there has nothing to be compared with.
+    assert.equal(found(s).filter((f) => f[0] === "unassessed").length, looked.length ? 0 : 2, JSON.stringify(found(s)));
+    await s.stop();
+  }
+
+  // It is in another checkout by its client, or was, while it was offered the task or since; the file is put back once its turn is over.
+  for (const when of ["there", "was there", "was there before the claim"]) {
+    const s = await begin(t, ["tree", "other"]);
+    if (when === "was there before the claim") {
+      place(s, "tree");
+      await s.baseline();
+      place(s, null);
+    }
+    const claim = await s.claim();
+    if (when !== "was there before the claim") place(s, "tree");
+    await s.baseline();
+    if (when === "was there") place(s, null);
+    let back = () => {};
+    await turn(s, () => (back = gone(s, "../tree/old-3.txt")));
+    back();
+    assert.equal(await s.finish(claim), "open", `${when}: ${JSON.stringify(found(s))}`);
+    assert.deepEqual(files(s), [deleted("old-3.txt")], when);
+    await s.stop();
+  }
+
+  // Seen there only by a look for somebody else, in the middle of its turn.
+  const s = await begin(t, ["tree"]);
+  const claim = await s.claim();
+  let back = () => {};
+  await turn(s, async () => {
+    place(s, "tree");
+    await s.parts.teamBaselines.baselineFor(OTHER, join(s.project, "..", "tree"));
+    place(s, null);
+    back = gone(s, "../tree/old-4.txt");
+  });
+  back();
+  assert.equal(await s.finish(claim), "open", JSON.stringify(found(s)));
+  assert.deepEqual(files(s), [deleted("old-4.txt")]);
+  await s.stop();
+
+  // Nothing that needs the owner in any of them: the rule completes it.
+  const fine = await begin(t, ["tree", "other"]);
+  const its = await fine.claim();
+  for (const at of ["tree", "other", null] as const) {
+    place(fine, at);
+    await turn(fine, () => fine.write(join("..", at ?? "project", "work.txt"), "more\n"));
+  }
+  assert.equal(await fine.finish(its), "done", JSON.stringify(found(fine)));
+  await fine.stop();
+
+  // One of them can't be looked at when its turn ends: what was put back since would never be known.
+  const u = await begin(t, ["tree"]);
+  const kept = await u.claim();
+  place(u, "tree");
+  await turn(u, () => {});
+  place(u, null);
+  const { take } = TeamBaselines.prototype as unknown as { take: (folder: string, key: string) => Promise<unknown> };
+  const failing = t.mock.method(TeamBaselines.prototype as never, "take", async function (this: unknown, at: string, key: string) {
+    if (key.endsWith("tree")) throw new Error("not now");
+    return take.call(this, at, key);
+  } as never);
+  await turn(u, () => {});
+  failing.mock.restore();
+  assert.equal(await u.finish(kept), "open", JSON.stringify(found(u)));
+  assert.deepEqual(files(u), []);
+  assert.ok(found(u).some((f) => f[0] === "unassessed"));
+  await u.stop();
+});
+
 test("what a look in the middle of a turn saw counts for that turn, though it was put back before the turn ended", async (t) => {
   quickStore(t, () => {});
   for (const [path, how] of [
@@ -1516,6 +1629,8 @@ function seeded(seed: number) {
 
 /** Each is a real engine, folder and git store, so only a few run here. */
 const SEEDS = 16;
+/** Sequences beyond those in which whoever has to do with the task visits two other checkouts in a turn, and returns. */
+const VISITS = 4;
 /** Where each of the two sessions works: the project's own folder, folders in it, a linked worktree beside it and a folder in that. */
 const PLACES = ["project", "project/web", "project/billing", "tree", "tree/web"];
 const ANY = [
@@ -1543,9 +1658,11 @@ test("whatever the order of offers, refusals, hand-overs, moves, looks made and 
     moved: 0,
     failed: 0,
     unread: 0,
+    visited: 0,
   };
   const looks = failingLooks(t);
-  for (let seed = 1; seed <= SEEDS; seed++) {
+  for (let seed = 1; seed <= SEEDS + VISITS; seed++) {
+    const visits = seed > SEEDS;
     const { next, pick } = seeded(seed);
     shift = looks.fails = 0;
     const root = folder(t, "ac-team-orders-");
@@ -1556,13 +1673,16 @@ test("whatever the order of offers, refusals, hand-overs, moves, looks made and 
       tree: true,
       where: Object.fromEntries([...at].map(([session, place]) => [session, join("..", place)])),
     });
-    s.moves = next() < 0.6;
+    s.moves = next() < 0.6 || visits;
+    if (visits) git(s.project, "worktree", "add", "-q", "--detach", "../other");
     // A quarter of them have no clock step, no stop and nothing sensitive: they show that the rule does complete. In
     // another quarter one act alone needs the owner, so nothing else can hide that it was missed.
-    const [calm, lone] = [seed % 4 === 0, seed % 4 === 1];
+    const [calm, lone] = [seed % 4 === 0 && !visits, seed % 4 === 1 || visits];
     const needs: string[] = [];
     const did: string[] = [];
     const inTurn = new Set<string>();
+    /** What was deleted in a checkout visited, and is put back once the turn is over. */
+    const later: Array<() => void> = [];
     let running = true;
     let old = 0;
     let sensitive = false;
@@ -1654,6 +1774,32 @@ test("whatever the order of offers, refusals, hand-overs, moves, looks made and 
           needs.push(path);
           seen.putBack++;
         }
+      } else if (act === "visits") {
+        // Its client has it in a second and a third checkout, one after the other, and back where it was. In one of them
+        // the file is put back before it leaves, which a message there sees, and in the other after the turn's end.
+        const home = s.now.get(session);
+        const own = (gone.get(session) ?? at.get(session)!).split("/")[0];
+        const [first, second] = ["project", "tree", "other"].filter((place) => place !== own);
+        for (const [place, now] of [
+          [first, seed % 2 === 0],
+          [second, seed % 2 !== 0],
+        ] as const) {
+          s.now.set(session, join(s.project, "..", place));
+          await s.baseline(session);
+          const path = `old-${old++}.txt`;
+          const file = join(s.project, "..", place, path);
+          const said = readFileSync(file);
+          rmSync(file);
+          if (now) {
+            await s.baseline(session);
+            writeFileSync(file, said);
+          } else later.push(() => writeFileSync(file, said));
+          needs.push(path);
+          seen.visited++;
+        }
+        if (home) s.now.set(session, home);
+        else s.now.delete(session);
+        sensitive = true;
       } else if (act === "goes" && !gone.has(session) && (s.moves || whose.by !== session)) {
         // Where a client can't tell it at any time, its sessions stay where they were listed. The engine learns of it
         // before the session does anything there.
@@ -1695,8 +1841,11 @@ test("whatever the order of offers, refusals, hand-overs, moves, looks made and 
       if (seed % 8 === 1) for (const act of ["baseline", "refuse", "baseline", "goes", "hand over"]) await step(act, act === "goes" ? OTHER : WORKER);
       const by = whose.by;
       const acts = ["baseline", "start", "poll", pick(["poll", "change"]), "claim", "change", "poll", "change", "end"];
-      acts.splice(3 + Math.floor(next() * 5), 0, pick(["put back", "put back", "delete", "left out"]));
+      const one = pick(["put back", "put back", "delete", "left out"]);
+      acts.splice((visits ? 2 : 3) + Math.floor(next() * (visits ? 7 : 5)), 0, visits ? "visits" : one);
       for (const act of acts) await step(act, by);
+      if (visits) await s.poll();
+      for (const back of later) back();
     } else {
       const acts = seed % 2 ? ANY : [...ANY, ...HANDS];
       for (let i = 0; i < 18; i++) await step(pick(acts));
@@ -1737,7 +1886,7 @@ test("whatever the order of offers, refusals, hand-overs, moves, looks made and 
     const status = await s.finish(s.view().claim!.id);
     const said = `seed ${seed}, in ${[...at.values()].join(" and ")}: ${did.join(", ")}: ${JSON.stringify(found(s))}`;
     if (sensitive) assert.equal(status, "open", said);
-    if (lone) assert.deepEqual([needs.length, needs.filter((path) => !JSON.stringify(found(s)).includes(path))], [1, []], said);
+    if (lone) assert.deepEqual([needs.length, needs.filter((path) => !JSON.stringify(found(s)).includes(path))], [visits ? 2 : 1, []], said);
     if (calm) assert.equal(status, "done", said);
     if (status === "done") ends.done++;
     else {

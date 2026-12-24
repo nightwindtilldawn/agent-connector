@@ -37,7 +37,10 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   restart costs the owner nothing. A folder is also looked at right before a task is offered there, whatever made the
   task ready, so earlier changes don't count against it; while no look can be made the task isn't offered, and after
   10 minutes the owner is shown it. What any look sees during a turn counts, also when it is put back before the turn
-  ends, and so does the folder a session's client has it in before its log says so. Whatever keeps a run open is in the owner's list with what settles it, such as a
+  ends, and so does the folder a session's client has it in before its log says so. Every folder a session was seen in
+  since the offer stays the task's: each later look covers all of them, wherever the session is by then. After the look
+  before a message, the engine asks again whether its sender may still write to its recipient, so an access revoked
+  meanwhile stops it and its turn is given back. Whatever keeps a run open is in the owner's list with what settles it, such as a
   named reviewer that `review_task` would refuse, which is no longer woken for that task, a part of the project that
   was suspended, or a log or a session that can't be read for too long. The board, the activity list and `list_tasks` say when the project's rule completed a task, not the
   owner. Clearing a mark and offering a task again name what the page showed, so a repeated or late request
