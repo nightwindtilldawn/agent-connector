@@ -1,0 +1,149 @@
+// What the parts of the Team page share: what each is given, how a session is named, and how an agent's words are shown.
+import { type ReactNode, useCallback, useLayoutEffect, useRef, useState } from "react";
+import { AgentLogo } from "./AgentLogo.tsx";
+import type { TeamAction, TeamPageData } from "./team-contract.ts";
+import { GONE, type Held, heldNow, LOST, MOVED, type Pick, pickOf } from "./team-pick.ts";
+import { unsaved } from "./team-unsaved.ts";
+import { sessionName, sessionOf } from "./team-view.ts";
+import { Button, type ButtonProps, FieldMessage, Select } from "./ui/index.ts";
+
+export type Shared = {
+  data: TeamPageData;
+  /** Sends one change under the id of its control, and resolves true when the engine made it. */
+  send: (id: string, action: TeamAction) => Promise<boolean>;
+  /** One change at a time: the control sending is busy, and every other one waits. */
+  control: (id: string) => { busy: boolean; disabled: boolean };
+  /** Why that control's last change wasn't made, or nothing. */
+  outcome: (id: string) => ReactNode;
+};
+
+/**
+ * What the owner chose or typed over what stands and hasn't saved (web/src/team-pick.ts): never applied to a run, a
+ * leader or a name it wasn't chosen for, and never saved once it can't be chosen any more. `options` is null for what
+ * is typed, and where what can be chosen couldn't be read.
+ */
+export function usePick(about: string, stands: string, options: readonly string[] | null): Pick & { choose: (value: string) => void } {
+  const [held, hold] = useState<Held | null>(null);
+  const now = heldNow(held, about, stands, options);
+  // Told while rendering, so no frame shows a choice that is gone.
+  if (now !== held) hold(now);
+  return { ...pickOf(now, stands), choose: (value) => hold({ about, value, dropped: null }) };
+}
+
+/** A select over such a choice. `none`: what choosing nobody or nothing is called, where that can be chosen or nothing is yet. */
+export function PickSelect({
+  label,
+  pick,
+  options,
+  others,
+  name,
+  none,
+  disabled,
+}: {
+  label: string;
+  pick: Pick & { choose: (value: string) => void };
+  options: readonly string[];
+  /** More to choose from, under a heading of its own. */
+  others?: { label: string; options: readonly string[] };
+  name: (value: string) => string;
+  none?: string;
+  disabled?: boolean;
+}) {
+  const gone = pick.dropped === "gone";
+  // One that couldn't be looked up now is still what would be saved, so it is still what is shown.
+  const listed = gone || pick.value === "" || options.includes(pick.value) || others?.options.includes(pick.value) ? options : [pick.value, ...options];
+  const option = (o: string) => (
+    <option key={o} value={o}>
+      {name(o)}
+    </option>
+  );
+  return (
+    <Select
+      label={label}
+      value={gone ? LOST : pick.value}
+      error={gone ? GONE : undefined}
+      help={pick.dropped === "moved" ? MOVED : undefined}
+      disabled={disabled}
+      onChange={(e) => pick.choose(e.target.value)}
+    >
+      {gone && (
+        <option value={LOST} disabled>
+          Choose again
+        </option>
+      )}
+      {none !== undefined && <option value="">{none}</option>}
+      {listed.map(option)}
+      {others && others.options.length > 0 && <optgroup label={others.label}>{others.options.map(option)}</optgroup>}
+    </Select>
+  );
+}
+
+/** A button whose meaning can change under the pointer: a press begun on one `subject` isn't taken for another. */
+export function PressButton({ subject, onPress, ...button }: Omit<ButtonProps, "onClick" | "onPointerDown"> & { subject: string; onPress: () => void }) {
+  const begun = useRef(subject);
+  return (
+    <Button
+      {...button}
+      onPointerDown={() => {
+        begun.current = subject;
+      }}
+      onClick={(e) => {
+        // A key press begins and ends on what is there: it counts no clicks.
+        if (e.detail === 0 || begun.current === subject) onPress();
+      }}
+    />
+  );
+}
+
+/** Why a change wasn't made, beside the control that asked for it. `place` tells the page that it is shown there. */
+export function RefusedHere({ id, info, place, children }: { id: string; info: boolean; place: (id: string) => () => void; children: string }) {
+  useLayoutEffect(() => place(id), [id, place]);
+  return (
+    <FieldMessage tone={info ? "info" : "danger"} urgent>
+      {children}
+    </FieldMessage>
+  );
+}
+
+/**
+ * What the owner typed for `about`, or undefined: kept while the page is away (web/src/team-unsaved.ts). The third
+ * forgets it once it is saved: exactly what was sent, and nothing written since.
+ */
+export function useUnsaved<T>(about: string): [T | undefined, (value: T | undefined) => void, (sent: T) => void] {
+  const [, draw] = useState(0);
+  const keep = useCallback(
+    (value: T | undefined) => {
+      unsaved.set(about, value);
+      draw((n) => n + 1);
+    },
+    [about],
+  );
+  const saved = useCallback(
+    (sent: T) => {
+      unsaved.saved(about, sent);
+      draw((n) => n + 1);
+    },
+    [about],
+  );
+  return [unsaved.get(about) as T | undefined, keep, saved];
+}
+
+/** An agent's own words: inert text, with who wrote it. Never rendered as markup, and nothing is decided from it. */
+export function Said({ by, children }: { by: string; children: string }) {
+  return (
+    <figure className="team-said">
+      <figcaption>{by} wrote</figcaption>
+      <blockquote>{children}</blockquote>
+    </figure>
+  );
+}
+
+export function Who({ data, session }: { data: TeamPageData; session: string | null }) {
+  const s = sessionOf(data, session);
+  return (
+    <span className="team-who">
+      {s && <AgentLogo agent={s.agent} size={14} />}
+      {sessionName(data, session)}
+    </span>
+  );
+}

@@ -22,6 +22,8 @@ import {
   type TeamMode,
   type TeamRun,
   type TeamRunEndReason,
+  type TeamRunLeader,
+  type TeamRunRecord,
   type TeamRunState,
   type TeamRunTask,
 } from "./api-types.ts";
@@ -30,11 +32,15 @@ import type { DeliveryRequest, LastLookRequest, Limiter, LimitRefusal } from "./
 import { AuditLog } from "./messaging/audit.ts";
 import { under } from "./messaging/git-project.ts";
 import type { Whereabouts } from "./messaging/projects.ts";
+import { lastTurn, unfinishedTurns } from "./turn-records.ts";
 import { type DesignationRow, grantedActions } from "./working-claims.ts";
 import { ClaimError } from "./working-errors.ts";
 
 /** The most turns a run's limit can be set to. A bound on the setting, not a default. */
 export const TURN_LIMIT_MAX = 1000;
+
+/** The most turns that didn't finish listed of one run in one answer. The rest are counted. */
+const UNFINISHED_SHOWN = 20;
 
 /**
  * The action a designation must grant to lead a run: proposing its plan. A leader appointed before Team existed
@@ -613,9 +619,19 @@ export class TeamRuns {
 
   /** Runs, newest first: one project's, or every project's. */
   list(project?: string | null, limit = 50): TeamRun[] {
-    const rows = (project
-      ? this.db.prepare("SELECT * FROM team_runs WHERE project = ? ORDER BY started_at DESC, id LIMIT ?").all(project, limit)
-      : this.db.prepare("SELECT * FROM team_runs ORDER BY started_at DESC, id LIMIT ?").all(limit)) as unknown as RunRow[];
+    const [where, of] = project ? ["project = ?", [project]] : ["1", []];
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM team_runs r WHERE ${where} AND (state <> 'ended'
+           OR id IN (SELECT id FROM team_runs WHERE ${where} ORDER BY started_at DESC, id LIMIT ?)
+           OR EXISTS (SELECT 1 FROM team_run_tasks t WHERE t.run = r.id AND (
+             EXISTS (SELECT 1 FROM json_each(t.needs_owner) WHERE value IN ('late-change', 'disagreement'))
+             OR EXISTS (SELECT 1 FROM work_claims c WHERE c.task = t.task AND c.state = 'active')
+             OR EXISTS (SELECT 1 FROM work_claim_requests q WHERE q.task = t.task AND q.state = 'pending')
+             OR EXISTS (SELECT 1 FROM work_offers o WHERE o.task = t.task AND o.state = 'held'))))
+         ORDER BY started_at DESC, id`,
+      )
+      .all(...of, ...of, limit) as unknown as RunRow[];
     return rows.map((r) => runOf(this.db, r));
   }
 
@@ -629,6 +645,78 @@ export class TeamRuns {
     if (!r?.leader || r.state === "ended") return [];
     const d = this.db.prepare("SELECT * FROM work_designations WHERE id = ? AND state = 'live'").get(r.leader) as DesignationRow | undefined;
     return d ? TEAM_LEADING_ACTIONS.filter((action) => !grants(d, action)) : [];
+  }
+
+  /** What the owner's page reads of a run beside its present state (TeamRunRecord). Readings of what is stored, for a run that exists. */
+  record(run: string): TeamRunRecord {
+    const r = this.known(run);
+    const sessions = r.state === "ended" ? [] : this.sessionsOf(r);
+    const everyone = this.everyoneIn(r);
+    return {
+      leaderScope: r.leader_scope || null,
+      leaders: this.leaders(r),
+      turns: sessions.flatMap((session) => {
+        const turn = lastTurn(this.db, session);
+        return turn && (turn.endedAt === null || turn.endedAt >= Number(r.started_at)) ? [turn] : [];
+      }),
+      unfinished: unfinishedTurns(this.db, everyone, Number(r.started_at), Number(r.ended_at ?? this.clock()), UNFINISHED_SHOWN),
+      sessions: { now: sessions, earlier: everyone.filter((s) => !sessions.includes(s)) },
+    };
+  }
+
+  /**
+   * Who led a run and when. The run's history says when each began; it ended with the next one, with the designation
+   * itself (storage leaves the run without a leader then, and writes no history of it), or with the run.
+   */
+  private leaders(r: RunRow): TeamRunLeader[] {
+    const began = this.db
+      .prepare(
+        `SELECT coalesce(json_extract(e.detail, '$.to'), json_extract(e.detail, '$.leader')) AS designation, e.at, d.session, d.ended_at
+           FROM team_run_events e
+           LEFT JOIN work_designations d ON d.id = coalesce(json_extract(e.detail, '$.to'), json_extract(e.detail, '$.leader'))
+          WHERE e.run = ? AND e.action IN ('start', 'set-leader') ORDER BY e.seq`,
+      )
+      .all(r.id) as Array<{ designation: string; at: number; session: string | null; ended_at: number | null }>;
+    return began.map((b, i) => {
+      const ends = [began[i + 1]?.at, b.ended_at, r.ended_at].filter((at) => at !== null && at !== undefined).map(Number);
+      return { designation: b.designation, session: b.session, from: Number(b.at), until: ends.length ? Math.min(...ends) : null };
+    });
+  }
+
+  /** The sessions in a run now: its leader, those named to do and to review its tasks, and those that hold one, are offered one or are reviewing one. */
+  private sessionsOf(r: RunRow): string[] {
+    const rows = this.db
+      .prepare(
+        `SELECT session FROM work_designations WHERE id = :leader
+         UNION SELECT agent FROM team_run_tasks WHERE run = :run
+         UNION SELECT reviewer FROM team_run_tasks WHERE run = :run
+         UNION SELECT c.session FROM work_claims c JOIN team_run_tasks t ON t.task = c.task WHERE t.run = :run AND c.state = 'active'
+         UNION SELECT o.session FROM work_offers o JOIN team_run_tasks t ON t.task = o.task WHERE t.run = :run AND o.state = 'pending'
+         UNION SELECT v.session FROM work_reviews v JOIN team_run_tasks t ON t.task = v.task WHERE t.run = :run AND v.state = 'active'`,
+      )
+      .all({ leader: r.leader, run: r.id }) as Array<{ session: string | null }>;
+    return rows.flatMap((x) => x.session ?? []);
+  }
+
+  /**
+   * Every session that was in a run at any time: whoever led it, was named to do or to review one of its tasks, was
+   * offered one, held one or took its review. The owner may have replaced it since.
+   */
+  private everyoneIn(r: RunRow): string[] {
+    const rows = this.db
+      .prepare(
+        `WITH tasks AS (SELECT task, agent, reviewer FROM team_run_tasks WHERE run = :run),
+              named AS (SELECT action, detail FROM team_run_events WHERE run = :run)
+         SELECT d.session FROM named n JOIN work_designations d ON d.id = coalesce(json_extract(n.detail, '$.to'), json_extract(n.detail, '$.leader'))
+          WHERE n.action IN ('start', 'set-leader')
+         UNION SELECT json_extract(detail, '$.from') FROM named WHERE action IN ('set-agent', 'set-reviewer')
+         UNION SELECT agent FROM tasks UNION SELECT reviewer FROM tasks
+         UNION SELECT session FROM work_offers WHERE task IN (SELECT task FROM tasks)
+         UNION SELECT session FROM work_claims WHERE task IN (SELECT task FROM tasks)
+         UNION SELECT session FROM work_reviews WHERE task IN (SELECT task FROM tasks)`,
+      )
+      .all({ run: r.id }) as Array<{ session: string | null }>;
+    return rows.flatMap((x) => x.session ?? []);
   }
 
   /**

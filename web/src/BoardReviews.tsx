@@ -6,6 +6,7 @@
 import type { AcceptancePolicy, BoardTask, ProjectWorkSettings, ProposalView, ReviewSeparation, ReviewTrust, ReviewView } from "../../src/api-types.ts";
 import { findingCriterion, matchesProposal, verdictBody } from "./report-view.ts";
 import { api } from "./api.ts";
+import { confirmationNeed, words } from "./confirmation.ts";
 
 /**
  * Whether the running engine keeps reviews. A page newer than a still-running engine gets a board without them, and
@@ -71,7 +72,6 @@ export function ReviewSettings({
 }
 
 const when = (at: number | null) => (at === null ? "" : new Date(at).toLocaleString());
-const words = (code: string | null) => (code ?? "").replaceAll("-", " ");
 
 /** How separate the reviewer is from the sessions that held the task, as the engine can show now. */
 export const SEPARATION: Record<ReviewView["independence"], string> = {
@@ -81,18 +81,6 @@ export const SEPARATION: Record<ReviewView["independence"], string> = {
   unknown: "its separation from the sessions that held the task can’t be told now",
 };
 
-/** What the owner's confirmation still needs, in the engine's own reasons. */
-const NEEDS: Record<string, string> = {
-  "needs-report": "the agent’s completion report: this proposal has none, so it can be declined but not confirmed",
-  "needs-approving-review": "an approving review that counts, as the latest counting verdict",
-  "reviewer-revoked": "an approving reviewer whose access isn’t revoked: the one who approved is revoked now",
-  separation: "an approving reviewer separate from the sessions that held the task: the one who approved isn’t, as this project is set now",
-  "separation-unknown": "to know that the approving reviewer is separate from the sessions that held the task, which can’t be told now",
-};
-
-export function confirmationNeed(code: string) {
-  return NEEDS[code] ?? words(code);
-}
 function ReviewLine({ review, task }: { review: ReviewView; task: BoardTask }) {
   const said = verdictBody(review);
   if (!said)

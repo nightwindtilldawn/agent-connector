@@ -65,12 +65,14 @@ import {
   TEAM_MODES,
   type TeamMode,
   type TeamTaskView,
+  type TeamUpdates,
   type WaitingLoop,
 } from "./api-types.ts";
 import { type LeaderRunView, NO_PLAN_REQUEST, type PlanCaller, type PlanRequestArgs, type PlanReviewReadings, type PlanText } from "./team-plans.ts";
 import { TeamOwed } from "./team-owed.ts";
 import { approvedRunTaskOf } from "./team-runs.ts";
 import { type Asked, type Owed, owes, type Stop } from "./team-owes.ts";
+import { runUpdates } from "./team-updates.ts";
 import {
   type FoldersLooked,
   type ReviewerStop,
@@ -195,7 +197,11 @@ export interface ClaimDeps {
    * run it leads is handed to the new one in the same decision. Called with the designations about to end as
    * replaced; its answer is called with the one that replaced them. Without it no run exists to tell.
    */
-  team?: { replacing(designations: readonly string[]): (by: string, at: number) => void };
+  team?: {
+    replacing(designations: readonly string[]): (by: string, at: number) => void;
+    /** The owner names a run's leader. Refuses one the run can't take. Joins this module's transaction. */
+    setLeader(run: unknown, designation: string): unknown;
+  };
   /**
    * Team work (src/team-work.ts): what the engine does by itself for the tasks an approved plan created, inside this
    * module's transactions. `completed` is told in the transaction in which a task became done, by anyone, with the
@@ -751,10 +757,7 @@ export class WorkClaims {
         const last = task.status === "done" ? this.lastConfirmed(task.id) : undefined;
         return last && doneSince(task, last, this.state.history(task.id)) ? { proposal: last.id, byRule: this.decidedByRule(last) } : null;
       },
-      criteriaAt: (task, revision) => {
-        const criteria = this.state.history(task).find((h) => h.revision === revision)?.body.acceptance;
-        return Array.isArray(criteria) ? criteria : null;
-      },
+      criteriaAt: (task, revision) => this.criteriaAt(task, revision),
       access: (principal, integration) => deps.access.check(principal, integration).ok,
       projectNow: (workspace) => this.projectNow(workspace),
       ready: (task) => this.ready(task),
@@ -2114,6 +2117,8 @@ export class WorkClaims {
     session: unknown,
     role: unknown,
     scoped?: { scope: string; verify: () => string | null | undefined },
+    /** The run the new designation is to lead: one decision, so a run that can't take it leaves everything as it was. */
+    leads?: { id: unknown },
   ): Promise<{ state: DesignationState; designation: string; replaced: string[] }> {
     if (typeof project !== "string" || !project.trim() || project.length > TASK_LIMITS.project) throw new ClaimError("invalid", "A project is required.");
     const named = typeof session === "string" ? SESSION_KEY.exec(session) : null;
@@ -2198,6 +2203,10 @@ export class WorkClaims {
         );
       this.event({ kind: "owner" }, { action: "designate", outcome: "live", designation: id }, at);
       handOver?.(id, at);
+      if (leads) {
+        if (!this.deps.team) throw new ClaimError("unknown", "There's no such run.");
+        this.deps.team.setLeader(leads.id, id);
+      }
       return { state: "live", designation: id, replaced };
     });
   }
@@ -2449,14 +2458,16 @@ export class WorkClaims {
     const projects = this.rows<{ project: string }>("SELECT project FROM work_project_settings ORDER BY project").map((r) => this.settings(r.project));
     const teamProjects = new Set(projects.filter((p) => p.team !== "off").map((p) => p.project));
     const roles = roleTemplates();
-    const waiting =
-      teamProjects.size > 0
-        ? waitingLoops(
-            [...claims.values()]
-              .filter((c) => teamProjects.has(c.project))
-              .map((c) => ({ project: c.project, session: c.session, task: c.task, blockedOn: c.blocked_on })),
-          )
-        : null;
+    // Each project by itself, so that no project's loops take the room of another's.
+    const waiting = [...teamProjects].map((project) => ({
+      project,
+      ...waitingLoops(
+        [...claims.values()]
+          .filter((c) => c.project === project)
+          .map((c) => ({ project: c.project, session: c.session, task: c.task, blockedOn: c.blocked_on })),
+      ),
+    }));
+    const cutLoops = waiting.filter((w) => w.more).map((w) => w.project);
     return {
       ...board,
       tasks,
@@ -2474,8 +2485,8 @@ export class WorkClaims {
       designations: this.boardDesignations(),
       // Sessions waiting on each other, from the task each blocked holder names, in the projects with Team on: shown
       // to the owner, and it changes nothing. With Team off everywhere the board has no such field.
-      ...(waiting && { waitingLoops: waiting.loops }),
-      ...(waiting?.more && { waitingLoopsMore: true as const }),
+      ...(waiting.length > 0 && { waitingLoops: waiting.flatMap((w) => w.loops) }),
+      ...(cutLoops.length > 0 && { waitingLoopsMore: cutLoops }),
       ...(this.deps.scopeIdentity && { roleScopes: this.roleScopes() }),
     };
   }
@@ -2798,6 +2809,17 @@ export class WorkClaims {
   /** Each task of a run as the owner's page shows it. */
   runTasks(run: string): TeamTaskView[] {
     return this.team.tasks(run);
+  }
+
+  /** What the run's sessions sent about its tasks, for the owner's page: the newest, oldest first, and how many came before. */
+  runUpdates(run: string, limit: number): TeamUpdates {
+    return runUpdates(this.db, run, limit, (task, revision) => this.criteriaAt(task, revision));
+  }
+
+  /** A task's acceptance criteria at one of its revisions, or null where they are no longer kept. */
+  private criteriaAt(task: string, revision: number): string[] | null {
+    const criteria = this.state.history(task).find((h) => h.revision === revision)?.body.acceptance;
+    return Array.isArray(criteria) ? criteria : null;
   }
 
   /** For the owner's page: the leader's session when it was asked for the run's plan twice and ended its turns without one. */

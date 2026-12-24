@@ -27,6 +27,7 @@ import { RightPanelDivider } from "./ResizeHandle.tsx";
 import { TopBar } from "./TopBar.tsx";
 import { SettingsDialog, useTheme, type SettingsSection } from "./Settings.tsx";
 import { UpdateNotice } from "./UpdateNotice.tsx";
+import { PausedNotice } from "./PausedNotice.tsx";
 import { clearFinished, useFinished } from "./finished.ts";
 import { MessagesPage } from "./Messages.tsx";
 import { StatsPage } from "./Stats.tsx";
@@ -398,7 +399,7 @@ export function App() {
         setHooks={setHooks}
         changes={changes}
       />
-      {error && <div className="error">{error}</div>}
+      <PausedNotice changes={changes}>{error && <div className="error">{error}</div>}</PausedNotice>
       <UpdateNotice />
 
       {inWorkspace ? (

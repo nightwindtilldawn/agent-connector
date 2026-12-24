@@ -333,6 +333,25 @@ export const api = {
   /** The owner's decisions on agents' work (docs/working-state-claiming.md). */
   setProjectMode: (project: string, mode: import("../../src/api-types.ts").AgentWriteMode) =>
     post<{ ok: true }>("/api/v1/working-state/projects", { project, mode }),
+  /** Team for a project: off, or ask (docs/team.md). */
+  setProjectTeam: (project: string, team: import("../../src/api-types.ts").TeamMode) => post<{ ok: true }>("/api/v1/working-state/projects", { project, team }),
+  /** Team runs and their plans, for the owner (docs/team.md, "Routes" and "Plan routes"; web/src/team-contract.ts). */
+  teamRuns: (project: string, signal?: AbortSignal) =>
+    get<import("./team-contract.ts").TeamRunsAnswer>("/api/v1/working-state/runs?" + new URLSearchParams({ project }), signal),
+  /** The newest `limit` things a run's sessions sent about its tasks, and how many came before them. */
+  teamUpdates: (run: string, limit: number, signal?: AbortSignal) =>
+    get<import("../../src/api-types.ts").TeamUpdates>("/api/v1/working-state/runs/updates?" + new URLSearchParams({ run, limit: String(limit) }), signal),
+  /** Pause all by itself, for the whole app: read on every view, whatever any project's Team setting. */
+  teamPause: (signal?: AbortSignal) => get<{ paused: boolean; at: number }>("/api/v1/working-state/runs/pause", signal),
+  teamPlans: (run: string, signal?: AbortSignal) =>
+    get<import("./team-contract.ts").TeamPlansAnswer>("/api/v1/working-state/plans?" + new URLSearchParams({ run }), signal),
+  teamWorkstreams: (project: string, signal?: AbortSignal) =>
+    get<import("./team-contract.ts").TeamWorkstreamsAnswer>("/api/v1/working-state/plans?" + new URLSearchParams({ project }), signal),
+  teamWakes: (about: { run: string } | { project: string }, signal?: AbortSignal) =>
+    get<import("./team-contract.ts").TeamWakesAnswer>("/api/v1/working-state/wakes?" + new URLSearchParams(about), signal),
+  changeTeamWake: (change: { action: "dismiss"; wake: string }) => post<{ ok: true; result: unknown }>("/api/v1/working-state/wakes", change),
+  changeTeamRun: (change: import("./team-contract.ts").TeamRunChange) => post<{ ok: true; result: unknown }>("/api/v1/working-state/runs", change),
+  changeTeamPlan: (change: import("./team-contract.ts").TeamPlanChange) => post<{ ok: true; result: unknown }>("/api/v1/working-state/plans", change),
   /** Who may offer a project's tasks, and the owner's own offers and decisions on them (docs/working-state-teams.md §4). */
   setProjectOffers: (project: string, offers: import("../../src/api-types.ts").OfferPolicy) =>
     post<{ ok: true }>("/api/v1/working-state/projects", { project, offers }),
@@ -358,12 +377,14 @@ export const api = {
   previewScope: (request: import("../../src/api-types.ts").ScopeRequest) =>
     post<{ ok: true; result: import("../../src/api-types.ts").ScopeSummary }>("/api/v1/working-state/designations", { action: "scope-preview", request }),
   applyScope: (token: string) => post<{ ok: true }>("/api/v1/working-state/designations", { action: "scope-apply", token }),
-  designate: (project: string, session: string, role: string) =>
+  /** With `run`, the session also becomes that team run's leader: one decision, made whole or not at all. */
+  designate: (project: string, session: string, role: string, run?: string) =>
     post<{ ok: true; result: { state: string; designation: string; replaced: string[] } }>("/api/v1/working-state/designations", {
       action: "designate",
       project,
       session,
       role,
+      run,
     }),
   /** The sessions the engine places in a project now and would let the owner designate there. */
   designationCandidates: (project: string, signal?: AbortSignal) =>
@@ -450,6 +471,15 @@ export const api = {
     // A running pre-Plan engine returns the original array for this route; an older one, plans in an earlier shape.
     if (Array.isArray(result)) return { items: result, supported: false, ...planViewFromEngine(result) };
     return { items: result.items, supported: result.supported, ...planViewFromEngine(result) };
+  },
+  /** The newest `limit` items of a session's conversation, without its plan, and whether its log couldn't be read. */
+  async transcript(key: string, limit: number, signal?: AbortSignal): Promise<{ items: ConversationItem[]; unreadable: boolean }> {
+    const result = await get<ConversationItem[] | { items: ConversationItem[]; unreadable: boolean }>(
+      `/api/sessions/${encodeURIComponent(key)}/conversation?limit=${limit}&read=1`,
+      signal,
+    );
+    // An earlier engine answers the list alone, and doesn't say when it couldn't read any.
+    return Array.isArray(result) ? { items: result, unreadable: false } : result;
   },
   requests: () => get<PendingRequest[]>("/api/requests"),
   decide: (id: string, decision: Decision) => post<{ ok: true }>(`/api/requests/${id}/decision`, decision),
