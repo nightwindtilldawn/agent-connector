@@ -14,7 +14,7 @@ import { Billing } from "../billing.ts";
 import type { Db } from "../db.ts";
 import type { RequestView } from "../api-types.ts";
 import type { Requests } from "../requests.ts";
-import type { Decision, ParsedRequest } from "./claude-requests.ts";
+import { str, type Decision, type ParsedRequest } from "./claude-requests.ts";
 import { questionReplyMessage, type QuestionReply } from "./codex-question-reply.ts";
 import { codexIsArchived, codexIsReviewer, userWords } from "./codex.ts";
 import { clientIdOf, logHasClientId, codexEnqueue, codexQueueBilling } from "./codex-send.ts";
@@ -25,8 +25,6 @@ const TOOL = "request_user_input_async";
 const TAIL = 2 * 1024 * 1024;
 /** Questions older than this are not shown. */
 const MAX_AGE = 24 * 60 * 60 * 1000;
-
-const str = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : undefined);
 
 export interface CodexAsk {
   callId: string;
