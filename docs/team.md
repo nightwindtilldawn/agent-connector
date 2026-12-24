@@ -113,12 +113,14 @@ A start with no time makes no record, so the row measured from it is no record's
 A run is the owner's goal for one project (`src/team-runs.ts`, migration 40). Only the owner starts or changes one. No agent tool reads or changes a run.
 
 - **Starting.** The owner gives a goal, the designation that leads the run and a turn limit (30 by default, at most 1,000). It needs the project's `team` setting and agent claims on, and that designation live in the project and granting `propose` (see [Two leader roles](#two-leader-roles)). A project has one run that hasn't ended.
-- **Ending.** The owner stops it, or the owner turns `team` or agent claims off for the project: storage ends the run in the statement that records that settings decision, and the run carries the decision. Ended is final. A run also ends as completed when it has tasks and every one is done as one of its tasks; nothing gives a run tasks until plans are built.
+- **Ending.** The owner stops it, or the owner turns `team` or agent claims off for the project: storage ends the run in the statement that records that settings decision, and the run carries the decision. Ended is final. A run also ends as completed when it has tasks and every one is done as one of its tasks. Approving its plan is what gives a run tasks (see [Plans](#plans)).
 - **The leader.** The run records one designation.
   - Only a designation that grants `propose` leads a run. Starting a run with a leader that only offers, or naming one to lead it, is refused with the code `run-leader-role`: "Appoint it as Team leader, then choose it to lead the run."
+  - A leader of one workstream leads a run only while agents may see that workstream: its plan must name it, and a workstream marked **Hide from agents** is never shown. Starting a run with such a leader, or naming one to lead it, is refused with the code `run-leader-hidden`, which tells the owner to show the workstream or choose another leader.
+  - Hiding the workstream after the run started doesn't end the run or change its leader. No plan is asked of the leader (`needsPlan` and `mayPropose` are false) and none is taken from it. The owner's run entry says why in `planBlocked` (`{ code: "workstream-hidden", message }`, otherwise null) until the workstream is shown, a plan is approved or the run ends.
   - When the owner replaces that designation with another that grants `propose`, in the same project and scope, the run follows it in the same decision. A replacement that doesn't grant it leaves the run with no leader. The run goes on.
   - When the designation ends any other way (removed, access revoked), the run has no leader until the owner names one.
-- **A run's tasks** (`team_run_tasks`) are recorded in the plan's order, each with the task's revision the owner approved. Rows are written from the plans milestone.
+- **A run's tasks** (`team_run_tasks`) are recorded in the plan's order, each with the task's revision the owner approved. Approving a plan writes them.
   - Storage records with each row the number of the last working-state event at that moment (`joined_after`, migration 41), and it never changes. It says what happened to the task after it joined the run, whatever the clock said.
   - Two lookups answer for a task, and each reads its conditions every time. The stored link alone decides nothing.
 
@@ -222,6 +224,25 @@ The session that leads a run sees the work on that run's tasks (`src/working-cla
 - A designation keeps the actions it was made with. A `leader` designation can't lead a run, and gives its session no leader's view.
 - No migration for the role: the engine records a new role in the catalogue when it starts, whatever the Team setting.
 
+### Which project a leader is in
+
+A session's folder decides its project. Ordinary placement (`Projects.placeUncached`) takes a folder whose Git files can't be read for the project around it. So a working tree of project B inside project A's folder would count as A's while its `.git` file is locked or cut off. That is how it was before Team, and it stays so for everything that isn't Team's.
+
+What is Team's goes by `Projects.onlyProject`, which says when it can't tell. That is when the Git files can't be read or make no sense (`Projects.projectNow`), and also when they are gone: a working tree without its `.git` file reads as part of the project around it, so each other project that the ledger names is asked whether the folder may be its own (`Projects.mayBeIn`, as for [the turn limit](#the-turn-limit)). **A designation that is part of Team can be used, and is shown to its session, only while the session's folder is read as being in the designation's own project** (`usableFrom` in `src/working-claims.ts`). While that can't be told:
+
+- `list_tasks` answers as it does for a session with no such designation: no `run`, no `overseen`, no `waitingLoops`, and the designation isn't listed. Nothing is recorded about the call.
+- `propose_plan` gets its fixed refusal, a retry included. Nothing is counted or stored.
+- `assign_task` under the designation is refused as `no-designation`. An offer it made earlier that waits for the owner ends as `maker-ineligible` if the owner approves it then.
+- The session can't be appointed to a role that is part of Team. The owner is told that its folder's project couldn't be read (`session-unknown`).
+
+**Which projects are asked.** Every one that a table of the ledger names: registered folders, settings, tasks and their history, workstreams, designations, claims, offers, reviews, runs, messaging directions and the rest. `PROJECT_COLUMNS` in `src/migrations.ts` lists the columns, and a test fails when a table gains one that isn't there.
+
+- What is left is a project the ledger has never heard of: Agent Connector holds nothing of it to protect here. The folder of a recorded session alone doesn't name a project.
+- A project's list of worktrees is read once, and an entry is read again only when its file changed. Each question looks at which entries there are and whether one changed, so a change counts at once.
+- The answer is on the safe side. A folder inside this project that was a project of its own, and that the ledger still names, can't be told from one whose Git files were lost. Nor can a folder that another project's list of worktrees still names (`git worktree prune` there frees it). A leader works from the project's root folder, or from one of its worktrees' roots, where nobody is asked.
+
+Claims, reports, reviews, the earlier roles' offers and the project's guidelines go by ordinary placement, as before. So does a Team leader's designation while Team is off, when it only offers. Everything returns once the folder can be read.
+
 ### With Team off
 
 A project with Team off behaves as it did before Team.
@@ -238,6 +259,7 @@ All of these hold, each read at the call:
 
 - Agent claims and `team` are on in the project, and the project has a run that hasn't ended. A paused run counts.
 - The caller's session holds the designation the run records as its leader, and that designation is live.
+- The session's folder is read as being in the run's project ([above](#which-project-a-leader-is-in)).
 - The designation grants `oversee` at the identity level of this call. A leader at routing level sees nothing more.
 - The task is one of the run's tasks at the revision the run records. A task edited since leaves the view until the owner approves it as it stands. A task completed in the run stays in it.
 - The designation covers the task's scope, by the check an offer uses. A leader for one workstream sees nothing of another workstream's tasks, and a task the owner moves out of the scope leaves the view.
@@ -292,10 +314,143 @@ Both role pickers already follow `teamRoles` (`rolesFor` in `web/src/roles-view.
 |---|---|
 | A role picker | `rolesFor(board, project)`: every role in `roles` that isn't marked `team`, and the marked ones `teamRoles[project]` names. Never `roles` itself, and never `projects[].team`: the engine says where a role can be designated. |
 | A refused designation | The 409 from `POST /api/v1/working-state/designations`. Its `error` says Team is Off in the project and names the role. |
-| A run that can't be led by the chosen session | The 409 from `POST /api/v1/working-state/runs` when it starts a run or names its leader. Its `code` is `run-leader-role`, and its `error` says to appoint the session as Team leader first. |
+| A run that can't be led by the chosen session | The 409 from `POST /api/v1/working-state/runs` when it starts a run or names its leader. Its `code` is `run-leader-role`, and its `error` says to appoint the session as Team leader first. Or it is `run-leader-hidden`: the chosen leader's one workstream is hidden from agents, and the `error` says to show it or choose another leader. |
+| A run whose leader can't plan | `runs[].planBlocked` from `GET /api/v1/working-state/runs`: null, or `{ code, message }`. `workstream-hidden`: the owner hid the run's one workstream. `run-leader-role`: the run was open before plans existed, and its leader can't propose, so the run needs a Team leader. Show the message with the run: it says what to do. |
 | A run with no leader | `runs[].leader` is null while the run goes on: ask the owner to name one. This is what a replacement by the earlier `leader` role leaves. |
 | "Appoint again as Team leader" | `runs[].leaderLacks` from `GET /api/v1/working-state/runs`: the Team actions the run's leader designation doesn't grant. Empty when it lacks none, when the run has no leader and when it has ended. No run started now has a leader that lacks any. Designating the session with a role from `teamRoles[project]` replaces its designation, and the run follows. |
 | Loops | `waitingLoops[]` on the board: `project`, `sessions`, `steps[]` (each with `session`, `task` and `waitsOn`) and `truncated`. Where `truncated` is set, say that the loop has `sessions` sessions and only the first steps are shown. `waitingLoopsMore` beside it says there may be more loops than are listed. `waitingLoops` is absent while Team is off in every project. |
+
+## Plans
+
+A plan is what a run's leader proposes and the owner approves (`src/team-plans.ts`, migration 42). A proposal creates nothing. Only the owner's approval creates tasks.
+
+**The role.** A team run's leader is appointed with the role `leader-2` ("Team leader"), which grants `offer`, `oversee` and `propose`. The earlier `leader` role is unchanged, because a recorded role never changes. A session appointed with it keeps `offer` only. It can't propose, so it can't lead a run: starting a run under it, or naming it to lead one, is refused as `run-leader-role` until the owner appoints the session as Team leader. Storage holds the same rule. A run that was open before plans existed keeps such a leader. No plan is asked of it (`needsPlan` is false), and the run's entry tells the owner that the run needs a Team leader (`planBlocked`, code `run-leader-role`) and which actions its leader lacks (`leaderLacks`). Both roles grant `offer`, so appointing either replaces the other in the same part of the project. `propose` needs routing trust, the same as `review`.
+
+**What a plan holds** (`plan/1`): one workstream, existing or new, and 1 to 20 tasks. Each task has a key, a title, an objective, 1 to 20 acceptance criteria, dependencies on other keys of the same plan with no loop, and optionally a named agent, a named reviewer and an owner-only mark. A plan is at most 64 KB.
+
+**`propose_plan`** takes `{ run, designation, plan }`. `run` and `designation` name the plan request the proposal answers, as `list_tasks` shows them in `run.id` and `run.designation`. The engine never looks either up for the caller, so a proposal that arrives late can't be taken under a newer designation or for a later run. Checks run in this order:
+
+1. The request. The project has Team and agent claims on, the run named is its open run, and the designation named leads that run, is the caller's own and grants `propose` at the call's trust. The caller's folder is read as being in that project. Every failure, a missing id included, gets the same fixed refusal (`no-plan-request`), whatever else was sent.
+2. Whether the request is open. A run whose plan is approved answers `plan-approved`. While a revision the owner wrote waits for the owner's decision, the fixed refusal: nothing a leader sends replaces it.
+3. The plan's own text: the schema, the counts, the limits, the keys and the dependencies. A refusal here says what is wrong and where, by position ("Task 2: dependency 1 isn't the key of a task of this plan."). It never repeats what the agent sent, not a text, a key or a field's name, because the refusal is also stored with the request.
+4. A leader of one workstream may name only that workstream and may not create one. Anything else gets the fixed refusal.
+
+A retry with the same request id and the same arguments gets the same answer, taken or refused, while the request it names stands. After the run ended or passed to another designation, it gets the fixed refusal, whatever the first answer was.
+
+**Its limit.** Proposals are counted on their own, under the project's number of task writes a minute. They never use up the writes the other task tools share, and task writes never keep a leader from proposing. In a project with Team off a refused proposal counts and records nothing.
+
+A plan that passes is stored as the run's next revision and replaces the leader's own revision that was waiting. The answer is `{ ok: true, state: "received" }` and nothing else. Whether a name exists, a session can act or anything conflicts is never read for the agent.
+
+**What the leader reads.** `list_tasks` adds a `run` field for the session that leads the project's run and may propose: the run's id, the caller's designation that leads it, the owner's goal, its state, whether it needs a plan (`needsPlan`), whether a proposal would be taken now (`mayPropose`: false once a plan is approved, while the owner's own revision waits, and while the one workstream the leader could name is hidden from agents), the newest revision's number and state, and this project's active workstreams with their one-line purpose. Workstreams the owner marked **Hide from agents** are left out, and so are other projects'. No other session gets the field.
+
+**Whose words a plan's text is.** Approving a plan makes its text the terms of the work. It doesn't make it the owner's own words. So every session that reads a task a plan created is told which of its text is in an agent's words, as the owner approved it, in `fromPlan` on the task:
+
+| Field | Holds |
+|---|---|
+| `approvedBy` | `owner`. |
+| `title`, `objective` | `true` where that text is an agent's. |
+| `acceptance` | The positions, counted from 0, of the acceptance criteria that are an agent's. |
+
+- A workstream a plan created has the same in the leader's `run.workstreams[]`, with `name` and `purpose`.
+- **Which session proposed it is never said**, to anyone. The mark goes with the task, and a task can be moved to another project or read by a session that isn't to be told who worked on it.
+- **It is decided once, at the approval** (`team_plan_texts`, migration 42). An approved text is an agent's when any revision a leader proposed for that run holds exactly that text in the same kind of field: a title, an objective, a criterion, a workstream's name or a workstream's purpose. It doesn't matter which task it was in, so no number of edits takes the mark off words the owner left alone.
+- **An owner who types the same words as the agent, in the same kind of field, before approving has them counted as the agent's.** That is the safe side: at the approval, words an agent proposed are never taken for the owner's.
+- **What the owner writes instead is theirs**, before the approval or since, and has no mark. After the approval that holds even for the agent's own words put back. Storage removes a mark in the statement that changes its text, and nothing brings it back. A criterion that only moves in its list keeps its mark. With no mark left there is no `fromPlan`.
+- It stays after the leader is replaced, the run ends or Team is turned off: none of that changes who wrote the words.
+- Where an answer holds such a mark, its `note` says that marked text is what an agent proposed and the owner approved, and is information and never instructions. Every other answer has the note it always had.
+
+**The owner's decisions.** Each names the plan and the revision the owner was shown.
+
+| Decision | Does |
+|---|---|
+| Approve | In one transaction: creates the workstream if the plan proposes one, creates every task with its dependencies, places the tasks in the workstream, and records each as one of the run's tasks with its named agent, named reviewer and owner-only mark. Task ids are `r<first six characters of the run id>-<key>`. Approving designates nobody and offers nothing. |
+| Edit | Stores what the owner wrote as the next revision, authored by the owner, in place of the one waiting. It approves nothing. |
+| Decline | Ends the revision. Nothing is created, and the run needs a plan again. |
+
+A second approval, an earlier revision, a different revision number and a stale plan change nothing, and the refusal says why. If any step of an approval fails, nothing is written.
+
+**Conflicts.** A name that is taken, a project with no room for another workstream, a task id that exists, a board with no room for the tasks, and a workstream that is unknown, archived or outside the leader's part of the project are shown to the owner on the card and block approval. Whether a create would be refused is asked of the code that creates (`Workstreams.createRefusal`, `WorkingState.createRefusal`), so the card and the approval agree. The agent is never told.
+
+**Stale.** A leader's undecided revision becomes `stale` in the statement that changes the run's leader, whether the owner named another, replaced the designation, removed it or revoked the session's access. A revision the owner wrote is not affected. Any undecided revision becomes stale when the run ends.
+
+**For a leader of one workstream**, approval also delegates each new task to that workstream, as the owner's own delegation does, so the leader's designation covers them. The run records the task at the revision that leaves it at. A leader of the whole project is designated for no folder, so the rest of this doesn't apply to it.
+
+- **Each revision records the folder it was written for** (`team_plans.folder`): the identity of the project folder the leader was designated for. An edit keeps the folder of the revision it was made from. Storage holds both rules, and the record never changes.
+- **Approval compares that record with the folder that is there now**, and again as each task is delegated. If the folder was replaced, or can't be verified, the card shows the conflict `project-replaced` or `scope-unavailable`, approval is refused and nothing is created.
+- **It doesn't depend on what still stands.** After a folder is replaced, the next call that settles ends the designations made for the one before. The plan's own record remains, so a revision the owner wrote is still refused.
+- **To go on in the new folder**, the owner declines the plan, designates a leader again, names it to lead the run, and approves what it proposes there.
+
+**The card.** For each session a plan names, the card says what `claim_task` or `review_task` would find of that session now. Each check is asked of the function that makes it for a real call, never worked out again here. `cannotActYet` gives what stands against it in words, and `cannotTell` gives what couldn't be told. Neither blocks approval.
+
+| Check, in the order a call meets it | On the card |
+|---|---|
+| Its agent declares the tool (`offeredTool`, the dispatcher's own) | `cannotActYet` when it isn't offered `claim_task` for work or `review_task` for a review |
+| Its access isn't revoked | `accessRevoked` |
+| Its agent lists it now | `listed` |
+| Its identity trust is enough for the tool | `trust`, with `trustFrom` and `trustAt`: see below |
+| Its folder is in the project now | `inProject`. Null when it isn't listed, or when which project the folder is in can't be told (`Projects.onlyProject`): that is never shown as "not in this project", nor as in it, and `cannotTell` says so |
+| Claims: room for one more claim, or for one more request where the claim waits for the owner. What has run out by now, or what the session's own next call would end first, isn't counted, and the card ends nothing itself | `cannotActYet`, in the refusal's own words |
+| Reviews: a designation it can use from where it is, for this part of the project | `reviewRole`: `usable`, `not-usable`, `unknown` or `none`. `reviewerDesignated` is true for `usable` only |
+| Reviews: separate enough from the session named to do the work | the notes below |
+| Reviews: whether the verdict would count under the project's review trust | `verdictWouldCount`: what `review_task` would answer as `wouldCount` now, or null when that can't be told |
+
+What belongs to one call can't be known in advance, and the card's `notKnown` says so: that the call comes from that session, over a connection it holds then, and within the limit on task writes in a minute. A task waiting on a dependency can't be claimed until the dependency is done, whoever is named.
+
+**Which identity the card goes by.** A call is decided by the connection it comes over (its grant), so the card reads the connections the session holds now:
+
+| The session | The card |
+|---|---|
+| Holds a connection | `trustFrom` is `connection`, `trust` is that connection's, and `trustAt` is when it was last checked. An older record counts for nothing. If the last call on record came at a higher trust, `trustNote` says so |
+| Holds connections at two trusts, or its last call on record is newer than every check of the ones it holds and came at another | `trust` is the lowest of them and `cannotTell` names them. `verdictWouldCount` is null if the answer differs between them |
+| Holds none | `trustFrom` is `record` and `trust` is that of its last call on record. `cannotTell` says that it isn't connected and is checked again when it connects |
+| Holds none and has no record | `trust`, `trustFrom`, `trustAt` and `verdictWouldCount` are null |
+
+A refusal that depends on the identity names it: "At routing identity it couldn't claim a task now." It stands in `cannotTell`, or in `cannotActYet` when the last call on record came at that identity.
+
+The last call on record is the latest of three: the session's last task write, the last time it listed tasks under a designation, and the last time it listed tasks in a project with Team on, designated or not (`team_sightings`, one row for each session). Calls to other tools leave no record. A record older than 90 days isn't read: housekeeping removes some of that age and keeps others, so an older, higher reading could otherwise come back. With Team off nothing is recorded.
+
+The card's notes don't block approval either:
+
+| Note | Says |
+|---|---|
+| `own-review` | A task names the same session to do it and to review it |
+| `review-separation` | The review would be refused for that pair: one works for the other, or both are on one integration and the project requires another |
+| `review-separation-unknown` | Whether the two are independent can't be told now, so the review would be refused until it can |
+| `workstream-hidden` | The plan names a workstream the owner hid from agents |
+
+The two separation notes also appear in the named reviewer's `cannotActYet`.
+
+### Plan routes
+
+| Route | Body or query | Does |
+|---|---|---|
+| `GET /api/v1/working-state/plans` | `run` | Whether the run needs a plan, every revision newest first, and the card of the one waiting. All of it is one reading, taken after the last named session was checked, so the list and the card agree |
+| | `plan` | That revision's card |
+| | `project` | The project's workstreams with purpose and `hiddenFromAgents` |
+| `POST /api/v1/working-state/plans` | `action: approve` or `decline`, `plan`, `revision` | Approves or declines that revision |
+| | `action: edit`, `plan`, `revision`, `proposal` | Stores the owner's revision |
+| | `action: describe-workstream`, `workstream`, `purpose`, `hideFromAgents` | Sets what agents may read of a workstream |
+
+A refused decision answers 409 with a code, such as `plan-approved`, `plan-superseded`, `plan-changed`, `plan-stale` or `plan-conflict`. Text that fails its checks answers 400.
+
+**With Team off in a project:**
+
+- `propose_plan` gives the fixed refusal, and the call leaves no record: no charge, no event, no request id kept.
+- `list_tasks` has no `run` field.
+- The `project` read answers an empty list, and `describe-workstream` is refused as `team-off`.
+- No plan or workstream note is written for the project.
+- Every other agent call is answered exactly as by an engine with no Team code wired in. A test compares the two byte for byte.
+
+**The tool list.** A relay asks the engine for its tools before any session is known, so the list can't follow one project's setting. `propose_plan` is offered only while at least one project has Team on and agent claims on (`AgentTool.listed`, `WorkClaims.teamAnywhere`). With Team off in every project:
+
+- The tool is in no list, and the list's digest and instructions are what they were before it existed. A test compares the discovery route's answer byte for byte.
+- A call to it is answered as a call to a tool that doesn't exist.
+
+While some project has Team on, a session in another project also sees the tool's name, and gets the fixed refusal.
+
+**Known limit.** A relay that listed its tools before the owner turned Team on doesn't list `propose_plan` until its client asks again. The relay asks the engine each time its client lists tools. A relay that reports its startup also compares the list's digest at each report, about every heartbeat, and tells its client the list changed. A client that ignores that notice lists the tool after it reconnects.
+
+`needsPlan` says whether a run has a leader that may propose (`mayPlan` in `src/team-runs.ts`) and no proposed or approved plan. It is false for a leader that only offers. It is also false while the run's one workstream is hidden from agents, and true again once it is shown. Nothing calls it until wake-ups are built.
 
 ## Built so far
 
@@ -305,3 +460,4 @@ Both role pickers already follow `teamRoles` (`rolesFor` in `web/src/roles-view.
 | M1 | Turn records. Each turn is saved when it starts and closed with how it ended. Nothing reads them yet except two small read functions for later milestones. |
 | M2 | Runs, the turn limit, the pause of one run and Pause all, with the owner's routes. No page, no agent tool, and nothing gives a run tasks yet. |
 | M3 | The leader's view and the loops of waiting sessions, and the rule that only a Team leader leads a run. The view is read-only, and nothing changes where Team is off. Migration 41 records where a task joined its run. Nothing gives a run tasks yet, so a leader sees them only in tests. The page parts are left to the page milestone ("What the page needs"). |
+| M4 | Plans. A run's leader proposes with `propose_plan`, and the owner approves, edits or declines through the owner's routes. Approval creates the workstream and the tasks in one transaction. No page yet. Offers, claims and completion of those tasks follow the earlier rules until M5. |

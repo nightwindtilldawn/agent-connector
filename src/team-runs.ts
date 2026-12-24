@@ -195,6 +195,29 @@ export function approvedRunTaskOf(db: Db, task: string): RunTask | null {
   return found?.approved ? found : null;
 }
 
+/**
+ * The name of the workstream a run is led for when the owner hid it from agents, or null: also for a run led for the
+ * whole project (''), whose leader can plan a workstream of its own. A leader of a hidden workstream can't be shown
+ * the one thing its plan must name, so while it is hidden no plan is asked of it. Each reader asks this, so what the
+ * owner is refused, what the leader is told and what the engine asks for agree. A plain read.
+ */
+export function hiddenScope(db: Db, scope: string): string | null {
+  if (!scope) return null;
+  const row = db.prepare("SELECT w.name FROM workstreams w JOIN team_workstream_notes n ON n.workstream = w.id AND n.hidden = 1 WHERE w.id = ?").get(scope) as
+    | { name: string }
+    | undefined;
+  return row?.name ?? null;
+}
+
+/**
+ * Whether a designation can plan a run: it is live and grants proposing. A run that was open before plans existed can
+ * be led by one that doesn't: it is shown no plan request, its proposal is refused, and so none is asked of it.
+ */
+export function mayPlan(db: Db, designation: string): boolean {
+  const d = leaderOf(db, designation);
+  return !!d && leads(d);
+}
+
 export class TeamRuns {
   private readonly db: Db;
   private readonly deps: TeamRunsDeps;
@@ -243,6 +266,12 @@ export class TeamRuns {
       if (settings.mode === "off") throw new ClaimError("project-off", "Agents are Off in this project. Set it to Ask or Allow before you start a run.");
       if (settings.team === "off") throw new ClaimError("team-off", "Team is off in this project. Turn it on before you start a run.");
       const leader = this.leading(input?.leader, project);
+      const hidden = hiddenScope(this.db, leader.scope);
+      if (hidden !== null)
+        throw new ClaimError(
+          "run-leader-hidden",
+          `That session leads one workstream, "${hidden}", which you hid from agents, so it couldn't plan. Show the workstream to agents, or choose another leader.`,
+        );
       if (this.db.prepare("SELECT 1 FROM team_runs WHERE project = ? AND state <> 'ended'").get(project))
         throw new ClaimError("run-open", "This project already has a run that hasn't ended. Stop it before you start another.");
       const id = randomUUID();
@@ -313,7 +342,21 @@ export class TeamRuns {
       const r = this.open(run);
       const leader = this.leading(designation, r.project);
       if (leader.scope !== r.leader_scope) throw new ClaimError("run-leader", "Choose a leader of the same part of the project this run was started for.");
+      const hidden = leader.id !== r.leader ? hiddenScope(this.db, leader.scope) : null;
+      if (hidden !== null)
+        throw new ClaimError(
+          "run-leader-hidden",
+          `This run is for one workstream, "${hidden}", which you hid from agents, so its leader couldn't plan. Show the workstream to agents, or stop this run and start one with another leader.`,
+        );
       if (leader.id !== r.leader) {
+        // The plan the leader before this one proposed, and the owner hasn't decided, no longer stands (migration 42
+        // holds the same rule in storage). Said here first, so it is recorded at this decision's own time.
+        this.db
+          .prepare(
+            `UPDATE team_plans SET state = 'stale', reason = 'leader-changed', decided_at = ?
+              WHERE run = ? AND state = 'proposed' AND author = 'session' AND author_designation IS NOT ?`,
+          )
+          .run(at, r.id, leader.id);
         this.db.prepare("UPDATE team_runs SET leader = ? WHERE id = ?").run(leader.id, r.id);
         this.event(r.id, "set-leader", "owner", { from: r.leader, to: leader.id }, at);
       }
@@ -471,6 +514,12 @@ export class TeamRuns {
       .run(task.task, run, task.key, run, task.revision, task.agent ?? null, task.reviewer ?? null, JSON.stringify(task.needsOwner ?? []), this.clock());
   }
 
+  /** Adds the owner's decision on a run's plan to the run's history, inside that decision's transaction (src/team-plans.ts). */
+  recordOwnerAct(run: string, action: "plan-approve" | "plan-edit" | "plan-decline", detail: Record<string, unknown>, at: number): void {
+    if (!this.db.isTransaction) throw new Error("recordOwnerAct is called inside the decision's transaction.");
+    this.event(run, action, "owner", detail, at);
+  }
+
   /**
    * A run's tasks as recorded, in the plan's order: every one, whether or not the Team rules apply to it now. Before
    * deciding anything about one of them, ask `runTaskOf` (a restriction) or `approvedRunTaskOf` (an automatic action).
@@ -567,6 +616,30 @@ export class TeamRuns {
     if (!r?.leader || r.state === "ended") return [];
     const d = this.db.prepare("SELECT * FROM work_designations WHERE id = ? AND state = 'live'").get(r.leader) as DesignationRow | undefined;
     return d ? TEAM_LEADING_ACTIONS.filter((action) => !grants(d, action)) : [];
+  }
+
+  /**
+   * Why no plan can be asked of a run's leader, for the owner's page, or null: the run is led for one workstream and
+   * the owner hid that workstream from agents since, or its leader was appointed before Team and can't propose
+   * (mayPlan). Null once a plan is approved, since the run needs no other, and for a run that has ended or that
+   * nobody leads, which the run itself says.
+   */
+  planBlocked(run: string): { code: "workstream-hidden" | "run-leader-role"; message: string } | null {
+    const r = this.db.prepare("SELECT * FROM team_runs WHERE id = ?").get(run) as RunRow | undefined;
+    if (!r || r.state === "ended" || this.db.prepare("SELECT 1 FROM team_plans WHERE run = ? AND state = 'approved'").get(run)) return null;
+    const hidden = hiddenScope(this.db, r.leader_scope);
+    if (hidden === null) {
+      if (!r.leader || mayPlan(this.db, r.leader)) return null;
+      return {
+        code: "run-leader-role",
+        message:
+          "This run needs a Team leader. The session that leads it was appointed as leader before Team, so it can't propose a plan. Appoint it again as Team leader, and it goes on leading this run.",
+      };
+    }
+    return {
+      code: "workstream-hidden",
+      message: `This run is for the workstream "${hidden}", which you hid from agents, so its leader can't propose a plan. Show the workstream to agents, or stop this run and start one with another leader.`,
+    };
   }
 
   pausedAll(): { paused: boolean; at: number } {

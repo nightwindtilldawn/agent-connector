@@ -30,9 +30,10 @@ import { readFileSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { randomUUID } from "node:crypto";
 import { AuditLog } from "./audit.ts";
-import { type Found, gitProject, mayBeCheckoutOf, passedOver } from "./git-project.ts";
+import { type Found, type Inside, compared, gitProject, mayBeCheckoutOf, passedOver } from "./git-project.ts";
 import { ProjectConsents, contactWrite } from "./project-consent.ts";
 import type { Db } from "../db.ts";
+import { PROJECT_COLUMNS } from "../migrations.ts";
 
 export interface ProjectRef {
   /** The project's identity: its canonical root (for a git project, the main repository's). */
@@ -78,12 +79,15 @@ const defaultRead = (p: string) => {
   }
 };
 
+/**
+ * Only a drive's full path (C:\...) or a UNC one (\\server\share, \\?\...). "C:" and "C:foo" are relative to that
+ * drive's current folder, and "\foo" to the current drive: they are refused.
+ */
+const isFullPath = (p: string) => !p.includes("\0") && isAbsolute(p) && (/^[a-zA-Z]:[\\/]/.test(p) || /^[\\/]{2}[^\\/]/.test(p));
+
 /** A folder's canonical path, or null when it isn't an absolute path that resolves. */
 export function canonicalPath(p: unknown, realpath: (p: string) => string = defaultRealpath): string | null {
-  if (typeof p !== "string" || !p || p.includes("\0") || !isAbsolute(p)) return null;
-  // Only a drive's full path (C:\...) or a UNC one (\\server\share, \\?\...). "C:" and "C:foo" are relative to that
-  // drive's current folder, and "\foo" to the current drive: refuse them.
-  if (!/^[a-zA-Z]:[\\/]/.test(p) && !/^[\\/]{2}[^\\/]/.test(p)) return null;
+  if (typeof p !== "string" || !isFullPath(p)) return null;
   let real: string;
   try {
     real = realpath(p);
@@ -133,6 +137,8 @@ export function gitBoundary(folder: string, deps: FsDeps = {}, strict = false): 
     if (dirname(dir) === dir) return null;
   }
 }
+
+const NAMED = PROJECT_COLUMNS.map(([table, column, key]) => `SELECT ${key ? `json_extract(${column}, '${key}')` : column} AS id FROM ${table}`).join(" UNION ");
 
 const RESOLVE_CACHE_MS = 10_000;
 const RESOLVE_CACHE_MAX = 500;
@@ -257,19 +263,44 @@ export class Projects {
    * Whether a folder may be in this project now. When `projectNow` tells its project, only that one, unless what would
    * have named this one is gone or wrong (passedOver, git-project.ts). When it can't: yes when the ordinary placement
    * says so, or anything on this project's side does (mayBeCheckoutOf, git-project.ts). Otherwise nothing ties the
-   * folder to the project.
+   * folder to the project. `side` is the folder's own side, read once by a caller that asks about many projects.
    */
-  mayBeIn(folder: string, project: string): boolean {
-    const canonical = (p: string) => this.canonical(p);
-    let found: (Found & { project: string | null }) | undefined;
-    try {
-      found = this.findNow(folder);
-    } catch {}
-    if (found) return found.project === project || passedOver(folder, project, found, canonical);
+  mayBeIn(folder: string, project: string, side = this.sideOf(folder)): boolean {
+    const { found, inside } = side;
+    if (found) return found.project === project || passedOver(folder, project, found, inside);
     try {
       if (this.placeUncached(folder)?.project?.id === project) return true;
     } catch {}
-    return mayBeCheckoutOf(folder, project, canonical);
+    return mayBeCheckoutOf(folder, project, inside);
+  }
+
+  /** What is read of a folder itself for `mayBeIn`: what `projectNow` found, if it can be told, and what the folder is inside. */
+  private sideOf(folder: string): { found?: Found & { project: string | null }; inside: Inside } {
+    const inside = compared((p) => this.canonical(p));
+    try {
+      return { found: this.findNow(folder), inside };
+    } catch {
+      return { inside };
+    }
+  }
+
+  /**
+   * `projectNow`, for what a session is given or shown on account of its project (a team leader's view, a plan it
+   * proposes), or told of it: undefined also when another project may be the folder's (`mayBeIn`). A worktree whose
+   * .git file is gone reads as part of the project around it, or as in none, and only its own project's list of
+   * worktrees says otherwise. Asked of every project the ledger names (PROJECT_COLUMNS, src/migrations.ts); of one
+   * it has never heard of, nothing can be asked.
+   */
+  onlyProject(folder: string | null): string | null | undefined {
+    if (!folder) return null;
+    const side = this.sideOf(folder);
+    if (!side.found) return undefined;
+    const { project, root, names, untied } = side.found;
+    // Found at the folder itself, by a registration or by a .git that is whole and tied to it: nothing was passed over
+    // (passedOver, git-project.ts). That is most sessions, and a project's list of worktrees can be long.
+    if (root !== null && root === this.canonical(folder) && !names && !untied) return project;
+    const known = this.db.prepare(`SELECT id FROM (${NAMED}) WHERE id <> ''`).all() as Array<{ id: string }>;
+    return known.some(({ id }) => id !== project && isFullPath(id) && this.mayBeIn(folder, id, side)) ? undefined : project;
   }
 
   /** Common metadata for an ordinary repository or a submodule with a gitdir file. */

@@ -187,6 +187,21 @@ export class WorkingState {
 
   /** Adds new tasks, all or none. Dependencies may name tasks in the same call or already stored. */
   create(raw: unknown[], at = Date.now()): TaskRecord[] {
+    const inputs = this.creating(raw);
+    return this.transaction(() => this.createChecked(inputs, at));
+  }
+
+  /**
+   * `create`, inside a write transaction the caller holds: the same checks and the same records, so tasks a plan's
+   * approval creates (src/team-plans.ts) are created by this one path and commit with everything else it writes.
+   */
+  createWithin(raw: unknown[], at: number): TaskRecord[] {
+    if (!this.db.isTransaction) throw new Error("createWithin is called inside the caller's write transaction.");
+    return this.createChecked(this.creating(raw), at);
+  }
+
+  /** The tasks of one create, each checked on its own. */
+  private creating(raw: unknown[]): TaskInput[] {
     if (!Array.isArray(raw) || raw.length === 0) throw new TaskError("Nothing to add.");
     if (raw.length > TASK_LIMITS.importTasks) throw new TaskError(`Add at most ${TASK_LIMITS.importTasks} tasks at once.`);
     const inputs = raw.map((r, i) => {
@@ -202,24 +217,45 @@ export class WorkingState {
       if (ids.has(t.id)) throw new TaskError(`Task ${t.id} is listed twice.`);
       ids.add(t.id);
     }
-    return this.transaction(() => {
-      const stored = new Set((this.db.prepare("SELECT id FROM work_tasks").all() as Array<{ id: string }>).map((r) => r.id));
-      for (const t of inputs) if (stored.has(t.id)) throw new TaskError(`Task ${t.id} already exists.`);
-      if (stored.size + inputs.length > TASK_LIMITS.tasks) throw new TaskError(`The board holds at most ${TASK_LIMITS.tasks} tasks.`);
-      const graph = new Map<string, string[]>(this.tasks().map((t) => [t.id, t.dependencies]));
-      for (const t of inputs) graph.set(t.id, t.dependencies);
-      checkGraph(
-        graph,
-        inputs.map((t) => t.id),
-      );
-      const insert = this.db.prepare("INSERT INTO work_tasks(id, schema, body, revision, created_at, updated_at) VALUES (?, ?, ?, 1, ?, ?)");
-      for (const t of inputs) {
-        insert.run(t.id, TASK_SCHEMA, bodyOf(t), at, at);
-        this.keepHistory(t, 1, at);
-        this.audit.record({ kind: "user" }, "task-create", t.id, "recorded", null, at);
-      }
-      return inputs.map((t) => this.task(t.id) as TaskRecord);
-    });
+    return inputs;
+  }
+
+  /**
+   * Why these tasks couldn't be created together now, or null: the create's own checks, read without writing
+   * anything. For the card of a plan the owner hasn't approved yet (src/team-plans.ts).
+   */
+  createRefusal(raw: unknown[]): string | null {
+    try {
+      this.admit(this.creating(raw));
+      return null;
+    } catch (error) {
+      if (error instanceof TaskError) return error.message;
+      throw error;
+    }
+  }
+
+  /** What a create needs of the board: ids nobody has, room for every task, and dependencies that hold together. */
+  private admit(inputs: TaskInput[]) {
+    const stored = new Set((this.db.prepare("SELECT id FROM work_tasks").all() as Array<{ id: string }>).map((r) => r.id));
+    for (const t of inputs) if (stored.has(t.id)) throw new TaskError(`Task ${t.id} already exists.`);
+    if (stored.size + inputs.length > TASK_LIMITS.tasks) throw new TaskError(`The board holds at most ${TASK_LIMITS.tasks} tasks.`);
+    const graph = new Map<string, string[]>(this.tasks().map((t) => [t.id, t.dependencies]));
+    for (const t of inputs) graph.set(t.id, t.dependencies);
+    checkGraph(
+      graph,
+      inputs.map((t) => t.id),
+    );
+  }
+
+  private createChecked(inputs: TaskInput[], at: number): TaskRecord[] {
+    this.admit(inputs);
+    const insert = this.db.prepare("INSERT INTO work_tasks(id, schema, body, revision, created_at, updated_at) VALUES (?, ?, ?, 1, ?, ?)");
+    for (const t of inputs) {
+      insert.run(t.id, TASK_SCHEMA, bodyOf(t), at, at);
+      this.keepHistory(t, 1, at);
+      this.audit.record({ kind: "user" }, "task-create", t.id, "recorded", null, at);
+    }
+    return inputs.map((t) => this.task(t.id) as TaskRecord);
   }
 
   /** Replaces one task's record. `expectedRevision` must be its current revision, so a stale edit is refused. */

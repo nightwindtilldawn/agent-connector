@@ -40,11 +40,12 @@ import { grokBotQuota } from "./agents/grok-bot.ts";
 import { deepseekQuota } from "./agents/deepseek-quota.ts";
 import { workbenchIntegrations } from "./messaging/integrations/index.ts";
 import { isUnavailable, toolAllowed, type AgentIntegration } from "./messaging/integration.ts";
-import { listedTools } from "./messaging/agent-api.ts";
+import { listedTools, offeredTool } from "./messaging/agent-api.ts";
 import { Readiness, readinessOf, readinessView, type ReadinessDeps, type ReadinessSubject } from "./messaging/readiness.ts";
 import { BindLimiter, GRANT_SWEEP_MS, Grants } from "./messaging/grants.ts";
 import { AgentAccess, type AccessSubject } from "./messaging/access.ts";
 import { PolicyStore } from "./messaging/policy.ts";
+import type { AgentSessionPrincipal } from "./messaging/principal.ts";
 import { nativeRoot } from "./native-start.ts";
 import { Projects } from "./messaging/projects.ts";
 import { directoryId } from "./messaging/project-consent.ts";
@@ -52,6 +53,7 @@ import { AgentTools, PROJECT_MEMORY_TOOLS, whoamiTool, type AgentTool, type Tool
 import { getRepliesTool, listSessionsTool, sendMessageTool } from "./messaging/messaging-tools.ts";
 import { prunePlanReports, publishPlanTool } from "./plan-reports.ts";
 import { Contact } from "./messaging/contact.ts";
+import { TeamPlans } from "./team-plans.ts";
 import { TeamRuns } from "./team-runs.ts";
 import { WorkClaims } from "./working-claims.ts";
 import { callerOf, workingStateTools } from "./working-claims-tools.ts";
@@ -194,19 +196,41 @@ const workingState = new WorkingState(db);
 // this one function, so both see the same project for it.
 const projectOf = (workspace: string | null) => (workspace ? (projects.placeUncached(workspace)?.project?.id ?? null) : null);
 const hierarchy = hierarchyRelation(ledgerOwners(db, TRANSCRIPT_AGENTS));
+// A session as its integration sees it now. A check that couldn't be made now is reported as that, not as a verdict.
+const sessionNow = async (principal: AgentSessionPrincipal, integration: string) => {
+  const sessions = integrations.get(integration)?.sessions;
+  const eligible = sessions ? await sessions.eligibility(principal.sessionId) : null;
+  if (eligible?.ok) return { workspace: eligible.session.workspace };
+  return isUnavailable(eligible) ? { unavailable: true as const } : null;
+};
+// Team plans (docs/team.md): a run's leader proposes with propose_plan, inside the claims' agent write; the owner's
+// approval creates the workstream and the tasks through the owner's own paths, in one transaction.
+const teamPlans = new TeamPlans(db, {
+  state: workingState,
+  runs: teamRuns,
+  workstreams: {
+    ownerWithin: (at) => workstreams.ownerWithin(at),
+    createRefusal: (project, name) => workstreams.createRefusal(project, name),
+  },
+  settings: (project) => workClaims.settings(project),
+  projectNow: (workspace) => projects.onlyProject(workspace),
+  access: (principal, integration) => access.check(principal, integration).ok,
+  sessionNow,
+  // What the card says of a named session comes from the checks its calls get: the claim's and the review's own rules,
+  // and the dispatcher's reading of the tools its agent's integration declares.
+  review: () => workClaims.planReview(),
+  offered: (agent, tool) => offeredTool(tools, integrations.get(agent), integrations.get(agent), tool),
+  delegate: (task, scope, folder, at) => workClaims.delegateWithin(task, scope, folder, at),
+  onChange: () => engine.emit("change"),
+});
 const workClaims = new WorkClaims(db, workingState, {
   scopeIdentity: (project) => nativeRoot(projects, project),
   scopeProject: (folder) => (folder ? (projects.contactPlacement(folder)?.project?.id ?? null) : null),
   access,
   projectOf,
-  // For the owner's approval of a request, or designation of a session: the session as its integration sees it now.
-  // A check that couldn't be made now is reported as that, not as a verdict on the session.
-  sessionNow: async (principal, integration) => {
-    const sessions = integrations.get(integration)?.sessions;
-    const eligible = sessions ? await sessions.eligibility(principal.sessionId) : null;
-    if (eligible?.ok) return { workspace: eligible.session.workspace };
-    return isUnavailable(eligible) ? { unavailable: true } : null;
-  },
+  projectNow: (workspace) => projects.onlyProject(workspace),
+  // For the owner's approval of a request, or designation of a session.
+  sessionNow,
   // For the owner's picker of sessions to designate: what each integration's session source lists now, as the
   // session view reads it for list_sessions (src/messaging/session-view.ts). Those sources are guarded, so no
   // subordinate session is listed. An integration that can't list now offers none; designate checks the one chosen.
@@ -228,7 +252,10 @@ const workClaims = new WorkClaims(db, workingState, {
   // For a review: whether the reviewer owns, or works for, a session that held the task, as the ledger's session
   // hierarchy records it now. The same record messaging reads (src/messaging/integrations/index.ts).
   related: (a, b) => (sameGrokConversation(a, b) ? "related" : hierarchy(a, b)),
+  // For a plan's card: the grants a session's next call would be decided under. Read when a card is asked for.
+  connections: (session) => grants.held(session),
   team: teamRuns,
+  plans: teamPlans,
   onChange: () => engine.emit("change"),
 });
 // A turn reserved by an engine that stopped before its handoff was recorded is settled from the journal.
@@ -363,6 +390,7 @@ const server = startServer({
   workingState,
   workClaims,
   teamRuns,
+  teamPlans,
   workGuidelines,
   workstreams,
   workbenchKey: ensureWorkbenchKey(config.dataDir),

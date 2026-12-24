@@ -36,7 +36,15 @@ const PLAIN_LEADER = "leader";
 
 type Outcome = { ok: boolean; claim?: string; proposal?: string; review?: string; refused?: string; code?: string };
 
-function setup(options: { scope?: () => string | null; place?: (workspace: string | null) => string | null; db?: ReturnType<typeof openDb> } = {}) {
+function setup(
+  options: {
+    scope?: () => string | null;
+    place?: (workspace: string | null) => string | null;
+    /** Whether the project a folder is in can be told for certain at this reading (Projects.projectNow). */
+    certain?: () => boolean;
+    db?: ReturnType<typeof openDb>;
+  } = {},
+) {
   const db = options.db ?? openDb(":memory:");
   const ws = new WorkingState(db);
   const access = new AgentAccess(db);
@@ -50,6 +58,7 @@ function setup(options: { scope?: () => string | null; place?: (workspace: strin
     scopeProject: options.place ?? ((w) => (w?.startsWith("p/") ? P : null)),
     access,
     projectOf,
+    projectNow: (w) => ((options.certain?.() ?? true) ? projectOf(w) : undefined),
     sessionNow: async (p) => ({ workspace: workspace(p.sessionId) }),
     contact: { check: () => "allow", hierarchy: () => "ok" },
     related: () => "none",
@@ -211,14 +220,28 @@ test("the registries: leading a team run is a role of its own beside the earlier
   assert.deepEqual([team.actions, team.exclusive, team.team], [["offer", "oversee", "propose"], true, true]);
   assert.equal(
     team.summary,
-    "Can offer a Ready task to a session, propose a plan for a team run it leads, and see the work on that run's tasks. A project has at most one leader.",
+    "Can offer a Ready task to a session, propose a plan for a team run it leads, and see the work on that run's tasks. The whole project has at most one leader, and so does each workstream.",
   );
+  // The earlier role's words are what they were before Team.
+  assert.equal(roleTemplate(PLAIN_LEADER)?.summary, "Can offer a Ready task to a session. A project has at most one.");
   // The earlier role is as every ledger recorded it.
   assert.deepEqual(
     [roleTemplate(PLAIN_LEADER)?.actions, roleTemplate(PLAIN_LEADER)?.exclusive, roleTemplate(PLAIN_LEADER)?.team],
     [["offer"], true, undefined],
   );
   assert.notEqual(team.label, roleTemplate(PLAIN_LEADER)?.label);
+});
+
+test("a leader of the whole project and one of each workstream lead at the same time, as the role's words say", async () => {
+  const s = setup({ scope: () => "root+common-1" });
+  s.open();
+  const { grant } = scopes(s);
+  const leaders = [await s.designate("lead", TEAM_LEADER), await grant("one-lead", "one"), await grant("two-lead", "two")];
+  const live = () => (s.db.prepare("SELECT id FROM work_designations WHERE state = 'live'").all() as Array<{ id: string }>).map((d) => d.id).sort();
+  assert.deepEqual(live(), [...leaders].sort());
+  // Another of the same part of the project takes the place of the one there, and of no other.
+  const next = await grant("one-next", "one");
+  assert.deepEqual(live(), [leaders[0], next, leaders[2]].sort());
 });
 
 test("a ledger that designated the earlier role still starts, that designation still offers, and designating the new one replaces it", async () => {
@@ -510,7 +533,7 @@ test("a Team leader in a project later turned off keeps offering and nothing els
   // Appointing a plain Leader replaces it, as one leader replaces another.
   assert.deepEqual((await s.claims.designate(P, "claude:next", PLAIN_LEADER)).replaced, [leader]);
 
-  // Team back on: a Team leader can be designated again, and is told of both actions.
+  // Team back on: a Team leader can be designated again, and is told of every action.
   s.claims.setSettings(P, { team: "ask" });
   await s.designate("lead", TEAM_LEADER);
   assert.deepEqual(told(), [
@@ -817,10 +840,12 @@ test("an answer never names a holder in one place and hides it in another, at wh
   /** Readable for this many readings and unreadable after them, or the other way round, counted from when an answer starts. */
   let place = { reads: 0, flip: Number.POSITIVE_INFINITY, first: true };
   let proof = { reads: 0, flip: Number.POSITIVE_INFINITY, first: true };
+  let team = { reads: 0, flip: Number.POSITIVE_INFINITY, first: true };
   const readable = (r: typeof place) => (r.reads++ < r.flip ? r.first : !r.first);
   const s = setup({
     place: (w) => (readable(place) && w?.startsWith("p/") ? P : null),
     scope: () => (readable(proof) ? "root+common-1" : null),
+    certain: () => readable(team),
   });
   s.open({ acceptance: "owner" });
   s.tasks("a", "b", "c");
@@ -878,6 +903,22 @@ test("an answer never names a holder in one place and hides it in another, at wh
         proof = { reads: 0, flip: Number.POSITIVE_INFINITY, first: true };
       }
   assert.deepEqual([...seen].sort(), ["all", "none"]);
+  // The same for the reading Team's own rules go by. Lost, the leader's view is gone whole, and its Team designation
+  // with it. What it can review isn't Team's and stays, so the holders stay hidden: it must not be told them for
+  // having lost its view.
+  for (const first of [true, false])
+    for (let flip = 0; flip <= 4; flip++) {
+      team = { reads: 0, flip, first };
+      const text = await answer();
+      const said = JSON.parse(text) as typeof whole & { designations: Array<{ role: string }> };
+      const at = `team ${first ? "lost" : "back"} after ${flip}`;
+      assert.ok(!/claude:w[12]/.test(text), at);
+      const overseen = said.tasks.filter((t) => t.overseen).length;
+      // It is read once for a whole answer, so only the first reading counts.
+      const told = flip === 0 ? !first : first;
+      assert.deepEqual([overseen, said.waitingLoops?.length ?? 0, said.designations.length], told ? [2, 1, 2] : [0, 0, 1], at);
+      assert.equal(said.tasks.filter((t) => t.review).length, 2, at);
+    }
 });
 
 test("reports are bounded: a long note is cut, and marked as cut", async () => {

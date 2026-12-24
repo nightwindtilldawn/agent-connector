@@ -17,6 +17,7 @@ export const GROK_MANAGED_TOOLS = [
   "release_task",
   "assign_task",
   "review_task",
+  "propose_plan",
   "get_guidelines",
 ] as const;
 

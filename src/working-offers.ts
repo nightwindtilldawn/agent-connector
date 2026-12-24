@@ -72,6 +72,8 @@ export interface OfferHost {
   task(id: string): TaskRecord | null;
   /** The project a folder is placed in now, read uncached. */
   projectOf(workspace: string | null): string | null;
+  /** Whether this designation can be used by a session in this folder now: one that is part of Team needs the folder's project told for certain. */
+  usableFrom(designation: string, workspace: string | null): boolean;
   /** Whether a session's access to Agent Connector holds now. */
   access(principal: AgentSessionPrincipal, integration: string): boolean;
   /** Ready (rule 4 of increment 2): open, every dependency done, no active claim. Refuses otherwise. */
@@ -211,12 +213,21 @@ export class WorkOffers {
 
   // ---- inside a transaction: what is due ----
 
+  private expired(o: OfferRow, at: number): boolean {
+    return at >= (o.state === "pending" ? (o.expires_at as number) : (o.held_until as number));
+  }
+
+  /** Whether an offer that is still open has run out by now, so that the next write ends it. A plain read. */
+  isDue(offer: string, at: number): boolean {
+    const o = this.get(offer);
+    return !!o && (o.state === "pending" || o.state === "held") && this.expired(o, at);
+  }
+
   /** What is due now: an offer past its fixed expiry, a held offer the owner didn't answer, an offer whose session's access is revoked. */
   settleDue(at: number) {
     for (const o of this.rows("SELECT * FROM work_offers WHERE state IN ('held', 'pending') ORDER BY created_at, id")) {
       const to = named(o.session);
-      const due = o.state === "pending" ? (o.expires_at as number) : (o.held_until as number);
-      if (at >= due) this.end(o, "expired", "expired", ENGINE, at);
+      if (this.expired(o, at)) this.end(o, "expired", "expired", ENGINE, at);
       else if (!to || !this.host.access(to.principal, o.integration)) this.end(o, "ended", "revoked", ENGINE, at);
     }
   }
@@ -568,6 +579,7 @@ export class WorkOffers {
       !leaderNow ||
       !h.access(leader.principal, o.maker_integration as string) ||
       h.projectOf(leaderNow.workspace) !== o.project ||
+      !h.usableFrom(o.designation as string, leaderNow.workspace) ||
       (designation.scope && h.scopeProject?.(leaderNow.workspace) !== o.project)
     )
       return "maker-ineligible";
