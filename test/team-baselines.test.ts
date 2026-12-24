@@ -2299,3 +2299,29 @@ test("a session whose log is read only after the rule completed a task it worked
     await s.stop();
   }
 });
+
+// docs/team.md, "Another session beside a turn": "What becomes known only after the rule completed the task is a late
+// change", and "What was known then is no late change, also after a restart, or once the calls can't be read any more".
+// The overlap was known when the rule completed the task, and the file was the worker's own because its calls named it.
+for (const [name, more] of [
+  ["went on for 2,100 entries since", 2100],
+  ["has no log any more", 0],
+] as const)
+  test(`a task the rule completed stays as it is over a restart when nothing more is known of the session beside it, and the worker ${name}`, async (t) => {
+    const s = await setup(folder(t, "ac-team-beside-"));
+    const { claim } = await together(s, { quiet: true, restart: true }, () => s.write("work.txt", "the worker's\n"), "edit work.txt");
+    assert.equal(await s.finish(claim), "done");
+    for (let i = 0; i < more; i++) s.log(WORKER, undefined, { tool: `read note-${i}` });
+    await s.poll();
+    s.parts.workClaims.sweep();
+    await s.settled();
+    assert.deepEqual([s.view().needsOwner, beside(s)], [[], []]);
+    await s.stop();
+    if (!more) rmSync(join(s.dataDir, "..", "logs", "worker.jsonl"));
+    s.start();
+    await s.settled();
+    s.parts.workClaims.sweep();
+    await s.settled();
+    assert.deepEqual([s.view().status, s.view().needsOwner, beside(s)], ["done", [], []]);
+    await s.stop();
+  });

@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { openDb } from "../src/db.ts";
-import { type BesideKnows, type BesideWhen, othersBeside, workedBeside } from "../src/team-beside.ts";
+import { type BesideKnows, type BesideWhen, judgedBeside, othersBeside, workedBeside } from "../src/team-beside.ts";
 
 const MIN = 60_000;
 const HERE = "C:\\work\\here";
@@ -134,5 +134,73 @@ test("who may have changed a file: a session in the same folder anything, one el
   // What a look noted when the turn ended stands, whatever the records say by now.
   w.db.prepare("INSERT INTO team_turn_checks(turn, state, alone) VALUES (?, 'none', 0)").run(w.its);
   assert.deepEqual(said(undefined), [false, true, true]);
+  w.db.close();
+});
+
+test("the turn's own measurement says that the folder was shared, unless each turn it counted for that was over before this one began", () => {
+  const cases: Array<[name: string, shared: boolean, counted: (left: number, there: number) => Array<number | null> | null]> = [
+    ["nothing says whom it counted", true, () => null],
+    ["one that its session had left", false, (left) => [left]],
+    ["one at work", true, (_, there) => [there]],
+    ["both", true, (left, there) => [left, there]],
+    ["one with no record, or a model call, too", true, (left) => [left, null]],
+    ["one whose record is gone", true, (left) => [left, 999]],
+  ];
+  for (const [name, shared, counted] of cases)
+    for (const when of ["decision", "later"] as const) {
+      const w = world();
+      const left = w.turn("claude:left", 90 * MIN, null, null, HERE, 95 * MIN);
+      // In another folder by its record, so that the measurement alone says that it was in this one.
+      const there = w.turn("claude:there", 105 * MIN, 107 * MIN, "log", AWAY);
+      const { lastInsertRowid } = w.db
+        .prepare("INSERT INTO turn_changes(session, turn_at, end_at, status, files) VALUES ('claude:worker', ?, ?, 'shared', '[]')")
+        .run(FROM, TO);
+      w.db.prepare("UPDATE turn_records SET changes = 'recorded', changes_id = ? WHERE id = ?").run(lastInsertRowid, w.its);
+      const list = counted(left, there);
+      w.db.prepare("INSERT INTO team_turn_checks(turn, state, counted) VALUES (?, 'none', ?)").run(w.its, list && JSON.stringify(list));
+      assert.equal(othersBeside(w.db, w.its, {}, when).folder, shared, `${name}, asked as of ${when}`);
+      w.db.close();
+    }
+});
+
+test("what a turn was held against is no news later: only a turn recorded since, or one that seemed over and whose log shows that it went on", () => {
+  type Case = [name: string, news: boolean, then: (w: ReturnType<typeof world>) => number, since: (w: ReturnType<typeof world>, id: number) => void];
+  const left = (w: ReturnType<typeof world>) => w.turn("claude:other", 90 * MIN, null, null, HERE, 95 * MIN);
+  const set = (w: ReturnType<typeof world>, id: number, sql: string) => w.db.prepare(`UPDATE turn_records SET ${sql} WHERE id = ?`).run(id);
+  const cases: Case[] = [
+    ["at work then, and still", false, (w) => w.turn("claude:other", 95 * MIN, 105 * MIN, "log", HERE), () => {}],
+    ["left then, and still", false, left, () => {}],
+    ["left then, and its client is at work since", false, left, (w, id) => set(w, id, "idle_at = NULL")],
+    [
+      "left then, and ended by its session's next turn",
+      false,
+      left,
+      (w, id) => set(w, id, `idle_at = NULL, ended_at = ${120 * MIN}, ended = 'unknown', closed_by = 'next-start'`),
+    ],
+    ["left then, and at work after the turn", false, left, (w) => w.call("claude:other", TO + 1)],
+    ["left then, and a model call in the turn's time was read since", true, left, (w) => w.call("claude:other", FROM + 1)],
+    ["left then, and its log ends it in the turn's time", true, left, (w, id) => set(w, id, `ended_at = ${FROM + 1}, ended = 'finished', closed_by = 'log'`)],
+    ["left then, and its log ends it later", true, left, (w, id) => set(w, id, `ended_at = ${120 * MIN}, ended = 'finished', closed_by = 'log'`)],
+    ["another turn recorded since", true, left, (w) => w.turn("claude:other", 101 * MIN, 102 * MIN, "log", HERE)],
+  ];
+  for (const [name, news, then, since] of cases) {
+    const w = world();
+    const id = then(w);
+    const known = new Map(judgedBeside(w.db, w.its).map((j) => [j.other, j.over]));
+    assert.deepEqual([...known.keys()], [id]);
+    since(w, id);
+    assert.equal(othersBeside(w.db, w.its, {}, "later", known).folder, news, name);
+    // The look at the turn's end noted what was over by then, for as long as the task isn't decided.
+    if (known.get(id)) {
+      w.db.prepare("INSERT INTO team_turn_checks(turn, state, left_turns) VALUES (?, 'none', ?)").run(w.its, JSON.stringify([id]));
+      assert.equal(othersBeside(w.db, w.its, {}, "decision").folder, news, `${name}, before the decision`);
+    }
+    w.db.close();
+  }
+  // One that no record shows at work, but its model calls do, wasn't over.
+  const w = world();
+  const id = left(w);
+  w.call("claude:other", FROM + 1);
+  assert.deepEqual(judgedBeside(w.db, w.its), [{ turn: w.its, other: id, over: false }]);
   w.db.close();
 });

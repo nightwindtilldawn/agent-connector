@@ -314,7 +314,8 @@ export class TurnChanges {
         )
         .all(key, turn.cwd, turn.turnAt, endAt + 2000) as Array<{ key: string }>
     ).map((r) => r.key);
-    const othersOpen = [...this.open.entries()].filter(([k, t]) => k !== key && sameFolder(t.cwd, turn.cwd)).map(([k]) => k);
+    const open = [...this.open.entries()].filter(([k, t]) => k !== key && sameFolder(t.cwd, turn.cwd));
+    const othersOpen = open.map(([k]) => k);
     const shared = others.length > 0 || othersOpen.length > 0;
 
     // What this turn's own tool calls named, for attribution when the folder was shared.
@@ -342,6 +343,11 @@ export class TurnChanges {
         // (The row says what it always said, also of a turn that wasn't measured. Then its record says so.)
         if (turn.record !== undefined && measured) linkTurnChanges(this.db, turn.record, turn.turnAt, endAt, lastInsertRowid);
         else if (turn.record !== undefined) markTurnChanges(this.db, turn.record, "none");
+        // Whom it counted, for Team alone (src/team-beside.ts). Its check of the turn is there only while Team is on.
+        if (turn.record !== undefined && shared) {
+          const counted = [...others.map(() => null), ...open.map(([, t]) => t.record ?? null)];
+          this.db.prepare("UPDATE team_turn_checks SET counted = ? WHERE turn = ?").run(JSON.stringify(counted), turn.record);
+        }
         this.db.exec("RELEASE turn_changes_row");
         linked = true;
       } catch (error) {

@@ -166,8 +166,9 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   model call meanwhile, was in a turn from before an engine restart, or had its log read only later. One place now says
   who was at work beside a turn, by the turn records (`src/team-beside.ts`), both for the files that count as the
   worker's own and for the session a finding names. Only the files the worker's own calls named stay its own. What is
-  known only after the completion is listed as a late change. With Team off nothing changes, and the file changes shown for each
-  turn are the same.
+  known only after the completion is listed as a late change. What was known by then isn't, also after a restart. A
+  turn that its session had left before the worker's began isn't work beside it, though its log never said that it
+  ended. With Team off nothing changes, and the file changes shown for each turn are the same.
 - **Team: a run's record is the run's alone, and stays whole.** A session that takes one of a run's tasks in another
   project isn't shown as in the run, nor are its turns. The designations that led a run are kept with it, so after 90
   days it no longer says that a leader who was removed still leads.
