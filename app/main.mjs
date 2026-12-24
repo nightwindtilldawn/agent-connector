@@ -463,14 +463,7 @@ function main() {
     Menu.setApplicationMenu(null);
     // The page asks for one thing: to write to the clipboard (its Copy buttons), from its own origin only.
     // Reading the clipboard, and everything else (camera, notifications, …), is refused.
-    const fromOwnPage = (url) => {
-      try {
-        return Boolean(origin) && new URL(url).origin === origin;
-      } catch {
-        return false;
-      }
-    };
-    const allowed = (permission, url) => permission === "clipboard-sanitized-write" && fromOwnPage(url);
+    const allowed = (permission, url) => permission === "clipboard-sanitized-write" && sameOrigin(url);
     session.defaultSession.setPermissionRequestHandler((_wc, permission, callback, details) => callback(allowed(permission, details?.requestingUrl ?? "")));
     session.defaultSession.setPermissionCheckHandler((_wc, permission, requestingOrigin) => allowed(permission, requestingOrigin));
     // The app's windows are the workbench: their requests to the engine (and only those) carry the workbench key.
