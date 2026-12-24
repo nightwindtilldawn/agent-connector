@@ -60,7 +60,7 @@ export function LimitsPanel({
     <section className="limits pad">
       <div className="limits-title">
         <h3 className="group">{inspector ? "Provider usage" : "Plan limits"}</h3>
-        <button className="link" disabled={busy} onClick={refresh}>
+        <button type="button" className="link" disabled={busy} onClick={refresh}>
           {busy ? "Reading…" : "Refresh"}
         </button>
       </div>

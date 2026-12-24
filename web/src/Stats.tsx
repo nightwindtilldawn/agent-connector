@@ -169,7 +169,7 @@ export function StatsPage({ changes, onOpen }: { changes: EventTarget; onOpen: (
           {agents.length > 1 && <AgentFilter agents={agents} colors={colors} hidden={hidden} setHidden={setHidden} />}
           <div className="segmented" role="radiogroup" aria-label="Period">
             {RANGES.map(([r, label]) => (
-              <button key={r} role="radio" aria-checked={range === r} className={range === r ? "on" : ""} onClick={() => setRange(r)}>
+              <button type="button" key={r} role="radio" aria-checked={range === r} className={range === r ? "on" : ""} onClick={() => setRange(r)}>
                 {label}
               </button>
             ))}
@@ -271,7 +271,7 @@ function AgentFilter({
   };
   return (
     <div className="stats-filter-box" ref={box}>
-      <button className="stats-filter-button" aria-haspopup="true" aria-expanded={open} aria-controls={menuId} onClick={() => setOpen(!open)}>
+      <button type="button" className="stats-filter-button" aria-haspopup="true" aria-expanded={open} aria-controls={menuId} onClick={() => setOpen(!open)}>
         <span className="stats-filter-dots" aria-hidden="true">
           {shown.slice(0, 4).map((a) => (
             <span key={a} className="stats-swatch" style={{ background: colors[a] }} />
@@ -296,7 +296,7 @@ function AgentFilter({
             );
           })}
           <div className="stats-menu-foot">
-            <button className="link" disabled={!hidden.size} onClick={() => setHidden(new Set())}>
+            <button type="button" className="link" disabled={!hidden.size} onClick={() => setHidden(new Set())}>
               Show all agents
             </button>
           </div>
@@ -376,6 +376,7 @@ function Figures({
               : "";
         return (
           <button
+            type="button"
             key={m}
             role="radio"
             aria-checked={measure === m}
@@ -454,7 +455,7 @@ function UsageCard({
             {only !== null && (
               <>
                 {" "}
-                <button className="link" onClick={() => setOnly(null)}>
+                <button type="button" className="link" onClick={() => setOnly(null)}>
                   Show the whole period
                 </button>
               </>
@@ -462,10 +463,10 @@ function UsageCard({
           </p>
         </div>
         <div className="segmented small" role="radiogroup" aria-label="Show as">
-          <button role="radio" aria-checked={!asTable} className={!asTable ? "on" : ""} onClick={() => setAsTable(false)}>
+          <button type="button" role="radio" aria-checked={!asTable} className={!asTable ? "on" : ""} onClick={() => setAsTable(false)}>
             Chart
           </button>
-          <button role="radio" aria-checked={asTable} className={asTable ? "on" : ""} onClick={() => setAsTable(true)}>
+          <button type="button" role="radio" aria-checked={asTable} className={asTable ? "on" : ""} onClick={() => setAsTable(true)}>
             Table
           </button>
         </div>
@@ -800,7 +801,7 @@ function useShowAll<T>(items: T[], limit: number): { visible: T[]; more: React.R
     more:
       hidden > 0 ? (
         <li className="stats-more">
-          <button className="link" onClick={() => setAll(!all)} aria-expanded={all}>
+          <button type="button" className="link" onClick={() => setAll(!all)} aria-expanded={all}>
             {all ? "Show fewer" : `Show all ${items.length}`}
           </button>
         </li>
@@ -857,7 +858,7 @@ function Agents({ stats, view, measure, shown, colors }: { stats: Stats; view: B
           return (
             <li key={a.agent}>
               {expandable ? (
-                <button className="stats-row" aria-expanded={open === a.agent} onClick={() => setOpen(open === a.agent ? null : a.agent)}>
+                <button type="button" className="stats-row" aria-expanded={open === a.agent} onClick={() => setOpen(open === a.agent ? null : a.agent)}>
                   {body}
                 </button>
               ) : (
@@ -900,7 +901,7 @@ function Projects({ view, colors, onOpen }: { view: Breakdown; colors: Record<st
           const n = p.sessions.length;
           return (
             <li key={id}>
-              <button className="stats-row" aria-expanded={open === id} onClick={() => setOpen(open === id ? null : id)}>
+              <button type="button" className="stats-row" aria-expanded={open === id} onClick={() => setOpen(open === id ? null : id)}>
                 <RowBody
                   lead={<Caret />}
                   name={projectName(p.project)}
@@ -937,7 +938,7 @@ function Sessions({ project, colors, onOpen }: { project: Breakdown["projects"][
                 label ? (
                   title
                 ) : (
-                  <button className="link stats-session-link" onClick={() => onOpen(key)} title="Open in the workbench">
+                  <button type="button" className="link stats-session-link" onClick={() => onOpen(key)} title="Open in the workbench">
                     {title}
                   </button>
                 )

@@ -840,6 +840,7 @@ export function TopBar({
         <span className="brand">Agent Connector</span>
         {onOpenMessages && (
           <button
+            type="button"
             className={`icon-button${messagesOpen ? " on" : ""}`}
             aria-label="Messages"
             title="Messages"
@@ -867,13 +868,20 @@ export function TopBar({
           </button>
         )}
         {onOpenStats && (
-          <button className={`icon-button${statsOpen ? " on" : ""}`} onClick={onOpenStats} aria-label="Statistics" aria-pressed={statsOpen} title="Statistics">
+          <button
+            type="button"
+            className={`icon-button${statsOpen ? " on" : ""}`}
+            onClick={onOpenStats}
+            aria-label="Statistics"
+            aria-pressed={statsOpen}
+            title="Statistics"
+          >
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
               <path d="M5 20V12M12 20V5M19 20v-9" />
             </svg>
           </button>
         )}
-        <button className="icon-button" onClick={() => onOpenSettings()} aria-label="Settings" title="Settings">
+        <button type="button" className="icon-button" onClick={() => onOpenSettings()} aria-label="Settings" title="Settings">
           <svg
             width="16"
             height="16"

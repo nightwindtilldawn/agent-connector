@@ -215,6 +215,7 @@ function ItemMenu({ label, onRename, onHide, session }: { label: string; onRenam
   return (
     <span className={`item-menu ${open ? "open" : ""}`}>
       <button
+        type="button"
         ref={button}
         className="item-menu-button"
         aria-label={`Actions for ${label}`}
@@ -229,10 +230,10 @@ function ItemMenu({ label, onRename, onHide, session }: { label: string; onRenam
       </button>
       {open && (
         <div ref={menu} className="item-menu-list" role="menu" aria-label={`Actions for ${label}`} onKeyDown={keys}>
-          <button role="menuitem" onClick={() => pick(onRename)}>
+          <button type="button" role="menuitem" onClick={() => pick(onRename)}>
             Rename
           </button>
-          <button role="menuitem" onClick={() => pick(onHide)}>
+          <button type="button" role="menuitem" onClick={() => pick(onHide)}>
             {session ? "Archive session" : "Hide bar"}
           </button>
         </div>
@@ -335,6 +336,7 @@ function Row({ s, label, active, onSelect, onKeyDown, edit, onPointerDown, slot,
       )}
       {branch ? (
         <button
+          type="button"
           className="disclosure"
           aria-expanded={branch.open}
           aria-controls={branch.open ? branch.controls : undefined}
@@ -357,6 +359,7 @@ function Row({ s, label, active, onSelect, onKeyDown, edit, onPointerDown, slot,
         </div>
       ) : (
         <button
+          type="button"
           className={`row ${active ? "active" : ""}`}
           aria-current={active ? "true" : undefined}
           aria-label={full}
@@ -751,6 +754,7 @@ export function Sidebar({
 
   const toggle = (
     <button
+      type="button"
       className="side-toggle"
       aria-label={prefs.collapsed ? "Expand sidebar" : "Collapse sidebar"}
       aria-expanded={!prefs.collapsed}
@@ -820,6 +824,7 @@ export function Sidebar({
                   />
                 ) : (
                   <button
+                    type="button"
                     className="bar-toggle"
                     aria-expanded={!bar.folded}
                     aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
@@ -862,7 +867,7 @@ export function Sidebar({
                   <span className="bar-name" title={id}>
                     {b.name ?? id}
                   </span>
-                  <button className="link" onClick={() => setBar(id, { hidden: false })} aria-label={`Restore bar ${b.name ?? id}`}>
+                  <button type="button" className="link" onClick={() => setBar(id, { hidden: false })} aria-label={`Restore bar ${b.name ?? id}`}>
                     Restore
                   </button>
                 </li>
@@ -876,7 +881,7 @@ export function Sidebar({
                     {name}
                     {!byKey.has(key) && " · Unavailable"}
                   </span>
-                  <button className="link" onClick={() => setSession(key, { hidden: false })} aria-label={`Restore session ${name}`}>
+                  <button type="button" className="link" onClick={() => setSession(key, { hidden: false })} aria-label={`Restore session ${name}`}>
                     Restore
                   </button>
                 </li>
@@ -920,10 +925,10 @@ function UndoToast({ text, detail, onUndo, onClose }: { text: string; detail: st
         <strong>{text}</strong>
         <span>{detail}</span>
       </span>
-      <button className="undo-button" onClick={onUndo}>
+      <button type="button" className="undo-button" onClick={onUndo}>
         Undo
       </button>
-      <button className="undo-close" onClick={onClose} aria-label="Dismiss">
+      <button type="button" className="undo-close" onClick={onClose} aria-label="Dismiss">
         ✕
       </button>
     </div>
@@ -1030,6 +1035,7 @@ function Rail({
         return (
           <div role="listitem" key={b.id}>
             <button
+              type="button"
               ref={(el) => {
                 if (el) icons.current.set(b.id, el);
                 else icons.current.delete(b.id);

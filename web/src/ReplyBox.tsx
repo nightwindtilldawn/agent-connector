@@ -365,7 +365,7 @@ function StateBar({
         <span className="state-actions">
           {children}
           {detail && (
-            <button className="bar-action quiet" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
+            <button type="button" className="bar-action quiet" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
               {open ? "Hide" : (detailLabel ?? "Details")}
             </button>
           )}
