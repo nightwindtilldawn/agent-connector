@@ -7,9 +7,9 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { posix } from "node:path";
 
-/** Tracked files, and new ones not ignored: what a commit would carry. */
+/** Tracked files only: somebody's own notes in the folder are not the repository's. */
 function repositoryFiles(): string[] {
-  const out = execFileSync("git", ["ls-files", "--cached", "--others", "--exclude-standard", "-z"], { encoding: "utf8", maxBuffer: 1 << 26 });
+  const out = execFileSync("git", ["ls-files", "-z"], { encoding: "utf8", maxBuffer: 1 << 26 });
   return out.split("\0").filter((f) => f && existsSync(f)); // not those deleted in the working tree
 }
 
