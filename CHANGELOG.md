@@ -241,6 +241,12 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   and a revoked access make of each: a wake-up, a session's message, one the owner sends again or approves, an answer
   that waited, and the owner's own. A test goes through all of them on the whole engine, with the change made before the
   delivery and right before its handoff. It found nothing to correct.
+- **Team: what each agent call is compared with is held against one table.** `docs/team.md` says what a verdict, a
+  review, an acceptance, a decline, a claim, a completion proposal, a release, a leader's offer and its withdrawal, and a
+  plan name of what their caller read, and when each is refused because that changed before it arrived. A test goes
+  through them by the agent API, sends each again under the same request id and under a new one, and has two sessions
+  make the same call at once. It found nothing to correct. The same page now says that a run's record of turns and
+  earlier sessions is read by the records' times, so a clock that was set back can leave some of them off the page.
 - **CI runs the tests in four parts at once.** Team's rehearsal and folder tests run whole engines on real Git folders,
   and one runner needed more than 45 minutes for all the tests. The job `check` is green only when lint, types, the page's
   build and every part passed. `npm run check` is unchanged.

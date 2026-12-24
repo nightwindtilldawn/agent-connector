@@ -263,6 +263,8 @@ Nothing here is stored a second time: the engine reads it from the run, its hist
 | `sessions` | Everyone in the run, named by its plan or not. `now` is the same sessions as for `turns`. `earlier` is everyone else that was in it at any time: a leader, a worker or a reviewer the owner replaced, and whoever was offered a task, held one or took a review. |
 | `unfinished` | Every turn during the run that neither finished nor was stopped: interrupted, ended in an error or at a usage limit, or with an ending that isn't known. It covers every session that was ever in the run, one the owner replaced included, and stays once the run has ended. `turns` holds the newest 20, newest first, and `more` counts the rest. |
 
+`turns`, `unfinished` and `sessions.earlier` are read by the times the records carry, and only the page reads them: nothing the engine does depends on them. So while the computer's clock reads earlier than the run's start, because it was set back, a turn that ended then and a session whose part began and ended then are not shown here, and stay out afterwards. Who is in the run now, who led it and how many turns it used don't depend on the clock.
+
 ### Before a wake-up
 
 `wakeHold` says whether a wake-up should wait: while 4 sessions are working, or less than 2 GB of memory is free (both defaults). Wake-ups call it before each send.
@@ -826,6 +828,26 @@ Two kinds of rule:
 Every lookup of a run's task is `runTaskOf` (a restriction) or its `approved` answer (what the engine does by itself). Claims that nobody wired for Team work (`teamWork` in `src/working-claims.ts`) hold the restrictions and do nothing by themselves.
 
 With Team off, after the run ends, or for a task no plan made, every call is decided as before. A test compares the answers and events with those of the code before this milestone, byte for byte. Another plays one history on a run's task and on one no plan made. It ends the run, in each way and after each step, and requires the same answer to everything the worker, the reviewers, the leader, a stranger and the owner can ask then. What the record keeps of the plan is listed in that test. Nothing in Team's own tables changes either, whatever happens to a run's old tasks. Turning Team off ends the project's runs, and that is the last thing it writes.
+
+### What a call is compared with
+
+Every agent call that changes something names what its caller read, by an id or a revision, and is refused with nothing changed when that is no longer so (`test/team-stale.test.ts` holds this table through the agent API):
+
+| Call | Names | Refused when, before it arrives |
+|---|---|---|
+| `review_task` with a verdict | its review | the worker proposed again, the owner edited the task (approved since or not), declined the proposal, named another reviewer (also when this one is named again: the review ended), or the claim ended. After the run ended it stands, as for any task. |
+| `review_task` to take a review | the proposal | the same, except that a reviewer named again may take it |
+| `claim_task` with an offer | the offer, and its task | the owner edited the task, named another worker (also when this one is named again: that is another offer), the session declined it, or the run ended |
+| `claim_task` with no offer | the task | the owner named another worker. It names no revision: the named session claims the task as it stands by the project's ordinary rules, before the owner approved an edit as well, since the task is reserved for it at any revision. |
+| `release_task` with an offer | the offer | it was accepted, or ended in any way above |
+| `report_progress` with a completion proposal | its claim, and the task's revision | the owner edited the task, or the claim ended |
+| `release_task` | its claim | the claim ended |
+| `assign_task` | the task's revision | the owner edited the task, another session claimed it, or it was offered to another |
+| `assign_task` to withdraw | the offer | it was accepted, declined or withdrawn, or the task was edited |
+| `propose_plan` | the run, and the designation that leads it | that run ended (also when another began), its plan is approved, or a revision the owner wrote waits. It names no revision of the plan: the leader's later plan takes the place of its earlier one, so one waits at most. |
+| `send_message` to a blocked worker | nothing | It is never refused for this. What it answers is told by the ledger's order: a blocker reported after the message was written isn't answered by it, and it counts as the leader's answer only to a blocker the leader was told of ("A blocked worker"). |
+
+**The same call again.** Under the same request id it is answered as before and changes nothing; under that id with other arguments it is refused (`request-reused`); a plan sent again under its id is refused once its run ended. Under a new id it acts once: an acceptance, a decline, a verdict and a release are refused the second time, a claim, a review and a leader's offer answer with what there is (`existing`), and only a completion proposal is a new act, which ends the earlier one and its review. Two sessions that claim one task at once, and one session that sends its claim, its acceptance or its verdict twice at once, leave one claim and one verdict.
 
 ### Reserved for a session
 
