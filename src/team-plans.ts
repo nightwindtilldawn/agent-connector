@@ -615,6 +615,11 @@ export class TeamPlans {
     };
   }
 
+  /** Whether an approved plan created a task. As for its text, whatever became of the run or of the project's setting. */
+  created(task: string): boolean {
+    return !!this.one("SELECT 1 FROM team_run_tasks t JOIN team_plans p ON p.run = t.run AND p.state = 'approved' WHERE t.task = ?", task);
+  }
+
   /**
    * Records, at the approval, which of the approved text is an agent's: what any revision a leader proposed for this
    * run holds, word for word, in the same kind of field (a title, an objective, a criterion, a workstream's name, its

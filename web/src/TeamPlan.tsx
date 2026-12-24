@@ -18,7 +18,7 @@ import {
   type TaskDraft,
   withoutGone,
 } from "./team-plan-edit.ts";
-import { PickSelect, PressButton, Said, type Shared, Who } from "./TeamParts.tsx";
+import { PickSelect, PressButton, quoted, Said, type Shared, Who } from "./TeamParts.tsx";
 import { approvalText, clock, PLAN_STATE, planBy, planOffers, planTarget, runOpen, sessionFacts, sessionName, streamName } from "./team-view.ts";
 import {
   Actions,
@@ -106,7 +106,7 @@ function PlanTasks({ data, proposal, card }: { data: TeamPageData; proposal: Pla
           <span className="team-meta">
             Worker: {t.agent ? <Who data={data} session={t.agent} /> : "nobody named"} · Reviewer:{" "}
             {t.reviewer ? <Who data={data} session={t.reviewer} /> : "nobody named"}
-            {t.dependencies.length > 0 && ` · After: ${t.dependencies.map(titleOf).join(", ")}`}
+            {t.dependencies.length > 0 && ` · After: ${quoted(t.dependencies.map(titleOf))}`}
           </span>
           <span className="team-agent-text">{t.objective}</span>
           <ul className="team-reasons" aria-label="Done when">
@@ -125,7 +125,7 @@ function PlanTasks({ data, proposal, card }: { data: TeamPageData; proposal: Pla
 function Decision({ data, send, control, outcome, card, startEdit }: Shared & { card: PlanCard; startEdit: () => void }) {
   const { plan } = card;
   const names = plan.proposal.tasks;
-  const titles = (keys: string[]) => keys.map((k) => names.find((t) => t.key === k)?.title ?? k).join(", ");
+  const titles = (keys: string[]) => quoted(keys.map((k) => names.find((t) => t.key === k)?.title ?? k));
   const decide = (action: "approve" | "decline"): TeamAction => ({ to: "plans", change: { action, plan: plan.id, revision: plan.revision } });
   const open = runOpen(data);
   const revision = `${plan.id}:${plan.revision}`;
