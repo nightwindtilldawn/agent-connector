@@ -41,7 +41,10 @@ export interface EngineOptions {
   freeMemoryMb?: () => number;
   /** The one workstream the leader leads the run for, by its name. Default: the whole project. */
   scope?: string;
+  /** The tools of another agent's client, which has one session in the project (PEER). */
+  peer?: readonly string[];
 }
+export const PEER = "peer:one";
 
 /**
  * The composed engine, with its leader and reviewers appointed. Turns are read from each session's own log, as the
@@ -116,6 +119,28 @@ export async function engine(opts: EngineOptions = {}) {
             },
           },
         } as never);
+        if (opts.peer)
+          all.register({
+            id: "peer",
+            name: "Peer",
+            tools: opts.peer,
+            identity: { resolve: async () => ({ ok: false, reason: "Not asked here." }), stillMatches: () => false, grantContextKey: () => "none" },
+            billing: { verify: async () => ({ source: "subscription", paidFallback: false }) },
+            sessions: {
+              eligibility: async (id: string) => ({ ok: true as const, session: { ...info(id), agent: "peer" } }),
+              folderNow: () => folder,
+              list: () => [{ ...info(PEER.slice("peer:".length)), agent: "peer" }],
+            },
+            delivery: {
+              availability: () => ({ ok: true, needsWake: false }),
+              turnActive: async () => false,
+              observe: () => "pending",
+              dispatch: async (session: string, message: { id: string; text: string }) => {
+                dispatched.push({ to: `peer:${session}`, text: message.text });
+                return { state: "queued" as const, receipt: message.id };
+              },
+            },
+          } as never);
         return all;
       },
     });

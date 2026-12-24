@@ -6,7 +6,8 @@ import assert from "node:assert/strict";
 import { join } from "node:path";
 import { test } from "node:test";
 import type { WakeReason } from "../src/api-types.ts";
-import { engine, LEAD, OTHER, REVIEWER, REVIEWER2, type Setup, task, TEAM_LEADER, WORKER, WORKER2 } from "./team-engine.ts";
+import { peerTools } from "../src/messaging/integrations/grok-peer-frames.ts";
+import { engine, LEAD, OTHER, PEER, REVIEWER, REVIEWER2, REVIEWS, type Setup, task, TEAM_LEADER, WORKER, WORKER2 } from "./team-engine.ts";
 
 async function within(run: (s: Setup) => Promise<void>, opts: Parameters<typeof engine>[0] = {}) {
   const s = await engine(opts);
@@ -430,6 +431,30 @@ test("a worker whose claim has every note it may can't propose: it isn't woken, 
     assert.deepEqual(listed(s, run), [["one", "worker-cannot-report", "note-cap"]]);
     assert.equal(s.workClaims.runTasks(run)[0]!.can.includes("end-claim"), true);
   }));
+
+for (const [what, more] of [
+  ["Connector's five messaging tools, as Grok Build's", []],
+  ["those and list_tasks, so a wake-up could reach it", ["list_tasks"]],
+] as const)
+  test(`a reviewer whose client isn't given review_task is asked for no review, and the owner is shown the task: ${what}`, () =>
+    within(
+      async (s) => {
+        await s.workClaims.designate(s.project, PEER, REVIEWS);
+        const { run, ids } = await s.planned([task("one", { reviewer: PEER })]);
+        await s.quiet();
+        await s.complete(ids.one!, await s.accept(ids.one!));
+        const from = s.dispatched.length;
+        assert.deepEqual(listed(s, run), [["one", "reviewer-cannot-review", "no-tool"]]);
+        await s.play({});
+        assert.deepEqual([s.causes("review-ready"), s.dispatched.slice(from)], [[], []]);
+        assert.deepEqual(listed(s, run), [["one", "reviewer-cannot-review", "no-tool"]]);
+        // The owner names another, who is asked.
+        s.teamRuns.setReviewer(ids.one!, REVIEWER);
+        await s.play({}, 4);
+        assert.deepEqual([s.causes("review-ready").map((c) => c.recipient), s.dispatched[from]!.to], [[REVIEWER], REVIEWER]);
+      },
+      { peer: [...peerTools, ...more] },
+    ));
 
 test("a session that has used up its writes for the minute is asked once they are back", () =>
   within(async (s) => {

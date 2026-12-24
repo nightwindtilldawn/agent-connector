@@ -1710,7 +1710,8 @@ export interface TeamTaskView {
    * which can't take it (`reviewer-cannot-review`, with why in `last`: `access-revoked`, `needs-role`, `not-separate`,
    * `separation-unknown` or `no-tool`), it names no reviewer, so nobody is asked (`no-reviewer`), its session holds it
    * and can't propose its completion (`worker-cannot-report`, with why in `last`), its worker is blocked and nobody else
-   * will act on it (`worker-blocked`, with why in `last`: `answered`, `unanswered` or `no-leader`), its part of
+   * will act on it (`worker-blocked`, with why in `last`: `answered`, `unanswered`, `circular` or `no-leader`), it
+   * depends on a task whose worker waits for it (`waits-in-circle`), its part of
    * the project is suspended or can't be verified (`scope-unavailable`), whether its session is there can't be told
    * (`session-unread`), its completion waits longer than a review may stay open (`completion-waiting`, with what for in
    * `last`), its proposal is approved and the rule can never complete it (`rule-cannot-complete`, with why in `last`),
@@ -1749,8 +1750,9 @@ export interface TeamTaskView {
   /**
    * What the owner can do now: `approve-task`, `confirm`, `decline`, `end-claim`, `name-worker`, `release`,
    * `offer-again`, `name-reviewer`, `give-role` (designate the named reviewer for the task's part of the project),
-   * `clear-mark` (one of CLEARABLE_REASONS that is in `needsOwner`), `delegate-task` (delegate it again to its part of the project), and for a task set aside `edit-task` (open it again, or put it back
-   * in the project) and `stop-run`.
+   * `clear-mark` (one of CLEARABLE_REASONS that is in `needsOwner`), `delegate-task` (delegate it again to its part of the project), for a
+   * task set aside `edit-task` (open it again, or put it back in the project) and `stop-run`, and for one that waits
+   * for a task that waits for it `edit-task` (change what it depends on).
    */
   can: string[];
 }

@@ -252,7 +252,7 @@ Every reason is raised by the event itself (`src/team-work.ts`, and storage for 
 | `review-ready` | A completion proposal is made on a task that names a reviewer. The owner names another reviewer while one waits | The proposal, or `<proposal>:<naming>` | The proposal is pending, that session is the named reviewer by that very naming, and its verdict since isn't in | That proposal under `review` |
 | `changes-requested` | A counting verdict asks for changes, unless it is the second in a row. Somebody acted on what the worker was blocked on since | The review, or `<review>:<answer>` | The claim is live and doesn't wait on a blocker, and that is the verdict its waiting proposal is decided by: no later one, and no other reviewer named since | That verdict on the caller's own proposal |
 | `work-open` | A session's turn ended with a claim of its own unfinished. Somebody acted on what it was blocked on | The claim, or `<claim>:<answer>` | The claim is live for that session and doesn't wait on a blocker, with no pending proposal, on a task at its approved revision that isn't marked `disagreement` or `unassignable` | That claim on the task |
-| `task-blocked` | A holder reports a blocker it hasn't named before | `<claim>:<note>`, with the first note that named it | It is what that claim waits on now, and the leader's to act on ("A blocked worker" below) | The task `overseen` with progress `blocked` |
+| `task-blocked` | A holder reports a blocker the leader hasn't been told of | `<claim>:<note>`, with a note that named it | It is what that claim waits on now, and the leader's to act on ("A blocked worker" below) | The task `overseen` as blocked on exactly that |
 | `task-stalled` | A task is listed for the owner: its offer or claim ended, it can't be offered, nobody is on it, a change came after its completion, or a session left it undone turn after turn | `held:<event>` | It is still listed by that event, or that session still has it to do | The task `overseen`, open, with no claim |
 | `task-done` | A task is confirmed done, by the owner or the rule, and the run goes on | `<task>:<revision>` | The task is the run's and has been done since that revision, whatever was edited in it since | The task with status `done` |
 | `plan-decided` | The owner approves or declines a plan | The plan | It is the run's newest revision | `run.plan` with that revision and decision |
@@ -286,23 +286,34 @@ A test makes generated histories of a run (`test/team-owes-histories.test.ts`) a
 
 ### A blocked worker
 
-A worker that reported its claim blocked owes nothing on that task, whether or not changes were asked for, until somebody else acts. `src/team-blockers.ts` works this out from the ledger each time. What counts as acting:
+A worker that reported its claim blocked owes nothing on that task, whether or not changes were asked for, until somebody else acts. What counts as acting:
 
-- its leader's message to it, or the owner's through the app, that was sent after the report and wasn't held, denied or failed;
+- a message to it from the session that leads the run at that moment, or from the owner through the app, that was sent after the report and has reached it. One that is held for approval counts once it is approved;
 - a new revision of the task that the owner has approved;
 - the task named in `blockedOn` becoming done after the report;
 - the owner declining the claim's proposal.
 
 Then the worker is asked again, for that answer. A message starts a turn of its own, so the wake-up that follows one goes a minute later at the earliest, and only if the work is still to be done. A worker that reports `in_progress` or proposes its completion is no longer blocked. What the owner tells a session in its own client isn't in the ledger: the session goes on in that turn, and says so with a report.
 
-**The leader is told of a blocker once.** The same blocker reported again is no news, whatever its spacing, case or punctuation. The next one goes to the owner instead of the leader when:
+**A blocker is one row** in `team_blockers` (migration 44): the task, its revision, what was said and the task it names. Spacing, case and punctuation make no difference. The row is written in the transaction of each event, and nothing works it out again from what happened before (`src/team-blockers.ts`):
 
-- the leader answered and the same blocker came back; or
-- the leader was already told of two different ones on this claim.
+| Event | What is recorded |
+|---|---|
+| The worker reports it | The blocker is open, and any other of that task is over |
+| A wake-up for it arrives at the leader, or the leader's `list_tasks` answer shows it | The leader was told of it. A wake-up on its way, or a read that shows another blocker, tells nobody |
+| Somebody acts, as above | It is answered. Storage records this in the statement that records the message, so replacing the leader later changes nothing |
+| The worker reports `in_progress`, proposes the completion, or its claim ends | It is over |
 
-From then on the leader's messages no longer count as an answer, until the task gets a new revision or the task a report named is done. So blocked reports, and answers that change nothing, use a small fixed number of turns, whatever words they are in. A test makes generated runs of them (`test/team-blockers-engine.test.ts`).
+**The leader is told of a blocker once.** The same blocker reported again is no news. If the leader was woken for one and then read another, reported meanwhile, it hears of the first once more. A blocker becomes the owner's to settle instead when:
 
-The owner's list shows such a task as `worker-blocked`. It is also shown when the leader was told and ended its turn without an answer, unless the task waits for another task of the run that is still on its way.
+- it comes back after the owner answered it, or after the leader was told of it and answered; or
+- the leader was told of two others since the owner last answered. Only those it was really told of count.
+
+From then on every blocker of the task at that revision is the owner's, whoever leads the run and whoever holds the task, and the leader's messages no longer count as an answer. Only the owner's answer or another approved revision ends that. So blocked reports, and answers that change nothing, use a small fixed number of turns, whatever words they are in.
+
+**Tasks that wait for each other are the owner's at once.** A task waits for each dependency that isn't done, and for the task its worker named, unless what that worker proposed is under review. When that leads back to the task itself, none of them can go on, so the leader isn't told: each task in the circle is listed for the owner. Once the circle is broken, what is still blocked is the leader's again.
+
+So an open blocker is always on its way to the leader, waiting for the leader's answer, or on the owner's list. The owner's list shows it as `worker-blocked`, also when the leader was told and ended its turn without an answer, unless it waits for another open task of the run. A test makes generated histories of all this and checks it after every step (`test/team-blockers-engine.test.ts`).
 
 ### Unfinished work
 
@@ -310,7 +321,7 @@ A session reads its tasks once and its causes are settled. If its turn then ends
 
 When a session's turn has ended, however it ended, each item it owes is looked at:
 
-- **It worked on the run in that turn, or the item was never raised again before:** the item is raised once more. Work is an offer accepted, a report that was let through, a proposal, a verdict that counts, and a plan (`PROGRESS` and `reported`). A refused call isn't work. Nor is taking a review, giving a claim back, or a verdict that is only advice. A report of a blocker the worker has named before isn't either, nor anything else it reports on that claim in the same turn.
+- **It worked on the run in that turn, or the item was never raised again before:** the item is raised once more. Work is an offer accepted, a report that was let through, a proposal, a verdict that counts, and a plan (`PROGRESS` and `reported`). A refused call isn't work. Nor is taking a review, giving a claim back, or a verdict that is only advice. A report that it is blocked is work only for the first two blockers of a task's revision, each the first time, and nothing else it reports on that claim in the same turn is.
 - **Otherwise the engine stops.** The item is recorded in `team_stalls`. The task is listed for the owner as `stalled`, with the item's reason as `last`, and `task-stalled` is raised once for the leader. If the leader is the one that stalled, only the owner is told. A plan nobody wrote is `runs[].planStalled`.
 
 A stall ends when the session works on the run again, and then the item is raised again, or when the item is no longer the session's to do.
@@ -711,7 +722,8 @@ Whatever else keeps a run open is listed as well, with what settles it in `can`.
 | `task-edited` | The owner edited the task and hasn't approved it as it stands, also after it was done |
 | `task-cancelled`, `task-blocked`, `task-in_progress`, `task-moved` | The owner set the task aside or moved it out of the project |
 | `reviewer-cannot-review` | Its proposal waits for its named reviewer, which `review_task` would refuse. `listed.last` says why (next table) |
-| `worker-blocked` | Its worker waits for something and nobody but the owner will act on it ("A blocked worker" above). `listed.last` says why: `answered` (it is still blocked after its leader's answers), `unanswered` (its leader was told and ended its turn without one) or `no-leader` (the run has none, or the worker leads it). A message to the worker, a changed task or ending the claim settles it |
+| `worker-blocked` | Its worker waits for something and nobody but the owner will act on it ("A blocked worker" above). `listed.last` says why: `answered` (it is still blocked after its leader's answers), `unanswered` (its leader was told and ended its turn without one), `circular` (the task it waits for waits for it) or `no-leader` (the run has none, or the worker leads it). A message to the worker, a changed task or ending the claim settles it |
+| `waits-in-circle` | It isn't blocked itself, and depends on a task whose worker waits for it. A message to that worker settles it, or taking the dependency away (`edit-task`) |
 | `worker-cannot-report` | Its session holds it and can't propose its completion, which `report_progress` would refuse. `listed.last` says why: `note-cap` (the claim has every note it may) or `no-tool`. Ending the claim settles it |
 | `advisory-review` | Its reviewer's verdict doesn't count under the project's review trust. Not said of a verdict from before another reviewer was named |
 | `no-reviewer` | Its proposal waits for a review, and it names no reviewer, so nobody is asked |
@@ -861,7 +873,7 @@ Each entry of `reviews` says which decision it counts for. `counts` is completio
 | `end-claim` | `POST /api/v1/working-state/claims`: `revoke` |
 | `give-role` | `POST /api/v1/working-state/designations`: for the whole project directly, for a workstream with `scope-preview` and then `scope-apply` |
 | `delegate-task` | `POST /api/v1/working-state/designations`: `scope-preview` with `kind: "delegate"`, and then `scope-apply` |
-| `edit-task` | The task's own route: set it back to open, or into the project |
+| `edit-task` | The task's own route: set it back to open or into the project, or change what it depends on |
 | `stop-run` | `POST /api/v1/working-state/runs`: `stop` |
 
 **What the tools say.** The descriptions of `claim_task`, `report_progress`, `release_task` and `review_task` say what an approved plan decides in a team run: accepting the plan's offer takes effect at once, an approving review can complete the task, and a reserved task that is given back goes to the owner. A tool list is made before any session is known. So these words appear in every project's list, and only while some project has Team on, by the same condition that lists `propose_plan`. With Team off everywhere, each description is what it was, to the letter. The known limit of `propose_plan` holds here too: a client that ignores the notice of a changed list keeps the earlier words until it reconnects. Each call's own answer says what holds.

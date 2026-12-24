@@ -2587,7 +2587,7 @@ for (const { version } of TEAM_STEPS.steps) {
   });
 }
 
-test("milestone 6's own migration only adds: its tables, three triggers on a run's table that write only them, and the folder of a turn", () => {
+test("milestone 6's own migration only adds: its tables, triggers on a run's and the messages' tables that write only them, and the folder of a turn", () => {
   const db = ledgerAt(join(mkdtempSync(join(root, "adds-")), "ledger.db"), WAKES.version - 1);
   const had = schemaOf(db);
   assert.deepEqual(migrate(db), [WAKES.version]);
@@ -2600,19 +2600,20 @@ test("milestone 6's own migration only adds: its tables, three triggers on a run
     had,
   );
   assert.notDeepEqual(kept, had, "the one column on a table of an earlier version");
-  assert.ok(added.length > 0 && added.every((o) => /^team_(wake|stalls)/.test(o.name)));
-  assert.deepEqual(
-    added
-      .filter((o) => o.type === "trigger" && !/^team_(wake|stalls)/.test(o.tbl_name))
-      .map((o) => [o.name, o.tbl_name])
-      .sort(),
-    [
-      ["team_wakes_leader_changed", "team_runs"],
-      ["team_wakes_run_ended", "team_runs"],
-      ["team_wakes_run_started", "team_runs"],
-      ["team_wakes_turn_folder", "turn_records"],
-    ],
-  );
+  assert.ok(added.length > 0 && added.every((o) => /^team_(wake|stalls|blockers)/.test(o.name)));
+  const elsewhere = added.filter((o) => o.type === "trigger" && !/^team_(wake|stalls|blockers)/.test(o.tbl_name));
+  for (const o of elsewhere)
+    for (const [, table] of String(o.sql).matchAll(/\b(?:UPDATE(?! OF)|INSERT INTO|DELETE FROM)\s+(\w+)/g))
+      assert.match(table!, /^team_(wake|stalls|blockers)/, o.name);
+  assert.deepEqual(elsewhere.map((o) => [o.name, o.tbl_name]).sort(), [
+    ["team_blockers_answered_at_once", "agent_messages"],
+    ["team_blockers_answered_later", "agent_messages"],
+    ["team_blockers_unanswered", "agent_messages"],
+    ["team_wakes_leader_changed", "team_runs"],
+    ["team_wakes_run_ended", "team_runs"],
+    ["team_wakes_run_started", "team_runs"],
+    ["team_wakes_turn_folder", "turn_records"],
+  ]);
 });
 
 // ---- one turn at a time in a folder ----
