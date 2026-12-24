@@ -2603,6 +2603,12 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
         -- leader was asked for another: once for each.
         CREATE TABLE team_plan_asks (plan TEXT PRIMARY KEY, run TEXT NOT NULL, at INTEGER NOT NULL) WITHOUT ROWID;
 
+        -- What was raised already about a run's task, for whom ('' for its leader): what stands is asked for at every
+        -- pass, and each assignment is raised once.
+        CREATE TABLE team_raised (
+          task TEXT NOT NULL, reason TEXT NOT NULL, subject TEXT NOT NULL, recipient TEXT NOT NULL, PRIMARY KEY (task, reason, subject, recipient)
+        ) WITHOUT ROWID;
+
         -- What a turn's record and its measured files can't say (src/team-baselines.ts): what changed in its folder from
         -- the last look before the turn began, and which files the snapshots leave out changed that always need the
         -- owner. 'files': those that need the owner, each { path, status, concern }, and no file's content. 'none': there

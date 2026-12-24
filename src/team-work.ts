@@ -138,6 +138,8 @@ export interface TeamWorkHost {
   offered?: (agent: string, tool: string) => unknown;
   /** A session as its integration lists it now. Asked before a transaction, never inside one. */
   sessionNow?: (principal: AgentSessionPrincipal, integration: string) => Promise<SessionNow>;
+  /** Whether the folders of sessions are looked at here (TeamFolders). Where they aren't, no offer waits for that. */
+  looks: boolean;
   causes?: TeamCauses;
 }
 
@@ -435,8 +437,10 @@ export class TeamWork {
   private turnsSeen = "";
   /** Sessions as their integrations listed them just before a transaction (`observe`). */
   private readonly seen = new Map<string, { now: SessionNow; at: number }>();
-  /** Sessions a task waits to be offered to whose listing hasn't been read lately: the caller reads them next. */
+  /** Sessions a task waits to be offered to whose listing hasn't been read lately, or whose folder wasn't looked at: the caller does that next. */
   private readonly unread = new Set<string>();
+  /** Sessions whose folders were looked at right before the coming transaction (`looked`). */
+  private readonly lookedAt = new Set<string>();
   /** Tasks with nothing missing for their offer but a word on whether their session is there, and since when. */
   private readonly asked = new Map<string, number>();
   /** What each approved proposal's completion waited for at the last attempt, and whether it has waited too long. */
@@ -543,16 +547,27 @@ export class TeamWork {
   /**
    * Raises a cause about one of a run's tasks. A wake-up is something the engine does by itself, so none is raised
    * for a task that isn't at its approved revision. After two counting change requests in a row the engine sends
-   * nothing more for the task, but that it is done.
+   * nothing more for the task, but that it is done. What was raised before for the same recipient isn't raised again,
+   * so it can be asked at every pass (`standing`); a reviewer named again was given the review again.
    */
   private raise(t: TeamTask, reason: WakeReason, subject: string, recipient: string | null, at: number, attempt?: string) {
-    if (!t.approved || (reason !== "task-done" && t.needsOwner.includes("disagreement"))) return;
+    if (!this.host.causes || !t.approved || (reason !== "task-done" && t.needsOwner.includes("disagreement"))) return;
+    if (attempt === undefined) {
+      const assigned = reason === "review-ready" && t.cutoff !== null ? `${subject}:${t.cutoff}` : subject;
+      const { changes } = this.db
+        .prepare("INSERT OR IGNORE INTO team_raised(task, reason, subject, recipient) VALUES (?, ?, ?, ?)")
+        .run(t.task, reason, assigned, recipient ?? "");
+      if (!changes) return;
+    }
     this.host.causes?.arise({ reason, subject, task: t.task }, recipient, t.run, attempt === undefined ? { now: at } : { now: at, attempt });
   }
 
   // ---- before a transaction ----
 
-  /** Whether the last transaction held back an offer only because its session's listing hadn't been read lately. */
+  /**
+   * Whether the last transaction held back an offer only because its session's listing hadn't been read lately, or its
+   * folder hadn't been looked at right before.
+   */
   wantsReading(): boolean {
     return this.unread.size > 0;
   }
@@ -561,14 +576,19 @@ export class TeamWork {
    * The sessions a task would be offered to right now, if it were known that they are there; with `after`, also those
    * whose tasks wait for that one to be done. Their folders are looked at first.
    */
-  offeredNext(after?: string): string[] {
+  offeredNext(after?: unknown): string[] {
     if (!this.active()) return [];
     const next = teamTasks(this.db).filter((t) => {
       const task = this.host.task(t.task);
       if (task?.status !== "open" || !t.agent || !t.approved || this.work(t).phase !== "waiting") return false;
-      return (after !== undefined && task.dependencies.includes(after)) || this.place(t, task) === "offer";
+      return (typeof after === "string" && task.dependencies.includes(after)) || this.place(t, task) === "offer";
     });
     return [...new Set(next.map((t) => t.agent as string))];
+  }
+
+  /** The folders of these sessions were just looked at, for the offers of the next transaction and of no later one. */
+  looked(sessions: readonly string[]): void {
+    for (const session of sessions) this.lookedAt.add(session);
   }
 
   /**
@@ -626,7 +646,8 @@ export class TeamWork {
    * 3. A task whose one offer, or whose claim, ended without completing it goes to the owner: the engine offers a
    *    task once.
    * 4. A task that is Ready, at its approved revision, never offered, and whose named session has room is offered,
-   *    in the plan's order. One that can't be offered (the session isn't listed, is placed elsewhere, or its
+   *    in the plan's order, if the session's folder was looked at right before; if not, it is held back for the
+   *    transaction right after that look (`wantsReading`). One that can't be offered (the session isn't listed, is placed elsewhere, or its
    *    access is revoked) is marked `unassignable` for the owner instead. One whose session couldn't be checked now
    *    waits: that isn't a verdict on the session.
    * 5. A pending offer its session tried to accept and couldn't for room is a cause again once room is back.
@@ -636,6 +657,14 @@ export class TeamWork {
    */
   advance(at: number): void {
     this.unread.clear();
+    try {
+      this.proceed(at);
+    } finally {
+      this.lookedAt.clear();
+    }
+  }
+
+  private proceed(at: number): void {
     for (const o of this.db
       .prepare("SELECT * FROM work_offers WHERE maker = 'plan' AND state = 'pending' ORDER BY created_at, id")
       .all() as unknown as OfferRow[]) {
@@ -732,6 +761,12 @@ export class TeamWork {
     if (!to || project !== t.project) {
       this.mark(t, "unassignable", at);
       this.toOwner(t, w, "unassignable", at);
+      return;
+    }
+    // Whatever made the task Ready: what changed in its session's folder before the offer isn't about the task, so the
+    // folder is looked at right before. Held back until it was, as for a reading (`wantsReading`).
+    if (this.host.looks && !this.lookedAt.has(to.key)) {
+      this.unread.add(to.key);
       return;
     }
     this.asked.delete(t.task);
@@ -953,15 +988,22 @@ export class TeamWork {
       .get(task) as ProposalRow | undefined;
   }
 
-  /**
-   * The owner approved a task as it now stands. While its revision waited nothing was raised about it, so everything
-   * that stands on it by now is raised: a proposal its named reviewer can take, changes a counting verdict asks its
-   * worker for, a claim reported blocked. Its offer is `advance`'s. A cause that was raised before is the same cause.
-   */
+  /** The owner approved a task as it now stands. While its revision waited nothing was raised about it. Its offer is `advance`'s. */
   approvedAsItStands(task: string, at: number): void {
     const t = teamTask(this.db, task);
+    if (t) this.standing(t, at);
+  }
+
+  /**
+   * Raises what someone has to act on about a held task as it stands now, whatever kept it back when it came about (a
+   * reviewer without its role, a revision the owner hadn't approved, a mark they have cleared since): a proposal its
+   * named reviewer can take, changes a counting verdict asks its worker for, a claim reported blocked. Asked at every
+   * housekeeping pass. A cause that was raised before is the same cause.
+   */
+  private standing(t: TeamTask, at: number): void {
+    const { task } = t;
     const claim = this.activeClaim(task);
-    if (!t || !claim) return;
+    if (!claim) return;
     const p = this.pendingProposal(task);
     if (p) this.reviewReady(t, p.id, at);
     const settings = this.host.settings(t.project);
@@ -985,7 +1027,7 @@ export class TeamWork {
   /**
    * A cause for the reviewer a task names, if it could take the review now. One that can't is told nothing: a turn of
    * its own would settle nothing, and the owner is shown the task with what does (`reviewer-cannot-review`). Once it
-   * can, the cause stands, and what a session is owed is raised then (teamStands).
+   * can, the next pass raises it (`standing`).
    */
   private reviewReady(t: TeamTask, proposal: string, at: number) {
     if (t.reviewer && proposalReviewableBy(this.db, proposal, t.reviewer, this.may)) this.raise(t, "review-ready", proposal, t.reviewer, at);
@@ -1460,7 +1502,8 @@ export class TeamWork {
   // ---- housekeeping ----
 
   /**
-   * One housekeeping pass, inside a transaction, after `advance`. Nothing waits unseen: a run's Ready task with no
+   * One housekeeping pass, inside a transaction, after `advance`. Whoever has to act on a task as it stands is told, if
+   * it wasn't (`standing`). Nothing waits unseen: a run's Ready task with no
    * live claim, no pending offer, no place in a named session's queue for room and no entry already listed for the
    * owner is listed as stalled, with the last thing that happened to it, and is a cause for the leader. One that waits
    * only to hear whether its session is there is listed too (`session-unread`), once that takes ten minutes. And a task
@@ -1474,6 +1517,7 @@ export class TeamWork {
     for (const t of teamTasks(this.db)) {
       const task = this.host.task(t.task);
       if (!task || task.status !== "open") continue;
+      this.standing(t, at);
       const w = this.work(t);
       if (w.listed !== null || this.activeClaim(t.task) || this.host.offers.pending(t.task)) continue;
       if (task.dependencies.some((d) => this.host.task(d)?.status !== "done")) continue;

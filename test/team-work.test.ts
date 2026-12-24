@@ -2814,6 +2814,72 @@ test("a named reviewer that can't take the review isn't woken for it: the owner 
   t.db.close();
 });
 
+test("what a session or the leader has to act on is raised once it stands, on the next pass, and once for each time it was assigned", async () => {
+  const passes = async (s: ReturnType<typeof setup>, reason: string, id: string) => {
+    for (let i = 0; i < 3; i++) {
+      s.claims.sweep();
+      await s.claims.teamSettled();
+    }
+    return s.causesFor(reason, id).map((c) => [c.to, c.subject]);
+  };
+
+  // Whatever kept the named reviewer from the review when the proposal was made.
+  const kept: Array<[string, (s: ReturnType<typeof setup>) => void, (s: ReturnType<typeof setup>) => unknown]> = [
+    [
+      "no role yet",
+      (s) => {
+        for (const d of s.rows("SELECT id FROM work_designations WHERE session = ? AND state = 'live'", REV)) s.claims.removeDesignation(d.id);
+      },
+      (s) => s.claims.designate(s.P, REV, REVIEWS),
+    ],
+    ["not known to be apart", (s) => void (s.relation.now = "unknown"), (s) => void (s.relation.now = "none")],
+    [
+      "no access",
+      (s) => s.access.revoke({ kind: "session", agent: "gamma", sessionId: "rev" }),
+      async (s) => {
+        s.access.restore({ kind: "session", agent: "gamma", sessionId: "rev" });
+        if (!s.rows("SELECT 1 FROM work_designations WHERE session = ? AND state = 'live'", REV).length) await s.claims.designate(s.P, REV, REVIEWS);
+      },
+    ],
+  ];
+  for (const [what, keep, free] of kept) {
+    const s = setup();
+    const { ids } = await s.begin([task("a")]);
+    const claim = await s.accept(W1, ids.a);
+    keep(s);
+    const proposal = await s.propose(W1, ids.a, claim);
+    assert.deepEqual(await passes(s, "review-ready", ids.a), [], what);
+    await free(s);
+    assert.deepEqual(await passes(s, "review-ready", ids.a), [[REV, proposal]], what);
+    // Named again after another: another assignment.
+    s.runs.setReviewer(ids.a, REV2);
+    s.runs.setReviewer(ids.a, REV);
+    assert.deepEqual(
+      (await passes(s, "review-ready", ids.a)).map(([to]) => to),
+      [REV, REV2, REV],
+      what,
+    );
+    s.db.close();
+  }
+
+  // What a mark kept back, once the owner has cleared it.
+  const s = setup();
+  const { run, ids } = await s.begin([task("a")]);
+  const claim = await s.accept(W1, ids.a);
+  const verdicts: string[] = [];
+  for (let i = 0; i < 2; i++) verdicts.push((await s.review(REV, await s.propose(W1, ids.a, claim), "changes-requested")).review);
+  assert.deepEqual(await passes(s, "changes-requested", ids.a), [[W1, verdicts[0]]]);
+  assert.equal((await s.call(W1, "report_progress", { claim, progress: "blocked", blocker: "Which way?" })).ok, true);
+  assert.deepEqual(await passes(s, "task-blocked", ids.a), []);
+  s.clear(run, ids.a);
+  assert.deepEqual(await passes(s, "changes-requested", ids.a), [
+    [W1, verdicts[0]],
+    [W1, verdicts[1]],
+  ]);
+  assert.equal((await passes(s, "task-blocked", ids.a)).length, 1);
+  s.db.close();
+});
+
 /** Every task's part of the project is suspended, as at the revision the owner approved after that. */
 const suspend = (s: ReturnType<typeof setup>) =>
   s.db.prepare("UPDATE work_task_scopes SET suspended = 1, scope = (SELECT id FROM workstreams LIMIT 1), identity = 'root-identity'").run();

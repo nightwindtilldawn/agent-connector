@@ -1196,6 +1196,80 @@ test("a sensitive change while two sessions work in different folders of one che
   }
 });
 
+test("however a task becomes free, its session's folder is looked at right before the offer: what was deleted before isn't about it", async (t) => {
+  quickStore(t, () => {});
+  type Engine = Awaited<ReturnType<typeof setup>>;
+  const revise = (s: Engine, n: number, changes: Record<string, unknown>) => {
+    const { schema, revision, createdAt, updatedAt, ...input } = s.parts.workingState.task(s.view(n).task)! as unknown as Record<string, unknown>;
+    s.parts.workingState.update({ ...input, ...changes }, revision);
+  };
+  const approve = (s: Engine, n: number) => s.parts.teamRuns.approveTask(s.view(n).task, s.parts.workingState.task(s.view(n).task)!.revision);
+  const propose = async (s: Engine) => {
+    const claim = await s.claim();
+    const { revision } = s.view();
+    const report = { revision, criteria: [{ index: 0, status: "met", evidence: [0] }] };
+    const made = await s.call(WORKER, "report_progress", { claim, proposal: { revision, evidence: [{ label: "check", ref: "ran it" }], report } });
+    return made.proposal as string;
+  };
+  const ways: Array<[string, (s: Engine) => Promise<() => unknown>]> = [
+    [
+      "the owner confirms the one it waits for",
+      async (s) => {
+        const proposal = await propose(s);
+        return () => s.parts.workClaims.decideProposal(proposal, true);
+      },
+    ],
+    ["the owner marks that one done", async (s) => () => revise(s, 0, { status: "done", evidence: [{ label: "seen", ref: "mine" }] })],
+    [
+      "the owner takes the dependency out and approves the task as it stands",
+      async (s) => () => {
+        revise(s, 1, { dependencies: [] });
+        approve(s, 1);
+      },
+    ],
+    [
+      "the one it waited for was cancelled, and the owner takes it out",
+      async (s) => {
+        revise(s, 0, { status: "cancelled" });
+        return () => {
+          revise(s, 1, { dependencies: [] });
+          approve(s, 1);
+        };
+      },
+    ],
+    [
+      "another session is named for it",
+      async (s) => {
+        revise(s, 0, { status: "done", evidence: [{ label: "seen", ref: "mine" }] });
+        return () => s.parts.teamRuns.setAgent(s.view(1).task, REVIEWER);
+      },
+    ],
+  ];
+  for (const [way, prepare] of ways)
+    for (const read of [false, true]) {
+      const s = await setup(folder(t, "ac-team-freed-"), { second: "after" });
+      const act = await prepare(s);
+      if (!way.startsWith("another")) await s.settled();
+      s.delete("old-1.txt");
+      if (read) await s.parts.workClaims.readWaiting();
+      act();
+      await s.settled();
+      const said = `${way}${read ? ", after a reading" : ""}`;
+      assert.equal(s.view(1).offer?.state, "pending", said);
+      const { to, id } = s.view(1).offer!;
+      const { claim } = await s.call(to, "claim_task", { task: s.view(1).task, offer: id });
+      await s.baseline(to);
+      s.log(to, "start");
+      await s.poll();
+      s.write("two.txt", "done\n");
+      s.log(to, "end");
+      await s.poll();
+      const status = to === REVIEWER ? null : await s.finish(claim, () => s.view(1));
+      assert.deepEqual([status, s.view(1).found], [to === REVIEWER ? null : "done", []], said);
+      await s.stop();
+    }
+});
+
 test("a message waits for the look only so long, and one finished later never passes for a look from before the turn", async (t) => {
   const project = folder(t, "ac-team-slow-");
   let finish!: () => void;
