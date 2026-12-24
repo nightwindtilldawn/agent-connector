@@ -8,11 +8,14 @@ import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { createServer } from "vite";
 import { openDb } from "../src/db.ts";
 import { AgentAccess } from "../src/messaging/access.ts";
 import { contentProblem } from "../src/messaging/guards.ts";
 import { type AgentIntegration, type Delivery, type Eligibility, Integrations, type Observation, type Unavailable } from "../src/messaging/integration.ts";
-import { type MessageEvent, Messenger } from "../src/messaging/messenger.ts";
+import { ENGINE_SENDERS, type MessageEvent, Messenger } from "../src/messaging/messenger.ts";
 import { applyChange, DEFAULT_POLICY, type MessagingPolicy, normalizePolicy, PolicyStore, policyPath } from "../src/messaging/policy.ts";
 import type { AgentSessionPrincipal } from "../src/messaging/principal.ts";
 import { Projects } from "../src/messaging/projects.ts";
@@ -20,6 +23,7 @@ import { SessionView } from "../src/messaging/session-view.ts";
 import type { AgentTool } from "../src/messaging/agent-tools.ts";
 import { handleAgentApi } from "../src/messaging/agent-api.ts";
 import { listSessionsTool, sendMessageTool } from "../src/messaging/messaging-tools.ts";
+import type { WorkbenchMessage } from "../src/messaging/workbench-types.ts";
 import { ClaudeChannel } from "../src/claude-channel.ts";
 import { workbenchIntegrations } from "../src/messaging/integrations/index.ts";
 
@@ -1305,4 +1309,44 @@ test("contact: a selection never bypasses disabled messaging or a denied directi
   t.projects.allow(t.ids.P1, t.ids.P2);
   assert.equal((await t.send(A2, toB1, "not selected")).state, "held");
   assert.equal(calls, 1);
+});
+
+test("Messages offers Send Again only where the engine takes it: for a wake-up it says where that is handled instead", async () => {
+  // Were there another sender of the engine's own, the page's sentence about team runs might not be true of it.
+  assert.deepEqual(ENGINE_SENDERS, ["team-wakes"]);
+  const t = setup();
+  t.alpha.integration.tools = ["send_message"];
+  const wake = t.messenger.engineSender("team-wakes");
+  const senders = {
+    session: (key: string) => t.send(A1, toB2, "Please review it.", { key }),
+    user: (key: string) => t.messenger.send({ from: { kind: "user" }, presenter: "user", idempotencyKey: key, to: toB2, text: "Please review it." }),
+    engine: (key: string) => wake({ key, to: toB2, text: "There is work waiting for this session." }),
+  };
+  const vite = await createServer({ configFile: "web/vite.config.ts", appType: "custom", server: { middlewareMode: true, ws: false, watch: null } });
+  try {
+    const { MessageDetails } = await vite.ssrLoadModule("/src/Messages.tsx");
+    for (const [answer, state] of [
+      ["uncertain", "uncertain"],
+      ["refused", "failed"],
+    ] as const)
+      for (const [sender, send] of Object.entries(senders)) {
+        const about = `${sender}, ${state}`;
+        t.beta.state.next = answer;
+        const sent = (await send(about)) as { id: string; state: string };
+        assert.equal(sent.state, state, about);
+        let rows: WorkbenchMessage[] = [];
+        await handleMessagingWorkbench({} as any, {} as any, "/api/v1/messaging/messages", "GET", {
+          ...t,
+          json: (_: unknown, _status: number, value: WorkbenchMessage[]) => (rows = value),
+        } as any);
+        const m = rows.find((r) => r.id === sent.id)!;
+        const html = renderToStaticMarkup(createElement(MessageDetails, { m, rows, name: () => "Someone", mobileFeedback: null }));
+        const taken = (await t.messenger.sendAgain(sent.id, about)).state !== "denied";
+        assert.equal(/>Send Again</.test(html), taken, `${about}: the button is there exactly if the engine takes it`);
+        assert.equal(taken, sender !== "engine", about);
+        assert.equal(/for a team run\. .*Needs you.* on the project(&#x27;|')s Team page\./.test(html), sender === "engine", about);
+      }
+  } finally {
+    await vite.close();
+  }
 });
