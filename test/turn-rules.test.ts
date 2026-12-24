@@ -477,6 +477,8 @@ async function live(db: ReturnType<typeof openDb>, name: string, r: Random, kind
   // The engine's side. It can be down.
   let run: { n: number; since: number; tracker: InstanceType<typeof TurnChanges>; pass: () => Promise<unknown[]>; read: () => void } | undefined;
   let runs = 0;
+  /** What is dated before this was history when the first engine started. */
+  let history = 0;
   let reads = 0;
   let copied = false;
   const up = () => {
@@ -490,6 +492,7 @@ async function live(db: ReturnType<typeof openDb>, name: string, r: Random, kind
       engine.poll();
     };
     run = { n: ++runs, since, tracker, pass, read };
+    if (runs === 1) history = since - T - 30_000;
     tell(`${world.r}: engine ${runs} starts, at ${since - T}`);
   };
   const file = () =>
@@ -563,9 +566,10 @@ async function live(db: ReturnType<typeof openDb>, name: string, r: Random, kind
       }
     }
     const measured = [...changes.values()].map((m) => {
-      // (From its start, or from a later part of its prompt where the engine started between the two.)
+      // (From its start, or from a later part of its prompt where the engine started between the two, or, with the clock
+      // set back, where only the later one is dated late enough not to be taken for history.)
       const at = (l: Line) => l.phase === "start" && l.stamp === m.turn_at - T;
-      const t = those.find((t) => at(t.start!)) ?? those.find((t) => runs > 1 && log.some((l) => l.turn === t && at(l)));
+      const t = those.find((t) => at(t.start!)) ?? those.find((t) => (runs > 1 || t.start!.stamp! < history) && log.some((l) => l.turn === t && at(l)));
       assert.ok(t, `a measurement at ${m.turn_at - T}, where no turn began`);
       for (const shot of JSON.parse(m.files)[0].path.split(" ")) assert.equal(taken.get(shot)!.cwd, t.cwd, `the folder of the turn at ${t.start!.stamp}`);
       return t;
