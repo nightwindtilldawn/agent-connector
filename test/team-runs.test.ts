@@ -21,7 +21,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 import { after, test } from "node:test";
 import { codexEnqueue, EXCLUSIVE_OPEN } from "../src/agents/codex-send.ts";
 import { ClaudeChannel } from "../src/claude-channel.ts";
@@ -1902,6 +1902,17 @@ test("nor is a delivery decided while they can't be read: not by messaging's mem
 
 // ---- the review of 23 December (round 7): a run affects only its own project's sessions ----
 
+/**
+ * A Git file cut off half way, and never where the path in it names a folder that exists: the rest of the app takes
+ * such a .git for a repository of its own. How long the temporary folder's path is would decide which it is.
+ */
+function cutOff(text: string): string {
+  let cut = text.slice(0, text.length >> 1);
+  const names = () => cut.replace("gitdir: ", "");
+  while (isAbsolute(names()) && existsSync(names())) cut = cut.slice(0, -1);
+  return cut;
+}
+
 /** Every way a worktree's files can be damaged, by the file and what it then holds: null is missing, "locked" is held by another program. */
 const DAMAGED: Array<["pointer" | "commondir" | "gitdir", string, (text: string) => string | null]> = [
   ...(["pointer", "commondir", "gitdir"] as const).flatMap((file) =>
@@ -1909,7 +1920,7 @@ const DAMAGED: Array<["pointer" | "commondir" | "gitdir", string, (text: string)
       [
         ["empty", () => ""],
         ["blank", () => " \n"],
-        ["cut off", (text) => text.slice(0, text.length >> 1)],
+        ["cut off", cutOff],
         ["a path that doesn't exist", (text) => `${text.startsWith("gitdir: ") ? "gitdir: " : ""}${join(root, "gone")}\n`],
         ["its own folder", (text) => `${text.startsWith("gitdir: ") ? "gitdir: " : ""}.\n`],
         ["locked", () => "locked"],
@@ -2569,7 +2580,7 @@ test("a run doesn't hold a separate project inside its own, whatever a checkout 
     for (const [said, content] of [
       ["locked", () => "locked"],
       ["empty", () => ""],
-      ["cut off", (text: string) => text.slice(0, text.length >> 1)],
+      ["cut off", cutOff],
       ["missing", () => null],
     ] as Array<[string, (text: string) => string | null]>) {
       const s = setup({ policy: { sendsPerMinute: 60 } });
@@ -2620,6 +2631,36 @@ test("a run doesn't hold a separate project inside its own, whatever a checkout 
       await goes("after");
       mend();
     }
+});
+
+test("a Git file is cut off the same way however long the temporary folder's path is", () => {
+  const real = realpathSync.native(root);
+  // Half of each is the folder itself, the folder and its separator, or a name in it.
+  for (const extra of [0, 1, 2, 3]) {
+    const text = `gitdir: ${real}\\`.padEnd(2 * (`gitdir: ${real}`.length + extra), "x");
+    const cut = cutOff(text);
+    assert.ok(text.startsWith(cut) && cut.startsWith("gitdir: ") && !existsSync(cut.slice("gitdir: ".length)), cut);
+  }
+  assert.equal(cutOff("../..\n"), "../", "a relative one is cut half way");
+});
+
+test("a checkout whose .git is cut off at a folder that exists is a project of its own for the rest of the app: no run around it holds it", async () => {
+  const s = setup();
+  const at = `outer-${++linkedRepos}`;
+  const [outer, inner] = [folder(at), folder(join(at, "inner"))].map((f) => realpathSync.native(f)) as [string, string];
+  for (const f of [outer, inner]) assert.ok(s.projects.register(f).ok);
+  const checkout = realpathSync.native(separateRepo(`separate-${++linkedRepos}`, folder(join(at, "inner", "checkout"))).checkout);
+  writeFileSync(join(checkout, ".git"), `gitdir: ${root}`);
+  assert.deepEqual([s.projects.placeUncached(checkout)?.project?.id, s.projects.projectNow(checkout)], [checkout, undefined]);
+  for (const project of [outer, inner]) {
+    s.alpha.sessions.n1 = project;
+    s.claims.setSettings(project, { mode: "ask", team: "ask" });
+    const leader = (await s.claims.designate(project, "alpha:n1", "leader")).designation;
+    const run = s.runs.start(project, { goal: "Around it.", leader, turnLimit: 5 });
+    s.runs.pause(run.id);
+    assert.deepEqual([asks(s, project), asks(s, checkout)], [TEAM_REFUSALS.runPaused, "goes"], project);
+    s.runs.stop(run.id);
+  }
 });
 
 /** Asks the paused run's limiter about a session in this folder, as the messenger does. */
