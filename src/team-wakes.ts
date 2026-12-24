@@ -293,6 +293,8 @@ export class TeamWakes {
   private readonly word = new Map<string, Word>();
   /** The last wake-up to each session, and its last read, whose turn was found over: that stays so, whatever the clock says. */
   private readonly finished = new Map<string, { wake: string | null; read: string }>();
+  /** The message of a session's last wake-up whose turn its client said was over (chargedFolders). */
+  private readonly hadTurn = new Map<string, number>();
   /** When a turn in the folder first was all that held a wake-up, by the clock nobody sets (folderHolds). */
   private readonly heldFrom = new Map<string, number>();
   /** The two clocks at the last pass (turned). */
@@ -995,6 +997,8 @@ export class TeamWakes {
     interface Sent {
       session: string;
       id: string;
+      /** Its message's place in the journal. */
+      seq: number;
       state: WakeState;
       handed_at: number;
       left: number;
@@ -1006,7 +1010,7 @@ export class TeamWakes {
     const wakes = new Map<string, Sent>();
     for (const w of this.db
       .prepare(
-        `SELECT w.recipient AS session, w.id, w.state, w.handed_at, coalesce(w.sent_at, w.sending_at) AS left, w.settled_at,
+        `SELECT w.recipient AS session, w.id, m.rowid AS seq, w.state, w.handed_at, coalesce(w.sent_at, w.sending_at) AS left, w.settled_at,
                 iif(m.state = 'observed', m.updated_at, NULL) AS taken, m.state = 'queued' AS queued
            FROM team_wakes w JOIN agent_messages m ON m.id = w.message
           WHERE w.id <> ? AND w.state <> 'refused' AND m.state <> 'failed' AND (w.dismissed_at IS NULL OR m.state = 'observed') ORDER BY m.rowid`,
@@ -1055,6 +1059,7 @@ export class TeamWakes {
       // While its client has the message in its queue, being idle for a moment is only the time between two turns.
       const settled = !coming || taken !== null || (answered && !wake.queued) || word?.settled === true;
       const over = settled && (word?.out === "gone" || (word?.out === "idle" && (!coming || answered || taken !== null)));
+      if (over && wake) this.hadTurn.set(session, wake.seq);
       out.push({ session, about, shown: Math.max(left, ...inTurn), over });
     }
     return out;
@@ -1137,26 +1142,33 @@ export class TeamWakes {
   }
 
   /**
-   * The folders a run was charged for a turn of the session in (team_turns), until that turn is over: the one its
-   * outstanding wake-up went for, and the last charged while it is in a turn, or may be in one that no record tells of
-   * (`unrecorded`). Neither its client nor its log may name a folder for it. Over is a turn that began since the charge
-   * and ended before the open one began. Where the clock was set back and that can't be told, the folder stays.
+   * The folders runs were charged for turns of the session in (team_turns), until those turns are over, in every state
+   * in which the message may have arrived: only one that is known not to have (`returned`) was charged for nothing.
+   * They are the one its outstanding wake-up went for, and while it is in a turn, or may be in one that no record tells
+   * of (`unrecorded`), each whose turn isn't over: not only the last, since that message may still be on its way.
+   * Neither its client nor its log may name a folder for it. Over is a turn that began since the charge and ended
+   * before the open one began, and the turn of a message its client had before a wake-up whose turn that client said
+   * was over (`hadTurn`), or of that wake-up itself. Where that can't be told, as when the clock was set back, the folder stays.
    */
   private chargedFolders(session: string, unrecorded = false): string[] {
     const out = this.db
       .prepare(
-        `SELECT t.folder FROM team_turns t WHERE t.state IN ('reserved', 'used') AND t.message IN (SELECT message FROM team_wakes WHERE recipient = ? AND ${OUTSTANDING})`,
+        `SELECT t.folder FROM team_turns t WHERE t.state <> 'returned' AND t.message IN (SELECT message FROM team_wakes WHERE recipient = ? AND ${OUTSTANDING})`,
       )
       .all(session) as Array<{ folder: string }>;
     const [open] = this.openTurns(this.clock(), session);
-    const last = this.db
-      .prepare(
-        `SELECT t.folder, t.reserved_at FROM agent_messages m JOIN team_turns t ON t.message = m.id AND t.state IN ('reserved', 'used')
-          WHERE m.to_agent || ':' || m.to_session = ? ORDER BY m.rowid DESC LIMIT 1`,
-      )
-      .get(session) as { folder: string; reserved_at: number } | undefined;
-    if (last && (unrecorded || (open && !this.ended(session, "started_at >= ? AND ended_at <= ?", this.comparable(last.reserved_at), open.began))))
-      out.push(last);
+    if (open || unrecorded) {
+      const charged = this.db
+        .prepare(
+          `SELECT t.folder, t.reserved_at, m.rowid AS id, m.state IN ('queued', 'observed') AS had FROM agent_messages m JOIN team_turns t ON t.message = m.id AND t.state <> 'returned'
+            WHERE m.to_agent || ':' || m.to_session = ? AND m.state <> 'failed' ORDER BY m.rowid DESC`,
+        )
+        .all(session) as Array<{ folder: string; reserved_at: number; id: number; had: number }>;
+      const over = (c: (typeof charged)[number]) =>
+        (c.had && c.id <= (this.hadTurn.get(session) ?? 0)) ||
+        this.ended(session, "started_at >= ? AND ended_at <= ?", this.comparable(c.reserved_at), open?.began ?? Number.MAX_SAFE_INTEGER);
+      out.push(...charged.filter((c, i) => (unrecorded && i === 0) || !over(c)));
+    }
     return out.map((r) => r.folder);
   }
 
