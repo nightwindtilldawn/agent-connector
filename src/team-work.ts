@@ -24,6 +24,7 @@ import { isDeepStrictEqual } from "node:util";
 import {
   CLEARABLE_REASONS,
   type LeaderItem,
+  type LeaderUntold,
   NEEDS_OWNER_REASONS,
   type NeedsOwnerReason,
   type PlanProposal,
@@ -228,6 +229,11 @@ export interface TeamWorkHost {
   /** What each session has to do in a run now (src/team-owes.ts): in the whole run, on one task, or with `null` for the run itself. */
   owes(run: string, task?: string | null): Owed[];
   /**
+   * Why the session that leads a run would be shown nothing more of this task than any session is, as far as the
+   * ledger tells, or null: the leader's view is closed to it, or the run has no leader.
+   */
+  leaderBlind(run: string, task: string): LeaderUntold | null;
+  /**
    * Confirms a pending proposal, as the owner's confirmation does: the proposal and its claim close, the evidence is
    * recorded, the task becomes done and its run is told, with `actor` as the decider.
    */
@@ -429,7 +435,7 @@ function troublesOf(db: Db, owes: TeamWorkHost["owes"], t: TeamTask): Trouble[] 
  * are news for the leader. Each stands for the one event its subject names: once the same has happened again to the
  * same record, that is another cause, and this one is over.
  */
-export function teamStands(db: Db, owes: TeamWorkHost["owes"]): Record<WakeReason, StandsNow> {
+export function teamStands(db: Db, owes: TeamWorkHost["owes"], blind: TeamWorkHost["leaderBlind"]): Record<WakeReason, StandsNow> {
   const asks: StandsNow = (cause, recipient, run) => {
     const o = stillOwed(owes(run.id, cause.task), { ...cause, session: recipient });
     return o ? (o.stop ? null : true) : false;
@@ -437,10 +443,12 @@ export function teamStands(db: Db, owes: TeamWorkHost["owes"]): Record<WakeReaso
   const led = (run: string) => db.prepare("SELECT 1 FROM team_runs WHERE id = ? AND state <> 'ended' AND leader IS NOT NULL").get(run) !== undefined;
   // Something is wrong with a task, in a run somebody leads. While the task waits for the owner after two change
   // requests, the leader is told nothing of it: not now, and what is still so once the owner has answered goes then.
+  // Nor is a leader without the leader's view told of what only that view names: it would be woken for something its
+  // answer can't show. That waits as well, until its answer can. A blocker is in the task's status for every session.
   const trouble: StandsNow = (cause, _recipient, run) => {
     const t = cause.task === null ? null : teamTask(db, cause.task);
     if (!led(run.id) || !t?.approved || !troublesOf(db, owes, t).some((x) => x.cause === cause.reason && x.subject === cause.subject)) return false;
-    return tellsOf(t) ? true : null;
+    return tellsOf(t) && !(cause.reason === "task-stalled" && blind(run.id, t.task)) ? true : null;
   };
   return {
     "plan-requested": asks,
@@ -2435,6 +2443,12 @@ export class TeamWork {
         if (needs) return now("rule-cannot-complete", verdictAt, needs);
         return attempt?.late ? now("completion-waiting", verdictAt, attempt.why) : null;
       };
+      // Whether the run's leader would be told of what is listed, and can't be: then nobody but the owner knows of it.
+      const withUntold = (l: TeamTaskView["listed"]): TeamTaskView["listed"] => {
+        if (!l || !t || !tellsOf(t) || !troublesOf(this.db, this.host.owes, t).some((x) => x.cause === "task-stalled")) return l;
+        const leaderUntold = this.host.leaderBlind(t.run, t.task);
+        return leaderUntold ? { ...l, leaderUntold } : l;
+      };
       // What it waits for that nobody has to do anything about.
       const waits = (): string | null => {
         if (!running || !t?.approved || task.status !== "open") return null;
@@ -2480,7 +2494,7 @@ export class TeamWork {
           phase: w.phase,
           queued: !!t?.approved && w.phase === "waiting" && !!row.agent && task.status === "open" && !live && !adrift,
           waits: waits(),
-          listed: listed(),
+          listed: withUntold(listed()),
           offer: offer ? { id: offer.id, to: offer.session, state: offer.state, reason: offer.reason, expiresAt: offer.expires_at } : null,
           claim: claim ? { id: claim.id, session: claim.session, state: claim.state, progress: claim.progress, basis: claim.basis } : null,
           proposal: proposal

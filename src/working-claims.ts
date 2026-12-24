@@ -47,6 +47,7 @@ import {
   type OfferPolicy,
   type OfferState,
   OVERSEE_LIMITS,
+  type LeaderUntold,
   type OverseenTask,
   type ProgressReport,
   type ProjectWorkSettings,
@@ -787,6 +788,7 @@ export class WorkClaims {
       reviews: this.reviews,
       refuses: (asked) => this.refuses(asked),
       owes: (run, task) => this.owes(run, task),
+      leaderBlind: (run, task) => this.leaderBlind(run, task),
       confirm: (proposal, evidence, actor, reason, at) => {
         this.confirmWithin(this.row<ProposalRow>("SELECT * FROM work_proposals WHERE id = ?", proposal) as ProposalRow, evidence, actor, reason, at);
       },
@@ -1657,6 +1659,24 @@ export class WorkClaims {
         if (!known || r.at > known.at || (r.at === known.at && meetsTrust(known.trust, r.trust))) latest.set(r.session, { trust: r.trust, at: Number(r.at) });
       }
     return latest;
+  }
+
+  /**
+   * Why the session that leads a run wouldn't be given the leader's view of this task (`overseer`), or null. A plain
+   * read with no call to go by, so its identity is the one it was last observed with. One never observed isn't known
+   * to be too low: that session is told, and the read it then makes says which it is.
+   */
+  leaderBlind(run: string, task: string): LeaderUntold | null {
+    return this.once(() => {
+      const d = this.row<DesignationRow>(
+        "SELECT d.* FROM work_designations d JOIN team_runs r ON r.leader = d.id WHERE r.id = ? AND r.state <> 'ended' AND d.state = 'live'",
+        run,
+      );
+      if (!d) return null;
+      const refused = actionRefusal(this.granted(d) ?? [], "oversee", this.lastObserved([d.session]).get(d.session)?.trust ?? "verified");
+      if (refused) return refused.code === "identity" ? "identity" : "role";
+      return this.covers(task, d.id, d.integration) ? null : "role";
+    });
   }
 
   /**

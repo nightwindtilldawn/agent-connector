@@ -1809,8 +1809,11 @@ export interface TeamTaskView {
    * edit they haven't approved (`task-edited`), or the task set aside (`task-moved`, `task-cancelled`, `task-blocked`,
    * `task-in_progress`). `last`: the last thing that happened to it, as a code. `id` names this listing: `offer-again`
    * sends it back as `held`, so the owner answers what the page showed. Null for what is worked out when read.
+   * `leaderUntold`: only where the run's leader would be told of it and isn't, because its own list_tasks wouldn't
+   * name it. `identity`: that session's identity was last seen below what the leader's view needs. `role`: the role
+   * it leads by doesn't grant that view, or doesn't reach this task now.
    */
-  listed: { id: string | null; reason: string; at: number; last: string | null } | null;
+  listed: { id: string | null; reason: string; at: number; last: string | null; leaderUntold?: LeaderUntold } | null;
   /** The offer the engine made for the plan. */
   offer: { id: string; to: string; state: OfferState; reason: string | null; expiresAt: number | null } | null;
   /** The live claim, or else the latest one. */
@@ -2104,6 +2107,9 @@ export interface TeamWake {
   sentAt: number | null;
   settledAt: number | null;
 }
+
+/** Why a run's leader isn't told of something its own list_tasks couldn't name (TeamTaskView.listed). */
+export type LeaderUntold = "identity" | "role";
 
 /** How a turn ended. `unknown` is kept as unknown: nothing later guesses a better word for it. */
 export const TURN_ENDINGS = ["finished", "stopped", "error", "usage-limit", "interrupted", "unknown"] as const;

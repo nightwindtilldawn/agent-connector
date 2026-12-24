@@ -41,6 +41,7 @@ import {
   notices,
   pageState,
   startLeaders,
+  leaderUntold,
   stoppedAs,
   streamRows,
   taskActs,
@@ -770,6 +771,45 @@ test("a task nobody is named for is listed when nobody takes it, and one the own
     assert.deepEqual([s.label(data, "stay"), s.needsOf(data, "stay")], ["Offer ended", ["stopped"]]);
     await s.press(data, "stay", "offer-again");
     assert.equal(s.label(await s.page(), "stay"), "Offered");
+  } finally {
+    await s.world.stop();
+  }
+});
+
+test("a leader that can't be told what is listed for the owner: the task's card says so and why, and no wake-up of it is the owner's to look after", async () => {
+  const s = await started("untold", one());
+  const untold =
+    /Its leader can't be told: Agent Connector knows that session by its session id only, and shows such a session no more of a task than any other\. It is told if its identity is confirmed while this still waits\./;
+  try {
+    s.world.trust("lead", "routing");
+    await s.world.call("lead", "list_tasks", {});
+    const claim = await s.accept("auth", "reset");
+    assert.equal(leaderUntold(await s.page(), s.task(await s.page(), "reset")), null, "nothing is listed yet");
+    await s.world.call("auth", "release_task", { claim, reason: "Not now." });
+    await s.world.wake();
+    const data = await s.page();
+    assert.deepEqual([s.label(data, "reset"), s.needsOf(data, "reset")], ["Given back", ["stopped"]]);
+    const parts = await drawn(data);
+    assert.match(parts.needs, untold);
+    assert.match(parts.tasks, untold);
+    assert.equal(wakeRows(data).find((r) => r.label === "Claude Code · Lead the login work")?.value, "Its leader can't be told now");
+    const later = { ...data, at: data.at + 3_600_000 };
+    assert.equal(leaderState(later).state, "ready", "its card doesn't ask the owner to look at its session for that");
+    assert.deepEqual(
+      needs(later, null).filter((n) => n.kind === "wake"),
+      [],
+    );
+    // Identified, it is told: nothing on the page says otherwise any more.
+    s.world.trust("lead", "corroborated");
+    await s.world.call("lead", "list_tasks", {});
+    await s.world.wake();
+    const after = await s.page();
+    assert.deepEqual([s.needsOf(after, "reset"), leaderUntold(after, s.task(after, "reset"))], [["stopped"], null]);
+    assert.doesNotMatch((await drawn(after)).needs, /can't be told/);
+    assert.equal(
+      wakeRows(after).some((r) => r.value === "Its leader can't be told now"),
+      false,
+    );
   } finally {
     await s.world.stop();
   }

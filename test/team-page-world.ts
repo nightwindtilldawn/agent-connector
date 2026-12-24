@@ -219,7 +219,14 @@ export function teamWorld(dir: string, server: { port: number; webDir: string; w
     freeMemoryMb: () => 100_000,
     onChange: changed,
   });
-  const [stands, shows] = [teamStands(db, (run, task) => claims.owes(run, task)), teamShows(db)];
+  const [stands, shows] = [
+    teamStands(
+      db,
+      (run, task) => claims.owes(run, task),
+      (run, task) => claims.leaderBlind(run, task),
+    ),
+    teamShows(db),
+  ];
   for (const reason of WAKE_REASONS) {
     wakes.stands.register(reason, stands[reason]);
     wakes.shows.register(reason, shows[reason]);
@@ -353,6 +360,10 @@ export function teamWorld(dir: string, server: { port: number; webDir: string; w
     /** What the session's client does with the next wake-ups it is given. */
     takes: (p: Player, answer: "queued" | "refused" | "uncertain") => void takes.set(p, answer),
     /** The session's client says it is in a turn, or no longer. */
+    /** How well a session's calls are identified from now on. */
+    trust(p: Player, trust: TrustLevel) {
+      titles[p][2] = trust;
+    },
     inTurn: (p: Player, on: boolean) => void (on ? inTurn.add(p) : inTurn.delete(p)),
     /** The owner turns agent messaging on or off, as in Settings. */
     messaging(on: boolean) {

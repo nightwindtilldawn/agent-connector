@@ -75,6 +75,7 @@ import {
   startBilling,
   startLeaders,
   STOP_QUESTION,
+  leaderUntold,
   stoppedAs,
   type StreamDraft,
   streamName,
@@ -848,6 +849,7 @@ function TaskRow({
   const turn = lastTurn(data, task);
   const stopped = stoppedAs(data, task);
   const aside = runOpen(data) ? asideAs(data, task) : null;
+  const notTold = leaderUntold(data, task);
   const found = foundOn(data, task);
   const earlier = earlierVerdicts(data, task);
   const waits = waitsAs(data, task);
@@ -856,7 +858,13 @@ function TaskRow({
   const author = workOf(data, task)?.proposal?.by;
   // Its marks as they stand, then what else makes its proposed work the owner's.
   const marks = marksOf(data, task).map(needsOwner);
-  const reasons = [...marks, ...whyYours(data, task).filter((why) => !marks.includes(why)), ...(stopped ? [stopped.says] : []), ...(aside ? [aside.says] : [])];
+  const reasons = [
+    ...marks,
+    ...whyYours(data, task).filter((why) => !marks.includes(why)),
+    ...(stopped ? [stopped.says] : []),
+    ...(aside ? [aside.says] : []),
+    ...(notTold ? [notTold] : []),
+  ];
   return (
     <Disclosure
       className="team-task"
@@ -1377,6 +1385,8 @@ export function NeedCard({
   // Where a session stopped, asking it comes before what the owner can do instead.
   const ask = talk(stopped?.talk ?? null, true);
   const held = need.kind === "confirm" ? confirmWaits(data, task) : null;
+  // Said where what the leader would hear of is: work the owner confirms is theirs whoever knows of it.
+  const notTold = need.kind === "confirm" ? null : leaderUntold(data, task);
   const said = {
     disagreement: {
       badge: "Disagreement",
@@ -1410,6 +1420,7 @@ export function NeedCard({
         </ul>
       )}
       {held && <FieldMessage tone="info">{held}</FieldMessage>}
+      {notTold && <FieldMessage tone="info">{notTold}</FieldMessage>}
       {settling}
       <TaskActs {...shared} lead={!ask} first={ask} acts={acts(...said.settles)} at={need.id}>
         {said.more}

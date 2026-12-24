@@ -124,7 +124,7 @@ Turn records are not a Team rule. They describe turns whatever the setting, hold
 
 ## The leader's view
 
-A new action, `oversee`, needs corroborated identity. It is used only under the designation that leads a run, while that run hasn't ended and Team is on. For each of the run's tasks that designation covers, its session sees: who holds it, the latest report, a blocker's reason, the completion report and how the holder's last turn ended. It also sees any loop of sessions waiting on each other among those tasks, as the owner does for the whole board.
+A new action, `oversee`, needs corroborated identity. A leader without this view isn't woken for something only the view names: that item is the owner's at once, their page says that this leader can't be told and why, and the leader is told once if it gets the view while the item still stands. It is used only under the designation that leads a run, while that run hasn't ended and Team is on. For each of the run's tasks that designation covers, its session sees: who holds it, the latest report, a blocker's reason, the completion report and how the holder's last turn ended. It also sees any loop of sessions waiting on each other among those tasks, as the owner does for the whole board.
 
 - **The run's tasks, and no others.** A task the leader offered outside a run, a task of another workstream's leader, and a task outside the designation's scope show it nothing more than today.
 - Coverage is the existing check of a designation against a task's effective scope, read at each call. A task the owner moves out of the designation's scope leaves the leader's view.

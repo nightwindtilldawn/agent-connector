@@ -2003,7 +2003,11 @@ test("a run whose plan was declined asks its leader for another, once; each caus
   assert.equal(s.raised.filter((c) => c.run === next).length, 2);
 
   const ids = await s.plan(next, [task("a", { agent: W1 }), task("b", { agent: W2 })]);
-  const stands = teamStands(s.db, (run, id) => s.claims.owes(run, id));
+  const stands = teamStands(
+    s.db,
+    (run, id) => s.claims.owes(run, id),
+    (run, id) => s.claims.leaderBlind(run, id),
+  );
   const cause = (reason: string, id: string) => {
     const c = s.causesFor(reason, id).at(-1)!;
     return stands[c.reason as keyof typeof stands]!({ reason: c.reason as never, subject: c.subject, task: c.task, at: 0 } as never, c.to, { id: next });
@@ -3392,7 +3396,11 @@ test("a named reviewer that can't take the review isn't woken for it: the owner 
   assert.equal(s.owes(run, id, "review-ready", REV), true, "a cause withheld before stands now");
 
   // The project's folder can't be read for a while. That is no word on anybody: what each owes waits, and isn't over.
-  const stands = teamStands(s.db, (of, on) => s.claims.owes(of, on));
+  const stands = teamStands(
+    s.db,
+    (of, on) => s.claims.owes(of, on),
+    (of, on) => s.claims.leaderBlind(of, on),
+  );
   const cause = { reason: "review-ready", subject: proposal, task: id, at: 0 } as const;
   const stop = () => s.claims.owes(run).map((o) => [o.reason, o.session, o.stop]);
   s.folder.identity = null;
@@ -3449,7 +3457,11 @@ test("what a session or the leader has to act on is raised once it stands, on th
   };
   /** Whom a wake-up could go to now for a review: a cause raised while something can't be told waits until it can. */
   const goes = (s: ReturnType<typeof setup>, id: string) => {
-    const stands = teamStands(s.db, (run, task) => s.claims.owes(run, task))["review-ready"];
+    const stands = teamStands(
+      s.db,
+      (run, task) => s.claims.owes(run, task),
+      (run, task) => s.claims.leaderBlind(run, task),
+    )["review-ready"];
     return s.causesFor("review-ready", id).filter((c) => stands({ reason: "review-ready", subject: c.subject, task: id, at: 0 }, c.to, { id: c.run }) === true);
   };
 

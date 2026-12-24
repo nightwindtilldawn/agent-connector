@@ -211,7 +211,9 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   now carry `needsAttention` for the leader: what stopped (an offer, the work, requested changes, a review, a blocker or
   the task itself), whose it is, and what the leader may do that the engine would let it do now. It is there until it is
   settled, also for a completed task with a late change. A worker that is asked again because somebody acted on its
-  blocker finds who did (`blockerAnsweredBy`). Nobody else's answer changes, and with Team off none does.
+  blocker finds who did (`blockerAnsweredBy`). Nobody else's answer changes, and with Team off none does. A leader whose
+  identity is known only at routing level is shown no more than before, so it isn't woken for what it couldn't find: the
+  Team page says that this leader can't be told and why, and it is told once its identity is confirmed.
 - **Team: a folder is held until the turn that was woken is over.** A wake-up can wait between the decision to send it
   and its handoff. A short turn of the session's own in that time counted as the one the wake-up starts, so another
   session could be woken in the same folder while the first one worked. Now only a turn that began after the handoff

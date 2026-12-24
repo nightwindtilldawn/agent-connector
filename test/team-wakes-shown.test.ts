@@ -429,3 +429,71 @@ test("nobody but the run's leader is told, a leader that stalled itself isn't, a
     s.workClaims.setSettings(s.project, { mode: "ask", team: "off" });
     for (const session of [LEAD, WORKER]) assert.doesNotMatch(JSON.stringify(await s.read(session)), NEW, session);
   }));
+
+// ---- a leader without the leader's view ----
+
+for (const { reason, what, before, happens, shows, settled } of WAYS.filter((w) => w.to === LEAD))
+  test(`${reason}, when ${what}: a leader whose identity isn't corroborated finds it in its answer, or isn't woken, and the owner is told that it wasn't`, () =>
+    within(async (s) => {
+      const c = await before(s);
+      await s.quiet();
+      s.trust.set(LEAD, "routing");
+      await s.read(LEAD);
+      const from = s.dispatched.length;
+      const woken = () => s.dispatched.slice(from).filter((d) => d.to === LEAD && d.text.includes("team wake-up")).length;
+      const taskOf = async () => (await s.read(LEAD)).tasks.find((t: any) => t.id === c.one);
+      const listing = () => s.workClaims.runTasks(s.teamRuns.openRun(s.project)!.id).find((t) => t.task === c.one)?.listed;
+      await happens(s, c);
+      for (let i = 0; i < 3; i++) await s.tick();
+      if (reason !== "task-stalled") {
+        assert.equal(woken(), 1);
+        // The task's status says that it is blocked, as to every session.
+        if (reason === "task-blocked") assert.equal((await taskOf()).status, "blocked");
+        else assert.deepEqual(PARTS[reason](await s.read(LEAD), await taskOf()), shows(c));
+        return;
+      }
+      assert.deepEqual([woken(), (await taskOf()).overseen], [0, undefined], "its answer can't name it");
+      assert.deepEqual([listing()?.id, listing()?.leaderUntold], [c.held, "identity"]);
+      // A call of its own by which its identity is corroborated: from then it is told, once.
+      s.trust.delete(LEAD);
+      await s.ask(LEAD, "claim_task", { task: "none" });
+      for (let i = 0; i < 3; i++) await s.tick();
+      assert.deepEqual([woken(), listing()?.leaderUntold], [1, undefined]);
+      const named = (await taskOf()).overseen.needsAttention.map(({ since: _s, ...item }: any) => item);
+      assert.deepEqual(named, shows(c));
+      for (let i = 0; i < 3; i++) await s.tick();
+      assert.equal(woken(), 1);
+      await settled(s, c);
+    }));
+
+test("a leader whose identity is corroborated by the very read that names what it wasn't told isn't woken for that", () =>
+  within(async (s) => {
+    const { ids } = await s.planned([task("one")]);
+    const claim = await s.accept(ids.one!);
+    await s.quiet();
+    s.trust.set(LEAD, "routing");
+    await s.read(LEAD);
+    await s.call(WORKER, "release_task", { claim, reason: "Not now." });
+    await s.tick();
+    const from = s.dispatched.length;
+    s.trust.delete(LEAD);
+    assert.equal((await attention(s, ids.one!)).length, 1);
+    for (let i = 0; i < 3; i++) await s.tick();
+    assert.deepEqual([s.dispatched.length - from, s.causes("task-stalled").map((x) => x.state)], [0, ["seen"]]);
+  }));
+
+test("a leader whose role doesn't reach a task isn't woken for what only the leader's view names of it, and is once it does", () =>
+  within(async (s) => {
+    const { ids } = await s.planned([task("one")]);
+    const claim = await s.accept(ids.one!);
+    await s.quiet();
+    await s.call(WORKER, "release_task", { claim, reason: "Not now." });
+    s.db.prepare("UPDATE work_task_scopes SET suspended = 1, scope = (SELECT id FROM workstreams LIMIT 1), identity = 'another folder'").run();
+    const from = s.dispatched.length;
+    for (let i = 0; i < 2; i++) await s.tick();
+    const listing = () => s.workClaims.runTasks(s.teamRuns.openRun(s.project)!.id).find((t) => t.task === ids.one)?.listed;
+    assert.deepEqual([await attention(s, ids.one!), s.dispatched.length - from, listing()?.leaderUntold], [null, 0, "role"]);
+    s.db.prepare("UPDATE work_task_scopes SET suspended = 0, scope = '', identity = NULL").run();
+    for (let i = 0; i < 3; i++) await s.tick();
+    assert.deepEqual([(await attention(s, ids.one!))?.length, s.dispatched.length - from, listing()?.leaderUntold], [1, 1, undefined]);
+  }));

@@ -9,6 +9,7 @@ import type {
   TeamPlan,
   TeamPlanState,
   TeamTaskView,
+  LeaderUntold,
   TeamWake,
   TurnEnding,
   WakeCause,
@@ -138,7 +139,7 @@ const planAhead = (data: TeamPageData): boolean => !runOpen(data) || !data.plans
 /** The wake-up that waits for the leader and that only the owner may be able to let go, or undefined. */
 const heldForLeader = (data: TeamPageData): TeamWake | undefined =>
   runOpen(data)
-    ? data.wakes?.find((w) => w.recipient === data.leader?.session && w.state === "waiting" && w.hold !== null && YOURS_TO_LIFT.has(w.hold))
+    ? data.wakes?.find((w) => w.recipient === data.leader?.session && w.state === "waiting" && w.hold !== null && YOURS_TO_LIFT.has(w.hold) && !untold(data, w))
     : undefined;
 
 export interface LeaderState {
@@ -716,6 +717,18 @@ function listedAs(reason: string): { label: string; says: string } {
   return { label: "Waits for you", says: "Agent Connector does nothing more with it by itself. Look at it, and offer it again or name another session." };
 }
 
+/** Why the run's leader isn't told of what is listed for the owner, by the engine's code for it (`listed.leaderUntold`). */
+const UNTOLD: Record<LeaderUntold, string> = {
+  identity:
+    "Its leader can't be told: Agent Connector knows that session by its session id only, and shows such a session no more of a task than any other. It is told if its identity is confirmed while this still waits.",
+  role: "Its leader can't be told: the role it leads by doesn't let it see more of this task now. It is told if that changes while this still waits.",
+};
+/** That only the owner knows of what a task is listed for, with why, or null. */
+export function leaderUntold(data: Pick<TeamPageData, "taskStates">, task: Pick<TeamTask, "id">): string | null {
+  const why = workOf(data, task)?.listed?.leaderUntold;
+  return why ? UNTOLD[why] : null;
+}
+
 /** What the engine says of a task's place in the run, or undefined where it says nothing. */
 export const workOf = (data: Pick<TeamPageData, "taskStates">, task: Pick<TeamTask, "id">): TeamTaskView | undefined => data.taskStates?.[task.id];
 
@@ -1132,9 +1145,13 @@ export const wakeHold = (hold: string): string => (WAKE_HOLD as Record<string, s
 const YOURS_TO_LIFT = new Set<string>(["closed", "not-ready", "billing", "not-permitted"]);
 /** How long a wake-up that can't be sent, for a reason that may pass by itself, waits before the owner is asked to look: as long as an offer that can't be made does. */
 const LOOK_AFTER_MS = 10 * 60_000;
+/** Whether a waiting wake-up is only about what its leader can't be told now: the tasks' own cards say so, and why. */
+const untold = (data: TeamPageData, w: Pick<TeamWake, "causes">): boolean =>
+  w.causes.length > 0 && w.causes.every((c) => c.reason === "task-stalled" && c.task !== null && leaderUntold(data, { id: c.task }) !== null);
 /** Whether a wake-up waits for something only the owner puts an end to, or has for long. Billing and messaging that is off have words of their own. */
 const forOwner = (data: TeamPageData, w: TeamWake): boolean =>
   w.state === "waiting" &&
+  !untold(data, w) &&
   (w.hold === "closed" || w.hold === "not-ready" || (w.hold === "not-permitted" && !messagingOff(data) && data.at - w.createdAt >= LOOK_AFTER_MS));
 const LOAD_TOOLS = "Start that session again in its agent, so that its client loads them.";
 
@@ -1160,6 +1177,7 @@ export function heldFor(data: TeamPageData, w: TeamWake): { title: string; badge
 
 /** Why a wake-up waits: with the session whose turn holds it, where the engine names one. */
 function heldAs(data: TeamPageData, w: TeamWake): string {
+  if (untold(data, w)) return "Its leader can't be told now";
   if (!w.hold) return "Goes out next";
   if (w.hold === "not-permitted" && messagingOff(data)) return "Agent messaging is off";
   return w.hold === "folder-busy" && w.heldBy ? `${sessionName(data, w.heldBy)} is in a turn in the same folder` : wakeHold(w.hold);
@@ -1207,7 +1225,12 @@ export function wakeRows(data: TeamPageData): WakeLine[] {
     });
   for (const w of wakes) {
     if (w.state === "waiting")
-      line(w, heldAs(data, w), w.hold && YOURS_TO_LIFT.has(w.hold) ? "warning" : "neutral", w.hold === "not-permitted" && !messagingOff(data) ? NOT_NOW : "");
+      line(
+        w,
+        heldAs(data, w),
+        w.hold && YOURS_TO_LIFT.has(w.hold) ? "warning" : "neutral",
+        w.hold === "not-permitted" && !messagingOff(data) && !untold(data, w) ? NOT_NOW : "",
+      );
     else if (w.state === "sending" || w.state === "sent") line(w, "Sent, not read yet", "info");
     // Until a later one to the same session: that one says how things stand now.
     else if (w.state === "unanswered" && wakes.find((x) => x.recipient === w.recipient) === w)
