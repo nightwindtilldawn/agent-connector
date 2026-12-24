@@ -7,7 +7,7 @@ import { PlanReader, planInputs, type PlanInput, type PlanAdapter } from "../run
 import { closeSync, openSync, readFileSync, readSync } from "node:fs";
 import { findFiles, statOrNull } from "../files.ts";
 import { questionReplyText } from "./codex-questions.ts";
-import { num, titleFrom, toMs, type Agent, type ConversationItem, type SessionRef, type SessionRole, type Tokens } from "./types.ts";
+import { endsTurn, num, titleFrom, toMs, type Agent, type ConversationItem, type SessionRef, type SessionRole, type Tokens, type TurnMark } from "./types.ts";
 
 const isRollout = (name: string) => name.startsWith("rollout-") && name.endsWith(".jsonl");
 
@@ -344,14 +344,21 @@ export function codexImportedThreads(home = config.codexHome): Set<string> {
 
 /**
  * Whether a rollout's last turn is still going: task_started with no
- * task_complete or turn_aborted after it. Null when the end of the file names
- * no turn at all (an old Codex). Read from the file's end, again only when it
- * changed: by size as well as time, since Windows doesn't move the modified
- * time of a file Codex keeps open while it appends.
+ * task_complete or turn_aborted of that turn after it. Codex can write a
+ * turn's abort after the next turn has begun: it names the turn it is of. Null
+ * when the end of the file names no turn at all (an old Codex). Read from the
+ * file's end, again only when it changed: by size as well as time, since
+ * Windows doesn't move the modified time of a file Codex keeps open while it
+ * appends.
  */
-const turns = new Map<string, { stamp: string; size: number; open: boolean | null }>();
+const turns = new Map<string, { stamp: string; size: number; open: boolean | null; last?: Pick<TurnMark, "turn" | "at"> }>();
 const TURN_SCAN_CHUNK = 256 * 1024;
 const TURN_SCAN_MAX = 16 * 1024 * 1024;
+/** Chunks overlap by this much: what tells a turn event stands within it, from the line's start. */
+const TURN_SCAN_OVERLAP = 1024;
+const TURN_EVENT = /(?:"timestamp":"([^"]+)",(?:"ordinal":\d+,)?)?"type":"event_msg","payload":\{"type":"(task_started|task_complete|turn_aborted)"/g;
+/** Codex writes the turn's id among an event's first keys, before anything long. (Never text: quotes in it are escaped.) */
+const TURN_ID = /^[^\n]{0,512}?"turn_id":"([^"]+)"/;
 export function codexTurnOpen(file: string): boolean | null {
   const stat = statOrNull(file);
   if (!stat) return null;
@@ -361,26 +368,43 @@ export function codexTurnOpen(file: string): boolean | null {
   // Only what was appended since a reading that found an event; otherwise backwards, chunk by chunk, up to a bound:
   // a long turn can write far more than one chunk after its task_started.
   const from = known && known.open !== null && known.size <= stat.size ? known.size : 0;
-  const floor = Math.max(from, stat.size - TURN_SCAN_MAX);
+  const floor = Math.max(from - TURN_SCAN_OVERLAP, stat.size - TURN_SCAN_MAX, 0);
   let open: boolean | null = null;
+  /** The last start, and the ends after it. */
+  let last: Pick<TurnMark, "turn" | "at"> | undefined;
+  const ends: Array<Pick<TurnMark, "turn" | "at">> = [];
   try {
     const fd = openSync(file, "r");
     try {
-      for (let end = stat.size; end > floor && open === null; end -= TURN_SCAN_CHUNK) {
+      for (let end = stat.size; end > floor && !last; end -= TURN_SCAN_CHUNK) {
         const start = Math.max(floor, end - TURN_SCAN_CHUNK);
-        const stop = Math.min(stat.size, end + 1024); // overlap, so an event across two chunks is read whole
+        const stop = Math.min(stat.size, end + TURN_SCAN_OVERLAP);
         const buf = Buffer.alloc(stop - start);
         readSync(fd, buf, 0, buf.length, start);
-        const kinds = [...buf.toString("utf8").matchAll(/"type":"event_msg","payload":\{"type":"(task_started|task_complete|turn_aborted)"/g)];
-        const last = kinds.at(-1)?.[1];
-        if (last) open = last === "task_started";
+        const text = buf.toString("utf8");
+        for (const m of [...text.matchAll(TURN_EVENT)].reverse()) {
+          // Its line begins before this chunk: it is read whole with the chunk before.
+          if (start > 0 && text.lastIndexOf("\n", m.index) < 0) continue;
+          const after = m.index + m[0].length;
+          const event = { at: toMs(m[1]), turn: TURN_ID.exec(text.slice(after, after + TURN_SCAN_OVERLAP))?.[1] };
+          if (m[2] === "task_started") {
+            last = event;
+            break;
+          }
+          ends.push(event);
+        }
       }
     } finally {
       closeSync(fd);
     }
-    if (open === null && from > 0) open = known!.open; // nothing new since: the turn is as it was
+    if (last) open = !ends.some((e) => endsTurn(last!, e));
+    else if (from > 0) {
+      // No new start: the turn is as it was, unless its end is new.
+      last = known!.last;
+      open = known!.open && !ends.some((e) => endsTurn(last ?? {}, e));
+    } else if (ends.length) open = false;
   } catch {} // unreadable for now: the state stays unknown
-  turns.set(file, { stamp, size: stat.size, open });
+  turns.set(file, { stamp, size: stat.size, open, last });
   return open;
 }
 

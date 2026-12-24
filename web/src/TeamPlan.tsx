@@ -160,7 +160,7 @@ function Decision({ data, send, control, outcome, card, startEdit }: Shared & { 
                     {why}
                   </FieldMessage>
                 ))}
-                {s.cannotTell.map((what) => (
+                {[s.trustNote, ...s.cannotTell].filter(Boolean).map((what) => (
                   <FieldMessage key={what} tone="info">
                     {what}
                   </FieldMessage>

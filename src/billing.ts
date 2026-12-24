@@ -476,22 +476,24 @@ export class Billing {
       >[];
       for (const t of pending) this.monitor(meter, t.id, t.source, provider, true);
     }
-    // `lastLook` is the caller's final check. It is asked after everything this guard waits for and before the guard
-    // reserves anything, with nothing awaited from there to `dispatch`: a refusal there leaves nothing reserved.
+    // `last.lastLook` is the caller's final check. It is asked after everything this guard waits for and before the
+    // guard reserves anything, with nothing awaited from there to `dispatch`: a refusal there leaves nothing reserved.
+    // What it goes by and has to be waited for (`last.beforeLook`) is the last of those waits.
     const run = async <T>(
       session: string,
       op: Operation,
       dispatch: (id?: string) => T | Promise<T>,
       deny: (reason: string) => T,
-      lastLook?: () => string | undefined,
+      last: { beforeLook?: () => Promise<void>; lastLook?: () => string | undefined } = {},
     ): Promise<T> => {
       const unavailable = "Billing ledger unavailable. No turn was dispatched.";
       if (!localOnly && i.billing?.providerManaged === true && (op === "delivery" || op === "reply") && this.providerReady(provider, i.billing)) {
         // Nothing is waited for on this route but this. After it the caller looks again.
         const first = before(session);
-        if (first) {
-          await first;
-          const stopped = lastLook?.();
+        if (first || last.beforeLook) {
+          if (first) await first;
+          if (last.beforeLook) await last.beforeLook();
+          const stopped = last.lastLook?.();
           if (stopped) return deny(stopped);
         }
         let reason: string | undefined;
@@ -513,7 +515,8 @@ export class Billing {
       if (!proof || !paid(proof.source)) {
         const first = before(session);
         if (first) await first;
-        const stopped = lastLook?.();
+        if (last.beforeLook) await last.beforeLook();
+        const stopped = last.lastLook?.();
         if (stopped) return deny(stopped);
         let reason: string | undefined;
         try {
@@ -527,7 +530,8 @@ export class Billing {
       const start = usable(meter) && meter.sources.includes(source) ? await readMeter(meter, id, source) : undefined;
       const first = before(session);
       if (first) await first;
-      const stopped = lastLook?.();
+      if (last.beforeLook) await last.beforeLook();
+      const stopped = last.lastLook?.();
       if (stopped) return deny(stopped);
       let reason: string | undefined;
       try {
@@ -589,7 +593,7 @@ export class Billing {
               "delivery",
               (id) => delivery.dispatch(session, message, id ? { ...opts, billingId: id } : opts),
               (reason) => ({ state: "refused", reason }),
-              opts.lastLook,
+              opts,
             ),
         },
       }),

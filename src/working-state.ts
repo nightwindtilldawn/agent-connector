@@ -375,6 +375,18 @@ export class WorkingState {
   }
 }
 
+/** Since when a task that is done now has been: the revision that made it done the last time, or null when it isn't done. */
+export function becameDone(db: Db, task: string): { revision: number; at: number } | null {
+  const row = db
+    .prepare(
+      `SELECT revision, at FROM work_task_history WHERE task = ?1 AND json_extract(body, '$.status') = 'done'
+         AND revision > (SELECT coalesce(max(revision), 0) FROM work_task_history WHERE task = ?1 AND json_extract(body, '$.status') <> 'done')
+       ORDER BY revision LIMIT 1`,
+    )
+    .get(task) as { revision: number; at: number } | undefined;
+  return row ? { revision: Number(row.revision), at: Number(row.at) } : null;
+}
+
 /** Every dependency of the changed tasks exists, and following dependencies from them never comes back. */
 function checkGraph(graph: Map<string, string[]>, changed: string[]) {
   for (const id of changed) for (const d of graph.get(id) ?? []) if (!graph.has(d)) throw new TaskError(`Task ${id} depends on ${d}, which doesn't exist.`);

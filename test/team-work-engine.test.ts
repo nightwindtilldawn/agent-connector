@@ -199,9 +199,11 @@ test("the composed engine: a plan's tasks are offered, assessed from real logs a
   assert.deepEqual([marked.status, marked.needsOwner], ["open", ["sensitive-change"]], "the verdict had the log read, and the files compared");
   assert.deepEqual(marked.found[0].files, [{ path: "old.txt", status: "D", concern: "deleted" }]);
   assert.deepEqual([marked.can.includes("clear-mark"), (await view("two")).phase], [true, "waiting"]);
-  const stale = await post("working-state/runs", { action: "clear-mark", task: marked.task, mark: "0000000000000000" });
+  const stale = await post("working-state/runs", { action: "clear-mark", task: marked.task, mark: "0000000000000000", reason: "sensitive-change" });
   assert.deepEqual([stale.status, stale.body.code], [409, "mark-changed"]);
-  await owner("working-state/runs", { action: "clear-mark", task: marked.task, mark: marked.mark });
+  const unsaid = await post("working-state/runs", { action: "clear-mark", task: marked.task, mark: marked.mark });
+  assert.deepEqual([unsaid.status, unsaid.body.code], [409, "invalid"], "which reason is said, and never read as all of them");
+  await owner("working-state/runs", { action: "clear-mark", task: marked.task, mark: marked.mark, reason: "sensitive-change" });
   await settled();
   assert.deepEqual([(await view("one")).status, (await view("one")).completed?.by, (await view("two")).phase], ["done", "rule", "offered"]);
 

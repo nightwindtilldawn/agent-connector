@@ -27,7 +27,7 @@ import { startServer } from "../src/server.ts";
 import { TeamPlans } from "../src/team-plans.ts";
 import { TeamRuns } from "../src/team-runs.ts";
 import { TeamWakes } from "../src/team-wakes.ts";
-import { teamShows, teamStands, type TurnLogs } from "../src/team-work.ts";
+import { type TeamFolders, teamShows, teamStands, type TurnLogs } from "../src/team-work.ts";
 import { WorkClaims } from "../src/working-claims.ts";
 import { WORKING_STATE_TOOLS, workingStateTools } from "../src/working-claims-tools.ts";
 import { roleTemplates } from "../src/working-roles.ts";
@@ -169,7 +169,7 @@ export function teamWorld(dir: string, server: { port: number; webDir: string; w
     runs,
     workstreams: streams,
     settings: (id) => claims.settings(id),
-    projectOf,
+    projectNow: (folder) => projects.onlyProject(folder),
     access: (p, integration) => access.check(p, integration).ok,
     sessionNow,
     delegate: (id, scope, folder, at) => claims.delegateWithin(id, scope, folder, at),
@@ -192,14 +192,14 @@ export function teamWorld(dir: string, server: { port: number; webDir: string; w
     runs,
     integrations,
     access,
-    projectOf,
+    projectNow: (folder) => projects.onlyProject(folder),
     send: messenger.engineSender("team-wakes"),
     settings: (id) => claims.settings(id),
     // The same answer on every machine, whatever else runs on it.
     freeMemoryMb: () => 100_000,
     onChange: changed,
   });
-  const [stands, shows] = [teamStands(db), teamShows(db)];
+  const [stands, shows] = [teamStands(db, (run, task) => claims.owes(run, task)), teamShows(db)];
   for (const reason of WAKE_REASONS) {
     wakes.stands.register(reason, stands[reason]);
     wakes.shows.register(reason, shows[reason]);
@@ -212,9 +212,17 @@ export function teamWorld(dir: string, server: { port: number; webDir: string; w
     },
     look: (sessions) => new Set(sessions),
   };
+  /** Every folder is looked at whenever it is asked, and nothing is found there but what a test records. */
+  let looks = true;
+  const foldersOf = db.prepare("SELECT DISTINCT f.folder FROM team_hold_folders f JOIN team_holds h ON h.hold = f.hold WHERE h.task = ?");
+  const looked: TeamFolders = {
+    lookAt: async (task) => ({ seen: new Set(looks ? foldersOf.all(task).map((f) => String(f.folder)) : []), never: new Set() }),
+    beforeOffer: async () => {},
+  };
   const claims: WorkClaims = new WorkClaims(db, state, {
     access,
     projectOf,
+    projectNow: (folder) => projects.onlyProject(folder),
     sessionNow,
     sessionsListed: async () =>
       players.filter((p) => !closed.has(p)).map((p) => ({ agent: titles[p][0], sessionId: p, workspace: folder, title: titles[p][1] })),
@@ -229,6 +237,7 @@ export function teamWorld(dir: string, server: { port: number; webDir: string; w
       completed: (task, from, at) => runs.taskCompleted(task, from, at),
       causes: wakes,
       logs: () => readLogs,
+      folders: looked,
       offered,
       failed: (error) => {
         throw error;
@@ -304,6 +313,8 @@ export function teamWorld(dir: string, server: { port: number; webDir: string; w
     woken,
     /** The engine has done whatever follows by itself from what happened. */
     settled: () => claims.teamSettled(),
+    /** Whether the sessions' folders can be looked at now. */
+    looks: (on: boolean) => void (looks = on),
     /** One pass over the wake-ups, as the engine makes on its timer. */
     async wake() {
       await wakes.tick();

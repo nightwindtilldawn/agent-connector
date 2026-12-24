@@ -17,6 +17,7 @@ import type {
   PlanProposal,
   ProgressReport,
   RequestKind,
+  ScopeRequest,
   TaskEvidence,
   TeamMode,
   TeamPlan,
@@ -77,8 +78,12 @@ export interface PlanSessionFacts {
   inProject: boolean | null;
   accessRevoked: boolean;
   trust: "verified" | "corroborated" | "routing" | null;
-  /** When the engine last saw it at that trust. */
+  /** When that was read: when the connection it holds was last checked, or when its last call came. */
   trustAt: number | null;
+  /** What it was read from. A `record` is of a call that is over: the next one can come at another. */
+  trustFrom: "connection" | "record" | null;
+  /** That the connection it holds now is weaker evidence than its last call on record, in the engine's words, or null. */
+  trustNote: string | null;
   /** Its designation to review here: one it could use now, one it couldn't, one that couldn't be checked, or none. */
   reviewRole: "usable" | "not-usable" | "unknown" | "none";
   /** Whether `reviewRole` is usable. */
@@ -193,7 +198,9 @@ export type TeamAction =
    * Designates a session with a role the board names (POST /api/v1/working-state/designations). With `run`, it also
    * becomes that run's leader: one decision of the engine's, so a run that can't take it leaves everything as it was.
    */
-  | { to: "designate"; project: string; session: string; role: string; run: string | null };
+  | { to: "designate"; project: string; session: string; role: string; run: string | null }
+  /** A role for one workstream, or a task delegated to its part of the project. Made only where it ends nothing else. */
+  | { to: "scope"; request: ScopeRequest };
 
 // ---- what the page draws ----
 
@@ -294,8 +301,8 @@ export interface TeamTask {
   holder: string | null;
   /** The workstream whose roles alone reach the task, or null where the project's own do: it was created by a run led for that workstream, or the owner delegated it. */
   part: string | null;
-  /** Whether the reviewer named has the role to review in the task's part. Null with none named. */
-  reviewerMay: boolean | null;
+  /** That part was suspended for its tasks: no session can do anything with this one until the owner delegates it again. */
+  suspended: boolean;
   /** Why it waits for the owner's own confirmation. */
   needsOwner: NeedsOwnerReason[];
   /** Two proposals in a row were sent back. */

@@ -263,12 +263,7 @@ export function composeTeam(answers: TeamAnswers, context: TeamContext, now = Da
       agent: rt.agent,
       reviewer: rt.reviewer,
       part: part?.scope ?? null,
-      // A role reaches the tasks of its own part and no other, as the engine reads it: one for the whole project
-      // doesn't reach a workstream's, and none reaches a part that is suspended or whose folder changed.
-      reviewerMay:
-        rt.reviewer === null
-          ? null
-          : part?.verified !== false && live.some(({ d, scope }) => d.session === rt.reviewer && grants(d, REVIEW) && scope === (part?.scope ?? null)),
+      suspended: part?.suspended ?? false,
       needsOwner: rt.needsOwner,
       // The run's mark says whether two reviews disagree with the work: the reviews themselves still do after the owner
       // has settled it. The board's word is for an engine that doesn't say where a run's tasks stand.

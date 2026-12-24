@@ -51,7 +51,9 @@ app
         if (await run(`Boolean(${code})`)) return;
         await sleep(80);
       }
-      throw Error(`Timed out: ${what}. The page shows: ${await run("document.body.innerText.slice(0, 1500)")}`);
+      // On the Team page, what it says first and its right side: a card or the run's status is what most steps wait for.
+      const shown = `[...document.querySelectorAll(".team > .ui-notice, .team-side")].map((e) => e.textContent).join(" | ") || document.body.innerText.slice(0, 1500)`;
+      throw Error(`Timed out: ${what}. The page shows: ${await run(shown)}`);
     };
     const failures = [];
     const saved = [];
@@ -504,6 +506,8 @@ app
       const shown = { sessions: "Yours to confirm", form: "Sent back twice", reset: "Done, after its review", hint: "In review", tablet: "Couldn't be offered", texts: "Nobody is acting on it", mail: "Offer declined" };
       const titles = { sessions: "Keep people signed in", form: "Shorten the sign-in form", reset: "Fix the reset email bug", hint: "strong password", tablet: "tablet layout", texts: "Translate the new texts", mail: "in the person's language" };
       await tab("Tasks and rubrics");
+      // The last thing the step does to a task. The page reads the run before the wake-ups, so one read made meanwhile has the first without the second.
+      await wait(`${state(titles.hint)} === ${JSON.stringify(shown.hint)}`, "the last task of the step in review");
       for (const [key, label] of Object.entries(shown)) if ((await run(state(titles[key]))) !== label) failures.push(`${titles[key]} reads "${await run(state(titles[key]))}", not "${label}"`);
       for (const text of ["“Accept the changed files”: its review can then complete it.", "db/migrations/0007_sessions.sql (migrations)", "src/mail/links.ts", "Waits up to a minute, to go with other events"]) if (!(await run(says(text)))) failures.push(`The page doesn't show "${text}"`);
       await real("yours");
@@ -578,6 +582,11 @@ app
       const stopped = (key) => wait(`${card(left[key])}?.textContent.includes(${JSON.stringify(why[key])})`, `${left[key]}: ${why[key]}`);
       await stopped("strings");
       await stopped("buttons");
+      // Its reviewer's role is for the whole project. The page gives it the one for this workstream.
+      await wait(`${card(left.errors)}?.textContent.includes("hasn't the role to review in Login fixes")`, "the reviewer without the role there");
+      await real("give-role");
+      await tab("Tasks and rubrics");
+      await settles(left.errors, "Give its reviewer the role", "In review");
       // The run that was stopped left an uncertain wake-up to the reviewer, which holds this run's.
       await wait(`${card("A wake-up may not have arrived")}?.textContent.includes("It was for another run.")`, "the earlier run's uncertain wake-up");
       await real("earlier-wake");
@@ -593,6 +602,27 @@ app
       await ask({ step: "folder-busy" });
       await wait(says("is in a turn in the same folder", ".team-run"), "the wake-up that waits for a session's turn");
       await real("folder-busy", () => run(`for (const d of document.querySelectorAll(".team-run details")) d.open = true; void 0`));
+
+      // A blocked worker is its leader's to answer first, and the owner's alone once nobody leads.
+      await ask({ step: "blocked" });
+      await wait(`${card(left.strings)}?.textContent.includes("Its leader is asked first.")`, "the blocker its leader is asked about");
+      if (await run(`!!${inCard(left.strings, "End its claim")}`)) failures.push("Ending the claim is offered beside a blocker its leader is asked about");
+      await real("blocked");
+      await ask({ step: "blocked-alone" });
+      await wait(`${card(left.strings)}?.textContent.includes("No leader is asked about it")`, "the blocker only the owner can answer");
+      await wait(inCard(left.strings, "End its claim"), "End its claim, for the blocked task");
+      await real("blocked-alone");
+
+      // Its workstream suspended, a task is delegated to it again, approved as it then stands, and offered.
+      await ask({ step: "suspended" });
+      await wait(`${card(left.buttons)}?.textContent.includes("Login fixes was suspended for its tasks")`, "the task whose workstream was suspended");
+      await real("suspended");
+      await click(inCard(left.buttons, "Delegate it again"), "Delegate it again");
+      await wait(`${card(left.buttons)} && !${inCard(left.buttons, "Delegate it again")} && ${inCard(left.buttons, "Approve as it now stands")}`, "the task to approve, delegated again");
+      await click(inCard(left.buttons, "Approve as it now stands"), "Approve as it now stands");
+      await wait(inCard(left.buttons, "Offer it again"), "the task whose offer the suspension ended");
+      await tab("Tasks and rubrics");
+      await settles(left.buttons, "Offer it again", "Offered");
 
       // Agent messaging off, the app's default: said while a run is open and before one starts, and turned on in Settings only.
       await ask({ step: "messaging-off" });
@@ -617,7 +647,7 @@ app
       await openTeam();
       await wait(says("That includes this leader.", ".team-run"), "what billing would hold, before a run starts");
       await real("billing-start");
-      console.log("Team page: a dismissed wake-up, a confirmed task, a settled disagreement, an accepted late change, a second offer, a hidden workstream and agent messaging were all pressed in the page.");
+      console.log("Team page: a dismissed wake-up, a confirmed task, a settled disagreement, an accepted late change, a second offer, a hidden workstream, a reviewer's role, a delegation and agent messaging were all pressed in the page.");
     }
 
     // ---- what changes between a choice or a press and the engine's answer ----

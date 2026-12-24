@@ -147,6 +147,13 @@ async function send(a: TeamAction): Promise<TeamResult> {
     const { state, reason } = (await api.decideProposal(a.proposal, a.decision)).result;
     const [wanted, not] = a.decision === "confirm" ? ["confirmed", "Not confirmed"] : ["declined", "Not declined"];
     if (state !== wanted) return { ok: false, message: `${not}. ${NOT_APPLIED[reason ?? ""] ?? `It needs ${confirmationNeed(reason ?? "")}.`}` };
+  } else if (a.to === "scope") {
+    // Read first, as in the workstream's details. The page asks for changes that end nothing else: one that would isn't made.
+    const would = (await api.previewScope(a.request)).result;
+    if (would.blocked) return { ok: false, message: "Not done: something on this task is still open. End its offer or its claim first." };
+    if (would.affected.length)
+      return { ok: false, message: "Not done: it would also end the role another session has there. Do it in the workstream's details, which show each." };
+    await api.applyScope(would.token);
   } else await api.designate(a.project, a.session, a.role, a.run ?? undefined);
   return { ok: true };
 }

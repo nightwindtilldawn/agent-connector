@@ -60,7 +60,9 @@ async function openWorld({ web = "this", team = true } = {}) {
   world = teamWorld(join(dir, String(worlds.length + 1), "Example"), { port, webDir: resolve(web === "this" ? args.web : args.against), workbenchKey, instance, team });
   worlds.push(world);
   await world.ready();
-  world.claims.setSettings(world.project, { mode: "allow" });
+  // Its sessions do in seconds what takes agents hours. At the usual 10 task writes a minute, a fast walk would see
+  // wake-ups held for that and a slow one wouldn't.
+  world.claims.setSettings(world.project, { mode: "allow", limits: { writesPerMinute: 600 } });
   world.task("help-pages", "Move the help pages");
   const origin = `http://127.0.0.1:${port}`;
   const bearer = appBearer(workbenchKey, { pid: process.pid, instance });
@@ -294,9 +296,8 @@ const steps = {
   /** It writes one after all. Then one session never answers its offer, one stops in the middle, and one never reviews. */
   stopped: async () => {
     world.open("mobile");
-    // The run is led for this workstream, so its reviewer needs the role there: the one for the whole project doesn't reach its tasks.
+    // The run is led for this workstream, and its reviewer's role is for the whole project: that doesn't reach its tasks.
     const lane = world.streams.snapshot().workstreams.find((w) => w.name === "Login fixes").id;
-    await world.scoped("docs", ROLE.review, lane);
     const task = (key, title, agent) => planTask(key, title, { agent: world.keyOf(agent), reviewer: world.keyOf("docs") });
     await world.propose("lead", {
       workstream: { existing: lane },
@@ -332,6 +333,25 @@ const steps = {
     await world.turn("mobile", Date.now(), null);
     await review("errors", "changes-requested", "One case is missing.", [{ blocking: true, criterion: 0, text: "Nothing is said when the server can't be reached." }]);
     await world.wake();
+  },
+  /** A worker reports what it is blocked on. Then nobody leads the run any more, so only the owner can answer it. */
+  blocked: async () => {
+    const claim = world.claims.board().tasks.find((t) => t.id === taskId("strings")).claim.id;
+    await world.call("mobile", "report_progress", { claim, progress: "blocked", blocker: "Two texts say the opposite of each other. Which one is right?" });
+    world.changed();
+  },
+  "blocked-alone": async () => {
+    const lane = world.streams.snapshot().workstreams.find((w) => w.name === "Login fixes").id;
+    await world.unscoped(world.runs.list(world.project).find((r) => r.state !== "ended").leader, lane);
+    await world.settled();
+    world.changed();
+  },
+  /** The owner suspends the workstream's roles, in its details: every task delegated to it stops there. */
+  suspended: async () => {
+    const lane = world.streams.snapshot().workstreams.find((w) => w.name === "Login fixes").id;
+    await world.claims.applyScope(world.claims.previewScope({ kind: "suspend", project: world.project, scope: lane }).token);
+    await world.settled();
+    world.changed();
   },
   /** The owner cancels one task and moves another out of the project, in Plan. Each keeps the run open. */
   aside: () => {

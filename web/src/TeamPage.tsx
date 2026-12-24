@@ -16,11 +16,15 @@ import { act, loadTeam, SAMPLE_ONLY, sampleState, type TeamAsks, type TeamLoad }
 import {
   aboutTask,
   absentParts,
+  adriftAs,
   asideAs,
+  blockedAs,
+  blockedForOwner,
   canReassign,
   changedAfterApproval,
   changedText,
   clock,
+  confirmWaits,
   conversation,
   criterionClaims,
   criterionSaid,
@@ -30,6 +34,7 @@ import {
   type Filter,
   foundLines,
   fromRun,
+  heldAdrift,
   heldFirst,
   inEarlier,
   lastTurn,
@@ -80,11 +85,11 @@ import {
   turnsCounted,
   updateText,
   wakeFor,
+  waitsAs,
   wakeRows,
   whyYours,
   workOf,
 } from "./team-view.ts";
-import { confirmationNeed } from "./confirmation.ts";
 import { ReportView } from "./ReportView.tsx";
 import { PickSelect, PressButton, RefusedHere, Said, type Shared, usePick, useUnsaved, Who } from "./TeamParts.tsx";
 import { type PlanEdit, PlanView } from "./TeamPlan.tsx";
@@ -787,6 +792,8 @@ function TaskRow({ task, open, openTask, inPlan, ...shared }: Shared & TaskLinks
   const aside = runOpen(data) ? asideAs(data, task) : null;
   const found = foundLines(data, task);
   const earlier = earlierVerdicts(data, task);
+  const waits = waitsAs(data, task);
+  const adrift = adriftAs(data, task);
   // Where its latest work isn't from the session that has it now.
   const author = workOf(data, task)?.proposal?.by;
   // Its marks as they stand, then what else makes its proposed work the owner's.
@@ -823,6 +830,7 @@ function TaskRow({ task, open, openTask, inPlan, ...shared }: Shared & TaskLinks
         )}
       </p>
       {earlier && <p className="team-meta">{earlier}</p>}
+      {waits && <p className="team-meta">{waits}</p>}
       {task.objective && <p className="team-agent-text">{task.objective}</p>}
       {task.dependencies.length > 0 && (
         <p className="team-meta">After: {task.dependencies.map((d) => data.tasks.find((x) => x.id === d)?.title ?? "a task outside this run").join(", ")}</p>
@@ -866,6 +874,7 @@ function TaskRow({ task, open, openTask, inPlan, ...shared }: Shared & TaskLinks
         <p className="team-meta">No criteria.</p>
       )}
       {changedAfterApproval(task) && !aside && <FieldMessage tone="warning">{changedText(data, task)}</FieldMessage>}
+      {adrift && !stopped && !aside && <FieldMessage tone="warning">{adrift}</FieldMessage>}
       {reasons.length > 0 && (
         <div>
           <h3>Yours to decide</h3>
@@ -880,6 +889,7 @@ function TaskRow({ task, open, openTask, inPlan, ...shared }: Shared & TaskLinks
         </div>
       )}
       {task.blocker && task.holder && <Said by={sessionName(data, task.holder)}>{task.blocker}</Said>}
+      {task.column === "blocked" && task.holder && <p className="team-meta">{blockedAs(data, task)}</p>}
       {turn && (
         <p className="team-meta">
           The last turn of <Who data={data} session={task.holder} /> {turnEnding(turn)}.
@@ -939,7 +949,9 @@ function Named({ data, send, control, outcome, task }: Shared & { task: TeamTask
         )}
         {row(`reviewer:${task.id}`, "Reviewer", reviewer, task.reviewer, (s) => ({ action: "set-reviewer", task: task.id, reviewer: s }))}
         {!held && <p className="team-meta">A worker you name is offered the task once it can start, and claims it at once by accepting.</p>}
-        <p className="team-meta">Naming a reviewer gives it no role: a session reviews only with the reviewer's role in this project.</p>
+        <p className="team-meta">
+          Naming a reviewer gives it no role: a session reviews only with the reviewer's role for the part of this project the task is in.
+        </p>
       </div>
     </Disclosure>
   );
@@ -1152,17 +1164,26 @@ export function NeedCard({
   const settling = task.settling && <FieldMessage tone="info">{SETTLING}</FieldMessage>;
   /** What settles this card's reason, of what the owner can do with the task now. The rest is in the task's own row. */
   const acts = (...settles: string[]) => taskActs(data, task).filter((a) => settles.includes(a.act));
+  const talk = (session: string | null, lead?: true) =>
+    session &&
+    openSession && (
+      <Button size="sm" variant={lead ? "primary" : "secondary"} onClick={() => openSession(session)}>
+        {session === task.reviewer && session !== task.holder ? "Open its reviewer's conversation" : "Open its worker's conversation"}
+      </Button>
+    );
   if (need.kind === "blocker")
     return (
       <Card title={task.title} status={<Badge tone="warning">Blocked</Badge>}>
         <CardHelp>
-          {where} · {task.holder ? sessionName(data, task.holder) : "Its worker"} is blocked.
+          {where} · {task.holder ? `${sessionName(data, task.holder)} is blocked. ${blockedAs(data, task)}` : "Its worker is blocked."}
         </CardHelp>
         {task.blocker && task.holder && <Said by={sessionName(data, task.holder)}>{task.blocker}</Said>}
-        <Actions>
+        {settling}
+        {/* Ending its claim is offered once nobody else will act: before that, its leader is asked. */}
+        <TaskActs {...shared} first={talk(task.holder, true)} acts={blockedForOwner(data, task) ? acts("end-claim") : []} at={need.id}>
           {view}
           {plan}
-        </Actions>
+        </TaskActs>
       </Card>
     );
   if (need.kind === "aside") {
@@ -1196,8 +1217,10 @@ export function NeedCard({
         <CardHelp>
           {where} · {changedText(data, task)}
         </CardHelp>
+        {adriftAs(data, task) && <CardHelp>{adriftAs(data, task)}</CardHelp>}
         {settling}
-        <TaskActs {...shared} lead acts={acts("approve-task")} at={need.id}>
+        {/* An approval before the task is delegated again is over with the next revision, so it isn't offered first. */}
+        <TaskActs {...shared} lead acts={heldAdrift(data, task) ? acts("end-claim") : acts("delegate-task", "approve-task")} at={need.id}>
           {view}
         </TaskActs>
       </Card>
@@ -1212,17 +1235,10 @@ export function NeedCard({
         <Actions>{plan || view}</Actions>
       </Card>
     );
-  const talk = (session: string | null, lead?: true) =>
-    session &&
-    openSession && (
-      <Button size="sm" variant={lead ? "primary" : "secondary"} onClick={() => openSession(session)}>
-        {session === task.reviewer && session !== task.holder ? "Open its reviewer's conversation" : "Open its worker's conversation"}
-      </Button>
-    );
   const stopped = need.kind === "stopped" ? stoppedAs(data, task) : null;
   // Where a session stopped, asking it comes before what the owner can do instead.
   const ask = talk(stopped?.talk ?? null, true);
-  const needing = workOf(data, task)?.proposal?.confirmNeeds;
+  const held = need.kind === "confirm" ? confirmWaits(data, task) : null;
   const said = {
     disagreement: {
       badge: "Disagreement",
@@ -1238,7 +1254,7 @@ export function NeedCard({
       badge: "Yours to confirm",
       text: task.proposal?.verdict === "approved" ? "A reviewer approved it." : "Its work is proposed as done.",
       reasons: [...whyYours(data, task), ...foundLines(data, task)],
-      settles: ["confirm", ...["plan", "owner", "sensitive-change", "unassessed"].map((r) => `clear-mark:${r}`), "decline"],
+      settles: ["give-role", "confirm", ...["plan", "owner", "sensitive-change", "unassessed"].map((r) => `clear-mark:${r}`), "decline"],
       more: null,
     },
   }[need.kind];
@@ -1254,7 +1270,7 @@ export function NeedCard({
           ))}
         </ul>
       )}
-      {need.kind === "confirm" && needing && <FieldMessage tone="info">{`Confirming needs ${confirmationNeed(needing)}. You can still decline.`}</FieldMessage>}
+      {held && <FieldMessage tone="info">{held}</FieldMessage>}
       {settling}
       <TaskActs {...shared} lead={!ask} first={ask} acts={acts(...said.settles)} at={need.id}>
         {said.more}

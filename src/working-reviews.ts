@@ -270,10 +270,15 @@ export interface ReviewHost {
   /**
    * Team (src/team-work.ts): what one of a run's tasks says of its review while Team is on and the run hasn't
    * ended, or null for every other task. It names the one session that may review its proposals, or null when any
-   * may, and the number of the ledger event of the owner's last change of that name: no verdict recorded before it
-   * takes a place among a proposal's verdicts. `byRule`: an approving review that counts may complete it now.
+   * may. `byRule`: an approving review that counts may complete it now.
    */
-  named?: (task: string) => { reviewer: string | null; cutoff: number | null; byRule?: boolean } | null;
+  named?: (task: string) => { reviewer: string | null; byRule?: boolean } | null;
+  /**
+   * The number of the ledger event of the owner's last change of a run's task's reviewer, or null: no verdict recorded
+   * before it takes a place among a proposal's verdicts. What was so stays so: it is read whether the run has ended,
+   * the task was moved or Team is off.
+   */
+  cutoff?: (task: string) => number | null;
 }
 
 type Reviewer = { session: string; integration: string };
@@ -411,7 +416,7 @@ export class WorkReviews {
    */
   standing(proposal: string): ReviewRow[] {
     const all = this.verdicts(proposal);
-    const cutoff = all.length ? (this.host.named?.(all[0].task)?.cutoff ?? null) : null;
+    const cutoff = all.length ? (this.host.cutoff?.(all[0].task) ?? null) : null;
     if (cutoff === null) return all;
     return all.filter((v) => (this.verdictEvent(v.id) ?? 0) > cutoff);
   }
@@ -582,8 +587,7 @@ export class WorkReviews {
     // Its own review of this proposal, asked for again: the one it has, unchanged.
     if (active?.session === me.session && active.integration === me.integration)
       return { ok: true, review: active.id, proposal: p.id, task: task.id, revision: p.revision, lapsesAt: iso(active.lapses_at), existing: true };
-    if (active) throw underReview();
-    if (!this.room(p.id, caller.principal.trust, settings)) throw reviewLimit();
+    this.requireFree(p.id, me, [caller.principal.trust], settings);
     const id = randomUUID();
     const lapsesAt = at + settings.limits.reviewLapsesAfterMs;
     this.db
@@ -724,6 +728,16 @@ export class WorkReviews {
     const counting = this.counts(trust, settings);
     const held = this.standing(proposal).filter((v) => this.counts(v.trust, settings) === counting).length;
     return held < settings.limits.verdictsPerClass;
+  }
+
+  /**
+   * Refuses while another session has the proposal in review, or once no verdict of a session identified at any of
+   * these levels would have room on it.
+   */
+  requireFree(proposal: string, reviewer: Reviewer, trust: readonly TrustLevel[], settings: ProjectWorkSettings) {
+    const active = this.activeOn(proposal);
+    if (active && (active.session !== reviewer.session || active.integration !== reviewer.integration)) throw underReview();
+    if (!trust.some((t) => this.room(proposal, t, settings))) throw reviewLimit();
   }
 
   private requireSeparate(reviewer: Reviewer, task: string, required: ReviewSeparation) {

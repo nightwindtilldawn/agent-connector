@@ -418,6 +418,8 @@ test("a plan's card says whom it names, what is known of them, and only what app
     accessRevoked: false,
     trust: "routing",
     trustAt: 1_000,
+    trustFrom: "record",
+    trustNote: null,
     reviewRole: "none",
     reviewerDesignated: false,
     verdictWouldCount: false,
@@ -425,6 +427,8 @@ test("a plan's card says whom it names, what is known of them, and only what app
     cannotTell: [],
   };
   assert.deepEqual(sessionFacts(base), ["Listed by its agent", "In this project", `Identity by session id only, last seen ${when(1_000)}`]);
+  // A connection it holds is what its next call goes by. A call on record is over.
+  assert.equal(sessionFacts({ ...base, trust: "corroborated", trustFrom: "connection" })[2], "Corroborated identity, by the connection it holds now");
   // Reviewing is spoken of only for a session the plan names to review.
   // Its role to review is one of four, by the check a review makes: holding a role isn't being able to use it.
   const role = (reviewRole: PlanSessionFacts["reviewRole"]) =>
@@ -588,7 +592,13 @@ test("every wake-up that waits has its reason in words, also one a later engine 
     ["Claude Code · Docs and reviews is in a turn in the same folder", "neutral"],
   ]);
   assert.equal(wakeHold("a-later-hold"), "Waits, for a reason this page has no words for");
-  // Only what nothing but the owner lifts is marked for them: a closed session, tools not loaded, billing, permission.
+  // One word of the engine's stands for several things, some of which pass by themselves: none of them is claimed.
+  const notNow = (messaging: boolean) => wakeRows({ ...data, messaging, wakes: [{ ...held, hold: "not-permitted" }] })[0];
+  assert.equal(notNow(true).value, "Can't be done now");
+  assert.match(notNow(true).note, /may have lost its access, .* or have used up its task writes for this minute\. It is tried again by itself\.$/);
+  assert.equal(notNow(false).value, "Agent messaging is off");
+  assert.doesNotMatch(notNow(false).note, /may have lost its access/);
+  // Only what the owner may have to lift is marked for them: a closed session, tools not loaded, billing, permission.
   assert.deepEqual(
     WAKE_HOLDS.filter((hold) => rows({ hold })[0][1] === "warning"),
     ["closed", "not-ready", "billing", "not-permitted"],

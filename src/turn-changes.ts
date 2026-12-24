@@ -81,17 +81,20 @@ export class TurnChanges {
    *
    * `taken` is what the turn records made of the mark when it was read (src/turn-records.ts, which has the rules):
    * the turns it began and ended are the ones measured here, and a mark that did nothing does nothing here. A mark
-   * they couldn't decide, having no time of its own, is taken by when it was read, as it was before there were
-   * records.
+   * they couldn't decide, having no time of its own and naming no turn they know, is taken by when it was read, as
+   * it was before there were records.
    */
   onTurn(e: TurnEvent, taken?: MarkTaken) {
     const key = `${e.agent}:${e.sessionId}`;
     if (!taken?.moves) return this.undecided(key, e, taken?.at ?? e.at ?? this.now());
+    const begins = taken.moves.some((m) => m.endedAt === null);
     for (const move of taken.moves) {
       if (move.endedAt === null) this.begin(key, move, e);
       // The turn that the next one's start ends is ended with it, in begin.
-      else if (e.phase === "end") this.end(key, move.startedAt, move.endedAt, move.record);
+      else if (!begins) this.end(key, move.startedAt, move.endedAt, move.record);
     }
+    // A start with no time that ended the turn before it: its own turn has no record.
+    if (e.phase === "start" && taken.moves.length && !begins) this.undecided(key, e, taken.at);
     // An end that is no recorded turn's still ends one that only a start without a time told of.
     const turn = this.open.get(key);
     if (e.phase === "end" && !taken.moves.length && turn?.untimed) this.finishNow(key, turn, taken.at);
@@ -266,6 +269,9 @@ export class TurnChanges {
       this.db
         .prepare("INSERT INTO turn_changes (session, turn_at, end_at, status, note, files) VALUES (?, ?, ?, ?, ?, ?)")
         .run(key, turn.turnAt, endAt, status, note ?? null, JSON.stringify(files));
+    // A turn that began before this engine did and was over before its folder was first looked at: both snapshots
+    // are of what it left. The row says what it always said of such a turn, and the record that it wasn't measured.
+    const measured = turn.turnAt >= this.since || endAt > turn.baselineAt;
     // The row and the link to it from the record of exactly this turn are one write: a stop between them can't
     // leave the two apart. A savepoint, so it holds whether or not something else has a transaction open.
     let linked = false;
@@ -273,7 +279,8 @@ export class TurnChanges {
       this.db.exec("SAVEPOINT turn_changes_row");
       try {
         const { lastInsertRowid } = insert();
-        if (turn.record !== undefined) linkTurnChanges(this.db, turn.record, turn.turnAt, endAt, lastInsertRowid);
+        if (turn.record !== undefined && measured) linkTurnChanges(this.db, turn.record, turn.turnAt, endAt, lastInsertRowid);
+        else if (turn.record !== undefined) markTurnChanges(this.db, turn.record, "none");
         this.db.exec("RELEASE turn_changes_row");
         linked = true;
       } catch (error) {

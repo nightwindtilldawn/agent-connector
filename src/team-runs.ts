@@ -13,6 +13,7 @@
 // only for a running run while nothing is paused and never past the limit.
 import { randomUUID } from "node:crypto";
 import { freemem } from "node:os";
+import { resolve } from "node:path";
 import {
   type AgentWriteMode,
   NEEDS_OWNER_REASONS,
@@ -30,7 +31,9 @@ import {
 import type { Db } from "./db.ts";
 import type { DeliveryRequest, Limiter, LimitRefusal } from "./messaging/limiters.ts";
 import { AuditLog } from "./messaging/audit.ts";
+import { within } from "./messaging/projects.ts";
 import { lastTurn, unfinishedTurns } from "./turn-records.ts";
+import { type DesignationRow, grantedActions } from "./working-claims.ts";
 import { ClaimError } from "./working-errors.ts";
 
 /** The most turns a run's limit can be set to. A bound on the setting, not a default. */
@@ -61,6 +64,7 @@ export const TEAM_REFUSALS = {
   runPaused: "The owner paused the team run in the recipient's project. Nothing was sent. Try again after the owner resumes.",
   turnLimit: "The team run in the recipient's project has used its turn limit. Nothing was sent. The owner can raise the limit.",
   unplaced: "The recipient's project couldn't be read just now, so the message couldn't be counted. Nothing was sent. Try again shortly.",
+  textExpired: "The reply waited past the time its text is kept. Nothing was sent.",
 } as const;
 
 export interface TeamRunsDeps {
@@ -112,15 +116,6 @@ interface RunTaskRow {
   needs_owner: string;
 }
 
-interface LeaderRow {
-  id: string;
-  project: string;
-  session: string;
-  scope: string;
-  state: string;
-  actions: string;
-}
-
 export interface TeamRunEvent {
   run: string | null;
   action: string;
@@ -140,10 +135,18 @@ const taskOf = (r: RunTaskRow): TeamRunTask => ({
   needsOwner: (JSON.parse(r.needs_owner) as unknown[]).filter((x): x is NeedsOwnerReason => (NEEDS_OWNER_REASONS as readonly unknown[]).includes(x)),
 });
 
+/** The designation of this id when it is live and a leader's of any kind, appointed to offer before Team or since; null for any other. */
+function leaderOf(db: Db, designation: string): DesignationRow | null {
+  const d = db.prepare("SELECT * FROM work_designations WHERE id = ? AND state = 'live'").get(designation) as DesignationRow | undefined;
+  return d && (grants(d, "offer") || leads(d)) ? d : null;
+}
+
+const grants = (d: DesignationRow, action: string) => !!grantedActions(d)?.includes(action);
+/** Whether a leader's designation can lead a run. */
+const leads = (d: DesignationRow) => grants(d, LEADING_ACTION);
+
 function runOf(db: Db, r: RunRow): TeamRun {
-  const leader = r.leader
-    ? (db.prepare("SELECT session FROM work_designations WHERE id = ? AND state = 'live'").get(r.leader) as { session: string } | undefined)
-    : undefined;
+  const leader = r.leader ? leaderOf(db, r.leader) : null;
   return {
     id: r.id,
     project: r.project,
@@ -219,6 +222,15 @@ export function hiddenScope(db: Db, scope: string): string | null {
   return row?.name ?? null;
 }
 
+/**
+ * Whether a designation can plan a run: it is live and grants proposing. A run that was open before plans existed can
+ * be led by one that doesn't: it is shown no plan request, its proposal is refused, and so none is asked of it.
+ */
+export function mayPlan(db: Db, designation: string): boolean {
+  const d = leaderOf(db, designation);
+  return !!d && leads(d);
+}
+
 export class TeamRuns {
   private readonly db: Db;
   private readonly deps: TeamRunsDeps;
@@ -238,10 +250,10 @@ export class TeamRuns {
       id: "team",
       // A direct reply that waits for get_replies starts no turn: its requester's own running turn reads it. If it
       // goes natively later, `claim` reserves then.
-      reserve: (request) => (request.delivers ? this.admit(request, () => request.toProject) : { ok: true }),
-      claim: (request) => this.admit(request, () => request.toProject),
+      reserve: (request) => (request.delivers ? this.admit(request, request.toProject) : { ok: true }),
+      claim: (request) => this.admit(request, request.toProject),
       // The last look runs outside the messenger's transaction: its read and its reservation are one of its own.
-      recheck: (request) => this.tx(() => this.admit(request, () => request.projectNow())),
+      recheck: (request) => this.tx(() => this.admit(request, request.projectNow)),
       settled: (message, outcome, now) => this.settleTurn(message, outcome, now),
     };
   }
@@ -490,10 +502,10 @@ export class TeamRuns {
       (d) => this.db.prepare("SELECT id, leader FROM team_runs WHERE leader = ? AND state <> 'ended'").all(d) as Array<{ id: string; leader: string }>,
     );
     return (by, at) => {
-      const next = this.db.prepare("SELECT * FROM work_designations WHERE id = ? AND state = 'live'").get(by) as LeaderRow | undefined;
+      const next = leaderOf(this.db, by);
       for (const run of led) {
         const r = this.db.prepare("SELECT * FROM team_runs WHERE id = ?").get(run.id) as unknown as RunRow;
-        if (!next || r.state === "ended" || r.leader !== null || next.project !== r.project || next.scope !== r.leader_scope || !leads(next)) continue;
+        if (!next || !leads(next) || r.state === "ended" || r.leader !== null || next.project !== r.project || next.scope !== r.leader_scope) continue;
         this.db.prepare("UPDATE team_runs SET leader = ? WHERE id = ?").run(next.id, r.id);
         this.event(r.id, "set-leader", "owner", { from: run.leader, to: next.id, replaced: true }, at);
       }
@@ -628,16 +640,8 @@ export class TeamRuns {
   leaderLacks(run: string): string[] {
     const r = this.db.prepare("SELECT * FROM team_runs WHERE id = ?").get(run) as RunRow | undefined;
     if (!r?.leader || r.state === "ended") return [];
-    const d = this.db.prepare("SELECT actions FROM work_designations WHERE id = ? AND state = 'live'").get(r.leader) as { actions: string } | undefined;
-    if (!d) return [];
-    let granted: unknown[] = [];
-    try {
-      const parsed: unknown = JSON.parse(d.actions);
-      if (Array.isArray(parsed)) granted = parsed;
-    } catch {
-      // Unreadable actions grant nothing.
-    }
-    return TEAM_LEADING_ACTIONS.filter((action) => !granted.includes(action));
+    const d = this.db.prepare("SELECT * FROM work_designations WHERE id = ? AND state = 'live'").get(r.leader) as DesignationRow | undefined;
+    return d ? TEAM_LEADING_ACTIONS.filter((action) => !grants(d, action)) : [];
   }
 
   /** What the owner's page reads of a run beside its present state (TeamRunRecord). Readings of what is stored, for a run that exists. */
@@ -714,14 +718,22 @@ export class TeamRuns {
 
   /**
    * Why no plan can be asked of a run's leader, for the owner's page, or null: the run is led for one workstream and
-   * the owner hid that workstream from agents since. Null once a plan is approved, since the run needs no other, and
-   * for a run that has ended.
+   * the owner hid that workstream from agents since, or its leader was appointed before Team and can't propose
+   * (mayPlan). Null once a plan is approved, since the run needs no other, and for a run that has ended or that
+   * nobody leads, which the run itself says.
    */
-  planBlocked(run: string): { code: "workstream-hidden"; message: string } | null {
+  planBlocked(run: string): { code: "workstream-hidden" | "run-leader-role"; message: string } | null {
     const r = this.db.prepare("SELECT * FROM team_runs WHERE id = ?").get(run) as RunRow | undefined;
-    if (!r || r.state === "ended") return null;
+    if (!r || r.state === "ended" || this.db.prepare("SELECT 1 FROM team_plans WHERE run = ? AND state = 'approved'").get(run)) return null;
     const hidden = hiddenScope(this.db, r.leader_scope);
-    if (hidden === null || this.db.prepare("SELECT 1 FROM team_plans WHERE run = ? AND state = 'approved'").get(run)) return null;
+    if (hidden === null) {
+      if (!r.leader || mayPlan(this.db, r.leader)) return null;
+      return {
+        code: "run-leader-role",
+        message:
+          "This run needs a Team leader. The session that leads it was appointed as leader before Team, so it can't propose a plan. Appoint it again as Team leader, and it goes on leading this run.",
+      };
+    }
     return {
       code: "workstream-hidden",
       message: `This run is for the workstream "${hidden}", which you hid from agents, so its leader can't propose a plan. Show the workstream to agents, or stop this run and start one with another leader.`,
@@ -754,25 +766,47 @@ export class TeamRuns {
    * one, or is refused. The owner's own messages are never counted or held. With nothing paused and no run that
    * hasn't ended, nothing is read past two rows, nothing is placed and nothing is written, wherever the recipient is.
    *
-   * `projectOf` answers for the decision with the project messaging's guards read for it, and for the last look with
-   * the project as it is then: never a lookup of this limiter's own.
+   * `projectOf` reads the recipient's project for this decision or this look. Undefined means it couldn't be read,
+   * which is never "no project" by itself, and a worktree whose .git file is gone reads as no project, or as part of
+   * the one around it. A run holds only its own project's sessions, so every other open run's project is asked whether
+   * the recipient may be in it: by its own folders and worktrees, and, when no project was found, by the folder of the
+   * last turn counted for it. If it may, the delivery can't be counted and is refused for now. If nothing ties it to
+   * another run's project, the one that was read decides.
    */
-  private admit(request: Pick<DeliveryRequest, "messageId" | "from" | "now">, projectOf: () => string | null | undefined): { ok: true } | LimitRefusal {
+  private admit(request: Omit<DeliveryRequest, "to" | "toProject">, projectOf: () => string | null | undefined): { ok: true } | LimitRefusal {
     if (request.from.kind === "user") return { ok: true };
     if (this.pausedAll().paused) return { ok: false, forNow: true, reason: TEAM_REFUSALS.pausedAll };
-    if (!this.db.prepare("SELECT 1 FROM team_runs WHERE state <> 'ended' LIMIT 1").get()) return { ok: true };
-    // When the project couldn't be read, the delivery can't be counted, or known to be outside every run: it waits.
+    const open = this.db.prepare("SELECT * FROM team_runs WHERE state <> 'ended'").all() as unknown as RunRow[];
+    if (!open.length) return { ok: true };
     const project = projectOf();
-    if (project === undefined) return { ok: false, forNow: true, reason: TEAM_REFUSALS.unplaced };
-    const run = project ? (this.db.prepare("SELECT * FROM team_runs WHERE project = ? AND state <> 'ended'").get(project) as RunRow | undefined) : undefined;
+    const counted = typeof project === "string" ? undefined : this.lastCountedIn(request.toFolder?.());
+    if (open.some((r) => r.project !== project && (r.project === counted || (request.mayBeIn?.(r.project) ?? project === undefined))))
+      return { ok: false, forNow: true, reason: TEAM_REFUSALS.unplaced };
+    const run = open.find((r) => r.project === project);
     if (!run) return { ok: true };
     if (run.state === "paused") return { ok: false, forNow: true, reason: TEAM_REFUSALS.runPaused };
+    if (request.textUntil !== undefined && request.textUntil <= request.now) return { ok: false, forNow: true, reason: TEAM_REFUSALS.textExpired };
     // It already holds a turn of this run (reserved by its decision, or by an earlier look): counted once.
     if (this.db.prepare("SELECT 1 FROM team_turns WHERE message = ? AND run = ?").get(request.messageId, run.id)) return { ok: true };
     if (Number(run.turns_used) >= Number(run.turn_limit)) return { ok: false, forNow: true, reason: TEAM_REFUSALS.turnLimit };
     // Storage counts it on the run in this statement, and refuses it past the limit.
-    this.db.prepare("INSERT INTO team_turns(message, run, state, reserved_at) VALUES (?, ?, 'reserved', ?)").run(request.messageId, run.id, request.now);
+    this.db
+      .prepare("INSERT INTO team_turns(message, run, folder, state, reserved_at) VALUES (?, ?, ?, 'reserved', ?)")
+      .run(request.messageId, run.id, request.toFolder?.() ?? null, request.now);
     return { ok: true };
+  }
+
+  /** The project of the run that last counted a turn for a session in this folder, or in one around it. Its project was read then. */
+  private lastCountedIn(folder: string | null | undefined): string | undefined {
+    if (!folder) return undefined;
+    const path = (p: string) => resolve(p).toLowerCase();
+    const rows = this.db
+      .prepare(
+        `SELECT t.folder, r.project FROM team_turns t JOIN team_runs r ON r.id = t.run
+          WHERE t.folder IS NOT NULL GROUP BY t.folder, r.project ORDER BY max(t.reserved_at) DESC`,
+      )
+      .all() as Array<{ folder: string; project: string }>;
+    return rows.find((row) => within(path(folder), path(row.folder)))?.project;
   }
 
   /**
@@ -821,11 +855,9 @@ export class TeamRuns {
   }
 
   /** A live designation of this project that can lead a run, or a refusal. */
-  private leading(designation: unknown, project: string): LeaderRow {
-    const d =
-      typeof designation === "string" ? (this.db.prepare("SELECT * FROM work_designations WHERE id = ?").get(designation) as LeaderRow | undefined) : undefined;
-    if (!d || d.project !== project || d.state !== "live" || !offers(d))
-      throw new ClaimError("run-leader", "Choose a session that is designated as leader in this project now.");
+  private leading(designation: unknown, project: string): DesignationRow {
+    const d = typeof designation === "string" ? leaderOf(this.db, designation) : null;
+    if (!d || d.project !== project) throw new ClaimError("run-leader", "Choose a session that is designated as leader in this project now.");
     // Said apart, so the page can tell the owner what to do about it.
     if (!leads(d))
       throw new ClaimError(
@@ -873,11 +905,6 @@ export class TeamRuns {
     return out;
   }
 }
-
-const grants = (d: { actions: string }, action: string) => (JSON.parse(d.actions) as unknown[]).includes(action);
-const leads = (d: { actions: string }) => grants(d, LEADING_ACTION);
-/** A leader of any kind: one the owner appointed to offer, before Team or since. */
-const offers = (d: { actions: string }) => grants(d, "offer") || leads(d);
 
 // ---- before a wake-up (milestone 6 calls this) ----
 

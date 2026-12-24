@@ -750,7 +750,7 @@ export function startServer({
               else if (body?.action === "set-agent") result = teamRuns.setAgent(body.task, body.agent);
               else if (workClaims && body?.action === "offer-again") result = await workClaims.offerAgain(body.task, body.held);
               // `held` and `mark` name what the page showed: what happened since is kept for the owner to see.
-              else if (workClaims && body?.action === "clear-mark") result = workClaims.clearMark(body.task, body.mark);
+              else if (workClaims && body?.action === "clear-mark") result = workClaims.clearMark(body.task, body.mark, body.reason);
               else if (body?.action === "pause-all") result = teamRuns.pauseAll();
               else if (body?.action === "resume-all") result = teamRuns.resumeAll();
               else return json(res, 400, { error: "Unsupported run action." });
