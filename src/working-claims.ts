@@ -2587,6 +2587,8 @@ export class WorkClaims {
       .then(async () => {
         const { offers, completions, owed } = this.due;
         this.due.offers = this.due.completions = this.due.owed = false;
+        // First: a look for an offer in the same folder would find what a completed task is yet to be listed for.
+        if (completions) for (const task of this.team.unlooked()) await this.lookAfter(task);
         if (offers) await this.offerWaiting();
         if (completions) await this.completeApproved();
         // Last: what a completion finished is owed by nobody.
@@ -2606,9 +2608,11 @@ export class WorkClaims {
   /**
    * Reads how the sessions that runs' waiting tasks name are listed now, and any others named here, so that the next
    * decision can offer in its own transaction. The folders of those a task would be offered to are looked at too, so
-   * what changed there before the offer isn't taken for the task's: with `finishing`, a task or a proposal the decision
-   * is about to confirm, also those of the tasks that wait for it. A caller needn't, and may leave out one it doesn't
-   * know will be free: an offer held back for want of a reading or a look is made in a transaction of its own right after.
+   * what changed there before the offer isn't taken for the task's: with `finishing`, a proposal the decision is about
+   * to confirm, also those of the tasks that wait for its task. A caller needn't, and may leave out one it doesn't know
+   * will be free: an offer held back for want of a reading or a look is made in a transaction of its own right after.
+   * What an attempt to complete a task sets free is always offered like that: the attempt looks last at that task's own
+   * folders, which would come between a look here and the offer.
    * `patient`: a look that takes longer than a call can wait for is waited for to its end.
    */
   async readWaiting(also: readonly string[] = [], finishing?: unknown, patient = false): Promise<void> {
@@ -2617,11 +2621,12 @@ export class WorkClaims {
     const { folders } = this.deps.teamWork ?? {};
     if (!folders) return;
     const proposal = typeof finishing === "string" ? this.row<ProposalRow>("SELECT * FROM work_proposals WHERE id = ?", finishing) : undefined;
-    const sessions = [...new Set([...this.team.offeredNext(proposal?.task ?? finishing), ...also])];
-    const looked = await folders.beforeOffer([...new Set(sessions.flatMap((session) => this.team.whereabouts(session)))], patient);
+    const sessions = [...new Set([...this.team.offeredNext(proposal?.task), ...also])];
+    const at = [...new Set(sessions.flatMap((session) => this.team.whereabouts(session)))];
+    const looked = await folders.beforeOffer(at, patient);
+    this.team.looked(at, looked, this.clock());
     // By then the listing may be too old to go by.
     if (patient) await observe();
-    this.team.looked(looked);
   }
 
   /** What each session still owes its run, once a turn has ended (src/team-owed.ts). An offer held back meanwhile was just tried, or is at the next pass. */
@@ -2661,7 +2666,6 @@ export class WorkClaims {
    * other. A task it completed has its folders looked at once more, right after (lookAfter).
    */
   private async completeApproved() {
-    for (const task of this.team.unlooked()) await this.lookAfter(task);
     for (const { proposal, task } of this.team.attemptable()) {
       try {
         for (let tries = 0; tries < COMPLETION_TRIES && (await this.attempt(proposal, task)); tries++);
@@ -2685,8 +2689,6 @@ export class WorkClaims {
       }
     };
     const refreshed = await done(() => logs?.refresh(this.team.covered(task)));
-    // For the tasks that wait for this one: their offers are made in the transaction that completes it.
-    await this.readWaiting([], task);
     // Last, with nothing waited for between this look and the decision: what changed before it is known.
     // The owner of a marked task is asked already: its folders are looked at again now and then, not at every turn's end.
     const since = this.clock() - (this.markedLooks.get(task) ?? Number.NEGATIVE_INFINITY);

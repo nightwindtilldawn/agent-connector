@@ -513,21 +513,30 @@ export class TeamBaselines implements TurnMeasurer, TeamFolders {
     );
   }
 
-  /** Looks at the folders of sessions a task may be offered to next: what changed there before that isn't about the task. */
+  /**
+   * Looks at the folders of sessions a task may be offered to next: what changed there before that isn't about the
+   * task. `patient`: each look is waited for to its end. Where one took long, the folders whose looks were over well
+   * before it are looked at once more.
+   */
   async beforeOffer(folders: readonly string[], patient = false): Promise<ReadonlySet<string>> {
-    const looked = new Set<string>();
-    await Promise.all(
-      folders.map(async (folder) => {
-        try {
-          const look = this.lookNow(folder);
-          await (patient ? look : this.within(look));
-          looked.add(folder);
-        } catch (error) {
-          this.say("", "no look at a folder before an offer", error);
-        }
-      }),
-    );
-    return looked;
+    const looked = new Map<string, number>();
+    const lookAt = (some: readonly string[]) =>
+      Promise.all(
+        some.map(async (folder) => {
+          looked.delete(folder);
+          try {
+            const look = this.lookNow(folder);
+            await (patient ? look : this.within(look));
+            looked.set(folder, this.steady());
+          } catch (error) {
+            this.say("", "no look at a folder before an offer", error);
+          }
+        }),
+      );
+    await lookAt(folders);
+    const old = this.steady() - (this.deps.waitMs ?? HANDOFF_WAIT_MS);
+    if (patient) await lookAt([...looked].flatMap(([folder, at]) => (at < old ? [folder] : [])));
+    return new Set(looked.keys());
   }
 
   // ---- the turns, as src/turn-records.ts tells them (TurnMeasurer) ----

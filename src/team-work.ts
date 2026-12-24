@@ -588,8 +588,9 @@ const ENGINE: Actor = { kind: "engine", component: "team" };
 /** The decider the history names for a completion by the rule: the project's rule, never the owner. */
 export const TEAM_RULE = { kind: "engine", component: "team-rule" } as const satisfies Actor;
 const OWNER: Actor = { kind: "owner" };
-/** How long a session's listing, read just before a transaction, is believed in it. */
-const LISTING_FRESH_MS = 15_000;
+/** How long what was read just before a transaction is believed in it: a session's listing, and the look at a folder an offer needs. */
+const FRESH_MS = 15_000;
+const isNew = (read: number | undefined, at: number) => read !== undefined && at >= read && at - read <= FRESH_MS;
 /** How long the engine tries to ask whether a session is there, or to look at its folders, before the owner is shown the task that waits for it. */
 const UNREAD_LISTED_MS = 10 * 60_000;
 /** What an offer can lack when nothing else keeps it back: a word on whether its session is there, or a look at that session's folders. */
@@ -640,8 +641,8 @@ export class TeamWork {
   private readonly seen = new Map<string, { now: SessionNow; at: number }>();
   /** Sessions a task waits to be offered to whose listing hasn't been read lately, or whose folder wasn't looked at: the caller does that next. */
   private readonly unread = new Set<string>();
-  /** The folders of sessions that were looked at right before the coming transaction (`looked`). */
-  private readonly lookedAt = new Set<string>();
+  /** The folders of sessions that were looked at right before the coming transaction, and when (`looked`). */
+  private readonly lookedAt = new Map<string, number>();
   /** What the offer of each task waits for that nothing else keeps back, as the last transaction found it. */
   private readonly lacks = new Map<string, OfferLacks>();
   /** Tasks with nothing missing for their offer but a word on whether their session is there, and since when. */
@@ -816,9 +817,14 @@ export class TeamWork {
     return [...new Set(next.map((t) => t.agent as string))];
   }
 
-  /** These folders of sessions were just looked at, for the offers of the next transaction and of no later one. */
-  looked(folders: Iterable<string>): void {
-    for (const folder of folders) this.lookedAt.add(folder);
+  /**
+   * These folders of sessions were to be looked at just now, and those in `seen` were: for the offers of the next
+   * transaction and of no later one, and only while the look is new. After one that failed, the look before it is none.
+   */
+  looked(folders: Iterable<string>, seen: ReadonlySet<string>, at: number): void {
+    for (const folder of folders)
+      if (seen.has(folder)) this.lookedAt.set(folder, at);
+      else this.lookedAt.delete(folder);
   }
 
   /** The folders a session that a task waits for may be at work in: what is known of it now, and where it was just listed. */
@@ -1020,7 +1026,7 @@ export class TeamWork {
   private offer(t: TeamTask, task: TaskRecord, w: WorkRow, settings: ProjectWorkSettings, at: number) {
     const to = named(t.agent);
     const read = this.seen.get(t.agent as string);
-    const now: SessionNow | undefined = read && at >= read.at && at - read.at <= LISTING_FRESH_MS ? read.now : undefined;
+    const now: SessionNow | undefined = read && isNew(read.at, at) ? read.now : undefined;
     // Nobody could accept: its access is revoked, or its agent isn't given the tool that accepts an offer.
     const revoked = !to || !this.host.access(to.principal, to.integration) || (this.host.offered && !this.host.offered(to.integration, "claim_task"));
     if (!revoked && now === undefined) {
@@ -1041,7 +1047,7 @@ export class TeamWork {
     // Whatever made the task Ready: what changed in its session's folders before the offer isn't about the task, so each
     // is looked at right before. Held back until it was, as for a reading (`wantsReading`): a look that failed is none.
     const folders = this.whereabouts(to.key);
-    if (this.host.foldersOf && !folders.every((folder) => this.lookedAt.has(folder))) {
+    if (this.host.foldersOf && !folders.every((folder) => isNew(this.lookedAt.get(folder), at))) {
       this.lacks.set(t.task, "folder-unread");
       this.unread.add(to.key);
       return;

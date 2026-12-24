@@ -1764,6 +1764,103 @@ function failingLooks(t: TestContext) {
   return looks;
 }
 
+/** `begins` is awaited as each look at a folder begins, with that folder. */
+function beginLooks(t: TestContext, begins: (key: string) => Promise<unknown>) {
+  const made = TeamBaselines.prototype as unknown as { take(folder: string, key: string): Promise<unknown> };
+  const { take } = made;
+  t.mock.method(made, "take", async function (this: typeof made, folder: string, key: string) {
+    await begins(key);
+    return take.call(this, folder, key);
+  });
+}
+
+/** A session takes the task it is offered, writes one file in a turn, and it is approved: how the task stands then, and what was found about it. */
+async function does(s: Awaited<ReturnType<typeof setup>>, n: number, file: string) {
+  const { to, id } = s.view(n).offer!;
+  const { claim } = await s.call(to, "claim_task", { task: s.view(n).task, offer: id });
+  await s.baseline(to);
+  s.log(to, "start");
+  await s.poll();
+  s.write(file, "done\n");
+  s.log(to, "end");
+  await s.poll();
+  return [await s.finish(claim, () => s.view(n)), s.view(n).found];
+}
+
+test("what is deleted where the next task's session is, while the finished task's own folder is looked at, isn't about the next task", async (t) => {
+  let s: Awaited<ReturnType<typeof setup>> | undefined;
+  const { lookAt } = TeamBaselines.prototype;
+  t.mock.method(TeamBaselines.prototype, "lookAt", async function (this: TeamBaselines, task: string) {
+    if (s && task === s.view(0).task && existsSync(join(s.project, "../tree/old-1.txt"))) s.delete("../tree/old-1.txt");
+    return lookAt.call(this, task);
+  });
+  s = await setup(folder(t, "ac-team-next-"), { tree: true, repository: "project", second: "after", where: { [OTHER]: "../tree" } });
+  assert.deepEqual(await does(s, 0, "one.txt"), ["done", []]);
+  assert.equal(existsSync(join(s.project, "../tree/old-1.txt")), false);
+  assert.deepEqual(await does(s, 1, "../tree/two.txt"), ["done", []]);
+  await s.stop();
+});
+
+test("an offer is never made on an earlier look at its session's folder: not after one that failed, and not while the next is under way", async (t) => {
+  quickStore(t, () => {});
+  const looks = failingLooks(t);
+  let [ahead, held] = [0, Promise.resolve()];
+  const now = Date.now;
+  t.mock.method(Date, "now", () => now() + ahead);
+  beginLooks(t, () => held);
+  for (const failed of [true, false]) {
+    const s = await setup(folder(t, "ac-team-earlier-"), { second: "after" });
+    const { schema, revision, createdAt, updatedAt, ...one } = s.parts.workingState.task(s.view().task)! as unknown as Record<string, unknown>;
+    // As for a decision of the owner's that was refused then: nothing was offered on this look.
+    await s.parts.workClaims.readWaiting([OTHER]);
+    s.delete("old-1.txt");
+    let go = () => {};
+    let reading: Promise<void> | undefined;
+    if (failed) {
+      looks.fails = 1;
+      await s.parts.workClaims.readWaiting([OTHER]);
+    } else {
+      ahead += 10 * 60_000;
+      held = new Promise((done) => (go = done));
+      reading = s.parts.workClaims.readWaiting([OTHER]);
+      await wait(20);
+    }
+    s.parts.workingState.update({ ...one, status: "done", evidence: [{ label: "seen", ref: "mine" }] }, revision as number);
+    assert.equal(s.view(1).offer, null, `failed: ${failed}`);
+    go();
+    await reading;
+    await s.settled();
+    assert.equal(s.view(1).offer?.state, "pending", `failed: ${failed}`);
+    assert.deepEqual(await does(s, 1, "two.txt"), ["done", []], `failed: ${failed}`);
+    await s.stop();
+  }
+});
+
+test("where one of a session's folders takes long to look at, what is deleted in the other meanwhile isn't about the task", async (t) => {
+  quickStore(t, () => {});
+  let [slow, s] = [0, undefined as Awaited<ReturnType<typeof setup>> | undefined];
+  beginLooks(t, async (key) => {
+    if (!slow || key.endsWith("tree")) return;
+    await wait(150);
+    // The second time it is waited for to its end.
+    if (slow++ === 2) s!.delete("../tree/old-1.txt");
+    await wait(150);
+  });
+  s = await setup(folder(t, "ac-team-slower-"), { tree: true, repository: "project" });
+  const { task } = s.view();
+  await s.call(WORKER, "release_task", { offer: s.view().offer!.id });
+  s.moves = true;
+  s.now.set(WORKER, join(s.project, "..", "tree"));
+  const { deps } = s.parts.teamBaselines as unknown as { deps: { waitMs?: number } };
+  [slow, deps.waitMs] = [1, 50];
+  await s.parts.workClaims.offerAgain(task, s.view().listed!.id);
+  await s.settled();
+  assert.deepEqual([slow, existsSync(join(s.project, "../tree/old-1.txt")), s.view().offer?.state], [3, false, "pending"]);
+  [slow, deps.waitMs] = [0, undefined];
+  assert.deepEqual(await does(s, 0, "one.txt"), ["done", []]);
+  await s.stop();
+});
+
 test("where its client has a session by now counts beside the folder its log names: what is deleted in either is found, while it is offered the task and while it holds it", async (t) => {
   quickStore(t, () => {});
   // Whether the client can tell where the session is at any time, or only as it is listed.
