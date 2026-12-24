@@ -275,13 +275,6 @@ export function change(now: number, before: number, comparedFrom: number, firstR
   return Math.round(((now - before) / before) * 100);
 }
 
-/** A project's name: its folder's last part; "No folder" when unknown. */
-export function projectLabel(project: string | null): string {
-  if (!project) return "No folder";
-  const parts = project.split(/[\\/]/).filter(Boolean);
-  return parts[parts.length - 1] ?? project;
-}
-
 /** Up to 4 round axis ticks from 0 that reach at least `max`. */
 export function ticks(max: number): number[] {
   if (max <= 0) return [0];

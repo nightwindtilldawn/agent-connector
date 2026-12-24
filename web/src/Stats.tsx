@@ -14,7 +14,7 @@
 // ledger, so one added later appears with a name, colour and coverage.
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { AgentLogo } from "./AgentLogo.tsx";
-import { AGENTS, api, ApiReadError } from "./api.ts";
+import { AGENTS, api, ApiReadError, projectName } from "./api.ts";
 import {
   agentOrder,
   breakdown,
@@ -33,7 +33,6 @@ import {
   periodsFor,
   previousBetween,
   previousOf,
-  projectLabel,
   RANGES,
   reports,
   ticks,
@@ -904,7 +903,7 @@ function Projects({ view, colors, onOpen }: { view: Breakdown; colors: Record<st
               <button className="stats-row" aria-expanded={open === id} onClick={() => setOpen(open === id ? null : id)}>
                 <RowBody
                   lead={<Caret />}
-                  name={projectLabel(p.project)}
+                  name={projectName(p.project)}
                   title={p.project ?? "Sessions with no recorded folder"}
                   meta={`${n} ${n === 1 ? "session" : "sessions"}`}
                   value={p.value}
@@ -925,7 +924,7 @@ function Projects({ view, colors, onOpen }: { view: Breakdown; colors: Record<st
 function Sessions({ project, colors, onOpen }: { project: Breakdown["projects"][number]; colors: Record<string, string>; onOpen: (key: string) => void }) {
   const { visible, more } = useShowAll(project.sessions, TOP_SESSIONS);
   return (
-    <ul className="stats-sublist" aria-label={`${projectLabel(project.project)} by session`}>
+    <ul className="stats-sublist" aria-label={`${projectName(project.project)} by session`}>
       {visible.map(({ key, value, session }) => {
         const label = session?.label ? LABELS[session.label] : null;
         const title = session?.title?.trim() || "Untitled session";
