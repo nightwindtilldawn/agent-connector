@@ -2,7 +2,7 @@
 
 This four-mode design supersedes [proposal #130](https://github.com/nightwindtilldawn/agent-connector/pull/130). It retains the per-provider overrides and per-turn evidence requirement. The proposal's permissive Off state, automatic opt-out on upgrade and browser policy edits are withdrawn. Existing installations have no recorded consent to provider-controlled charges.
 
-**Rollout is on hold.** Keep the current build if an essential route is unavailable or if uninterrupted delivery is required. The draft does not grant permission to deploy or test paid work.
+**Merged on 12 December 2026** (PR #142, `df74f55`). The merge does not grant permission to deploy or test paid work. Keep the current build if an essential route is unavailable or if uninterrupted delivery is required.
 
 ## Before switching versions
 

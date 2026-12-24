@@ -707,18 +707,8 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Planned
 
-- **Provider Capability Registry** (phases 0 to 2 approved by the owner on 19 December with six revisions; nothing
-  built yet, later phases not approved). A versioned registry of provider facts with per-field source authority,
-  five independent verification dimensions, account-scoped facts, snapshots and rollback, kept apart from
-  authorization. [Provider Capability Registry](docs/provider-capability-registry.md).
-
-- **Shared Working State, increment 3** (design approved by the owner on 12 December 2026; nothing built). Owner-designated
-  leaders and reviewers, stored as grants of specific working-state actions; task offers that reserve a task and
-  approve nothing; structured progress and completion reports; peer review that advises the owner, required only
-  where a project's policy says so; and versioned guidelines kept apart from enforced policy. It depends on nothing
-  in Stage 8B, Dreaming or Experiment R1.
-  [Roles, assignment, reports, review and guidelines](docs/working-state-teams.md). Its last two milestones, offers
-  and peer review, are [specified](docs/working-state-teams-specs.md) and not built.
+- **Provider Capability Registry, phases 3 to 7** (outside sources, and other parts of the engine reading it). Not approved.
+  [Provider Capability Registry](docs/provider-capability-registry.md).
 
 - **Future harness compatibility, the direction** (`docs/stage-7-design.md` §7.12; documented only, nothing
   built). A provider-agnostic participation protocol, with optional harness-specific ways of making it available to

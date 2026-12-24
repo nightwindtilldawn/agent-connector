@@ -1,6 +1,6 @@
 # Shared Working State, increment 3: specifications for M4 and M5
 
-**Status: specifications, 12 December 2026. M4 is built on `claude/ws-m4-offers` and waits for independent review, runtime acceptance and the owner's merge approval; [what building it changed](#corrections-made-while-building-m4) is recorded below. M5 is built on `claude/ws-m5-reviews`, on top of M4, and waits for the same three; [what building it changed](#corrections-made-while-building-m5) is recorded below too.** They turn sections 4, 5 and 7 of [the approved design](working-state-teams.md) into rules precise enough to implement and test. Where this document and the design differ, the design wins and this document is wrong.
+**Status: specifications, 12 December 2026. M4 (PR #143) and M5 (PR #144) were merged on 13 December 2026, after [runtime acceptance](../experiments/teams-acceptance/README.md). What building them changed is recorded below: [M4](#corrections-made-while-building-m4), [M5](#corrections-made-while-building-m5).** They turn sections 4, 5 and 7 of [the approved design](working-state-teams.md) into rules precise enough to implement and test. Where this document and the design differ, the design wins and this document is wrong.
 
 - **M4** delivers offers, reservations, `assign_task` and structured blockers. It needs M1 (designations).
 - **M5** delivers reviews, `review_task` and the `owner-after-review` policy. It needs M1 and M3 (reports).

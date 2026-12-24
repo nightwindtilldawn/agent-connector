@@ -1,6 +1,6 @@
 # Shared Working State, increment 3: roles, assignment, reports, review and guidelines
 
-**Status: design approved by the owner on 12 December 2026. Nothing here is built yet.** The owner decided D1 to D9 as recommended, with eight clarifications, recorded in [the owner's decisions](#the-owners-decisions-12-december-2026). It builds on [task records and the planning board](working-state.md) and [claiming and progress](working-state-claiming.md), and moves toward [Stage 9, AI Coop](roadmap.md#stage-9-ai-coop).
+**Status: design approved by the owner on 12 December 2026. All five milestones are merged (PR #135, #136, #137, #143, #144; the last on 13 December 2026) and [accepted at runtime](../experiments/teams-acceptance/README.md).** The text below is the design as approved. The owner decided D1 to D9 as recommended, with eight clarifications, recorded in [the owner's decisions](#the-owners-decisions-12-december-2026). It builds on [task records and the planning board](working-state.md) and [claiming and progress](working-state-claiming.md), and moves toward [Stage 9, AI Coop](roadmap.md#stage-9-ai-coop).
 
 - **Independent of other work.** It needs nothing from Stage 8B, Dreaming, model-assisted retrieval or Experiment R1, and changes none of them.
 - **Review of the design.** Four fresh Codex reviewers read it: two requested changes (ten blocking findings on `3b46993`, three on `cc433b3`), and two approved (`dfb9fb4`, then `c2f5a22`) as sound to put before the owner. The changes that record the owner's clarifications are reviewed again.
