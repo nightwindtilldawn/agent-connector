@@ -8,7 +8,7 @@ import { prepareLoopbackJob } from "./grok-loopback.ts";
 import { spawnGrokClient, stopManagedGrokChild } from "./grok-process.ts";
 import { fileSha256 } from "./knowledge/qualified-builds.ts";
 import type { NativeAdapter } from "./native-session.ts";
-import { temporaryDirectory } from "./windows-installation.ts";
+import { installationFileIdentity, temporaryDirectory } from "./windows-installation.ts";
 
 export interface StagedClient {
   executable: string;
@@ -25,9 +25,12 @@ export interface StagedClient {
 export function stagedPipes(client: StagedClient) {
   let child: ChildProcessWithoutNullStreams | undefined;
   let scratch: { path: string; current(): boolean } | undefined;
+  let copy: { path: string; file: string } | undefined;
   let opening: Promise<void> | undefined;
   let stopping: Promise<void> | undefined;
   return {
+    /** Whether the running copy is still the file that was checked. */
+    unchanged: () => !!copy && installationFileIdentity(copy.path) === copy.file,
     async open({ signal, current, disconnected }: Parameters<NativeAdapter["connect"]>[0]) {
       // Claim the pipes before creating anything. Keep partial launches owned
       // until Stop confirms cleanup, even when the original open rejected.
@@ -50,7 +53,9 @@ export function stagedPipes(client: StagedClient) {
         check();
         const staged = join(path, client.image);
         await copyFile(client.executable, staged, constants.COPYFILE_EXCL);
-        if ((await fileSha256(staged)) !== client.build) throw Error("Native build changed.");
+        const file = installationFileIdentity(staged);
+        if (!file || (await fileSha256(staged)) !== client.build) throw Error("Native build changed.");
+        copy = { path: staged, file };
         const args = client.arguments(path);
         check();
         // An authority check can itself withdraw the session.

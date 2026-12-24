@@ -23,6 +23,7 @@ import { clientAdapters } from "./agents/client-adapters.ts";
 import { observeReading, recordedToolStartup, seedAgents, toolStartupFeed } from "./registry/feed.ts";
 import { superviseRelay } from "./relay/supervisor.ts";
 import { AntigravityChannel } from "./antigravity-channel.ts";
+import { antigravityReleases } from "./antigravity-cli.ts";
 import { importAntigravityUsage } from "./agents/antigravity-usage.ts";
 import { antigravityQuota } from "./agents/antigravity-quota.ts";
 import { ClaudeChannel } from "./claude-channel.ts";
@@ -325,7 +326,12 @@ const grokProfiles =
       )
     : undefined;
 const launchers = grokProfiles ? [grokProfiles.isolated, grokProfiles.local] : [];
-const nativeReleases = grokProfiles ? [grokProfiles.releases] : [];
+const nativeReleases = grokProfiles
+  ? [
+      grokProfiles.releases,
+      antigravityReleases({ access, db, registry, integrations, requests, dataDir: config.dataDir, changed: () => engine.emit("change") }, registry),
+    ]
+  : [];
 const server = startServer({
   launchers,
   nativeReleases,

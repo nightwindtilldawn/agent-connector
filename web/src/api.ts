@@ -529,6 +529,7 @@ export const AGENTS: Record<string, AgentInfo> = {
     statsNote: "Counted from Antigravity's own record of each response. Conversations kept in its older, encrypted format can't be read and aren't counted.",
   },
   "grok-acp": { name: "Grok Build", short: "Grok", color: "#9ca3af", tokens: false },
+  "antigravity-acp": { name: "Antigravity", short: "Antigravity", color: "#4285f4", tokens: false },
   "grok-bot": { name: "Grok Bot", short: "Grok Bot", color: "#6b7280", tokens: false },
 };
 
