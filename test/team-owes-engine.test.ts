@@ -551,3 +551,27 @@ for (const [name, more, after] of [
       const [view] = s.workClaims.runTasks(run);
       assert.deepEqual([view!.status, view!.found.map((f) => [f.reason, f.why])], [after.status, after.found]);
     }));
+
+test("AUDIT2 a leader whose client isn't given propose_plan is asked for no plan, and the owner is told that it can't propose one", () =>
+  within(
+    async (s) => {
+      // The plan, M7: "choose any session. Show ... whether it's ready." docs/team.md, Needs you: "A run without a usable leader".
+      // A Grok Build session with Connector's five messaging tools can be made leader. Its run is then never asked for a
+      // plan, while the page says "The leader is asked for one by a wake-up. Run status says when that waits, and why."
+      const { designation } = await s.workClaims.designate(s.project, PEER, TEAM_LEADER);
+      const run = s.teamRuns.start(s.project, { goal: "Ship it.", leader: designation }).id;
+      await s.play({}, 4);
+      assert.deepEqual(
+        s.workClaims.owes(run, null).map((o) => [o.reason, o.stop]),
+        [["plan-requested", { why: "no-tool", how: "no" }]],
+        "nobody asks it",
+      );
+      assert.deepEqual([s.teamPlans.needsPlan(run), s.dispatched.filter((d) => d.to === PEER)], [true, []]);
+      const told = { lacks: s.teamRuns.leaderLacks(run), blocked: s.teamRuns.planBlocked(run), stalled: s.workClaims.planStalled(run) };
+      assert.ok(
+        told.lacks.length || told.blocked || told.stalled,
+        JSON.stringify({ ...told, wakes: s.teamWakes.list({ run }), unsent: s.teamWakes.unsent(run) }),
+      );
+    },
+    { peer: [...peerTools] },
+  ));

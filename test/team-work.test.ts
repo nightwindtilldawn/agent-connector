@@ -4438,3 +4438,30 @@ test("a task whose part can't be verified but wasn't suspended isn't said to be 
   assert.deepEqual(await refused(), ["scope-unavailable", false, []]);
   s.db.close();
 });
+
+test("AUDIT2 a task offered to a session whose agent isn't given claim_task any more is listed for the owner, as one it holds is", async () => {
+  // docs/team.md, "Would it be let through": `no` ... "an agent that isn't given the tool": "The session isn't asked. A task that is stuck by it is
+  // listed for the owner". ADR 0007: "If that leaves a task stuck, the owner is shown it with the reason."
+  // Such as when the owner turned that agent off, or an update took the tool from it, after the offer. Held, it is listed
+  // (worker-cannot-report); waiting for its review too (reviewer-cannot-review). Offered, it says nothing for a day.
+  const s = setup();
+  const { run, ids } = await s.begin([task("a")]);
+  assert.ok(s.pendingOffer(ids.a));
+  s.without.add(W1.split(":")[0]);
+  for (let i = 0; i < 3; i++) {
+    s.claims.sweep();
+    await s.claims.teamSettled();
+  }
+  assert.deepEqual(
+    s.claims.owes(run, ids.a).map((o) => [o.reason, o.stop]),
+    [["task-offered", { why: "no-tool", how: "no" }]],
+    "nobody asks the session for it",
+  );
+  const v = s.view(run, ids.a);
+  const { offer } = v;
+  assert.ok(
+    v.listed || v.waits || v.needsOwner.length,
+    JSON.stringify({ listed: v.listed, waits: v.waits, offer: offer?.state, hours: (Number(offer?.expiresAt) - s.clock()) / HOUR }),
+  );
+  s.db.close();
+});
