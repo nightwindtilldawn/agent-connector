@@ -2880,6 +2880,23 @@ test("what a session or the leader has to act on is raised once it stands, on th
   s.db.close();
 });
 
+test("a proposal reserved for another reviewer answers a reviewer as an unknown one does, whatever part of the project it is in", async () => {
+  for (const scope of ["", "workstream", "suspended"]) {
+    const s = setup();
+    const { ids } = await s.begin([task("a")]);
+    const claim = await s.accept(W1, ids.a);
+    const proposal = await s.propose(W1, ids.a, claim);
+    if (scope)
+      s.db
+        .prepare("UPDATE work_task_scopes SET suspended = ?, scope = (SELECT id FROM workstreams LIMIT 1), identity = 'root-identity'")
+        .run(+(scope === "suspended"));
+    const [reserved, unknown] = [await s.review(REV2, proposal), await s.review(REV2, "no-such-proposal")];
+    assert.equal(unknown.ok, false);
+    assert.deepEqual(reserved, unknown, scope || "the whole project");
+    s.db.close();
+  }
+});
+
 /** Every task's part of the project is suspended, as at the revision the owner approved after that. */
 const suspend = (s: ReturnType<typeof setup>) =>
   s.db.prepare("UPDATE work_task_scopes SET suspended = 1, scope = (SELECT id FROM workstreams LIMIT 1), identity = 'root-identity'").run();
