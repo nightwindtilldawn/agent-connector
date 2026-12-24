@@ -198,7 +198,7 @@ All are the owner's, on the workbench, beside the other working-state routes.
 | | `action: set-reviewer`, `task`, `reviewer` (a session, or null) | Names the session that reviews a run's task, or none, and moves its review cutoff |
 | | `action: set-agent`, `task`, `agent` (a session, or null) | Names the session that does a run's task, or releases it |
 | | `action: offer-again`, `task` | Offers a reserved task to its session once more, after the engine's one offer or a claim ended |
-| | `action: clear-mark`, `task`, `mark` | Clears why a task needs the owner, as the page showed it. Refused as `mark-changed` when more was found since |
+| | `action: clear-mark`, `task`, `mark`, `reason` | Clears one reason why a task needs the owner, as the page showed it. Refused as `mark-changed` when more was found since, and as `invalid` with no `reason` |
 | | `action: pause-all` or `resume-all` | Pauses or resumes every delivery agents start |
 
 ### Before a wake-up
@@ -594,7 +594,7 @@ With Team off in a project none of this runs there: nothing is looked at, nothin
 
 ### Needs the owner
 
-A mark on the task. While it is set, no review completes it. The owner confirms or declines, or clears the mark.
+A mark on the task, with one or more reasons. While there is any, no review completes it. The owner confirms or declines, or clears the reasons, one in each request.
 
 | Reason | Set when |
 |---|---|
@@ -607,7 +607,9 @@ A mark on the task. While it is set, no review completes it. The owner confirms 
 
 The list matches whole words of a path and never reads a file. It errs toward the owner, and is no security boundary.
 
-Clearing sends back `mark`, which names what the page showed. Each mark has its own name, the event that last changed it, so a request sent twice or late never clears another. If more was found since, it is refused as `mark-changed`. A finding the owner accepted doesn't mark the task again. With Team off in the project a mark isn't cleared (`team-off`).
+**One reason at a time.** `reason` is `plan`, `owner`, `sensitive-change`, `unassessed`, `disagreement` or `late-change`. That reason goes, with what was `found` for it, and every other one stays. So a completion the plan or the owner reserved stays the owner's until they confirm it, or clear that very reason, which says that the review may complete it. A request that names no reason, or more than one, is refused as `invalid`. `can` keeps `clear-mark` while such a reason is left. `unassignable` isn't one of them: offering again, naming another session or releasing the task answers that.
+
+Clearing sends back `mark`, which names what the page showed. Each mark has its own name, the event that last changed it, so a request sent twice or late never clears another. Anything new in what was found gives it another name, also more of what was found before. Then the request is refused as `mark-changed`. A finding the owner accepted doesn't mark the task again. With Team off in the project a mark isn't cleared (`team-off`).
 
 `offer-again` works the same way. It sends back `held`, the `listed.id` the page showed, and is refused as `listing-changed` when another offer or claim has ended since.
 
@@ -625,7 +627,7 @@ Each entry of `reviews` says which decision it counts for. `counts` is completio
 |---|---|
 | `approve-task`, `name-worker`, `release`, `name-reviewer` | `POST /api/v1/working-state/runs`: `approve-task`, `set-agent`, `set-reviewer` |
 | `offer-again` | `POST /api/v1/working-state/runs`: `offer-again`, `task`, `held` |
-| `clear-mark` | `POST /api/v1/working-state/runs`: `clear-mark`, `task`, `mark` |
+| `clear-mark` | `POST /api/v1/working-state/runs`: `clear-mark`, `task`, `mark`, `reason` |
 | `confirm`, `decline` | `POST /api/v1/working-state/proposals` |
 | `end-claim` | `POST /api/v1/working-state/claims`: `revoke` |
 | `give-role` | `POST /api/v1/working-state/designations`: for the whole project directly, for a workstream with `scope-preview` and then `scope-apply` |

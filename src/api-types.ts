@@ -1580,10 +1580,16 @@ export interface TeamRun {
  * verdicts in a row on one claim each requested changes (on one proposal or two), or its offer couldn't be made to the session the plan names (nobody can claim
  * it until the owner offers or releases it). `late-change`: the task was completed by the rule, and a turn that began
  * before the completion was recorded afterwards without having been assessed; the task stays done and the owner is
- * shown the change. Stored with the task, and cleared only by the owner.
+ * shown the change. Stored with the task, and cleared only by the owner, one reason at a time.
  */
 export const NEEDS_OWNER_REASONS = ["plan", "owner", "sensitive-change", "unassessed", "disagreement", "unassignable", "late-change"] as const;
 export type NeedsOwnerReason = (typeof NEEDS_OWNER_REASONS)[number];
+/**
+ * The reasons `clear-mark` takes, one in each request. Clearing `plan` or `owner` is the owner saying that the review
+ * may complete the task. `unassignable` isn't one: offering the task again, naming another session or releasing it
+ * answers that.
+ */
+export const CLEARABLE_REASONS: readonly NeedsOwnerReason[] = NEEDS_OWNER_REASONS.filter((r) => r !== "unassignable");
 
 /** One task of a run: created by the run's approved plan. The Team rules apply to these tasks and no others. */
 export interface TeamRunTask {
@@ -1668,7 +1674,10 @@ export interface TeamTaskView {
   reservedFor: string | null;
   reviewer: string | null;
   needsOwner: NeedsOwnerReason[];
-  /** Names the mark as it stands, and no other there was or will be: `clear-mark` sends it back, so nothing is cleared unseen. Null with no mark. */
+  /**
+   * Names the mark as it stands, with every reason and everything `found`, and no other there was or will be:
+   * `clear-mark` sends it back with the one `reason` it clears, so nothing is cleared unseen. Null with no mark.
+   */
   mark: string | null;
   /** What was found about it that needs the owner. */
   found: TeamFinding[];
@@ -1730,7 +1739,7 @@ export interface TeamTaskView {
   /**
    * What the owner can do now: `approve-task`, `confirm`, `decline`, `end-claim`, `name-worker`, `release`,
    * `offer-again`, `name-reviewer`, `give-role` (designate the named reviewer for the task's part of the project),
-   * `clear-mark`, `delegate-task` (delegate it again to its part of the project), and for a task set aside `edit-task` (open it again, or put it back
+   * `clear-mark` (one of CLEARABLE_REASONS that is in `needsOwner`), `delegate-task` (delegate it again to its part of the project), and for a task set aside `edit-task` (open it again, or put it back
    * in the project) and `stop-run`.
    */
   can: string[];

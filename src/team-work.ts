@@ -22,6 +22,7 @@
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import {
+  CLEARABLE_REASONS,
   NEEDS_OWNER_REASONS,
   type NeedsOwnerReason,
   type PlanProposal,
@@ -863,12 +864,14 @@ export class TeamWork {
   }
 
   /**
-   * The owner clears a task's mark, as the page showed it: `mark` names it, and one that has changed since is
-   * refused, so nothing is accepted unseen. What the change assessment had found is accepted with it: the same
-   * finding never marks the task again, and a later turn's does. A completed task listed for a late change is
-   * listed no more. Only the owner clears a mark.
+   * The owner clears one reason of a task's mark, as the page showed it: `mark` names it, and one that has changed
+   * since is refused, so nothing is accepted unseen. What was found for that reason is accepted with it: the same
+   * finding never marks the task again, and a later turn's does. Every other reason stays, with what was found for
+   * it. So a completion the plan or the owner reserved ends being theirs only by their own confirmation, or by this
+   * act naming that reason. A completed task listed for a late change is listed no more once that is the reason. Only
+   * the owner clears a mark.
    */
-  clearMark(task: unknown, mark: unknown, at: number): { task: string } {
+  clearMark(task: unknown, mark: unknown, reason: unknown, at: number): { task: string } {
     const row =
       typeof task === "string"
         ? (this.db
@@ -878,18 +881,29 @@ export class TeamWork {
     if (!row) throw new ClaimError("unknown", "That task isn't part of a run.");
     if (this.host.settings(row.project).team === "off")
       throw new ClaimError("team-off", "Team is off in this project, so nothing completes its tasks but you. Turn it on to clear what a run marked.");
+    const cleared = CLEARABLE_REASONS.find((r) => r === reason);
+    if (!cleared) throw new ClaimError("invalid", `Name the one reason to clear: ${CLEARABLE_REASONS.join(", ")}.`);
     const reasons = reasonsOf(row.needs_owner);
     const w = this.work(row);
-    if (mark !== this.markId(row.task, reasons))
+    if (mark !== this.markId(row.task, reasons) || !reasons.includes(cleared))
       throw new ClaimError("mark-changed", "What this task needs you for changed since the page showed it. Look again.");
-    this.db.prepare("UPDATE team_run_tasks SET needs_owner = '[]' WHERE task = ?").run(row.task);
-    const accepted = new Set([...parsed<string[]>(w.accepted, []), ...parsed<Finding[]>(w.found, []).map((f) => f.key)]);
-    // What the plan leaves to the owner is no finding: that they answered it is kept by its own name.
-    if (reasons.includes("plan")) accepted.add("plan");
-    this.keep({ ...w, found: "[]", accepted: JSON.stringify([...accepted]), ...(w.listed === "late-change" && { listed: null, listed_at: null }) }, at);
+    this.db.prepare("UPDATE team_run_tasks SET needs_owner = ? WHERE task = ?").run(JSON.stringify(reasons.filter((r) => r !== cleared)), row.task);
+    const found = parsed<Finding[]>(w.found, []);
+    const accepted = new Set([...parsed<string[]>(w.accepted, []), ...found.filter((f) => f.reason === cleared).map((f) => f.key)]);
+    // What the plan leaves to the owner is no finding: that they gave it to the review is kept by its own name.
+    if (cleared === "plan") accepted.add("plan");
+    this.keep(
+      {
+        ...w,
+        found: JSON.stringify(found.filter((f) => f.reason !== cleared)),
+        accepted: JSON.stringify([...accepted]),
+        ...(cleared === "late-change" && w.listed === "late-change" && { listed: null, listed_at: null }),
+      },
+      at,
+    );
     this.host.event(
       OWNER,
-      { action: "team-mark-clear", outcome: "cleared", reason: reasons.join(","), task: row.task, revision: this.host.task(row.task)?.revision ?? null },
+      { action: "team-mark-clear", outcome: "cleared", reason: cleared, task: row.task, revision: this.host.task(row.task)?.revision ?? null },
       at,
     );
     return { task: row.task };
@@ -1219,13 +1233,14 @@ export class TeamWork {
     const accepted = new Set(parsed<string[]>(w.accepted, []).filter((k) => k !== "history" && k !== "folder"));
     // Only what the owner accepted is passed over. One noted before whose reason isn't in the mark is marked again.
     const open = findings.filter((f) => !accepted.has(f.key));
-    // One that counts how much there is so far says so after a bar. More of it takes its place, and marks nothing anew
-    // until the owner has accepted what there was.
+    // One that counts how much there is so far says so after a bar, and more of it takes its place.
     const sameAs = (a: Finding) => (b: Finding) => a.key.split("|")[0] === b.key.split("|")[0];
     const fresh = open.filter((f) => !known.some(sameAs(f)));
     const now = [...known.map((k) => open.find(sameAs(k)) ?? k), ...fresh];
     if (JSON.stringify(now) !== JSON.stringify(known)) this.keep({ ...w, found: JSON.stringify(now) }, at);
-    for (const f of open) if (fresh.includes(f) || !t.needsOwner.includes(f.reason)) this.mark(t, f.reason, at);
+    // Whatever is new in what the page shows gives the mark another name, so nothing is cleared that wasn't seen.
+    const shown = new Set(known.map((k) => JSON.stringify(k)));
+    for (const f of open) if (!shown.has(JSON.stringify(f)) || !t.needsOwner.includes(f.reason)) this.mark(t, f.reason, at);
   }
 
   /** The turns of one claim or offer, in the order they were recorded. */
@@ -1605,7 +1620,7 @@ export class TeamWork {
         if (row.agent && !live && w.phase === "owner" && t.approved) can.push("offer-again");
         can.push("name-reviewer", ...(stop === "needs-role" ? ["give-role"] : []));
       }
-      if (needsOwner.length && !teamOff) can.push("clear-mark");
+      if (!teamOff && needsOwner.some((r) => CLEARABLE_REASONS.includes(r))) can.push("clear-mark");
       const completedBy = task.status !== "done" ? null : completion?.byRule ? "rule" : "owner";
       return [
         {

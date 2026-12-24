@@ -2611,12 +2611,12 @@ export class WorkClaims {
     });
   }
 
-  /** The owner clears what marked a run's task as needing them, as the page showed it (`mark`). A review may complete it again. */
-  clearMark(task: unknown, mark: unknown): { task: string } {
+  /** The owner clears one reason a run's task needs them for, as the page showed it (`mark`). With none left a review may complete it again. */
+  clearMark(task: unknown, mark: unknown, reason: unknown): { task: string } {
     const at = this.clock();
     const cleared = this.tx(() => {
       this.settleDue(at);
-      return this.team.clearMark(task, mark, at);
+      return this.team.clearMark(task, mark, reason, at);
     });
     this.soon("completions");
     return cleared;

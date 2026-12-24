@@ -411,7 +411,7 @@ test("a sensitive change or a deletion in the folder outside every turn is the o
       assert.deepEqual(named(s), [["sensitive-change", "files", null, `${{ "src/billing.ts": "A", "old-3.txt": "D", ".env.local": "M" }[path]} ${path}`]], at);
       // What the owner accepts is accepted, and a later change is another thing to accept.
       if (path === ".env.local") s.write(path, "once more\n");
-      s.parts.workClaims.clearMark(s.view().task, s.view().mark);
+      s.parts.workClaims.clearMark(s.view().task, s.view().mark, "sensitive-change");
       await s.settled();
       s.parts.workClaims.sweep();
       await s.settled();
