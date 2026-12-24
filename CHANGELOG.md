@@ -39,7 +39,8 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   made it, unless a turn assessed for another of the run's tasks did. Its folder is the whole checkout its sessions
   work in, wherever in it they started, and each path is judged from the repository's root. The last look at each folder is kept, so a
   restart costs the owner nothing. A folder is also looked at right before a task is offered there, whatever made the
-  task ready, so earlier changes don't count against it; while no look can be made the task isn't offered, and after
+  task ready, so earlier changes don't count against it, also not those made while the task it waited for was being
+  completed; while no look can be made the task isn't offered, no earlier look is used instead, and after
   10 minutes the owner is shown it. What any look sees during a turn counts, also when it is put back before the turn
   ends, and so does the folder a session's client has it in before its log says so. Every folder a session was seen in
   since the offer stays the task's: each later look covers all of them, wherever the session is by then. After the look
