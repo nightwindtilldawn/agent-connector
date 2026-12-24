@@ -355,6 +355,8 @@ export async function follow(path: Path, rule: keyof typeof RULES, between?: Bet
       assert.deepEqual([went(WORKER), rule === "the session itself" ? 0 : went(WORKER2)], [1, 0], `${path.what}: its wake-up goes first`);
     }
     let asked = 0;
+    /** Once its turn is over: how often it had been woken by then. Woken again, it begins a new hold, and the other's try is stopped at the last look. */
+    let wokenBy = Number.POSITIVE_INFINITY;
     /** After the engine's next pass: whether what waits for the first session still does. */
     const holds = async () => {
       s.pass(1000);
@@ -369,7 +371,7 @@ export async function follow(path: Path, rule: keyof typeof RULES, between?: Bet
       if (rule === "the session itself") return went(WORKER) === 1;
       const waiting = s.teamWakes.list().find((w) => w.recipient === WORKER2 && w.state === "waiting");
       assert.equal(went(WORKER2), waiting ? 0 : 1);
-      if (waiting) assert.deepEqual([waiting.hold, waiting.heldBy], [hold, heldBy], "it says what it waits for");
+      if (waiting && went(WORKER) <= wokenBy) assert.deepEqual([waiting.hold, waiting.heldBy], [hold, heldBy], "it says what it waits for");
       return waiting !== undefined;
     };
     for (const [i, [what, wake, does]] of [...path.held, path.over].entries()) {
@@ -382,8 +384,8 @@ export async function follow(path: Path, rule: keyof typeof RULES, between?: Bet
         const itself = rule === "the session itself";
         // Its own next wake-up also has a minute to wait after a turn. With the clock set back, what can't be told holds
         // for half an hour after the last sign of life. (Then what it left undone may wake it first, which is a new hold.)
-        const before = went(WORKER);
-        const released = async () => !(await holds()) || (!itself && went(WORKER) > before);
+        wokenBy = went(WORKER);
+        const released = async () => !(await holds()) || (!itself && went(WORKER) > wokenBy);
         let free = itself && path.waits === true;
         for (let n = 0; n < 9 && !free; n++) {
           free = await released();
@@ -391,7 +393,9 @@ export async function follow(path: Path, rule: keyof typeof RULES, between?: Bet
         }
         assert.ok(free, `${at()}: ${JSON.stringify(s.teamWakes.list().map((w) => [w.recipient, w.state, w.hold]))}`);
       } else assert.equal(await holds(), false, at());
-      const [mine] = s.teamWakes.list().filter((w) => w.recipient === WORKER && w.messageId && s.dispatched.slice(from).some((d) => d.text.includes(w.id)));
+      // The wake-up this path is about. One that got nowhere in half an hour is asked for once more, by another.
+      const first = s.dispatched.slice(from).find((d) => d.to === WORKER);
+      const mine = s.teamWakes.list().find((w) => w.recipient === WORKER && w.messageId && first?.text.includes(w.id));
       if (!back && (rule !== "the session itself" || !last)) assert.equal(wake && mine?.state, wake, at());
       if (!last && (await comes(i))) assert.equal(await holds(), true, at());
     }
