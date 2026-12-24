@@ -71,6 +71,21 @@ test("a weekly limit of a Claude family this code doesn't know is shown by the n
   assert.deepEqual(scoped({ id: "claude-nova-6" }), [["weekly-claude-nova-6", "Weekly · Claude-nova-6", 40]]);
   // A new model of a known family needs only the family's name, in either field.
   assert.deepEqual(scoped({ id: "claude-opus-9-1-20280101" }), [["weekly-opus", "Weekly · Opus", 40]]);
+  // An id that repeats another's words is shown beside it, never in its place.
+  const shared = [
+    { kind: "weekly_scoped", scope: { model: { id: "nova" } }, percent: 1 },
+    { kind: "weekly_scoped", scope: { model: { display_name: "Nova" } }, percent: 100 },
+  ];
+  for (const limits of [shared, shared.toReversed()])
+    assert.deepEqual(
+      claudeWindows({ seven_day: RATE_LIMITS.seven_day, limits })!
+        .slice(1)
+        .map((w) => [w.id, w.name, w.usedPercent]),
+      [
+        ["weekly-nova", "Weekly · Nova", 100],
+        ["weekly-nova (2)", "Weekly · Nova (2)", 1],
+      ],
+    );
   // Neither name nor id: there is nothing to call it.
   for (const model of [{}, { id: "" }, { display_name: "", id: "claude-nova-6" }, null, undefined]) assert.deepEqual(scoped(model), []);
   // An unknown seven_day_ key is not read: nothing says it is a model family's.
