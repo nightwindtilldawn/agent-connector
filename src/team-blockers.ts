@@ -273,6 +273,21 @@ export function blockerOf(db: Db, t: Task): Blocker | null {
 }
 
 /**
+ * Whether the leader's answer to a task's blocker is written and waits for the worker's turn to end, or for its
+ * get_replies. It hasn't reached the worker, so the blocker isn't answered yet. But it comes by itself: until then
+ * neither the leader nor the owner has anything to do.
+ */
+export const answerWaits = (db: Db, task: string): boolean =>
+  db
+    .prepare(
+      `SELECT 1 FROM team_blockers b JOIN team_runs r ON r.id = b.run JOIN work_designations d ON d.id = r.leader AND d.state = 'live'
+         JOIN agent_messages m ON m.state = 'retrievable' AND m.created_at >= b.at
+          AND m.to_agent || ':' || m.to_session = b.session AND m.from_agent || ':' || m.from_session = d.session
+        WHERE b.task = ? AND b.state = 'current'`,
+    )
+    .get(task) !== undefined;
+
+/**
  * The latest blocker of a claim somebody acted on: the event that recorded the report, a name for what was done about
  * it, and when that reached the session, where it was a message, which begins a turn of its own.
  */

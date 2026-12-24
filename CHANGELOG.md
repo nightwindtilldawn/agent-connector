@@ -174,6 +174,19 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   owner. Now half an hour without a sign of the session counts as the end of its turn: it is asked once more, and
   after that the owner is shown the task. The same goes for a plan the leader owes, a review, a blocker the leader
   was told of, and agents whose logs don't mark turns.
+- **Team: a folder is held until the turn that was woken is over.** A wake-up can wait between the decision to send it
+  and its handoff. A short turn of the session's own in that time counted as the one the wake-up starts, so another
+  session could be woken in the same folder while the first one worked. Now only a turn that began after the handoff
+  counts, for wake-ups and for messages alike. A session at work of which no folder is known holds every folder, for 30
+  minutes at most, and the wait names it.
+- **Team: what nobody was told of is told.** A leader now hears of a stalled task also when the task was edited meanwhile,
+  or when the session that stalled led the run at the time. A blocker that went with an uncertain wake-up is told again
+  when it comes back after the owner dismissed that wake-up. No wake-up goes beside a leader's answer to a blocked
+  worker, whichever came first, the blocker or the change request, and also when the answer waited for the worker's turn
+  to end. A session whose client has it in a turn isn't listed as stalled while it works.
+- **Team: a waiting wake-up says what holds it.** The hold is the first in the documented order also when nothing in the
+  wake-up can be done yet, a busy folder names its session for every client, and a clock that was set back delays a
+  wake-up by a minute, not by as much as it was set back.
 - **CI runs the tests in four parts at once.** Team's rehearsal and folder tests run whole engines on real Git folders,
   and one runner needed more than 45 minutes for all the tests. The job `check` is green only when lint, types, the page's
   build and every part passed. `npm run check` is unchanged.

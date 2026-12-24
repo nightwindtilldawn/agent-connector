@@ -94,6 +94,35 @@ const uncertain: Does = (s) => {
 };
 const dismiss = (s: Setup) => s.teamWakes.dismiss(s.teamWakes.list().find((w) => w.recipient === WORKER)!.id);
 
+/**
+ * While what goes to it is proved, which is after its turn was reserved and before it leaves, a short turn of its own
+ * comes and goes, and its log tells of it at once. That isn't the turn it is charged for.
+ */
+const between =
+  (due: Does): Does =>
+  (s) => {
+    s.during.proof = async () => {
+      if (!due(s)) return;
+      s.during.proof = undefined;
+      s.pass(1000);
+      s.marks(WORKER, "start");
+      s.pass(1000);
+      s.marks(WORKER, "end");
+      await s.readLogs();
+      s.pass(1000);
+    };
+  };
+const itsWakeGoes: Does = (s) => s.teamWakes.list().some((w) => w.recipient === WORKER && w.state === "sending");
+/** It moves to another folder before its log says that the turn began: what holds the first one is what a run was charged for. */
+const movesOn: Step = [
+  "it moves to another folder",
+  "answered",
+  (s) => {
+    mkdirSync(join(s.folder, "further"), { recursive: true });
+    return s.moves(WORKER, join(s.folder, "further"));
+  },
+];
+
 /** When a turn of its own began and ended that its log tells of later. */
 const own = { began: 0, ended: 0 };
 
@@ -277,6 +306,51 @@ export const PATHS: Path[] = [
       starts(),
     ],
     over: ends(),
+  },
+  {
+    what: "a turn of its own came and went between the reservation and the handoff",
+    given: between(itsWakeGoes),
+    held: [sent, takes, reads, starts()],
+    over: ends(),
+  },
+  {
+    what: "a turn of its own came and went between the reservation and the handoff, and it moves on before its log tells of the wake-up's",
+    given: between(itsWakeGoes),
+    held: [sent, takes, reads, movesOn, starts()],
+    over: ends(),
+  },
+  {
+    what: "a turn of its own came and went between the reservation and the handoff, and its log never tells of the wake-up's",
+    given: between(itsWakeGoes),
+    held: [sent, takes, reads],
+    over: idle("answered"),
+  },
+  {
+    what: "a turn of its own came and went between the reservation and the handoff of another session's message, and it moves on",
+    unwoken: true,
+    given: async (s) => {
+      between(() => true)(s);
+      await s.say(LEAD, WORKER);
+      assert.equal(s.during.proof, undefined, "the delivery was being proved");
+      s.takes(WORKER);
+      await s.read(WORKER);
+      await movesOn[2](s);
+    },
+    held: [["it has read its tasks", null, () => {}], starts(null)],
+    over: ends(null),
+  },
+  {
+    what: "nobody knows which folder it works in, and the owner wrote to it",
+    unwoken: true,
+    placedAfter: 1,
+    given: async (s) => {
+      s.unplaces(WORKER);
+      await s.say("owner", WORKER);
+      s.takes(WORKER);
+      await s.read(WORKER);
+    },
+    held: [["it has read its tasks", null, () => {}], starts(null)],
+    over: ends(null),
   },
   // What starts its turn isn't a wake-up: the owner's message, or another session's.
   ...(["owner", LEAD] as const).map(

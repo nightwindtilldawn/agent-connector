@@ -1907,11 +1907,13 @@ test("upgrading a ledger keeps every offer and claim as it was, with each index 
   const schema = new Map(objects(db).map((o) => [`${o.type} ${o.name}`, o.sql]));
   for (const o of schemaBefore) {
     if (o.name === "work_offers" || o.name === "work_claims") continue;
-    // Milestone 6 adds the folder a turn began in, and nothing else to a table that was there.
-    const was =
-      o.name === "turn_records"
-        ? o.sql.replace("late INTEGER NOT NULL DEFAULT 0 CHECK (late IN (0, 1)),", "late INTEGER NOT NULL DEFAULT 0 CHECK (late IN (0, 1)), folder TEXT,")
-        : o.sql;
+    // Milestone 6 adds the folder a turn began in and when what a run was charged for left, and nothing else to a table that was there.
+    const added: Record<string, [string, string]> = {
+      "table turn_records": ["late INTEGER NOT NULL DEFAULT 0 CHECK (late IN (0, 1)),", "late INTEGER NOT NULL DEFAULT 0 CHECK (late IN (0, 1)), folder TEXT,"],
+      "table team_turns": ["settled_at INTEGER,", "settled_at INTEGER, handed_at INTEGER,"],
+    };
+    const more = added[`${o.type} ${o.name}`];
+    const was = more ? o.sql.replace(...more) : o.sql;
     assert.equal(schema.get(`${o.type} ${o.name}`), was, `${o.name} is exactly as it was`);
   }
   assert.match(schema.get("table work_offers")!, /maker IN \('owner', 'designated', 'plan'\)/);

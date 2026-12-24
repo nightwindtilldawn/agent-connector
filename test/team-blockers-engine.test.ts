@@ -4,6 +4,7 @@
 // generated runs, in which blocked reports and answers that change nothing use a small number of turns.
 import assert from "node:assert/strict";
 import { mkdirSync, renameSync } from "node:fs";
+import { join } from "node:path";
 import { mock, test } from "node:test";
 import { WorkspaceSnapshots } from "../src/workspace-snapshots.ts";
 import { engine, LEAD, OTHER, REVIEWER, REVIEWER2, type Setup, task, TEAM_LEADER, type Turn, WORKER, WORKER2 } from "./team-engine.ts";
@@ -1249,3 +1250,104 @@ test("in generated runs, with any mix of blocked reports and answers that change
   }
   if (process.env.TEAM_HISTORIES) console.log(used.sort((a, b) => a - b).join(" "));
 });
+
+// ---- what goes beside an answer, and what nobody was told of ----
+
+const went = (s: Setup, session: string) => s.dispatched.filter((d) => d.to === session && d.text.includes("Agent Connector team wake-up")).length;
+
+// docs/team.md, "A blocked worker": "A message starts a turn of its own, so the wake-up that follows one goes a minute
+// later at the earliest, and only if the work is still to be done."
+for (const first of ["the verdict", "the blocked report"] as const)
+  test(`a leader's answer to a blocked worker is followed by a wake-up a minute later at the earliest: ${first} came first`, () =>
+    within(async (s) => {
+      const { ids } = await s.planned([task("one")]);
+      await s.quiet();
+      const claim = await s.accept(ids.one!);
+      const blocked = () => s.call(WORKER, "report_progress", { claim, progress: "blocked", blocker: KEY });
+      const review = await s.take(await s.complete(ids.one!, claim));
+      if (first === "the blocked report") await blocked();
+      await s.askForChanges(review);
+      if (first === "the verdict") await blocked();
+      await s.quiet();
+      const before = went(s, WORKER);
+      await s.turn(LEAD, (session) => s.say(session, WORKER, "Go on without it."));
+      const answered = Date.now();
+      await s.timers();
+      await s.timers();
+      assert.ok(Date.now() - answered < 60_000);
+      assert.equal(went(s, WORKER) - before, 0, "a wake-up went beside the message, which begins a turn by itself");
+    }));
+
+// The same sentence. A reply that waits until its recipient's turn is over starts a turn only when it is handed over.
+// Until then the blocker isn't answered, and it is nobody's to act on either: the answer comes by itself.
+for (const told of [false, true])
+  test(`a leader's reply that waits for the worker's turn to end is followed by a wake-up a minute after it was handed over${told ? ", and the owner isn't shown the blocker meanwhile" : ", and the leader isn't told of the blocker meanwhile"}`, () =>
+    within(async (s) => {
+      (s.integrations.get("test")!.tools as string[]).push("get_replies");
+      const { run, ids } = await s.planned([task("one")]);
+      await s.quiet();
+      await s.begin(WORKER);
+      const claim = await s.accept(ids.one!);
+      s.projects.approvePair(WORKER, LEAD);
+      const asked: any = await s.call(WORKER, "send_message", { to: LEAD, text: "Which key?", reply_delivery: "pull" });
+      await s.call(WORKER, "report_progress", { claim, progress: "blocked", blocker: KEY });
+      if (told) {
+        // The worker is in its turn, so its leader is woken only in another folder.
+        mkdirSync(join(s.folder, "lead"), { recursive: true });
+        await s.moves(LEAD, join(s.folder, "lead"));
+        s.pass(61_000);
+        await s.timers();
+        assert.deepEqual(sent(s, LEAD).at(-1), ["task-blocked"]);
+      }
+      const heard = went(s, LEAD);
+      await s.turn(LEAD, async (session) => {
+        s.messenger.follow();
+        const reply = await s.call(session, "send_message", { to: WORKER, text: "Go on without it.", reply_to: asked.id });
+        assert.equal(reply.state, "retrievable", JSON.stringify(reply));
+      });
+      // The worker is still in its turn for two minutes more.
+      for (let i = 0; i < 8; i++) {
+        s.pass(15_000);
+        await s.timers();
+        await s.messenger.followPulls();
+        assert.deepEqual([listed(s, run)[0]![1], went(s, LEAD) - heard], [null, 0]);
+      }
+      const replies = () => s.dispatched.filter((d) => d.to === WORKER && d.text.includes("Go on without it.")).length;
+      const before = went(s, WORKER);
+      assert.equal(replies(), 0, "the reply waits for the turn to end");
+      await s.end(WORKER);
+      await s.messenger.followPulls();
+      assert.equal(replies(), 1, "now it is handed over, and begins a turn");
+      const handed = Date.now();
+      await s.timers();
+      await s.timers();
+      assert.ok(Date.now() - handed < 60_000);
+      assert.equal(went(s, WORKER) - before, 0, "a wake-up went beside it");
+    }));
+
+// docs/team.md, "Causes": `task-blocked` is raised when "a holder reports a blocker the leader hasn't been told of",
+// and "A blocked worker": only a wake-up that arrived, or a read that shows it, told the leader.
+test("a blocker that went with a wake-up nobody can tell of, dismissed while the worker went on, is told when it comes back", () =>
+  within(async (s) => {
+    const { run, ids } = await s.planned([task("one")]);
+    await s.quiet();
+    const claim = await s.accept(ids.one!);
+    s.answers.set(LEAD, "uncertain");
+    await s.call(WORKER, "report_progress", { claim, progress: "blocked", blocker: KEY });
+    s.pass(61_000);
+    await s.timers();
+    const [wake] = s.teamWakes.list().filter((w) => w.recipient === LEAD && w.state === "uncertain");
+    assert.ok(wake, JSON.stringify(s.teamWakes.list()));
+    await s.call(WORKER, "report_progress", { claim, progress: "in_progress" });
+    s.teamWakes.dismiss(wake.id);
+    s.waiting.splice(0);
+    s.answers.delete(LEAD);
+    await s.call(WORKER, "report_progress", { claim, progress: "blocked", blocker: KEY });
+    assert.equal(s.db.prepare("SELECT count(*) AS n FROM team_blockers_tellings").get()!.n, 0, "nobody told the leader so far");
+    const before = went(s, LEAD);
+    for (let i = 0; i < 5; i++) {
+      s.pass(61_000);
+      await s.timers();
+    }
+    assert.equal(went(s, LEAD) - before, 1, `listed as ${JSON.stringify(s.workClaims.runTasks(run)[0]!.listed)}; ${JSON.stringify(s.causes("task-blocked"))}`);
+  }));

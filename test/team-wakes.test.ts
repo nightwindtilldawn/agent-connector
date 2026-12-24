@@ -1089,7 +1089,9 @@ test("the limit on working sessions holds across one pass: a wake-up already all
     s.beta.sessions[name] = own(name);
     s.wakes.arise(offer(`for-${name}`), `beta:${name}`, run.id);
   }
-  const begin = (session: string) => s.db.prepare("INSERT INTO turn_records(session, started_at) VALUES (?, ?)").run(session, ++s.time.now);
+  // Each in a folder of its own.
+  const begin = (session: string) =>
+    s.db.prepare("INSERT INTO turn_records(session, started_at, folder) VALUES (?, ?, ?)").run(session, ++s.time.now, own(session.split(":")[1]!));
   const end = (session: string) =>
     s.db
       .prepare("UPDATE turn_records SET ended_at = ?, ended = 'finished', closed_by = 'log' WHERE session = ? AND ended_at IS NULL")
@@ -1134,8 +1136,8 @@ test("with three sessions working and a limit of four, one pass sends exactly on
   const s = setup();
   const { run } = await s.settled();
   s.readings.workingSessions = null;
-  for (const session of ["codex:x", "codex:y", "codex:z"])
-    s.db.prepare("INSERT INTO turn_records(session, started_at) VALUES (?, ?)").run(session, ++s.time.now);
+  for (const name of ["x", "y", "z"])
+    s.db.prepare("INSERT INTO turn_records(session, started_at, folder) VALUES (?, ?, ?)").run(`codex:${name}`, ++s.time.now, own(name));
   for (const name of ["b2", "b3", "b4", "b5", "b6"]) {
     s.beta.sessions[name] = own(name);
     s.wakes.arise(offer(`for-${name}`), `beta:${name}`, run.id);
@@ -1233,11 +1235,14 @@ test("a reason nobody decides never sends: its cause waits, and the causes besid
   s.wakes.arise({ reason: "review-ready", subject: "p1" }, "alpha:a1", run.id);
   await s.tick();
   await s.tick();
-  // The review request went by itself. The undecided cause is still waiting, behind it.
+  // The review request went by itself. The undecided cause is still waiting, behind it: that is the first hold there is.
   assert.deepEqual(s.of("alpha:a1").slice(1), [
     ["sent", null, "review-ready:p1"],
-    ["waiting", "not-permitted", "plan-decided:plan-1"],
+    ["waiting", "outstanding", "plan-decided:plan-1"],
   ]);
+  await s.read(A1);
+  await s.tick();
+  assert.deepEqual(s.of("alpha:a1").at(-1), ["waiting", "not-permitted", "plan-decided:plan-1"]);
   assert.deepEqual([s.alpha.dispatched.length, s.used(run.id)], [2, 2]);
 });
 
@@ -2651,10 +2656,17 @@ for (const { version } of TEAM_STEPS.steps) {
       db.prepare("INSERT INTO turn_records(session, started_at, turn_id) VALUES ('codex:x', 5, 't-2')").run();
       assert.equal(Number((db.prepare("SELECT COUNT(*) AS n FROM turn_records WHERE session = 'codex:x'").get() as { n: number }).n), 2);
       assert.equal(Number((db.prepare("SELECT paused FROM team_pause").get() as { paused: number }).paused), version >= 40 ? 1 : 0);
-      // And it works there: a run started after the upgrade asks its leader for a plan.
+      // And it works there: a run started after the upgrade asks its leader for a plan. The turn that was open has no
+      // folder, so until its session's client has been asked it may be in the leader's.
       db.exec("UPDATE team_pause SET paused = 0, at = 8");
       const s = setup({ db });
       const { run } = await s.started();
+      await s.tick();
+      assert.deepEqual(
+        s.wakes.list().map((w) => [w.recipient, w.hold, w.heldBy]),
+        [["alpha:a1", "folder-busy", "codex:x"]],
+      );
+      s.wakes.heard("codex:x", 5, "unknown");
       await s.tick();
       assert.deepEqual([s.of("alpha:a1"), s.used(run.id)], [[["sent", null, `plan-requested:${run.id}`]], 1]);
     } finally {
@@ -2663,7 +2675,7 @@ for (const { version } of TEAM_STEPS.steps) {
   });
 }
 
-test("milestone 6's own migration only adds: its tables, triggers on a run's and the messages' tables that write only them, and the folder of a turn", () => {
+test("milestone 6's own migration only adds: its tables, triggers on a run's and the messages' tables that write only them, the folder of a turn, and when the message a run was charged for left", () => {
   const db = ledgerAt(join(mkdtempSync(join(root, "adds-")), "ledger.db"), WAKES.version - 1);
   const had = schemaOf(db);
   assert.deepEqual(migrate(db), [WAKES.version]);
@@ -2671,21 +2683,17 @@ test("milestone 6's own migration only adds: its tables, triggers on a run's and
   db.close();
   const added = now.filter((o) => !had.some((h) => h.type === o.type && h.name === o.name));
   const kept = now.filter((o) => !added.includes(o));
+  const columns: Record<string, [now: string, before: string]> = {
+    turn_records: ["late INTEGER NOT NULL DEFAULT 0 CHECK (late IN (0, 1)), folder TEXT,", "late INTEGER NOT NULL DEFAULT 0 CHECK (late IN (0, 1)),"],
+    team_turns: ["reserved_at INTEGER NOT NULL, settled_at INTEGER, handed_at INTEGER,", "reserved_at INTEGER NOT NULL, settled_at INTEGER,"],
+  };
+  const without = (o: SchemaObject) => (o.type === "table" && columns[o.name] ? { ...o, sql: String(o.sql).replace(...columns[o.name]!) } : o);
+  assert.deepEqual(kept.map(without), had);
   assert.deepEqual(
-    kept.map((o) =>
-      o.name === "turn_records"
-        ? {
-            ...o,
-            sql: String(o.sql).replace(
-              "late INTEGER NOT NULL DEFAULT 0 CHECK (late IN (0, 1)), folder TEXT,",
-              "late INTEGER NOT NULL DEFAULT 0 CHECK (late IN (0, 1)),",
-            ),
-          }
-        : o,
-    ),
-    had,
+    kept.filter((o) => without(o).sql !== o.sql).map((o) => o.name),
+    ["team_turns", "turn_records"],
+    "the one column on each of two tables of an earlier version",
   );
-  assert.notDeepEqual(kept, had, "the one column on a table of an earlier version");
   assert.ok(added.length > 0 && added.every((o) => /^team_(wake|stalls|blockers)/.test(o.name)));
   const elsewhere = added.filter((o) => o.type === "trigger" && !/^team_(wake|stalls|blockers)/.test(o.tbl_name));
   for (const o of elsewhere)
@@ -2766,9 +2774,58 @@ test("an open turn has the folder it began in as well as the one its session is 
   s.db.prepare("INSERT INTO turn_records(session, started_at) VALUES ('alpha:a2', ?)").run(s.time.now + 1);
   assert.deepEqual(await held(), ["waiting", "folder-busy", "alpha:a2"], "a turn whose folder isn't known");
   s.db.prepare("UPDATE turn_records SET ended_at = started_at, ended = 'unknown', closed_by = 'evidence' WHERE ended_at IS NULL").run();
-  // Of a session no folder was ever known for, nothing is said. It would hold every wake-up there is.
+  // Nor can one of a session no folder was ever known for: it is at work, and where nobody knows (ADR 0007, "If where
+  // it began isn't known, it counts as being there").
   s.db.prepare("INSERT INTO turn_records(session, started_at) VALUES ('beta:unknown', ?)").run(s.time.now + 2);
+  assert.deepEqual(await held(), ["waiting", "folder-busy", "beta:unknown"]);
+  // It holds that by its turn. A session that nothing shows at work holds nothing, whatever is known of it.
+  s.db.prepare("UPDATE turn_records SET ended_at = started_at, ended = 'unknown', closed_by = 'evidence' WHERE ended_at IS NULL").run();
   assert.deepEqual(await held(), ["sent", null, null]);
+});
+
+test("a wake-up that waited twenty minutes for its handoff counts from when it left: what it was sent for, and the half hour it holds the folder for", async () => {
+  const s = setup();
+  const { run } = await s.settled();
+  works(s, { "alpha:a2": P1, "beta:b2": P1 });
+  const reserved = s.time.now;
+  duringHandoff(s.alpha, () => {
+    s.time.now += 20 * 60_000;
+  });
+  s.alpha.state.next = "uncertain";
+  s.wakes.arise(offer("o1"), "alpha:a2", run.id);
+  await s.tick();
+  const left = s.time.now;
+  assert.ok(left - reserved >= 20 * 60_000);
+  assert.equal(s.of("alpha:a2")[0]![0], "uncertain");
+  const { at } = s.wakes.told({ reason: "task-offered", record: "o1" }, "alpha:a2", run.id)!;
+  assert.ok(left - at < 1000, `told ${left - at} ms before it left`);
+  s.wakes.arise(offer("o2"), "beta:b2", run.id);
+  s.time.now += 20 * 60_000;
+  await s.tick();
+  assert.deepEqual(s.of("beta:b2"), [["waiting", "folder-busy", "task-offered:o2"]]);
+  s.time.now += 10 * 60_000;
+  await s.tick();
+  assert.deepEqual(s.of("beta:b2"), [["sent", null, "task-offered:o2"]]);
+});
+
+test("a turn at work of which no folder is known holds a wake-up for half an hour at most, like any other", async () => {
+  const s = setup();
+  const { run } = await s.settled();
+  works(s, { "beta:b2": P1 });
+  s.db.prepare("INSERT INTO turn_records(session, started_at) VALUES ('beta:unknown', ?)").run(s.time.now);
+  s.wakes.arise(offer("o1"), "beta:b2", run.id);
+  await s.tick();
+  assert.deepEqual([s.of("beta:b2"), s.wakes.list()[0]!.heldBy], [[["waiting", "folder-busy", "task-offered:o1"]], "beta:unknown"]);
+  for (const [ms, sent] of [
+    [FOLDER_BUSY_MS - 1000, 0],
+    [1000, 1],
+  ] as const) {
+    s.time.now += ms;
+    // Its client says all the time that it is in that turn.
+    saysBusy(s, "beta:unknown");
+    await s.tick();
+    assert.equal(s.beta.dispatched.length, sent);
+  }
 });
 
 test("another session's turn in the folder holds a wake-up for half an hour at most, from when nothing else did", async () => {
@@ -3258,7 +3315,8 @@ test("an engine that starts takes an open turn for work until it has asked its c
   s.readings.workingSessions = null;
   const names = ["codex:x1", "codex:x2", "codex:x3", "codex:x4"];
   const began = s.time.now - SIGN_OF_LIFE_MS * 3;
-  for (const session of names) s.db.prepare("INSERT INTO turn_records(session, started_at) VALUES (?, ?)").run(session, began);
+  for (const session of names)
+    s.db.prepare("INSERT INTO turn_records(session, started_at, folder) VALUES (?, ?, ?)").run(session, began, own(session.split(":")[1]!));
   s.wakes.arise(offer("o1"), "beta:b2", run.id);
   await s.tick();
   assert.deepEqual(s.of("beta:b2"), [["waiting", "sessions-working", "task-offered:o1"]]);

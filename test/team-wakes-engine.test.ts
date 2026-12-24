@@ -9,7 +9,7 @@ import { WAKE_REASONS, type WakeReason } from "../src/api-types.ts";
 import { LEADER_REASONS, wakeText } from "../src/team-wakes.ts";
 import type { TurnEvidence } from "../src/turn-records.ts";
 import { teamShows } from "../src/team-work.ts";
-import { engine, LEAD, OTHER, REVIEWER, REVIEWER2, type Setup, WORKER } from "./team-engine.ts";
+import { engine, LEAD, OTHER, REVIEWER, REVIEWER2, type Setup, task, WORKER, WORKER2 } from "./team-engine.ts";
 
 interface Scenario {
   what: string;
@@ -533,3 +533,74 @@ test("another session's turn that has no recorded end holds a wake-up in its fol
     await s.close();
   }
 });
+
+// ---- what a waiting wake-up says of itself ----
+
+async function within(run: (s: Setup) => Promise<void>) {
+  const s = await engine();
+  try {
+    await run(s);
+  } finally {
+    await s.close();
+  }
+}
+const went = (s: Setup, session: string) => s.dispatched.filter((d) => d.to === session && d.text.includes("Agent Connector team wake-up")).length;
+const waitingFor = (s: Setup, session: string) => s.teamWakes.list().find((w) => w.recipient === session && w.state === "waiting");
+
+// docs/team.md, "Before the decision": "`folder-busy` ... `heldBy` names that session."
+test("a wake-up held for a busy folder names the session that holds it, where only the client's listing says which folder that is", () =>
+  within(async (s) => {
+    const sub = join(s.folder, "sub");
+    const { ids } = await s.planned([task("zero", { agent: OTHER }), task("one", { dependencies: ["zero"] })]);
+    let proposal = "";
+    await s.turn(OTHER, async (session) => {
+      proposal = await s.complete(ids.zero!, await s.accept(ids.zero!, session), session);
+    });
+    await s.quiet();
+    s.opens(WORKER, sub);
+    delete (s.integrations.get("test")!.sessions as { folderNow?: unknown }).folderNow;
+    await s.moves(WORKER2, sub);
+    await s.begin(WORKER2);
+    s.workClaims.decideProposal(proposal, true);
+    await s.workClaims.teamSettled();
+    s.pass(61_000);
+    await s.timers();
+    // The leader's own turn, which hears that the first task is done, comes and goes: nobody else is at work.
+    while (s.waiting.length) await s.turn(s.waiting[0]!.to, s.read);
+    await s.timers();
+    assert.deepEqual(s.waiting, []);
+    const wake = waitingFor(s, WORKER);
+    assert.deepEqual([wake?.hold, wake?.heldBy], ["folder-busy", WORKER2]);
+  }));
+
+// docs/team.md, "Before the decision": "The holds are checked in this order, and the first that applies is recorded."
+test("a wake-up of a paused run says that it is paused, also when nothing in it can be done at this moment", () =>
+  within(async (s) => {
+    const { run, ids } = await s.planned([task("one"), task("two")]);
+    await s.accept(ids.one!);
+    s.workClaims.setSettings(s.project, { mode: "ask", team: "ask", limits: { claimsPerSession: 1 } });
+    s.teamRuns.pause(run);
+    s.pass(61_000);
+    await s.timers();
+    const wake = waitingFor(s, WORKER);
+    assert.deepEqual([wake?.causes.map((c) => c.task), wake?.hold], [[ids.two], "paused"]);
+  }));
+
+// docs/team.md, "States and holds": "grouping: ... the leader's gathered events under 60 seconds old", and "Known
+// limits, when the computer's clock is set back", which doesn't name this.
+test("the leader is told of a blocker a minute after it was reported, also when the clock was set back by two hours in that minute", () =>
+  within(async (s) => {
+    const { ids } = await s.planned([task("one")]);
+    await s.quiet();
+    const claim = await s.accept(ids.one!);
+    await s.call(WORKER, "report_progress", { claim, progress: "blocked", blocker: "Waiting for a key only the owner has." });
+    const before = went(s, LEAD);
+    s.setBack(2 * 60 * 60_000);
+    let minutes = 0;
+    while (went(s, LEAD) === before && minutes < 180) {
+      s.pass(60_000);
+      minutes++;
+      await s.timers();
+    }
+    assert.ok(minutes <= 35, `it was held for ${minutes} minutes`);
+  }));

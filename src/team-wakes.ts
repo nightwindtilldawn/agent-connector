@@ -166,6 +166,7 @@ interface WakeRow {
   causes: string | null;
   created_at: number;
   sent_at: number | null;
+  handed_at: number | null;
   settled_at: number | null;
   dismissed_at: number | null;
   folder_since: number | null;
@@ -297,6 +298,8 @@ export class TeamWakes {
   private readonly hadTurn = new Map<string, number>();
   /** When a turn in the folder first was all that held a wake-up, by the clock nobody sets (folderHolds). */
   private readonly heldFrom = new Map<string, number>();
+  /** The folder each recipient's client listed it in when it was last decided for: what names the session that holds it. */
+  private readonly listed = new Map<string, string | null>();
   /** The two clocks at the last pass (turned). */
   private clockAt: { at: number; ticks: number } | null = null;
   /** Where the clock stood when it was last found set back, and up to where a time may be from before that. */
@@ -462,10 +465,12 @@ export class TeamWakes {
       }>
     ).map((a) => Number.parseInt(a.attempt.slice(act.length), 10));
     const out = row.state === "sent" && row.wake !== null && !!this.db.prepare(`SELECT 1 FROM team_wakes WHERE id = ? AND ${OUTSTANDING}`).get(row.wake);
+    // By a wake-up it was told when that left, not when its turn was reserved: a turn in between knew nothing of it.
+    const left = row.state === "sent" && row.wake !== null ? this.wakeRow(row.wake)?.handed_at : null;
     return {
       subject: row.subject,
       state: row.state === "waiting" || out ? "coming" : row.state === "dropped" ? "withdrawn" : "told",
-      at: Number(row.settled_at ?? row.at),
+      at: Number(left ?? row.settled_at ?? row.at),
       turn: turns.length ? Math.max(...turns) : null,
     };
   }
@@ -516,7 +521,7 @@ export class TeamWakes {
       causes,
       state: row.state,
       hold: row.hold,
-      heldBy: row.hold === "folder-busy" ? this.folderTaken(row.recipient, this.clock()) : null,
+      heldBy: row.hold === "folder-busy" ? this.folderTaken(row.recipient, this.clock(), this.listed.get(row.recipient) ?? null) : null,
       messageId: row.message,
       createdAt: Number(row.created_at),
       sentAt: row.sent_at === null ? null : Number(row.sent_at),
@@ -594,7 +599,12 @@ export class TeamWakes {
       if (row.state !== "uncertain" || row.dismissed_at !== null) throw new ClaimError("wake-not-uncertain", "Only an uncertain wake-up can be dismissed.");
       this.db.prepare("UPDATE team_wakes SET dismissed_at = ?, settled_at = ? WHERE id = ?").run(now, now, id);
       const run = this.deps.runs.run(row.run);
-      if (run && run.state !== "ended") this.again(id, (c) => this.asked(c, c.recipient ?? run.leaderSession ?? row.recipient, run) !== false);
+      if (run && run.state !== "ended") {
+        this.again(id, (c) => this.asked(c, c.recipient ?? run.leaderSession ?? row.recipient, run) !== false);
+        // The rest are over. Nobody was told of them for certain, so each waits again if it comes to stand again.
+        const over = this.db.prepare("SELECT * FROM team_wake_causes WHERE wake = ? AND state = 'sent'").all(id) as unknown as CauseRow[];
+        for (const cause of over) this.drop(cause, run, now);
+      }
       return this.view(this.wakeRow(id)!);
     });
     this.deps.onChange?.();
@@ -780,18 +790,17 @@ export class TeamWakes {
     if (!this.active()) return;
     this.turned(now);
     let changed = this.reconcile(now) > 0;
-    const limit = now - (this.deps.unansweredMs ?? UNANSWERED_MS);
-    // Nobody read its tasks in time, or the turn that took the message is over without it. That turn began after the
-    // wake-up left: where the clock was set back in between and that can't be told, only the time it has counts.
-    const over = `EXISTS (SELECT 1 FROM agent_messages m WHERE m.id = team_wakes.message AND m.state = 'observed')
-      AND EXISTS (SELECT 1 FROM turn_records t WHERE t.session = team_wakes.recipient AND t.started_at >= team_wakes.handed_at AND t.started_at > ?3 AND t.ended_at IS NOT NULL)
-      AND NOT EXISTS (SELECT 1 FROM turn_records t WHERE t.session = team_wakes.recipient AND t.ended_at IS NULL)`;
-    if (
-      this.db
-        .prepare(`UPDATE team_wakes SET state = 'unanswered', settled_at = ?1 WHERE state = 'sent' AND (sent_at <= ?2 OR (${over}))`)
-        .run(now, limit, this.untold).changes
-    )
-      changed = true;
+    // Nobody read its tasks in time, or the turn that took the message is over without it.
+    const sent = this.db
+      .prepare("SELECT w.*, m.state = 'observed' AS taken FROM team_wakes w LEFT JOIN agent_messages m ON m.id = w.message WHERE w.state = 'sent'")
+      .all() as unknown as Array<WakeRow & { sent_at: number; handed_at: number; taken: number | null }>;
+    const unanswered = this.db.prepare("UPDATE team_wakes SET state = 'unanswered', settled_at = ? WHERE id = ? AND state = 'sent'");
+    for (const w of sent)
+      if (
+        !this.recent(w.sent_at, now, this.deps.unansweredMs ?? UNANSWERED_MS) ||
+        (w.taken && !this.openTurns(now, w.recipient).length && this.turnOf(w.recipient, w.handed_at) === "over")
+      )
+        changed = unanswered.run(now, w.id).changes > 0 || changed;
     const maybe = this.unrecorded(now);
     // (One that is being handed over is asked about without itself, so nothing is forgotten meanwhile.)
     if (!this.inFlight.size) for (const about of this.word.keys()) if (!maybe.some((u) => u.about === about)) this.word.delete(about);
@@ -820,7 +829,7 @@ export class TeamWakes {
   private decide({ id, recipient, run, causes, client, folderNow, now }: Asked): Decision {
     if (!run || run.state === "ended") return "gone";
     const { send, kept } = this.standing(recipient, run, causes, now);
-    if (!send.length) return kept ? { hold: "not-permitted" } : "gone";
+    if (!send.length && !kept) return "gone";
     const to = endpointOf(recipient);
     const delivery = to ? this.deps.integrations.get(to.agent)?.delivery : undefined;
     const session = client?.session ?? null;
@@ -828,7 +837,13 @@ export class TeamWakes {
     const gathered = this.deps.limits?.().leaderDigestMs ?? TEAM_DEFAULTS.leaderDigestMs;
     const holds: Record<WakeHold, () => boolean> = {
       // Each cause has a time from which it can be sent. The first of them that comes takes the others along.
-      grouping: () => Math.min(...send.map((c) => Number(c.not_before ?? (GROUPED.includes(c.reason) ? Number(c.at) + gathered : 0)))) > now,
+      grouping: () =>
+        send.length > 0 &&
+        send.every((c) =>
+          c.not_before !== null
+            ? this.recent(Number(c.not_before) - TEAM_DEFAULTS.askAgainMs, now, TEAM_DEFAULTS.askAgainMs)
+            : GROUPED.includes(c.reason) && this.recent(Number(c.at), now, gathered),
+        ),
       outstanding: () => this.outstanding(recipient, id),
       paused: () => this.deps.runs.pausedAll().paused || run.state === "paused",
       "turn-limit": () => run.turnsUsed - this.ownTurn(id, run.id) >= run.turnLimit,
@@ -839,7 +854,11 @@ export class TeamWakes {
       "low-memory": () => this.resources(id, now) === "low-memory",
       billing: () => Boolean(delivery?.nativeBlocked),
       "not-permitted": () =>
-        !to || !delivery || !this.permitted(to, folderNow ? folderNow() : (session?.workspace ?? null), run) || this.retrying(recipient, run.id, now),
+        !send.length ||
+        !to ||
+        !delivery ||
+        !this.permitted(to, folderNow ? folderNow() : (session?.workspace ?? null), run) ||
+        this.retrying(recipient, run.id, now),
       "folder-busy": () => this.folderHolds(id, recipient, now, session?.workspace ?? null),
     };
     for (const hold of WAKE_HOLDS) {
@@ -959,9 +978,10 @@ export class TeamWakes {
 
   /**
    * Whether the session is in a turn, by its last turn record: open, and at work. Or it may be in one that no record
-   * tells of. `except`: its wake-up this is asked for, which is no turn yet.
+   * tells of. `except`: its wake-up this is asked for, which is no turn yet. What asks whether a silent session is
+   * done (src/team-owed.ts, src/team-work.ts) asks here too, so it isn't listed as done with what it is working on.
    */
-  private inTurn(recipient: string, now: number, except: string): boolean {
+  inTurn(recipient: string, now: number, except = ""): boolean {
     const turn = lastTurn(this.db, recipient);
     if (turn !== null && turn.endedAt === null && this.atWork(now).some((t) => t.session === recipient)) return true;
     return this.unrecorded(now, except).some((u) => u.session === recipient && !u.over);
@@ -1010,7 +1030,7 @@ export class TeamWakes {
     const wakes = new Map<string, Sent>();
     for (const w of this.db
       .prepare(
-        `SELECT w.recipient AS session, w.id, m.rowid AS seq, w.state, w.handed_at, coalesce(w.sent_at, w.sending_at) AS left, w.settled_at,
+        `SELECT w.recipient AS session, w.id, m.rowid AS seq, w.state, w.handed_at, coalesce(w.sent_at, w.handed_at) AS left, w.settled_at,
                 iif(m.state = 'observed', m.updated_at, NULL) AS taken, m.state = 'queued' AS queued
            FROM team_wakes w JOIN agent_messages m ON m.id = w.message
           WHERE w.id <> ? AND w.state <> 'refused' AND m.state <> 'failed' AND (w.dismissed_at IS NULL OR m.state = 'observed') ORDER BY m.rowid`,
@@ -1043,12 +1063,13 @@ export class TeamWakes {
         this.ended(session, "max(started_at, ended_at) >= ?", this.comparable(at));
       const done = this.finished.get(session) ?? { wake: null, read: "" };
       const reading = done.read !== read && !seen.every(recorded);
+      // One that still waits for its handoff started no turn yet, whatever the session does meanwhile.
       const coming =
         wake !== undefined &&
-        done.wake !== wake.id &&
-        !(open !== undefined && open.began >= this.comparable(wake.handed_at)) &&
-        !this.ended(session, "started_at >= ?", this.comparable(wake.handed_at)) &&
-        !(taken !== null && recorded(taken) && (!(answered || reading) || seen.every(recorded)));
+        (wake.state === "sending" ||
+          (done.wake !== wake.id &&
+            this.turnOf(session, wake.handed_at, open) === null &&
+            !(taken !== null && recorded(taken) && (!(answered || reading) || seen.every(recorded)))));
       if (open?.over !== null) this.finished.set(session, { wake: coming ? done.wake : (wake?.id ?? null), read: reading ? done.read : read });
       if (!coming && !reading) continue;
 
@@ -1063,6 +1084,20 @@ export class TeamWakes {
       out.push({ session, about, shown: Math.max(left, ...inTurn), over });
     }
     return out;
+  }
+
+  /**
+   * What the records say of the turn that took a message handed over at `handed`: null while none is recorded that
+   * began since, "over" once one has ended, before the session's open turn began, and "begun" otherwise. One that began
+   * while the message still waited, for billing or for the client, isn't the one it started, so the time a turn was
+   * reserved for it says nothing here. Where the clock was set back since and it can't be told, it is null, and only
+   * the time each of them has counts. The one place for this: what a run was charged for, what nobody answered and
+   * who may be at work without a record all ask it.
+   */
+  private turnOf(session: string, handed: number, open?: OpenTurn): "begun" | "over" | null {
+    const from = this.comparable(handed);
+    if (this.ended(session, "started_at >= ? AND ended_at <= ?", from, open?.began ?? Number.MAX_SAFE_INTEGER)) return "over";
+    return (open !== undefined && open.began >= from) || this.ended(session, "started_at >= ?", from) ? "begun" : null;
   }
 
   /** Whether a turn of the session that has ended is recorded, of which this holds. */
@@ -1146,9 +1181,9 @@ export class TeamWakes {
    * in which the message may have arrived: only one that is known not to have (`returned`) was charged for nothing.
    * They are the one its outstanding wake-up went for, and while it is in a turn, or may be in one that no record tells
    * of (`unrecorded`), each whose turn isn't over: not only the last, since that message may still be on its way.
-   * Neither its client nor its log may name a folder for it. Over is a turn that began since the charge and ended
-   * before the open one began, and the turn of a message its client had before a wake-up whose turn that client said
-   * was over (`hadTurn`), or of that wake-up itself. Where that can't be told, as when the clock was set back, the folder stays.
+   * Neither its client nor its log may name a folder for it. Over is a turn that began since that message was handed
+   * over and ended before the open one began (`turnOf`), and the turn of a message its client had before a wake-up
+   * whose turn that client said was over (`hadTurn`), or of that wake-up itself. Where that can't be told, as when the clock was set back, the folder stays.
    */
   private chargedFolders(session: string, unrecorded = false): string[] {
     const out = this.db
@@ -1160,13 +1195,12 @@ export class TeamWakes {
     if (open || unrecorded) {
       const charged = this.db
         .prepare(
-          `SELECT t.folder, t.reserved_at, m.rowid AS id, m.state IN ('queued', 'observed') AS had FROM agent_messages m JOIN team_turns t ON t.message = m.id AND t.state <> 'returned'
+          `SELECT t.folder, coalesce(t.handed_at, t.settled_at) AS handed, m.rowid AS id, m.state IN ('queued', 'observed') AS had FROM agent_messages m JOIN team_turns t ON t.message = m.id AND t.state <> 'returned'
             WHERE m.to_agent || ':' || m.to_session = ? AND m.state <> 'failed' ORDER BY m.rowid DESC`,
         )
-        .all(session) as Array<{ folder: string; reserved_at: number; id: number; had: number }>;
+        .all(session) as Array<{ folder: string; handed: number | null; id: number; had: number }>;
       const over = (c: (typeof charged)[number]) =>
-        (c.had && c.id <= (this.hadTurn.get(session) ?? 0)) ||
-        this.ended(session, "started_at >= ? AND ended_at <= ?", this.comparable(c.reserved_at), open?.began ?? Number.MAX_SAFE_INTEGER);
+        (c.had && c.id <= (this.hadTurn.get(session) ?? 0)) || (c.handed !== null && this.turnOf(session, c.handed, open) === "over");
       out.push(...charged.filter((c, i) => (unrecorded && i === 0) || !over(c)));
     }
     return out.map((r) => r.folder);
@@ -1176,9 +1210,10 @@ export class TeamWakes {
    * Another session that has its turn in the recipient's folder now, or may have one there that no record tells of, as
    * one that was sent a wake-up (unrecorded): two turns in one folder leave changes nobody can attribute. A turn of a session at work (atWork) has the folder it
    * began in, which is the one its changes are measured in until it ends (src/turn-changes.ts), and the ones its
-   * session may be in by now, where it writes. Where it began isn't always known, as for a turn read from an old log; then it can't be told to be
-   * elsewhere, and it counts. So does one that may be in a turn without a record and of which no folder is known. Of any other session
-   * no folder was ever known for, nothing is said: it would hold every wake-up there is. Null with none.
+   * session may be in by now, where it writes. Where it began isn't always known, as for a turn read from an old log;
+   * then it can't be told to be elsewhere, and it counts, whether or not a folder of its session is known. So does one
+   * that may be in a turn without a record and of which no folder is known. A session that nothing shows at work holds
+   * nothing, and none holds a wake-up for more than half an hour (folderHolds). Null with none.
    *
    * A folder has more names than one: a run counts it by where its path leads, while a client or a log may give its
    * short 8.3 name, or a link to it. So where the names differ, what counts is where they lead.
@@ -1192,11 +1227,7 @@ export class TeamWakes {
     };
     const same = (a: string, b: string) => sameFolder(a, b) || sameFolder(leads(a), leads(b));
     const here = (folders: string[]) => !mine.length || !folders.length || folders.some((f) => mine.some((m) => same(f, m)));
-    const turn = this.atWork(now).find((t) => {
-      if (t.session === recipient) return false;
-      const theirs = this.foldersOf(t.session);
-      return t.folder === null ? theirs.length > 0 : here([t.folder, ...theirs]);
-    });
+    const turn = this.atWork(now).find((t) => t.session !== recipient && (t.folder === null || here([t.folder, ...this.foldersOf(t.session)])));
     return turn?.session ?? this.awaited(now).find((session) => session !== recipient && here(this.foldersOf(session, null, true))) ?? null;
   }
 
@@ -1205,6 +1236,7 @@ export class TeamWakes {
    * time, and never again: a turn that was never closed, or a very long one, can't starve a run.
    */
   private folderHolds(id: string, recipient: string, now: number, listed: string | null): boolean {
+    this.listed.set(recipient, listed);
     if (this.folderTaken(recipient, now, listed) === null) return false;
     const since = this.wakeRow(id)?.folder_since ?? null;
     if (since === null) this.db.prepare("UPDATE team_wakes SET folder_since = ? WHERE id = ? AND folder_since IS NULL").run(now, id);
@@ -1249,12 +1281,13 @@ export class TeamWakes {
   private retrying(recipient: string, run: string, now: number): boolean {
     const sent = this.db
       .prepare(
-        "SELECT state, settled_at FROM team_wakes WHERE run = ? AND recipient = ? AND message IS NOT NULL ORDER BY sending_at DESC, settled_at DESC LIMIT 16",
+        `SELECT w.state, w.settled_at FROM team_wakes w LEFT JOIN agent_messages m ON m.id = w.message
+          WHERE w.run = ? AND w.recipient = ? AND w.message IS NOT NULL ORDER BY m.rowid DESC LIMIT 16`,
       )
       .all(run, recipient) as Array<{ state: WakeState; settled_at: number | null }>;
     const refusals = sent.findIndex((w) => w.state !== "refused");
     const n = refusals < 0 ? sent.length : refusals;
-    return n > 0 && Number(sent[0]!.settled_at) + Math.min(REFUSED_RETRY_MAX_MS, REFUSED_RETRY_MS * 2 ** (n - 1)) > now;
+    return n > 0 && this.recent(Number(sent[0]!.settled_at), now, Math.min(REFUSED_RETRY_MAX_MS, REFUSED_RETRY_MS * 2 ** (n - 1)));
   }
 
   /**

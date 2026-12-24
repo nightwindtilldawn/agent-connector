@@ -100,6 +100,8 @@ export class TeamOwed {
       const lasting = new Set(owed.map((o) => of(o)?.seq));
       for (const s of stalls) if (!lasting.has(s.seq)) this.over(s, at);
       for (const o of owed) this.raise(run, o, of(o), at);
+      // Whoever leads the run by now, and whatever kept it from the leader when it was listed.
+      for (const s of openStalls(this.host.db, { run: run.id })) this.tell(run, s, at);
     }
   }
 
@@ -147,7 +149,7 @@ export class TeamOwed {
    * count, from then.
    *
    * With none by the times recorded, though it is in no turn, its turn since then is over all the same after half an
-   * hour without a sign of it (silentSince): an item that a session was told of never waits in silence. That counts
+   * hour without a sign of it (silentSince), unless its client has it in one all the same (TeamCauses.inTurn): an item that a session was told of never waits in silence. That counts
    * once too, by its last record, whatever is read of that later. One that stalled is listed already.
    */
   private turnsSince(
@@ -173,7 +175,7 @@ export class TeamOwed {
     const from = told?.at ?? since;
     if (stall || from === null || told?.state === "coming") return null;
     const quiet = silentSince(this.host.db, session, from, now);
-    if (quiet === null) return null;
+    if (quiet === null || this.host.causes?.inTurn?.(session, now)) return null;
     const { last } = this.row<{ last: number | null }>("SELECT max(id) AS last FROM turn_records WHERE session = ?", session) ?? { last: null };
     return { from, last: Math.max(Number(last ?? 0), told?.turn ?? 0), ended: quiet };
   }
@@ -222,7 +224,12 @@ export class TeamOwed {
       .prepare("INSERT INTO team_stalls(run, session, reason, subject, task, held, turn, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
       .run(run.id, o.session, o.reason, o.subject, o.task, held && Number(held.split(":")[1]), turn, at);
     this.host.touched();
-    if (held && run.leader !== o.session) this.host.causes?.arise({ reason: "task-stalled", subject: held, task: o.task }, null, run.id, { now: at });
+  }
+
+  /** The leader is told of a stall once, whoever leads the run by then, unless it is the one that stalled. What it was told of before is no news. */
+  private tell(run: Led, s: Pick<Stall, "session" | "held" | "task">, at: number) {
+    if (s.held !== null && run.leader !== s.session)
+      this.host.causes?.arise({ reason: "task-stalled", subject: `held:${Number(s.held)}`, task: s.task }, null, run.id, { now: at });
   }
 
   private over(stall: Stall, at: number) {

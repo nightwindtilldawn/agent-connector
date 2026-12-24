@@ -2814,8 +2814,8 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
       // recipient was sent or has seen is renewed only by what that recipient itself did, an attempt that was
       // refused or a turn that ended, each once; and a run that ends cancels what waits for it in the statement that
       // ends it.
-      /** A message its recipient has, can fetch, or may have. */
-      const REACHED = "('queued', 'observed', 'uncertain', 'retrievable', 'retrieved')";
+      /** A message its recipient has, or may have. A reply that waits to be fetched, or for its turn to end, has reached nobody yet. */
+      const REACHED = "('queued', 'observed', 'uncertain', 'retrieved')";
       db.exec(`
         CREATE TABLE team_wakes (
           id TEXT PRIMARY KEY, run TEXT NOT NULL,
@@ -2954,6 +2954,9 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
         ALTER TABLE turn_records ADD COLUMN folder TEXT;
         CREATE TRIGGER team_wakes_turn_folder BEFORE UPDATE OF folder ON turn_records
           BEGIN SELECT RAISE(ABORT, 'Where a turn began never changes.'); END;
+        -- When the message a run was charged for left, or may have: right before the handoff, after every wait. Only a
+        -- turn that began after that is the one it started. NULL: it was charged before this column.
+        ALTER TABLE team_turns ADD COLUMN handed_at INTEGER;
 
         -- What a session left undone, turn after turn (src/team-owed.ts): it was told, its turn ended without any work
         -- on the run, it was told once more, and that turn ended the same way. The engine tells it no more until it

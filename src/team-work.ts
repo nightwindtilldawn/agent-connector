@@ -36,7 +36,7 @@ import {
 } from "./api-types.ts";
 import { type Db, TURN_CHANGES_KEEP_MS } from "./db.ts";
 import type { AgentSessionPrincipal } from "./messaging/principal.ts";
-import { type Blocker, blockerOf, circleOf, followBlockers, followCircle, sameBlocker } from "./team-blockers.ts";
+import { answerWaits, type Blocker, blockerOf, circleOf, followBlockers, followCircle, sameBlocker } from "./team-blockers.ts";
 import type { Asked, Owed, Stop } from "./team-owes.ts";
 import type { LeaderRunView } from "./team-plans.ts";
 import { runTaskOf } from "./team-runs.ts";
@@ -73,6 +73,8 @@ export interface TeamCauses {
    * whether a session's turns are over has this one answer. Without it an open turn is one it is in.
    */
   left?(session: string, now?: number): { turn: number; at: number } | null;
+  /** Whether a session is in a turn, or may be in one that no record tells of. */
+  inTurn?(session: string, now: number): boolean;
 }
 
 /** A session that is in no turn has this long, from when it was told of something, to show any sign of a turn. */
@@ -388,7 +390,7 @@ export function teamStands(db: Db, owes: TeamWorkHost["owes"]): Record<WakeReaso
     "task-blocked": (cause, _recipient, run) =>
       trouble(cause, run, (t) => {
         const blocker = blockerOf(db, t);
-        return blocker?.to === "run-leader" && blocker.subject === cause.subject;
+        return blocker?.to === "run-leader" && blocker.subject === cause.subject && !answerWaits(db, t.task);
       }),
     // Listed for the owner by the engine's record of the task, the last time it was, or by this very stall while it lasts.
     "task-stalled": (cause, _recipient, run) =>
@@ -767,7 +769,7 @@ export class TeamWork {
    */
   private tellBlocker(t: TeamTask, at: number) {
     const blocker = blockerOf(this.db, t);
-    if (blocker?.to === "run-leader") this.tell(t, "task-blocked", blocker.subject, at);
+    if (blocker?.to === "run-leader" && !answerWaits(this.db, t.task)) this.tell(t, "task-blocked", blocker.subject, at);
   }
 
   // ---- before a transaction ----
@@ -1802,6 +1804,11 @@ export class TeamWork {
       // Whoever leads the run by now, and whatever kept it from the leader when it was reported.
       if (this.activeClaim(t.task)) this.tellBlocker(t, at);
       const lacking = isLack(w.listed);
+      // And of what the task was listed for: an edit, or a leader who was the one that stalled, may have kept that back.
+      const { listing } = this.db
+        .prepare("SELECT max(seq) AS listing FROM work_events WHERE task = ? AND action = 'team-held' AND reason = ?")
+        .get(t.task, w.listed) as { listing: number | null };
+      if (listing !== null) this.tell(t, "task-stalled", `held:${Number(listing)}`, at);
       if ((w.listed !== null && !lacking) || this.activeClaim(t.task) || this.host.offers.pending(t.task)) continue;
       if (task.dependencies.some((d) => this.host.task(d)?.status !== "done")) continue;
       // Waiting for its named session to have room, or for its first offer, is a place in a queue, not a stall. A
@@ -1935,14 +1942,14 @@ export class TeamWork {
   /**
    * Whether a blocker waits for the owner though it is the leader's to act on: the leader was told of it and has ended
    * its turns since without an answer, or never answered the wake-up. A turn with no recorded end that it is no longer
-   * at work in is over (TeamCauses.left), and so is any after half an hour without a sign of it (silentSince). One that
-   * names an open task of the run waits for that: it goes on by itself, or is itself what the owner is shown.
+   * at work in is over (TeamCauses.left), and so is any after half an hour without a sign of it (silentSince),
+   * unless its client has it in one all the same (TeamCauses.inTurn). One that names an open task of the run waits for that: it goes on by itself, or is itself what the owner is shown.
    */
   private unanswered(t: TeamTask, blocker: Blocker): "unanswered" | null {
     const leader = this.db.prepare("SELECT session FROM work_designations WHERE id = ?").get(t.leader) as { session: string } | undefined;
     if (!leader || (blocker.on !== null && teamTask(this.db, blocker.on)?.run === t.run && this.host.task(blocker.on)?.status === "open")) return null;
     const told = this.host.causes?.told?.({ reason: "task-blocked", record: blocker.subject }, leader.session, t.run);
-    if (told?.state !== "told") return null;
+    if (told?.state !== "told" || answerWaits(this.db, t.task)) return null;
     const now = this.host.clock();
     const left = this.host.causes?.left?.(leader.session, now) ?? null;
     const turns = this.db
@@ -1956,7 +1963,8 @@ export class TeamWork {
       )
       .get(t.run, blocker.subject);
     if (Number(turns.open) > 0) return null;
-    return ignored || Number(turns.ended ?? 0) >= told.at || silentSince(this.db, leader.session, told.at, now) !== null ? "unanswered" : null;
+    if (ignored || Number(turns.ended ?? 0) >= told.at) return "unanswered";
+    return silentSince(this.db, leader.session, told.at, now) !== null && !this.host.causes?.inTurn?.(leader.session, now) ? "unanswered" : null;
   }
 
   // ---- the owner's read ----

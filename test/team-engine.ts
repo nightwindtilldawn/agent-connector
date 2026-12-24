@@ -85,6 +85,8 @@ export async function engine(opts: EngineOptions = {}) {
   const closed = new Set<string>();
   /** The folder each session's client has it in, where that isn't the project's. */
   const folders = new Map<string, string>();
+  /** Sessions of which no folder is known, neither by their client nor by their log. */
+  const unplaced = new Set<string>();
   /** What a test does while a delivery is proved, before the last look, and what it sees at the handoff itself. */
   const during: { proof?: () => unknown; handoff?: (session: string) => void } = {};
   /** What a session's client answers a delivery with, where it doesn't queue it, and what it shows of a message later. */
@@ -99,7 +101,7 @@ export async function engine(opts: EngineOptions = {}) {
       ...(opts.limits && { teamLimits: opts.limits }),
       integrations: (db) => {
         const all = new Integrations({ billing: new Billing(db), ownerOf: ledgerOwners(db, [agent]) });
-        const at = (id: string) => folders.get(`test:${id}`) ?? folder;
+        const at = (id: string) => (unplaced.has(`test:${id}`) ? null : (folders.get(`test:${id}`) ?? folder));
         const info = (id: string) => ({ agent: "test", sessionId: id, title: id, workspace: at(id) });
         all.register({
           id: "test",
@@ -371,6 +373,12 @@ export async function engine(opts: EngineOptions = {}) {
     opens(session: string, cwd: string) {
       mkdirSync(cwd, { recursive: true });
       folders.set(session, cwd);
+      unplaced.delete(session);
+    },
+    /** From now on nobody knows where it works: its client doesn't say, and its log never did. */
+    unplaces(session: string) {
+      unplaced.add(session);
+      s.db.prepare("UPDATE sessions SET cwd = NULL WHERE key = ?").run(session);
     },
     /** It works in another folder from now on, also by its own log's word, and also within its turn. */
     async moves(session: string, cwd: string) {

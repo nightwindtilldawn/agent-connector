@@ -9,7 +9,7 @@ import { test } from "node:test";
 import { Requests } from "../src/requests.ts";
 import { startServer } from "../src/server.ts";
 import type { NeedsOwnerReason, WakeReason } from "../src/api-types.ts";
-import { engine, LEAD, OTHER, REVIEWER, type Setup, task, TEAM_LEADER, type Turn, WORKER } from "./team-engine.ts";
+import { engine, LEAD, OTHER, REVIEWER, type Setup, task, TEAM_LEADER, type Turn, WORKER, WORKER2 } from "./team-engine.ts";
 import { freePort, WORKBENCH_INSTANCE, WORKBENCH_KEY, wb } from "./workbench-client.ts";
 
 /** A session's next step in its work, or null with nothing left to do. */
@@ -810,3 +810,123 @@ test("storage: a stall is recorded once while it lasts, ends once, and is kept",
     assert.throws(() => s.db.prepare("DELETE FROM team_stalls").run(), /is kept/);
     again();
   }));
+
+// ---- the leader hears of what was left undone, and nobody is listed while at work ----
+
+// ADR 0007, "Wake-ups": "A cause dropped because it no longer stood told nobody, so it waits again if it comes to
+// stand again."
+test("a leader is told that nobody has a task, also when the owner edits the task before that is sent and approves it as it stands", () =>
+  within({}, async (s) => {
+    const { run, ids } = await s.planned([task("one"), task("two", { agent: WORKER2 })]);
+    await s.quiet();
+    const claim = await s.accept(ids.one!);
+    await s.quiet();
+    s.workClaims.revokeClaim(claim);
+    await s.workClaims.teamSettled();
+    assert.deepEqual(
+      s.causes("task-stalled").map((c) => c.state),
+      ["waiting"],
+    );
+    const { schema: _s, revision, createdAt: _c, updatedAt: _u, ...body } = s.workingState.task(ids.one!)!;
+    s.workingState.update({ ...body, title: "One, renamed" }, revision);
+    s.pass(61_000);
+    await s.timers();
+    s.teamRuns.approveTask(ids.one!, s.workingState.task(ids.one!)!.revision);
+    await s.workClaims.teamSettled();
+    for (let i = 0; i < 5; i++) {
+      s.pass(61_000);
+      await s.timers();
+    }
+    const listed = s.workClaims.runTasks(run)[0]!.listed;
+    assert.ok(listed, "it is still listed for the owner");
+    assert.deepEqual(
+      s.causes("task-stalled").map((c) => c.state),
+      ["sent"],
+      `listed as ${JSON.stringify(listed)}, and its leader never hears of it`,
+    );
+  }));
+
+// The same sentence, and "the item is listed for the owner as stalled, and the leader is told once, unless the leader is
+// the one who stalled". Whoever leads the run now is told of a blocker the same way (TeamWork.pass, tellBlocker).
+for (const [when, first] of [
+  ["it stalled", true],
+  ["the leader was to be told of it", false],
+] as const)
+  test(`a run's leader is told that a session left a task undone, also when that session led the run while ${when}`, () =>
+    within({}, async (s) => {
+      const { run } = await s.planned([task("one")]);
+      const leads = async (session: string) => s.teamRuns.setLeader(run, (await s.workClaims.designate(s.project, session, TEAM_LEADER)).designation);
+      const pass = async (times: number, until = () => false) => {
+        for (let i = 0; i < times && !until(); i++) {
+          s.pass(20_000);
+          await s.timers();
+          while (s.waiting.length) await s.turn(s.waiting[0]!.to, s.read);
+        }
+      };
+      const listed = () => s.workClaims.runTasks(run).map((t) => [t.listed?.reason, t.listed?.last]);
+      if (first) await leads(WORKER);
+      await pass(60, () => listed()[0]![0] !== undefined);
+      assert.deepEqual(listed(), [["stalled", "task-offered"]]);
+      if (!first) await leads(WORKER);
+      await pass(6);
+      const before = s.teamWakes.list().filter((w) => w.recipient === LEAD && w.causes.some((c) => c.reason === "task-stalled")).length;
+      assert.equal(before, 0, "its leader wasn't told yet");
+      await leads(LEAD);
+      await pass(15);
+      assert.deepEqual(listed(), [["stalled", "task-offered"]], "it is still listed for the owner");
+      const told = s.teamWakes.list().filter((w) => w.recipient === LEAD && w.causes.some((c) => c.reason === "task-stalled")).length;
+      assert.equal(told, 1, `its leader never hears of it: ${JSON.stringify(s.causes("task-stalled"))}`);
+    }));
+
+// docs/team.md, "Unfinished work": an item is looked at by silence only while "its session is in no turn", and "the same
+// goes for a blocker its leader was told of". "Before a wake-up": a session whose client says that it is in a turn is at
+// work, also without a record of that turn. The wake-ups go by that, and what is listed doesn't.
+for (const [who, session] of [
+  ["a worker", WORKER],
+  ["a leader that was told of a blocker", LEAD],
+] as const)
+  test(`${who} whose client has it in a turn that no log tells of isn't shown to the owner as done with it while it works`, () =>
+    within({}, async (s) => {
+      const { run, ids } = await s.planned([task("one")]);
+      /** Everybody reads what comes and ends its turn, until something waits for this session. */
+      const next = async () => {
+        for (let i = 0; i < 40 && !s.waiting.some((w) => w.to === session); i++) {
+          while (s.waiting.length) await s.turn(s.waiting[0]!.to, s.read);
+          s.pass(20_000);
+          await s.timers();
+        }
+        assert.ok(s.waiting.some((w) => w.to === session));
+      };
+      if (session === LEAD) {
+        await s.quiet();
+        await s.turn(WORKER, async () => {
+          const claim = await s.accept(ids.one!);
+          await s.call(WORKER, "report_progress", { claim, progress: "blocked", blocker: "Waiting for a key only the owner has." });
+        });
+      } else {
+        await next();
+        await s.turn(session, s.read);
+      }
+      await next();
+      // This turn reads its tasks and then works for three quarters of an hour, and its log says nothing of it.
+      s.takes(session);
+      await s.read(session);
+      const listed: unknown[] = [];
+      for (let i = 0; i < 45 * 3 && !listed.length; i++) {
+        s.pass(20_000);
+        await s.timers();
+        const [one] = s.workClaims.runTasks(run);
+        if (one!.listed) listed.push(one!.listed.reason, one!.listed.last);
+      }
+      // What the wake-ups say of the same session a minute later: another's waits for the turn it is in.
+      for (let i = 0; i < 4; i++) {
+        s.pass(20_000);
+        await s.timers();
+      }
+      const held = s.teamWakes.list().find((w) => w.state === "waiting" && w.hold === "folder-busy");
+      assert.deepEqual(
+        listed,
+        [],
+        `its client has had it in the turn all the time; the wake-up to ${held?.recipient ?? "nobody"} waits for ${held?.heldBy ?? "nobody"}`,
+      );
+    }));

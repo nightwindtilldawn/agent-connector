@@ -256,7 +256,13 @@ export class TeamRuns {
       reserve: (request) => (request.delivers ? this.admit(request) : { ok: true }),
       claim: (request) => this.admit(request),
       // The last look runs outside the messenger's transaction: its read and its reservation are one of its own.
-      recheck: (request) => this.tx(() => this.admit(request)),
+      recheck: (request) =>
+        this.tx(() => {
+          const answer = this.admit(request);
+          // It leaves now: a turn that began while it waited isn't the one it starts (src/team-wakes.ts, turnOf).
+          if (answer.ok) this.db.prepare("UPDATE team_turns SET handed_at = ? WHERE message = ? AND state = 'reserved'").run(this.clock(), request.messageId);
+          return answer;
+        }),
       settled: (message, outcome, now) => this.settleTurn(message, outcome, now),
     };
   }
@@ -804,8 +810,8 @@ export class TeamRuns {
     // Storage counts it on the run in this statement, and refuses it past the limit.
     for (const r of owed)
       this.db
-        .prepare("INSERT INTO team_turns(message, run, folder, state, reserved_at) VALUES (?, ?, ?, 'reserved', ?)")
-        .run(request.messageId, r.id, where.folder, request.now);
+        .prepare("INSERT INTO team_turns(message, run, folder, state, reserved_at, handed_at) VALUES (?, ?, ?, 'reserved', ?, ?)")
+        .run(request.messageId, r.id, where.folder, request.now, this.clock());
     return { ok: true };
   }
 

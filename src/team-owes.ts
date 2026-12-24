@@ -96,7 +96,8 @@ export function owes(host: TeamWorkHost, run: string, task?: string | null): Owe
       if (waits) return;
       const anew = answered !== null && answered.seq > (from ?? 0) ? answered : null;
       const subject = anew ? `${record}:${anew.name}` : record;
-      const later = anew?.message == null ? null : anew.message + TEAM_DEFAULTS.askAgainMs;
+      // A message begins a turn of its own, also where it doesn't ask for the item anew.
+      const later = answered?.message == null ? null : answered.message + TEAM_DEFAULTS.askAgainMs;
       add({ reason, record, subject, session: claim.session, task: id, since: anew ? null : since }, later);
     };
     const proposal = db.prepare("SELECT id FROM work_proposals WHERE claim = ? AND state = 'pending' AND revision = ?").get(claim.id, t.revision) as

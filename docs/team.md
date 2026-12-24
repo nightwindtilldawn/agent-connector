@@ -275,8 +275,10 @@ Codex can't say that a thread is idle, only that it is open. So a thread that wa
 
 | What shows it | Until |
 |---|---|
-| A wake-up went to it, or may have. Whether the wake-up is `sent`, `uncertain`, `answered` or `unanswered` by then makes no difference. | A turn of its session that began since is recorded: from there on its record says whether it is at work |
+| A wake-up went to it, or may have. Whether the wake-up is `sent`, `uncertain`, `answered` or `unanswered` by then makes no difference. | A turn of its session that began after the wake-up was handed over is recorded: from there on its record says whether it is at work |
 | It called `list_tasks`, whoever started its turn: a wake-up, the owner or another agent | A turn that was open then, or began later, is recorded |
+
+A wake-up can wait between the decision to send it and its handoff, for billing or for the client. A short turn of the session's own in that time isn't the one the wake-up starts, so it ends nothing. One rule says which turn took a message (`TeamWakes.turnOf`): one that began after the handoff. It decides this row, whether a wake-up went `unanswered`, and whether the turn a run was charged for is over. The time of the handoff is kept on the wake-up (`team_wakes.handed_at`) and on every charge (`team_turns.handed_at`, migration 44).
 
 Reading its tasks shows that a session is at work. It doesn't end the first row: the turn that read them can be an earlier one, with the wake-up still in the client's queue.
 
@@ -291,7 +293,7 @@ So several wake-ups decided in one pass stay within the limit together. The same
 
 **The clock set back.** Times can't be compared then: a turn looks older than the wake-up that started it, and an old turn newer. So a turn record ends the hold only if its time can't be from before the clock was set back. The engine notices that by a clock nobody sets, and by a record whose time lies ahead, so also after a restart. It stores up to where a time may be from before that (`team_wake_clock`, migration 44). Until the clock is past that, no record ends a hold. What can't be told holds on, until the client is idle or gone, or the 30 minutes are over. For a sign of life whose time lies ahead, they run from the moment the clock was found set back. Once the clock has caught up with that time, it counts for 30 minutes like any other, so such a session can count for longer than it should. Even then a wake-up waits for a held folder no longer than 30 minutes, by the clock nobody sets, from the engine's start if that was later.
 
-`test/team-one-turn.ts` goes through the orders in which a wake-up, its session, its log and its client can move. After every step it asks whether a second session in the folder is held, whether the limit counts the first, and whether the first one's own next wake-up waits. It does so with a restart between the steps, with the clock set back by 5 seconds and by 10 minutes, and with the first session moving to another folder.
+`test/team-one-turn.ts` goes through the orders in which a wake-up, its session, its log and its client can move. After every step it asks whether a second session in the folder is held, whether the limit counts the first, and whether the first one's own next wake-up waits. Among the orders are a short turn of the first session's own while its wake-up waits for its handoff, and a session of which no folder is known. It does so with a restart between the steps, with the clock set back by 5 seconds and by 10 minutes, and with the first session moving to another folder.
 
 ## Wake-ups
 
@@ -369,7 +371,7 @@ A test makes generated histories of a run (`test/team-owes-histories.test.ts`) a
 
 A worker that reported its claim blocked owes nothing on that task, whether or not changes were asked for, until somebody else acts. What counts as acting:
 
-- a message to it from the session that leads the run at that moment, that was sent after the report and has reached it. One that is held for approval counts once it is approved;
+- a message to it from the session that leads the run at that moment, that was sent after the report and has reached it. One that is held for approval counts once it is approved, and a reply that waits for `get_replies` or for the end of the worker's turn counts once it is handed over. Until then the leader isn't told of that blocker, and the owner isn't shown it as unanswered: the answer comes by itself;
 - anything Agent Connector sends it for the owner after the report, such as a reply written in the app, once it was handed over;
 - a new revision of the task that the owner has approved;
 - the task named in `blockedOn` becoming done after the report;
@@ -405,14 +407,14 @@ A session reads its tasks once and its causes are settled. If its turn then ends
 When a session's turn has ended, however it ended, each item it owes is looked at:
 
 - **It worked on the run in that turn, or the item was never raised again before:** the item is raised once more. Work is an offer accepted, a report that was let through, a proposal, a verdict that counts, and a plan (`PROGRESS` and `reported`). A refused call isn't work. Nor is taking a review, giving a claim back, or a verdict that is only advice. A report that it is blocked is work only for the first two blockers of a task's revision, each the first time, and nothing else it reports on that claim in the same turn is.
-- **Otherwise the engine stops.** The item is recorded in `team_stalls`. The task is listed for the owner as `stalled`, with the item's reason as `last`, and `task-stalled` is raised once for the leader. If the leader is the one that stalled, only the owner is told. A plan nobody wrote is `runs[].planStalled`.
+- **Otherwise the engine stops.** The item is recorded in `team_stalls`. The task is listed for the owner as `stalled`, with the item's reason as `last`, and `task-stalled` is raised once for the leader. If the leader is the one that stalled, only the owner is told. While the item stays listed, each pass sees to it that whoever leads the run by then hears of it: a leader named later, or one that wasn't told because the task was edited meanwhile. A plan nobody wrote is `runs[].planStalled`.
 
 A stall ends when the session works on the run again, and then the item is raised again, or when the item is no longer the session's to do.
 
 - **One minute.** An item raised after a turn goes one minute after that turn ended (`TEAM_DEFAULTS.askAgainMs`), so a session that had used up its 10 task writes a minute isn't refused again. A new event goes at its usual time and takes the item with it.
 - **What is left out.** Nothing is raised or listed here for a task that isn't at its approved revision or is marked `disagreement` or `unassignable` (`ownersStep`, `src/team-work.ts`), or while the run or everything is paused. An item that can't be done at this moment is neither raised nor listed as stalled until it can be. The pass keeps no place of its own in time, so it decides the same way when that is over, or after a restart.
 - **A task the owner will complete is not left out.** With any other mark its worker still owes the work and its reviewer the verdict. After that it waits for the owner, and nobody is asked.
-- **Nothing a session was told of waits in silence.** A turn is known by its record, and its times can be wrong: with the computer's clock set back in it, a turn can end before the time its session was told something in it. So an item is also looked at when no turn followed by the times recorded, its session is in no turn, no wake-up for it is on its way or held, and for 30 minutes nothing was seen of the session (`silentSince`, `src/team-work.ts`). Its turn then counts as over: the item is raised once more, and after that listed. The same goes for a blocker its leader was told of, and for an agent whose log marks no turns. The 30 minutes go by the stored time it was told, so a restart doesn't begin them again, and setting the clock back adds only as much as it was set back. It counts once: a turn whose record comes later raises and lists nothing again. `test/team-owed-clock.test.ts` sets the clock back at every point of a session's silence.
+- **Nothing a session was told of waits in silence.** A turn is known by its record, and its times can be wrong: with the computer's clock set back in it, a turn can end before the time its session was told something in it. So an item is also looked at when no turn followed by the times recorded, its session is in no turn, also by its client's word (`TeamWakes.inTurn`), no wake-up for it is on its way or held, and for 30 minutes nothing was seen of the session (`silentSince`, `src/team-work.ts`). Its turn then counts as over: the item is raised once more, and after that listed. The same goes for a blocker its leader was told of, and for an agent whose log marks no turns. The 30 minutes go by the stored time it was told, so a restart doesn't begin them again, and setting the clock back adds only as much as it was set back. It counts once: a turn whose record comes later raises and lists nothing again. `test/team-owed-clock.test.ts` sets the clock back at every point of a session's silence.
 - **A turn with no recorded end** is over once its session is no longer at work in it ("Before a wake-up" above): when its client was found idle, or 30 minutes after the last sign of life. The housekeeping pass finds it. It counts once, by its record. When its end is read later, or its process goes, nothing is raised or listed again. Only if its log shows that it went on after the session was asked once more does what it did after that count, from then.
 
 **Known limits, when the computer's clock is set back.** Turn records, wake-ups and messages have no common order with the ledger's events, so these compare times. Nothing gets stuck by it:
@@ -435,7 +437,7 @@ A session can have work in more than one run. Its waiting wake-up then goes for 
 | `sent` | The recipient's client took it. |
 | `answered` | The recipient called `list_tasks` after its client was given the message, also while that handoff was still running. |
 | `unanswered` | It didn't within 30 minutes, or the turn that took the message ended without it. This wake-up isn't sent again. |
-| `uncertain` | It may or may not have arrived. It is never sent again, and it holds later wake-ups to that session until the session reads its tasks or the owner dismisses it. On dismissal, each of its causes that isn't over waits again, once. |
+| `uncertain` | It may or may not have arrived. It is never sent again, and it holds later wake-ups to that session until the session reads its tasks or the owner dismisses it. On dismissal, each of its causes that isn't over waits again, once. One that is over is dropped, and waits again if it comes to stand again. |
 | `refused` | It definitely didn't arrive. Its causes wait again: 1 minute before the run's next try to that session, doubling up to 30 minutes. The turn comes back, also when the client refuses the message after taking it. |
 | `cancelled` | Every cause went away before it was sent, or the run ended. |
 
@@ -475,7 +477,7 @@ The holds are checked in this order, and the first that applies is recorded. The
 
 | Hold | When |
 |---|---|
-| `grouping` | Nothing in it is due yet: the leader's gathered events under 60 seconds old, or what the session's last turn left unfinished, under a minute after that turn |
+| `grouping` | Nothing in it is due yet: the leader's gathered events under 60 seconds old, or what the session's last turn left unfinished, under a minute after that turn. An event whose time lies ahead, because the clock was set back, waits a minute from when that was noticed |
 | `outstanding` | An earlier wake-up to the session hasn't settled |
 | `paused` | The run is paused, or Pause all is on |
 | `turn-limit` | The run has used its turns |
@@ -487,13 +489,13 @@ The holds are checked in this order, and the first that applies is recorded. The
 | `not-permitted` | The session's access is revoked, the folder it is in now isn't the run's project, or can't be told to be that one and no other (`Projects.onlyProject`), its integration can't call `list_tasks`, agent messaging is off, the last try was refused and its delay isn't over, or nothing in it can be done or told at this moment (`stop.how` is `later` or `unknown`) |
 | `folder-busy` | Nothing else holds it, and another session is at work in the recipient's folder, by a turn record or without one (see "Before a wake-up"). `heldBy` names that session. |
 
-`folder-busy` keeps two sessions from writing in one folder at once: nobody could say which of them changed what, and the task would end up `unassessed`. A session's folders are the one its log names, the one its client has it in, and each one a run was charged for a turn of it in, until that turn is over. That holds for every delivery that may have arrived, an uncertain one included. A session that may be in a turn without a record, and has no known folder, is taken to be in the same one. Two folders are the same when the measurement of a turn's changes says so (`sameFolder`, `src/turn-changes.ts`), and also when their paths lead to one place (`Projects.leadsTo`): a folder's short 8.3 name, its long one and a link to it are one folder.
+`folder-busy` keeps two sessions from writing in one folder at once: nobody could say which of them changed what, and the task would end up `unassessed`. A session's folders are the one its log names, the one its client has it in, and each one a run was charged for a turn of it in, until that turn is over: the one that began after the message was handed over, not one that came and went while the message still waited. That holds for every delivery that may have arrived, an uncertain one included. A session that may be in a turn without a record, and has no known folder, is taken to be in the same one. Two folders are the same when the measurement of a turn's changes says so (`sameFolder`, `src/turn-changes.ts`), and also when their paths lead to one place (`Projects.leadsTo`): a folder's short 8.3 name, its long one and a link to it are one folder.
 
 A session can move to another folder within its turn, and its changes are still measured in the folder the turn began in. So an open turn has both: the folder it began in, kept in `turn_records.folder` (migration 44), and the one its session is in now.
 
 Where a session is now has two sources. Its log names a folder, and its client can have it in another one before the log says so (`folderNow`, `src/messaging/integration.ts`). Every look reads both, for the recipient, for sessions at work in a turn and for those that may be in one without a record. While the two differ, either one being busy holds the wake-up.
 
-Where it began isn't known for a turn that was open before that column was there, or that was read from an old log. Such a turn can't be told to be elsewhere, so it holds a wake-up in any folder. A session with no known folder at all holds none.
+Where it began isn't known for a turn that was open before that column was there, or that was read from an old log. Such a turn can't be told to be elsewhere, so it holds a wake-up in any folder, also when no folder of its session is known at all: the session is at work, and two sessions in one folder are what this hold is for. `heldBy` names it, and like any other it holds a wake-up for 30 minutes at most. A session that nothing shows at work holds nothing, whatever is known of it.
 
 The hold ends 30 minutes after it first was all that held the wake-up, and doesn't come back for it. It ends when the other session's client is found idle, also if its log never says that the turn began or ended.
 
