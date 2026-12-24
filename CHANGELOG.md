@@ -34,8 +34,9 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   File-change records are measured as before, whatever the Team setting, but for the changes listed here.
   `test/turn-changes-base.test.ts` compares them, for every agent's log, with what the code before this change
   gave. `test/turn-rules.test.ts` holds the turn records and the file-change records to what really happened in
-  780 generated histories. The same histories were played through the code before this change, and every
-  difference they showed is in this list or among the fixes further down. Each is intended:
+  870 generated histories. What messaging asks of a session, and the sessions and tokens read from the logs, are
+  as before: this change reads turn marks beside them (`src/turn-marks.ts`) and touches neither. The differences in
+  file-change records are these, and each is intended:
   - A Claude Code turn that was stopped or hit a failed request is measured when it stops, not at the next
     prompt. The log marks that end, and it is now read.
   - A background task's result that Claude Code marks as metadata starts a measured turn. Claude Code starts
@@ -47,10 +48,15 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
     Grok and the DeepSeek Harness each give what they can know of that.
   - Two turns that the client itself names are measured as two, even when they start less than two seconds apart.
     Codex and the DeepSeek Harness name theirs. Before, they were one, and it ended with the first end.
-  - An end that names an earlier turn doesn't end the measurement of the turn that runs now.
+  - An end that names an earlier turn doesn't end the measurement of the turn that runs now, also when that turn
+    began before the upgrade.
+  - The start or end of a turn is also seen where the engine's own reading leaves some of a log: in a line longer
+    than 4 MiB, behind one, or in a whole last line that has no newline yet.
+  - Codex's turn marks are read also when the computer's clock was set back to before the session began.
   - A Harness turn's end that has no time ends the measurement when it is read. Before, that end was passed over.
   - Turn marks that are read again measure nothing. Before, a log read again from its start could give a second
-    file-change record of the same turn.
+    file-change record of the same turn. That holds also for lines from before the upgrade, or from longer ago than
+    30 days.
   - When the computer's clock was set back during a turn, the turn's end or the next turn's start still ends its
     measurement, however far back it was set. Before, marks dated more than 30 seconds before the engine started
     were taken for old history, and the measurement ran on until the engine stopped. An end that far back is still
@@ -673,22 +679,6 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Fixed
 
-- The engine now reads a log's last line when it is whole but has no newline yet, and reads a line longer than
-  4 MiB with its long texts cut short. Before, such a line was skipped, and an agent that stopped before the
-  newline, or wrote nothing after such a line, left the rest of its log unread for good: its last tokens were
-  not counted and its turn's end was not seen. A line still being written is left for the next pass, as before.
-- A Codex chat that is archived and then restored shows again. Its log's place was read only from the log's
-  first line, so Agent Connector went on looking for it in the archive and kept the chat hidden. The same is
-  fixed for any agent's log that moves away and comes back.
-- When a session's log had a second copy that was read and then removed, the session went on pointing at the
-  removed file. It now takes its other log again. While both are there, it points at the one that is written to.
-- Codex can write the abort of an earlier turn after the next one began. The session then showed as idle while it
-  worked. An end is now matched to its turn by id, and in the DeepSeek Harness by the turn's number.
-- The start or end of a Codex turn that was only half written when Agent Connector looked at the log was never
-  seen. After an end, the session showed as working until its next turn, and a reply kept for the turn's end waited
-  that long. Both are now seen at the next look.
-- Codex's turn marks are read also when the computer's clock was set back to before the session began. Before,
-  they were taken for lines copied from the session it was forked from.
 - A turn's file changes are measured only once the read of the log that found the turn is stored. Before, a read
   that failed part way and was made again left one more file-change record of the same turn each time.
 - Opening Claude Code from New session could time out on a computer with many PowerShell modules. The launcher

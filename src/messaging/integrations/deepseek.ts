@@ -23,11 +23,8 @@ export function deepseekTurnEvidence(channel: ClaudeChannel, log: SessionLog, ev
     if (!said) return "unknown";
     // (An older plugin names no process.)
     const named = "at" in said && said.pid !== undefined ? { pid: said.pid, at: said.at, open: now() - said.at < CHECK_IN_LIFETIME_MS } : undefined;
-    const { file, at } = log(id) ?? { file: null, at: null };
-    const found = await processes.look(id, turnAt, named, at);
-    if (found !== "running") return found;
-    if (!named?.open || !file) return "unknown";
-    return deepseekTurnOpen(file) ? "busy" : "idle";
+    const found = await processes.look(id, turnAt, named, log(id)?.at ?? null);
+    return found === "running" && !named?.open ? "unknown" : found;
   };
 }
 

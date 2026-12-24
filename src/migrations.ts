@@ -2117,7 +2117,7 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
   {
     version: 39,
     description:
-      "turn records (docs/adr/0007-team-coordination-loop.md): one row per turn of a session, saved at its start and closed with how it ended, so a restart no longer loses open turns, and the claims held during each. No prompt or reply text. Private columns: who closed it, whether its end's time is the log's, when the runtime was first seen idle, the client's own name for the turn, whether a mark that couldn't be told may have ended it. Also every turn mark read, so one read again is known, with those that wait because their record couldn't be written, and when each session's log was last read to its end",
+      "turn records (docs/adr/0007-team-coordination-loop.md): one row per turn of a session, saved at its start and closed with how it ended, so a restart no longer loses open turns, and the claims held during each. No prompt or reply text. Private columns: who closed it, whether its end's time is the log's, when the runtime was first seen idle, the client's own name for the turn, whether a mark that couldn't be told may have ended it. Also every turn mark read, so one read again is known, with those that wait because their record couldn't be written, and which files hold each session's lines, with how far each was read",
     up(db) {
       // A session has at most one open turn, and an ended turn never changes, but for one thing: a turn that its log
       // hadn't ended when the next one began takes the ending its log gives it later, once.
@@ -2132,7 +2132,15 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
       // of an end), in the order read. One known to be read again isn't written again. `read_at` is when it was read.
       // `missed` is 1 when a line before it, after the mark before, was passed over unread.
       // `waiting` is 1 while its record couldn't be written: it is applied later, before any mark after it.
-      // turn_logs_read: per session, when the engine last read its log to the log's true end with every mark recorded.
+      // session_files: each file with lines of a session. `own`: it is the session's log, or a copy of it, and not a file
+      // beside it (a Claude Code sub-agent's). Null for one read before this was noted, until a line of it is read. If it
+      // can't be told whose lines such a file has, it stands here with no session. `before_at`: what the session's logs
+      // said of its turns up to this time isn't known. They were read before there were turn records, or longer ago than
+      // their marks are kept.
+      // `read_at`: when the session's log was last read to its true end with every mark recorded. `behind`: the file holds
+      // text that nobody has read. `through_at`: what `read_at` was when no file of the session last was behind. The three
+      // times are the session's, and the same in all its files that have them. (sessions.file isn't this: messaging reads
+      // it, and it names the log that was opened last.)
       db.exec(`
         CREATE TABLE turn_records (
           id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -2187,14 +2195,47 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
         );
         CREATE INDEX turn_marks_mark ON turn_marks(session, phase, at);
         CREATE INDEX turn_marks_waiting ON turn_marks(session) WHERE waiting = 1;
-        CREATE TABLE turn_logs_read (
-          session TEXT PRIMARY KEY,
-          at INTEGER NOT NULL
+        CREATE TABLE session_files (
+          session TEXT NOT NULL,
+          path TEXT NOT NULL,
+          own INTEGER CHECK (own IN (0, 1)),
+          before_at INTEGER,
+          read_at INTEGER,
+          behind INTEGER NOT NULL DEFAULT 0 CHECK (behind IN (0, 1)),
+          through_at INTEGER,
+          PRIMARY KEY (session, path)
         ) WITHOUT ROWID;
+        CREATE INDEX session_files_path ON session_files(path);
       `);
+      noteFilesRead(db);
     },
   },
 ];
+
+/**
+ * Migration 39's note of the files read before there were turn records, and whose they are: the log a session names,
+ * and any with its id in their path (a sub-agent's under the session's folder, or a copy of its log: which of the two
+ * isn't known until a line of it is read).
+ */
+export function noteFilesRead(db: Db) {
+  if (!db.prepare("SELECT 1 FROM files WHERE offset > 0 LIMIT 1").get()) return; // nothing was read yet
+  interface Known {
+    key: string;
+    file: string | null;
+    updated_at: number | null;
+  }
+  const sessions = new Map((db.prepare("SELECT key, file, updated_at FROM sessions").all() as unknown as Known[]).map((s) => [s.key, s]));
+  const byLog = new Map<string, Known[]>();
+  for (const s of sessions.values()) if (s.file) byLog.set(s.file, [...(byLog.get(s.file) ?? []), s]);
+  const note = db.prepare("INSERT INTO session_files (session, path, own, before_at) VALUES (?, ?, ?, ?)");
+  for (const { agent, path } of db.prepare("SELECT agent, path FROM files WHERE offset > 0").all() as Array<{ agent: string; path: string }>) {
+    // (Codex puts the id after the date.)
+    const names = path.split(/[\\/]/).flatMap((part) => [part.split(".")[0], part.split(".")[0].slice(-36)]);
+    const its = new Set([...(byLog.get(path) ?? []), ...names.flatMap((id) => sessions.get(`${agent}:${id}`) ?? [])]);
+    for (const s of its) note.run(s.key, path, s.file === path ? 1 : null, Math.min(s.updated_at ?? 0, Date.now()));
+    if (!its.size) note.run("", path, null, null);
+  }
+}
 
 /** The version this Agent Connector writes. */
 export const SCHEMA_VERSION = Math.max(1, ...MIGRATIONS.map((m) => m.version));

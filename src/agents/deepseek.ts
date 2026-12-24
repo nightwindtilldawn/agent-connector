@@ -13,7 +13,7 @@
 import { join } from "node:path";
 import { config } from "../config.ts";
 import { findFiles, readText, statOrNull } from "../files.ts";
-import { lastTurnOpen, num, titleFrom, type Agent, type ConversationItem } from "./types.ts";
+import { num, titleFrom, type Agent, type ConversationItem } from "./types.ts";
 
 const isSession = (name: string) => /^session\.v\d+\.jsonl(\.zstd?)?$/.test(name);
 
@@ -76,8 +76,7 @@ export const deepseek: Agent = {
     if (s.seed === Infinity && s.seedMarker !== undefined && time >= (s.createdAt ?? Infinity)) s.seed = s.seedMarker;
     if (seq < (s.seed === Infinity ? Number.MAX_SAFE_INTEGER : (s.seed ?? 0))) return; // the parent's history
 
-    // Each line names the file: a session has two while its compressed copy stands beside its log.
-    if (kind !== "session/title") sink.session({ sessionId: s.id, file: line.path, at: time });
+    if (kind !== "session/title") sink.session({ sessionId: s.id, at: time });
     // The Harness numbers a session's turns, and an end carries its own turn's number. A number can be used again (a
     // session taken back to an earlier turn).
     const named = turn !== undefined && { turn };
@@ -159,9 +158,8 @@ export const deepseek: Agent = {
 };
 
 /**
- * Whether a session's last turn is still going: a turn/start with no turn/end
- * after it, but for the end of another turn, by its number (lastTurnOpen).
- * The Harness writes live sessions compressed too.
+ * Whether a session's last turn is still going: a turn/start with no
+ * turn/end after it. The Harness writes live sessions compressed too.
  */
 const turns = new Map<string, { stamp: string; open: boolean }>();
 export function deepseekTurnOpen(file: string): boolean {
@@ -173,16 +171,7 @@ export function deepseekTurnOpen(file: string): boolean {
   let open = false;
   try {
     const text = readText(file).toString("utf8");
-    open = lastTurnOpen(
-      [...text.matchAll(/"type":"turn\/(start|end)"/g)].map((m) => {
-        const end = text.indexOf("\n", m.index);
-        let v: any;
-        try {
-          v = JSON.parse(text.slice(text.lastIndexOf("\n", m.index) + 1, end < 0 ? undefined : end));
-        } catch {} // a line cut short: it names no turn
-        return { phase: m[1] as "start" | "end", turn: turnNumber(v?.data?.turn), at: at(v?.time) };
-      }),
-    );
+    open = text.lastIndexOf('"type":"turn/start"') > text.lastIndexOf('"type":"turn/end"');
   } catch {} // unreadable for now: not open
   turns.set(file, { stamp, open });
   return open;

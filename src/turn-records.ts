@@ -21,7 +21,10 @@
 // write of the engine's own that failed.
 //
 // A record holds times, the ending, and where the turn ran (task claims, branch, commit). Never a prompt or a reply.
-// Records are written whatever the project's Team setting, and expire with file-change records (src/db.ts).
+// Records are written whatever the project's Team setting, and expire with file-change records (tidyTurns).
+//
+// What messaging asks of a session (is a turn active in this client now) is another question with its own answer: the
+// integrations' turnActive, from the log's last event. Nothing here is read by it, and nothing it reads is written here.
 //
 // The rules, for the records here and for the file changes measured beside them (src/turn-changes.ts). They hold
 // after any sequence of marks and events, however the marks were repeated or split between reads, and however the
@@ -33,7 +36,8 @@
 //     the client names its turns, two names are two turns, however close, and an end is the end of the turn it names,
 //     whatever its time. Where a name is given again (a number), a turn is its name and its start, and an end is of
 //     the last turn that has the name. Without names, an end is the open turn's, and a start within two seconds of
-//     the open turn's is a part of the same prompt.
+//     the open turn's is a part of the same prompt. An end that names a turn nothing is known of ends nothing: whichever
+//     turn that was, it isn't the one that runs. A start that comes again after its turn's end begins nothing.
 //  3. A mark read again changes nothing: no second record, no second measurement. It is known by its name and time.
 //  4. What can't be told isn't guessed. An end that may be another turn's (it has no time, or one from before the
 //     open turn began, with an earlier turn whose end isn't known; or a line stands before it that nobody could read)
@@ -49,20 +53,25 @@
 //     known to be gone. What is left of another process, or of one never seen alive, says nothing of the turn. A line
 //     of the log that was passed over unread may have told of the end, so a turn such a line may belong to ends
 //     `unknown`.
-//  8. readThrough is the time of the last read by which everything in the log had been read and recorded. A line that
-//     wasn't read, a read that was undone and a mark that waits for its record leave it where it was.
+//  8. readThrough is the time of the last read of the session's own log by which everything in it had been read and
+//     recorded. A line that wasn't read, a read that was undone and a mark that waits for its record leave it where it
+//     was. So does a read of another file of the session, and one of those with text that nobody has read holds it back.
+//  9. What the log said before there were records, or longer ago than they are kept, isn't known (before_at). A start
+//     dated from then is taken for an old line, and an end that may be of a turn from then is taken as in rule 4. A mark
+//     that waits for its record is never let go of, however old.
 //
 // `changes` says where the measurement of the record's turn stands. The tracker writes it, in the transaction that
 // writes the `turn_changes` row, or where there will be none: `pending` while the turn's files are being measured,
 // `recorded` with the id of the row that covers exactly this turn (the same session, start and end), or `none` when
 // no row does and none will.
-import { closeSync, openSync, readFileSync, readSync, statSync } from "node:fs";
+import { closeSync, existsSync, openSync, readFileSync, readSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import type { TurnMark } from "./agents/types.ts";
 import type { TurnEnding, TurnRecord } from "./api-types.ts";
 import { TURN_CHANGES_KEEP_MS, type Db } from "./db.ts";
-import { CHUNK, passedOver, readLongLine, wholeRecord, type TurnEvent } from "./engine.ts";
+import type { TurnEvent } from "./engine.ts";
 import { isArchive, readText } from "./files.ts";
+import { beginsLine, CHUNK, heardTo, passedOver, readLongLine, wholeRecord } from "./turn-marks.ts";
 
 /** Where a turn's measured file changes stand. `recorded` and `none` are final. */
 export const TURN_CHANGES_STATES = ["pending", "recorded", "none"] as const;
@@ -105,13 +114,19 @@ export interface MarkTaken {
   moves?: TurnMove[];
   /** It is a later part of the open turn's prompt, not read before. */
   part?: true;
+  /**
+   * It is a start from a time of which the marks aren't known any more, and no turn of now begins at such a time: the
+   * clock is past it. So it is an old line, written again.
+   */
+  old?: true;
 }
 
 /**
  * What a session's runtime shows now. "gone": its process or thread is known to be no longer there. "busy": there
- * and in a turn. "idle": there and in no turn. "unknown": it couldn't be told.
+ * and in a turn. "idle": there and in no turn. "running": there, and only its log says whether in a turn, which the
+ * records know themselves (openByLog). "unknown": it couldn't be told.
  */
-export type TurnEvidence = "busy" | "idle" | "gone" | "unknown";
+export type TurnEvidence = "busy" | "idle" | "running" | "gone" | "unknown";
 
 export interface TurnRecordsOptions {
   /** The runtime's word on a session, by key, for its turn that began at `turnAt`. Without it no record is ever closed on evidence. */
@@ -151,6 +166,25 @@ interface Row {
 /** What ended a turn's record: its own log, the start of the next turn, or its process or thread being gone. */
 type ClosedBy = "log" | "next-start" | "evidence";
 
+/** A file with lines of a session, as the engine left it. */
+interface SessionFile {
+  path: string;
+  /** It is the session's log, and not a file beside it. Null while that isn't known. */
+  own: number | null;
+  offset: number;
+  size: number;
+  mtime: number;
+  state: string | null;
+}
+/** What is found of one, or of all a session's log stands in. See lookAt. */
+interface FileSeen {
+  stamp: string;
+  read: boolean;
+  cut?: boolean;
+  missing?: boolean;
+  passedOver?: { after: number | null };
+}
+
 /** A mark that waits, because its record couldn't be written when it was read. */
 interface Waiting {
   id: number;
@@ -185,12 +219,19 @@ interface Turns {
   last?: Known;
   /** Whether a turn before it is over without the log having said so. */
   unsaid(): boolean;
+  /**
+   * Whether some of what the log said isn't known: it was read before there were records, or longer ago than marks are
+   * kept (tidyTurns). A turn of then may still end. With a time: whether a mark of that time may be one of those.
+   */
+  blind(at?: number): boolean;
   /** Whether a line that nobody could read was passed over, since that turn began or ever. It may have been a mark. */
   lost(since?: Known): boolean;
   /** Every turn the client gave this name, the one that began last first. */
   named(name: string | number): Known[];
   /** Whether this very mark was read before: the same phase, time and name. */
   read(e: Mark): boolean;
+  /** Whether an end was read that names this turn, by an id, which is one turn's for good. */
+  over(id: string): boolean;
 }
 /** A mark as it is decided. Without `at` the log gave it no time. */
 type Mark = Pick<TurnEvent, "phase" | "turn" | "at" | "ended" | "missed">;
@@ -216,23 +257,25 @@ type Decision =
  * order says what came first, and the names whose a mark is. A time only tells a mark from the same mark read again,
  * and a prompt's parts from the next prompt: the computer's clock can be set back while a turn runs.
  */
-function decide(turns: Turns, e: Mark, now: number): Decision {
+function decide(turns: Turns, e: Mark): Decision {
   const nothing: Decision = { does: "nothing" };
   const { last } = turns;
   const open = last?.ended_at === null ? last : undefined;
   const undecided: Decision = { does: "undecided", ...(open && { may: open }) };
   // A mark is known by its time. An id is one turn's for good, so it is known by that as well.
   if ((e.at !== undefined || typeof e.turn === "string") && turns.read(e)) return nothing;
-  // The marks of a turn long over aren't kept. One that old, and older than what is known, is the past read again.
-  if (e.at !== undefined && last && e.at < now - TURN_CHANGES_KEEP_MS && e.at < (last.ended_at ?? last.started_at)) return nothing;
   /** The turns it names, and whether it names another turn than the open one. */
   const named = e.turn === undefined ? [] : turns.named(e.turn);
   const other = e.turn !== undefined && open !== undefined && open.turn_id !== null && open.turn_id !== e.turn;
 
   if (e.phase === "start") {
     if (named.length && (typeof e.turn === "string" || named.some((t) => t.started_at === e.at))) return nothing;
+    // The log told of its end already, and this start is an old one written again.
+    if (typeof e.turn === "string" && turns.over(e.turn)) return nothing;
     // With no time it can't be recorded. But the start of a turn never heard of says that the open one is over.
     if (e.at === undefined) return other && !named.length && !turns.read(e) ? { does: "ends", turn: open, by: "next-start", sure: true } : undecided;
+    // It may be one that was read and isn't known any more, and its turn be over. (Or the clock was set back to by then.)
+    if (turns.blind(e.at)) return undecided;
     // The same turn's prompt in several parts. Two names are two turns, however close.
     if (open && !other && Math.abs(e.at - open.started_at) < SAME_TURN_MS) return { does: "nothing", part: true };
     return { does: "begins", ...(open && { after: open }) };
@@ -240,14 +283,18 @@ function decide(turns: Turns, e: Mark, now: number): Decision {
 
   if (named.length || other) {
     const [turn, ...earlier] = named;
-    // It names a turn nothing is known of. It may be older than the open one, or have begun after it.
-    if (!turn) return undecided;
+    // It names a turn nothing is known of: one from before there were records, or whose start couldn't be recorded.
+    // Whichever it is, it isn't the one that runs, which has another name.
+    if (!turn) return nothing;
     if (turn.ended_at !== null && turn.closed_by !== "next-start") return nothing;
     let sure = true;
     if (typeof e.turn === "number") {
       // A number that was given again: the end is of the last turn that has it. But with no time it can be an earlier
       // one's, read again; and with a time from before that turn began, the late end of an earlier one that has none.
-      const said = e.at === undefined ? !turns.read(e) : e.at >= turn.started_at || !(earlier.some((t) => t.closed_by !== "log") || turns.lost());
+      const said =
+        e.at === undefined
+          ? !turns.read(e) && !turns.blind()
+          : e.at >= turn.started_at || !(earlier.some((t) => t.closed_by !== "log") || turns.lost() || turns.blind());
       if (!said) return sameTurn(turn, open) ? undecided : nothing;
       // And a turn that nobody could read of may have had it since.
       sure = !e.missed && !turns.lost(turn);
@@ -258,7 +305,7 @@ function decide(turns: Turns, e: Mark, now: number): Decision {
   // No names: it is the end of the open turn. But with no time it can be an earlier one read again; and with a time
   // from before that turn began, the late end of an earlier one that has none.
   if (!open) return e.at === undefined ? undecided : nothing;
-  if (e.at === undefined || (e.at < open.started_at && (turns.unsaid() || turns.lost()))) return undecided;
+  if (e.at === undefined || (e.at < open.started_at && (turns.unsaid() || turns.lost() || turns.blind()))) return undecided;
   return { does: "ends", turn: open, by: "log", sure: !open.end_unsure && !e.missed };
 }
 
@@ -285,7 +332,7 @@ const sameTurn = (a: Known | undefined, b: Known | undefined) => a !== undefined
 
 /** The turns as they will be once this mark is applied. */
 function withMark(turns: Turns, e: Mark, now: number): Turns {
-  const does = decide(turns, e, now);
+  const does = decide(turns, e);
   const begun: Known | undefined =
     does.does === "begins" ? { id: 0, started_at: e.at!, ended_at: null, end_unsure: 0, turn_id: e.turn ?? null, closed_by: null } : undefined;
   const over = does.does === "begins" ? does.after : does.does === "ends" || does.does === "tells" ? does.turn : undefined;
@@ -296,9 +343,11 @@ function withMark(turns: Turns, e: Mark, now: number): Turns {
   return {
     last: begun ?? (turns.last && after(turns.last)),
     unsaid: () => (begun !== undefined && over !== undefined) || turns.unsaid(),
+    blind: (at) => turns.blind(at),
     lost: (since) => !(begun && sameTurn(since, begun)) && (e.missed === true || turns.lost(since)),
     named: (name) => [...(begun && begun.turn_id === name ? [begun] : []), ...turns.named(name).map(after)],
     read: (m) => (m.phase === e.phase && m.at === e.at && m.turn === e.turn) || turns.read(m),
+    over: (id) => (e.phase === "end" && e.turn === id) || turns.over(id),
   };
 }
 
@@ -412,16 +461,16 @@ export class TurnRecords {
         });
         // A turn begun while this run was reading is one it has seen alive. Noted once its record is written.
         for (const turn of began) this.watched.set(turn, {});
-        return { at, ...(moves && { moves }), ...(part && { part }) };
+        return { at, ...(moves ? { moves } : this.old(session, e, now)), ...(part && { part }) };
       } catch (error) {
         this.report?.(error);
       }
     }
     // What it does is decided all the same, as it will be when it is applied: after the marks that wait before it.
     const turns = this.waitingOf(session).reduce((known, k) => withMark(known, markOf(k), k.read_at), this.turnsOf(session));
-    const does = decide(turns, e, now);
+    const does = decide(turns, e);
     this.keep(session, e, now, true);
-    if (does.does === "undecided") return { at };
+    if (does.does === "undecided") return { at, ...this.old(session, e, now) };
     const moves: TurnMove[] = [];
     if (does.does === "ends") moves.push(this.ending(session, does.turn, endOf(does.turn, e, now, does.sure), does.by, does.sure));
     if (does.does === "begins" && does.after) moves.push(this.ending(session, does.after, endOf(does.after, e, now), "next-start"));
@@ -434,6 +483,11 @@ export class TurnRecords {
     return this.take(e).moves ?? [];
   }
 
+  /** Whether a mark that can't be decided is an old start (see MarkTaken). */
+  private old(session: string, e: Mark, now: number): Pick<MarkTaken, "old"> {
+    return e.phase === "start" && e.at !== undefined && !this.turnsOf(session).blind(now) ? { old: true } : {};
+  }
+
   /** The session's turns as they are recorded. */
   private turnsOf(session: string): Turns {
     const last = this.db.prepare("SELECT * FROM turn_records WHERE session = ? ORDER BY id DESC LIMIT 1").get(session) as Row | undefined;
@@ -441,6 +495,7 @@ export class TurnRecords {
       last,
       unsaid: () =>
         this.db.prepare("SELECT 1 FROM turn_records WHERE session = ? AND id <> ? AND closed_by <> 'log' LIMIT 1").get(session, last?.id ?? 0) !== undefined,
+      blind: (at = 0) => this.db.prepare("SELECT 1 FROM session_files WHERE session = ? AND before_at >= ? LIMIT 1").get(session, at) !== undefined,
       lost: (since) =>
         this.db
           .prepare(
@@ -456,6 +511,8 @@ export class TurnRecords {
         this.db
           .prepare("SELECT 1 FROM turn_marks WHERE session = ? AND phase = ? AND at IS ? AND turn_id IS ? AND waiting = 0 LIMIT 1")
           .get(session, e.phase, e.at ?? null, e.turn ?? null) !== undefined,
+      over: (id) =>
+        this.db.prepare("SELECT 1 FROM turn_marks WHERE session = ? AND phase = 'end' AND turn_id = ? AND waiting = 0 LIMIT 1").get(session, id) !== undefined,
     };
   }
 
@@ -508,28 +565,50 @@ export class TurnRecords {
   }
 
   /**
-   * Called with the sessions whose logs the engine has just read, once that read is stored (its "sessions" event).
-   * For each whose log is now read to its true end, by the test that closing a turn on evidence uses (log), with
-   * every mark of it recorded, the time is noted (readThrough). Otherwise the time noted before stays: a read that
-   * stopped short or passed a line over, a log that grew again or can't be looked at, marks still waiting for their
-   * record.
+   * Called with the files the engine has just read, once those reads are stored (its "files" event).
    *
-   * Each session by itself: one that can't be looked at stops nothing for the others, and nothing here is thrown
-   * into the engine's pass.
+   * For each session whose own log is among them and is now read to its true end, by the test that closing a turn on
+   * evidence uses (log), with every mark of it recorded, the time is noted (readThrough). Otherwise the time noted
+   * before stays: a read that stopped short or passed a line over, a log that grew again or can't be looked at, marks
+   * still waiting for their record. So it does when only a file beside the log was read, such as a sub-agent's.
+   *
+   * And of every file of the session it is noted whether it holds text that nobody has read. While any does, the time
+   * is what it was when last none did, and unknown if that was never seen.
+   *
+   * Each file by itself: one that can't be looked at stops nothing for the others, and nothing here is thrown into
+   * the engine's pass.
    */
-  logsRead(sessions: readonly string[]) {
+  filesRead(paths: readonly string[]) {
     const at = this.now();
     try {
-      // One write for the pass: a first read of every old log names thousands of sessions at once.
+      // One write for the pass: a first read of every old log names thousands of files at once.
       this.atomic(() => {
-        const note = this.db.prepare("INSERT INTO turn_logs_read (session, at) VALUES (?, ?) ON CONFLICT(session) DO UPDATE SET at = excluded.at");
-        for (const session of sessions) {
+        const of = this.db.prepare("SELECT session, own FROM session_files WHERE path = ? AND session <> ''");
+        const sessions = new Map<string, boolean>();
+        for (const path of paths)
+          for (const r of of.all(path) as Array<{ session: string; own: number }>) sessions.set(r.session, sessions.get(r.session) || r.own === 1);
+        const behind = this.db.prepare("UPDATE session_files SET behind = ? WHERE session = ? AND path = ? AND behind <> ?");
+        const read = this.db.prepare("UPDATE session_files SET read_at = ? WHERE session = ? AND own = 1");
+        const through = this.db.prepare(
+          `UPDATE session_files SET through_at = (SELECT MAX(read_at) FROM session_files WHERE session = ?1)
+           WHERE session = ?1 AND NOT EXISTS (SELECT 1 FROM session_files WHERE session = ?1 AND behind = 1)`,
+        );
+        const look = (f: SessionFile): FileSeen => {
           try {
-            const log = this.log(session);
-            if (log.read && !log.passedOver && !this.waiting(session)) note.run(session, at);
+            return this.lookAt(f);
           } catch {
-            // Not known to be read: the time stays where it was.
+            return { stamp: "", read: false }; // it can't be looked at now: not known to be read
           }
+        };
+        const unsaid = unsaidFiles(this.db);
+        for (const [session, own] of sessions) {
+          const files = this.files(session).map((f) => ({ ...f, ...look(f) }));
+          const logs = files.filter((f) => f.own !== 0 && !f.missing);
+          // (One that is gone holds nothing that can still be read.)
+          const done = (f: FileSeen) => f.missing || (f.read && !f.passedOver);
+          for (const f of files) behind.run(done(f) ? 0 : 1, session, f.path, done(f) ? 0 : 1);
+          if (own && logs.length && logs.every(done) && !this.waiting(session)) read.run(at, session);
+          if (!unsaid.some((f) => mayBeOf(session, f))) through.run(session);
         }
       });
     } catch {
@@ -548,7 +627,7 @@ export class TurnRecords {
     { fresh = false, cwd, began }: { fresh?: boolean; cwd?: string | null; began?: string[] },
   ): Pick<MarkTaken, "moves" | "part"> {
     const turns = this.turnsOf(session);
-    const does = decide(turns, e, now);
+    const does = decide(turns, e);
     const record = (turn: Known) => this.db.prepare("SELECT * FROM turn_records WHERE id = ?").get(turn.id) as unknown as Row;
     const may = doubted(turns, e, does);
     if (may) this.db.prepare("UPDATE turn_records SET end_unsure = 1 WHERE id = ? AND ended IS NULL AND end_unsure = 0").run(may.id);
@@ -622,6 +701,7 @@ export class TurnRecords {
   ): boolean {
     if (at < this.now() - TURN_CHANGES_KEEP_MS) {
       this.forget(turn);
+      if (by !== "log") forgetTurns(this.db, "SELECT session, started_at AS at FROM turn_records WHERE id = ?", turn.id);
       return this.db.prepare("DELETE FROM turn_records WHERE id = ? AND ended IS NULL").run(turn.id).changes > 0;
     }
     const head = seen ? this.head(turn.session, cwd) : { branch: null, commit: null };
@@ -652,52 +732,75 @@ export class TurnRecords {
     this.watched.delete(nameOf(turn));
   }
 
+  /** The files with lines of the session, as the engine left them. */
+  private files(session: string): SessionFile[] {
+    return this.db
+      .prepare(
+        "SELECT f.path, s.own, f.offset, f.size, f.mtime, f.state FROM session_files s JOIN files f ON f.path = s.path WHERE s.session = ? ORDER BY f.path",
+      )
+      .all(session) as unknown as SessionFile[];
+  }
+
   /**
-   * The size and time of the session's log, and whether the engine has consumed all of it that can hold a mark:
-   * what it took, not what it was near. Read means the engine saw this very file (same size and time), and all it
-   * left is nothing, blank, or one last line cut short, which holds no mark and never will. The engine leaves
-   * exactly that: it takes every line that ends in a newline and a whole last line that doesn't.
+   * The session's own log, in every file it stands in now: a client can keep it in two (a compressed copy beside it),
+   * or have moved it, and any of them may be the one it writes to. `stamp`: their sizes and times. `read`: all that
+   * they hold was read (lookAt). `missing`: none of them is there. The engine reads one that was moved again from its
+   * new place, and until then nothing says it was read.
+   */
+  private log(session: string): FileSeen {
+    const seen = this.files(session)
+      .filter((f) => f.own !== 0)
+      .map((f) => this.lookAt(f));
+    const there = seen.filter((f) => !f.missing);
+    if (!there.length) return { stamp: "no file", read: false, ...(seen.length && { missing: true }) };
+    const passed = there.flatMap((f) => (f.passedOver ? [f.passedOver.after ?? Number.NEGATIVE_INFINITY] : []));
+    const after = Math.max(...passed);
+    return {
+      stamp: there.map((f) => f.stamp).join(" "),
+      read: there.every((f) => f.read),
+      cut: there.some((f) => f.cut),
+      ...(passed.length && { passedOver: { after: Number.isFinite(after) ? after : null } }),
+    };
+  }
+
+  /**
+   * The size and time of a file, and whether all of it that can hold a mark was read or listened to
+   * (src/turn-marks.ts): what was taken, not what it was near. Read means the engine saw this very file (same size
+   * and time), and all it left is nothing, blank, or one last line cut short, which holds no mark and never will. The
+   * listener leaves exactly that: it takes every line that ends in a newline and a whole last line that doesn't.
    *
-   * Not read: no log is known for the session; the file is gone from where it was; it changed since the engine's
-   * last read; a newline is left (lines the engine hasn't taken, whatever stands before them); or what is left is a
-   * whole record at a line's start, which the engine takes and hasn't.
+   * Not read: it changed since the engine's last read; a newline is left (lines nobody has taken, whatever stands
+   * before them); or what is left is a whole record at a line's start, which the listener takes and hasn't.
    *
    * `cut`: something is left. A line cut short may be one that is just being written.
    *
-   * `passedOver`: the engine went past a line it couldn't read (src/engine.ts). The log is behind the reading all
-   * the same, and nothing more will come of it.
+   * `passedOver`: a line was passed over that couldn't be read. The file is behind the reading all the same, and
+   * nothing more will come of it.
    */
-  private log(session: string): { stamp: string; read: boolean; cut?: boolean; missing?: boolean; passedOver?: { after: number | null } } {
-    const row = this.db
-      .prepare("SELECT f.path, f.offset, f.size, f.mtime, f.state FROM sessions s JOIN files f ON f.path = s.file WHERE s.key = ?")
-      .get(session) as { path: string; offset: number; size: number; mtime: number; state: string | null } | undefined;
-    if (!row) return { stamp: "", read: false };
+  private lookAt(row: SessionFile): FileSeen {
     const st = statSync(row.path, { throwIfNoEntry: false });
-    // The log isn't where it was. It may have been moved (Codex archives a thread's rollout), and the engine reads
-    // it again from its new place: until then nothing says it was read.
     if (!st) return { stamp: "no file", read: false, missing: true };
     const stamp = `${st.size}:${st.mtimeMs}`;
     if (st.size !== row.size || st.mtimeMs !== row.mtime) return { stamp, read: false };
     // Offsets count the log's text, which for a compressed log is not the file's size.
     const text = isArchive(row.path) ? readText(row.path) : undefined;
     const end = text ? text.length : st.size;
+    const from = heardTo(row);
     const skipped = passedOver(row.state);
-    const read = { stamp, read: true, cut: row.offset < end, ...(skipped && { passedOver: skipped }) };
+    const read = { stamp, read: true, cut: from < end, ...(skipped && { passedOver: skipped }) };
     if (!read.cut) return read;
     const fd = text ? -1 : openSync(row.path, "r");
     try {
       const readAt = (into: Buffer, offset: number) => (text ? text.copy(into, 0, offset, offset + into.length) : readSync(fd, into, 0, into.length, offset));
-      // A line begins at the log's start or after a newline.
-      const before = Buffer.alloc(1);
-      const begins = row.offset === 0 || (readAt(before, row.offset - 1) === 1 && before[0] === 0x0a);
+      const begins = beginsLine(readAt, from);
       let whole: boolean;
-      if (end - row.offset >= this.chunk) {
-        const left = readLongLine(readAt, row.offset, end, this.chunk);
+      if (end - from >= this.chunk) {
+        const left = readLongLine(readAt, from, end, this.chunk);
         if (left.end !== undefined) return { stamp, read: false };
         whole = left.whole && (left.record === undefined || wholeRecord(left.record) !== undefined);
       } else {
-        const buffer = Buffer.alloc(end - row.offset);
-        const left = buffer.subarray(0, readAt(buffer, row.offset));
+        const buffer = Buffer.alloc(end - from);
+        const left = buffer.subarray(0, readAt(buffer, from));
         if (left.includes(0x0a)) return { stamp, read: false };
         whole = wholeRecord(left.toString("utf8").trim()) !== undefined;
       }
@@ -708,15 +811,25 @@ export class TurnRecords {
   }
 
   /**
+   * Whether the turn of this open record is open, by its log: read to its end, with no end for it, no line that may
+   * have been one, and nothing half written. This is the records' own question, of one turn, by its marks as they
+   * were decided. What messaging asks of a log (codexTurnOpen and the others) is another, and has its own answer.
+   */
+  private openByLog(r: Row): boolean {
+    const log = this.log(r.session);
+    return log.read && !log.cut && !log.passedOver && r.end_unsure === 0;
+  }
+
+  /**
    * Closes the open turns whose process or thread is gone, and returns them. Run on a short interval, after the
    * engine has read the logs: a turn is closed here only when its log, read to its end, has no end mark, the
    * runtime was found gone twice in a row, and the log didn't move in between. It ends at the moment that was
    * established. `ended` is told of each closure at once, before anything else is waited for, so a turn that
    * begins meanwhile can't be taken for the one that ended.
    *
-   * "busy" and "unknown" leave the record open. "idle" leaves it open too, and is remembered until the session is
-   * seen busy again: a turn the runtime showed as over, whose process went later, ended some way the log didn't
-   * record, so it closes `unknown`, not `interrupted`. So does a turn whose end may stand in a line of the log that
+   * "busy", "running" and "unknown" leave the record open. "idle" leaves it open too, and is remembered until the
+   * session is seen busy again: a turn the runtime showed as over, whose process went later, ended some way the log
+   * didn't record, so it closes `unknown`, not `interrupted`. So does a turn whose end may stand in a line of the log that
    * was passed over unread: one that had begun by the time the log had reached before that line.
    *
    * An open turn that began longer ago than records are kept is dropped here, not concluded about, and only once
@@ -737,7 +850,7 @@ export class TurnRecords {
       for (const { session } of this.db.prepare("SELECT DISTINCT session FROM turn_marks WHERE waiting = 1").all() as Array<{ session: string }>) {
         try {
           // Once they are all applied, the records hold what the log said: if it is read to its end, that is noted.
-          if (this.drain(session)) this.logsRead([session]);
+          if (this.drain(session)) this.filesRead(this.files(session).map((f) => f.path));
         } catch {
           // This session's kept marks couldn't be looked at now: they stay.
         }
@@ -775,15 +888,15 @@ export class TurnRecords {
     // Marks of this session wait to be applied (their record couldn't be written): the log said more than the
     // records hold, so nothing is concluded from them.
     if (this.waiting(r.session)) return;
-    if ((found === "busy" || found === "idle") && !this.watched.has(nameOf(r))) this.watched.set(nameOf(r), {});
+    if ((found === "busy" || found === "idle" || found === "running") && !this.watched.has(nameOf(r))) this.watched.set(nameOf(r), {});
     // Busy in this very turn, that is, and not in one after it: its log, read to its end, tells of no other.
     const busy = found === "busy" ? this.log(r.session) : undefined;
-    if (busy?.read && !busy.cut) this.watched.set(nameOf(r), { busyAt: asked });
+    if ((busy?.read && !busy.cut) || (found === "running" && this.openByLog(r))) this.watched.set(nameOf(r), { busyAt: asked });
     // A turn this young is looked at only to know the process it began in: nothing is concluded about it yet.
     if (r.started_at > this.now() - EVIDENCE_GRACE_MS) return;
     if (found === "busy" && r.idle_at !== null) this.db.prepare("UPDATE turn_records SET idle_at = NULL WHERE id = ? AND ended IS NULL").run(r.id);
     const old = r.started_at < this.now() - TURN_CHANGES_KEEP_MS;
-    const verdict = found === "idle" ? "idle" : old ? (found === "busy" ? undefined : "expired") : found === "gone" ? "gone" : undefined;
+    const verdict = found === "idle" ? "idle" : old ? (found === "busy" || found === "running" ? undefined : "expired") : found === "gone" ? "gone" : undefined;
     if (!verdict) return;
     // The log speaks first: lines the engine hasn't read may hold the end mark.
     // (A turn past its keeping whose log is gone altogether has nothing left to wait for.)
@@ -864,8 +977,8 @@ export function followTurns(
     given = given.concat(marks);
     measure();
   });
-  // After each pass, the sessions whose logs it read: which of them are now read to their end.
-  engine.on("sessions", (read: readonly string[]) => records.logsRead(read));
+  // After each pass, the files it read: which sessions' logs are now read to their end.
+  engine.on("files", (read: readonly string[]) => records.filesRead(read));
   return async () => {
     if (given.length) measure();
     const closed = await records.reconcile((move) => {
@@ -905,18 +1018,93 @@ export function linkTurnChanges(db: Db, record: number, startedAt: number, ended
   markTurnChanges(db, record, "none");
 }
 
+/** A file of which nothing that was read says whose it is. */
+interface Unsaid {
+  agent: string;
+  path: string;
+}
+
 /**
- * When the engine last read the session's log to its true end with every turn mark in it recorded: all of it
- * consumed, up to a last line cut short. Null when that has never been known, as for a session with no known log.
+ * The files that are there, of which nothing that was read says whose lines they hold: one that was never read, one of
+ * which all that says so was passed over, or one read before there was this note of it (migration 39).
+ */
+function unsaidFiles(db: Db, agent?: string): Unsaid[] {
+  const files = db
+    .prepare(
+      `SELECT agent, path FROM files f WHERE agent = COALESCE(?, agent)
+       AND (mtime = 0 OR instr(state, '"passed"') > 0 OR EXISTS (SELECT 1 FROM session_files s WHERE s.path = f.path))
+       AND NOT EXISTS (SELECT 1 FROM session_files s WHERE s.path = f.path AND s.session <> '')`,
+    )
+    .all(agent ?? null) as unknown as Unsaid[];
+  return files.filter((f) => existsSync(f.path));
+}
+
+/** Whether such a file may be the session's: it has the session's id in its path. */
+const mayBeOf = (session: string, { agent, path }: Unsaid) => {
+  const id = session.slice(agent.length + 1);
+  return (
+    session.startsWith(`${agent}:`) &&
+    path.split(/[\\/]/).some((part) => {
+      const [name] = part.split(".");
+      return name === id || name.endsWith(`-${id}`);
+    })
+  );
+};
+
+/**
+ * When the engine last read the session's own log to its true end with every turn mark in it recorded: all of it
+ * consumed, up to a last line cut short. Null when that has never been known, as for a session with no known log, or
+ * while there is a file by the session's id of which nothing that was read says whose it is.
  *
- * It is the time of the last read that reached the end. (After the computer's clock was set back it can be earlier
- * than the one before.) A read that stopped short, failed, or left marks unrecorded doesn't move it, and neither does
- * a quiet log: a log that hasn't changed isn't read again. Nor does any read of a log with a line that was passed over
- * unread: what stood there isn't recorded, and never will be. So a time earlier than something the session did says
- * its turn records may not hold that yet.
+ * It is the time of the last read of that log which reached the end. (After the computer's clock was set back it can
+ * be earlier than the one before.) A read that stopped short, failed, or left marks unrecorded doesn't move it, and
+ * neither does a quiet log, which isn't read again, nor a read of another file of the session, such as a sub-agent's.
+ * And while any file of the session holds unread text, it stays what it was when last none did: with a line in one that
+ * was passed over, for good, and with one that couldn't be read yet, until it is read. So a time earlier than
+ * something the session did says its turn records may not hold that yet.
  */
 export function readThrough(db: Db, session: string): number | null {
-  return (db.prepare("SELECT at FROM turn_logs_read WHERE session = ?").get(session) as { at: number } | undefined)?.at ?? null;
+  if (unsaidFiles(db, session.slice(0, session.indexOf(":"))).some((f) => mayBeOf(session, f))) return null;
+  return (db.prepare("SELECT MAX(through_at) AS at FROM session_files WHERE session = ?").get(session) as { at: number | null }).at;
+}
+
+/**
+ * Notes that up to a time what a session's log said of its turns isn't known any more. `gone`: a query for the sessions
+ * and their times, of the marks that go, and of the turns whose own end was never read: it may still come, and isn't
+ * the open turn's.
+ */
+function forgetTurns(db: Db, gone: string, of: number) {
+  db.prepare(
+    `UPDATE session_files SET before_at = MAX(COALESCE(before_at, 0), gone.at) FROM (${gone}) AS gone
+     WHERE gone.session = session_files.session AND gone.at IS NOT NULL`,
+  ).run(of);
+}
+
+/**
+ * The upkeep of the turn records, once the logs were read after a start, and then daily: a record goes 30 days after
+ * its turn ended, with the file-change record of it (tidyLedger). One still open is left to TurnRecords.reconcile,
+ * which drops it only once its log is read to its end.
+ *
+ * The marks they were made of go too, but never one that still waits for its record: the end of the turn it began may
+ * be yet to be read, and inside the 30 days. Nor do those go that a turn which is kept may still need, to decide the
+ * end of. Up to what time marks are gone is noted: a line from by then that is written again isn't taken for new.
+ */
+export function tidyTurns(db: Db, now = Date.now()): number {
+  const before = now - TURN_CHANGES_KEEP_MS;
+  const old = `waiting = 0 AND COALESCE(at, read_at) < ?1
+    AND NOT EXISTS (SELECT 1 FROM turn_records r WHERE r.session = turn_marks.session AND r.started_at < ?1)`;
+  db.exec("SAVEPOINT tidy_turns");
+  try {
+    forgetTurns(db, "SELECT session, MAX(started_at) AS at FROM turn_records WHERE ended_at < ?1 AND closed_by <> 'log' GROUP BY session", before);
+    const { changes } = db.prepare("DELETE FROM turn_records WHERE ended_at < ?").run(before);
+    forgetTurns(db, `SELECT session, MAX(at) AS at FROM turn_marks WHERE ${old} GROUP BY session`, before);
+    db.prepare(`DELETE FROM turn_marks WHERE ${old}`).run(before);
+    db.exec("RELEASE tidy_turns");
+    return Number(changes);
+  } catch (error) {
+    db.exec("ROLLBACK TO tidy_turns; RELEASE tidy_turns");
+    throw error;
+  }
 }
 
 /** The session's most recent turn, open or ended. */

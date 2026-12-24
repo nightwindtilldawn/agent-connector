@@ -95,24 +95,13 @@ export function openDb(file: string, migrations?: Migration[]): Db {
 
 /**
  * The ledger's upkeep, at start and once a day: drops what turns changed
- * longer ago than TURN_CHANGES_KEEP_MS, and the turn records of that age (only
- * Agent Connector's own records: the conversation is the agent's, and the
- * tokens are kept), then writes the
+ * longer ago than TURN_CHANGES_KEEP_MS (only Agent Connector's own record: the
+ * conversation is the agent's, and the tokens are kept), then writes the
  * write-ahead log into the database and empties it. Freed pages are reused by
  * new rows; the file itself doesn't shrink.
  */
-export function tidyLedger(db: Db, now = Date.now()): { removed: number; turns: number; logPages: number } {
+export function tidyLedger(db: Db, now = Date.now()): { removed: number; logPages: number } {
   const removed = Number(db.prepare("DELETE FROM turn_changes WHERE end_at < ?").run(now - TURN_CHANGES_KEEP_MS).changes);
-  // Turn records go with them, by their end. One still open is left to src/turn-records.ts, which drops it only
-  // once its log is read to its end: at startup this runs before the logs are read, and an end may be waiting there.
-  const turns = Number(db.prepare("DELETE FROM turn_records WHERE ended_at < ?").run(now - TURN_CHANGES_KEEP_MS).changes);
-  // So do the marks they were made of. Those that wait for their record go a session's together, and only once its
-  // newest is that old: an older one may begin a turn that a newer one ends inside the time records are kept.
-  const before = now - TURN_CHANGES_KEEP_MS;
-  db.prepare("DELETE FROM turn_marks WHERE waiting = 0 AND COALESCE(at, read_at) < ?").run(before);
-  db.prepare(
-    "DELETE FROM turn_marks WHERE waiting = 1 AND session IN (SELECT session FROM turn_marks WHERE waiting = 1 GROUP BY session HAVING MAX(COALESCE(at, read_at)) < ?)",
-  ).run(before);
   const r = db.prepare("PRAGMA wal_checkpoint(TRUNCATE)").get() as { busy: number; log: number } | undefined;
-  return { removed, turns, logPages: r?.busy ? -1 : (r?.log ?? 0) };
+  return { removed, logPages: r?.busy ? -1 : (r?.log ?? 0) };
 }

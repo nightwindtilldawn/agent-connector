@@ -30,7 +30,7 @@ import { channelDir } from "./plugin-install.ts";
 import { dshChannelDir } from "./dsh-plugin-install.ts";
 import { DeepSeekAsks } from "./deepseek-asks.ts";
 import { CodexQuestions } from "./agents/codex-questions.ts";
-import { followTurns, TurnRecords } from "./turn-records.ts";
+import { followTurns, tidyTurns, TurnRecords } from "./turn-records.ts";
 import { TurnChanges } from "./turn-changes.ts";
 import { Quotas, type QuotaReading } from "./quotas.ts";
 import { claudeQuota } from "./agents/claude-quota.ts";
@@ -417,6 +417,17 @@ function begin() {
   const found = engine.discover();
   const read = engine.poll();
   console.log(`[engine] ${found} new files, ${read} read in ${Date.now() - t0} ms`);
+  // The turn records' upkeep: only now, since a turn's end may have stood unread in its log until this reading.
+  const tidyRecords = () => {
+    try {
+      const gone = tidyTurns(db);
+      if (gone) console.log(`[turns] ${gone} old turn record(s) dropped`);
+    } catch (error: any) {
+      console.error(`[turns] couldn't tidy the turn records: ${error?.message ?? error}`);
+    }
+  };
+  tidyRecords();
+  setInterval(tidyRecords, 24 * 60 * 60 * 1000).unref();
   // Workstreams: sessions in a bound checkout are placed as their records are read, whether or not a page is open.
   // Every session once after the start, then exactly the sessions each pass stored records for, by the keys the
   // engine names: when their records were read, never the times the records carry. A look that fails is made again.

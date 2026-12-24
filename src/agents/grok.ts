@@ -65,8 +65,7 @@ export const grok: Agent = {
       sink.session({ sessionId, file: line.path, cwd: sum.cwd ?? cwdFromPath(line.path), client: "Grok CLI" });
       if (sum.title) sink.session({ sessionId, title: { text: sum.title, rank: 1 } });
     }
-    // Each line of the session this folder is for names the file, so the session's log is the one being written.
-    if (at !== undefined) sink.session({ sessionId, ...(basename(dirname(line.path)) === sessionId && { file: line.path }), at });
+    if (at !== undefined) sink.session({ sessionId, at });
     const model = u._meta?.modelId ?? p._meta?.modelId;
     if (typeof model === "string") s.model = model;
 

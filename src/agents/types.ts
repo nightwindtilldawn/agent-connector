@@ -76,29 +76,6 @@ export interface TurnMark {
   ended?: Exclude<TurnEnding, "interrupted" | "unknown">;
 }
 
-/**
- * Whether the last turn of a log is open, by its turn marks, oldest first. The last mark says it: a start is an open
- * turn, an end a closed one. But where every mark is named, an end can be of an earlier turn and be written after the
- * last one began: the last turn is still open when no end after its start is its own. A mark written again says
- * nothing new. Whether an end came before or after a start is asked of the log's order and never of the times: a
- * clock can be set back while a turn runs, and an end is its turn's all the same.
- */
-export function lastTurnOpen(marks: ReadonlyArray<Pick<TurnMark, "phase" | "turn" | "at">>): boolean {
-  if (marks.at(-1)?.phase !== "end") return marks.length > 0;
-  if (marks.some((m) => m.turn === undefined)) return false;
-  const known = new Set<string>();
-  let open: string | number | undefined;
-  for (const { phase, turn, at } of marks) {
-    // An id's mark is known by the id, a number's by its time as well. With neither, it can be another turn's.
-    const mark = typeof turn === "string" ? `${phase} ${turn}` : at === undefined ? undefined : `${phase} ${turn} ${at}`;
-    if (mark !== undefined && known.has(mark)) continue;
-    if (mark !== undefined) known.add(mark);
-    if (phase === "start") open = turn;
-    else if (turn === open) open = undefined;
-  }
-  return open !== undefined;
-}
-
 /** Where a parser writes what a line says. */
 export interface Sink {
   /** A turn began or ended (for tracking what the workspace looked like around it). */

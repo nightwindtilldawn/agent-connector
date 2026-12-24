@@ -37,6 +37,8 @@ export interface TurnChangesView {
 interface Open {
   cwd: string;
   turnAt: number;
+  /** The client's own name for the turn, where its start gave one. */
+  name?: string | number;
   baselineAt: number;
   base: Promise<string>;
   /**
@@ -59,6 +61,9 @@ interface Open {
 const LIVE_SLACK_MS = 30_000;
 /** Where the records don't say which turn a mark is of: a start this soon after another is the same turn's prompt in several parts. */
 const SAME_TURN_MS = 2000;
+
+/** Whether a mark names another turn than the one being measured. */
+const another = (turn: Open, e: TurnEvent) => e.turn !== undefined && turn.name !== undefined && turn.name !== e.turn;
 
 const slash = (p: string) => p.replaceAll("\\", "/").toLowerCase();
 
@@ -92,6 +97,7 @@ export class TurnChanges {
    */
   onTurn(e: TurnEvent, taken?: MarkTaken) {
     const key = `${e.agent}:${e.sessionId}`;
+    if (taken?.old) return; // a line of long ago, written again
     if (!taken?.moves) return this.undecided(key, e, taken?.at ?? e.at ?? this.now());
     // Its prompt goes on. (An engine that started in the midst of it measures from here.)
     if (taken.part && !this.open.has(key)) return this.undecided(key, e, taken.at, "part");
@@ -106,7 +112,7 @@ export class TurnChanges {
     if (e.phase === "start" && taken.moves.length && !begins) this.undecided(key, e, taken.at);
     // An end that is no recorded turn's still ends one that only a start without a time told of.
     const turn = this.open.get(key);
-    if (e.phase === "end" && !taken.moves.length && turn?.loose === "untimed") this.finishNow(key, turn, taken.at);
+    if (e.phase === "end" && !taken.moves.length && turn?.loose === "untimed" && !another(turn, e)) this.finishNow(key, turn, taken.at);
   }
 
   /** The turn began: any before it is over, and `ended` with it when that is the turn it ended. */
@@ -134,6 +140,7 @@ export class TurnChanges {
     if (at < this.since - LIVE_SLACK_MS) return; // reading history
     const turn = this.open.get(key);
     if (turn) {
+      if (e.phase === "end" && another(turn, e)) return;
       if (e.phase === "start" && at - turn.turnAt < SAME_TURN_MS) return; // the same turn's prompt in several parts
       this.finishNow(key, turn, at); // its end, or a new turn with no end mark for it: it ended here
     }
@@ -147,7 +154,7 @@ export class TurnChanges {
     const base = this.shots.snapshot(cwd);
     base.catch((error) => console.log(`[changes] ${key.slice(0, 20)}: no baseline (${(error as Error).message})`));
     const began = { at: this.now(), ticks: this.ticks() };
-    const turn: Open = { cwd, turnAt, baselineAt: began.at, base, record, cut: e.cut === true, loose };
+    const turn: Open = { cwd, turnAt, name: e.turn, baselineAt: began.at, base, record, cut: e.cut === true, loose };
     base.then(
       () => {
         const ticks = this.ticks();
