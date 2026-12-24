@@ -779,12 +779,12 @@ test("what is recorded of a blocker keeps to its task and its words, and nothing
       ["UPDATE team_blockers SET said = 'another'", /the same words/],
       ["UPDATE team_blockers SET task = 'another'", /the same task/],
       [
-        `INSERT INTO team_blockers(run, task, revision, said, state, subject, claim, session, note, seq, at, first_at)
+        `INSERT INTO team_blockers(run, task, revision, said, state, subject, claim, session, note, seq, at, first_seq)
          VALUES ('${run}', '${ids.one}', 1, 'x', 'current', 'x', 'x', 'x', 1, 1, 1, 1)`,
         /UNIQUE/,
       ],
       [
-        `INSERT INTO team_blockers(run, task, revision, said, state, subject, claim, session, note, seq, at, first_at)
+        `INSERT INTO team_blockers(run, task, revision, said, state, subject, claim, session, note, seq, at, first_seq)
          VALUES ('${run}', 'another', 1, 'x', 'current', 'x', 'x', 'x', 1, 1, 1, 1)`,
         /the Team rules hold for/,
       ],

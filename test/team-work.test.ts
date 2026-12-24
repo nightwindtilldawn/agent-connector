@@ -143,7 +143,7 @@ function setup(opts: { db?: Db; team?: boolean; told?: boolean } = {}) {
       const last = raised.findLast(
         (r) => r.reason === reason && r.run === run && (r.to ?? session) === session && (!record || r.subject.split(":")[0] === record),
       );
-      return last ? { subject: last.subject, state: "coming", at: now, turn: null } : null;
+      return last ? { subject: last.subject, state: "coming", at: now, turn: null, after: { event: 0, plan: 0, turn: 0 } } : null;
     };
   const unread = new Set<string>();
   /** Sessions whose log can't be read: every try throws. */

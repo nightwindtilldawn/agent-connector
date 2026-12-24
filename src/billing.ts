@@ -631,10 +631,11 @@ export class Billing {
         replies: {
           ...replies,
           send: (session, text, _billingId, ownerCurrent) => {
-            const written = Date.now();
+            // By the ledger's own order: the computer's clock can be set back before the reply is handed over.
+            const { written } = this.db.prepare("SELECT coalesce(max(seq), 0) AS written FROM work_events").get() as { written: number };
             return handed(
               session,
-              (result) => (result && "id" in result ? { route: "reply", id: result.id, written } : undefined),
+              (result) => (result && "id" in result ? { route: "reply", id: result.id, written: Number(written) } : undefined),
               () =>
                 run<{ id: string } | { error: string }>(
                   session,

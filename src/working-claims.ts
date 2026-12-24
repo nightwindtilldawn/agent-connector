@@ -2903,10 +2903,12 @@ export class WorkClaims {
     let answered: boolean;
     if (what.route === "reply") answered = ownerAnswered(this.db, session, `reply:${session}:${what.id}`, what.written, at, true);
     else {
-      const message = this.db.prepare("SELECT created_at FROM agent_messages WHERE id = ? AND json_extract(from_principal, '$.kind') = 'user'").get(what.id) as
-        | { created_at: number }
-        | undefined;
-      answered = message !== undefined && ownerAnswered(this.db, session, `message:${what.id}`, Number(message.created_at), at, false);
+      const message = this.db
+        .prepare(
+          "SELECT w.after FROM agent_messages m JOIN team_blockers_written w ON w.message = m.id WHERE m.id = ? AND json_extract(m.from_principal, '$.kind') = 'user'",
+        )
+        .get(what.id) as { after: number } | undefined;
+      answered = message !== undefined && ownerAnswered(this.db, session, `message:${what.id}`, Number(message.after), at, false);
     }
     if (answered) this.deps.onChange?.();
   }

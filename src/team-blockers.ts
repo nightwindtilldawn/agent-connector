@@ -122,19 +122,20 @@ export const reportedBlocked = (db: Db, session: string): boolean =>
 
 /**
  * Something was handed over to a session for the owner, by whatever route: the owner's answer to each blocker it
- * reported last. `written`: when it was sent, so a blocker reported after that isn't answered by it. `follow`: its
+ * reported last. `after`: the ledger's last event when it was sent, so a blocker reported after that isn't answered
+ * by it, whatever the clock did in between. `follow`: its
  * channel can still say that it was refused (`unsettledReplies`). One statement, which writes these rows and nothing
  * else, so it needs no transaction of WorkClaims'. Returns whether there were any.
  */
-export const ownerAnswered = (db: Db, session: string, ref: string, written: number, at: number, follow: boolean): boolean =>
+export const ownerAnswered = (db: Db, session: string, ref: string, after: number, at: number, follow: boolean): boolean =>
   Number(
     db
       .prepare(
         `INSERT OR IGNORE INTO team_blockers_facts(task, revision, blocker, claim, report, note, kind, how, ref, follow, at)
          SELECT b.task, b.revision, b.id, b.claim, b.seq, b.note, 'answer', 'o', ?, ?, ? FROM team_blockers b JOIN team_ruled_tasks rt ON rt.task = b.task
-          WHERE b.state = 'current' AND b.session = ? AND b.at <= ?`,
+          WHERE b.state = 'current' AND b.session = ? AND b.seq <= ?`,
       )
-      .run(ref, follow ? 1 : 0, at, session, written).changes,
+      .run(ref, follow ? 1 : 0, at, session, after).changes,
   ) > 0;
 
 /** The owner's replies whose channel may still say that they were refused. */
@@ -221,9 +222,9 @@ function reported(db: Db, t: Task, claim: Claim, event: { seq: number; at: numbe
   if (!before) {
     const news = !owners && rows.filter((r) => r.news).length < BLOCKERS_TOLD ? 1 : 0;
     db.prepare(
-      `INSERT INTO team_blockers(run, task, revision, said, waits_on, state, subject, claim, session, note, seq, at, done_before, news, first_at)
+      `INSERT INTO team_blockers(run, task, revision, said, waits_on, state, subject, claim, session, note, seq, at, done_before, news, first_seq)
        VALUES (?, ?, ?, ?, ?, 'current', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    ).run(t.run, t.task, event.revision, said, note.waitsOn, name, claim.id, claim.session, note.seq, event.seq, event.at, done, news, event.at);
+    ).run(t.run, t.task, event.revision, said, note.waitsOn, name, claim.id, claim.session, note.seq, event.seq, event.at, done, news, event.seq);
     return;
   }
   const missed = !waited && !before.renamed && missedBy(db, t.run, before.subject);
@@ -281,7 +282,7 @@ export const answerWaits = (db: Db, task: string): boolean =>
   db
     .prepare(
       `SELECT 1 FROM team_blockers b JOIN team_runs r ON r.id = b.run JOIN work_designations d ON d.id = r.leader AND d.state = 'live'
-         JOIN agent_messages m ON m.state = 'retrievable' AND m.created_at >= b.at
+         JOIN agent_messages m ON m.state = 'retrievable' AND b.seq <= (SELECT after FROM team_blockers_written WHERE message = m.id)
           AND m.to_agent || ':' || m.to_session = b.session AND m.from_agent || ':' || m.from_session = d.session
         WHERE b.task = ? AND b.state = 'current'`,
     )
@@ -307,9 +308,9 @@ export function answeredBy(db: Db, t: Task, claim: string): "run-leader" | "owne
   return how === "m" ? "run-leader" : how === "s" ? "task-done" : how.startsWith("r") ? "new-revision" : "owner";
 }
 
-/** Whether a claim named a blocker since then that was new, and the leader's to hear of: at most BLOCKERS_TOLD for each revision of a task are. */
-export const newsOf = (db: Db, claim: string, since: number): boolean =>
-  db.prepare("SELECT 1 FROM team_blockers WHERE claim = ? AND news = 1 AND first_at >= ?").get(claim, since) !== undefined;
+/** Whether a claim named a blocker after that event that was new, and the leader's to hear of: at most BLOCKERS_TOLD for each revision of a task are. */
+export const newsOf = (db: Db, claim: string, after: number): boolean =>
+  db.prepare("SELECT 1 FROM team_blockers WHERE claim = ? AND news = 1 AND first_seq > ?").get(claim, after) !== undefined;
 
 /** The task a wake-up's cause names is what an answer of list_tasks showed: these words, waiting for that task. */
 export function sameBlocker(db: Db, subject: string, shown: { blocker: string; cut: boolean; on: string | null | undefined }): boolean {

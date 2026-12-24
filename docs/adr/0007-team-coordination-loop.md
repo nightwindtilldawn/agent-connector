@@ -167,6 +167,8 @@ A new action, `oversee`, needs corroborated identity. A leader without this view
 
   The times of a turn can be wrong, when the computer's clock was set back in it, and some logs mark no turns. So a session that was told of an item, is in no turn, and shows no sign for half an hour counts as having ended its turn, whatever is recorded. Nothing a session was told of waits in silence.
 
+  What came before what is told by the ledger's own order, never by the clock: the number of an event, of a plan's revision and of a turn's record. With each request the ledger keeps how far all three had got, and only what came after that is progress on it. The clock only says how long something waits. Set back, it can make a wait longer once. It never repeats a turn, loses an answer or hides a stall.
+
   It is sent one minute after the turn ended, not at once. A session that ended its turn because it had used up its task writes for the minute would otherwise be refused again and count as stalled. The minute is the same whatever is owed. A new event for the session in that time goes when it would have, and takes what is owed with it.
 
   A task that needs the owner is left out only when the next step really is the owner's: after two change requests in a row (`disagreement`), or when its offer couldn't be made (`unassignable`). Any other mark, whether from the plan, the owner, a sensitive change or a change that couldn't be assessed, says only who completes the task. Its worker still owes the work and its named reviewer still owes the verdict. Once the work is proposed and has its counting verdict, nobody owes anything and it waits for the owner.

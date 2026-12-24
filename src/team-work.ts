@@ -109,6 +109,17 @@ export function silentSince(db: Db, session: string, told: number, now: number):
   return Math.max(told, ...signs.filter((at) => at <= now));
 }
 
+/**
+ * How far the ledger had got at one moment, by its own orders: the last work event, the run's last plan by its revision,
+ * and the session's last turn that had ended, by its record. What came before what is told by these, never by times:
+ * the computer's clock can be set back, or forward, at any moment.
+ */
+export interface LedgerPlace {
+  event: number;
+  plan: number;
+  turn: number;
+}
+
 /** What a session was last told of one record. */
 export interface ToldCause {
   /** The cause's own subject: the record, and the event where it names one. */
@@ -122,6 +133,11 @@ export interface ToldCause {
   at: number;
   /** The last turn of the session that raised it, by its record, or null if none did. */
   turn: number | null;
+  /**
+   * How far the ledger had got then. A turn after `turn` was under way when it was told, or came later. An event or a
+   * plan after the others is no older than what raised it last, or than the wake-up that told it.
+   */
+  after: LedgerPlace;
 }
 
 /**
@@ -2260,9 +2276,9 @@ export class TeamWork {
     const left = this.host.causes?.left?.(leader.session, now) ?? null;
     const turns = this.db
       .prepare(
-        "SELECT max(CASE WHEN id = ?2 THEN ?3 ELSE ended_at END) AS ended, sum(ended_at IS NULL AND id IS NOT ?2) AS open FROM turn_records WHERE session = ?1",
+        "SELECT max(CASE WHEN id = ?2 THEN ?3 WHEN id > ?4 THEN ended_at END) AS ended, sum(ended_at IS NULL AND id IS NOT ?2) AS open FROM turn_records WHERE session = ?1",
       )
-      .get(leader.session, left?.turn ?? null, left?.at ?? null) as { ended: number | null; open: number | null };
+      .get(leader.session, left?.turn ?? null, left?.at ?? null, told.after.turn) as { ended: number | null; open: number | null };
     const ignored = this.db
       .prepare(
         "SELECT 1 FROM team_wake_causes c JOIN team_wakes w ON w.id = c.wake AND w.state = 'unanswered' WHERE c.run = ? AND c.reason = 'task-blocked' AND c.subject = ? AND c.state = 'sent'",
