@@ -298,7 +298,13 @@ export function nativeSessionLauncher(options: NativeOptions) {
       if (collaborate && (!source.identity || !source.sessions || !source.delivery || !source.tools?.length)) throw Error(denied);
       unregister = integrations.enroll({
         id: integration,
-        ...(collaborate && { identity: source.identity, sessions: source.sessions, delivery: source.delivery, tools: source.tools }),
+        ...(collaborate && {
+          identity: source.identity,
+          sessions: source.sessions,
+          delivery: source.delivery,
+          tools: source.tools,
+          refuseCall: source.refuseCall,
+        }),
         name: descriptor.provider + (adapter.transport === "installed" ? " (Trusted Local)" : " (scripted native check)"),
         // Startup keeps ownerLaunch. A qualified peer endpoint uses the
         // ordinary Provider Managed delivery/reply checks on the same provider.

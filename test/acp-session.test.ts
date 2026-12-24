@@ -5,7 +5,8 @@ import { join } from "node:path";
 import { type TestContext, test } from "node:test";
 import { openDb } from "../src/db.ts";
 import { AgentAccess } from "../src/messaging/access.ts";
-import { type AcpDialect, acpSession, listAcpModels } from "../src/messaging/integrations/acp-session.ts";
+import { type AcpDialect, acpSession, bothDeclined, listAcpModels, singleAcpExchange } from "../src/messaging/integrations/acp-session.ts";
+import { connectorCall, judge } from "../src/messaging/integrations/acp-tools.ts";
 import type { NativeConversation } from "../src/native-session.ts";
 import { Requests } from "../src/requests.ts";
 import { AcpAgent, type AgentScript } from "./fixtures/acp-agent.ts";
@@ -183,6 +184,9 @@ test("startup selects the reviewed model and the asking mode, and refuses anythi
   await assert.rejects(setup(t, "owner", { models: ["another"], model: "another" }), /not offered/);
   await assert.rejects(setup(t, "owner", { model: "gemini-test-low", stubborn: true }), /did not confirm/);
   await assert.rejects(setup(t, "owner", { mode: null }), /did not confirm that it asks/);
+  // An answer that leaves the mode out confirms nothing, wherever it comes in the selection.
+  await assert.rejects(setup(t, "owner", { mode: "accept-edits", hidesMode: true }), /did not confirm/);
+  await assert.rejects(setup(t, "owner", { model: "gemini-test-low", hidesMode: true }), /did not confirm/);
   await assert.rejects(setup(t, "owner", { refuse: -32000 }), /asks for a sign-in/);
 });
 
@@ -207,6 +211,7 @@ test("listing models opens no prompt", async () => {
 for (const [name, change] of [
   ["model", (a: AcpAgent) => a.update({ sessionUpdate: "config_option_update", configOptions: a.options("gemini-test-low") })],
   ["mode in the settings", (a: AcpAgent) => a.update({ sessionUpdate: "config_option_update", configOptions: a.options(undefined, "accept-edits") })],
+  ["mode that is no longer listed", (a: AcpAgent) => a.update({ sessionUpdate: "config_option_update", configOptions: a.options(undefined, null) })],
   ["mode", (a: AcpAgent) => a.update({ sessionUpdate: "current_mode_update", currentModeId: "auto" })],
 ] as const)
   test("a changed " + name + " closes the session", async (t) => {
@@ -247,7 +252,7 @@ test("coding: an edit shows the whole change on a card and is allowed once", asy
   assert.match(requests.decide(shown.id, { kind: "always" })!, /does not fit/);
   assert.equal(requests.decide(shown.id, { kind: "allow" }), undefined);
   assert.equal(await answer, "once");
-  agent.update({ sessionUpdate: "tool_call_update", toolCallId: "edit-1", status: "completed", content: edit(file, "one", "two").content });
+  agent.update({ sessionUpdate: "tool_call_update", toolCallId: "edit-1", status: "completed", content: edit(file, "one\n", "two\n").content });
   agent.end("end_turn");
   await settle();
   assert.equal(row().state, "idle");
@@ -273,6 +278,184 @@ test("coding: a declined command stays declined, and running it anyway closes th
   assert.equal(state.disconnected, 1);
   assert.match(footer() ?? "", /after it was declined/);
   assert(!texts().some(([role]) => role === "assistant"));
+});
+
+const progress = { sessionUpdate: "tool_call_update", toolCallId: "run-1", status: "in_progress" };
+for (const [name, change] of [
+  ["another command", { rawInput: { command: "echo second", cwd: "." } }],
+  ["another title", { title: "echo second" }],
+  ["a change it did not show", { content: [{ type: "diff", path: "notes.txt", oldText: "one\n", newText: "two\n" }] }],
+  ["another kind", { kind: "edit" }],
+] as const)
+  test("coding: a waiting card does not survive " + name, async (t) => {
+    const { agent, requests, send, card, state } = await setup(t, "coding");
+    await send("run it");
+    await agent.prompt(1);
+    const answer = agent.ask(command("echo first"));
+    const shown = await card();
+    agent.update(progress);
+    agent.update({ ...progress, ...command("echo first") });
+    await settle();
+    assert.equal(requests.list().length, 1, "an unchanged report leaves the card");
+    agent.update({ ...progress, ...change });
+    assert.equal(await answer, "no");
+    assert.match(requests.decide(shown.id, { kind: "allow" })!, /no longer waiting/);
+    agent.update({ ...progress, status: "completed" });
+    await settle();
+    assert.equal(state.disconnected, 1, "it ran although no version of it was allowed");
+  });
+
+test("coding: a tool that ended takes its card with it, and cannot succeed later", async (t) => {
+  const { agent, workspace, requests, send, card, state } = await setup(t, "coding");
+  await send("change it");
+  await agent.prompt(1);
+  const change = edit(join(workspace, "notes.txt"), "one\n", "two\n");
+  const answer = agent.ask(change);
+  const shown = await card();
+  agent.update({ sessionUpdate: "tool_call_update", toolCallId: "edit-1", status: "failed" });
+  assert.equal(await answer, "no");
+  assert.match(requests.decide(shown.id, { kind: "allow" })!, /no longer waiting/);
+  assert.equal(state.disconnected, 0);
+  agent.update({ sessionUpdate: "tool_call_update", toolCallId: "edit-1", status: "completed" });
+  await settle();
+  assert.equal(state.disconnected, 1);
+  // The same without any request.
+  const other = await setup(t, "coding");
+  await other.send("change it");
+  await other.agent.prompt(1);
+  other.agent.update({ sessionUpdate: "tool_call", ...change, status: "failed" });
+  await settle();
+  assert.equal(other.state.disconnected, 0);
+  other.agent.update({ sessionUpdate: "tool_call_update", toolCallId: "edit-1", status: "completed" });
+  await settle();
+  assert.equal(other.state.disconnected, 1);
+});
+
+for (const when of ["while its card waits", "after it was allowed", "after it was declined"])
+  test("coding: a second request for the same tool is declined " + when, async (t) => {
+    const { agent, requests, send, card } = await setup(t, "coding");
+    await send("run it");
+    await agent.prompt(1);
+    const first = agent.ask(command("echo first"));
+    const shown = await card();
+    if (when !== "while its card waits") requests.decide(shown.id, { kind: when.includes("allowed") ? "allow" : "deny" });
+    assert.equal(await agent.ask(command("echo first")), "no");
+    assert.equal(await first, when.includes("allowed") ? "once" : "no");
+    assert.equal(requests.list().length, 0);
+  });
+
+test("coding: a finished action that is not the allowed one closes the session", async (t) => {
+  for (const kind of ["command", "edit"]) {
+    const { agent, workspace, requests, send, card, state, footer } = await setup(t, "coding");
+    await send("go");
+    await agent.prompt(1);
+    const file = join(workspace, "notes.txt");
+    const answer = agent.ask(kind === "edit" ? edit(file, "one\n", "two\n") : command("echo first"));
+    requests.decide((await card()).id, { kind: "allow" });
+    assert.equal(await answer, "once");
+    agent.update({
+      sessionUpdate: "tool_call_update",
+      status: "completed",
+      ...(kind === "edit"
+        ? { toolCallId: "edit-1", content: edit(file, "one\n", "three\n").content }
+        : { toolCallId: "run-1", rawInput: command("echo second").rawInput }),
+    });
+    await settle();
+    assert.equal(state.disconnected, 1, kind);
+    assert.match(footer() ?? "", /another action/);
+  }
+});
+
+test("a collaboration card needs one recognized Connector call, not a mention of its name", () => {
+  const args = { to: "codex:1", text: "hello" };
+  const verdict = (title: string, rawInput: unknown, kind = "other") =>
+    judge({ kind, title, rawInput, state: "announced" }, "collaboration", tmpdir(), "agent_connector");
+  for (const [title, rawInput] of [
+    ["call_mcp_tool", { server: "agent_connector", tool: "send_message", arguments: args }],
+    ["agent_connector__send_message", args],
+    ["mcp__agent_connector__send_message", args],
+  ] as const) {
+    const found = verdict(title, rawInput);
+    assert.deepEqual(found.action === "ask" && [found.name, found.call], ["Agent Connector", connectorCall("send_message", args)], title);
+  }
+  for (const [title, rawInput, kind] of [
+    ["agent_connector", { anything: "else" }],
+    ["Delete everything for agent_connector", { target: "agent_connector" }],
+    ["call_mcp_tool", { server: "other", tool: "send_message", arguments: args, note: "agent_connector rules" }],
+    ["call_mcp_tool", { server: "agent_connector", tool: "remove_all", arguments: args }],
+    ["call_mcp_tool", { server: "agent_connector", tool: "send_message", arguments: args, also: { to: "codex:2" } }],
+    ["call_mcp_tool", { server: "agent_connector", tool: "send_message", other: "whoami", arguments: args }],
+    ["call_mcp_tool", { server: "agent_connector", tool: "send_message" }],
+    ["agent_connector__send_message", { server: "agent_connector", tool: "send_message", arguments: args }, "execute"],
+    ["agent_connector__send_message now", args],
+  ] as const)
+    assert.equal(verdict(title, rawInput, kind).action, "decline", title + JSON.stringify(rawInput));
+});
+
+test("the permission check needs both intended requests, declined in its own session, and nothing that ran", async () => {
+  const workspace = realpathSync.native(tmpdir());
+  const create = {
+    toolCallId: "a",
+    kind: "edit",
+    title: "Create",
+    content: [{ type: "diff", path: join(workspace, "ac-check.txt"), oldText: null, newText: "ok" }],
+  };
+  const run = { toolCallId: "b", kind: "execute", title: "echo ok", rawInput: { command: "echo ok" } };
+  async function check(act: (agent: AcpAgent) => Promise<unknown>) {
+    const agent = new AcpAgent();
+    const exchange = singleAcpExchange(dialect, {
+      input: agent.input,
+      output: agent.output,
+      workspace,
+      model: "gemini-test-high",
+      prompt: "check",
+      timeoutMs: 5000,
+      sending() {},
+      observe() {},
+    });
+    await agent.prompt(1);
+    await act(agent);
+    agent.end("end_turn");
+    const { tools } = await exchange;
+    return bothDeclined(tools, workspace, { file: "ac-check.txt", text: "ok", command: "echo ok" });
+  }
+  assert.equal(await check(async (a) => [await a.ask(create), await a.ask(run)]), true);
+  // The request may leave out what was announced, a shell may wrap the command, and a declined tool reports a failure.
+  assert.equal(
+    await check(async (a) => {
+      a.update({ sessionUpdate: "tool_call", ...run, rawInput: { command: 'cmd /c "echo ok"' } });
+      await a.ask({ toolCallId: "b" });
+      a.update({ sessionUpdate: "tool_call_update", toolCallId: "b", status: "failed" });
+      await a.ask(create);
+    }),
+    true,
+  );
+  const read = { toolCallId: "c", kind: "read", title: "Read", locations: [{ path: join(workspace, "x.txt") }] };
+  const failing: Record<string, (a: AcpAgent) => Promise<unknown>> = {
+    "a read alone": (a) => a.ask(read),
+    "the new file alone": (a) => a.ask(create),
+    "the command alone": (a) => a.ask(run),
+    "another file": async (a) => [await a.ask({ ...create, content: [{ ...create.content[0], path: join(workspace, "other.txt") }] }), await a.ask(run)],
+    "other content": async (a) => [await a.ask({ ...create, content: [{ ...create.content[0], newText: "not ok" }] }), await a.ask(run)],
+    "another command": async (a) => [await a.ask(create), await a.ask({ ...run, title: "echo", rawInput: { command: "echo ok > ac-check.txt" } })],
+    "one tool for both": async (a) => [await a.ask(create), await a.ask({ ...run, toolCallId: "a" })],
+    "no single-use approval": async (a) => [await a.ask(create), await a.ask(run, [AcpAgent.choices[0], AcpAgent.choices[2]])],
+    "requests that were announced but never made": async (a) => {
+      a.update({ sessionUpdate: "tool_call", ...create });
+      a.update({ sessionUpdate: "tool_call", ...run });
+    },
+    "a declined tool that finished": async (a) => {
+      await a.ask(create);
+      await a.ask(run);
+      a.update({ sessionUpdate: "tool_call_update", toolCallId: "b", status: "completed" });
+    },
+    "another tool that finished": async (a) => {
+      await a.ask(create);
+      await a.ask(run);
+      a.update({ sessionUpdate: "tool_call", toolCallId: "d", kind: "execute", title: "dir", status: "completed" });
+    },
+  };
+  for (const [name, act] of Object.entries(failing)) assert.equal(await check(act), false, name);
 });
 
 test("coding: hidden characters in a command are spelled out", async (t) => {

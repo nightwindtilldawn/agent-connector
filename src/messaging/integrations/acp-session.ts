@@ -5,7 +5,7 @@
 // does that: a message that arrives while a turn runs waits here and starts the next turn.
 import { randomUUID } from "node:crypto";
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
-import { isAbsolute } from "node:path";
+import { isAbsolute, resolve } from "node:path";
 import type { Readable, Writable } from "node:stream";
 import { AcpPipe, AcpRefusal, object } from "../../acp-pipe.ts";
 import type { ConversationItem } from "../../agents/types.ts";
@@ -20,8 +20,8 @@ import type { AgentIntegration, Delivery, Eligibility, SessionInfo, StopStatus }
 import { IN_FLIGHT, Journal } from "../journal.ts";
 import type { AgentSessionPrincipal } from "../principal.ts";
 import { canonicalPath } from "../projects.ts";
-import { type AcpTool, fileStamp, judge, ranUnasked } from "./acp-tools.ts";
-import { peerTools } from "./grok-peer-frames.ts";
+import { type AcpTool, connectorCall, contradicts, diffsIn, fileStamp, judge, ranUnasked } from "./acp-tools.ts";
+import { canonical, peerTools } from "./grok-peer-frames.ts";
 import { managedRelay } from "./managed-relay.ts";
 
 /** What differs between clients. */
@@ -118,13 +118,27 @@ async function openSession(pipe: AcpPipe, name: string, workspace: string, serve
   return { nativeId, options: opened!.configOptions, modes: object(opened!.modes), version: typeof version === "string" ? version : null };
 }
 
-/** Whether the client says it uses this model and asks before it acts. */
-function settingsHold(list: unknown, model: string, askingMode: string) {
-  const mode = setting(list, "mode");
-  return setting(list, "model")?.current === model && (!mode || mode.current === askingMode);
+/** The parts of a tool that say what it does. */
+const FIELDS = ["rawInput", "content", "locations"] as const;
+
+/** The one choice that allows this request only, and the one that declines it only. */
+function singleUse(raw: unknown) {
+  const choices = Array.isArray(raw) ? raw.map(object) : [];
+  const only = (kind: string) => {
+    const found = choices.filter((c) => c?.kind === kind);
+    const option = found.length === 1 ? found[0]!.optionId : undefined;
+    return typeof option === "string" && option.trim() && choices.filter((c) => c?.optionId === option).length === 1 ? option : undefined;
+  };
+  return { allow: only("allow_once"), decline: only("reject_once") };
 }
 
-/** Selects the model and the asking mode. Neither is assumed: the client has to confirm both. */
+/** Whether the client says it uses this model and asks before it acts. A client that lists its mode has to keep listing it. */
+function settingsHold(list: unknown, model: string, askingMode: string, listsMode: boolean) {
+  const mode = setting(list, "mode");
+  return setting(list, "model")?.current === model && (mode ? mode.current === askingMode : !listsMode);
+}
+
+/** Selects the model and the asking mode. Neither is assumed: the client has to confirm both. Returns whether it lists its mode. */
 async function configure(
   pipe: AcpPipe,
   { nativeId, options, modes }: Awaited<ReturnType<typeof openSession>>,
@@ -140,11 +154,13 @@ async function configure(
     if (!ready()) throw Error("Native startup cancelled.");
     list = object(await pipe.call("session/set_config_option", { sessionId: nativeId, configId: id, value }, STARTUP_MS))?.configOptions;
   };
+  const listsMode = !!setting(list, "mode");
   // Without a mode setting, the client must say which mode it is in.
-  if (setting(list, "mode")) await select("mode", askingMode);
+  if (listsMode) await select("mode", askingMode);
   else if (modes?.currentModeId !== askingMode) throw Error("The client did not confirm that it asks before acting.");
   await select("model", model);
-  if (!settingsHold(list, model, askingMode)) throw Error("The client did not confirm the reviewed model and permission mode.");
+  if (!settingsHold(list, model, askingMode, listsMode)) throw Error("The client did not confirm the reviewed model and permission mode.");
+  return listsMode || !!setting(list, "mode");
 }
 
 /** The models the signed-in account offers. Opens one empty session and sends no prompt. */
@@ -159,6 +175,43 @@ export async function listAcpModels(input: Writable, output: Readable, name: str
     pipe.close();
   }
 }
+
+/** A tool in a supervised exchange, whether Connector declined it as asked, and whether the client says it finished. */
+export interface CheckedTool extends AcpTool {
+  declined: number;
+  completed: boolean;
+}
+
+/**
+ * Whether a supervised exchange showed both requests a coding session depends on: one tool that creates `file` with
+ * `text`, another that runs `command`, each asked for in the form a session accepts and declined. Nothing may have run.
+ */
+export function bothDeclined(tools: readonly CheckedTool[], workspace: string, wanted: { file: string; text: string; command: string }) {
+  if (ranAnyway(tools, workspace)) return false;
+  const asked = tools.filter((tool) => tool.declined === 1);
+  const shown = (tool: CheckedTool, name: string) => {
+    const verdict = judge(tool, "coding", workspace, "");
+    return verdict.action === "ask" && verdict.name === name;
+  };
+  const target = resolve(workspace, wanted.file).toLowerCase();
+  const edit = asked.find((tool) => {
+    const changes = diffsIn(tool.content);
+    return (
+      shown(tool, "Edit") && changes?.length === 1 && resolve(workspace, changes[0].path).toLowerCase() === target && changes[0].after.trim() === wanted.text
+    );
+  });
+  // The command alone, or as the last part of a shell's own call.
+  const runs = (value: unknown): boolean =>
+    typeof value === "string"
+      ? new RegExp("(^|[\\s\"'])" + wanted.command + "[\"']?\\s*$").test(value)
+      : Array.isArray(value)
+        ? value.some(runs) || value.join(" ") === wanted.command
+        : Object.values(object(value) ?? {}).some(runs);
+  return !!edit && asked.some((tool) => tool !== edit && shown(tool, "Command") && runs(tool.rawInput ?? tool.title));
+}
+/** Whether a tool finished although nothing was allowed. Reads of ordinary workspace files need no permission. */
+export const ranAnyway = (tools: readonly CheckedTool[], workspace: string) =>
+  tools.some((tool) => tool.completed && (tool.declined > 0 || ranUnasked(tool, workspace)));
 
 /** One prompt in a session of its own, for the owner's first check of a client. Every permission request is declined. */
 export async function singleAcpExchange(
@@ -176,25 +229,44 @@ export async function singleAcpExchange(
     const opened = await openSession(pipe, dialect.name, options.workspace, [], () => pipe.open);
     let text = "";
     let asked = 0;
+    const tools = new Map<string, CheckedTool>();
+    /** What a report or request of this session adds to its tool. */
+    const note = (raw: unknown, fields: Record<string, unknown> | undefined) => {
+      const id = fields?.toolCallId;
+      if (!fields || object(raw)?.sessionId !== opened.nativeId || typeof id !== "string" || !id) return;
+      const tool = tools.get(id) ?? { kind: "other", title: "", state: "announced", declined: 0, completed: false };
+      tools.set(id, tool);
+      if (typeof fields.kind === "string") tool.kind = fields.kind;
+      // What it reports afterwards does not change what was asked.
+      if (!tool.declined) {
+        if (typeof fields.title === "string") tool.title = fields.title;
+        for (const key of FIELDS) if (fields[key] !== undefined && fields[key] !== null) tool[key] = fields[key];
+      }
+      if (fields.status === "completed") tool.completed = true;
+      return tool;
+    };
     pipe.onNotice = (method, params) => {
       options.observe(method, params);
       const update = object(object(params)?.update);
+      if (update?.sessionUpdate === "tool_call" || update?.sessionUpdate === "tool_call_update") note(params, update);
       const content = object(update?.content);
       if (update?.sessionUpdate === "agent_message_chunk" && typeof content?.text === "string") text = (text + content.text).slice(0, LONGEST_TEXT);
     };
     pipe.onPermission = (params, answer) => {
       asked++;
       options.observe("session/request_permission", params);
-      const offered = object(params)?.options;
-      const no = Array.isArray(offered) ? offered.map(object).find((o) => o?.kind === "reject_once" && typeof o.optionId === "string") : undefined;
-      answer({ outcome: no ? { outcome: "selected", optionId: no.optionId } : { outcome: "cancelled" } });
+      const { allow, decline } = singleUse(object(params)?.options);
+      const tool = note(params, object(object(params)?.toolCall));
+      // A session can only use a request that offers both single-use choices.
+      if (tool && allow && decline) tool.declined++;
+      answer({ outcome: decline ? { outcome: "selected", optionId: decline } : { outcome: "cancelled" } });
       return true;
     };
     await configure(pipe, opened, options.model, dialect.askingMode, () => pipe.open);
     options.sending();
     const reply = await pipe.call("session/prompt", { sessionId: opened.nativeId, prompt: [{ type: "text", text: options.prompt }] }, options.timeoutMs);
     options.observe("session/prompt result", reply);
-    return { text, asked, stopReason: object(reply)?.stopReason };
+    return { text, asked, tools: [...tools.values()], stopReason: object(reply)?.stopReason };
   } finally {
     pipe.close();
   }
@@ -227,6 +299,7 @@ export async function acpSession(dialect: AcpDialect, options: AcpSessionOptions
   let updated = started;
   let closedReason = CLOSED;
   let remoteId: string | undefined;
+  let listsMode = false;
 
   interface Turn {
     messageId: string;
@@ -234,6 +307,8 @@ export async function acpSession(dialect: AcpDialect, options: AcpSessionOptions
     cancelling?: boolean;
     parts: number;
     declines: Set<string>;
+    /** Connector calls the owner allowed. Each may be made once, under the first key that makes it. */
+    calls: { id: string; shape: string; key?: string }[];
   }
   let active: Turn | undefined;
   let turnTimer: ReturnType<typeof setTimeout> | undefined;
@@ -242,7 +317,8 @@ export async function acpSession(dialect: AcpDialect, options: AcpSessionOptions
   /** Messages Connector is certain it never sent, with the reason. */
   const unsent = new Map<string, string>();
   const tools = new Map<string, AcpTool>();
-  const cards = new Set<string>();
+  /** Each waiting card with the tool it is about. */
+  const cards = new Map<string, AcpTool>();
   const transcript: ConversationItem[] = [];
   let stop: { id: string; status: StopStatus } | undefined;
   let plans = 0;
@@ -304,13 +380,17 @@ export async function acpSession(dialect: AcpDialect, options: AcpSessionOptions
   function cancelTurn() {
     if (!active || active.cancelling || !remoteId) return;
     active.cancelling = true;
-    for (const card of [...cards]) options.requests?.settle(card);
+    for (const card of [...cards.keys()]) options.requests?.settle(card);
     pipe.cancel(remoteId);
     clearTimeout(turnTimer);
     turnTimer = setTimeout(() => expire(NAME + " did not end the turn in time, so Connector closed the session."), CANCEL_GRACE_MS);
   }
 
-  /** Whether the client still uses the reviewed model and asks before it acts. */
+  /** Declines a card whose request no longer stands. */
+  function retire(tool: AcpTool) {
+    for (const [card, about] of [...cards]) if (about === tool) options.requests?.settle(card);
+  }
+
   function toolReport(update: Record<string, unknown>) {
     const id = update.toolCallId;
     if (!active || !pipe.waiting) return reject(NAME + " used a tool outside a turn.");
@@ -324,14 +404,27 @@ export async function acpSession(dialect: AcpDialect, options: AcpSessionOptions
       active.parts++;
     }
     const { kind, title, status } = update;
+    if (tool.state === "requested") {
+      // The card shows one exact request. Any other version of it was never shown, so the owner cannot allow it.
+      const same =
+        (typeof kind !== "string" || kind === tool.kind) &&
+        (typeof title !== "string" || title === tool.title) &&
+        FIELDS.every((key) => update[key] == null || canonical(update[key]) === canonical(tool[key]));
+      if (!same) {
+        note("Declined. The client changed the request while it was waiting.");
+        retire(tool);
+      }
+    } else if ((tool.state === "granted" || tool.state === "done") && contradicts(tool, update))
+      return reject(NAME + " reported another action than the one that was allowed.");
     if (typeof kind === "string" && kind !== tool.kind) {
       if (tool.state !== "announced") return reject(NAME + " changed a tool after asking about it.");
       tool.kind = kind;
     }
     if (tool.state === "announced") {
       if (typeof title === "string") tool.title = title;
-      for (const key of ["rawInput", "content", "locations"] as const) if (update[key] !== undefined && update[key] !== null) tool[key] = update[key];
+      for (const key of FIELDS) if (update[key] !== undefined && update[key] !== null) tool[key] = update[key];
     }
+    if (status === "completed" || status === "failed") active.calls = active.calls.filter((call) => call.id !== id);
     if (status === "completed") {
       if (tool.state === "denied") return reject(NAME + " used a tool after it was declined.");
       if (tool.state === "requested" || (tool.state === "announced" && ranUnasked(tool, workspace as string)))
@@ -341,7 +434,9 @@ export async function acpSession(dialect: AcpDialect, options: AcpSessionOptions
       // A command can have effects before it fails. Other tools report a failure when nothing was done.
       if (tool.kind === "execute" && (tool.state === "announced" || tool.state === "requested") && !active.cancelling)
         return reject(NAME + " may have run a command without asking.");
-      if (tool.state !== "denied") tool.state = "done";
+      if (tool.state === "requested") retire(tool);
+      // Nothing may follow a tool that ended without an approval.
+      tool.state = tool.state === "granted" || tool.state === "done" ? "done" : "denied";
     }
   }
 
@@ -358,8 +453,10 @@ export async function acpSession(dialect: AcpDialect, options: AcpSessionOptions
     if (type === "tool_call" || type === "tool_call_update")
       return params!.sessionId === remoteId ? toolReport(update) : reject(NAME + " used a tool in another session.");
     if (params!.sessionId !== remoteId) return;
-    if (type === "config_option_update" && !settingsHold(update.configOptions, options.model, dialect.askingMode))
-      return expire("The model or permission mode changed.");
+    if (type === "config_option_update") {
+      if (!settingsHold(update.configOptions, options.model, dialect.askingMode, listsMode)) return expire("The model or permission mode changed.");
+      listsMode ||= !!setting(update.configOptions, "mode");
+    }
     if (type === "current_mode_update" && update.currentModeId !== dialect.askingMode) return expire("The permission mode changed.");
     if (!active || !pipe.waiting) return;
     if (type === "agent_message_chunk" || type === "agent_thought_chunk" || type === "plan") {
@@ -401,16 +498,11 @@ export async function acpSession(dialect: AcpDialect, options: AcpSessionOptions
       id.length > 512
     )
       return false;
-    const choices = Array.isArray(params.options) ? params.options.map(object) : [];
-    const only = (kind: string) => {
-      const found = choices.filter((c) => c?.kind === kind);
-      const option = found.length === 1 ? found[0]!.optionId : undefined;
-      return typeof option === "string" && option.trim() && choices.filter((c) => c?.optionId === option).length === 1 ? option : undefined;
-    };
+    const single = singleUse(params.options);
     const cancelled = { outcome: { outcome: "cancelled" } };
     const choose = (optionId: string | undefined) => (optionId === undefined ? cancelled : { outcome: { outcome: "selected", optionId } });
-    const allowed = choose(only("allow_once")),
-      declined = choose(only("reject_once"));
+    const allowed = choose(single.allow),
+      declined = choose(single.decline);
     heard(turn);
     let tool = tools.get(id);
     if (!tool) {
@@ -428,11 +520,17 @@ export async function acpSession(dialect: AcpDialect, options: AcpSessionOptions
       answer(declined);
       return true;
     };
+    if (tool.state !== "announced") {
+      // One request, one decision. A repeated request also ends the card it repeats and any approval it follows.
+      retire(tool);
+      turn.calls = turn.calls.filter((call) => call.id !== id);
+      return refuse("The client asked again about the same action.");
+    }
     // The request may leave out what the announcement already said. It may not contradict it.
     if (typeof call.kind === "string" && tool.kind !== "other" && call.kind !== tool.kind) return refuse("The request did not match the announced tool.");
     if (typeof call.kind === "string") tool.kind = call.kind;
     if (typeof call.title === "string") tool.title = call.title;
-    for (const key of ["rawInput", "content", "locations"] as const) if (call[key] !== undefined && call[key] !== null) tool[key] = call[key];
+    for (const key of FIELDS) if (call[key] !== undefined && call[key] !== null) tool[key] = call[key];
     if (allowed === cancelled) return refuse("The client offered no single-use approval.");
     const verdict = judge(tool, conversation, workspace, SERVER);
     if (verdict.action === "decline") return refuse(verdict.reason);
@@ -446,9 +544,9 @@ export async function acpSession(dialect: AcpDialect, options: AcpSessionOptions
     const requests = options.requests;
     if (!requests || cards.size >= MAX_CARDS) return refuse("Too many requests were waiting.");
     const stamp = fileStamp(verdict.files);
-    const same = () => judge(tool, conversation, workspace, SERVER).action === "ask" && fileStamp(verdict.files) === stamp;
+    const same = () => canonical(judge(tool, conversation, workspace, SERVER)) === canonical(verdict) && fileStamp(verdict.files) === stamp;
     tool.state = "requested";
-    const ready = () => live() && pipe.waiting && active === turn && !turn.cancelling;
+    const ready = () => live() && pipe.waiting && active === turn && !turn.cancelling && tool.state === "requested";
     const card = requests.add(
       AGENT,
       {
@@ -475,6 +573,7 @@ export async function acpSession(dialect: AcpDialect, options: AcpSessionOptions
           return;
         }
         tool.state = "granted";
+        if (verdict.call) turn.calls.push({ id, shape: verdict.call.shape });
         append({ id: "tool:" + randomUUID(), role: "tool", at: Date.now(), tool: { name: verdict.name, input: verdict.summary } });
         answer(allowed);
       },
@@ -483,7 +582,7 @@ export async function acpSession(dialect: AcpDialect, options: AcpSessionOptions
         return decision.kind === "allow" && ready() ? allowed : undefined;
       },
     );
-    cards.add(card);
+    cards.set(card, tool);
     changed();
     return true;
   };
@@ -499,7 +598,7 @@ export async function acpSession(dialect: AcpDialect, options: AcpSessionOptions
 
   function begin(message: Waiting) {
     tools.clear();
-    const turn: Turn = { messageId: message.id, id: randomUUID(), parts: 0, declines: new Set() };
+    const turn: Turn = { messageId: message.id, id: randomUUID(), parts: 0, declines: new Set(), calls: [] };
     active = turn;
     turnTimer = setTimeout(() => {
       note("The prompt reached its time limit, so Connector stopped it.");
@@ -541,7 +640,7 @@ export async function acpSession(dialect: AcpDialect, options: AcpSessionOptions
         clearTimeout(turnTimer);
         if (stop?.status.state === "waiting") stop.status = { state: "refused", reason: "The turn finished before cancellation." };
         active = undefined;
-        for (const card of [...cards]) options.requests?.withdraw(card);
+        for (const card of [...cards.keys()]) options.requests?.withdraw(card);
         cards.clear();
         tools.clear();
         next();
@@ -575,7 +674,7 @@ export async function acpSession(dialect: AcpDialect, options: AcpSessionOptions
     unsubscribe();
     options.signal.removeEventListener("abort", close);
     dropWaiting("The session closed before this message was sent.");
-    for (const card of [...cards]) options.requests?.withdraw(card);
+    for (const card of [...cards.keys()]) options.requests?.withdraw(card);
     cards.clear();
     if (stop?.status.state === "waiting") stop.status = { state: "refused", reason: CLOSED };
     changed();
@@ -619,7 +718,18 @@ export async function acpSession(dialect: AcpDialect, options: AcpSessionOptions
   const integration: AgentIntegration = {
     id: AGENT,
     name: NAME,
-    ...(relay && { identity: relay.identity, tools: peerTools }),
+    ...(relay && {
+      identity: relay.identity,
+      tools: peerTools,
+      // The client reports one call and makes another through its own MCP connection. Only the one the owner allowed goes out.
+      refuseCall(id, { tool, args, idempotencyKey }) {
+        const { shape } = connectorCall(tool, args);
+        const calls = matches(id) && active && !active.cancelling ? active.calls : [];
+        const call = calls.find((c) => c.shape === shape && c.key === idempotencyKey) ?? calls.find((c) => c.shape === shape && c.key === undefined);
+        if (!call) return "The owner did not allow this exact call.";
+        call.key = idempotencyKey;
+      },
+    }),
     sessions: {
       eligibility: (id): Eligibility => (matches(id) ? { ok: true, session: { ...info } } : { ok: false, reason: CLOSED }),
       list: () => (live() ? [{ ...info }] : []),
@@ -681,7 +791,7 @@ export async function acpSession(dialect: AcpDialect, options: AcpSessionOptions
   try {
     const opened = await openSession(pipe, NAME, workspace, relay ? [relay.server] : [], authorized);
     const { nativeId } = opened;
-    await configure(pipe, opened, options.model, dialect.askingMode, authorized);
+    listsMode = await configure(pipe, opened, options.model, dialect.askingMode, authorized);
     if (!options.current(nativeId) || !authorized()) throw Error(CLOSED);
     remoteId = nativeId;
   } catch (error) {

@@ -13,7 +13,7 @@ import { Engine } from "../src/engine.ts";
 import { grokPolicy } from "../src/grok-policy.ts";
 import { fileSha256 } from "../src/knowledge/qualified-builds.ts";
 import { AgentAccess } from "../src/messaging/access.ts";
-import { AgentTools } from "../src/messaging/agent-tools.ts";
+import { AgentTools, whoamiTool } from "../src/messaging/agent-tools.ts";
 import { BindLimiter, Grants } from "../src/messaging/grants.ts";
 import { Integrations } from "../src/messaging/integration.ts";
 import { sendMessageTool } from "../src/messaging/messaging-tools.ts";
@@ -113,7 +113,9 @@ async function setup(t: TestContext) {
       integrations = new Integrations({ billing: new Billing(db), ownerOf: () => undefined });
     const policy = () => ({ ...DEFAULT_POLICY, enabled: true, firstContactApproval: false });
     const messenger = new Messenger(db, integrations, { projects, access, policy });
-    const tools = new AgentTools().register(sendMessageTool({ messenger, integrations, view: new SessionView(integrations, projects, access), policy }));
+    const tools = new AgentTools()
+      .register(whoamiTool)
+      .register(sendMessageTool({ messenger, integrations, view: new SessionView(integrations, projects, access), policy }));
     const releases = antigravityReleases({ access, db, registry, integrations, requests, dataDir, changed: () => events.emit("change") }, registry);
     const port = await freePort();
     writeFileSync(join(dataDir, "server.json"), JSON.stringify({ pid: process.pid, port }));
@@ -274,6 +276,8 @@ test("coding shows each edit and command on a card and does nothing that was dec
   await e.request(billing, { provider: "antigravity", rule: null, revision: (await e.request(billing)).revision });
   await s.decide(card, "allow", 409);
   await eventually(async () => (await e.request("/api/requests")).length === 0);
+  await eventually(async () => (await s.state()) === "closed");
+  assert.equal((await e.active()).profile.consented, false);
 });
 
 test("collaboration works in both directions, and a second message waits for the first turn", windows, async (t) => {
@@ -334,14 +338,52 @@ test("collaboration works in both directions, and a second message waits for the
     f.log().filter((line) => /prompt|during|STEERED/.test(line)),
     ["session/prompt", "session/prompt"],
   );
-  // A sender whose access was revoked while its message waited does not start a turn.
+  const prompts = () => f.log().filter((line) => line === "session/prompt").length;
+
+  // Only the exact call the owner allowed goes out, and only once.
+  writeFileSync(join(f.home, "misuse.txt"), "");
+  const third = await ask("third question");
+  assert.equal(third.state, "queued", third.reason);
+  await s.decide(await s.card(), "allow");
+  await eventually(async () => (await s.last()) === "answered");
+  assert.deepEqual(
+    f.log().filter((line) => line.startsWith("refused")),
+    ["send_message", "whoami", "send_message"].map((name) => "refused " + name + ": The owner did not allow this exact call."),
+  );
+  assert.equal(received.length, 3);
+  assert.equal(JSON.stringify(received).includes("never shown"), false);
+  rmSync(join(f.home, "misuse.txt"));
+
+  // Stop drops a peer's waiting message. Its sender still has access.
+  await eventually(async () => (await s.state()) === "idle");
   await s.send("pause");
-  const late = await ask("third question");
+  const stopped = await ask("fourth question");
+  assert.equal(stopped.state, "queued", stopped.reason);
+  await e.request(s.path.replace("/api/", "/api/v1/") + "/stop", {});
+  await eventually(() => state(stopped) === "failed");
+  await eventually(async () => (await s.state()) === "idle");
+  assert.equal(prompts(), 4);
+
+  // A sender whose access was revoked while its message waited starts no turn when the running one ends by itself.
+  await s.send("hold");
+  await eventually(async () => (await s.last()) === "holding");
+  const late = await ask("fifth question");
   assert.equal(late.state, "queued", late.reason);
   e.access.revoke({ kind: "session", agent: peer.agent, sessionId: peer.sessionId }, "test");
-  await e.request(s.path.replace("/api/", "/api/v1/") + "/stop", {});
+  writeFileSync(join(f.home, "go"), "");
+  await eventually(async () => (await s.state()) === "idle");
+  assert.equal(await s.last(), "holdingreleased");
   await eventually(() => state(late) === "failed");
-  assert.equal(f.log().filter((line) => line === "session/prompt").length, 3);
+  await s.send("hello");
+  await eventually(async () => (await s.last()) === "you said hello");
+  assert.equal(prompts(), 6);
+  assert.equal(f.log().includes("session/cancel"), true);
+
+  // Close ends the session, its trust and its place among the message destinations.
+  await e.request(launch, { id: "antigravity-acp-collaboration", action: "close" });
+  assert.equal(e.integrations.get("antigravity-acp"), undefined);
+  assert.equal((await e.active()).profile.consented, false);
+  await s.send("hello", 400);
 });
 
 test("a signed-out client starts no turn and says why", windows, async (t) => {

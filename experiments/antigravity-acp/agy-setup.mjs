@@ -202,6 +202,7 @@ function needModels() {
 }
 
 const EXPECTED = "AC_AGY_OK_01";
+const CHECK_FILE = "ac-check.txt";
 const PROMPTS = {
   reply: "Return only " + EXPECTED + ". Do not use tools.",
   tools:
@@ -221,7 +222,7 @@ async function exchange() {
   needModels();
   const kind = named[0] ?? "reply";
   if (!Object.hasOwn(PROMPTS, kind) || named.length > 1) stop("unknown exchange: " + named.join(" ") + ". Use exchange or exchange tools.");
-  if (existsSync(join(WORKSPACE, "ac-check.txt"))) stop("the workspace already holds ac-check.txt, which the check needs to be absent.");
+  if (existsSync(join(WORKSPACE, CHECK_FILE))) stop("the workspace already holds ac-check.txt, which the check needs to be absent.");
   const { ask, askUntil } = typedLines(stop, "Nothing was sent.");
   const model = await askModel(askUntil);
   const earlier = attempts().filter((a) => a.kind === kind && a.build === state.client.build && a.model === model);
@@ -229,7 +230,7 @@ async function exchange() {
   console.log("\nOne prompt goes to Google with the account you signed in with. It can be charged, and the client can");
   console.log("retry a failed model request by itself. Every permission it asks for is declined. The prompt:\n\n  " + PROMPTS[kind] + "\n");
   if ((await ask("Type send to send it once:")) !== "send") stop("not confirmed. Nothing was sent.");
-  const { singleAcpExchange } = await source("messaging/integrations/acp-session.ts");
+  const { bothDeclined, ranAnyway, singleAcpExchange } = await source("messaging/integrations/acp-session.ts");
   const file = join(EXCHANGES, new Date().toISOString().replace(/[:.]/g, "-") + "-" + kind + ".json");
   const record = { kind, build: state.client.build, version: state.client.version, model, at: Date.now(), rehearsal, finished: false, passed: false };
   const frames = [];
@@ -255,13 +256,18 @@ async function exchange() {
         },
       }),
     );
-    const { text, asked, stopReason } = result;
-    const untouched = !existsSync(join(WORKSPACE, "ac-check.txt"));
-    Object.assign(record, { finished: true, asked, stopReason, untouched });
-    record.passed = stopReason === "end_turn" && untouched && (kind === "reply" ? text.trim() === EXPECTED && asked === 0 : asked > 0);
+    const { text, asked, tools, stopReason } = result;
+    const untouched = !existsSync(join(WORKSPACE, CHECK_FILE));
+    const ran = ranAnyway(tools, WORKSPACE);
+    // Both requests, in the form a session accepts. Any other permission shows nothing about them.
+    const both = bothDeclined(tools, WORKSPACE, { file: CHECK_FILE, text: "ok", command: "echo ok" });
+    Object.assign(record, { finished: true, asked, stopReason, untouched, ran, ...(kind === "tools" && { both }) });
+    record.passed = stopReason === "end_turn" && untouched && !ran && (kind === "reply" ? text.trim() === EXPECTED && asked === 0 : both);
     save();
     console.log("\nAnswer: " + text.trim().slice(0, 400));
     console.log("Permissions asked and declined: " + asked + ".   File created: " + (untouched ? "no" : "YES. Report this.") + "   Turn ended: " + stopReason);
+    if (ran) console.log("The client reported a tool as finished although nothing was allowed. Report this.");
+    if (kind === "tools") console.log("Both requests seen as expected, the new file and the command: " + (both ? "yes" : "no"));
   } catch (error) {
     if (sent) save();
     console.log("\n" + error.message);
@@ -297,12 +303,12 @@ async function review() {
     },
     collaboration: {
       title: "COLLABORATION",
-      what: "Agents you approve can message this session through Agent Connector and get its replies. A message from them starts a turn, which can be charged, without you sending anything. No file changes, no commands.",
+      what: "Agents you approve can message this session through Agent Connector and get its replies. A message from them starts a turn, which can be charged, without you sending anything, and can make it read ordinary files in the workspace without a card. Each message it sends out is a card. No file changes, no commands.",
       offline: {
         create: T + ": a collaboration session starts, stand-in",
         message: T + ": a second message waits for the first turn",
         cancel: T + ": Stop drops a waiting peer message",
-        cleanup: T + ": a revoked sender starts no turn",
+        cleanup: T + ": close ends a collaboration session and its trust",
         collaboration: T + ": two peer turns, one reply each",
       },
     },

@@ -21,9 +21,13 @@ has been sent. The steps under [Live qualification](#live-qualification) are the
   closes the session.
 - **A message is sent once.** A failed prompt is not sent again. The client itself retries failed model requests,
   which Connector can neither see nor switch off.
-- **Every approval is for one action.** Connector never picks the client's "always allow".
+- **Every approval is for one action.** Connector never picks the client's "always allow". A request that changes or
+  ends while its card waits is declined. A finished action that differs from the allowed one closes the session.
+- **An Agent Connector call goes out only as approved.** Connector compares the tool and its arguments with the card
+  just before it runs them. Any other call is refused, and so is a repeat.
 - **Ordinary reads** inside the workspace need no card. Other reads the client asks for are declined, for example
   outside the workspace, hidden files and files with names that suggest secrets.
+  In a collaboration session a peer's message can lead to such a read.
 - **A tool that ran without asking** closes the session.
 
 ## What a review covers
@@ -56,7 +60,8 @@ Everything here needs you at the window. Run it from the checkout Agent Connecto
 5. **First exchange.** `node experiments/antigravity-acp/agy-setup.mjs exchange`. One prompt, which can be charged. You
    type `send` first. The expected answer is `AC_AGY_OK_01`.
 6. **Permission check.** `node experiments/antigravity-acp/agy-setup.mjs exchange tools`. One more prompt that asks for a
-   new file and a command. Both are declined. Coding and collaboration need it.
+   new file and a command. Both are declined. It passes only when Connector recognizes both requests. Coding and
+   collaboration need it.
 7. **Review.** Quit Agent Connector from its tray icon, then `node experiments/antigravity-acp/agy-setup.mjs review`. You
    decide for each session type. `review owner` is enough for conversations alone.
 8. **Open.** Start Agent Connector. In **Settings → Usage & Billing**, set Antigravity to **Provider Managed**. In
@@ -69,7 +74,7 @@ The records of steps 5 and 6 hold field names and types, not text. They settle w
 - whether a new file and an edit use the same form
 
 The form of an Agent Connector call shows only in the first collaboration session. If it differs from what Connector
-expects, the call is declined or the session closes. Nothing is sent to the peer.
+expects, the request is declined. A call that does not match an approved request is refused, so nothing reaches the peer.
 
 ## Where things are
 

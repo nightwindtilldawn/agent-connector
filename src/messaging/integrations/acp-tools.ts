@@ -4,6 +4,7 @@ import { lstatSync } from "node:fs";
 import { resolve } from "node:path";
 import { object } from "../../acp-pipe.ts";
 import type { NativeConversation } from "../../native-session.ts";
+import { canonical, peerTools } from "./grok-peer-frames.ts";
 import { workspaceRead } from "./grok-read.ts";
 
 /** One tool as announced, updated and requested so far. */
@@ -18,8 +19,30 @@ export interface AcpTool {
 
 export type Verdict =
   | { action: "allow"; name: string; input: string }
-  | { action: "ask"; name: string; summary: string; detail: string; files: string[] }
+  | { action: "ask"; name: string; summary: string; detail: string; files: string[]; call?: ConnectorCall }
   | { action: "decline"; reason: string };
+
+/** One call to Connector's own tools. `shape` is the same for the same tool and arguments. */
+export interface ConnectorCall {
+  tool: string;
+  shape: string;
+}
+export const connectorCall = (tool: string, args: unknown): ConnectorCall => ({ tool, shape: canonical([tool, args]) });
+
+/**
+ * The Connector call a client says it wants to make: the server and tool as whole values beside one object of
+ * arguments, or the arguments alone under the tool's full name. What is really sent must match it (acp-session.ts).
+ */
+export function namedCall({ title, rawInput }: AcpTool, server: string): ConnectorCall | undefined {
+  const input = object(rawInput);
+  if (!input) return;
+  const values = Object.values(input);
+  const named = peerTools.filter((name) => values.includes(name));
+  const inner = values.filter((value) => object(value));
+  if (values.includes(server)) return named.length === 1 && inner.length === 1 ? connectorCall(named[0], inner[0]) : undefined;
+  const full = peerTools.find((name) => ["__", "_", "/", ".", ":"].some((sep) => [server + sep + name, "mcp" + sep + server + sep + name].includes(title)));
+  return full && connectorCall(full, input);
+}
 
 /** The longest request the owner is asked to read on one card. */
 const LONGEST_DETAIL = 64_000;
@@ -39,13 +62,13 @@ export function described(raw: unknown): string {
     .join("\n");
 }
 
-interface Diff {
+export interface Diff {
   path: string;
   before: string | null;
   after: string;
 }
 /** Every change in the request, or undefined when one of them can't be shown in full. */
-function diffsIn(content: unknown): Diff[] | undefined {
+export function diffsIn(content: unknown): Diff[] | undefined {
   const found: Diff[] = [];
   for (const item of Array.isArray(content) ? content.map(object) : []) {
     if (item?.type !== "diff") continue;
@@ -62,6 +85,18 @@ const prefixed = (mark: string, text: string) =>
     .join("\n");
 const shown = ({ path, before, after }: Diff) =>
   path + (before === null ? "  (new file)" : "") + "\n" + (before ? prefixed("- ", visible(before)) + "\n" : "") + prefixed("+ ", visible(after));
+
+/** Whether a report changes what the tool was approved or shown to do. Results may be added. */
+export function contradicts(tool: AcpTool, update: Record<string, unknown>) {
+  const { rawInput, content } = update;
+  const approved = diffsIn(tool.content);
+  // Without arguments on the card, a change stands for them.
+  if (rawInput !== undefined && rawInput !== null && canonical(rawInput) !== canonical(tool.rawInput) && (tool.rawInput !== undefined || !approved?.length))
+    return true;
+  const reported = diffsIn(content);
+  if (!reported) return true;
+  return reported.some((r) => !approved?.some((a) => a.path === r.path && a.after === r.after));
+}
 
 /** Paths the client gives for this call, from the protocol's own field and from arguments named like a path. */
 function targets(tool: AcpTool): string[] | undefined {
@@ -122,8 +157,8 @@ export function judge(tool: AcpTool, conversation: NativeConversation, workspace
   }
   if (kind === "switch_mode") return declined("The session keeps asking before every action.");
   const coding = conversation === "coding";
-  const peer = conversation === "collaboration" && !Object.hasOwn(NAMES, kind) && JSON.stringify([tool.title, tool.rawInput]).includes(server);
-  if (!coding && !peer) return declined("This session type cannot edit files, run commands or use this tool.");
+  const call = conversation === "collaboration" && !Object.hasOwn(NAMES, kind) ? namedCall(tool, server) : undefined;
+  if (!coding && !call) return declined("This session type cannot edit files, run commands or use this tool.");
   let files: string[] = [];
   if (kind === "edit" || kind === "delete" || kind === "move") {
     const paths = kind === "edit" ? changes.map((change) => change.path) : targets(tool);
@@ -140,11 +175,12 @@ export function judge(tool: AcpTool, conversation: NativeConversation, workspace
   const title = visible(tool.title);
   return {
     action: "ask",
-    name: peer ? "Agent Connector" : (NAMES[kind] ?? "Tool"),
+    name: call ? "Agent Connector" : (NAMES[kind] ?? "Tool"),
     summary: title.length > LONGEST_TITLE ? title.slice(0, LONGEST_TITLE) + "…" : title,
     // A long title can carry the end of a command. The card then has it in full.
     detail: title.length > LONGEST_TITLE ? title + "\n\n" + detail : detail,
     files,
+    ...(call && { call }),
   };
 }
 

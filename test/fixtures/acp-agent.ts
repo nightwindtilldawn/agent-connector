@@ -10,6 +10,8 @@ export interface AgentScript {
   refuse?: number;
   /** Keeps its own model whatever it is asked to use. */
   stubborn?: boolean;
+  /** Answers a changed setting with the model alone. */
+  hidesMode?: boolean;
 }
 
 export class AcpAgent {
@@ -83,7 +85,7 @@ export class AcpAgent {
     if (method === "session/set_config_option") {
       if (params.configId === "model" && !this.script.stubborn) this.model = params.value;
       if (params.configId === "mode") this.mode = params.value;
-      return this.send({ id, result: { configOptions: this.options() } });
+      return this.send({ id, result: { configOptions: this.options(undefined, this.script.hidesMode ? null : undefined) } });
     }
     if (method === "session/prompt") return void this.prompts.push({ text: params.prompt[0].text, id });
     if (method === "session/cancel") {

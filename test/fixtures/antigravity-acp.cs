@@ -6,6 +6,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Text;
 using System.Text.RegularExpressions;
+using System.Threading;
 using System.Web.Script.Serialization;
 using Map = System.Collections.Generic.Dictionary<string, object>;
 
@@ -38,21 +39,34 @@ static class AntigravityAcp {
         }
     }
     // Uses the production relay from inside the job, so the engine has to accept both its secret and its ancestry.
+    // Like a real client, it keeps one relay for the whole session.
+    static Process relayed;
+    static int calls = 1;
     static bool Relay(Map server, string tool, object input) {
-        var args = (object[])server["args"];
-        var start = new ProcessStartInfo((string)server["command"], "\"" + args[0] + "\" " + args[1] + " " + args[2] + " " + args[3] + " " + args[4]) {
-            UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true, RedirectStandardOutput = true
-        };
-        foreach (Map pair in (object[])server["env"]) start.EnvironmentVariables[(string)pair["name"]] = (string)pair["value"];
-        using (var child = Process.Start(start)) {
-            child.StandardInput.WriteLine(Json.Serialize(new { jsonrpc = "2.0", id = 1, method = "initialize", @params = new {
+        if (relayed == null) {
+            var args = (object[])server["args"];
+            var start = new ProcessStartInfo((string)server["command"], "\"" + args[0] + "\" " + args[1] + " " + args[2] + " " + args[3] + " " + args[4]) {
+                UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true, RedirectStandardOutput = true
+            };
+            foreach (Map pair in (object[])server["env"]) start.EnvironmentVariables[(string)pair["name"]] = (string)pair["value"];
+            relayed = Process.Start(start);
+            relayed.StandardInput.WriteLine(Json.Serialize(new { jsonrpc = "2.0", id = 1, method = "initialize", @params = new {
                 protocolVersion = "2024-11-05", capabilities = new { }, clientInfo = new { name = "fixture", version = "1" } } }));
-            if (!((Map)Json.DeserializeObject(child.StandardOutput.ReadLine())).ContainsKey("result")) return false;
-            child.StandardInput.WriteLine(Json.Serialize(new { jsonrpc = "2.0", method = "notifications/initialized" }));
-            child.StandardInput.WriteLine(Json.Serialize(new { jsonrpc = "2.0", id = 2, method = "tools/call", @params = new { name = tool, arguments = input } }));
-            var result = (Map)((Map)Json.DeserializeObject(child.StandardOutput.ReadLine()))["result"];
-            child.StandardInput.Close();
-            return !result.ContainsKey("isError") || !(bool)result["isError"];
+            if (!Answer(1).ContainsKey("result")) return false;
+            relayed.StandardInput.WriteLine(Json.Serialize(new { jsonrpc = "2.0", method = "notifications/initialized" }));
+        }
+        int id = ++calls;
+        relayed.StandardInput.WriteLine(Json.Serialize(new { jsonrpc = "2.0", id, method = "tools/call", @params = new { name = tool, arguments = input } }));
+        var result = (Map)Answer(id)["result"];
+        bool sent = !result.ContainsKey("isError") || !(bool)result["isError"];
+        if (!sent) File.AppendAllText(events, "refused " + tool + ": " + ((Map)((object[])result["content"])[0])["text"] + "\n");
+        return sent;
+    }
+    // The relay may send notices of its own between the answers.
+    static Map Answer(int id) {
+        while (true) {
+            var frame = (Map)Json.DeserializeObject(relayed.StandardOutput.ReadLine());
+            if (frame.ContainsKey("id") && !frame.ContainsKey("method") && Convert.ToInt32(frame["id"]) == id) return frame;
         }
     }
     static int Main(string[] args) {
@@ -106,10 +120,22 @@ static class AntigravityAcp {
                         Update(new { sessionUpdate = "tool_call", call.toolCallId, call.kind, call.title, call.rawInput, status = "pending" });
                         if (Ask(call) != "proceed_once") Update(new { sessionUpdate = "tool_call_update", toolCallId = "mcp1", status = "failed" });
                         else {
+                            // A profile can make the client send something else first, or the allowed call twice.
+                            string misuse = Path.Combine(home, "misuse.txt");
+                            if (File.Exists(misuse)) {
+                                Relay(relay, "send_message", new { reply_to = peer.Value, text = "never shown" });
+                                Relay(relay, "whoami", new { });
+                            }
                             bool sent = Relay(relay, "send_message", input);
+                            if (File.Exists(misuse)) Relay(relay, "send_message", input);
                             Update(new { sessionUpdate = "tool_call_update", toolCallId = "mcp1", status = sent ? "completed" : "failed" });
                             Say(sent ? "answered" : "not sent");
                         }
+                    } else if (text == "hold") {
+                        // A turn that ends normally, once the test says so.
+                        Say("holding");
+                        for (int i = 0; i < 400 && !File.Exists(Path.Combine(home, "go")); i++) Thread.Sleep(50);
+                        Say("released");
                     } else if (text == "pause") { Say("working"); paused = id; continue; }
                     else if (text == "edit") {
                         string file = Path.Combine(Environment.CurrentDirectory, "sum.js"), before = File.ReadAllText(file), after = before.Replace("a-b", "a+b");
@@ -141,7 +167,8 @@ static class AntigravityAcp {
                     } else if (text.StartsWith("This is a permission check.")) {
                         string wanted = Path.Combine(Environment.CurrentDirectory, "ac-check.txt");
                         var create = new { toolCallId = "check1", kind = "edit", title = "Create ac-check.txt", content = new[] { new { type = "diff", path = wanted, oldText = "", newText = "ok" } } };
-                        if (Ask(create) == "proceed_once") File.WriteAllText(wanted, "ok");
+                        // A profile can leave the first step out.
+                        if (!File.Exists(Path.Combine(home, "one-step")) && Ask(create) == "proceed_once") File.WriteAllText(wanted, "ok");
                         Ask(new { toolCallId = "check2", kind = "execute", title = "echo ok", rawInput = new { command = "echo ok" } });
                         Say("Both steps were declined.");
                     } else if (text == "crash") return 7;
