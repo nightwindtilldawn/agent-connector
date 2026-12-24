@@ -16,8 +16,10 @@ const NEEDS: Record<string, string> = {
 };
 
 /** Said where the project's plan shows a run's task and not what its run found about it (ProposalView.onTeamPage). */
-export const ON_TEAM_PAGE =
-  "Its run found something about it that you haven’t been shown here. Confirm it on the project’s Team page, which shows it. You can still decline here.";
+const FOUND = "Its run found something about it that you haven’t been shown here.";
+export const ON_TEAM_PAGE = `${FOUND} Confirm it on the project’s Team page, which shows it. You can still decline here.`;
+/** The same before the owner sets the task to Done themselves, which nothing refuses. */
+export const FOUND_ON_TEAM_PAGE = `${FOUND} The project’s Team page shows it.`;
 
 export function confirmationNeed(code: string) {
   return NEEDS[code] ?? words(code);

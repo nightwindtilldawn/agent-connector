@@ -9,14 +9,16 @@ import { after, test } from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { createServer } from "vite";
-import type { Board, NeedsOwnerReason, PlanTask, TeamFinding, TeamTaskView } from "../src/api-types.ts";
+import type { Board, NeedsOwnerReason, PlanTask, TaskStatus, TeamFinding, TeamTaskView } from "../src/api-types.ts";
 import { api } from "../web/src/api.ts";
+import { effects, ownerRecord } from "../web/src/taskForms.ts";
 import { composeTeam, type TeamContext } from "../web/src/team-compose.ts";
 import type { TeamAction, TeamAnswers, TeamPageData } from "../web/src/team-contract.ts";
 import { act, loadTeam } from "../web/src/team-source.ts";
 import {
   absentParts,
   adriftAs,
+  advised,
   approvalText,
   asideAs,
   blockedAs,
@@ -551,6 +553,89 @@ test("the owner is told to confirm it themselves only where the project's settin
         assert.equal(/^Confirming needs an approving review that counts/.test(confirmWaits(seen, task) ?? ""), needs !== null, said);
       }
     }
+  } finally {
+    await s.world.stop();
+  }
+});
+
+test("work whose reviewer asked for changes in a review that is advice only says so where the owner would confirm it", async () => {
+  // docs/team.md: "A confirmation is for what was shown, too. `proposal.shown` names the proposal, the mark with all it says, and the verdicts on it."
+  for (const verdict of ["changes-requested", "approved"] as const) {
+    const s = await started(`advice-${verdict}`, (key) => [planTask("reset", "Fix the reset email", { agent: key("auth"), reviewer: key("mobile") })], {
+      reviewer: false,
+    });
+    try {
+      const at = Date.now();
+      await s.world.claims.designate(s.world.project, s.world.keyOf("mobile"), ROLE.review);
+      await s.propose("auth", "reset", await s.accept("auth", "reset"));
+      await s.world.turn("auth", at, "finished", [{ path: "src/reset.ts", status: "M" }]);
+      const designation = (await s.world.call("mobile", "list_tasks")).designations[0].id;
+      const { review } = await s.world.call("mobile", "review_task", { designation, proposal: (await s.page()).taskStates![s.id("reset")].proposal!.id });
+      const findings = verdict === "approved" ? [] : [{ blocking: true, text: "It logs the password." }];
+      await s.world.call("mobile", "review_task", { review, verdict, findings, summary: "Looked." });
+      const data = await s.page();
+      assert.deepEqual([s.label(data, "reset"), data.taskStates![s.id("reset")].listed?.reason], ["Yours to confirm", "advisory-review"]);
+      const said =
+        verdict === "approved"
+          ? "Codex · Mobile approved it. That is advice only here."
+          : "Codex · Mobile asked for changes. That is advice only here, and what it found is under “Updates from agents”.";
+      const { needs: card, tasks, conversation: updates } = await drawn(data);
+      for (const [where, html] of Object.entries({ card, tasks })) {
+        assert.match(html, /Confirm it's done/, where);
+        assert.ok(html.includes(said), `${where}: ${html}`);
+      }
+      if (verdict === "approved") continue;
+      assert.match(updates, /Updates from agents.*It logs the password\./);
+      // Once it counts, the task's own state says it. Nor is it said of work that waits no more.
+      s.world.claims.setSettings(s.world.project, { reviewTrust: "routing" });
+      const counted = await s.page();
+      assert.deepEqual([s.label(counted, "reset"), advised(counted, s.task(counted, "reset"))], ["Changes requested", []]);
+      s.world.claims.setSettings(s.world.project, { reviewTrust: "corroborated" });
+      await s.press(await s.page(), "reset", "decline");
+      const declined = await s.page();
+      assert.deepEqual([s.label(declined, "reset"), advised(declined, s.task(declined, "reset"))], ["Working", []]);
+    } finally {
+      await s.world.stop();
+    }
+  }
+});
+
+test("with Team on, the review settings say that a review they count completes a run's task by itself, as it then does", async () => {
+  // docs/working-state-teams.md, D8b: such a verdict counts "only through explicit project-level opt-in by the owner".
+  const s = await started("trusted", (key) => [planTask("reset", "Fix the reset email", { agent: key("auth"), reviewer: key("mobile") })], { reviewer: false });
+  try {
+    const at = Date.now();
+    const { project } = s.world;
+    await s.world.claims.designate(project, s.world.keyOf("mobile"), ROLE.review);
+    await s.propose("auth", "reset", await s.accept("auth", "reset"));
+    await s.world.turn("auth", at, "finished", [{ path: "src/reset.ts", status: "M" }]);
+    const designation = (await s.world.call("mobile", "list_tasks")).designations[0].id;
+    const { review } = await s.world.call("mobile", "review_task", { designation, proposal: (await s.page()).taskStates![s.id("reset")].proposal!.id });
+    await s.world.call("mobile", "review_task", { review, verdict: "approved", findings: [], summary: "Looked." });
+    const data = await s.page();
+    assert.deepEqual([s.label(data, "reset"), data.taskStates![s.id("reset")].listed?.reason], ["Yours to confirm", "advisory-review"]);
+
+    const { ReviewSettings } = await vite.ssrLoadModule("/src/BoardReviews.tsx");
+    const settings = (await s.board()).projects.find((p) => p.project === project)!;
+    const says = (change: object) =>
+      renderToStaticMarkup(createElement(ReviewSettings, { project, settings: { ...settings, ...change }, act() {} })).replaceAll("&#x27;", "'");
+    assert.equal(settings.acceptance, "owner");
+    // Before the owner lets such reviews count, whatever a proposal outside a run needs.
+    for (const acceptance of ["owner", "owner-after-review"]) {
+      const on = says({ acceptance });
+      assert.doesNotMatch(on, /only you confirm, you can|used when done needs/, acceptance);
+      assert.match(on, /Outside a team run, only you confirm/, acceptance);
+      assert.match(on, /In a team run, an approving review that counts completes a task by itself, also one given before you change this/, acceptance);
+    }
+    // With Team off they say what they always did.
+    const off = says({ team: "off" });
+    assert.match(off, /Either way only you confirm, you can always decline/);
+    assert.match(off, /\(used when done needs an approving review\)/);
+    assert.doesNotMatch(off, /team run/);
+
+    s.world.claims.setSettings(project, { reviewTrust: "routing" });
+    await s.world.housekeeping();
+    assert.equal(s.label(await s.page(), "reset"), "Done, after its review");
   } finally {
     await s.world.stop();
   }
@@ -1319,6 +1404,76 @@ test("a finished task that was edited holds its run open until the owner approve
     await s.press(data, "reset", "approve-task");
     data = await s.page();
     assert.deepEqual([data.run?.state, needs(data, null)], ["ended", []]);
+  } finally {
+    await s.world.stop();
+  }
+});
+
+test("a finished task that the owner approves as it stands shows them what its run found about it", async () => {
+  // ADR 0007: "Every file that needs the owner is shown to them, however many there are."
+  const s = await started("found-done", (key) => [
+    planTask("reset", "Fix the reset email", { agent: key("auth"), reviewer: key("docs") }),
+    planTask("stay", "Keep people signed in", { agent: key("mobile"), reviewer: key("docs") }),
+  ]);
+  try {
+    for (const [p, key, path] of [
+      ["auth", "reset", "src/billing/price.ts"],
+      ["mobile", "stay", "src/billing/plans.ts"],
+    ] as const) {
+      const at = Date.now();
+      await s.propose(p, key, await s.accept(p, key));
+      await s.world.turn(p, at, "finished", [{ path, status: "M" }]);
+      await s.review(key, "approved");
+      assert.deepEqual(s.needsOf(await s.page(), key), ["confirm"]);
+    }
+    // Edited in Plan and then set to Done there, so nothing asks them to confirm it: approving it is what lets the run end.
+    edit(s, "reset", { title: "Fix the reset email, everywhere" });
+    edit(s, "reset", { status: "done", evidence: [{ label: "tests", ref: "npm test" }] });
+    // Confirmed as it was shown: what was found isn't said again when only its title changes.
+    await s.press(await s.page(), "stay", "confirm");
+    edit(s, "stay", { title: "Keep everyone signed in" });
+    let data = await s.page();
+    assert.deepEqual([data.run?.state, s.needsOf(data, "reset"), s.needsOf(data, "stay")], ["running", ["changed"], ["changed"]]);
+    const { needs: cards } = await drawn(data);
+    assert.equal(cards.split("Approve as it now stands").length, 3);
+    assert.ok(cards.includes("Codex · Auth changed src/billing/price.ts (billing)."), cards);
+    assert.ok(!cards.includes("src/billing/plans.ts"), cards);
+    await s.press(data, "stay", "approve-task");
+    await s.press(await s.page(), "reset", "approve-task");
+    data = await s.page();
+    assert.deepEqual([data.run?.state, needs(data, null)], ["ended", []]);
+  } finally {
+    await s.world.stop();
+  }
+});
+
+test("setting a run's task to Done in Plan says first that its run found something which only the Team page shows", async () => {
+  // docs/team.md: "The project's plan and board don't show what a run found. So a task with something found about it isn't confirmed there".
+  const s = await started("found-plan", (key) => [
+    planTask("reset", "Fix the reset email", { agent: key("auth"), reviewer: key("docs") }),
+    planTask("stay", "Keep people signed in", { agent: key("mobile"), reviewer: key("docs") }),
+  ]);
+  try {
+    for (const [p, key, path] of [
+      ["auth", "reset", "src/billing/price.ts"],
+      ["mobile", "stay", "src/stay.ts"],
+    ] as const) {
+      const at = Date.now();
+      await s.propose(p, key, await s.accept(p, key));
+      await s.world.turn(p, at, "finished", [{ path, status: "M" }]);
+    }
+    await s.review("reset", "approved");
+    const { tasks } = await s.board();
+    const says = (key: string, status: TaskStatus) => {
+      const task = tasks.find((t) => t.id === s.id(key))!;
+      return effects(task, { ...ownerRecord(task)!.input, status }, (id) => tasks.find((t) => t.id === id)?.status).join(" ");
+    };
+    const found = /Its run found something about it that you haven’t been shown here/;
+    assert.match(says("reset", "done"), found);
+    assert.match(says("reset", "done"), /The project’s Team page shows it/);
+    // Not where nothing was found, nor for a change that leaves the finding for the owner.
+    assert.doesNotMatch(says("stay", "done"), found);
+    assert.doesNotMatch(says("reset", "open"), found);
   } finally {
     await s.world.stop();
   }

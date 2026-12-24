@@ -29,6 +29,7 @@ export function ReviewSettings({
 }) {
   const off = (settings?.mode ?? "off") === "off";
   const afterReview = settings?.acceptance === "owner-after-review";
+  const team = (settings?.team ?? "off") !== "off";
   return (
     <>
       <label className="board-project">
@@ -37,7 +38,7 @@ export function ReviewSettings({
           value={settings?.acceptance ?? "owner"}
           disabled={off}
           onChange={(e) => act(() => api.setProjectReviews(project, { acceptance: e.target.value as AcceptancePolicy }))}
-          title="What confirming an agent's completion proposal needs. Either way only you confirm, you can always decline, and you can set a task done yourself. After a review: your confirmation also needs the agent's completion report and an approving review that counts, from a session separate from every session that held the task."
+          title={`What confirming an agent's completion proposal needs. ${team ? "Outside a team run, only you confirm. In every case" : "Either way only you confirm,"} you can always decline, and you can set a task done yourself. After a review: your confirmation also needs the agent's completion report and an approving review that counts, from a session separate from every session that held the task.`}
         >
           <option value="owner">Your confirmation</option>
           <option value="owner-after-review">Your confirmation, after an approving review</option>
@@ -61,7 +62,7 @@ export function ReviewSettings({
           value={settings?.reviewTrust ?? "corroborated"}
           disabled={off}
           onChange={(e) => act(() => api.setProjectReviews(project, { reviewTrust: e.target.value as ReviewTrust }))}
-          title={`Which verdicts count toward a review this project requires${afterReview ? "" : " (used when done needs an approving review)"}. A verdict keeps the identity level it was given at. Below the level you choose here it is shown as advice and counts for nothing.`}
+          title={`Which verdicts count toward a review this project requires${afterReview || team ? "" : " (used when done needs an approving review)"}. ${team ? "In a team run, an approving review that counts completes a task by itself, also one given before you change this, unless something about the task needs you. " : ""}A verdict keeps the identity level it was given at. Below the level you choose here it is shown as advice and counts for nothing.`}
         >
           <option value="corroborated">Sessions with corroborated identity</option>
           <option value="routing">Any session, routing-level identity too</option>

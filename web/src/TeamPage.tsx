@@ -18,6 +18,7 @@ import {
   aboutTask,
   absentParts,
   adriftAs,
+  advised,
   asideAs,
   blockedAs,
   blockedForOwner,
@@ -94,7 +95,7 @@ import {
   workOf,
 } from "./team-view.ts";
 import { ReportView } from "./ReportView.tsx";
-import { PickSelect, PressButton, RefusedHere, Said, type Shared, usePick, useUnsaved, Who } from "./TeamParts.tsx";
+import { PickSelect, PressButton, quoted, RefusedHere, Said, type Shared, usePick, useUnsaved, Who } from "./TeamParts.tsx";
 import { type PlanEdit, PlanView } from "./TeamPlan.tsx";
 import {
   Actions,
@@ -889,10 +890,21 @@ function TaskRow({
         )}
       </p>
       {earlier && <p className="team-meta">{earlier}</p>}
+      {advised(data, task).map((said) => (
+        <p key={said} className="team-meta">
+          {said}
+        </p>
+      ))}
       {waits && <p className="team-meta">{waits}</p>}
       {task.objective && <p className="team-agent-text">{task.objective}</p>}
       {task.dependencies.length > 0 && (
-        <p className="team-meta">After: {task.dependencies.map((d) => data.tasks.find((x) => x.id === d)?.title ?? "a task outside this run").join(", ")}</p>
+        <p className="team-meta">
+          After:{" "}
+          {task.dependencies
+            .map((d) => data.tasks.find((x) => x.id === d)?.title)
+            .map((title) => (title === undefined ? "a task outside this run" : quoted([title])))
+            .join(", ")}
+        </p>
       )}
       <h3>Rubric</h3>
       {task.criteria.length ? (
@@ -1330,12 +1342,19 @@ export function NeedCard({
       </Card>
     );
   }
+  const found = ["changed", "disagreement", "late", "confirm"].includes(need.kind) ? foundOn(data, task) : [];
   if (need.kind === "changed")
     return (
       <Card title={task.title} status={<Badge tone="warning">Changed after approval</Badge>}>
         <CardHelp>
           {where} · {changedText(data, task)}
         </CardHelp>
+        {/* Done with no confirmation of its work, so nothing else here asks the owner about what was found: this approval may end the run. */}
+        {task.column === "done" && workOf(data, task)?.proposal?.state !== "confirmed" && found.length > 0 && (
+          <ul className="team-reasons">
+            <Found lines={found} />
+          </ul>
+        )}
         {adriftAs(data, task) && <CardHelp>{adriftAs(data, task)}</CardHelp>}
         {settling}
         {/* An approval before the task is delegated again is over with the next revision, so it isn't offered first. */}
@@ -1372,12 +1391,11 @@ export function NeedCard({
     confirm: {
       badge: "Yours to confirm",
       text: task.proposal?.verdict === "approved" ? "A reviewer approved it." : "Its work is proposed as done.",
-      reasons: whyYours(data, task),
+      reasons: [...whyYours(data, task), ...advised(data, task)],
       settles: ["give-role", "confirm", ...["plan", "owner", "sensitive-change", "unassessed"].map((r) => `clear-mark:${r}`), "decline"],
       more: null,
     },
   }[need.kind];
-  const found = need.kind === "disagreement" || need.kind === "late" || need.kind === "confirm" ? foundOn(data, task) : [];
   return (
     <Card title={task.title} status={<Badge tone="warning">{said.badge}</Badge>}>
       <CardHelp>

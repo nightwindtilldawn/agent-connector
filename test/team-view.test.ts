@@ -422,7 +422,7 @@ test("a plan's card says whom it names, what is known of them, and only what app
   assert.equal(planBy(data, plan), "Proposed by Claude Code · Lead the login work");
   assert.equal(planBy(data, { author: "owner" }), "Edited by you");
   assert.equal(planTarget(data, plan.proposal.workstream), "In Login fixes");
-  assert.equal(planTarget(data, { create: { name: "Billing", purpose: "" } }), "In a new workstream, Billing");
+  assert.equal(planTarget(data, { create: { name: "Billing", purpose: "" } }), "In a new workstream, “Billing”");
   const base: PlanSessionFacts = {
     session: "codex:a",
     does: ["x"],

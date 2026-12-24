@@ -10,7 +10,7 @@ import type { Agent, Sink } from "../src/agents/types.ts";
 import { type PlanTask, PLAN_SCHEMA, type TEAM_DEFAULTS, type WakeReason } from "../src/api-types.ts";
 import { Billing } from "../src/billing.ts";
 import { composeEngine, watchTurns } from "../src/compose.ts";
-import { Integrations } from "../src/messaging/integration.ts";
+import { type CallContext, Integrations } from "../src/messaging/integration.ts";
 import type { AgentSessionPrincipal } from "../src/messaging/principal.ts";
 import { ledgerOwners } from "../src/session-hierarchy.ts";
 import type { TurnEvidence } from "../src/turn-records.ts";
@@ -46,6 +46,8 @@ export interface EngineOptions {
   peer?: readonly string[];
   /** The owner's limits for wake-ups (src/config.ts). Default: TEAM_DEFAULTS. */
   limits?: Record<keyof typeof TEAM_DEFAULTS, number>;
+  /** Its sessions can also call through the agent API, each as the session its relay says it is, with these tools (team-power.test.ts). */
+  relayTools?: readonly string[];
 }
 export const PEER = "peer:one";
 
@@ -106,9 +108,18 @@ export async function engine(opts: EngineOptions = {}) {
         all.register({
           id: "test",
           name: "Test",
-          tools: ["list_tasks", "claim_task", "report_progress", "release_task", "review_task", "propose_plan"],
+          tools: opts.relayTools ?? ["list_tasks", "claim_task", "report_progress", "release_task", "review_task", "propose_plan"],
           // The calls below go to the tools themselves. The dispatcher lets an agent call only if it can be identified.
-          identity: { resolve: async () => ({ ok: false, reason: "Not asked here." }), stillMatches: () => false, grantContextKey: () => "none" },
+          identity: opts.relayTools
+            ? {
+                resolve: async ({ envSessionId }: CallContext) =>
+                  envSessionId
+                    ? { ok: true, principal: { ...s.principal(`test:${envSessionId}`), workspace: at(envSessionId) }, anchor: {} }
+                    : { ok: false, reason: "Nobody can tell whose call this is." },
+                stillMatches: (principal: AgentSessionPrincipal, _anchor: unknown, { envSessionId }: CallContext) => principal.sessionId === envSessionId,
+                grantContextKey: ({ envSessionId }: CallContext) => envSessionId ?? "none",
+              }
+            : { resolve: async () => ({ ok: false, reason: "Not asked here." }), stillMatches: () => false, grantContextKey: () => "none" },
           billing: {
             verify: async () => {
               await during.proof?.();
