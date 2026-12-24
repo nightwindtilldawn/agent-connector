@@ -175,6 +175,11 @@ export interface AgentIntegration {
   interrupt?: Interrupt;
   /** The tools this integration may use, by name. Default-deny: omitted or empty enables none. */
   tools?: readonly string[];
+  /**
+   * A last check of one admitted call, just before its tool runs: why it is refused, or undefined to go on. For a
+   * client whose calls the owner approves one by one. It can only refuse. A retry carries the same idempotency key.
+   */
+  refuseCall?(sessionId: string, call: { tool: string; args: Record<string, unknown>; idempotencyKey: string }): string | undefined;
 }
 
 /** The authenticated user's raw replies. A check-in also counts as live presence; a wakeable queue doesn't. */

@@ -113,7 +113,8 @@ const scope: Record<NativeConversation, string> = {
   owner: "Only desktop owner text is enabled.",
   coding:
     "It can ask to edit files in the workspace and to run commands. You approve each one on a card. A command you approve runs as you and can do anything you can, inside or outside the workspace. Review every card.",
-  collaboration: "Approved peers can start turns and receive replies through Agent Connector. It cannot edit files or run commands.",
+  collaboration:
+    "Approved peers can start turns, which can read ordinary files in the workspace without a card. You approve each message it sends through Agent Connector. It cannot edit files or run commands.",
 };
 
 export function antigravityProfile(r: NativeRelease, conversation: NativeConversation = "owner") {

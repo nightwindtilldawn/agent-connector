@@ -110,7 +110,13 @@ test("the setup goes from a client file to reviewed session types, one confirmed
   // An owner conversation needs the first exchange. The other types also need the permission check.
   const start = ["", MODEL];
   await f.refused(/need the permission check/, ["review"], start);
-  assert.match(await f.ok(["exchange", "tools"], [MODEL, "send"]), /asked and declined: 2\. {3}File created: no/);
+  // One of the two requests is not enough, although it was declined and the turn ended well.
+  const partial = join(f.sessions, "home", "one-step");
+  writeFileSync(partial, "");
+  assert.match(await f.refused(/did not go as expected/, ["exchange", "tools"], [MODEL, "send"]), /declined: 1\.[\s\S]*the command: no/);
+  rmSync(partial);
+  await f.refused(/need the permission check/, ["review"], start);
+  assert.match(await f.ok(["exchange", "tools", "--again"], [MODEL, "send"]), /asked and declined: 2\. {3}File created: no[\s\S]*the command: yes/);
   const kept = f.exchanges().join("\n");
   assert.match(kept, /"kind": "execute"[\s\S]*"command": "<string>"/);
   assert.equal(/echo ok|declined\.|AC_AGY_OK/.test(kept), false, "a record holds no text");
