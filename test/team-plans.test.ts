@@ -172,7 +172,7 @@ function setup(opts: { db?: Db; team?: boolean; related?: (a: string, b: string)
     runs,
     workstreams: streams,
     settings: (project) => claims.settings(project),
-    projectNow: (workspace) => projects.projectNow(workspace),
+    projectNow: (workspace) => projects.onlyProject(workspace),
     access: (principal, integration) => access.check(principal, integration).ok,
     sessionNow,
     review: () => claims.planReview(),
@@ -186,7 +186,7 @@ function setup(opts: { db?: Db; team?: boolean; related?: (a: string, b: string)
   const claims: WorkClaims = new WorkClaims(db, ws, {
     access,
     projectOf,
-    projectNow: (workspace) => projects.projectNow(workspace),
+    projectNow: (workspace) => projects.onlyProject(workspace),
     sessionNow,
     scopeIdentity: () => world.identity,
     scopeProject: (workspace) => world.strict(workspace),
@@ -1540,106 +1540,135 @@ function nestedWorktree(name: string) {
   writeFileSync(join(own, "commondir"), "../..\n");
   writeFileSync(join(own, "gitdir"), `${pointer}\n`);
   writeFileSync(pointer, `gitdir: ${own}\n`);
-  return { nested, breaks: () => writeFileSync(pointer, "gitdir: "), mends: () => writeFileSync(pointer, `gitdir: ${own}\n`) };
+  return {
+    nested,
+    repo: join(root, repo),
+    breaks: () => writeFileSync(pointer, "gitdir: "),
+    loses: () => rmSync(pointer),
+    mends: () => writeFileSync(pointer, `gitdir: ${own}\n`),
+  };
 }
 
-test("another project's worktree inside this one can't be read: a leader there is shown nothing of the run and can use nothing of Team's", async () => {
-  const s = setup();
-  s.claims.setSettings(s.ids.P1, { offers: "designated" });
-  const { run, leader } = await s.started();
-  const lane = s.stream(s.ids.P1, "Payroll lane");
-  s.plans.describeWorkstream(lane, { purpose: "Pay everyone." });
-  const w = nestedWorktree(`leader-${++setups}`);
-  const there = { ...A1, workspace: w.nested };
-  const other = s.projectOf(w.nested);
-  assert.ok(other && other !== s.ids.P1);
-  const records = () =>
-    ["work_agent_requests", "team_plan_calls", "team_plans", "team_sightings", "work_offers"].map((t) => s.count(`SELECT count(*) AS n FROM ${t}`));
-  const sighted = () => s.db.prepare("SELECT seen_at FROM work_designations WHERE id = ?").get(leader)!.seen_at;
-  const asked = { run: run.id, designation: leader };
-  /** What the leader's own list_tasks holds of Team, wherever it stands in the answer. */
-  const ofTeam = async (as: AgentSessionPrincipal) => {
-    const seen = await s.call(as, "list_tasks");
-    const text = JSON.stringify(seen);
-    return {
-      project: seen.project,
-      run: "run" in seen,
-      designations: (seen.designations as unknown[]).length,
-      overseen: (seen.tasks as Array<{ overseen?: unknown }>).some((t) => t.overseen),
-      loops: "waitingLoops" in seen,
-      notes: "overseeNote" in seen,
-      words: /Ship the importer|Payroll|Pay everyone|Half the parser/.test(text),
-    };
-  };
-  const none = { run: false, designations: 0, overseen: false, loops: false, notes: false, words: false };
-  // Before a plan: the goal, the workstreams and the request for a plan.
-  assert.deepEqual([(await ofTeam(A1)).run, (await ofTeam(there)).project], [true, other]);
-  w.breaks();
-  assert.deepEqual([s.projectOf(w.nested), s.projects.projectNow(w.nested)], [s.ids.P1, undefined], "ordinary placement takes it for the project around it");
-  let before = [...records(), sighted()];
-  assert.deepEqual(await ofTeam(there), { project: s.ids.P1, ...none });
-  assert.deepEqual(await s.propose(there, plan(), asked), REFUSED);
-  s.claims.dispatchRefused({ principal: there, integration: "alpha", request: "late" }, "propose", { ...asked, plan: plan() });
-  assert.deepEqual([...records(), sighted()], before, "nothing is counted, recorded or stored for it");
-  // A retry of a proposal that was taken is answered by what holds now, like any other call.
-  assert.deepEqual(await s.call(A1, "propose_plan", { ...asked, plan: plan({ tasks: [task("parse", { agent: "alpha:a2" })] }) }, "again"), {
-    ok: true,
-    state: "received",
-  });
-  assert.deepEqual(await s.call(there, "propose_plan", { ...asked, plan: plan({ tasks: [task("parse", { agent: "alpha:a2" })] }) }, "again"), REFUSED);
-  // With the plan approved and its task held: whose it is, and what its holder says, are the leader's view.
-  const id = s.plans.approve(s.waiting(run.id).id, 1).tasks!.parse;
-  const claim = (await s.claims.decideRequest((await s.call(A2, "claim_task", { task: id })).request, true)).claim;
-  assert.equal((await s.call(A2, "report_progress", { claim, note: "Half the parser." })).ok, true);
-  assert.deepEqual([(await ofTeam(A1)).overseen, (await ofTeam(A1)).words], [true, true]);
-  assert.deepEqual(await ofTeam(there), { project: s.ids.P1, ...none });
-  // Nor can it offer as this project's team leader, or see what a session that may offer sees.
-  s.ws.create([{ id: "x1", title: "x1", objective: "o", acceptance: ["a"], project: s.ids.P1 }]);
-  const offering = { designation: leader, task: "x1", revision: 1, to: "alpha:a2" };
-  assert.equal((await s.call(there, "assign_task", offering)).code, "no-designation");
-  assert.deepEqual(
-    [there, A1].map((principal) => s.claims.couldAct({ principal, integration: "alpha", request: "r" }, "offer")),
-    [false, true],
-  );
-  // An offer it made in the project waits for the owner: approved while its maker's project can't be read, it isn't made.
-  s.world.contact = "hold";
-  const held = await s.call(A1, "assign_task", offering);
-  assert.equal(held.state, "held", JSON.stringify(held));
-  s.listing.set("alpha:a1", { workspace: w.nested });
-  s.world.contact = "allow";
-  assert.deepEqual(await s.claims.decideOffer(held.offer, true), { state: "ended", reason: "maker-ineligible" });
-  // Read again, it is in its own project, and where it leads it leads as before.
-  w.mends();
-  assert.equal((await ofTeam(there)).project, other);
-  assert.deepEqual(await ofTeam(A1), { project: s.ids.P1, run: true, designations: 1, overseen: true, loops: false, notes: true, words: true });
-});
+/**
+ * The two ways a nested working tree stops saying whose it is. With its .git file cut off, nothing can be told from the
+ * folder. With the file gone, the folder reads as part of the project around it, and only the other project's own list
+ * of working trees says otherwise: Agent Connector asks each project the owner registered or decided anything about.
+ */
+const UNTOLD = [
+  { how: "its .git file is cut off", untold: (w: ReturnType<typeof nestedWorktree>) => w.breaks(), known: () => {} },
+  {
+    how: "its .git file is gone, and the owner decided about its project",
+    untold: (w: ReturnType<typeof nestedWorktree>) => w.loses(),
+    known: (s: ReturnType<typeof setup>, repo: string) => s.claims.setSettings(repo, { mode: "ask" }),
+  },
+  {
+    how: "its .git file is gone, and the owner registered its project",
+    untold: (w: ReturnType<typeof nestedWorktree>) => w.loses(),
+    known: (s: ReturnType<typeof setup>, repo: string) => s.projects.register(repo),
+  },
+];
 
-test("a session whose project can't be read isn't appointed to a role that is part of Team; every other role and use of its folder is as before Team", async () => {
-  const s = setup();
-  s.claims.setSettings(s.ids.P1, { mode: "allow", team: "ask", offers: "designated" });
-  const w = nestedWorktree(`appointed-${++setups}`);
-  w.breaks();
-  s.listing.set("alpha:a1", { workspace: w.nested });
-  const there = { ...A1, workspace: w.nested };
-  const before = s.written();
-  await assert.rejects(
-    s.claims.designate(s.ids.P1, "alpha:a1", TEAM_LEADER),
-    (e) => e instanceof ClaimError && e.code === "session-unknown" && /couldn't read which project/.test(e.message),
-  );
-  assert.equal(s.written(), before);
-  // What isn't Team's goes by ordinary placement, as on main: with Team on in the project, and with it off.
-  for (const [i, team] of ["ask", "off"].entries()) {
-    s.claims.setSettings(s.ids.P1, { team });
-    const role = i ? REVIEWER : OLD_LEADER;
-    const { designation } = await s.claims.designate(s.ids.P1, "alpha:a1", role);
-    const seen = await s.call(there, "list_tasks");
-    assert.ok((seen.designations as Array<{ id: string }>).some((d) => d.id === designation));
-    s.ws.create([{ id: `own${i}`, title: "t", objective: "o", acceptance: ["a"], project: s.ids.P1 }]);
-    s.ws.create([{ id: `give${i}`, title: "t", objective: "o", acceptance: ["a"], project: s.ids.P1 }]);
-    assert.equal((await s.call(there, "claim_task", { task: `own${i}` })).state, "active");
-    if (!i) assert.equal((await s.call(there, "assign_task", { designation, task: `give${i}`, revision: 1, to: "alpha:a2" })).state, "pending");
-  }
-});
+for (const { how, untold, known } of UNTOLD)
+  test(`another project's worktree inside this one can't be told from it, ${how}: a leader there is shown nothing of the run and can use nothing of Team's`, async () => {
+    const s = setup();
+    s.claims.setSettings(s.ids.P1, { offers: "designated" });
+    const { run, leader } = await s.started();
+    const lane = s.stream(s.ids.P1, "Payroll lane");
+    s.plans.describeWorkstream(lane, { purpose: "Pay everyone." });
+    const w = nestedWorktree(`leader-${++setups}`);
+    const there = { ...A1, workspace: w.nested };
+    const other = s.projectOf(w.nested);
+    assert.ok(other && other !== s.ids.P1);
+    const records = () =>
+      ["work_agent_requests", "team_plan_calls", "team_plans", "team_sightings", "work_offers"].map((t) => s.count(`SELECT count(*) AS n FROM ${t}`));
+    const sighted = () => s.db.prepare("SELECT seen_at FROM work_designations WHERE id = ?").get(leader)!.seen_at;
+    const asked = { run: run.id, designation: leader };
+    /** What the leader's own list_tasks holds of Team, wherever it stands in the answer. */
+    const ofTeam = async (as: AgentSessionPrincipal) => {
+      const seen = await s.call(as, "list_tasks");
+      const text = JSON.stringify(seen);
+      return {
+        project: seen.project,
+        run: "run" in seen,
+        designations: (seen.designations as unknown[]).length,
+        overseen: (seen.tasks as Array<{ overseen?: unknown }>).some((t) => t.overseen),
+        loops: "waitingLoops" in seen,
+        notes: "overseeNote" in seen,
+        words: /Ship the importer|Payroll|Pay everyone|Half the parser/.test(text),
+      };
+    };
+    const none = { run: false, designations: 0, overseen: false, loops: false, notes: false, words: false };
+    // Before a plan: the goal, the workstreams and the request for a plan.
+    assert.deepEqual([(await ofTeam(A1)).run, (await ofTeam(there)).project], [true, other]);
+    known(s, w.repo);
+    untold(w);
+    assert.equal(s.projectOf(w.nested), s.ids.P1, "ordinary placement takes it for the project around it");
+    let before = [...records(), sighted()];
+    assert.deepEqual(await ofTeam(there), { project: s.ids.P1, ...none });
+    assert.deepEqual(await s.propose(there, plan(), asked), REFUSED);
+    s.claims.dispatchRefused({ principal: there, integration: "alpha", request: "late" }, "propose", { ...asked, plan: plan() });
+    assert.deepEqual([...records(), sighted()], before, "nothing is counted, recorded or stored for it");
+    // A retry of a proposal that was taken is answered by what holds now, like any other call.
+    assert.deepEqual(await s.call(A1, "propose_plan", { ...asked, plan: plan({ tasks: [task("parse", { agent: "alpha:a2" })] }) }, "again"), {
+      ok: true,
+      state: "received",
+    });
+    assert.deepEqual(await s.call(there, "propose_plan", { ...asked, plan: plan({ tasks: [task("parse", { agent: "alpha:a2" })] }) }, "again"), REFUSED);
+    // With the plan approved and its task held: whose it is, and what its holder says, are the leader's view.
+    const id = s.plans.approve(s.waiting(run.id).id, 1).tasks!.parse;
+    const claim = (await s.claims.decideRequest((await s.call(A2, "claim_task", { task: id })).request, true)).claim;
+    assert.equal((await s.call(A2, "report_progress", { claim, note: "Half the parser." })).ok, true);
+    assert.deepEqual([(await ofTeam(A1)).overseen, (await ofTeam(A1)).words], [true, true]);
+    assert.deepEqual(await ofTeam(there), { project: s.ids.P1, ...none });
+    // Nor can it offer as this project's team leader, or see what a session that may offer sees.
+    s.ws.create([{ id: "x1", title: "x1", objective: "o", acceptance: ["a"], project: s.ids.P1 }]);
+    const offering = { designation: leader, task: "x1", revision: 1, to: "alpha:a2" };
+    assert.equal((await s.call(there, "assign_task", offering)).code, "no-designation");
+    assert.deepEqual(
+      [there, A1].map((principal) => s.claims.couldAct({ principal, integration: "alpha", request: "r" }, "offer")),
+      [false, true],
+    );
+    // An offer it made in the project waits for the owner: approved while its maker's project can't be read, it isn't made.
+    s.world.contact = "hold";
+    const held = await s.call(A1, "assign_task", offering);
+    assert.equal(held.state, "held", JSON.stringify(held));
+    s.listing.set("alpha:a1", { workspace: w.nested });
+    s.world.contact = "allow";
+    assert.deepEqual(await s.claims.decideOffer(held.offer, true), { state: "ended", reason: "maker-ineligible" });
+    // Read again, it is in its own project, and where it leads it leads as before.
+    w.mends();
+    assert.equal((await ofTeam(there)).project, other);
+    assert.deepEqual(await ofTeam(A1), { project: s.ids.P1, run: true, designations: 1, overseen: true, loops: false, notes: true, words: true });
+  });
+
+for (const { how, untold, known } of UNTOLD)
+  test(`a session whose project can't be told, ${how}, isn't appointed to a role that is part of Team; every other role and use of its folder is as before Team`, async () => {
+    const s = setup();
+    s.claims.setSettings(s.ids.P1, { mode: "allow", team: "ask", offers: "designated" });
+    const w = nestedWorktree(`appointed-${++setups}`);
+    known(s, w.repo);
+    untold(w);
+    s.listing.set("alpha:a1", { workspace: w.nested });
+    const there = { ...A1, workspace: w.nested };
+    const before = s.written();
+    await assert.rejects(
+      s.claims.designate(s.ids.P1, "alpha:a1", TEAM_LEADER),
+      (e) => e instanceof ClaimError && e.code === "session-unknown" && /couldn't read which project/.test(e.message),
+    );
+    assert.equal(s.written(), before);
+    // What isn't Team's goes by ordinary placement, as on main: with Team on in the project, and with it off.
+    for (const [i, team] of ["ask", "off"].entries()) {
+      s.claims.setSettings(s.ids.P1, { team });
+      const role = i ? REVIEWER : OLD_LEADER;
+      const { designation } = await s.claims.designate(s.ids.P1, "alpha:a1", role);
+      const seen = await s.call(there, "list_tasks");
+      assert.ok((seen.designations as Array<{ id: string }>).some((d) => d.id === designation));
+      s.ws.create([{ id: `own${i}`, title: "t", objective: "o", acceptance: ["a"], project: s.ids.P1 }]);
+      s.ws.create([{ id: `give${i}`, title: "t", objective: "o", acceptance: ["a"], project: s.ids.P1 }]);
+      assert.equal((await s.call(there, "claim_task", { task: `own${i}` })).state, "active");
+      if (!i) assert.equal((await s.call(there, "assign_task", { designation, task: `give${i}`, revision: 1, to: "alpha:a2" })).state, "pending");
+    }
+  });
 
 // ---- whose words a plan's text is ----
 
@@ -2271,12 +2300,74 @@ test("a named session whose project can't be read now: the card says it can't te
     }
     assert.deepEqual([card.get("beta:b2")!.reviewRole, card.get("beta:b2")!.reviewerDesignated], ["unknown", false]);
   }
+  // Nor is a working tree of this project somewhere else, once its .git file is gone and it reads as in no project.
+  const own = folder(join("project-one", ".git", "worktrees", at));
+  for (const part of ["objects", "refs"]) folder(join("project-one", ".git", part));
+  writeFileSync(join(P1, ".git", "HEAD"), "ref: refs/heads/main\n");
+  const gone = folder(`${at}-gone`);
+  writeFileSync(join(own, "gitdir"), `${join(gone, ".git")}\n`);
+  assert.equal(s.projects.projectNow(gone), null);
+  s.listing.set("alpha:a2", { workspace: gone });
+  const lost = (await facts()).get("alpha:a2")!;
+  rmSync(join(P1, ".git"), { recursive: true });
+  assert.deepEqual([lost.inProject, lost.cannotActYet, lost.cannotTell.some((why) => /which project it is in couldn't be read/.test(why))], [null, [], true]);
   // Read again: in no project, and then in this one.
   s.listing.set("alpha:a2", { workspace: folder(`${at}-none`) });
   s.listing.set("beta:b2", { workspace: P1 });
   const read = await facts();
   assert.deepEqual([read.get("alpha:a2")!.inProject, read.get("alpha:a2")!.cannotActYet], [false, ["It isn't in this project now."]]);
   assert.deepEqual([read.get("beta:b2")!.inProject, read.get("beta:b2")!.reviewRole], [true, "usable"]);
+});
+
+test("onlyProject is projectNow unless a project on record may be the folder's too, and asks nobody where the folder itself settles it", () => {
+  const { projects } = setup();
+  const at = `only-${++setups}`;
+  /** A repository with one linked working tree: its folder, its own Git folder, the tree and the tree's entry. */
+  const repository = (name: string) => {
+    const repo = folder(join(at, name));
+    for (const part of ["objects", "refs"]) folder(join(at, name, ".git", part));
+    writeFileSync(join(repo, ".git", "HEAD"), "ref: refs/heads/main\n");
+    const entry = folder(join(at, name, ".git", "worktrees", "tree"));
+    const tree = folder(join(at, `${name}-tree`));
+    writeFileSync(join(entry, "commondir"), "../..\n");
+    writeFileSync(join(entry, "gitdir"), `${join(tree, ".git")}\n`);
+    writeFileSync(join(tree, ".git"), `gitdir: ${entry}\n`);
+    return { repo, git: join(repo, ".git"), tree, entry, deep: folder(join(at, `${name}-tree`, "deep")) };
+  };
+  const [one, two] = [repository("one"), repository("two")];
+  for (const { repo } of [one, two]) projects.register(repo);
+  const asked: string[] = [];
+  const mayBeIn = projects.mayBeIn.bind(projects);
+  projects.mayBeIn = (f, p) => (asked.push(p), mayBeIn(f, p));
+  const both = (f: string | null) => [projects.projectNow(f), projects.onlyProject(f)];
+  assert.deepEqual(both(null), [null, null]);
+  for (const f of [one.repo, one.tree]) assert.deepEqual(both(f), [one.repo, one.repo]);
+  assert.equal(asked.length, 0, "nobody was asked: the project is found at the folder itself");
+  assert.deepEqual(both(one.deep), [one.repo, one.repo]);
+  assert.ok(asked.includes(two.repo));
+  // A .git at the folder itself that names another tree's entry, or a repository's own folder, settles nothing.
+  writeFileSync(join(one.tree, ".git"), `gitdir: ${two.entry}\n`);
+  assert.deepEqual(both(one.tree), [two.repo, undefined]);
+  writeFileSync(join(one.tree, ".git"), `gitdir: ${two.git}\n`);
+  assert.deepEqual(both(one.tree), [one.tree, undefined]);
+  // Gone, the tree is in no project by what is there. Registered as a project of its own, it is that one.
+  rmSync(join(one.tree, ".git"));
+  assert.deepEqual(
+    [both(one.tree), both(one.deep)],
+    [
+      [null, undefined],
+      [null, undefined],
+    ],
+  );
+  projects.register(one.tree);
+  assert.deepEqual(
+    [both(one.tree), both(one.deep)],
+    [
+      [one.tree, one.tree],
+      [one.tree, one.tree],
+    ],
+  );
+  assert.deepEqual(both(join(root, at, "not-there")), [undefined, undefined]);
 });
 
 test("a request the session's next write would end with its offer, or with a replaced folder, isn't counted against it either", async () => {

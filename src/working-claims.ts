@@ -139,8 +139,9 @@ export interface ClaimDeps {
   /** The project a session's folder is placed in now, by id, or null. Read at every decision, never cached. */
   projectOf: (workspace: string | null) => string | null;
   /**
-   * The same for everything that is Team's (Projects.projectNow): null when the folder is in no project, undefined
-   * when that can't be told. `projectOf` may then answer the project around it, or none. A designation that is part
+   * The same for everything that is Team's (Projects.onlyProject): null when the folder is in no project, undefined
+   * when that can't be told, also because another project may have a say. `projectOf` may then answer the project
+   * around it, or none. A designation that is part
    * of Team is shown to a session and usable by it only where this names the designation's own project. Without it no
    * such designation can be used.
    */

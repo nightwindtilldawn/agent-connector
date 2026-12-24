@@ -213,7 +213,7 @@ const teamPlans = new TeamPlans(db, {
     createRefusal: (project, name) => workstreams.createRefusal(project, name),
   },
   settings: (project) => workClaims.settings(project),
-  projectNow: (workspace) => projects.projectNow(workspace),
+  projectNow: (workspace) => projects.onlyProject(workspace),
   access: (principal, integration) => access.check(principal, integration).ok,
   sessionNow,
   // What the card says of a named session comes from the checks its calls get: the claim's and the review's own rules,
@@ -228,7 +228,7 @@ const workClaims = new WorkClaims(db, workingState, {
   scopeProject: (folder) => (folder ? (projects.contactPlacement(folder)?.project?.id ?? null) : null),
   access,
   projectOf,
-  projectNow: (workspace) => projects.projectNow(workspace),
+  projectNow: (workspace) => projects.onlyProject(workspace),
   // For the owner's approval of a request, or designation of a session.
   sessionNow,
   // For the owner's picker of sessions to designate: what each integration's session source lists now, as the

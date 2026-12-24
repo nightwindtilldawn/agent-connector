@@ -429,9 +429,9 @@ export interface TeamPlansDeps {
   workstreams?: PlanWorkstreams;
   settings: (project: string) => ProjectWorkSettings;
   /**
-   * The project a folder is in now (Projects.projectNow), for the card: null when it is in none, undefined when that
-   * couldn't be read. A call from an unreadable folder could be taken for one from no project, or from the project
-   * around it, so the card says neither.
+   * The project a folder is in now (Projects.onlyProject), for the card: null when it is in none, undefined when that
+   * can't be told. A call from such a folder could be taken for one from no project, or from the project around it, so
+   * the card says neither.
    */
   projectNow: (workspace: string | null) => string | null | undefined;
   /** Whether the session's access to Agent Connector holds now. */

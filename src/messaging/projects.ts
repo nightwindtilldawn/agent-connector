@@ -272,6 +272,31 @@ export class Projects {
     return mayBeCheckoutOf(folder, project, canonical);
   }
 
+  /**
+   * `projectNow`, for what a session is given or shown on account of its project (a team leader's view, a plan it
+   * proposes), or told of it: undefined also when another project may be the folder's (`mayBeIn`). A worktree whose
+   * .git file is gone reads as part of the project around it, or as in none, and only its own project's list of
+   * worktrees says otherwise. Asked of every project the owner registered or made a decision about agents for; of a
+   * project Agent Connector has no record of, nothing can be asked.
+   */
+  onlyProject(folder: string | null): string | null | undefined {
+    if (!folder) return null;
+    let found: Found & { project: string | null };
+    try {
+      found = this.findNow(folder);
+    } catch {
+      return undefined;
+    }
+    const { project, root, names, untied } = found;
+    // Found at the folder itself, by a registration or by a .git that is whole and tied to it: nothing was passed over
+    // (passedOver, git-project.ts). That is most sessions, and a project's list of worktrees can be long.
+    if (root !== null && root === this.canonical(folder) && !names && !untied) return project;
+    const known = this.db.prepare("SELECT root AS id FROM agent_project_folders UNION SELECT project FROM work_project_settings").all() as Array<{
+      id: string;
+    }>;
+    return known.some(({ id }) => id !== project && this.mayBeIn(folder, id)) ? undefined : project;
+  }
+
   /** Common metadata for an ordinary repository or a submodule with a gitdir file. */
   commonDirectory(root: string): string | null {
     try {

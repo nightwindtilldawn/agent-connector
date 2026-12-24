@@ -228,7 +228,7 @@ The session that leads a run sees the work on that run's tasks (`src/working-cla
 
 A session's folder decides its project. Ordinary placement (`Projects.placeUncached`) takes a folder whose Git files can't be read for the project around it. So a working tree of project B inside project A's folder would count as A's while its `.git` file is locked or cut off. That is how it was before Team, and it stays so for everything that isn't Team's.
 
-What is Team's goes by `Projects.projectNow`, which says when it can't tell. **A designation that is part of Team can be used, and is shown to its session, only while the session's folder is read as being in the designation's own project** (`usableFrom` in `src/working-claims.ts`). While that can't be told:
+What is Team's goes by `Projects.onlyProject`, which says when it can't tell. That is when the Git files can't be read or make no sense (`Projects.projectNow`), and also when they are gone: a working tree without its `.git` file reads as part of the project around it, so each other project that the owner registered or made a decision about agents for is asked whether the folder may be its own (`Projects.mayBeIn`, as for [the turn limit](#the-turn-limit)). Nothing can be asked of a project Agent Connector has no record of. **A designation that is part of Team can be used, and is shown to its session, only while the session's folder is read as being in the designation's own project** (`usableFrom` in `src/working-claims.ts`). While that can't be told:
 
 - `list_tasks` answers as it does for a session with no such designation: no `run`, no `overseen`, no `waitingLoops`, and the designation isn't listed. Nothing is recorded about the call.
 - `propose_plan` gets its fixed refusal, a retry included. Nothing is counted or stored.
@@ -381,7 +381,7 @@ A second approval, an earlier revision, a different revision number and a stale 
 | Its access isn't revoked | `accessRevoked` |
 | Its agent lists it now | `listed` |
 | Its identity trust is enough for the tool | `trust`, with `trustFrom` and `trustAt`: see below |
-| Its folder is in the project now | `inProject`. Null when it isn't listed, or when which project the folder is in couldn't be read (`Projects.projectNow`): that is never shown as "not in this project", nor as in it, and `cannotTell` says so |
+| Its folder is in the project now | `inProject`. Null when it isn't listed, or when which project the folder is in can't be told (`Projects.onlyProject`): that is never shown as "not in this project", nor as in it, and `cannotTell` says so |
 | Claims: room for one more claim, or for one more request where the claim waits for the owner. What has run out by now, or what the session's own next call would end first, isn't counted, and the card ends nothing itself | `cannotActYet`, in the refusal's own words |
 | Reviews: a designation it can use from where it is, for this part of the project | `reviewRole`: `usable`, `not-usable`, `unknown` or `none`. `reviewerDesignated` is true for `usable` only |
 | Reviews: separate enough from the session named to do the work | the notes below |

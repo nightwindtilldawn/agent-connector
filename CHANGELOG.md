@@ -32,7 +32,7 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   that could also review a task isn't told who holds it, anywhere in the answer, also while its placement
   can't be read. A Team leader's designation is shown and can be used only while its session's folder is read
   as being in that project: a working tree of another project inside this one, with Git files that can't be
-  read, sees nothing of the run, and can't propose, offer as Team leader or be appointed as one. Which completions are the run's follows the order things were recorded in, never the clock
+  read or are gone, sees nothing of the run, and can't propose, offer as Team leader or be appointed as one. Which completions are the run's follows the order things were recorded in, never the clock
   (the ledger moves to version 41). Reported text is bounded and marked as information from another agent.
   Loops of sessions waiting on each other are now found from the task each blocked holder names: the board
   data lists them for the owner, and the leader gets the loops among its run's tasks. A long loop is listed
