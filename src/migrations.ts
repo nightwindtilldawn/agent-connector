@@ -2287,10 +2287,14 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
         CREATE TRIGGER team_run_tasks_kept BEFORE DELETE ON team_run_tasks
           BEGIN SELECT RAISE(ABORT, 'A run''s task is kept with its run.'); END;
 
-        -- Folders the owner unregistered that were projects only by that (src/messaging/projects.ts). It tells one that
-        -- is no project any more, on purpose, from a repository whose .git is missing, which an open run still holds.
-        -- Registering the folder again, or starting a run for it, makes it a project again.
+        -- Folders the owner unregistered while a run was open there, and that were projects only by that
+        -- (src/messaging/projects.ts). It tells one that is no project any more, on purpose, from a repository whose
+        -- .git is missing, which its run still holds. Registering the folder again, or starting a run for it, makes it
+        -- a project again. With no run open there, nothing is written.
         CREATE TABLE agent_projects_unregistered (root TEXT PRIMARY KEY, at INTEGER NOT NULL) WITHOUT ROWID;
+        CREATE TRIGGER agent_projects_removed AFTER DELETE ON agent_project_folders
+          WHEN EXISTS (SELECT 1 FROM team_runs WHERE project = OLD.root AND state <> 'ended')
+          BEGIN INSERT OR REPLACE INTO agent_projects_unregistered(root, at) VALUES (OLD.root, CAST(unixepoch('subsec') * 1000 AS INTEGER)); END;
         CREATE TRIGGER agent_projects_registered AFTER INSERT ON agent_project_folders
           BEGIN DELETE FROM agent_projects_unregistered WHERE root = NEW.root; END;
         CREATE TRIGGER agent_projects_started AFTER INSERT ON team_runs

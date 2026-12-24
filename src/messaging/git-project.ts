@@ -81,16 +81,17 @@ export interface Found extends Pick<GitProject, "names" | "untied"> {
  *   - An answer found above that checkout settles nothing: the .git there is missing, and was passed over.
  *   - Nor does a .git there which names a folder above its entry in the list (it was cut off), or an administrative
  *     folder that belongs to another checkout.
- * A project also claims a folder inside it when the answer was found above it, since its own .git is missing then. A
- * folder that can't be told is claimed by the project it is inside, and by the one whose list its .git file names.
- * What can't be read claims nothing. A path that doesn't resolve now is compared as it is written.
+ * A project also claims a folder inside it when the answer was found above it, since its own .git is missing then, or
+ * when the folder can't be told. A folder that can't be told is claimed by the project whose list its .git file names
+ * too. But lying inside something is evidence only for the nearest project: with one between (`apart`), that one's
+ * answer stands. What can't be read claims nothing. A path that doesn't resolve now is compared as it is written.
  */
-export function claims(project: string, folder: string, found: Found, canonical: GitReads["canonical"]): boolean {
+export function claims(project: string, folder: string, found: Found, apart: (around: string) => boolean, canonical: GitReads["canonical"]): boolean {
   const inside = compared(canonical);
   const { root, names, untied } = found;
   const unsure = found.project === undefined;
   /** The .git at a checkout was passed over: the answer was found above it, or nowhere. */
-  const passed = (checkout: string) => unsure || !root || !inside(root, checkout);
+  const passed = (checkout: string) => (unsure ? !apart(checkout) : !root || !inside(root, checkout));
   // A project that is a Git folder itself has its sessions in its worktrees, never inside it.
   if (inside(folder, project) && passed(project) && (unsure || !isRepository(project, { canonical }))) return true;
   // Its repository: its .git, or the project itself (a bare repository, a submodule's Git folder).
@@ -103,7 +104,7 @@ export function claims(project: string, folder: string, found: Found, canonical:
     const dot = back && resolve(entry, back);
     if (!dot || basename(dot).toLowerCase() !== ".git" || !inside(folder, dirname(dot))) continue;
     if (passed(dirname(dot))) return true;
-    if (inside(dirname(dot), root!) && (untied || (names !== undefined && inside(entry, names)))) return true;
+    if (!unsure && inside(dirname(dot), root!) && (untied || (names !== undefined && inside(entry, names)))) return true;
   }
   const text = unsure && root ? attempt(() => readFileSync(join(root, ".git"), "utf8")) : undefined;
   const named = /gitdir:\s*(\S.*)/.exec(text ?? "")?.[1];
@@ -112,7 +113,7 @@ export function claims(project: string, folder: string, found: Found, canonical:
 }
 
 /** Whether a path is a folder or inside it: by their canonical forms, or as they are written when one doesn't resolve. */
-function compared(canonical: GitReads["canonical"]) {
+export function compared(canonical: GitReads["canonical"]) {
   const known = new Map<string, string[]>();
   const forms = (path: string) => {
     let found = known.get(path);

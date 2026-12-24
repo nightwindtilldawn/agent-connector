@@ -25,7 +25,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve, sep } from "node:path";
 import { after, test } from "node:test";
 import { Worker } from "node:worker_threads";
-import { openDb } from "../src/db.ts";
+import { type Db, openDb } from "../src/db.ts";
 import { Projects } from "../src/messaging/projects.ts";
 
 const root = realpathSync.native(mkdtempSync(join(tmpdir(), "ac-git-project-")));
@@ -52,6 +52,7 @@ interface Layout {
   files: string[];
 }
 type Whole = Omit<Layout, "files">;
+const ledgers = new Map<Projects, Db>();
 let made: {
   projects: Projects;
   around: string;
@@ -127,7 +128,9 @@ function layouts() {
   const relative = linked("linked-2", at.repo!, repoGit);
   writeFileSync(relative.files[0]!, "gitdir: ../repo/.git/worktrees/linked-2\n");
   writeFileSync(relative.files[2]!, "../../../../linked-2/.git\n");
-  const projects = new Projects(openDb(":memory:"));
+  const db = openDb(":memory:");
+  const projects = new Projects(db);
+  ledgers.set(projects, db);
   assert.ok(projects.register(around).ok);
   made = {
     projects,
@@ -169,6 +172,23 @@ function layouts() {
 function may(folder: string, project: string) {
   const where = layouts().projects.whereNow(folder);
   return where.projects.includes(project) || where.claimedBy(project);
+}
+
+/** An open run in a project, as src/team-runs.ts leaves one. The Team rules only ask of a project that has one. */
+function openRun(projects: Projects, project: string) {
+  const db = ledgers.get(projects)!;
+  const id = `run-${project}`;
+  if (!db.prepare("SELECT 1 FROM work_roles WHERE id = 'leads'").get())
+    db.prepare(`INSERT INTO work_roles(id, schema, label, actions, exclusive) VALUES ('leads', 'role/1', 'leads', '["oversee"]', 0)`).run();
+  db.prepare(
+    `INSERT INTO work_project_settings(project, mode, acceptance, offers, review_separation, review_trust, team, limits, updated_at)
+     VALUES (?, 'ask', 'owner', 'owner', 'session', 'corroborated', 'ask', '{}', 1)`,
+  ).run(project);
+  db.prepare(
+    `INSERT INTO work_designations(id, project, session, integration, role, label, schema, actions, exclusive, state, created_at)
+     VALUES (?, ?, 'a:1', 'a', 'leads', 'leads', 'role/1', '["oversee"]', 0, 'live', 1)`,
+  ).run(id, project);
+  db.prepare("INSERT INTO team_runs(id, project, leader, goal, state, turn_limit, started_at) VALUES (?, ?, ?, 'g', 'running', 5, 1)").run(id, project, id);
 }
 
 /** Runs `check` with a file holding something else, or missing, or being a folder, and puts it back. */
@@ -354,6 +374,7 @@ test("a registered folder is a project only while it is registered: unregistered
       [inner, join(inner, "src")].map((f) => [projects.projectNow(f), may(f, inner), projects.whereNow(f).claimedBy(inner, true), may(f, project)]);
     const without = [project, false, false, true];
     assert.ok(projects.register(inner).ok);
+    openRun(projects, inner);
     assert.deepEqual(says(), [
       [inner, true, true, false],
       [inner, true, true, false],

@@ -385,6 +385,7 @@ export class Messenger extends EventEmitter {
           project: undefined,
           projects: [],
           claimedBy: (project, counted) => was.projects.includes(project) || was.claimedBy(project, counted),
+          apart: was.apart,
         });
       },
     };
