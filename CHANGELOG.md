@@ -210,6 +210,7 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   for one plan, and nobody was told that it had stalled. Progress is now told by the order of the ledger's own records.
   The same goes for the owner's or the leader's answer to a blocker, which was lost when the clock was set back in
   between, and for two rounds of changes in a row on the board. A clock that is set back can only make a wait longer once.
+  An engine that restarts after the clock was set back no longer takes an earlier turn for the one a wake-up started.
 - **Team: a session's silence never leaves a task stuck.** With the clock set back in a session's turn, that turn
   could seem to end before the session was told what to do. Its task was then neither asked for again nor shown to the
   owner. Now half an hour without a sign of the session counts as the end of its turn: it is asked once more, and

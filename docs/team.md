@@ -440,8 +440,8 @@ What a clock that was set can still do:
 
 - **Set back:** a wait lasts longer once, by as much as it was set back. Changes made in a turn it was set back in count as unassessed, so the owner is asked to look.
 - **Set forward:** what waits for a time is over sooner, as if the computer had been asleep. An offer nobody took, a claim nobody worked on and a review without a verdict lapse once their time has passed by that clock.
-- The plan's card can show an earlier identity of a session. A run's record can leave out a turn or a session nobody named, or end a leader's time too early, which hides some of its words.
-- A turn after a completion can be shown as a late change. In a folder that changed project and can't be read, a delivery can go by the project before.
+- **Still read by times, and only shown:** the plan's card can show an earlier identity of a session. A run's record can leave out a turn or a session nobody named, or end a leader's time too early, which hides some of its words.
+- **Also by times:** a turn after a completion can be shown as a late change. In a folder that changed project and can't be read, a delivery can go by the project before.
 
 ### States and holds
 
