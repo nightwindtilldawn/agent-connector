@@ -926,9 +926,11 @@ export class TeamWakes {
   /**
    * The time from which a turn record's own time shows that it came after `at`. Where the clock was set back, a time up
    * to `untold` may be from before that, and shows nothing: not of a time that lies ahead either, since the clock may
-   * have been set back more than once.
+   * have been set back more than once. An engine that starts reads that before anything asks here: other modules do so
+   * before its first pass (inTurn).
    */
   private comparable(at: number): number {
+    if (!this.clockAt) this.turned(this.clock());
     return Math.max(at, this.untold + 1);
   }
 
