@@ -402,7 +402,7 @@ Then the worker is asked again, for that answer. A message starts a turn of its 
 |---|---|
 | The worker reports it | The blocker is open, and any other of that task is over |
 | A wake-up for it arrives at the leader, or the leader's `list_tasks` answer shows it | The leader was told of it. A wake-up on its way, one whose message definitely failed, or a read that shows another blocker, tells nobody |
-| Somebody acts, as above | It is answered. A leader's message is recorded in the statement that records the message, so replacing the leader later changes nothing. What is sent for the owner is recorded where every route hands over to a session (`Integrations.handedOver`): a plain read first, and one row if the session reported a run's task blocked last. With Team off nothing is written |
+| Somebody acts, as above | It is answered. A leader's message is recorded in the statement that records the message, so replacing the leader later changes nothing. The owner's message is recorded in the same way, in the statement that records that it reached its session, whichever part of the engine learns that: the send, or the look at what is out after a restart. So it counts once, also when it was held first or sent again, and when the engine stopped right after the handoff. The owner's reply from the app has no record in the journal. It is recorded before it is handed over (`Integrations.replying`), a plain read first and one row if the session reported a run's task blocked last, and taken away again if its channel didn't take it. With Team off, or after the run, nothing is written |
 | A message, a reply or a wake-up turns out never to have arrived | That one answer or telling no longer counts, whatever became of it before that was learned. A blocker is answered while any other answer to it stands |
 | The worker reports `in_progress`, proposes the completion, or its claim ends | It is over |
 
@@ -588,7 +588,7 @@ Claims, reports, reviews, the earlier roles' offers and the project's guidelines
 
 ### With Team off
 
-A project with Team off behaves as it did before Team.
+A project with Team off behaves as it did before Team. No Team table gains or changes a row for it, by any act or pass, the ledger's triggers included. `test/team-off-writes.test.ts` plays every ordinary act after a run and compares every `team_*` table. Two things are still closed, each once, and neither adds a row: a wake-up that was out when the run ended is settled when its time is over, since a session has one out at most over all projects, and a text the owner changes is no longer marked as an agent's (`team_plan_texts`).
 
 - **A Team role can't be designated there.** The engine refuses with the reason (`team-off`), for a project's leader and for a workstream's, before it ends any designation or offer.
 - **It isn't offered there either.** The board's `teamRoles` names, for each project with Team on, the Team roles that can be designated in it. Both role pickers (a project's roles and a workstream's) offer a role marked `team` only where `teamRoles` names it for the project.

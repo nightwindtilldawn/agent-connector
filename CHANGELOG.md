@@ -205,6 +205,12 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   accepting a late change of a reopened task no longer says that the task stays done, and work that waits for a task
   outside the run says so. The test that walks generated runs now also tries every action of the owner in each state:
   what is named is let through and everything else is refused, except for a written list with reasons.
+- **Team: nothing is written with Team off, and the owner's answer survives a restart.** A message to a worker that
+  had reported a blocker was still noted after Team was switched off or its run had ended. Now nothing of Team's is
+  written then, and a test plays every ordinary act after a run to hold that. The owner's answer to a blocker was lost
+  when the engine stopped right after the worker's client had it: the worker then owed nothing, and its task stood
+  still. The answer now counts when its delivery is known, also after a restart, once. A reply from the app is recorded
+  before it is handed over, and taken away again if its channel didn't take it.
 - **Team: what came before what no longer depends on the computer's clock.** With the clock set back, a plan from
   before a request counted as new progress on it again and again. A leader that only read its tasks was woken six times
   for one plan, and nobody was told that it had stalled. Progress is now told by the order of the ledger's own records.

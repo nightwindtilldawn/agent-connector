@@ -76,7 +76,7 @@ The files run side by side, each test with an engine and a folder of its own:
 | `test/team/sessions.test.ts` | Sessions that wait on each other, a blocked worker, a replaced leader |
 | `test/team/turns.test.ts` | Turns that meet in one folder, or end with work left |
 | `test/team/restarts.test.ts`, `test/team/restarts-in-turns.test.ts` | Restarts at random points |
-| `test/team/stops.test.ts` | A stop at each of the ledger's commits, and around each call of an agent |
+| `test/team/stops.test.ts` | A stop at each of the ledger's commits, right after each handoff to an agent, and around each call of an agent |
 | `test/team/harness.test.ts` | The test agents, the harness and the baseline |
 | `test/team/homes.test.ts` | That nothing of this computer's real agents is read |
 
@@ -125,6 +125,8 @@ With Team on:
 The random restarts are written in `test/team/restless.ts`, with fixed seeds. A failure prints its seed and where the engine was stopped. `AC_RESTART_SEEDS=21,22,23 node --test "test/team/restarts*.test.ts"` runs other seeds in their place.
 
 **A stop at every step.** `test/team/stops.test.ts` plays a short run: two dependent tasks, one review that asks for changes, one blocker its leader answers. It plays the run once per stop. The engine ends at one of its ledger commits and starts again, or an agent's client closes around one of its calls and is opened again. Each time the run must end completed, with no message sent twice, no turn charged twice and no cause left waiting. A fixed part of the stops runs with the other tests. `AC_STOPS=every node --test test/team/stops.test.ts` plays each of the run's 280 or so commits and its 27 calls, in about half an hour.
+
+The engine also ends right after something reached an agent's client and before it records that: each wake-up, the leader's message, and the owner's reply from the app. That is played with a leader that answers its worker's blocker, and with one that only reads, so that the owner answers it. None of these stops costs the owner anything, and what the owner sent a blocked worker is recorded as its answer.
 
 What a stop may cost the owner, one act each:
 

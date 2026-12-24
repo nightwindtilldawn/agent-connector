@@ -224,9 +224,6 @@ export interface AgentIntegration {
   tools?: readonly string[];
 }
 
-/** What was handed over to a session, and by which route. `written`: the last work event there was when the owner sent the reply, so what came before it is told by order. */
-export type HandedOver = { route: "message"; id: string } | { route: "reply"; id: string; written: number };
-
 /** The authenticated user's raw replies. A check-in also counts as live presence; a wakeable queue doesn't. */
 export interface WorkbenchReplies {
   /** Exact, explicit statement required on the same desktop-only request. */
@@ -288,10 +285,11 @@ export class Integrations {
   beforeHandoff?: (agent: string, sessionId: string) => Promise<unknown> | undefined;
 
   /**
-   * Told of everything that was handed over to a session, or may have been, right after it was: a message of the
-   * journal, and a reply the owner wrote in the app, which has no other record. Set by the engine's wiring for Team.
+   * Told of a reply the owner wrote in the app before it is handed over to a session: it has no record in the journal,
+   * and an engine that stops right after the handoff would have none of it. What this returns is told what became of
+   * it: its channel's id, or nothing where it wasn't taken. Set by the engine's wiring for Team.
    */
-  handedOver?: (agent: string, sessionId: string, what: HandedOver) => void;
+  replying?: (agent: string, sessionId: string) => ((id?: string) => void) | undefined;
 
   private readonly billing?: Billing;
   constructor(options: { ownerOf?: OwnerLookup; billing?: Billing } = {}) {
@@ -307,7 +305,7 @@ export class Integrations {
       this.billing?.guard(
         integration,
         (session) => this.beforeHandoff?.(integration.id, session),
-        (session, what) => this.handedOver?.(integration.id, session, what),
+        (session) => this.replying?.(integration.id, session),
       ) ?? integration,
     );
     return this;

@@ -109,6 +109,11 @@ class Commits {
   handed() {
     this.sent = true;
   }
+  /** Ends the engine where it is: whatever it does next, it does nothing. */
+  end() {
+    this.dead = true;
+    this.gone();
+  }
   close() {
     for (const undo of this.undo) undo();
   }
@@ -167,6 +172,11 @@ export type Stop =
   /** The engine, at a commit. `away`: it is back only once the turn it stopped in is over. Else at once, and the agent makes its call again. */
   | { commit: number; before?: boolean; away?: boolean }
   /**
+   * The engine, right after the `handoff`th time something reached an agent's client: a wake-up, a message, or the
+   * owner's reply from the app. The client has it, and nothing the engine would record of that is written.
+   */
+  | { handoff: number }
+  /**
    * An agent's client closes before the `call`th tool call of the run, or, with `after`, right after it. It is opened
    * again a minute later. The engine had seen it at work, as it does every 20 seconds (wakes.test.ts has one it hadn't).
    */
@@ -179,6 +189,8 @@ export interface Told {
   wrong: string[];
   commits: number;
   sentBefore: number[];
+  /** How often something reached an agent's client. */
+  handoffs: number;
   calls: number;
   /** Where it stopped. */
   where: string;
@@ -189,8 +201,8 @@ export interface Told {
 const GOAL = "Do a, then b, each in a file of its own.";
 const ANSWER = "The one named after the task.";
 
-/** The run with that stop, to its end. */
-export async function withStop(stop?: Stop): Promise<Told> {
+/** The run with that stop, to its end. `answers`: who answers the worker's blocker, its leader or, with a leader that only reads, the owner. */
+export async function withStop(stop?: Stop, answers: "leader" | "owner" = "leader"): Promise<Told> {
   // An engine that couldn't start leaves its ledger open, so closing the harness fails too: the first reason is told.
   let first: unknown;
   const run = rehearse(async (h) => {
@@ -199,7 +211,7 @@ export async function withStop(stop?: Stop): Promise<Told> {
     const say = console.error;
     console.error = () => {};
     try {
-      return await play(h, commits, stop);
+      return await play(h, commits, stop, answers);
     } catch (error) {
       first = error;
       throw error;
@@ -214,8 +226,8 @@ export async function withStop(stop?: Stop): Promise<Told> {
   });
 }
 
-async function play(h: Harness, commits: Commits, stop?: Stop): Promise<Told> {
-  const told: Told = { owner: [], wrong: [], commits: 0, sentBefore: [], calls: 0, where: "", may: [] };
+async function play(h: Harness, commits: Commits, stop: Stop | undefined, answers: "leader" | "owner"): Promise<Told> {
+  const told: Told = { owner: [], wrong: [], commits: 0, sentBefore: [], handoffs: 0, calls: 0, where: "", may: [] };
   const team = await setUpTeam(h, { firstContactApproval: false });
   const role = (session: string) => (session === team.leader ? "leader" : session === team.worker ? "worker" : "reviewer");
   const path = h.parts.db.location()!;
@@ -275,14 +287,23 @@ async function play(h: Harness, commits: Commits, stop?: Stop): Promise<Told> {
     const whole = teamPlan(goal, team);
     return { ...whole, tasks: whole.tasks.slice(0, 2) };
   };
-  h.agents.script(team.leader, during(leader({ plan, answer: ANSWER })));
+  h.agents.script(team.leader, during(leader({ plan, ...(answers === "leader" && { answer: ANSWER }) })));
   h.agents.script(team.worker, during(worker({ sloppyFirst: ["a"], asksFirst: ["b"] })));
   h.agents.script(team.reviewer, during(reviewer()));
-  h.agents.faults.onDispatch = () => {
+  let handoffs = 0;
+  /** Its client has it from here on, whatever becomes of the engine. */
+  const reached = (session: string, what: string) => {
+    if (!stop || !("handoff" in stop) || ++handoffs !== stop.handoff) return;
+    told.where = `after ${what} reached the ${role(session)}`;
+    commits.end();
+  };
+  h.agents.faults.onDispatch = (session) => {
     if (commits.dead) throw new Stopped();
     commits.handed();
+    reached(session, "a delivery");
     return "take";
   };
+  h.agents.faults.onReply = (session) => reached(session, "the owner's reply");
 
   /** Something the engine does, or the owner through it: what it stops in is left where it stands. */
   const unless = async <T>(what: string, does: () => Promise<T>): Promise<T | undefined> => {
@@ -408,6 +429,13 @@ async function count(h: Harness, team: Team, run: string, told: Told, commits: C
   const unknown = uncertain.filter((m) => !arrived.some((a) => a.id === m.id)).length;
   const sent = arrived.filter((a) => a.via === "delivery").length;
   if (end.turnsUsed !== sent + unknown) told.wrong.push(`${sent} deliveries arrived, ${unknown} may have, and ${end.turnsUsed} turns were charged`);
+  // What the owner sent a blocked worker is the answer to its blocker from the moment it arrived, whatever stopped after that.
+  const said = arrived.filter((a) => a.via === "owner").length;
+  const { answered } = h.parts.db
+    .prepare("SELECT count(DISTINCT ref) AS answered FROM team_blockers_facts WHERE kind = 'answer' AND how = 'o' AND state = 'stands'")
+    .get() as { answered: number };
+  if (Number(answered) < said) told.wrong.push(`${said} answers of the owner's arrived, and ${answered} are recorded`);
   told.commits = commits.count;
   told.sentBefore = [...commits.sentBefore];
+  told.handoffs = arrived.length;
 }

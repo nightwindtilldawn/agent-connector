@@ -3078,10 +3078,12 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
         END;
         -- What a message to a session that is blocked was written after: the last event by then. What it answers is told
         -- by that, never by times, since the computer's clock can be set back in between. A message with no row was
-        -- written when its recipient waited for nothing.
+        -- written when its recipient waited for nothing that the Team rules hold for: with Team off, or after its run,
+        -- nothing is written.
         CREATE TABLE team_blockers_written (message TEXT PRIMARY KEY, after INTEGER NOT NULL) WITHOUT ROWID;
         CREATE TRIGGER team_blockers_message AFTER INSERT ON agent_messages
-          WHEN EXISTS (SELECT 1 FROM team_blockers WHERE session = NEW.to_agent || ':' || NEW.to_session AND state = 'current') BEGIN
+          WHEN EXISTS (SELECT 1 FROM team_blockers b JOIN team_ruled_tasks rt ON rt.task = b.task
+                        WHERE b.session = NEW.to_agent || ':' || NEW.to_session AND b.state = 'current') BEGIN
           INSERT OR IGNORE INTO team_blockers_written(message, after) VALUES (NEW.id, (SELECT max(seq) FROM work_events));
         END;
         CREATE TRIGGER team_blockers_message_gone AFTER DELETE ON agent_messages BEGIN
@@ -3090,8 +3092,7 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
         -- Another session's message answers what its recipient waits for once it reaches it, or once nobody can tell that
         -- it didn't: one that is held for approval, or was only accepted for delivery, is no answer yet. It is written
         -- in the statement that records the message, so it is an answer of the session that leads the run at that
-        -- moment, whoever leads it later, and only while the blocker isn't the owner's. What is sent for the owner has
-        -- more routes than the journal, and is recorded where all of them hand over (WorkClaims.handedOver).
+        -- moment, whoever leads it later, and only while the blocker isn't the owner's.
         ${["INSERT", "UPDATE OF state"]
           .map(
             (on, i) => `
@@ -3106,6 +3107,25 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
                AND NEW.from_agent || ':' || NEW.from_session IS NOT b.session
                AND NEW.from_agent || ':' || NEW.from_session = (SELECT d.session FROM team_runs r JOIN work_designations d ON d.id = r.leader AND d.state = 'live' WHERE r.id = b.run)
                AND NOT EXISTS (SELECT 1 FROM team_blockers_owners e WHERE e.task = b.task AND e.revision = b.revision);
+        END;`,
+          )
+          .join("")}
+        -- The owner's message answers it in the same way, whoever leads the run and whosever the blocker is: in the
+        -- statement that records that it reached its session, whichever part of the engine learns that. So it counts
+        -- once, also when the engine stopped between the handoff and its record and learns of it after a restart, and
+        -- also for one that was held first or sent again. A reply the owner wrote in the app isn't in the journal:
+        -- that is recorded where it is handed over (WorkClaims.handedOver).
+        ${["INSERT", "UPDATE OF state"]
+          .map(
+            (on, i) => `
+        CREATE TRIGGER team_blockers_owner_answered_${i ? "later" : "at_once"} AFTER ${on} ON agent_messages
+          WHEN NEW.state IN ${REACHED} ${i ? `AND OLD.state NOT IN ${REACHED}` : ""} AND json_extract(NEW.from_principal, '$.kind') = 'user'
+            AND EXISTS (SELECT 1 FROM team_blockers WHERE session = NEW.to_agent || ':' || NEW.to_session) BEGIN
+          INSERT OR IGNORE INTO team_blockers_facts(task, revision, blocker, claim, report, note, kind, how, ref, at)
+            SELECT b.task, b.revision, b.id, b.claim, b.seq, b.note, 'answer', 'o', 'message:' || NEW.id, NEW.updated_at FROM team_blockers b
+             WHERE b.state = 'current' AND b.session = NEW.to_agent || ':' || NEW.to_session
+               ${i ? "AND b.seq <= (SELECT after FROM team_blockers_written WHERE message = NEW.id)" : ""}
+               AND EXISTS (SELECT 1 FROM team_ruled_tasks rt WHERE rt.task = b.task);
         END;`,
           )
           .join("")}

@@ -3,7 +3,7 @@ import { validIntegrationId } from "./agents/types.ts";
 import { accountSignals, paidLabels, threshold, type BillingView, type PaidSource, type Rule } from "./billing-types.ts";
 import type { Db } from "./db.ts";
 import { AuditLog } from "./messaging/audit.ts";
-import type { AgentIntegration, HandedOver } from "./messaging/integration.ts";
+import type { AgentIntegration } from "./messaging/integration.ts";
 import type { Principal } from "./messaging/principal.ts";
 import type { QuotaReading } from "./quotas.ts";
 import { type Meter, fresh, readMeter, watch, type Reading } from "./billing-meter.ts";
@@ -463,12 +463,12 @@ export class Billing {
   }
   /**
    * `before`: what a handoff to a session waits for, asked after every wait here and before the caller's last look.
-   * `after`: told of everything that was handed over, or may have been. It never changes the result.
+   * `replying`: told of the owner's reply before it is handed over, and then of what became of it. It never changes the result.
    */
   guard(
     i: AgentIntegration,
     before: (session: string) => Promise<unknown> | undefined = () => undefined,
-    after: (session: string, what: HandedOver) => void = () => undefined,
+    replying: (session: string) => ((id?: string) => void) | undefined = () => undefined,
   ): AgentIntegration {
     const provider = i.billing?.provider ?? i.id;
     if (!validIntegrationId(provider)) throw Error("Invalid billing provider.");
@@ -559,22 +559,6 @@ export class Billing {
       }
     };
     const { delivery, replies, workbench } = i;
-    /** Tells `after` of a handoff, by whichever route it went. */
-    const handed = async <T>(session: string, what: (result: T | undefined) => HandedOver | undefined, handoff: () => Promise<T>): Promise<T> => {
-      let result: T | undefined;
-      try {
-        result = await handoff();
-        return result;
-      } finally {
-        const went = what(result);
-        if (went)
-          try {
-            after(session, went);
-          } catch (error) {
-            console.error(`[handoff] not recorded for ${i.id}: ${(error as Error).message}`);
-          }
-      }
-    };
     // Capabilities can rule a connection out before prompting the owner or reserving message quota.
     // Presence of a verifier never grants permission. Recheck at the dispatch boundary.
     const blocked = typeof i.billing?.verify !== "function";
@@ -612,38 +596,42 @@ export class Billing {
             return delivery.nativeBlocked ?? blockedNow();
           },
           dispatch: (session, message, opts) =>
-            // One that ended with an error may have arrived, as the journal takes it as well.
-            handed(
+            run<import("./messaging/integration.ts").DispatchResult>(
               session,
-              (result) => (result?.state === "refused" ? undefined : { route: "message", id: message.id }),
-              () =>
-                run<import("./messaging/integration.ts").DispatchResult>(
-                  session,
-                  "delivery",
-                  (id) => delivery.dispatch(session, message, id ? { ...opts, billingId: id } : opts),
-                  (reason) => ({ state: "refused", reason }),
-                  opts,
-                ),
+              "delivery",
+              (id) => delivery.dispatch(session, message, id ? { ...opts, billingId: id } : opts),
+              (reason) => ({ state: "refused", reason }),
+              opts,
             ),
         },
       }),
       ...(replies && {
         replies: {
           ...replies,
-          send: (session, text, _billingId, ownerCurrent) => {
-            // By the ledger's own order: the computer's clock can be set back before the reply is handed over.
-            const { written } = this.db.prepare("SELECT coalesce(max(seq), 0) AS written FROM work_events").get() as { written: number };
-            return handed(
-              session,
-              (result) => (result && "id" in result ? { route: "reply", id: result.id, written: Number(written) } : undefined),
-              () =>
-                run<{ id: string } | { error: string }>(
-                  session,
-                  "reply",
-                  (id) => replies.send(session, text, id, workbench?.desktopOnly ? ownerCurrent : undefined),
-                  (error) => ({ error }),
-                ),
-            );
+          send: async (session, text, _billingId, ownerCurrent) => {
+            const failed = (error: unknown) => console.error(`[reply] not recorded for ${i.id}: ${(error as Error).message}`);
+            let noted: ((id?: string) => void) | undefined;
+            try {
+              noted = replying(session);
+            } catch (error) {
+              failed(error);
+            }
+            let result: { id: string } | { error: string } | undefined;
+            try {
+              result = await run<{ id: string } | { error: string }>(
+                session,
+                "reply",
+                (id) => replies.send(session, text, id, workbench?.desktopOnly ? ownerCurrent : undefined),
+                (error) => ({ error }),
+              );
+              return result;
+            } finally {
+              try {
+                noted?.(result && "id" in result ? result.id : undefined);
+              } catch (error) {
+                failed(error);
+              }
+            }
           },
         },
       }),
