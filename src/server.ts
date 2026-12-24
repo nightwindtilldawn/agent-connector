@@ -1037,8 +1037,10 @@ export function startServer({
             const view = conversationView(db, engine, key, limit, true, url.searchParams.get("source"), integrations);
             return view ? json(res, 200, view) : json(res, 404, { error: "no such session" });
           }
-          const items = conversationView(db, engine, key, limit, false, undefined, integrations)?.items;
-          return items ? json(res, 200, items) : json(res, 404, { error: "no such session" });
+          const view = conversationView(db, engine, key, limit, false, undefined, integrations);
+          if (!view) return json(res, 404, { error: "no such session" });
+          // `read=1` also asks whether the log could be read: a list alone can't say that no items isn't "said nothing".
+          return json(res, 200, url.searchParams.get("read") === "1" ? { items: view.items, unreadable: view.unreadable === true } : view.items);
         }
         const changes = /^\/api\/sessions\/([^/]+)\/changes$/.exec(path);
         if (changes) return json(res, 200, turnChangesOf(db, decodeURIComponent(changes[1])));

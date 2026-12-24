@@ -468,6 +468,10 @@ function base(): TeamPageData {
     permissions: [{ id: "permission-camera", session: MOBILE, kind: "permission", title: "Bash" }],
     taskStates: {},
     billingHeld: [],
+    billing: [
+      { agent: "claude", agentName: "Claude Code", reason: null },
+      { agent: "codex", agentName: "Codex", reason: null },
+    ],
   };
 }
 

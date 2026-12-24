@@ -472,9 +472,15 @@ export const api = {
     if (Array.isArray(result)) return { items: result, supported: false, ...planViewFromEngine(result) };
     return { items: result.items, supported: result.supported, ...planViewFromEngine(result) };
   },
-  /** The newest `limit` items of a session's conversation, without its plan. */
-  transcript: (key: string, limit: number, signal?: AbortSignal) =>
-    get<ConversationItem[]>(`/api/sessions/${encodeURIComponent(key)}/conversation?limit=${limit}`, signal),
+  /** The newest `limit` items of a session's conversation, without its plan, and whether its log couldn't be read. */
+  async transcript(key: string, limit: number, signal?: AbortSignal): Promise<{ items: ConversationItem[]; unreadable: boolean }> {
+    const result = await get<ConversationItem[] | { items: ConversationItem[]; unreadable: boolean }>(
+      `/api/sessions/${encodeURIComponent(key)}/conversation?limit=${limit}&read=1`,
+      signal,
+    );
+    // An earlier engine answers the list alone, and doesn't say when it couldn't read any.
+    return Array.isArray(result) ? { items: result, unreadable: false } : result;
+  },
   requests: () => get<PendingRequest[]>("/api/requests"),
   decide: (id: string, decision: Decision) => post<{ ok: true }>(`/api/requests/${id}/decision`, decision),
   /** Messages between agents waiting for the user's first-contact approval. */

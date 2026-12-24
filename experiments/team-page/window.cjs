@@ -611,6 +611,12 @@ app
       await shot("real-messaging-settings-light-1440", false);
       await click(`document.querySelector('[role=switch][aria-labelledby="ms-enabled"]')`, "the setting");
       await wait(`!${before}`, "the notice gone once agent messaging is on");
+      // Billing would refuse the leader's agent, none of whose sessions is listed: said before the run starts all the same.
+      await ask({ step: "billing-first" });
+      await load("", "light");
+      await openTeam();
+      await wait(says("That includes this leader.", ".team-run"), "what billing would hold, before a run starts");
+      await real("billing-start");
       console.log("Team page: a dismissed wake-up, a confirmed task, a settled disagreement, an accepted late change, a second offer, a hidden workstream and agent messaging were all pressed in the page.");
     }
 

@@ -175,7 +175,9 @@ const NO_PLAN: PlanView = { plan: null, previous: null, run: null };
 
 /**
  * Read the native records once for the transcript and its optional session/run projection. `supported`: the
- * agent's own planning records are read, or the session has published a plan through Agent Connector.
+ * agent's own planning records are read, or the session has published a plan through Agent Connector. `unreadable`:
+ * there is a log, and it couldn't be read, so no items says nothing about the conversation. Set without `withPlan`
+ * only: with it, a log that can't be read is an error.
  */
 export function conversationView(
   db: Db,
@@ -185,7 +187,7 @@ export function conversationView(
   withPlan: boolean,
   source?: string | null,
   integrations?: Integrations,
-): ({ items: ConversationItem[]; supported: boolean } & PlanView) | null {
+): ({ items: ConversationItem[]; supported: boolean; unreadable?: true } & PlanView) | null {
   const separator = key.indexOf(":");
   const external = separator > 0 ? (integrations ?? historyOnly).get(key.slice(0, separator))?.workbench : undefined;
   if (external?.conversation) {
@@ -209,7 +211,7 @@ export function conversationView(
     return blank ? { items: [], ...NO_PLAN, supported: true } : null;
   }
   const agent = engine.agent(row.agent);
-  if (!agent?.items) return { items: [], ...NO_PLAN, supported: false };
+  if (!agent?.items) return { items: [], ...NO_PLAN, supported: false, ...(!withPlan && { unreadable: true as const }) };
   const native = withPlan ? agent.planReader?.(key.slice(row.agent.length + 1)) : undefined;
   const published = withPlan ? planReports(db, key) : [];
   // Without native planning records, published plans still have a reader: they belong to the session.
@@ -220,7 +222,7 @@ export function conversationView(
     text = readText(row.file).toString("utf8");
   } catch (error) {
     if (withPlan) throw error;
-    return { items: [], ...NO_PLAN, supported: !!reader };
+    return { items: [], ...NO_PLAN, supported: !!reader, unreadable: true };
   }
   const items: ConversationItem[] = [];
   let offset = 0;

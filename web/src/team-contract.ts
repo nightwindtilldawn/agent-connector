@@ -443,6 +443,8 @@ export interface TeamPageData {
   unfinished: TeamRunRecord["unfinished"] | null;
   /** Whether agent messaging is on. While it is off no wake-up is sent. Null when it couldn't be read. */
   messaging: boolean | null;
-  /** Agents this run uses (or, with none open, could) whose deliveries billing would refuse now, with why. */
+  /** Agents the open run uses whose deliveries billing would refuse now, with why. None with no run open. */
   billingHeld: Array<{ agent: string; agentName: string; reason: string }> | null;
+  /** The same of every agent the engine can say it of, whoever uses it. `reason` is null where billing would refuse none. */
+  billing: Array<{ agent: string; agentName: string; reason: string | null }> | null;
 }

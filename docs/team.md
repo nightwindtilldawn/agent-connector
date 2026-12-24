@@ -792,6 +792,8 @@ The page's parts are written in the order they are shown, so the keyboard follow
 
 An edit of a plan is kept until it is saved or discarded, also while the page reads its data again, while the owner looks at another view, and while the engine doesn't answer (`web/src/team-unsaved.ts`). So are the goal of the next run and the line leaders read of a workstream. An edit names the run and the revision it began from, so it can't replace a revision the owner hasn't seen. Loading the app again forgets them.
 
+Before a run starts, the form that starts it says which agents billing would refuse deliveries to now: that of the leader chosen, listed at the moment or not, and those of the project's sessions and of everyone with a role in it (`startBilling` in `web/src/team-view.ts`). Where that can't be told of the leader's agent, or the project's sessions couldn't be read, it says so.
+
 ### What the owner is asked
 
 A task is under "Needs you" when the engine does nothing more with it by itself. The page takes the reasons from `work` in the runs route (`TeamTaskView`) and offers only what its `can` list names.
@@ -837,6 +839,7 @@ The board and the workbench's lists are made for other views, and are cut to fit
 | The last word on each criterion | `work[].rubric[].latest` | The board's notes: the newest 5 of a claim |
 | What the sessions sent | `runs/updates` | The board's notes, its newest 3 ended claims and its newest 6 earlier reviews |
 | The name and state of a session of the run, or with a role in the project | `GET /api/sessions/<key>`, for each one the workbench's list doesn't have | That list alone: the newest 300 sessions |
+| What a leader said, and whether its log could be read | `GET /api/sessions/<key>/conversation?read=1` answers `items` and `unreadable` | The same route without `read`: a list, empty for both |
 | Sessions that wait on each other | The board, which lists up to 20 loops for each project and names a project that has more | |
 
 ### Wake-ups and agent messaging
@@ -850,6 +853,8 @@ While agent messaging is off, the app's default, the engine sends nothing for a 
 ### With an earlier engine
 
 `taskStates`, `wakes`, `billingHeld`, `moreUpdates` and `planBlocked` in `TeamPageData` are `null` when the engine doesn't report them. The page then names what is missing, says "This version offers no task by itself", and tells the owner which tasks are ready to start.
+
+Anything the page reads that an earlier engine leaves out, or answers in an earlier shape, is worked out from what it does answer or left unsaid. It never breaks the page: `test/team-page-work.test.ts` takes each such field away, alone and all together, and draws every part.
 
 The conversation shows only the pause that stands now. Earlier pauses are in the run's history, and no route answers them yet.
 

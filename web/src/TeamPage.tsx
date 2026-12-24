@@ -63,6 +63,7 @@ import {
   sessionName,
   sessionOf,
   SETTLING,
+  startBilling,
   startLeaders,
   STOP_QUESTION,
   stoppedAs,
@@ -1445,11 +1446,11 @@ function StartRun({ data, send, control, outcome, openMessaging }: Shared & { op
       {!why && closed && (
         <FieldMessage tone="info">This leader's session isn't open. Agent Connector doesn't open it: the run waits until you do.</FieldMessage>
       )}
-      {data.billingHeld !== null && data.billingHeld.length > 0 && (
-        <FieldMessage tone="warning">
-          Billing would refuse deliveries to {data.billingHeld.map((b) => b.agentName).join(", ")} now. Their wake-ups would wait.
+      {startBilling(data, leader).map((b) => (
+        <FieldMessage key={b.text} tone={b.tone}>
+          {b.text}
         </FieldMessage>
-      )}
+      ))}
       {outcome("start")}
     </div>
   );

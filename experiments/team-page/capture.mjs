@@ -344,6 +344,12 @@ const steps = {
     }
     world.changed();
   },
+  /** The leader's agent has no session listed now, and billing would refuse its deliveries. */
+  "billing-first": () => {
+    world.close("lead");
+    world.close("docs");
+    world.refuses("claude", "Subscription Only is on, and nothing says that Claude Code's plan has room left.");
+  },
   "messaging-off": async () => {
     world.messaging(false);
     await world.wake();

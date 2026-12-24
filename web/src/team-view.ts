@@ -222,6 +222,35 @@ export function startLeaders(data: TeamPageData): { leaders: TeamLeader[]; why: 
   return { leaders, why: leaders.length ? null : "A run needs a leader. Choose one under Leader first." };
 }
 
+/** The agent a session is one of: the engine sends to it, and asks billing about it, by this part of its key. */
+export const agentOf = (session: string): string => session.split(":")[0];
+
+/**
+ * What billing means for a run before it starts, with this leader. Whoever is chosen counts, listed now or not, and so
+ * does everyone the run could use. What can't be told is said too: silence would read as nothing being held.
+ */
+export function startBilling(data: TeamPageData, leader: Pick<TeamLeader, "session"> | undefined): Array<{ tone: "warning" | "info"; text: string }> {
+  const { billing } = data;
+  if (billing === null)
+    return [{ tone: "info", text: `Agent Connector can't tell whether billing would refuse deliveries to this run's sessions. ${THEN_WAIT}` }];
+  const out: ReturnType<typeof startBilling> = [];
+  const could = new Set([...(leader ? [leader.session] : []), ...(data.candidates ?? []), ...data.holders].map(agentOf));
+  const held = billing.filter((b) => b.reason !== null && could.has(b.agent));
+  const its = leader && billing.find((b) => b.agent === agentOf(leader.session));
+  if (held.length)
+    out.push({
+      tone: "warning",
+      text: `Billing would refuse deliveries to ${list(held.map((b) => b.agentName))} now, so wake-ups to ${held.length === 1 ? "it" : "them"} would wait. ${its?.reason ? "That includes this leader. " : ""}${its?.reason ?? held[0].reason}`,
+    });
+  if (leader && !its) {
+    const name = sessionOf(data, leader.session)?.agentName ?? agentOf(leader.session);
+    out.push({ tone: "info", text: `Agent Connector can't tell whether billing would refuse deliveries to ${name} now. ${THEN_WAIT}` });
+  }
+  if (data.candidates === null) out.push({ tone: "info", text: "This project's sessions couldn't be read, so billing isn't checked for them." });
+  return out;
+}
+const THEN_WAIT = "Where it would, their wake-ups wait.";
+
 /** Who a new run would be led by: the session, and the part of the project it leads. Appointed again, it is the same one. */
 export const leaderKey = (l: Pick<TeamLeader, "session" | "scope">): string => `${l.session}|${l.scope ?? ""}`;
 

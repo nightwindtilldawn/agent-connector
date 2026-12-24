@@ -42,9 +42,9 @@ const built = <T>(read: Promise<T>): Promise<T | null> =>
 
 /** The most items read of one leader's conversation: more than a pane shows, since it may have led some time ago. */
 const TALK_ITEMS = 1000;
-async function talkOf(session: string, signal?: AbortSignal): Promise<LeaderTalk> {
-  const items = await api.transcript(session, TALK_ITEMS, signal);
-  return { items, cut: items.length >= TALK_ITEMS };
+async function talkOf(session: string, signal?: AbortSignal): Promise<LeaderTalk | null> {
+  const { items, unreadable } = await api.transcript(session, TALK_ITEMS, signal);
+  return unreadable ? null : { items, cut: items.length >= TALK_ITEMS };
 }
 
 /** Whether Pause all is on, for the whole app. An engine without Team has none. Rejects when the engine doesn't answer. */

@@ -6,6 +6,9 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { createServer } from "vite";
 import type { Board, NeedsOwnerReason, PlanTask, TeamTaskView } from "../src/api-types.ts";
 import { api } from "../web/src/api.ts";
 import { composeTeam, type TeamContext } from "../web/src/team-compose.ts";
@@ -45,7 +48,9 @@ const real = globalThis.fetch;
 // The page's requests read the workbench's key from here, as in a browser. The test's own client adds it.
 const kept = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
 Object.defineProperty(globalThis, "localStorage", { configurable: true, value: { getItem: () => null, setItem() {}, removeItem() {} } });
-after(() => {
+const vite = await createServer({ configFile: "web/vite.config.ts", appType: "custom", server: { middlewareMode: true, ws: false, watch: null } });
+after(async () => {
+  await vite.close();
   globalThis.fetch = real;
   if (kept) Object.defineProperty(globalThis, "localStorage", kept);
   rmSync(root, { recursive: true, force: true, maxRetries: 5 });
@@ -1266,6 +1271,153 @@ test("each control that clears a reason names that one, sends it alone, and says
     );
     assert.equal(clears[1].leaves, "you will still confirm it, because the plan marked it as yours.");
     assert.equal(clears[0].leaves, "it still waits for you, because two reviews in a row asked for changes.");
+  } finally {
+    await s.world.stop();
+  }
+});
+
+/** The parts of the page as they are drawn from this data. */
+async function drawn(data: TeamPageData): Promise<Record<"leader" | "conversation" | "plan" | "tasks" | "needs" | "status", string>> {
+  const { Conversation, Leader, NeedCard, RunStatus, Tasks } = await vite.ssrLoadModule("/src/TeamPage.tsx");
+  const { PlanView } = await vite.ssrLoadModule("/src/TeamPlan.tsx");
+  const shared = { data, send: async () => true, control: () => ({ busy: false, disabled: false }), outcome: () => null };
+  const links = { openTask() {}, inPlan: () => true, seeTask() {}, seePlan() {}, seeLeader() {}, openMessaging() {} };
+  // biome-ignore lint/suspicious/noExplicitAny: vite loads the parts without their types
+  const draw = (part: any, more: object = {}) =>
+    renderToStaticMarkup(createElement(part, { ...shared, ...links, ...more }))
+      .replaceAll("<!-- -->", "")
+      .replaceAll("&#x27;", "'");
+  return {
+    leader: draw(Leader, { section: { current: null } }),
+    conversation: draw(Conversation, { filter: null }),
+    plan: draw(PlanView, { edit: null, setEdit() {}, savedEdit() {} }),
+    tasks: draw(Tasks, { filter: null, open: data.tasks[0]?.id ?? null }),
+    needs: needs(data, null)
+      .map((need) => draw(NeedCard, { need, data: "earlier" in need ? inEarlier(data, need.earlier) : data }))
+      .join(""),
+    status: draw(RunStatus),
+  };
+}
+
+test("before a run starts, billing is said for the leader chosen, also one whose session is closed, and where it can't be told", async () => {
+  const s = await started("billing-first", one());
+  try {
+    s.world.runs.stop(s.run.id);
+    // Nobody of the leader's agent is listed any more. It leads the project all the same, so it can still be chosen.
+    s.world.close("lead");
+    s.world.close("docs");
+    s.world.refuses("claude", "Subscription Only is on, and Claude Code's plan is used up.");
+    const data = await s.page();
+    assert.ok(!data.candidates!.some((c) => c.startsWith("claude:")) && data.leaders.some((l) => l.session === s.world.keyOf("lead")));
+    const { status } = await drawn(data);
+    assert.match(status, /<option[^>]* selected=""[^>]*>Claude Code · /, "it is the one the form shows");
+    assert.match(status, /Billing would refuse deliveries to Claude Code now.*That includes this leader\..*Claude Code's plan is used up\./);
+    // Whoever else the run could use is still said, and a leader that isn't refused isn't said to be.
+    s.world.refuses("claude", null);
+    s.world.refuses("codex", "Codex's plan is used up.");
+    const other = (await drawn(await s.page())).status;
+    assert.match(other, /Billing would refuse deliveries to Codex now.*Codex's plan is used up\./);
+    assert.doesNotMatch(other, /That includes this leader|can't tell/);
+    s.world.refuses("codex", null);
+    assert.doesNotMatch((await drawn(await s.page())).status, /[Bb]illing/);
+    // An agent the engine says nothing of, sessions that couldn't be read, and an engine that doesn't answer it at all.
+    const answers = await s.answers();
+    const without = { ...answers.wakes!, billing: answers.wakes!.billing.filter((b) => b.agent !== "claude") };
+    assert.match(
+      (await drawn(await s.page({ answers: { ...answers, wakes: without } }))).status,
+      /can't tell whether billing would refuse deliveries to Claude Code now/,
+    );
+    assert.match(
+      (await drawn(await s.page({ answers: { ...answers, candidates: null } }))).status,
+      /sessions couldn't be read, so billing isn't checked for them/,
+    );
+    assert.match(
+      (await drawn(await s.page({ answers: { ...answers, wakes: null } }))).status,
+      /can't tell whether billing would refuse deliveries to this run's sessions/,
+    );
+  } finally {
+    await s.world.stop();
+  }
+});
+
+test("an engine that lacks something this page reads, or answers it as an earlier one did, never breaks the page", async () => {
+  const s = await started("older", (key) => [...one()(key), planTask("texts", "Translate the new texts", { agent: key("mobile"), reviewer: key("docs") })]);
+  try {
+    s.world.takes("auth", "uncertain");
+    await s.world.wake();
+    const claim = await s.accept("auth", "reset");
+    await s.world.call("auth", "report_progress", { claim, note: "Halfway." });
+    await s.propose("auth", "reset", claim);
+    await s.review("reset", "changes-requested");
+    const [answers, board] = [await s.answers(), await s.board()];
+    type Read = { answers: TeamAnswers; board: Board };
+    type Loose = Record<string, unknown>;
+    const runs = (r: Read) => r.answers.runs.runs as unknown as Loose[];
+    const work = (r: Read) =>
+      r.answers.runs.runs.flatMap((x) => x.work ?? []) as unknown as Array<{ rubric: Array<{ findings: Loose[] }>; proposal: Loose | null } & Loose>;
+    const without = (of: (r: Read) => Loose[], ...keys: string[]) =>
+      keys.map((key): [string, (r: Read) => void] => [key, (r) => of(r).forEach((x) => void delete x[key])]);
+    const earlier: Array<[string, (r: Read) => void]> = [
+      ...without(runs, "leaderScope", "leaders", "sessions", "turns", "unfinished", "planBlocked", "planStalled", "work"),
+      ...without(work, "sentBack", "late"),
+      ...without((r) => work(r).flatMap((w) => w.rubric), "latest"),
+      ...without((r) => work(r).flatMap((w) => w.rubric.flatMap((c) => c.findings)), "review"),
+      ...without((r) => work(r).flatMap((w) => (w.proposal ? [w.proposal] : [])), "by"),
+      ...without((r) => (r.answers.wakes ? [r.answers.wakes as unknown as Loose] : []), "billing", "unsent"),
+      ...without((r) => [...(r.answers.wakes?.wakes ?? []), ...r.answers.projectWakes] as unknown as Loose[], "heldBy"),
+      ...without((r) => [r.board as unknown as Loose], "waitingLoops", "teamRoles", "roleScopes"),
+      ["no wake-ups", (r) => void (r.answers.wakes = null)],
+      ["no updates", (r) => void (r.answers.updates = null)],
+      ["every loop's one limit", (r) => void ((r.board as unknown as Loose).waitingLoopsMore = true)],
+    ];
+    const read = async (changes: typeof earlier) => {
+      const r = structuredClone({ answers, board });
+      for (const [, change] of changes) change(r);
+      const data = await s.page(r);
+      const text = await drawn(data);
+      for (const [part, html] of Object.entries(text)) assert.doesNotMatch(html, /undefined|\[object|NaN/, part);
+      return data;
+    };
+    for (const one of earlier) await assert.doesNotReject(read([one]), `without ${one[0]}`);
+    // The ones that leave the tasks' own answer in place, all at once: what it did say is still shown.
+    const rest = await read(earlier.filter(([name]) => name !== "work"));
+    assert.deepEqual(
+      s.task(rest, "reset").criteria.map((c) => [c.worker, c.by, c.reviewer]),
+      [
+        ["met", null, "not-met"],
+        ["met", null, null],
+      ],
+    );
+    // An earlier engine cut the loops of every project together, and didn't say whose are missing.
+    assert.equal((await read([earlier.at(-1)!])).moreLoops, true);
+    await read(earlier);
+  } finally {
+    await s.world.stop();
+  }
+});
+
+test("a former leader whose conversation can't be read any more is said to be missing; one that said nothing isn't", async () => {
+  const s = await started("unread", one());
+  try {
+    const missing = (data: TeamPageData) => data.conversation.flatMap((e) => (e.kind === "missing" ? [[e.of, e.why]] : []));
+    const said = (data: TeamPageData) => data.conversation.flatMap((e) => (e.kind === "leader-said" ? [e.text] : []));
+    const [lead, docs] = [s.world.keyOf("lead"), s.world.keyOf("docs")];
+    assert.deepEqual(missing(await s.page()), [], "it has said nothing yet");
+    s.world.say("lead", "agent", "Sign-in comes first.");
+    await new Promise((r) => setTimeout(r, 5));
+    const next = await s.world.claims.designate(s.world.project, docs, ROLE.lead);
+    s.world.runs.setLeader(s.run.id, next.designation);
+    assert.deepEqual([said(await s.page()), missing(await s.page())], [["Sign-in comes first."], []]);
+    s.world.db.prepare("UPDATE sessions SET file = file || '.gone' WHERE key = ?").run(lead);
+    const data = await s.page();
+    assert.deepEqual([said(data), missing(data)], [[], [[lead, "unread"]]]);
+    assert.match((await drawn(data)).conversation, /What Claude Code · .* said couldn't be read just now\./);
+    // The route answers everyone else as it did: a list, empty here, and an error where the session's plan is asked for.
+    const route = async (query: string) => {
+      const answer = await globalThis.fetch(`/api/sessions/${encodeURIComponent(lead)}/conversation${query}`);
+      return [answer.status, answer.ok ? await answer.json() : null];
+    };
+    assert.deepEqual([await route(""), await route("?limit=5"), (await route("?plan=1"))[0]], [[200, []], [200, []], 503]);
   } finally {
     await s.world.stop();
   }

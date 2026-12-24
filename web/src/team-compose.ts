@@ -9,7 +9,7 @@
 import type { Board, BoardColumn, BoardTask, DesignationView, RequestView, ReviewView, TeamRunTask, TeamTaskView, TeamUpdate } from "../../src/api-types.ts";
 import type { ConversationItem } from "./api.ts";
 import { otherSessions, rolesFor } from "./roles-view.ts";
-import { taskNeeds, teamShown } from "./team-view.ts";
+import { agentOf, taskNeeds, teamShown } from "./team-view.ts";
 import { transcriptFrame } from "./transcriptFrame.ts";
 import type {
   CriterionClaim,
@@ -93,8 +93,11 @@ function rubricOf(t: BoardTask | undefined, w: TeamTaskView): TeamCriterion[] {
   const has = claimOf(w)?.session ?? w.reservedFor;
   return w.rubric.map((r) => {
     let reviewer: CriterionFinding | null = null;
-    if (verdict && r.findings.some((f) => f.review === verdict.id && f.blocking)) reviewer = "not-met";
+    // An earlier engine doesn't say which review a finding is of: only that it is of one that counts.
+    if (verdict && r.findings.some((f) => (f.review === undefined ? f.counts : f.review === verdict.id) && f.blocking)) reviewer = "not-met";
     else if (verdict?.verdict === "approved") reviewer = "approved";
+    // Nor the last word on a criterion, only what the latest proposal said of it.
+    if (r.latest === undefined) return { text: r.criterion, worker: r.reported?.status ?? null, by: null, reviewer };
     return { text: r.criterion, worker: r.latest?.status ?? null, by: r.latest && r.latest.session !== has ? r.latest.session : null, reviewer };
   });
 }
@@ -400,7 +403,6 @@ export function composeTeam(answers: TeamAnswers, context: TeamContext, now = Da
   for (const p of permissions) named.add(p.session);
   const sessions = [...named].sort().map(sessionAs);
 
-  // Whose deliveries matter here: the open run's sessions, or without one those that could be in the next.
   // Whoever something of this run waits to be sent to: an earlier run's uncertain wake-up to one of them holds it.
   const held = new Set([
     ...wakes.filter((w) => w.state === "waiting").map((w) => w.recipient),
@@ -410,7 +412,10 @@ export function composeTeam(answers: TeamAnswers, context: TeamContext, now = Da
   const earlierWakes = [...elsewhere.values()]
     .filter((w) => w.state === "uncertain" && w.settledAt === null && held.has(w.recipient))
     .map((w) => ({ ...w, of: answers.runs.runs.find((r) => r.id === w.run) ?? null }));
-  const agents = new Set((open ? inRun : (answers.candidates ?? []).map((c) => c.session)).map((key) => sessions.find((s) => s.session === key)?.agent));
+  const billing = answers.wakes?.billing?.map((b) => ({ agent: b.agent, agentName: b.name, reason: b.refuses })) ?? null;
+  const used = new Set(open ? inRun.map(agentOf) : []);
+  // An engine from before loops were cut project by project says only that some are missing: they can be this one's.
+  const cutLoops = board.waitingLoopsMore as string[] | true | undefined;
 
   return {
     at: now,
@@ -444,7 +449,7 @@ export function composeTeam(answers: TeamAnswers, context: TeamContext, now = Da
     conversation,
     moreUpdates: run ? (sent?.more ?? null) : 0,
     loops,
-    moreLoops: board.waitingLoopsMore?.includes(project) === true,
+    moreLoops: cutLoops === true || cutLoops?.includes(project) === true,
     permissions,
     taskStates: run ? statesOf(run) : {},
     wakes: answers.wakes && wakes,
@@ -453,8 +458,7 @@ export function composeTeam(answers: TeamAnswers, context: TeamContext, now = Da
     messaging: answers.messaging,
     turns: run ? (run.turns ?? null) : [],
     unfinished: run ? (run.unfinished ?? null) : { turns: [], more: 0 },
-    billingHeld:
-      answers.wakes?.billing.flatMap((b) => (b.refuses !== null && agents.has(b.agent) ? [{ agent: b.agent, agentName: b.name, reason: b.refuses }] : [])) ??
-      null,
+    billingHeld: billing && billing.flatMap((b) => (b.reason !== null && used.has(b.agent) ? [{ ...b, reason: b.reason }] : [])),
+    billing,
   };
 }
