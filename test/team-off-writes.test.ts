@@ -44,7 +44,22 @@ test("with Team switched off after a run, no ordinary act writes a Team table: m
     // And two answers of the owner's that are on their way: a message its client hasn't taken, and a reply.
     const { id: message } = await s.writes(WORKER);
     const { id: reply } = await s.say("owner", WORKER);
-    assert.deepEqual([rows("team_blockers_facts WHERE kind = 'answer' AND state = 'stands'"), rows("team_blockers_facts WHERE follow = 1")], [2, 1]);
+    // And three replies that are still on their way: their channel hasn't answered the engine.
+    const flying: Array<{ answer: (took: "taken" | "closed") => void; sent: Promise<{ id: string } | { error: string }> }> = [];
+    for (let i = 0; i < 3; i++) {
+      let answer!: (took: "taken" | "closed") => void;
+      const reached = new Promise<void>((there) => {
+        s.during.reply = () => {
+          s.during.reply = undefined;
+          there();
+          return new Promise((resolve) => (answer = resolve));
+        };
+      });
+      const sent = s.integrations.get("test")!.replies!.send("worker", "Go on.") as Promise<{ id: string } | { error: string }>;
+      await reached;
+      flying.push({ answer, sent });
+    }
+    assert.deepEqual([rows("team_blockers_facts WHERE kind = 'answer' AND state = 'stands'"), rows("team_blockers_facts WHERE follow = 1")], [5, 4]);
 
     s.workClaims.setSettings(s.project, { mode: "ask", team: "off" });
     // The engine's own closing pass, once.
@@ -61,6 +76,14 @@ test("with Team switched off after a run, no ordinary act writes a Team table: m
       before = now;
     };
     await act("another pass", () => s.timers());
+    for (const [i, outcome] of (["taken", "not taken", "refused later"] as const).entries())
+      await act(`a reply that was on its way, ${outcome}`, async () => {
+        flying[i]!.answer(outcome === "not taken" ? "closed" : "taken");
+        const went = await flying[i]!.sent;
+        if ("id" in went) s.replied.set(went.id, outcome === "taken" ? "taken" : "refused");
+        await s.timers();
+        s.workClaims.sweep();
+      });
     await act("a reply from before that is refused", async () => {
       s.replied.set(reply, "refused");
       await s.timers();
@@ -97,10 +120,14 @@ test("with Team switched off after a run, no ordinary act writes a Team table: m
       s.pass(60 * MINUTE);
       await s.timers();
     });
-    // Two things are still closed, each once, and neither adds a row. A wake-up that was out when the run ended is
+    const written = rows("team_blockers_written");
+    await act("the journal's retention", () => s.messenger.retain(Date.now() + 1000 * 86_400_000));
+    // Three things are still closed, each once, and none adds a row. A wake-up that was out when the run ended is
     // settled when its time is over: a session has one out at most, over all projects, so one left open would keep it
-    // from every other run. And a text that is no longer the plan's is no longer marked as an agent's.
-    assert.deepEqual([...new Set(wrote)], ["an edit: team_plan_texts", "an hour: team_wakes"]);
+    // from every other run. A text that is no longer the plan's is no longer marked as an agent's. And a message that
+    // the journal no longer keeps takes the note of where it stood in the ledger's order with it.
+    assert.deepEqual([...new Set(wrote)], ["an edit: team_plan_texts", "an hour: team_wakes", "the journal's retention: team_blockers_written"]);
+    assert.ok(written > 0 && rows("team_blockers_written") < written);
     assert.deepEqual(
       [rows("team_wakes") === wakes.length, rows("team_wakes WHERE state IN ('sent', 'sending', 'uncertain', 'waiting')"), rows("team_plan_texts") < texts],
       [true, 0, true],

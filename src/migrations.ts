@@ -3086,6 +3086,7 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
                         WHERE b.session = NEW.to_agent || ':' || NEW.to_session AND b.state = 'current') BEGIN
           INSERT OR IGNORE INTO team_blockers_written(message, after) VALUES (NEW.id, (SELECT max(seq) FROM work_events));
         END;
+        -- A message the journal no longer keeps takes this note with it, also with Team off: it adds and changes nothing.
         CREATE TRIGGER team_blockers_message_gone AFTER DELETE ON agent_messages BEGIN
           DELETE FROM team_blockers_written WHERE message = OLD.id;
         END;
@@ -3114,7 +3115,7 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
         -- statement that records that it reached its session, whichever part of the engine learns that. So it counts
         -- once, also when the engine stopped between the handoff and its record and learns of it after a restart, and
         -- also for one that was held first or sent again. A reply the owner wrote in the app isn't in the journal:
-        -- that is recorded where it is handed over (WorkClaims.handedOver).
+        -- that is recorded where it is handed over (WorkClaims.replying).
         ${["INSERT", "UPDATE OF state"]
           .map(
             (on, i) => `

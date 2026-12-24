@@ -101,3 +101,82 @@ test("the owner's message that never arrived answers nothing, and takes only its
     s.db.prepare("UPDATE agent_messages SET state = 'failed' WHERE id = ?").run(last.id);
     assert.deepEqual(answers(s), ["o stands message", "o failed message"]);
   }));
+
+// The owner's reply is recorded before it is handed over. Until its delivery says what became of it, anything can come
+// in between. Whatever does: one that wasn't taken, or was refused later, never counts, and once the Team rules no
+// longer hold for the task nothing of Team's is written for it.
+const teamRows = (s: Setup) =>
+  JSON.stringify(
+    (s.db.prepare("SELECT name FROM sqlite_schema WHERE type = 'table' AND name LIKE 'team_%' ORDER BY name").all() as Array<{ name: string }>).map(
+      ({ name }) => [name, s.db.prepare(`SELECT * FROM ${name} ORDER BY 1, 2`).all()],
+    ),
+  );
+type Blocked = Awaited<ReturnType<typeof blocked>> & { task: string };
+/** `ends`: the Team rules no longer hold for the task after it, and the engine's own closing pass has run. */
+const BETWEEN: Array<[string, (s: Setup, c: Blocked) => unknown, { ends?: boolean }?]> = [
+  ["nothing", () => undefined],
+  ["a housekeeping pass", (s) => s.tick()],
+  ["a board read", (s) => s.workClaims.board(true)],
+  ["a pass and an hour", (s) => s.timers().then(() => s.pass(60 * 60_000))],
+  ["the blocker reported again", (s, c) => s.ask(WORKER, "report_progress", { claim: c.claim, progress: "blocked", blocker: "The door is shut." })],
+  ["work reported", (s, c) => s.ask(WORKER, "report_progress", { claim: c.claim, progress: "working" })],
+  ["the task proposed as done", (s, c) => s.complete(c.task, c.claim, WORKER)],
+  [
+    "the task edited",
+    (s, c) => {
+      const { schema: _s, revision, createdAt: _c, updatedAt: _u, ...input } = s.workingState.task(c.task)!;
+      s.workingState.update({ ...input, objective: "Do it another way." }, revision);
+    },
+  ],
+  ["a second reply", (s) => s.say("owner", WORKER)],
+  ["the leader's answer", (s) => s.say(LEAD, WORKER)],
+  ["Team switched off", (s) => s.workClaims.setSettings(s.project, { mode: "ask", team: "off" }), { ends: true }],
+  ["the run stopped", (s, c) => s.teamRuns.stop(c.run), { ends: true }],
+];
+for (const outcome of ["taken", "not taken", "refused later"] as const)
+  for (const [what, between, { ends = false } = {}] of BETWEEN)
+    test(`the owner's reply on its way, ${what} in between, then ${outcome}`, () =>
+      within(async (s) => {
+        const c = await blocked(s);
+        const task = (s.db.prepare("SELECT task FROM team_blockers WHERE state = 'current'").get() as { task: string }).task;
+        let answer!: (took: "taken" | "closed") => void;
+        const reached = new Promise<void>((there) => {
+          s.during.reply = () => {
+            s.during.reply = undefined;
+            there();
+            return new Promise((resolve) => (answer = resolve));
+          };
+        });
+        const sent = s.integrations.get("test")!.replies!.send("worker", "Go on.");
+        await reached;
+        const fact = () => s.db.prepare("SELECT state, follow FROM team_blockers_facts WHERE kind = 'answer' ORDER BY id LIMIT 1").get();
+        assert.deepEqual({ ...fact() }, { state: "stands", follow: 1 });
+
+        await between(s, { ...c, task });
+        if (ends) await s.timers();
+        await s.workClaims.teamSettled();
+        const ruled = Boolean(s.db.prepare("SELECT 1 FROM team_ruled_tasks WHERE task = ?").get(task));
+        assert.equal(ruled, !ends);
+        const before = teamRows(s);
+
+        answer(outcome === "not taken" ? "closed" : "taken");
+        const reply = await sent;
+        if ("id" in reply) s.replied.set(reply.id, outcome === "taken" ? "taken" : "refused");
+        s.workClaims.sweep();
+        await s.workClaims.teamSettled();
+        // One its channel says was taken stands, and is asked about while the channel still knows of it.
+        if (ruled) assert.deepEqual({ ...fact() }, outcome === "taken" ? { state: "stands", follow: 1 } : { state: "failed", follow: 0 });
+        else assert.equal(teamRows(s), before, "left as recorded");
+      }));
+
+test("the owner's reply on its way when the engine stopped: nobody can tell, so it stands", () =>
+  within(async (s) => {
+    await blocked(s);
+    s.during.reply = () => new Promise(() => {});
+    void s.integrations.get("test")!.replies!.send("worker", "Go on.");
+    for (let i = 0; i < 100; i++) await Promise.resolve();
+    await restarted(s);
+    s.workClaims.sweep();
+    assert.deepEqual(answers(s), ["o stands reply"]);
+    assert.equal(s.db.prepare("SELECT count(*) AS n FROM team_blockers_facts WHERE follow = 1").get()!.n, 0);
+  }));
