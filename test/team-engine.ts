@@ -48,6 +48,8 @@ export interface EngineOptions {
   limits?: Record<keyof typeof TEAM_DEFAULTS, number>;
   /** Its sessions can also call through the agent API, each as the session its relay says it is, with these tools (team-power.test.ts). */
   relayTools?: readonly string[];
+  /** Its deliveries are its provider's to control, as Claude Code's and Codex's are: they go only while the owner's billing setting says so. */
+  providerManaged?: true;
 }
 export const PEER = "peer:one";
 
@@ -120,12 +122,14 @@ export async function engine(opts: EngineOptions = {}) {
                 grantContextKey: ({ envSessionId }: CallContext) => envSessionId ?? "none",
               }
             : { resolve: async () => ({ ok: false, reason: "Not asked here." }), stillMatches: () => false, grantContextKey: () => "none" },
-          billing: {
-            verify: async () => {
-              await during.proof?.();
-              return { source: "subscription", paidFallback: false };
-            },
-          },
+          billing: opts.providerManaged
+            ? { providerManaged: true }
+            : {
+                verify: async () => {
+                  await during.proof?.();
+                  return { source: "subscription", paidFallback: false };
+                },
+              },
           sessions: {
             eligibility: async (id: string) => ({ ok: true as const, session: info(id) }),
             folderNow: at,

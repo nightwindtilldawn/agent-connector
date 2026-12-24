@@ -217,6 +217,18 @@ A run is the owner's goal for one project (`src/team-runs.ts`, migration 40). On
   - A sending session whose folder can't be told then keeps the one the message was allowed from. A recipient whose folder can't be told gets no message from an agent.
 - **Without such a look nothing of that is asked again,** as before Team, also in a project with Team off. A recipient that was revoked between the decision and the handoff, or that moved to a project with no run where its sender may not write, still receives that one message. A wake-up is checked in full either way (see "The last look" under "Wake-ups").
 
+**Every way a turn begins.** What a pause, the limit, billing and a revoked access make of each, when they come before it and when they come right before its handoff (`test/team-permission.test.ts` holds this table on the whole engine):
+
+| | A pause | The limit is used up | Billing refuses its agent | Its access is revoked |
+|---|---|---|---|---|
+| A wake-up, also after a restart or "Offer again" | Waits | Waits. One that has its turn goes | Waits | Stops: its role and its offers end with the access |
+| A session's message, also one the owner sends again | Refused | Refused. One that has its turn goes | Refused | Refused |
+| A held message the owner approves | Stays held. One already on its way is refused | Stays held. One that has its turn goes | Refused | Refused |
+| An answer that waited for `get_replies` and goes as a message | Keeps waiting. One already on its way is refused | Keeps waiting. One that has its turn goes | Keeps waiting. One already on its way is refused | Refused |
+| The owner's message | Goes | Goes | Refused | Refused. The app's reply box isn't agent messaging: it goes |
+
+With the run stopped, or Team switched off, no wake-up goes. Messages are decided as if there were no run. An answer collected with `get_replies` begins no turn, so nothing here holds it but a revoked access.
+
 With no run and nothing paused, the engine reads two rows per delivery, doesn't read the recipient's project and writes nothing: every delivery is decided and journaled as before, also when a folder can't be read.
 
 ### Routes
