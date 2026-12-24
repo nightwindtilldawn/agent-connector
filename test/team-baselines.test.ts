@@ -7,6 +7,7 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   appendFileSync,
+  copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -20,12 +21,17 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, relative } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { type TestContext, test } from "node:test";
+import { claude } from "../src/agents/claude.ts";
+import { codex } from "../src/agents/codex.ts";
+import { deepseek } from "../src/agents/deepseek.ts";
+import { grok } from "../src/agents/grok.ts";
 import type { Agent, Sink } from "../src/agents/types.ts";
 import { PLAN_SCHEMA, type TeamTaskView } from "../src/api-types.ts";
 import { Billing } from "../src/billing.ts";
 import { composeEngine, type EngineParts, watchTurns } from "../src/compose.ts";
+import { config } from "../src/config.ts";
 import { openDb } from "../src/db.ts";
 import { Integrations } from "../src/messaging/integration.ts";
 import type { AgentSessionPrincipal } from "../src/messaging/principal.ts";
@@ -57,7 +63,8 @@ const git = (cwd: string, ...args: string[]) =>
  * session: beside the first, or after it. `stop` and `start` are an engine restart. `moment` is called wherever the
  * engine waits for the logs or for how a session is listed. `at` is the project's folder, `repository` a folder with a
  * git repository made in it, and `where` the folders sessions work in from the start, by their path in the project's.
- * `tree`: the repository has a linked worktree beside the project's folder.
+ * `tree`: the repository has a linked worktree beside the project's folder. `client`: where the sessions' logs stand, and
+ * how they are found, when it isn't one folder of them all.
  */
 async function setup(
   root: string,
@@ -70,6 +77,7 @@ async function setup(
     repository,
     where = {},
     tree = false,
+    client,
   }: {
     team?: boolean;
     second?: boolean | "after";
@@ -79,6 +87,7 @@ async function setup(
     repository?: string;
     where?: Record<string, string>;
     tree?: boolean;
+    client?: Pick<Agent, "discover"> & { log: (id: string) => string };
   } = {},
 ) {
   const [dataDir, project, logs] = ["data", at, "logs"].map((name) => join(root, name));
@@ -95,7 +104,7 @@ async function setup(
   const agent: Agent = {
     id: "test",
     name: "Test",
-    discover: () => (existsSync(logs) ? readdirSync(logs).map((f) => join(logs, f)) : []),
+    discover: client?.discover ?? (() => (existsSync(logs) ? readdirSync(logs).map((f) => join(logs, f)) : [])),
     parseLine(value: any, line, sink: Sink) {
       sink.session({ sessionId: value.session, file: line.path, cwd: value.cwd ?? project, at: value.at, parent: "none" });
       if (value.used)
@@ -204,11 +213,22 @@ async function setup(
       };
       return s.parts.tools.get(name)!.run({ principal, integration: "test", args, idempotencyKey: `c${++calls}`, meta: undefined, grantExpiresAt: 0 } as never);
     },
+    /** The log a session goes on in, when it isn't the one it began. */
+    logs: new Map<string, string>(),
+    logOf: (session: string) => s.logs.get(session) ?? client?.log(session.slice("test:".length)) ?? join(logs, `${session.slice("test:".length)}.jsonl`),
+    /** Its client writes its log anew, in a file that wasn't there, and goes on in that one. */
+    goesOn(session: string) {
+      const file = join(logs, `log-${s.logs.size}-${++calls}.jsonl`);
+      copyFileSync(s.logOf(session), file);
+      s.logs.set(session, file);
+    },
     /** A line in a session's own log. The engine reads it only when something has it read. */
     log(session: string, phase?: "start" | "end", more: { at?: number; used?: true; cwd?: string; tool?: string } = {}) {
       const id = session.slice("test:".length);
       const cwd = s.where.get(session);
-      appendFileSync(join(logs, `${id}.jsonl`), `${JSON.stringify({ session: id, at: Date.now(), phase, cwd, ...more })}\n`);
+      const file = s.logOf(session);
+      mkdirSync(dirname(file), { recursive: true });
+      appendFileSync(file, `${JSON.stringify({ session: id, at: Date.now(), phase, cwd, ...more })}\n`);
     },
     write(path: string, text: string) {
       mkdirSync(join(project, path, ".."), { recursive: true });
@@ -1004,6 +1024,166 @@ test("a file deleted at any moment while the rule completes its task is shown to
   }
   // What is waited for on account of the next task's session comes before that look, so it leaves nothing more to be late.
   assert.equal(lateMoments[1], lateMoments[0]);
+});
+
+/**
+ * How each client's logs stand and are found: by the client's own discovery, in homes of this test's own. `next` is where
+ * a session can go on in a new one.
+ */
+function clients(t: TestContext) {
+  const home = folder(t, "ac-team-homes-");
+  const { claudeHome, codexHome, grokHome, dshHome } = config;
+  Object.assign(config, { claudeHome: join(home, "claude"), codexHome: join(home, "codex"), grokHome: join(home, "grok"), dshHome: join(home, "dsh") });
+  t.after(() => Object.assign(config, { claudeHome, codexHome, grokHome, dshHome }));
+  const at = (...path: string[]) => join(home, ...path);
+  const logs = at("logs");
+  const listed = () => (existsSync(logs) ? readdirSync(logs).map((f) => join(logs, f)) : []);
+  const projects = ["claude", "projects"];
+  const days = ["codex", "sessions", "2026", "12"];
+  type Client = Pick<Agent, "discover"> & { log: (id: string) => string; next: (id: string, n: number) => string };
+  const kinds: Record<string, Client> = {
+    "one file for each session": {
+      discover: claude.discover,
+      log: (id) => at(...projects, "C--one", `${id}.jsonl`),
+      next: (id, n) => at(...projects, `C--one-${n}`, `${id}.jsonl`),
+    },
+    "a sub-agent's file": {
+      discover: claude.discover,
+      log: (id) => at(...projects, "C--one", `${id}.jsonl`),
+      next: (id, n) => at(...projects, "C--one", id, "subagents", `agent-${n}.jsonl`),
+    },
+    "files by the day": {
+      discover: codex.discover,
+      log: (id) => at(...days, "01", `rollout-2026-12-01T10-00-00-${id}.jsonl`),
+      next: (id, n) => at(...days, String(n + 2).padStart(2, "0"), `rollout-2026-12-02T10-00-00-${id}.jsonl`),
+    },
+    "a file that no name says anything of": { discover: listed, log: (id) => join(logs, `${id}.jsonl`), next: (_id, n) => join(logs, `notes-${n}.jsonl`) },
+    "a folder for each session": {
+      discover: grok.discover,
+      log: (id) => at("grok", "sessions", "C%3A%5Cone", id, "updates.jsonl"),
+      next: (id, n) => at("grok", "sessions", `C%3A%5Cone${n}`, id, "updates.jsonl"),
+    },
+    "a file for each version of the format": {
+      discover: deepseek.discover,
+      log: (id) => at("dsh", "sessions", "ws", id, "session.v3.jsonl"),
+      next: (id, n) => at("dsh", "sessions", "ws", id, `session.v${n + 4}.jsonl`),
+    },
+    "a file named for another session": {
+      discover: claude.discover,
+      log: (id) => at(...projects, "C--one", `${id}.jsonl`),
+      next: (_id, n) => at(...projects, "C--one", `0f000000-0000-4000-8000-${String(n).padStart(12, "0")}.jsonl`),
+    },
+  };
+  return { kinds, clear: () => rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }) };
+}
+
+test("a turn that begins in a new log at any moment while the rule completes its task is seen by it, wherever each client keeps its logs: the task stays open, and nothing is offered after it", async (t) => {
+  let [actAt, reached] = [-1, 0];
+  let act = () => {};
+  const moment = () => {
+    if (reached++ === actAt) act();
+  };
+  quickStore(t, moment);
+  const { kinds, clear } = clients(t);
+  for (const [n, [kind, client]] of Object.entries(kinds).entries()) {
+    clear();
+    // At every moment for the first four, and at some for those that are found in the same way.
+    const step = n < 4 ? 1 : 5;
+    const s = await setup(folder(t, "ac-team-new-log-"), { second: "after", moment, client });
+    const { task } = s.view();
+    const status = () => s.parts.workingState.task(task)!.status;
+    await s.baseline();
+    s.log(WORKER, "start");
+    await s.poll();
+    const claim = await s.claim();
+    s.write("work.txt", "done\n");
+    s.log(WORKER, "end");
+    await s.poll();
+    // One attempt after the other: each time the worker goes on in one more log, a moment later. A log that begins with
+    // a turn and has nothing of the ones before it isn't measured, so the owner is asked. Their word starts the next
+    // attempt, once that turn is over. (Without its end, another that begins so soon would be a part of the same prompt.)
+    for (let at = 0; ; at += step) {
+      let open: boolean | null = null;
+      if (at) {
+        s.log(WORKER, "end");
+        await s.poll();
+      }
+      act = () => {
+        open = status() === "open";
+        s.logs.set(WORKER, client.next("worker", at));
+        s.log(WORKER, "start");
+        // As a pass that looks at the open turns does in between: the file is registered, and not read (followTurns).
+        if (at % 2) s.parts.engine.discover();
+      };
+      [actAt, reached] = [at, 0];
+      if (at) {
+        s.parts.workClaims.clearMark(task, s.view().mark, "unassessed");
+        await s.poll();
+        s.parts.workClaims.sweep();
+        await s.settled();
+      } else await s.finish(claim);
+      actAt = -1;
+      const said = `${kind}, at moment ${at}: ${JSON.stringify([status(), s.view().needsOwner, found(s), s.view(1).offer?.to ?? null])}`;
+      if (open) assert.deepEqual([status(), s.view().needsOwner, s.view(1).offer], ["open", ["unassessed"], null], said);
+      else {
+        assert.deepEqual([status(), s.view(1).offer?.to], ["done", OTHER], said);
+        assert.ok(at > 7, said);
+        break;
+      }
+    }
+    await s.stop();
+  }
+});
+
+test("while a folder where logs can stand can't be listed, the rule waits as for a log that can't be read: then the owner is asked, and it completes once it can be", async (t) => {
+  quickStore(t, () => {});
+  let shift = 0;
+  const real = Date.now;
+  t.mock.method(Date, "now", () => real() + shift);
+  for (const late of [false, true]) {
+    const failing = { now: false, asked: 0 };
+    const root = folder(t, "ac-team-unlisted-");
+    const log = (id: string) => join(root, "logs", `${id}.jsonl`);
+    // The engine's own passes go on with what they can list (findFiles).
+    const discover = (sessions?: ReadonlySet<string>) => {
+      if (sessions) failing.asked++;
+      if (sessions && failing.now) throw new Error("EPERM: operation not permitted, scandir");
+      return readdirSync(join(root, "logs")).map((f) => join(root, "logs", f));
+    };
+    const s = await setup(root, { second: "after", client: { discover, log } });
+    const { task } = s.view();
+    const status = () => s.parts.workingState.task(task)!.status;
+    const pass = async () => {
+      s.parts.workClaims.sweep();
+      await s.settled();
+    };
+    await s.baseline();
+    s.log(WORKER, "start");
+    await s.poll();
+    const claim = await s.claim();
+    s.log(WORKER, "end");
+    await s.poll();
+    failing.now = true;
+    assert.equal(await s.finish(claim), "open");
+    assert.deepEqual([s.view().needsOwner, s.view(1).offer, failing.asked > 0], [[], null, true], "it waits, and nothing is offered after it");
+    if (late) {
+      shift += 23 * 60 * 60_000;
+      await s.call(WORKER, "report_progress", { claim, note: "Still here." });
+      await pass();
+      assert.deepEqual(s.view().needsOwner, []);
+      shift += 2 * 60 * 60_000;
+      await pass();
+      assert.deepEqual([status(), found(s), s.view(1).offer], ["open", [["unassessed", "log-unread"]], null]);
+      s.parts.workClaims.clearMark(task, s.view().mark, "unassessed");
+      await s.settled();
+      assert.equal(status(), "open", "the owner's word is about what they were shown: the history is still to be read");
+    }
+    failing.now = false;
+    if (status() === "open" && s.view().needsOwner.length) s.parts.workClaims.clearMark(task, s.view().mark, "unassessed");
+    await pass();
+    assert.deepEqual([status(), s.view().needsOwner, s.view(1).offer?.to], ["done", [], OTHER]);
+    await s.stop();
+  }
 });
 
 test("a worktree of another project inside this one, whose .git file is gone, is never taken for this project: not on the card, for no offer and for no look", async (t) => {
@@ -1873,7 +2053,7 @@ const ANY = [
 const DATABASE = "data/catalog.sqlite";
 const HANDS = ["refuse", "give back", "hand over", "hand over"];
 
-test("whatever the order of offers, refusals, hand-overs, moves, looks made and failed, marks, reads, changes also put back, clock steps and engine stops: a sensitive change or a deletion while the task is offered or held, in anyone's turn or in none, never completes it without the owner", async (t) => {
+test("whatever the order of offers, refusals, hand-overs, moves, looks made and failed, marks, reads, new logs, changes also put back, clock steps and engine stops: a sensitive change or a deletion while the task is offered or held, in anyone's turn or in none, never completes it without the owner", async (t) => {
   let shift = 0;
   const real = Date.now;
   t.mock.method(Date, "now", () => real() + shift);
@@ -1894,12 +2074,17 @@ test("whatever the order of offers, refusals, hand-overs, moves, looks made and 
     unread: 0,
     visited: 0,
     database: 0,
+    newLog: 0,
+    newLogLate: 0,
   };
   const looks = failingLooks(t);
   for (let seed = 1; seed <= SEEDS + VISITS + DATABASES; seed++) {
     const database = seed > SEEDS + VISITS;
     const visits = seed > SEEDS && !database;
     const { next, pick } = seeded(seed);
+    /** For the logs alone, so that all the rest of a sequence is what it is without them. */
+    const logs = seeded(seed + 1000);
+    let during = () => {};
     shift = looks.fails = 0;
     const root = folder(t, "ac-team-orders-");
     const at = new Map([WORKER, OTHER].map((session) => [session, pick(PLACES)]));
@@ -1908,6 +2093,7 @@ test("whatever the order of offers, refusals, hand-overs, moves, looks made and 
       repository: "project",
       tree: true,
       where: Object.fromEntries([...at].map(([session, place]) => [session, join("..", place)])),
+      moment: () => during(),
     });
     s.moves = next() < 0.6 || visits;
     if (visits) git(s.project, "worktree", "add", "-q", "--detach", "../other");
@@ -1958,6 +2144,13 @@ test("whatever the order of offers, refusals, hand-overs, moves, looks made and 
     };
     const step = async (act: string, session = pick([WORKER, WORKER, OTHER])) => {
       const note = act === "baseline" || act === "start" || act === "end" ? `${act} ${session.slice(5)}` : act;
+      const goes = logs.pick([WORKER, OTHER]);
+      // (A turn whose end stands in another log than its start isn't measured, and is the owner's.)
+      if (logs.next() < 0.15 && !(calm && inTurn.has(goes))) {
+        s.goesOn(goes);
+        did.push(`${goes.slice(5)} goes on in a new log`);
+        seen.newLog++;
+      }
       if (act === "baseline" && running) {
         // Most are waited for, as a delivery does. A turn can begin before one is finished all the same.
         if (calm || next() < 0.8) await s.baseline(session);
@@ -2132,7 +2325,31 @@ test("whatever the order of offers, refusals, hand-overs, moves, looks made and 
       if (look().claim?.state !== "active") await step("claim");
       if (look().claim?.state !== "active") for (const act of ["hand over", "claim"]) await step(act);
     }
-    const status = await s.finish(s.view().claim!.id);
+    // In half of them its holder begins one more turn meanwhile, in a new log. Nothing is completed then before it is over.
+    const task = s.view().task;
+    const holder = s.view().claim!.session;
+    let began = false;
+    let left = logs.next() < 0.5 ? Math.floor(logs.next() * 6) : Number.POSITIVE_INFINITY;
+    during = () => {
+      if (left-- !== 0 || s.parts.workingState.task(task)!.status !== "open") return;
+      began = true;
+      s.goesOn(holder);
+      s.log(holder, "start");
+      did.push(`${holder.slice(5)} begins a turn in a new log while it is decided`);
+      seen.newLogLate++;
+    };
+    let status = await s.finish(s.view().claim!.id);
+    during = () => {};
+    if (began) {
+      assert.equal(status, "open", `seed ${seed}: ${did.join(", ")}`);
+      s.log(holder, "end");
+      await s.poll();
+      await s.turns.reconcile();
+      s.parts.workClaims.sweep();
+      await s.settled();
+      status = s.parts.workingState.task(task)!.status;
+      assert.ok(!s.view().needsOwner.includes("late-change"), `seed ${seed}: ${did.join(", ")}`);
+    }
     const said = `seed ${seed}, in ${[...at.values()].join(" and ")}: ${did.join(", ")}: ${JSON.stringify(found(s))}`;
     if (sensitive) assert.equal(status, "open", said);
     if (lone) assert.deepEqual([needs.length, needs.filter((path) => !JSON.stringify(found(s)).includes(path))], [visits ? 2 : 1, []], said);

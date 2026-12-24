@@ -109,8 +109,12 @@ export interface ConversationItem {
 export interface Agent {
   id: AgentId;
   name: string;
-  /** Every transcript file this agent has on this computer. */
-  discover(): string[];
+  /**
+   * Every transcript file this agent has on this computer. With `sessions` (their ids), those that can hold a line of one
+   * of these: what stands in a folder named for another session may be left out, and a folder that is there and can't be
+   * listed throws. That is asked in a step that nothing may interrupt, so it lists no folder it needn't.
+   */
+  discover(sessions?: ReadonlySet<string>): string[];
   parseLine(value: any, line: Line, sink: Sink): void;
   /** The rows a conversation view shows for one transcript line. */
   items?(value: any, offset: number, source?: string | null): ConversationItem[];
