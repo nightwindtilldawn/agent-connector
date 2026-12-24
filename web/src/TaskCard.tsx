@@ -6,6 +6,7 @@ import { FOUND_ON_TEAM_PAGE, ON_TEAM_PAGE } from "./confirmation.ts";
 import { readableNotes, reportTarget } from "./report-view.ts";
 import { ReportView } from "./ReportView.tsx";
 import { foundByRun } from "./team-view.ts";
+import { Button } from "./ui/index.ts";
 
 /** What a proposal's run marked its task for, and each thing it found, where that is shown with the project's plan. */
 export function RunFound({ proposal }: { proposal: ProposalView }) {
@@ -138,17 +139,17 @@ export function TaskCard({
               )}
               <RunFound proposal={proposal} />
               <div className="board-actions">
-                <button
-                  type="button"
-                  className="set-button"
+                <Button
+                  size="sm"
+                  subject={proposal.shown ?? proposal.id}
                   disabled={!!proposal.confirmationNeeds || proposal.onTeamPage}
                   onClick={() => act(() => api.decideProposal(proposal.id, "confirm", proposal.shown))}
                 >
                   Confirm done
-                </button>
-                <button type="button" className="set-button" onClick={() => act(() => api.decideProposal(proposal.id, "decline"))}>
+                </Button>
+                <Button size="sm" subject={proposal.id} onClick={() => act(() => api.decideProposal(proposal.id, "decline"))}>
                   Decline
-                </button>
+                </Button>
               </div>
             </div>
           )}

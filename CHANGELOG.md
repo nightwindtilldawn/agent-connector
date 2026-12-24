@@ -80,7 +80,9 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   run's task by itself. While work can't be confirmed yet, no sentence beside it tells the owner to confirm it, and a
   finished task no longer shows a mark its completion settled. A criterion that a request for changes doesn't name says
   so, not that there is no verdict. Saving a task as Done from the Plan form confirms the proposal the form showed when
-  Save was pressed, never one that a refresh brought in behind it. Where nobody is named to review a task, dropping its
+  Save was pressed, never one that a refresh brought in behind it. A press held on Save, or on the board's Confirm done,
+  while a new verdict arrives is not taken: the form and the card show what is there now.
+  Where nobody is named to review a task, dropping its
   mark says that a reviewer has to be named first, and the plan editor shows the names of its worker and reviewer whole. A task that was in another
   project for a time is the owner's to complete, and nothing is noted about it there. While some project has
   Team on, the task tools say what an approved plan can decide. The runs route shows where each task stands and what the owner can do. Completing merges and

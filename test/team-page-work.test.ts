@@ -13,6 +13,7 @@ import { type Board, CLEARABLE_REASONS, type NeedsOwnerReason, type PlanTask, ty
 import { api } from "../web/src/api.ts";
 import { notApplied } from "../web/src/confirmation.ts";
 import { effects, ownerRecord, TaskForms } from "../web/src/taskForms.ts";
+import { pressStep } from "../web/src/ui/press-state.ts";
 import { composeTeam, type TeamContext } from "../web/src/team-compose.ts";
 import type { TeamAction, TeamAnswers, TeamPageData } from "../web/src/team-contract.ts";
 import { act, loadTeam } from "../web/src/team-source.ts";
@@ -369,7 +370,7 @@ test("a confirmation is for what the page showed: with something else found mean
     const { TaskCard } = await vite.ssrLoadModule("/src/TaskCard.tsx");
     const card = renderToStaticMarkup(createElement(TaskCard, { task, byId: new Map(), act() {} }));
     assert.match(card, /Confirm it on the project’s Team page, which shows it/);
-    assert.match(card, /<button[^>]* disabled="">Confirm done<\/button><button type="button" class="set-button">Decline<\/button>/);
+    assert.match(card, /<button[^>]* disabled="">Confirm done<\/button><button type="button" class="ui-button ui-button--sm">Decline<\/button>/);
     // What the board has names a place that only said so. It confirms nothing, and neither does a press that names nothing.
     for (const [shown, reason] of [
       [onBoard.shown, "team-findings"],
@@ -875,6 +876,79 @@ test("a confirmation is for what was shown wherever it is pressed: the Team page
     }
 });
 
+test("a press begun on the board's card or the Plan form before a verdict arrived isn't taken after it", async () => {
+  // docs/team.md: "A press begun on one isn't taken once a board read drew another under it". Space goes down on Save
+  // changes, a request for changes arrives and the form is drawn again, and Space comes up on the new handler.
+  const { TaskCard } = await vite.ssrLoadModule("/src/TaskCard.tsx");
+  const { TaskFormBody } = await vite.ssrLoadModule("/src/TaskForms.tsx");
+  const subjectOf = (node: unknown, words: string): string | undefined => {
+    if (Array.isArray(node)) return node.map((n) => subjectOf(n, words)).find((s) => s !== undefined);
+    const props = (node as { props?: { children?: unknown; subject?: string } } | null)?.props;
+    if (!props) return undefined;
+    return props.children === words ? (props.subject ?? "") : subjectOf(props.children, words);
+  };
+  const s = await started("press-subject", one({ ownerOnly: true }));
+  try {
+    const began = Date.now();
+    await s.propose("auth", "reset", await s.accept("auth", "reset"));
+    await s.world.turn("auth", began, "finished", [{ path: "src/reset.ts", status: "M" }]);
+    await s.world.settled();
+    const drawn = async () => {
+      const { tasks } = await s.board();
+      const now = tasks.find((t) => t.id === s.id("reset"))!;
+      const forms = new TaskForms({ add: api.importTasks, update: api.updateTask, board: s.board, grouping: () => null, place: async () => null });
+      forms.observe(tasks);
+      forms.openFor("edit", now);
+      forms.change({ status: "done", evidence: [{ label: "tests", ref: "npm test" }] });
+      const card = TaskCard({ task: now, byId: new Map(), act() {} });
+      const form = TaskFormBody({ forms, state: forms.get(), projects: [], places: [], grouping: null, refresh() {}, close() {} });
+      return {
+        card,
+        form,
+        shown: now.proposal!.shown!,
+        "Confirm done": subjectOf(card, "Confirm done"),
+        Decline: subjectOf(card, "Decline"),
+        "Save changes": subjectOf(form, "Save changes"),
+      };
+    };
+    const before = await drawn();
+    // Whatever else comes to settle a proposal from here names what it settles: each button beside Confirm done, and
+    // each main button of the form.
+    type Drawn = { children?: unknown; className?: string; onClick?: unknown; act?: unknown; subject?: string; primary?: boolean };
+    const pressable = (node: unknown, inside = false): Array<{ subject?: string; primary?: boolean; inside: boolean }> => {
+      if (Array.isArray(node)) return node.flatMap((n) => pressable(n, inside));
+      const props = (node as { props?: Drawn } | null)?.props;
+      if (!props) return [];
+      const here = inside || (props.className === "board-actions" && subjectOf(node, "Confirm done") !== undefined);
+      return [...(props.onClick || props.act ? [{ subject: props.subject, primary: props.primary, inside: here }] : []), ...pressable(props.children, here)];
+    };
+    const settling = [...pressable(before.card).filter((b) => b.inside), ...pressable(before.form).filter((b) => b.primary)];
+    assert.equal(settling.length, 3);
+    for (const button of settling) assert.ok(button.subject, "a button that settles a proposal names what it settles");
+    await s.review("reset", "changes-requested");
+    const after = await drawn();
+    assert.notEqual(before.shown, after.shown);
+    assert.ok(before.Decline, "declining names its proposal");
+    for (const control of ["Confirm done", "Save changes"] as const) {
+      assert.ok(before[control]!.includes(before.shown) && after[control]!.includes(after.shown), `${control} names what it settles`);
+      for (const [down, up] of [
+        [
+          { type: "key", repeat: false },
+          { type: "click", detail: 0 },
+        ],
+        [{ type: "pointer" }, { type: "click", detail: 1 }],
+      ] as const) {
+        const { press } = pressStep(null, down, before[control]!);
+        assert.equal(pressStep(press, up, after[control]!).acts, false, `${control}: begun before the verdict, ended after it`);
+        assert.equal(pressStep(press, up, before[control]!).acts, true, `${control}: nothing came in between`);
+      }
+    }
+    assert.equal(s.world.state.task(s.id("reset"))!.status, "open");
+  } finally {
+    await s.world.stop();
+  }
+});
+
 test("while its worker is in a turn, the page and the board say whose turn the confirmation waits for", async () => {
   const s = await started("in-turn", one({ ownerOnly: true }));
   try {
@@ -927,7 +1001,7 @@ test("once its run has ended the board confirms a task without a look, and says 
       if (ends.endsWith("accepted since")) s.world.claims.clearMark(s.id("reset"), work.mark, "sensitive-change");
       const task = (await s.board()).tasks.find((t) => t.id === s.id("reset"))!;
       const card = renderToStaticMarkup(createElement(TaskCard, { task, byId: new Map(), act() {} }));
-      assert.match(card, /<button type="button" class="set-button">Confirm done<\/button>/, ends);
+      assert.match(card, /<button type="button" class="ui-button ui-button--sm">Confirm done<\/button>/, ends);
       const says = files > 0 && !ends.endsWith("accepted since");
       assert.equal(
         /Its run has ended\. Before that it left this to you, because a turn changed files that always need you\./.test(card),

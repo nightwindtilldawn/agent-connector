@@ -50,6 +50,22 @@ test("a screen reader's press begins and ends at once, whatever was begun before
   assert.equal(presses([tap, "resume"]), 0);
 });
 
+test("each control of the Plan form and the board's card that settles a proposal is the shared button, with what it settles as its subject", () => {
+  const read = (file: string) => readFileSync(new URL(`../web/src/${file}`, import.meta.url), "utf8");
+  // The card: whatever decides a proposal.
+  const card = read("TaskCard.tsx");
+  const deciding = [...card.matchAll(/<(\w+)\b[^>]*?onClick=\{\(\) => act\(\(\) => api\.decideProposal\(/gs)];
+  assert.equal(deciding.length, 2);
+  for (const [use, tag] of deciding) assert.ok(tag === "Button" && /\bsubject=\{proposal\./.test(use), use);
+  assert.equal(card.match(/api\.decideProposal\(/g)?.length, deciding.length, "none decides a proposal from anything else");
+  // The form: whatever sends the task or its place. Its Action is the shared button wherever it is given a subject.
+  const form = read("TaskForms.tsx");
+  const sending = form.split("\n").filter((line) => /forms\.(save|place)\(/.test(line));
+  assert.equal(sending.length, 2);
+  for (const line of sending) assert.match(line, /<Action\b[^>]*\bsubject=\{JSON\.stringify\(/, line);
+  assert.match(read("Workstreams.tsx"), /if \(subject !== undefined\)\s+return \(\s+<Button\b[^>]*\bsubject=\{subject\}/);
+});
+
 test("the shared button and every button of the Team page follow it", () => {
   const read = (file: string) => readFileSync(new URL(`../web/src/${file}`, import.meta.url), "utf8");
   const button = read("ui/Button.tsx");

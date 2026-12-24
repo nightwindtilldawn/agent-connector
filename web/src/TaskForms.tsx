@@ -180,7 +180,7 @@ export function TaskFormBody({
       <div className="actions">
         {settled ? (
           <>
-            <Action primary off={step === "placing" || unreviewed || lostPlace} act={() => send(() => forms.place())}>
+            <Action primary off={step === "placing" || unreviewed || lostPlace} subject={JSON.stringify(form.basis)} act={() => send(() => forms.place())}>
               Place the task
             </Action>
             <Action off={step === "placing"} act={() => forms.leave()}>
@@ -189,7 +189,7 @@ export function TaskFormBody({
           </>
         ) : (
           <>
-            <Action primary off={why !== null} act={() => send(() => forms.save(waiting?.shown))}>
+            <Action primary off={why !== null} subject={JSON.stringify([base?.revision, waiting?.shown])} act={() => send(() => forms.save(waiting?.shown))}>
               {SAVE[kind]}
             </Action>
             <Action
