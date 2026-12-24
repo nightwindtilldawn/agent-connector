@@ -209,6 +209,12 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   owner. Now half an hour without a sign of the session counts as the end of its turn: it is asked once more, and
   after that the owner is shown the task. The same goes for a plan the leader owes, a review, a blocker the leader
   was told of, and agents whose logs don't mark turns.
+- **Team: what a session is woken for can be found in its tasks.** A leader was woken when another session left a task
+  undone, but its `list_tasks` said the same before and after, so it couldn't tell which task or whose. The run's tasks
+  now carry `needsAttention` for the leader: what stopped (an offer, the work, requested changes, a review, a blocker or
+  the task itself), whose it is, and what the leader may do that the engine would let it do now. It is there until it is
+  settled, also for a completed task with a late change. A worker that is asked again because somebody acted on its
+  blocker finds who did (`blockerAnsweredBy`). Nobody else's answer changes, and with Team off none does.
 - **Team: a folder is held until the turn that was woken is over.** A wake-up can wait between the decision to send it
   and its handoff. A short turn of the session's own in that time counted as the one the wake-up starts, so another
   session could be woken in the same folder while the first one worked. Now only a turn that began after the handoff

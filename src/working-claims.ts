@@ -304,6 +304,8 @@ export interface AgentTask {
         lapsesAt: string;
         blockedOn?: string;
         blockedOnTaskOutsideView?: true;
+        /** In a team run, while it is still reported blocked: who acted on that since, so the session can go on. */
+        blockerAnsweredBy?: "run-leader" | "owner" | "task-done" | "new-revision";
         /** The caller's own completion proposal waiting for the owner, with the verdicts reviewers gave on it. Reviewer-reported text. */
         proposal?: OwnProposal;
       }
@@ -1081,6 +1083,10 @@ export class WorkClaims {
       const unnamed = led
         ? new Set(visible.filter((t) => reviewable.has(t.id) || reviews.some((d) => this.delegation(t.id)?.scope === d.scope)).map((t) => t.id))
         : reviewable;
+      const may = {
+        message: (to: string) => this.mayMessage(caller, to),
+        offer: led !== null && settings.offers === "designated" && this.usable(caller, project, led.leader, "offer"),
+      };
       const overseenTasks = new Set<string>();
       const tasks = visible.map((t): AgentTask => {
         const reviewing = reviewable.has(t.id);
@@ -1095,6 +1101,8 @@ export class WorkClaims {
         const card = mine.get(t.id);
         const reported = this.reportedEvidence(t.id);
         const fromPlan = this.deps.plans?.agentText(t.id, t.acceptance);
+        const answered = claim?.session === session && this.team.blockerAnsweredBy(claim);
+        const attention = led && overseen ? this.team.needsAttention(t.id, hideHolder, may) : [];
         return {
           id: t.id,
           title: t.title,
@@ -1116,6 +1124,7 @@ export class WorkClaims {
                   lapsesAt: iso(claim.renewed_at + limits.lapseAfterMs),
                   ...(claim.blocked_on !== null &&
                     (inView.has(claim.blocked_on) ? { blockedOn: claim.blocked_on } : { blockedOnTaskOutsideView: true as const })),
+                  ...(answered && { blockerAnsweredBy: answered }),
                   ...this.ownProposal(claim.id),
                 }
               : { heldByAnotherSession: true },
@@ -1134,7 +1143,10 @@ export class WorkClaims {
               : { reservedForAnotherSession: true as const }
             : t.status === "open" && (planned.get(t.id) ?? session) !== session && { reservedForAnotherSession: true as const }),
           ...(reviewing && claim && this.reviewableBy(me, project, t, claim)),
-          ...(led && overseen && { overseen: this.overseenTask(led.id, t, claim, hideHolder, inView) }),
+          ...(led &&
+            overseen && {
+              overseen: { ...this.overseenTask(led.id, t, claim, hideHolder, inView), ...(attention.length > 0 && { needsAttention: attention }) },
+            }),
           ...(fromPlan && { fromPlan }),
         };
       });
@@ -4069,6 +4081,28 @@ export class WorkClaims {
       throw error;
     }
     return (task) => approvedRunTaskOf(this.db, task)?.run.id === run.id && this.covers(task, run.leader, caller.integration);
+  }
+
+  /** Whether a designated call of this caller's would be let through by its designation now. A plain read. */
+  private usable(caller: AgentCaller, project: string, designation: string, action: string): boolean {
+    try {
+      this.readDesignation(caller, project, designation, action);
+      return true;
+    } catch (error) {
+      if (error instanceof ClaimError) return false;
+      throw error;
+    }
+  }
+
+  /**
+   * Whether messaging would let the caller write to a session of its own project now, or ask the owner first: its own
+   * contact rules at the trust send_message needs, without the recipient's listing, which only a call that sends reads.
+   * A plain read.
+   */
+  private mayMessage(caller: AgentCaller, to: string): boolean {
+    const session = { agent: to.slice(0, to.indexOf(":")), sessionId: to.slice(to.indexOf(":") + 1) };
+    const recipient = { ok: true as const, session: { ...session, title: null, workspace: caller.principal.workspace } };
+    return (this.deps.contact?.check({ from: caller.principal, to: session, requiredTrust: "routing", recipient }) ?? "deny") !== "deny";
   }
 
   /**

@@ -1458,6 +1458,11 @@ test("a turn recorded after a completion that began before it leaves the task do
     [[W1, [{ path: "src/late.ts", status: "M" }]]],
   );
   assert.equal(s.causesFor("task-stalled").length, before + 1, "one cause for the leader");
+  // Which its own list_tasks names, on the task that is done.
+  const { subject } = s.causesFor("task-stalled").at(-1)!;
+  const told = (await s.call(LEAD, "list_tasks", {})).tasks.find((t: { id: string }) => t.id === ids.a);
+  const [{ since: _since, ...named }] = told.overseen.needsAttention;
+  assert.deepEqual([told.status, named], ["done", { id: subject, item: "task", reason: "late-change", next: "owner-decides" }]);
   // The run ends, and another turn like it is recorded: it is still listed, and the owner can still clear it.
   s.runs.stop(run);
   s.turn(W1, done - 2, s.clock(), ["src/later.ts"]);

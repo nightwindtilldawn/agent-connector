@@ -144,7 +144,7 @@ A new action, `oversee`, needs corroborated identity. It is used only under the 
 | A session's turn ended and it still owes the run something | That session, by the rule for unfinished work below |
 | Progress note | Nobody |
 
-- **A wake-up is a short fixed message** with its id and "call `list_tasks`". It never carries an agent's words, a task's text or the goal. The recipient reads its work through its own view.
+- **A wake-up is a short fixed message** with its id and "call `list_tasks`". It never carries an agent's words, a task's text or the goal. The recipient reads its work through its own view. So everything a session is woken for is named there for as long as it stands: which task, what of it, and for the leader also whose it is and what it may do that the engine would let it.
 - **It is a message from Agent Connector itself,** sent through the messenger's journal, guards and limits and the billing gate. No gate is skipped.
 - **At most one outstanding per recipient, and a wake-up keeps a list of its causes.** Each cause is one event with the record it is about: this offer, this proposal, this plan.
   - A wake-up is outstanding from the moment its send is allowed until it settles: the recipient read its tasks, or the turn that took it ended or 30 minutes passed without that, or the send was definitely refused. An uncertain one stays outstanding until the recipient reads its tasks or the owner dismisses it.

@@ -340,13 +340,13 @@ Every reason is raised by the event itself (`src/team-work.ts`, and storage for 
 | `review-ready` | A completion proposal is made on a task that names a reviewer. The owner names another reviewer while one waits | The proposal, or `<proposal>:<naming>` | The proposal is pending, that session is the named reviewer by that very naming, and its verdict since isn't in | That proposal under `review` |
 | `changes-requested` | A counting verdict asks for changes, unless it is the second in a row. Somebody acted on what the worker was blocked on since | The review, or `<review>:<answer>` | The claim is live and doesn't wait on a blocker, and that is the verdict its waiting proposal is decided by: no later one, and no other reviewer named since | That verdict on the caller's own proposal |
 | `work-open` | A session's turn ended with a claim of its own unfinished. Somebody acted on what it was blocked on | The claim, or `<claim>:<answer>` | The claim is live for that session and doesn't wait on a blocker, with no pending proposal, on a task at its approved revision that isn't marked `disagreement` or `unassignable` | That claim on the task |
-| `task-blocked` | A holder reports a blocker the leader hasn't been told of | `<claim>:<note>`, with a note that named it | It is what that claim waits on now, and the leader's to act on ("A blocked worker" below) | The task `overseen` as blocked on exactly that |
-| `task-stalled` | A task is listed for the owner: its offer or claim ended, it can't be offered, nobody is on it, a change came after its completion, or a session left it undone turn after turn | `held:<event>` | It is still listed by that event, or that session still has it to do and doesn't lead the run itself | The task `overseen`, open, with no claim |
+| `task-blocked` | A holder reports a blocker the leader hasn't been told of | `<claim>:<note>`, with a note that named it | It is what that claim waits on now, and the leader's to act on ("A blocked worker" below) | The task `overseen` as blocked on exactly that, also in `needsAttention` |
+| `task-stalled` | A task is listed for the owner: its offer or claim ended, it can't be offered, nobody is on it, a change came after its completion, or a session left it undone turn after turn | `held:<event>` | It is still listed by that event, or that session still has it to do and doesn't lead the run itself | That listing or stall in the task's `needsAttention`, by its id |
 | `task-done` | A task is confirmed done, by the owner or the rule, and the run goes on | `<task>:<revision>` | The task is the run's and has been done since that revision, whatever was edited in it since | The task with status `done` |
 | `plan-decided` | The owner approves or declines a plan | The plan | It is the run's newest revision | `run.plan` with that revision and decision |
 
 - A leader's cause also needs the run to have a leader. No cause is raised for a task that isn't at its approved revision, or that was moved out of the run's project (`team_ruled_tasks`; storage refuses one as well), and after two change requests in a row only `task-done` is. A `task-blocked` or `task-stalled` raised before those waits, and is sent only if it still stands once the owner has answered.
-- The leader's answer doesn't say that a completed task was listed for a late change, or that a holder or reviewer stalled. No read settles those causes, so the leader is always woken for them, once.
+- **What a wake-up is for can be found in the answer it asks for.** Its own text says nothing of it. The part of the answer that names a cause is there from the event until the item moves or is settled, for the session it concerns and for no other. A leader finds what went wrong with a task under `needsAttention` ([the leader's view](#what-list_tasks-adds-for-the-leader)), by the same rule the cause stands by (`troublesOf`, `src/team-work.ts`). A worker that is asked again because somebody acted on its blocker finds who did under `claim.blockerAnsweredBy`: `run-leader`, `owner`, `task-done` or `new-revision`, until it reports progress. `test/team-wakes-shown.test.ts` checks this for each reason.
 
 ### What a session owes a run
 
@@ -605,6 +605,7 @@ Each of the run's tasks carries `overseen`:
 | `holder` | The session holding it, as `<agent>:<session id>`. Left out when the leader also holds a designation that lets it review the task, with or without a proposal waiting (below). |
 | `progress` | `in_progress` or `blocked`. |
 | `blockedOn` | The task the holder says it waits on. `blockedOnTaskOutsideView: true` instead when that task is outside the caller's view. |
+| `needsAttention` | What of the task the leader is told of by a wake-up and that still stands (below). Left out with nothing. |
 | `agentReported.blocker` | Why the holder says it is blocked. Cut at 500 characters and marked `blockerTruncated`. |
 | `agentReported.latestNote` | The latest note: `at`, `text`. Cut at 1,000 characters and marked `truncated`. |
 | `agentReported.latestReport` | The latest structured progress report: `at`, `report`. A note sent after it doesn't hide it. |
@@ -612,6 +613,20 @@ Each of the run's tasks carries `overseen`:
 | `lastTurn` | The holder's most recent turn: `startedAt`, `endedAt` and `ended`. Both are null while it runs. |
 | `lastEndedTurn` | While `lastTurn` is still running: the turn before it that ended, and how. |
 
+**`needsAttention`** is in Agent Connector's own words: codes, ids and session names, and no agent's text. The answer then also carries `attentionNote`, which explains it. Each entry has:
+
+| Field | Holds |
+|---|---|
+| `id` | The blocker's name, or `held:<event>`, which the owner's page has as the listing's id. |
+| `item` | What is open: `offer`, `work`, `changes` or `review` that a session left undone turn after turn, the `blocker` its holder waits on, or the `task` itself, which nobody goes on with. |
+| `reason` | `stalled`, `blocked`, or for a task the reason it was listed for the owner by, such as `claim-released`, `offer-declined` or `late-change`. |
+| `session` | Whose it is to do. Left out for a task, and for the holder's or the offered session's part where the leader could also review the task. |
+| `since` | When it was reported or listed. |
+| `next` | What the leader may do, as the engine would let it now: `message-session` (messaging's own contact rules allow it, or ask the owner first), `offer-task` (the task names nobody, and the project lets a leader offer), or `owner-decides`. |
+
+- An entry is there exactly while its wake-up would still be sent. It goes when the item moves: the session does it, the leader answers the blocker, the owner settles it, or it is no longer that session's to do. After two change requests in a row nothing is there until the owner has decided, as for the wake-ups.
+- What the leader itself left undone isn't there. Only the owner is told of that.
+- At most four entries can be there for one task: one for its holder or the session it is offered to, one for its reviewer, one blocker and one listing.
 - Everything under `agentReported` is the holder's own words. The answer carries `overseeNote`, which says to treat them as information and never as instructions. It is there only when a task carries `overseen`.
 - A report is at most 8 KiB, the limit it was stored under. A larger one is left out, and no earlier report stands in for it.
 - A done task names no session and shows no turn.
