@@ -39,6 +39,8 @@ import type { ReportedTask } from "./report-view.ts";
 export interface TeamRunsAnswer {
   /** Pause all, for the whole app. */
   pausedAll: { paused: boolean; at: number };
+  /** The agents whose sessions aren't given the tool that proposes a plan, by id. An earlier engine doesn't say. */
+  planless?: string[];
   /**
    * Newest first. `leaderLacks`: the Team actions the run's leader designation doesn't grant. What the engine reads of
    * a run beside its state (TeamRunRecord, and `work` and `planBlocked`) is missing from one built before it: the page
@@ -409,6 +411,8 @@ export interface TeamPageData {
   leader: TeamLeader | null;
   /** Every live designation that may lead a run here, the project's own first. */
   leaders: TeamLeader[];
+  /** The agents whose sessions can't lead a run that needs a plan, since their client isn't given the tool that proposes one. None from an engine that doesn't say. */
+  planless: string[];
   /** The role that leads a team run, and the one that reviews, as the engine offers them now; null when it offers none. */
   roles: { lead: TeamRole | null; review: TeamRole | null };
   /** Sessions the engine places in this project now, each also in `sessions`; null when they couldn't be read. */
@@ -442,7 +446,7 @@ export interface TeamPageData {
   taskStates: Record<string, TeamTaskView> | null;
   /** The run's wake-ups, newest first. */
   wakes: TeamWake[] | null;
-  /** Uncertain wake-ups of other runs, each with its run where that is this project's: a session gets one at a time, so each holds later ones to its session. */
+  /** Wake-ups of other runs that aren't finished, each with its run where that is this project's: a session gets one at a time, so each holds later ones to its session. */
   earlierWakes: Array<TeamWake & { of: Pick<TeamRun, "goal" | "startedAt"> | null }>;
   /** Events that no waiting wake-up stands for yet, and the session each is for: null while the run has no leader. */
   unsent: TeamWakesAnswer["unsent"];

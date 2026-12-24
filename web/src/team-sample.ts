@@ -437,6 +437,7 @@ function base(): TeamPageData {
     run: run(),
     runScope: { workstream: null },
     planBlocked: null,
+    planless: [],
     planStalled: null,
     leader: LEADS,
     leaders: [LEADS],
@@ -534,7 +535,22 @@ function inState(state: SampleState): TeamPageData {
         unsent: [{ recipient: null, cause: { reason: "task-blocked", subject: "claim-upload", task: "t-upload", at: min(-16) } }],
       };
     case "leader-closed":
-      return { ...data, sessions: data.sessions.map((s) => (s.session === LEADER ? { ...s, open: false, working: false } : s)) };
+      return {
+        ...data,
+        sessions: data.sessions.map((s) => (s.session === LEADER ? { ...s, open: false, working: false } : s)),
+        // What it would be told of waits for it.
+        wakes: [
+          {
+            ...data.wakes![1],
+            id: "wake-leader",
+            recipient: LEADER,
+            causes: [{ reason: "task-blocked", subject: "claim-upload", task: "t-upload", at: min(-16) }],
+            hold: "closed",
+            createdAt: min(-16),
+          },
+          ...data.wakes!,
+        ],
+      };
     case "reappoint":
       return { ...data, leader: { ...LEADS, lacks: ["oversee", "propose"], leads: false }, leaders: [] };
     case "subscription-only":

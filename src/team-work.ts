@@ -2204,7 +2204,7 @@ export class TeamWork {
       const owed = running ? this.host.owes(run, row.task) : [];
       const stopped = (...reasons: Array<Owed["reason"]>) =>
         owed.find((o) => reasons.includes(o.reason) && o.stop && o.stop.how !== "later")?.stop?.why ?? null;
-      const [stop, worker] = [stopped("review-ready"), stopped("work-open", "changes-requested")];
+      const [stop, worker, taker] = [stopped("review-ready"), stopped("work-open", "changes-requested"), stopped("task-offered")];
       const unmet = task.dependencies.some((d) => this.host.task(d)?.status !== "done");
       // Its part of the project was suspended, or can't be verified: no call about it is let through, whoever makes it.
       const adrift = running && !!t && task.status === "open" && !this.host.covers(row.task);
@@ -2231,6 +2231,8 @@ export class TeamWork {
         const stall = openStalls(this.db, { task: row.task }).find((s) => stallStands(this.host.owes, s));
         if (stall) return { id: stall.held === null ? null : `held:${Number(stall.held)}`, reason: "stalled", at: Number(stall.at), last: stall.reason };
         if (worker) return now("worker-cannot-report", Number(claim?.acquired_at), worker);
+        // Its offer waits for a session that couldn't accept it, so nobody asks it to. One past its time ends by itself.
+        if (offer && taker && taker !== "no-offer") return now("worker-cannot-claim", Number(offer.created_at), taker);
         // Its worker waits for somebody else, and nobody but the owner will act now. `last` is why. While a proposal
         // of it waits for a review that isn't against it, that goes on.
         const blocker = owed.some((o) => o.reason === "review-ready") ? null : blockerOf(this.db, t);

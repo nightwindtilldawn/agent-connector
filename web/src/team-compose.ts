@@ -399,11 +399,12 @@ export function composeTeam(answers: TeamAnswers, context: TeamContext, now = Da
     now: [...(leader && open ? [leader.session] : []), ...tasks.flatMap((t) => [t.agent, t.reviewer, t.holder].filter((s): s is string => !!s))],
     earlier: [],
   };
-  // An uncertain wake-up of another run holds later ones to its session, whichever run they are for: it is the owner's
-  // until they dismiss it or that session reads its tasks (docs/adr/0007-team-coordination-loop.md, "Sent at most once").
+  // A wake-up of another run that isn't finished holds later ones to its session, whichever run they are for. An uncertain
+  // one is the owner's until they dismiss it or that session reads its tasks (docs/adr/0007-team-coordination-loop.md,
+  // "Sent at most once").
   const elsewhere = new Map([...(answers.wakes?.wakes ?? []), ...answers.projectWakes].filter((w) => w.run !== run?.id).map((w) => [w.id, w]));
   const earlierWakes = [...elsewhere.values()]
-    .filter((w) => w.state === "uncertain" && w.settledAt === null)
+    .filter((w) => w.settledAt === null)
     .map((w) => ({ ...w, of: answers.runs.runs.find((r) => r.id === w.run) ?? null }));
   for (const w of earlierWakes) named.add(w.recipient);
   const asking = new Set([...inRun, ...wereIn]);
@@ -444,6 +445,7 @@ export function composeTeam(answers: TeamAnswers, context: TeamContext, now = Da
     planBlocked: (open && run.planBlocked) || null,
     planStalled: (open && run.planStalled) || null,
     leader,
+    planless: answers.runs.planless ?? [],
     leaders: leading.filter((l) => l.leads).sort((a, b) => Number(a.scope !== null) - Number(b.scope !== null)),
     roles: { lead: role(LEAD), review: role(REVIEW) },
     candidates: answers.candidates?.map((c) => c.session) ?? null,

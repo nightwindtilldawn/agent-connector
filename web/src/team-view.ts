@@ -124,8 +124,25 @@ export function leaderMode(leader: Pick<TeamLeader, "offers">): string {
 /** What each Team action lets a leader do, for a leader that lacks it. */
 const LEADER_CAN: Record<string, string> = { propose: "propose a plan", oversee: "see its team's work", offer: "offer a task" };
 
+/** Whether no plan ever comes from a session, since its agent's client isn't given the tool that proposes one. */
+const planless = (data: TeamPageData, session: string): boolean => data.planless.includes(agentOf(session));
+/** The same in a sentence, for a session chosen to lead. */
+const planlessAs = (data: TeamPageData, session: string): string => {
+  const name = [...data.sessions, ...data.others].find((s) => agentOf(s.session) === agentOf(session))?.agentName ?? agentOf(session);
+  return `${name} sessions aren't given the tool that proposes a plan, so none of them can lead a run that needs one.`;
+};
+/** Whether who leads next has to propose a plan: always, unless the open run has an approved one. */
+const planAhead = (data: TeamPageData): boolean => !runOpen(data) || !data.plans.some((p) => p.state === "approved");
+
+/** The wake-up that waits for the leader and that only the owner may be able to let go, or undefined. */
+const heldForLeader = (data: TeamPageData): TeamWake | undefined =>
+  runOpen(data)
+    ? data.wakes?.find((w) => w.recipient === data.leader?.session && w.state === "waiting" && w.hold !== null && YOURS_TO_LIFT.has(w.hold))
+    : undefined;
+
 export interface LeaderState {
-  state: "none" | "closed" | "reappoint" | "ready";
+  /** `planless`: its client isn't given the tool that proposes a plan. `held`: a wake-up to it waits for something that may be the owner's to put right. */
+  state: "none" | "closed" | "reappoint" | "planless" | "held" | "ready";
   tone: Tone;
   label: string;
   /** What to do about it; null when the leader is ready. */
@@ -148,6 +165,8 @@ export function leaderState(data: TeamPageData): LeaderState {
               ? "This run lost its leader. Its tasks stay as they are, and nobody can propose a plan until you choose who leads it."
               : "Choose a session to lead. A run needs one.",
     };
+  if (planless(data, leader.session) && planAhead(data))
+    return { state: "planless", tone: "warning", label: "Can't plan", note: `${planlessAs(data, leader.session)} Choose another leader.` };
   if (leader.lacks.length)
     return {
       state: "reappoint",
@@ -162,6 +181,14 @@ export function leaderState(data: TeamPageData): LeaderState {
       tone: "warning",
       label: session?.open === false ? "Leader closed" : "Leader not listed",
       note: "Agent Connector doesn't open a closed session. Open it in its agent, or choose another leader.",
+    };
+  const held = heldForLeader(data);
+  if (held)
+    return {
+      state: "held",
+      tone: "warning",
+      label: held.hold === "not-ready" ? "Tools not loaded" : "Not woken",
+      note: `A wake-up ${wakeFor(held)} waits. ${heldAs(data, held)}.${held.hold === "not-ready" ? ` ${LOAD_TOOLS}` : ""}`,
     };
   return { state: "ready", tone: "success", label: session.working ? "Working" : "Ready", note: null };
 }
@@ -188,14 +215,17 @@ export const partName = (data: Pick<TeamPageData, "workstreams">, workstream: st
  * What choosing a session to lead sends, or null when it already leads. A session whose designation may already lead
  * is given the open run; any other is designated with the role that leads, naming the run, so the engine makes both
  * changes or neither. A run led for one workstream takes only a leader designated for that workstream, whether it has
- * a leader now or not: the engine says which part a run is led for, and without its word nobody is appointed.
+ * a leader now or not: the engine says which part a run is led for, and without its word nobody is appointed. A session
+ * that could never propose the plan a run needs isn't chosen either: the engine refuses it.
  */
 export function leaderChange(data: TeamPageData, session: string): { label: string; action: TeamAction } | { label: null; why: string } | null {
   const run = runOpen(data) ? data.run : null;
   const scope = data.runScope?.workstream ?? null;
   const able = data.leaders.filter((l) => l.session === session && !l.lacks.length);
+  const unable = planless(data, session) && planAhead(data) ? { label: null, why: `${planlessAs(data, session)} Choose another session.` } : null;
   if (run) {
     if (data.leader?.session === session && !data.leader.lacks.length) return null;
+    if (unable) return unable;
     if (!data.runScope)
       return {
         label: null,
@@ -209,6 +239,7 @@ export function leaderChange(data: TeamPageData, session: string): { label: stri
         why: `This run is led for ${partName(data, scope)} only. Give the session its role for that workstream first, in the workstream's details.`,
       };
   } else if (able.some((l) => l.scope === null)) return null;
+  if (unable) return unable;
   if (!data.roles.lead) return { label: null, why: "This engine offers no role that leads a team run here." };
   return {
     label: data.leader?.session === session ? `Appoint again as ${data.roles.lead.label}` : "Make leader",
@@ -216,11 +247,13 @@ export function leaderChange(data: TeamPageData, session: string): { label: stri
   };
 }
 
-/** The designations a new run can be led by, and why none can when that is so. */
-export function startLeaders(data: TeamPageData): { leaders: TeamLeader[]; why: string | null } {
-  const leaders = data.leaders.filter((l) => !l.lacks.length);
-  if (data.mode === "off") return { leaders, why: "Agent claims are Off in this project. Set them to Ask or Allow in Project details first." };
-  return { leaders, why: leaders.length ? null : "A run needs a leader. Choose one under Leader first." };
+/** The designations a new run can be led by, and why none can when that is so. `without`: why some leader isn't among them. */
+export function startLeaders(data: TeamPageData): { leaders: TeamLeader[]; why: string | null; without: string | null } {
+  const granted = data.leaders.filter((l) => !l.lacks.length);
+  const leaders = granted.filter((l) => !planless(data, l.session));
+  const without = [...new Set(granted.filter((l) => planless(data, l.session)).map((l) => planlessAs(data, l.session)))].join(" ") || null;
+  if (data.mode === "off") return { leaders, why: "Agent claims are Off in this project. Set them to Ask or Allow in Project details first.", without };
+  return { leaders, why: leaders.length ? null : `A run needs a leader. Choose ${without ? "another" : "one"} under Leader first.`, without };
 }
 
 /** The agent a session is one of: the engine sends to it, and asks billing about it, by this part of its key. */
@@ -603,6 +636,13 @@ function cannotReport(who: string, why: string | null): string {
   return `${who} can't propose this work as done now. End its claim, then offer the task again or name another session.`;
 }
 
+/** Why the session a task is offered to can't accept it, by the engine's code for it. */
+function cannotClaim(who: string, why: string | null): string {
+  return why === "no-tool"
+    ? `It was offered to ${who}, which isn't given the tool to claim it with. In this task, name a session of another agent to do it.`
+    : `It was offered to ${who}, which can't claim it now. In this task, name another session to do it.`;
+}
+
 /** The state of a task whose part of the project can't be used now. */
 const UNAVAILABLE = "Its workstream is unavailable";
 /** Whether a task's part was suspended while a session holds it: its claim is ended before it can be delegated again. */
@@ -709,6 +749,8 @@ export function stoppedAs(data: RunData, task: TeamTask): Stopped | null {
   if (SAID_ELSEWHERE.has(listed.reason)) return null;
   if (listed.reason === "worker-cannot-report")
     return { label: "Can't hand in its work", says: cannotReport(sessionName(data, task.holder), listed.last), settles: ["end-claim"], talk: null };
+  if (listed.reason === "worker-cannot-claim")
+    return { label: "Can't be taken", says: cannotClaim(sessionName(data, workOf(data, task)?.offer?.to ?? task.agent), listed.last), settles: [], talk: null };
   if (listed.reason !== "stalled") return { ...listedAs(listed.reason), settles: NOT_BY_OFFERING.has(listed.reason) ? [] : ["offer-again"], talk: null };
   const by = STALLED[listed.last ?? ""];
   if (by) return { label: by.label, says: by.says, settles: by.settles, talk: by.reviews ? task.reviewer : (task.holder ?? task.agent) };
@@ -806,7 +848,7 @@ const CLEARS: Record<Exclude<NeedsOwnerReason, "unassignable">, string> = {
 function leftBy(data: TeamPageData, task: TeamTask, marks: readonly NeedsOwnerReason[], cleared: NeedsOwnerReason): string {
   const left = marks.filter((r) => r !== cleared);
   if (left.includes("disagreement")) return "it still waits for you, because two reviews in a row asked for changes.";
-  if (cleared === "late-change" && task.column === "done") return "the task stays done.";
+  if (cleared === "late-change" && (task.column === "done" || task.column === "cancelled")) return `the task stays ${task.column}.`;
   if (!runOpen(data)) return "its run has ended, so you confirm its work in Plan.";
   const kept = left.flatMap((r) => KEEPS[r] ?? []);
   if (kept.length) return `you will still confirm it, because ${list(kept)}.`;
@@ -1060,6 +1102,33 @@ export const WAKE_HOLD: Record<WakeHold, string> = {
 export const wakeHold = (hold: string): string => (WAKE_HOLD as Record<string, string>)[hold] ?? "Waits, for a reason this page has no words for";
 /** Holds the owner may have to lift: `not-permitted` may pass by itself too. The others do, or are the owner's own pause or limit. */
 const YOURS_TO_LIFT = new Set<string>(["closed", "not-ready", "billing", "not-permitted"]);
+/** How long a wake-up that can't be sent, for a reason that may pass by itself, waits before the owner is asked to look: as long as an offer that can't be made does. */
+const LOOK_AFTER_MS = 10 * 60_000;
+/** Whether a wake-up waits for something only the owner puts an end to, or has for long. Billing and messaging that is off have words of their own. */
+const forOwner = (data: TeamPageData, w: TeamWake): boolean =>
+  w.state === "waiting" &&
+  (w.hold === "closed" || w.hold === "not-ready" || (w.hold === "not-permitted" && !messagingOff(data) && data.at - w.createdAt >= LOOK_AFTER_MS));
+const LOAD_TOOLS = "Start that session again in its agent, so that its client loads them.";
+
+/** Why a wake-up waits for the owner to do something about its session, with what else would let the run go on. */
+export function heldFor(data: TeamPageData, w: TeamWake): { title: string; badge: string; says: string } {
+  const who = sessionName(data, w.recipient);
+  const other = w.recipient === data.leader?.session ? "choose another leader" : "name another session in its task";
+  const waits = `A wake-up ${wakeFor(w)} waits for it.`;
+  if (w.hold === "not-permitted")
+    return {
+      title: "A session can't be woken",
+      badge: "Not woken",
+      says: `${who} hasn't been sent a wake-up ${wakeFor(w)} for some time.${NOT_NOW} Look at that session in its agent, or ${other}.`,
+    };
+  return w.hold === "not-ready"
+    ? { title: "A session hasn't loaded the task tools", badge: "Not ready", says: `${who} is open without them. ${waits} ${LOAD_TOOLS} Or ${other}.` }
+    : {
+        title: "A session is closed",
+        badge: "Closed",
+        says: `${who} is closed. ${waits} Agent Connector doesn't open a closed session: open it in its agent, or ${other}.`,
+      };
+}
 
 /** Why a wake-up waits: with the session whose turn holds it, where the engine names one. */
 function heldAs(data: TeamPageData, w: TeamWake): string {
@@ -1094,7 +1163,8 @@ export interface WakeLine {
 
 /**
  * The run's wake-ups for its status, so nothing waits unseen: each that waits with why, each that was sent and isn't
- * answered, and each event no wake-up stands for yet. A settled one says nothing. An uncertain one is under Needs you.
+ * answered, each of another run that isn't finished, and each event no wake-up stands for yet. A settled one says
+ * nothing. An uncertain one is under Needs you.
  */
 export function wakeRows(data: TeamPageData): WakeLine[] {
   const out: WakeLine[] = [];
@@ -1115,6 +1185,15 @@ export function wakeRows(data: TeamPageData): WakeLine[] {
     else if (w.state === "unanswered" && wakes.find((x) => x.recipient === w.recipient) === w)
       line(w, "Not answered", "warning", " Its session didn't read its tasks in time, or ended its turn without. This one isn't sent again.");
   }
+  // One of another run that isn't finished keeps this run's from the same session, so it is said here with whose it is.
+  for (const w of data.earlierWakes)
+    if (w.state !== "uncertain")
+      line(
+        w,
+        w.state === "waiting" ? heldAs(data, w) : "Sent, not read yet",
+        "info",
+        ` ${w.of ? fromRun(w.of) : "It was for another run"}. Later wake-ups to this session wait until it reads its tasks, or this one goes unanswered too long.`,
+      );
   // Events for one session are one wake-up once it goes, so they are one line here.
   const unsent = new Map<string | null, WakeCause[]>();
   for (const u of data.unsent) unsent.set(u.recipient, [...(unsent.get(u.recipient) ?? []), u.cause]);
@@ -1134,12 +1213,14 @@ export type Need =
   | { kind: "leading"; id: "leading"; workstream: null }
   /** Agent messaging is off, so no wake-up of the run is sent. */
   | { kind: "messaging"; id: "messaging"; workstream: null }
-  /** A run whose leader can't be asked for a plan, because the owner hid the workstream it is for. */
+  /** A run whose leader can't be asked for a plan, because the owner hid the workstream it is for, or its part can't be verified. */
   | { kind: "hidden"; id: "hidden"; workstream: Filter }
   /** The leader was asked for a plan twice and wrote none. */
   | { kind: "plan-stalled"; id: "plan-stalled"; workstream: null; session: string }
   | { kind: "plan"; id: string; workstream: Filter; plan: string }
   | { kind: "permission"; id: string; workstream: Filter; permission: string }
+  /** A wake-up waits for a session that the owner has to open, start again or look at: what it has to do stands still until then. */
+  | { kind: "session"; id: string; workstream: Filter; wake: string }
   /** Sessions that wait on each other: none of them can go on. */
   | { kind: "loop"; id: string; workstream: Filter; loop: string }
   | { kind: "wake"; id: string; workstream: Filter; wake: string }
@@ -1211,15 +1292,15 @@ function streamHeldBy(data: TeamPageData, session: string): Filter {
 
 /**
  * Everything that waits for the owner, in the order to deal with it: who leads, the plan (nothing is created before it),
- * permissions, blockers and loops (a session is stopped), then what stops a task, then uncertain wake-ups, and last what
+ * permissions, sessions to open, blockers and loops (a session is stopped), then what stops a task, then uncertain wake-ups, and last what
  * waits in the project's earlier runs. With a filter, only what belongs to that workstream.
  */
 export function needs(data: TeamPageData, filter: Filter): Need[] {
   const out: Need[] = [];
   const streamOf = (id: string | null) => data.tasks.find((t) => t.id === id)?.workstream ?? null;
   const live = runOpen(data);
-  // A leader from before Team can't propose: the same card appoints it again, with the engine's words for why.
-  const old = data.planBlocked?.code === "run-leader-role";
+  // A leader from before Team can't propose, nor can one whose client lacks the tool: the card about who leads says so, in the engine's words.
+  const old = data.planBlocked?.code === "run-leader-role" || data.planBlocked?.code === "run-leader-tool";
   if (live && (!data.leader || data.leader.lacks.length || old)) out.push({ kind: "leading", id: "leading", workstream: null });
   if (live && messagingOff(data)) out.push({ kind: "messaging", id: "messaging", workstream: null });
   if (live && data.planBlocked && !old) out.push({ kind: "hidden", id: "hidden", workstream: data.runScope?.workstream ?? null });
@@ -1227,6 +1308,10 @@ export function needs(data: TeamPageData, filter: Filter): Need[] {
     out.push({ kind: "plan-stalled", id: "plan-stalled", workstream: null, session: data.planStalled.session });
   if (live && data.card) out.push({ kind: "plan", id: `plan:${data.card.plan.id}`, workstream: planStream(data.card.plan), plan: data.card.plan.id });
   for (const p of data.permissions) out.push({ kind: "permission", id: `permission:${p.id}`, workstream: streamHeldBy(data, p.session), permission: p.id });
+  if (live)
+    for (const w of data.wakes ?? [])
+      if (forOwner(data, w))
+        out.push({ kind: "session", id: `session:${w.recipient}`, workstream: streamOf(w.causes.find((c) => c.task)?.task ?? null), wake: w.id });
   const add = (of: RunData & Pick<TeamPageData, "tasks">, kinds: readonly TaskNeed[], earlier?: string) => {
     for (const t of of.tasks)
       for (const kind of taskNeeds(of, t))
@@ -1238,10 +1323,13 @@ export function needs(data: TeamPageData, filter: Filter): Need[] {
   for (const w of data.wakes ?? [])
     if (w.state === "uncertain" && w.settledAt === null)
       out.push({ kind: "wake", id: `wake:${w.id}`, workstream: streamOf(w.causes.find((c) => c.task)?.task ?? null), wake: w.id });
-  for (const w of data.earlierWakes) out.push({ kind: "wake", id: `wake:${w.id}`, workstream: null, wake: w.id });
+  for (const w of data.earlierWakes) if (w.state === "uncertain") out.push({ kind: "wake", id: `wake:${w.id}`, workstream: null, wake: w.id });
   for (const e of data.earlier) for (const kinds of [FIRST, ...THEN]) add(ofEarlier(data, e), kinds, e.run.id);
   return filter === null ? out : out.filter((n) => n.workstream === filter);
 }
+
+/** The sessions of a loop that are listed, each once: in the conversation of any of them the owner can let it go on. */
+export const loopSessions = (loop: TeamLoop): string[] => [...new Set(loop.steps.flatMap((s) => s.session ?? []))];
 
 /** A loop as sentences, one per session: who waits, on which task. A loop listed in part says so. */
 export function loopLines(data: TeamPageData, loop: TeamLoop): string[] {

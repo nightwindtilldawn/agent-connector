@@ -86,6 +86,10 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
     agentChanged: (change) => workClaims.agentChanged(change),
     acted: () => workClaims.runActed(),
     approved: (task) => workClaims.taskApproved(task),
+    // A leader whose client isn't given propose_plan could never plan: it isn't given a run that needs one.
+    offered: (agent, tool) => offered(agent, tool),
+    agents: () => [...new Set([...agents, ...integrations.all()].map((a) => a.id))],
+    planRefused: (run) => workClaims.planRefused(run),
     onChange: () => engine.emit("change"),
   });
   // One store of folder snapshots for the turns' own measurements and for Team's looks before and after them.

@@ -712,6 +712,7 @@ export function startServer({
             const project = url.searchParams.get("project");
             return json(res, 200, {
               pausedAll: teamRuns.pausedAll(),
+              planless: teamRuns.planlessAgents(),
               // `work`: where each task stands with the engine, why the owner is shown it, and what they can do.
               runs: teamRuns.list(project).map((run) => ({
                 ...run,

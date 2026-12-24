@@ -26,6 +26,22 @@ import { ClaimError } from "../src/working-errors.ts";
 import { roleTemplates } from "../src/working-roles.ts";
 import { WorkingState } from "../src/working-state.ts";
 import { Workstreams } from "../src/workstreams.ts";
+import { composeTeam } from "../web/src/team-compose.ts";
+import type { TeamPageData, TeamTask } from "../web/src/team-contract.ts";
+import {
+  asideAs,
+  blockedAs,
+  changedText,
+  heldFor,
+  type Need,
+  needs,
+  needsOwner as markSays,
+  stoppedAs,
+  taskActs,
+  waitsAs,
+  wakeRows,
+  whyYours,
+} from "../web/src/team-view.ts";
 import { activityOf } from "../web/src/workspace.ts";
 
 const root = mkdtempSync(join(tmpdir(), "ac-team-work-"));
@@ -3572,6 +3588,11 @@ const UNNAMED: Array<{ act: string; when: (v: TeamTaskView) => boolean; why: str
     when: (v) => v.proposal?.state !== "pending" || v.approvedRevision !== v.revision,
     why: "No review waits for the role. It can be given in the project's settings at any time.",
   },
+  {
+    act: "give-role",
+    when: (v) => v.listed?.reason === "reviewer-cannot-review" && v.listed.last === "no-tool",
+    why: "The role alone wouldn't let it review: its client isn't given the tool.",
+  },
   ...["approve-task", "decline", "end-claim", "delegate-task", "name-worker", "release", "name-reviewer"].map((act) => ({
     act,
     when: setAside,
@@ -3668,6 +3689,107 @@ async function waitsFor(s: ReturnType<typeof setup>, run: string, v: TeamTaskVie
     return (read.status === "done" || read.needsOwner.length || read.listed) && (await shown(25 * HOUR)) ? "wait: a log" : null;
   }
   return null;
+}
+
+/**
+ * The owner's page of a run as it stands, put together by the page itself from the engine's answers. Nothing wakes
+ * anybody here: for each session the run asks for something, the wake-up is what the engine would have, held where the
+ * session's agent doesn't list it (TeamWakes.client).
+ */
+function pageOf(s: ReturnType<typeof setup>, run: string): TeamPageData {
+  const closed = (session: string) => s.listing.has(session) && !(s.listing.get(session) as { workspace?: string } | null)?.workspace;
+  const asked = s.claims.owes(run).filter((o) => o.stop === null);
+  const wakes = [...new Set(asked.map((o) => o.session))].map((session) => ({
+    id: `wake:${session}`,
+    run,
+    recipient: session,
+    causes: asked.filter((o) => o.session === session).map((o) => ({ reason: o.reason, subject: o.subject, task: o.task, at: 0 })),
+    state: "waiting" as const,
+    hold: closed(session) ? ("closed" as const) : null,
+    heldBy: null,
+    messageId: null,
+    createdAt: 0,
+    sentAt: null,
+    settledAt: null,
+  }));
+  return composeTeam(
+    {
+      runs: {
+        pausedAll: s.runs.pausedAll(),
+        runs: s.runs.list(s.P).map((r) => ({
+          ...r,
+          ...s.runs.record(r.id),
+          tasks: s.runs.tasks(r.id),
+          work: s.claims.runTasks(r.id),
+          leaderLacks: s.runs.leaderLacks(r.id),
+          planBlocked: s.runs.planBlocked(r.id),
+          planStalled: s.claims.planStalled(r.id),
+        })),
+      },
+      plans: null,
+      workstreams: s.plans.workstreams(s.P),
+      wakes: { wakes, unsent: [], billing: [] },
+      projectWakes: [],
+      messaging: true,
+      candidates: [],
+      updates: null,
+      unlisted: [],
+      talks: {},
+    },
+    {
+      project: s.P,
+      board: s.claims.board(true),
+      sessions: [LEAD, W1, W2, REV, REV2, OUT].map((key) => ({
+        key,
+        agent: key.split(":")[0],
+        title: key.split(":")[1],
+        state: closed(key) ? ("closed" as const) : ("idle" as const),
+        working: false,
+      })),
+      placed: new Map(s.streams.snapshot().tasks.map((t) => [t.task, t.workstream])),
+      requests: [],
+      agentName: (id) => id,
+    },
+  );
+}
+
+/** What the owner does about something, as the page's sentences name it. */
+const TO_DO = /\b(accept|answer|approve|ask|confirm|decline|delegate|drop|end|make|name|offer|open|put|reopen|restore|set|settle|stop)\b/i;
+/** What a card says of its reason, by the functions the card itself is drawn with. */
+const cardSays = (data: TeamPageData, t: TeamTask, need: Need): string => {
+  if (need.kind === "session") return heldFor(data, data.wakes!.find((w) => w.id === need.wake)!).says;
+  if (need.kind === "blocker") return blockedAs(data, t);
+  if (need.kind === "aside") return asideAs(data, t)?.says ?? "";
+  if (need.kind === "changed") return changedText(data, t);
+  if (need.kind === "stopped") return stoppedAs(data, t)?.says ?? "";
+  if (need.kind === "confirm") return whyYours(data, t).join(" ");
+  if (need.kind === "asks") return "A claim or an offer waits for your answer in Plan.";
+  return need.kind === "late" ? markSays("late-change") : markSays(need.kind);
+};
+
+/**
+ * How the page accounts for a task that keeps its run open, or null: it stands still, and the owner can't tell. A card
+ * under "Needs you" that says what to do or has the control for it, a wait whose end is stated, or a session that was
+ * just asked and is there.
+ */
+function accountedFor(s: ReturnType<typeof setup>, run: string, data: TeamPageData, id: string): string | null {
+  const t = data.tasks.find((x) => x.id === id)!;
+  assert.equal(t.settling, false, "the board and the run agree about it");
+  const cards = needs(data, null).filter((n) =>
+    n.kind === "session" ? data.wakes!.find((w) => w.id === n.wake)!.causes.some((c) => c.task === id) : "task" in n && n.task === id,
+  );
+  for (const card of cards) {
+    const says = cardSays(data, t, card);
+    assert.ok(says && !/undefined|no words for/.test(says), `${card.kind}: ${says}`);
+    if (!TO_DO.test(says) && !taskActs(data, t).length) return null;
+  }
+  if (cards.length) return `card: ${cards[0].kind}`;
+  const waits = waitsAs(data, t);
+  if (waits) return /\b(once|in a moment)\b/.test(waits) ? "wait" : null;
+  // Asked, or asked as soon as it has room or may write again: Run status has the wake-up, on its way.
+  const asked = s.claims.owes(run, id).find((o) => o.stop === null || o.stop.how === "later");
+  if (!asked) return null;
+  return asked.stop !== null || wakeRows(data).some((r) => r.id === `wake:${asked.session}` && r.value === "Goes out next") ? "session" : null;
 }
 
 test("an open run always has work an agent can do, something the owner is shown or a stated wait, whatever anyone did", async () => {
@@ -3835,6 +3957,12 @@ test("an open run always has work an agent can do, something the owner is shown 
       const onward = ["accept", "propose", "approve", "ask for changes", ...(seed > 80 && !outer ? ["clear one reason"] : [])];
       const name = next() < (seed > 80 && !outer ? 0.9 : 0.5) ? pick(onward) : pick(Object.keys(acts));
       await attempt(`${name} ${key}`, acts[name]);
+      // In some, an agent's client isn't given Team's tools for a while: a worker's, then the reviewers'.
+      if (seed % 6 === 0 && step % 4 === 3) {
+        const agent = (step % 8 === 3 ? (seed % 12 ? W2 : W1) : REV).split(":")[0];
+        done.push(`the tools of ${agent}`);
+        if (!s.without.delete(agent)) s.without.add(agent);
+      }
       // The housekeeping pass comes once a minute: what nobody acts on is found by then. The next ones find nothing
       // new, tell nobody again and take nothing back.
       const passed: string[] = [];
@@ -3855,6 +3983,7 @@ test("an open run always has work an agent can do, something the owner is shown 
         [...s.listing],
         [...s.unread],
         [...s.broken],
+        [...s.without],
         s.relation.now,
         [...s.trust],
         s.rows("SELECT id FROM work_designations WHERE state = 'live'"),
@@ -3868,6 +3997,7 @@ test("an open run always has work an agent can do, something the owner is shown 
       const open = views.filter((w) => !(w.status === "done" && w.applies && w.approvedRevision === w.revision));
       const at = `seed ${seed}: ${done.join(", ")}`;
       assert.ok(open.length, `${at}: every task is finished and the run is still open`);
+      const page = pageOf(s, run);
       for (const w of open) {
         // What the reviewer would be woken for is what its own list_tasks shows it to review, and nothing else.
         if (w.proposal?.state === "pending" && w.reviewer && w.approvedRevision === w.revision && w.applies && w.status === "open") {
@@ -3881,9 +4011,11 @@ test("an open run always has work an agent can do, something the owner is shown 
           const [{ cutoff }] = s.rows("SELECT review_cutoff AS cutoff FROM team_run_tasks WHERE task = ?", w.task);
           const answered = seq !== null && (cutoff === null || seq > cutoff);
           const owners = w.needsOwner.includes("disagreement") || w.needsOwner.includes("unassignable");
+          // Its tools are played here whether or not its client is given them: without them it isn't woken.
+          const toolless = s.without.has(w.reviewer.split(":")[0]);
           assert.equal(
             s.owes(run, w.task, "review-ready", w.reviewer),
-            !!shown && !answered && !owners,
+            !!shown && !answered && !owners && !toolless,
             `${at}: ${w.key}, ${JSON.stringify([shown ?? null, w.needsOwner])}`,
           );
         }
@@ -3959,6 +4091,13 @@ test("an open run always has work an agent can do, something the owner is shown 
         const who = await waitsFor(s, run, w);
         assert.ok(who, `${at}: nobody has ${w.key}: ${JSON.stringify({ ...w, rubric: undefined })}`);
         seen.add(who);
+        // And the owner's page says so, whichever of these it is.
+        const said = accountedFor(s, run, page, w.task);
+        assert.ok(
+          said,
+          `${at}: the page says of ${w.key} neither who goes on, nor what it waits for, nor what to do: ${JSON.stringify({ ...w, rubric: undefined })}`,
+        );
+        seen.add(`page: ${said}`);
         if (w.proposal?.confirmNeeds) seen.add(`confirm: ${w.proposal.confirmNeeds}`);
         if (w.listed) seen.add(`listed: ${w.listed.reason === "reviewer-cannot-review" ? w.listed.last : w.listed.reason}`);
       }
@@ -3985,9 +4124,15 @@ test("an open run always has work an agent can do, something the owner is shown 
     "listed: not-separate",
     "listed: separation-unknown",
     "listed: access-revoked",
+    "listed: worker-cannot-claim",
+    "listed: worker-cannot-report",
+    "listed: no-tool",
     "listed: dependency-cancelled",
     "confirm: evidence-full",
     "reserved: another reason cleared",
+    ...["session", "blocker", "aside", "changed", "stopped", "confirm", "unassignable", "disagreement"].map((kind) => `page: card: ${kind}`),
+    "page: wait",
+    "page: session",
   ])
     assert.ok(seen.has(kind), `the sequences reach: ${kind} (${[...seen].join("; ")})`);
   // An exception that never comes up is none.
@@ -4439,16 +4584,19 @@ test("a task whose part can't be verified but wasn't suspended isn't said to be 
   s.db.close();
 });
 
-test("AUDIT2 a task offered to a session whose agent isn't given claim_task any more is listed for the owner, as one it holds is", async () => {
-  // docs/team.md, "Would it be let through": `no` ... "an agent that isn't given the tool": "The session isn't asked. A task that is stuck by it is
-  // listed for the owner". ADR 0007: "If that leaves a task stuck, the owner is shown it with the reason."
-  // Such as when the owner turned that agent off, or an update took the tool from it, after the offer. Held, it is listed
-  // (worker-cannot-report); waiting for its review too (reviewer-cannot-review). Offered, it says nothing for a day.
+test("a task offered to a session that can't accept it is listed for the owner at once, and no more once it can", async () => {
+  // docs/team.md, "Would it be let through": `no`, such as "an agent that isn't given the tool": "A task that is stuck by it is listed for the owner".
   const s = setup();
   const { run, ids } = await s.begin([task("a")]);
-  assert.ok(s.pendingOffer(ids.a));
-  s.without.add(W1.split(":")[0]);
+  const offer = s.pendingOffer(ids.a);
+  const listed = () => {
+    const { listed: l, offer: o, waits } = s.view(run, ids.a);
+    return [l && [l.reason, l.last, l.id, l.at === offer.created_at], o?.state, waits];
+  };
+  assert.deepEqual(listed(), [null, "pending", null]);
+  s.without.add("alpha");
   for (let i = 0; i < 3; i++) {
+    assert.deepEqual(listed(), [["worker-cannot-claim", "no-tool", null, true], "pending", null]);
     s.claims.sweep();
     await s.claims.teamSettled();
   }
@@ -4457,11 +4605,16 @@ test("AUDIT2 a task offered to a session whose agent isn't given claim_task any 
     [["task-offered", { why: "no-tool", how: "no" }]],
     "nobody asks the session for it",
   );
-  const v = s.view(run, ids.a);
-  const { offer } = v;
-  assert.ok(
-    v.listed || v.waits || v.needsOwner.length,
-    JSON.stringify({ listed: v.listed, waits: v.waits, offer: offer?.state, hours: (Number(offer?.expiresAt) - s.clock()) / HOUR }),
-  );
+  // What settles it is what the owner is told they can do: another session is offered it.
+  assert.deepEqual(s.view(run, ids.a).can, ["name-worker", "release", "name-reviewer"]);
+  await s.pretend(async () => {
+    s.runs.setAgent(ids.a, W2);
+    await s.claims.teamSettled();
+    assert.deepEqual([s.view(run, ids.a).listed, s.pendingOffer(ids.a)?.session], [null, W2]);
+  });
+  // The tool is there again: its offer still stands, and it takes it.
+  s.without.clear();
+  assert.deepEqual(listed(), [null, "pending", null]);
+  await s.accept(W1, ids.a);
   s.db.close();
 });
