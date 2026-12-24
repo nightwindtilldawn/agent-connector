@@ -1,5 +1,8 @@
 # Antigravity Desktop owner replies
 
+New Antigravity sessions use the [Antigravity CLI connection](antigravity-cli.md). Desktop stays connected for its
+existing history. The live-reply work below is not being continued for everyday use.
+
 The normal Workbench can read Desktop history. All four billing modes still block live replies.
 A connected helper can supply presence and plan readings. It has no peer delivery, session creation,
 MCP identity, tools, Stop or Run Plan capability. No helper install or account change is needed for the tests.

@@ -211,6 +211,12 @@ from `summary.json`, open sessions from `active_sessions.json`). Grok Bot's bots
 conversations come from the app's own cache in `%APPDATA%\Grok Bot\sand-client-persistence`; their
 tokens are kept only on Cursor's servers, so Grok Bot sessions show none.
 
+## Antigravity CLI
+
+New Antigravity sessions run through `agy acp` and open from **Settings → Agents → Antigravity** after your own review:
+conversations, coding with a card for each edit and command, and collaboration with other agents. The billing row is
+`antigravity`. No live session has run yet. [Antigravity CLI sessions](docs/antigravity-cli.md) has the setup steps.
+
 ## Antigravity Desktop
 
 Antigravity Desktop conversations and their indexed user and assistant messages are read from
@@ -220,7 +226,7 @@ top bar. Statistics reads token usage from each conversation’s own file.
 
 Workbench replies and peer delivery are disabled. The [offline Desktop rehearsal](docs/antigravity-desktop.md)
 uses a disposable ledger and a scripted peer. Its `antigravity-desktop` billing row is separate from
-the experimental ACP route’s `antigravity` row. Neither authorizes a live Desktop conversation.
+the Antigravity CLI’s `antigravity` row. Neither authorizes a live Desktop conversation.
 
 ## DeepSeek Harness
 

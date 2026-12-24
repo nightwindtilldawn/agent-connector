@@ -18,6 +18,13 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Added
 
+- **Antigravity CLI sessions over ACP.** Conversations, coding and collaboration through `agy acp`, each reviewed on its
+  own and opened from **Settings → Agents → Antigravity**. Every edit and command is a card for one action. A message that
+  arrives during a turn waits in Connector and starts the next turn, so it never steers the running one. Antigravity
+  Desktop stays connected for its history. Checked offline only: see [Antigravity CLI sessions](docs/antigravity-cli.md)
+  for the live steps, which are the owner's (`experiments/antigravity-acp/agy-setup.mjs`).
+- Settings lists the reviewed releases of each installed client separately. The ACP pipe, messaging relay, process
+  launch, release review and the setup tools' review sitting are now shared between Grok Build and Antigravity CLI.
 - **Everyday Grok Build setup.** `experiments/grok-acp/grok-setup.mjs` prepares Grok Build sessions for the owner's own Windows account: a sign-in folder and workspace apart from the ordinary Grok CLI's, the private sign-in, the model list, and a review in which the owner types a decision for each session type. It selects no release, trusts nothing and changes no billing setting. Each operation is recorded with the offline check it rests on and the words "Live run not checked in this review"; the supervised exchange is cited as history only. Offline checks now press Stop during a coding turn, at a waiting edit and at a waiting peer reply. `test/grok-setup.test.ts` rehearses it with an invented sign-in. The client is named once by its full path, which is the path checked, measured and started; a start that fails still clears the command's temporary folder. A rehearsal keeps its own unfinished-import marker and cannot remove the owner's. See [after the first exchange](experiments/grok-acp/after-first-exchange.md#everyday-setup-on-the-owners-account).
 - A review helper for the first supervised Grok trial, `experiments/grok-acp/review-trial.mjs`, and the
   trial folder's start script as a template. The helper shows the sign-in's account without any token,

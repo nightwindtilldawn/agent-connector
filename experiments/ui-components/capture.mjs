@@ -135,6 +135,14 @@ const nativeReleases={
   status:()=>({...candidate,current:true,billingReady:false,...(selected==="sample"?{trialPrompt}:{mode:selected})}),
   async change(input){selected=input.id==="sample"||followups.has(input.id)?input.id:null;},
 };
+// A second installed client with its own list and nothing chosen, as an owner sees it after a review.
+const secondReleases={
+  view:()=>({provider:"Antigravity",catalog:"antigravity-releases.json",revision:"second-preview",selected:null,choices:["owner","coding","collaboration"].map((mode)=>
+    ({...candidate,id:"second-"+mode,mode,version:"1.5.30",model:"sample-model",qualified:mode!=="collaboration"}))}),
+  active:()=>undefined,
+  status:()=>undefined,
+  async change(){},
+};
 const inertCheck = () => ({ ready: Promise.resolve(), key: () => undefined, ended: () => false, async stop() {}, release() {} });
 const offline = new SessionLauncher(
   LOCAL_LAUNCH,
@@ -263,7 +271,7 @@ const server = startServer({
   requests: new Requests(),
   webDir: resolve(args.web),
   launchers: [launcher, offline, ownerPreview, durationPreview],
-  nativeReleases: [nativeReleases],
+  nativeReleases: [nativeReleases, secondReleases],
   // Two synthetic integrations, so Project Trusted has providers to show. Nothing connects as either.
   sessionMemory: new SessionMemory(db, () => engine.emit("change"), () => [
     { agent: "codex", name: "Codex", profile: "codex-preview", recipient: "Synthetic Codex thread and local client" },
