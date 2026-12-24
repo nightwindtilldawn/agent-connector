@@ -1,4 +1,5 @@
 // Reads small hand-made transcripts and checks what lands in the ledger.
+import "./empty-homes.ts";
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { appendFileSync, mkdirSync, mkdtempSync, writeFileSync, rmSync } from "node:fs";

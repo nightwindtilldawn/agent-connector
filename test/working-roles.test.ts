@@ -2,6 +2,7 @@
 // grants one session, in one project, a fixed set of working-state actions. The engine decides from the actions a
 // designation stored and the trust each action needs, never from a role's name or an agent's. A designation belongs
 // to its session and never transfers, ends for good, and changes nothing that increment 2 checks.
+import "./empty-homes.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createHash } from "node:crypto";

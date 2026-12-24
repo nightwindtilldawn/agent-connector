@@ -3,6 +3,7 @@
 // one Ready task, one session and the task's revision. It authorizes nothing: every claim still needs what a claim
 // needs. While it is pending, a claim on its task is created only for its session. A leader's offer passes
 // messaging's own contact rules, read from records, and sends nothing.
+import "./empty-homes.ts";
 import assert from "node:assert/strict";
 import { before, test } from "node:test";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";

@@ -1,6 +1,7 @@
 // Stage 7, milestone 1: identity, binding and grants, the journal, delivery
 // and restart recovery, framing, and the relay ↔ engine path. Everything runs
 // against fakes and temporary folders, never the user's agents.
+import "./empty-homes.ts";
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";

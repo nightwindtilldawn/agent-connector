@@ -1,3 +1,4 @@
+import "./empty-homes.ts";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync, readFileSync, renameSync, copyFileSync } from "node:fs";
 import { join } from "node:path";

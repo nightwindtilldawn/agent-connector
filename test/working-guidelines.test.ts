@@ -3,6 +3,7 @@
 // current text, and nothing the engine decides reads any of it. The last is shown two ways: the claiming and
 // task-record modules can't import the guidelines module, and one scenario of claims, requests, reports, proposals
 // and owner decisions comes out the same with guidelines absent, present, changed, or written to look like settings.
+import "./empty-homes.ts";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { test } from "node:test";

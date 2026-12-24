@@ -1,4 +1,5 @@
 // Shared Working State, first increment (docs/working-state.md): owner-curated task records and the read-only board.
+import "./empty-homes.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { mkdtempSync, rmSync } from "node:fs";

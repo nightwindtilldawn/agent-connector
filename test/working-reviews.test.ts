@@ -2,6 +2,7 @@
 // "M5"): reviews of completion proposals and the owner-after-review policy. A review advises the owner: these tests
 // hold that it closes nothing, that only the owner's confirmation completes a task, that a reviewer is separate from
 // every session that held the task, and that a verdict keeps the identity trust it was given with.
+import "./empty-homes.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { mkdtempSync, rmSync } from "node:fs";
