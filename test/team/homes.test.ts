@@ -14,7 +14,7 @@ import { HOMES, UNSET } from "./homes.ts";
 const MARK = "decoy-0000-4000-8000-000000000001";
 
 /** A folder with a home for each variable, each holding a session that is marked, and the process that runs the probe among them. */
-async function probe(what: "rehearsal" | "agents" | "loads", file = ""): Promise<any> {
+async function probe(what: "rehearsal" | "agents" | "loads", file = "", given: (decoy: string) => NodeJS.ProcessEnv = () => ({})): Promise<any> {
   const decoy = realpathSync.native(mkdtempSync(join(tmpdir(), "ac-team-decoy-")));
   try {
     const homes = Object.fromEntries(Object.entries(HOMES).map(([name, folder]) => [name, join(decoy, folder)]));
@@ -41,7 +41,7 @@ async function probe(what: "rehearsal" | "agents" | "loads", file = ""): Promise
       process.execPath,
       ["--test-name-pattern=^no test has this name$", join(import.meta.dirname, "homes-probe.ts"), what, file],
       {
-        env: { ...process.env, ...homes, TEAM_DECOY: decoy },
+        env: { ...process.env, ...homes, TEAM_DECOY: decoy, ...given(decoy) },
         timeout: 60_000,
       },
     );
@@ -71,14 +71,22 @@ test("a rehearsal reads nothing in the homes of this computer's agents, and show
     if (name.endsWith("Home")) assert.ok(String(place).startsWith(root + sep), `config.${name} is in the rehearsal's own folder`);
 });
 
+/** What a file loads as it starts, in order: its import and export-from statements, whatever lines they are on. Types alone load nothing. */
+function loadsOf(file: string): string[] {
+  let loads = known.get(file);
+  if (!loads) {
+    loads = [...readFileSync(file, "utf8").matchAll(/^(?:import|export)\b(?!\s+type\b)(?:[^;"'(]*?\bfrom)?\s*["']([^"']+)["']/gm)].map((m) => m[1]);
+    known.set(file, loads);
+  }
+  return loads;
+}
+const known = new Map<string, string[]>();
+
 test("every file here has the homes set before it loads anything else", () => {
   const files = readdirSync(import.meta.dirname).filter((f) => f.endsWith(".ts"));
   assert.ok(files.includes("demo.ts") && files.includes("wakes.test.ts"));
   for (const file of files) {
-    // What a file loads as it starts, in order: its import and export-from statements, whatever lines they are on.
-    const loads = [...readFileSync(join(import.meta.dirname, file), "utf8").matchAll(/^(?:import|export)\b(?:[^;"'(]*?\bfrom)?\s*["']([^"']+)["']/gm)].map(
-      (m) => m[1],
-    );
+    const loads = loadsOf(join(import.meta.dirname, file));
     // The homes themselves, and the probe, which first watches the file system: nothing of this repository before that.
     if (file === "homes.ts" || file === "homes-probe.ts")
       assert.deepEqual(
@@ -87,6 +95,82 @@ test("every file here has the homes set before it loads anything else", () => {
         file,
       );
     else assert.equal(loads[0], "./homes.ts", `${file} imports ./homes.ts first`);
+  }
+});
+
+const TESTS = join(import.meta.dirname, "..");
+const HOMES_FILE = join(import.meta.dirname, "homes.ts");
+const CONFIG_FILE = join(TESTS, "..", "src", "config.ts");
+
+// The test files that started a server before there were rehearsals. Nothing is added here: a new one imports the homes.
+const OLDER = [
+  "antigravity-desktop.test.ts",
+  "approvals.test.ts",
+  "engine-start-child.ts",
+  "grok-workbench-trial.test.ts",
+  "knowledge-claude-rollout-http.test.ts",
+  "muse-session.test.ts",
+  "native-releases-server.test.ts",
+  "native-session.test.ts",
+  "native-start-server.test.ts",
+  "operations-http.test.ts",
+  "ordinary-memory-mcp.test.ts",
+  "reply.test.ts",
+  "requests.test.ts",
+  "session-projects.test.ts",
+  "stage7-acceptance.test.ts",
+  "workbench-auth.test.ts",
+  "working-guidelines.test.ts",
+  "working-offers.test.ts",
+  "working-reviews.test.ts",
+  "working-roles.test.ts",
+  "working-state.test.ts",
+  "workstreams.test.ts",
+].map((f) => join(TESTS, f));
+
+/** Every file a file loads as it starts, itself last, in the order they are run: what a file imports runs before it does. */
+function runs(file: string, seen = new Set<string>(), order: string[] = []): string[] {
+  if (seen.has(file)) return order;
+  seen.add(file);
+  for (const load of loadsOf(file)) if (/^\..*\.tsx?$/.test(load)) runs(join(file, "..", load), seen, order);
+  order.push(file);
+  return order;
+}
+
+test("every test file that starts a server has the homes set first, and so does every file that loads one", () => {
+  const files = readdirSync(TESTS, { recursive: true, encoding: "utf8" })
+    .filter((f) => /\.tsx?$/.test(f))
+    .map((f) => join(TESTS, f));
+  const starts = files.filter((f) => /^(?!\s*(?:\/\/|\*)).*\bstartServer\(/m.test(readFileSync(f, "utf8")));
+  assert.deepEqual(
+    OLDER.filter((f) => !starts.includes(f)),
+    [],
+    "one that starts no server any more leaves the list",
+  );
+  const held = starts.filter((f) => !OLDER.includes(f));
+  assert.ok(held.length >= 10, `${held.length} files start a server`);
+  for (const file of held) {
+    const first = loadsOf(file)[0];
+    assert.ok(first?.startsWith(".") && join(file, "..", first) === HOMES_FILE, `${file} imports test/team/homes.ts first`);
+  }
+  // src/config.ts reads the homes once, as it is loaded. A file that loads one of those may load a part of src before it.
+  const late = files.filter((file) => {
+    const order = runs(file);
+    return order.some((f) => held.includes(f)) && order.includes(CONFIG_FILE) && order.indexOf(CONFIG_FILE) < order.indexOf(HOMES_FILE);
+  });
+  assert.deepEqual(late, [], "it loads src/config.ts before test/team/homes.ts: import that first");
+});
+
+test("homes a test made itself stay as it set them, and only those in the folder it named", async () => {
+  const elsewhere = realpathSync.native(mkdtempSync(join(tmpdir(), "ac-team-elsewhere-")));
+  try {
+    const { config, decoy } = await probe("loads", "homes.ts", (decoy) => ({ AC_TEST_HOMES: decoy, GROK_HOME: elsewhere }));
+    const { grokHome, ...homes } = Object.fromEntries(Object.entries(config as Record<string, string>).filter(([name]) => name.endsWith("Home")));
+    assert.ok(grokHome.includes("ac-team-homes-"), "one outside that folder is no test's own");
+    assert.ok(Object.keys(homes).length >= 3);
+    for (const [name, place] of Object.entries(homes)) assert.ok(place.startsWith(decoy + sep), `config.${name} is the test's own`);
+  } finally {
+    rmSync(elsewhere, { recursive: true, force: true });
   }
 });
 

@@ -2,6 +2,7 @@
 // raised again only after progress"; src/team-owed.ts), on the engine as it is composed. In each test a session gets a
 // turn only when Agent Connector itself delivers it a wake-up, but for the few turns a test begins by hand. For each
 // role, a session that only reads, one cut off at every step of its work, and one that does a step a turn.
+import "./team/homes.ts";
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { test } from "node:test";

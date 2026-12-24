@@ -37,12 +37,15 @@ const { values: args } = parseArgs({
 if (!args.out) throw Error("--out <folder> is required");
 mkdirSync(args.out, { recursive: true });
 
+const home = homedir(); // The owner's own, before the homes below are set: nothing shown may name it.
 const dir = mkdtempSync(join(tmpdir(), "ac-team-preview-"));
 for (const variable of ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "AGENT_CONNECTOR_DATA", "GROK_HOME", "DSH_HOME", "GROK_BOT_DIR", "ANTIGRAVITY_HOME"]) {
   process.env[variable] = join(dir, variable);
   mkdirSync(process.env[variable]);
 }
 process.env.AGENT_CONNECTOR_NO_CODEX_TRUST = "1";
+// These stay as they are set here. test/team/homes.ts, which the next import loads, gives every other home a folder too.
+process.env.AC_TEST_HOMES = dir;
 
 const { planTask, ROLE, teamWorld } = await import("../../test/team-page-world.ts");
 const { appBearer } = await import("../../app/engine.mjs");
@@ -399,7 +402,7 @@ try {
       ...process.env,
       TEAM_PREVIEW_PROFILE: join(dir, "profile"),
       TEAM_PREVIEW_OUT: resolve(args.out),
-      TEAM_PREVIEW_HOME: homedir(),
+      TEAM_PREVIEW_HOME: home,
       TEAM_PREVIEW_TEMP: dir,
       TEAM_PREVIEW_ONLY: args.only,
       TEAM_PREVIEW_AGAINST: args.against ? "1" : "",

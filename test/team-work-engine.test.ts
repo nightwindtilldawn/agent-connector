@@ -2,6 +2,7 @@
 // engine reads them, and files measured as it measures them. What each rule decides is in test/team-work.test.ts;
 // here it is that the parts are joined: an approval offers, a verdict has the logs read, a turn that ends is told to
 // the completion that waits for it, and the page is given what it shows and can do.
+import "./team/homes.ts";
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";

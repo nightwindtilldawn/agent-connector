@@ -1,5 +1,6 @@
 // Twelve servers in one process, one after the other, for engine-start.test.ts: a rehearsal that restarts its engine
 // does this. It says how many hooks they put on the process's exit, then exits.
+import "./team/homes.ts";
 import { once } from "node:events";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";

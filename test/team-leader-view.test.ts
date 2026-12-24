@@ -3,6 +3,7 @@
 // the view is given only to the session of the designation that leads a run that hasn't ended, only for that run's
 // tasks its designation covers, only while Team is on and the designation grants the action at the caller's trust,
 // and that every other agent's list_tasks stays exactly as it was.
+import "./team/homes.ts";
 import assert from "node:assert/strict";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";

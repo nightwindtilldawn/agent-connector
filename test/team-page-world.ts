@@ -4,6 +4,7 @@
 // (experiments/team-page/capture.mjs) use the same one, so what a picture shows is what the engine answered. No agent
 // runs: a session's part is played through the agent tools' own handlers, a wake-up is handed to a script here, and a
 // session's conversation is a transcript this file writes in a temporary folder.
+import "./team/homes.ts";
 import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { claude } from "../src/agents/claude.ts";

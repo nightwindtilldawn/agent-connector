@@ -3,6 +3,7 @@
 // guards, limits and the run's turn, that it is sent at most once, that it never opens or starts a session, that
 // each cause is checked by itself, that only what the recipient itself did renews a cause it was told of, that one
 // session at a time is given a turn in a folder, and that with no team run a pass writes nothing. Every delivery here is a test agent's: no session is ever started.
+import "./team/homes.ts";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

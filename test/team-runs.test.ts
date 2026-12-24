@@ -3,6 +3,7 @@
 // transaction that allows a delivery and given back only on a definite refusal, that both pauses survive a restart,
 // that the owner's own messages are never counted or held, and that with no run and nothing paused every delivery is
 // decided exactly as it was before.
+import "./team/homes.ts";
 import assert from "node:assert/strict";
 import { execSync } from "node:child_process";
 import {

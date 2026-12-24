@@ -1,6 +1,7 @@
 // The Team page against the engine's own routes (docs/team.md, "The Team page"): what the page reads, what it sends for
 // each thing the owner can press, and what it then shows. The page's modules (web/src/team-source.ts,
 // team-compose.ts, team-view.ts) run here as the page runs them, against a real server on a private in-memory ledger.
+import "./team/homes.ts";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";

@@ -3,6 +3,7 @@
 // every session that may not propose gets one identical refusal, that approval creates exactly what the owner was
 // shown in one transaction or nothing, that a second approval, an earlier revision and a stale plan change nothing,
 // and that nothing an agent can read shows a workstream the owner hid, a name conflict or another project.
+import "./team/homes.ts";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

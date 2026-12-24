@@ -264,7 +264,7 @@ test("a clean exit removes server.json only while this engine still owns it", as
 
 test("many servers in one process share one exit hook, and each one's server.json is removed on the way out", async () => {
   const dataDir = join(root, "many");
-  const child = engine(dataDir, 0, join("test", "engine-start-many-child.ts"));
+  const child = engine(dataDir, 0, join("test", "engine-start-many-child.ts"), { AC_TEST_HOMES: root });
   assert.equal(await child.exited, 0, child.output());
   assert.match(child.output(), /^hooks: 1$/m);
   assert.doesNotMatch(child.output(), /MaxListenersExceededWarning/);

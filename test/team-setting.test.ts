@@ -1,6 +1,7 @@
 // Team, milestone 0 (docs/adr/0007-team-coordination-loop.md, docs/team.md): the per-project team setting. It is off
 // unless the owner changes it, it is changed only by the owner's settings decision, and nothing acts on it yet: these
 // tests hold that a project set to ask is decided exactly as one left off.
+import "./team/homes.ts";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
