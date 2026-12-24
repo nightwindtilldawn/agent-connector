@@ -217,7 +217,8 @@ Each event a session should hear of is one cause: a reason, and the id of the re
 
 - **The module that owns an event raises its cause** by calling `arise(cause, recipient, run)` in the transaction that made the event possible. `arise` joins that transaction and only writes rows.
 - **A leader's cause names no session.** It belongs to whichever designation leads the run when the wake-up is sent. When the leader changes, storage moves the leader's own causes in the statement that makes the change, and no other session's cause is touched.
-- **One recipient, reason and record is one cause.** `arise` refuses a repeat, whatever any other session did. An event that can happen twice to one task needs its own record id each time.
+- **One recipient, reason and record is one cause.** `arise` refuses a repeat, whatever any other session did. An event that can happen twice to one task needs its own subject each time.
+- **A cause stands only for the event its subject names.** When the same happens again to the same record, the new event is another cause and the first is over, also while its wake-up waits for billing. So a reviewer replaced by another and named again is asked once for the last naming. The same holds for a worker or a leader named again, a plan declined again, another blocker on the same claim, and a task opened again and done again.
 - **Only what the recipient itself did renews a cause it was told of.** The owning module passes the id of that act to `arise` as `attempt`: the recipient's own refused attempt to take an offer, or its turn that ended with the work unfinished (see "Unfinished work"). Each act renews a cause once. Storage refuses any other renewal, with one exception: the owner's dismissal of the wake-up a cause went with.
 - **A cause that stopped standing before anyone was told of it** is dropped, and waits again if it arises again.
 - **Each cause is checked by itself before a send.** The owning module registers one predicate per reason in the `stands` registry. A cause that no longer stands is dropped and the rest are sent, together or, where one goes away after the turn was reserved, in the next wake-up (see "The last look"). A predicate that answers `null` says "not at this moment" or "can't be told": that cause keeps waiting and is asked about again. The wake-up is cancelled only when none remain. A reason with no predicate never sends.
@@ -227,14 +228,14 @@ Every reason is raised by the event itself (`src/team-work.ts`, and storage for 
 
 | Reason | Raised when | Subject | Stands while | Shown by an answer with |
 |---|---|---|---|---|
-| `plan-requested` | A run starts (migration 44). A plan was declined, or went stale because the leader changed, and none has replaced it. The owner showed the hidden workstream the run is led for | The run, `after:<plan>` or `shown:<workstream>:<time>` | The run has a leader, no plan proposed or approved, and its workstream isn't hidden | The caller's `run` with `mayPropose` |
+| `plan-requested` | A run starts (migration 44). A plan was declined, or went stale because the leader changed, and none has replaced it. The owner showed the hidden workstream the run is led for | The run, `after:<plan>` or `shown:<workstream>:<time>` | The run has a leader, no plan proposed or approved, its workstream isn't hidden, and no later request was raised | The caller's `run` with `mayPropose` |
 | `task-offered` | The engine offers a task to its worker. Room returned after that worker's own refused attempt | The offer | The offer is pending for that worker on a task at its approved revision | That offer on the task |
-| `review-ready` | A completion proposal is made on a task that names a reviewer. The owner names another reviewer while one waits | The proposal, or `<proposal>:<naming>` | The proposal is pending, that session is the named reviewer and its verdict since the naming isn't in | That proposal under `review` |
-| `changes-requested` | A counting verdict asks for changes, unless it is the second in a row | The review | The claim is live, and that is the verdict its waiting proposal is decided by: no later one, and no other reviewer named since | That verdict on the caller's own proposal |
-| `work-open` | A session's turn ended with a claim of its own unfinished | The claim | The claim is live for that session, not blocked, with no pending proposal, on a task at its approved revision that isn't marked `disagreement` or `unassignable` | That claim on the task |
-| `task-blocked` | A holder reports it is blocked | `<claim>:<note>` | That claim is live and still blocked | The task `overseen` with progress `blocked` |
-| `task-stalled` | A task is listed for the owner: its offer or claim ended, it can't be offered, nobody is on it, a change came after its completion, or a session left it undone turn after turn | `held:<event>` | It is still listed, or that session still has it to do | The task `overseen`, open, with no claim |
-| `task-done` | A task is confirmed done, by the owner or the rule, and the run goes on | `<task>:<revision>` | The task is still done and the run's, whatever was edited in it since | The task with status `done` |
+| `review-ready` | A completion proposal is made on a task that names a reviewer. The owner names another reviewer while one waits | The proposal, or `<proposal>:<naming>` | The proposal is pending, that session is the named reviewer by that very naming, and its verdict since isn't in | That proposal under `review` |
+| `changes-requested` | A counting verdict asks for changes, unless it is the second in a row. Somebody acted on what the worker was blocked on since | The review, or `<review>:<answer>` | The claim is live and doesn't wait on a blocker, and that is the verdict its waiting proposal is decided by: no later one, and no other reviewer named since | That verdict on the caller's own proposal |
+| `work-open` | A session's turn ended with a claim of its own unfinished. Somebody acted on what it was blocked on | The claim, or `<claim>:<answer>` | The claim is live for that session and doesn't wait on a blocker, with no pending proposal, on a task at its approved revision that isn't marked `disagreement` or `unassignable` | That claim on the task |
+| `task-blocked` | A holder reports a blocker it hasn't named before | `<claim>:<note>`, with the first note that named it | It is what that claim waits on now, and the leader's to act on ("A blocked worker" below) | The task `overseen` with progress `blocked` |
+| `task-stalled` | A task is listed for the owner: its offer or claim ended, it can't be offered, nobody is on it, a change came after its completion, or a session left it undone turn after turn | `held:<event>` | It is still listed by that event, or that session still has it to do | The task `overseen`, open, with no claim |
+| `task-done` | A task is confirmed done, by the owner or the rule, and the run goes on | `<task>:<revision>` | The task is the run's and has been done since that revision, whatever was edited in it since | The task with status `done` |
 | `plan-decided` | The owner approves or declines a plan | The plan | It is the run's newest revision | `run.plan` with that revision and decision |
 
 - A leader's cause also needs the run to have a leader. No cause is raised for a task that isn't at its approved revision, and after two change requests in a row only `task-done` is. A `task-blocked` or `task-stalled` raised before those waits, and is sent only if it still stands once the owner has answered.
@@ -248,8 +249,8 @@ Every reason is raised by the event itself (`src/team-work.ts`, and storage for 
 |---|---|---|---|
 | The run's leader | A plan, while the run needs one | `plan-requested` | `propose_plan` |
 | A worker | The plan's pending offer to it | `task-offered` | `claim_task` |
-| | A claim it holds, not blocked and with nothing proposed | `work-open` | `report_progress` |
-| | A proposal sent back by the verdict it is decided by | `changes-requested` | `report_progress` |
+| | A claim it holds with nothing proposed, unless it waits on a blocker | `work-open` | `report_progress` |
+| | A proposal sent back by the verdict it is decided by, unless it waits on a blocker | `changes-requested` | `report_progress` |
 | The named reviewer | A proposal waiting for its verdict, whether or not it has taken the review | `review-ready` | `review_task` |
 
 A task that isn't at its approved revision, or whose next step is the owner's, asks nothing of a session.
@@ -264,13 +265,33 @@ Each item says whether that call would be refused now, and why (`stop`). The ans
 
 A test makes generated histories of a run (`test/team-owes-histories.test.ts`) and holds this against the tools: at every handoff, and after every act, each call is made in full and taken back.
 
+### A blocked worker
+
+A worker that reported its claim blocked owes nothing on that task, whether or not changes were asked for, until somebody else acts. `src/team-blockers.ts` works this out from the ledger each time. What counts as acting:
+
+- its leader's message to it, or the owner's through the app, that was sent after the report and wasn't held, denied or failed;
+- a new revision of the task that the owner has approved;
+- the task named in `blockedOn` becoming done after the report;
+- the owner declining the claim's proposal.
+
+Then the worker is asked again, for that answer. A message starts a turn of its own, so the wake-up that follows one goes a minute later at the earliest, and only if the work is still to be done. A worker that reports `in_progress` or proposes its completion is no longer blocked. What the owner tells a session in its own client isn't in the ledger: the session goes on in that turn, and says so with a report.
+
+**The leader is told of a blocker once.** The same blocker reported again is no news, whatever its spacing, case or punctuation. The next one goes to the owner instead of the leader when:
+
+- the leader answered and the same blocker came back; or
+- the leader was already told of two different ones on this claim.
+
+From then on the leader's messages no longer count as an answer, until the task gets a new revision or the task a report named is done. So blocked reports, and answers that change nothing, use a small fixed number of turns, whatever words they are in. A test makes generated runs of them (`test/team-blockers-engine.test.ts`).
+
+The owner's list shows such a task as `worker-blocked`. It is also shown when the leader was told and ended its turn without an answer, unless the task waits for another task of the run that is still on its way.
+
 ### Unfinished work
 
 A session reads its tasks once and its causes are settled. If its turn then ends, or is cut off, with work left, nothing about the run says so again. `src/team-owed.ts` is the one rule for that. It runs soon after a turn of a session with a part in a run is recorded as ended, and at each housekeeping pass.
 
 When a session's turn has ended, however it ended, each item it owes is looked at:
 
-- **It worked on the run in that turn, or the item was never raised again before:** the item is raised once more. Work is what the list `PROGRESS` names: an offer accepted, a report that was let through, a proposal, a verdict that counts, and a plan. A refused call isn't work. Nor is taking a review, giving a claim back, or a verdict that is only advice.
+- **It worked on the run in that turn, or the item was never raised again before:** the item is raised once more. Work is an offer accepted, a report that was let through, a proposal, a verdict that counts, and a plan (`PROGRESS` and `reported`). A refused call isn't work. Nor is taking a review, giving a claim back, or a verdict that is only advice. A report of a blocker the worker has named before isn't either, nor anything else it reports on that claim in the same turn.
 - **Otherwise the engine stops.** The item is recorded in `team_stalls`. The task is listed for the owner as `stalled`, with the item's reason as `last`, and `task-stalled` is raised once for the leader. If the leader is the one that stalled, only the owner is told. A plan nobody wrote is `runs[].planStalled`.
 
 A stall ends when the session works on the run again, and then the item is raised again, or when the item is no longer the session's to do.
@@ -347,7 +368,11 @@ The holds are checked in this order, and the first that applies is recorded. The
 
 `folder-busy` keeps two sessions from writing in one folder at once: nobody could say which of them changed what, and the task would end up `unassessed`. Two folders are the same when the measurement of a turn's changes says so (`sameFolder`, `src/turn-changes.ts`).
 
-A session can move to another folder within its turn, and its changes are still measured in the folder the turn began in. So an open turn has both: the folder it began in, kept in `turn_records.folder` (migration 44), and the one its session is in now. Where it began isn't known for a turn that was open before that column was there, or that was read from an old log. Such a turn can't be told to be elsewhere, so it holds a wake-up in any folder. A session with no known folder at all holds none.
+A session can move to another folder within its turn, and its changes are still measured in the folder the turn began in. So an open turn has both: the folder it began in, kept in `turn_records.folder` (migration 44), and the one its session is in now.
+
+Where a session is now has two sources. Its log names a folder, and its client can have it in another one before the log says so (`folderNow`, `src/messaging/integration.ts`). Every look reads both, for the recipient, for sessions with an open turn and for those that were just woken. While the two differ, either one being busy holds the wake-up.
+
+Where it began isn't known for a turn that was open before that column was there, or that was read from an old log. Such a turn can't be told to be elsewhere, so it holds a wake-up in any folder. A session with no known folder at all holds none.
 
 The hold ends 30 minutes after it first was all that held the wake-up, and doesn't come back for it.
 
@@ -626,6 +651,7 @@ Whatever else keeps a run open is listed as well, with what settles it in `can`.
 | `task-edited` | The owner edited the task and hasn't approved it as it stands, also after it was done |
 | `task-cancelled`, `task-blocked`, `task-in_progress`, `task-moved` | The owner set the task aside or moved it out of the project |
 | `reviewer-cannot-review` | Its proposal waits for its named reviewer, which `review_task` would refuse. `listed.last` says why (next table) |
+| `worker-blocked` | Its worker waits for something and nobody but the owner will act on it ("A blocked worker" above). `listed.last` says why: `answered` (it is still blocked after its leader's answers), `unanswered` (its leader was told and ended its turn without one) or `no-leader` (the run has none, or the worker leads it). A message to the worker, a changed task or ending the claim settles it |
 | `worker-cannot-report` | Its session holds it and can't propose its completion, which `report_progress` would refuse. `listed.last` says why: `note-cap` (the claim has every note it may), `scope-unavailable` or `no-tool`. Ending the claim settles it |
 | `advisory-review` | Its reviewer's verdict doesn't count under the project's review trust |
 | `rule-cannot-complete` | It has an approved proposal that the rule can never complete as things stand. `listed.last` says why: `needs-report`, `criterion-not-met`, `reviewer-revoked`, `separation` or `evidence-full` |

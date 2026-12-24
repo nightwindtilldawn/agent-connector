@@ -72,6 +72,8 @@ export async function engine(opts: EngineOptions = {}) {
   const inTurn = new Set<string>();
   /** Sessions whose process ended. */
   const closed = new Set<string>();
+  /** The folder each session's client has it in, where that isn't the project's. */
+  const folders = new Map<string, string>();
   /** What a test does while a delivery is proved, before the last look, and what it sees at the handoff itself. */
   const during: { proof?: () => unknown; handoff?: (session: string) => void } = {};
   const compose = () => {
@@ -82,7 +84,8 @@ export async function engine(opts: EngineOptions = {}) {
       freeMemoryMb: opts.freeMemoryMb ?? (() => 100_000),
       integrations: (db) => {
         const all = new Integrations({ billing: new Billing(db), ownerOf: ledgerOwners(db, [agent]) });
-        const info = (id: string) => ({ agent: "test", sessionId: id, title: id, workspace: folder });
+        const at = (id: string) => folders.get(`test:${id}`) ?? folder;
+        const info = (id: string) => ({ agent: "test", sessionId: id, title: id, workspace: at(id) });
         all.register({
           id: "test",
           name: "Test",
@@ -97,7 +100,7 @@ export async function engine(opts: EngineOptions = {}) {
           },
           sessions: {
             eligibility: async (id: string) => ({ ok: true as const, session: info(id) }),
-            folderNow: () => folder,
+            folderNow: at,
             list: () => SESSIONS.map((s) => info(idOf(s))),
           },
           turnEvidence: (id: string) => (closed.has(`test:${id}`) ? "gone" : inTurn.has(`test:${id}`) ? "busy" : "idle"),
@@ -164,6 +167,15 @@ export async function engine(opts: EngineOptions = {}) {
       return answer;
     },
     read: (session: string) => s.call(session, "list_tasks"),
+    /** A message to a session, which begins a turn of it: from another one, in a pair the owner approved, or from the owner through the app. */
+    async say(from: string | "owner", to: string, text = "Go on.") {
+      if (from !== "owner") {
+        s.projects.approvePair(from, to);
+        return s.call(from, "send_message", { to, text });
+      }
+      mock.timers.tick(1000);
+      return s.messenger.send({ from: { kind: "user" }, presenter: "user", idempotencyKey: `u${++calls}`, to: { agent: "test", sessionId: idOf(to) }, text });
+    },
     /** The housekeeping pass, then a pass over the wake-ups once the leader's gathering time is over. */
     async tick() {
       s.workClaims.sweep();
@@ -274,9 +286,14 @@ export async function engine(opts: EngineOptions = {}) {
     reopen: (session: string) => closed.delete(session),
     /** Its client is in a turn from now on, and its log doesn't say so yet. */
     busy: (session: string) => inTurn.add(session),
-    /** It works in another folder from now on, by its own log's word, also within its turn. */
-    async moves(session: string, cwd: string) {
+    /** Its client has it in another folder from now on, and its log doesn't say so yet. */
+    opens(session: string, cwd: string) {
       mkdirSync(cwd, { recursive: true });
+      folders.set(session, cwd);
+    },
+    /** It works in another folder from now on, also by its own log's word, and also within its turn. */
+    async moves(session: string, cwd: string) {
+      s.opens(session, cwd);
       line(session, { cwd });
       await s.readLogs();
     },

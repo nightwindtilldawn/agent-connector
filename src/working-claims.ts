@@ -1689,7 +1689,7 @@ export class WorkClaims {
         );
         this.team.proposed(task.id, at);
       }
-      if (progress === "blocked") this.team.blocked(task.id, claim.id, seq, at);
+      if (progress === "blocked") this.team.blocked(task.id, at);
       return {
         ok: true,
         claim: claim.id,

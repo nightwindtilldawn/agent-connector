@@ -3,8 +3,10 @@
 // asks for would let the session do right then, only work that was let through counts as progress, and the owner's
 // list says the same. First the cases a review found, then generated histories.
 import assert from "node:assert/strict";
+import { join } from "node:path";
 import { test } from "node:test";
-import { engine, LEAD, OTHER, REVIEWER, REVIEWER2, type Setup, task, WORKER } from "./team-engine.ts";
+import type { WakeReason } from "../src/api-types.ts";
+import { engine, LEAD, OTHER, REVIEWER, REVIEWER2, type Setup, task, TEAM_LEADER, WORKER, WORKER2 } from "./team-engine.ts";
 
 async function within(run: (s: Setup) => Promise<void>, opts: Parameters<typeof engine>[0] = {}) {
   const s = await engine(opts);
@@ -200,7 +202,7 @@ test("a turn holds the folder it began in, which is the one measured, and the on
     const { run, ids } = await s.planned([task("one")]);
     await s.quiet();
     const claim = await s.accept(ids.one!);
-    const elsewhere = `${s.folder}-elsewhere`;
+    const elsewhere = inside(s, "elsewhere");
     await s.begin(OTHER);
     await s.moves(OTHER, elsewhere);
     await s.complete(ids.one!, claim);
@@ -220,13 +222,183 @@ test("a turn holds the folder it began in, which is the one measured, and the on
     await s.tick();
     assert.deepEqual(held(), [["folder-busy", OTHER]]);
     // Nobody has a turn in a third one.
-    await s.moves(REVIEWER, `${s.folder}-third`);
+    await s.moves(REVIEWER, inside(s, "third"));
     await s.tick();
     assert.deepEqual(
       s.dispatched.slice(from).map((d) => d.to),
       [REVIEWER],
     );
   }));
+
+/** The project's folder is git's to find: any folder in it is the same project, and another folder to work in. */
+const inside = (s: Setup, name: string) => join(s.folder, name);
+for (const when of ["before the pass", "while the delivery is proved"] as const)
+  test(`the folder a client has its session in now counts before any log says so, for whoever is woken and for whoever works: ${when}`, async (t) => {
+    const cases: Record<string, (s: Setup) => Promise<() => unknown>> = {
+      "the reviewer went where another session works": async (s) => {
+        await s.moves(OTHER, inside(s, "sub"));
+        await s.begin(OTHER);
+        return () => s.opens(REVIEWER, inside(s, "sub"));
+      },
+      "the reviewer's client left a folder its log still names, where another session works": async (s) => {
+        s.opens(REVIEWER, inside(s, "sub"));
+        return async () => {
+          s.busy(OTHER);
+          await s.begin(OTHER);
+        };
+      },
+      "a session in its turn came to the reviewer's folder": async (s) => {
+        await s.moves(OTHER, inside(s, "sub"));
+        await s.begin(OTHER);
+        return () => s.opens(OTHER, s.folder);
+      },
+      "a session that was just woken came to the reviewer's folder": async (s) => {
+        await s.moves(LEAD, inside(s, "sub"));
+        // The leader is told that a task is done, and hasn't begun its turn.
+        await s.complete(s.idsOf(s.teamRuns.openRun(s.project)!.id).two!, await s.accept(s.idsOf(s.teamRuns.openRun(s.project)!.id).two!, WORKER2), WORKER2);
+        s.workClaims.decideProposal(s.workClaims.runTasks(s.teamRuns.openRun(s.project)!.id)[1]!.proposal!.id, true);
+        await s.tick();
+        assert.deepEqual(sent(s, LEAD).at(-1), ["task-done"]);
+        return () => s.opens(LEAD, s.folder);
+      },
+    };
+    for (const [what, prepare] of Object.entries(cases))
+      await t.test(what, () =>
+        within(async (s) => {
+          const { run, ids } = await s.planned([task("one"), task("two", { agent: WORKER2, reviewer: REVIEWER2 })]);
+          await s.quiet();
+          const claim = await s.accept(ids.one!);
+          const act = await prepare(s);
+          if (when === "before the pass") await act();
+          else
+            s.during.proof = async () => {
+              if (!s.teamWakes.list().some((w) => w.recipient === REVIEWER && w.state === "sending")) return;
+              s.during.proof = undefined;
+              await act();
+            };
+          await s.complete(ids.one!, claim);
+          const from = s.dispatched.length;
+          await s.tick();
+          assert.equal(s.during.proof, undefined, "the delivery was being proved");
+          // Stopped at the last look, it waits again, and says for whom from the next pass that may send it.
+          if (when !== "before the pass") for (let i = 0; i < 2; i++) await s.tick();
+          assert.deepEqual(
+            s.dispatched.slice(from).filter((d) => d.to === REVIEWER),
+            [],
+          );
+          const waits = s.teamWakes.list({ run }).filter((w) => w.recipient === REVIEWER && w.state === "waiting");
+          assert.deepEqual(
+            waits.map((w) => [w.hold, w.heldBy]),
+            [["folder-busy", what.includes("just woken") ? LEAD : OTHER]],
+          );
+        }),
+      );
+  });
+
+/**
+ * One case for each kind of event that can happen again to the same record or the same session while a wake-up for the
+ * first is on its way. `again`: what happens meanwhile. The first request is over then, whoever it named.
+ */
+const REPLACED: Record<string, { reason: WakeReason; to: string; asks: boolean; raise: (s: Setup) => Promise<unknown>; again: (s: Setup) => unknown }> = {
+  "reviewer A, then B, then A": {
+    reason: "review-ready",
+    to: REVIEWER,
+    asks: true,
+    raise: async (s) => s.complete(s.idsOf(openRun(s)).one!, await s.accept(s.idsOf(openRun(s)).one!)),
+    again: (s) => [REVIEWER2, REVIEWER].map((r) => s.teamRuns.setReviewer(s.idsOf(openRun(s)).one!, r)),
+  },
+  "worker A, then B, then A": {
+    reason: "task-offered",
+    to: WORKER,
+    asks: true,
+    raise: async (s) => s.teamRuns.setAgent(s.idsOf(openRun(s)).two!, WORKER),
+    again: (s) => [WORKER2, WORKER].map((w) => s.teamRuns.setAgent(s.idsOf(openRun(s)).two!, w)),
+  },
+  "leader A, then B, then A": {
+    reason: "plan-requested",
+    to: LEAD,
+    asks: true,
+    raise: async (s) => declined(s),
+    again: async (s) => {
+      for (const leader of [OTHER, LEAD]) {
+        s.leader = (await s.workClaims.designate(s.project, leader, TEAM_LEADER)).designation;
+        s.teamRuns.setLeader(openRun(s), s.leader);
+      }
+    },
+  },
+  "a plan declined, then its next revision": { reason: "plan-requested", to: LEAD, asks: true, raise: declined, again: declined },
+  "a claim blocked on one thing, then on another": {
+    reason: "task-blocked",
+    to: LEAD,
+    asks: false,
+    raise: async (s) => {
+      await s.accept(s.idsOf(openRun(s)).one!);
+      await stuck(s, "Waiting for a key.");
+    },
+    again: (s) => stuck(s, "The test server is down."),
+  },
+  "a task done, opened again and done again": {
+    reason: "task-done",
+    to: LEAD,
+    asks: false,
+    raise: async (s) => set(s, "done"),
+    again: (s) => {
+      set(s, "open");
+      set(s, "done");
+      // Edited, so nothing of it is told until the owner has approved it as it stands.
+      s.teamRuns.approveTask(s.idsOf(openRun(s)).one!, s.workingState.task(s.idsOf(openRun(s)).one!)!.revision);
+    },
+  },
+};
+const openRun = (s: Setup) => s.teamRuns.openRun(s.project)!.id;
+async function declined(s: Setup) {
+  await s.propose(openRun(s), [task("next")]);
+  s.decide(openRun(s), "decline");
+  await s.workClaims.teamSettled();
+}
+const stuck = (s: Setup, blocker: string) =>
+  s.call(WORKER, "report_progress", { claim: s.workClaims.runTasks(openRun(s))[0]!.claim!.id, progress: "blocked", blocker });
+function set(s: Setup, status: "open" | "done") {
+  const { schema: _s, revision, createdAt: _c, updatedAt: _u, ...input } = s.workingState.task(s.idsOf(openRun(s)).one!)!;
+  s.workingState.update({ ...input, status, ...(status === "done" && { evidence: [{ label: "seen", ref: "by the owner" }] }) }, revision);
+}
+for (const [what, { reason, to, asks, raise, again }] of Object.entries(REPLACED))
+  test(`${what}, while the first one's wake-up is on its way: only the last is asked for, once${asks ? " and once more" : ""}`, () =>
+    within(async (s) => {
+      if (reason === "plan-requested") s.start();
+      else await s.planned([task("one"), task("two", { agent: null })]);
+      await s.quiet();
+      const from = s.dispatched.length;
+      const earlier = new Set(s.teamWakes.list().map((w) => w.id));
+      let first = "";
+      await raise(s);
+      s.during.proof = async () => {
+        const wake = s.teamWakes.list().find((w) => w.recipient === to && w.state === "sending" && w.causes.some((c) => c.reason === reason));
+        if (!wake) return;
+        s.during.proof = undefined;
+        first = wake.causes.find((c) => c.reason === reason)!.subject;
+        await again(s);
+        await s.workClaims.teamSettled();
+      };
+      // Everybody reads its tasks and does nothing else.
+      const ran = await s.play({}, 20);
+      assert.equal(s.during.proof, undefined, "a wake-up was on its way");
+      const last = s.causes(reason).at(-1)!.subject;
+      const went = s.teamWakes
+        .list()
+        .filter((w) => !earlier.has(w.id) && w.recipient === to && w.sentAt !== null && w.causes.some((c) => c.reason === reason))
+        .flatMap((w) => w.causes.filter((c) => c.reason === reason).map((c) => c.subject));
+      const mine = s.dispatched.slice(from).filter((d) => d.to === to).length;
+      assert.equal(mine, ran.filter((r) => r === to).length);
+      if (reason !== "plan-requested" || what.startsWith("a plan")) assert.notEqual(first, last, "the last one is an event of its own");
+      assert.deepEqual(went.filter((subject) => subject === last).length, asks ? 2 : 1);
+      if (first !== last) assert.equal(went.includes(first), false, "nothing goes for the first");
+      assert.deepEqual(
+        s.causes().filter((c) => c.state === "waiting"),
+        [],
+        "nothing is left waiting",
+      );
+    }));
 
 test("an offer whose session has no room any more waits for room: neither sent nor over", () =>
   within(async (s) => {

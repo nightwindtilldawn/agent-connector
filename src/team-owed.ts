@@ -15,6 +15,7 @@
 // a pause is over, decides as one in time would have. Like the rest of Team's work it runs inside a transaction of
 // WorkClaims', sends nothing and starts no turn.
 import { TEAM_DEFAULTS } from "./api-types.ts";
+import { blockersOf } from "./team-blockers.ts";
 import type { Owed } from "./team-owes.ts";
 import { openStalls, type Stall, stallStands, type TeamWorkHost, teamTasks, type ToldCause } from "./team-work.ts";
 import { turnAct } from "./team-wakes.ts";
@@ -23,13 +24,10 @@ import { lastTurn } from "./turn-records.ts";
 /**
  * What moves a run's work on, as the ledger records it: [action, outcome]. Only what is here counts, so a kind of event
  * added later doesn't count by itself. A refused call moved nothing, whatever it asked for. Neither did reading, asking
- * again for what was already granted, or giving a claim back.
+ * again for what was already granted, or giving a claim back. Its reports on a claim count as `reported` says.
  */
 const PROGRESS: ReadonlyArray<readonly [action: string, outcome: string]> = [
   ["claim", "active"],
-  ["report", "note"],
-  ["report", "in_progress"],
-  ["report", "blocked"],
   ["propose", "pending"],
   ["review-verdict", "approved"],
   ["review-verdict", "changes-requested"],
@@ -98,7 +96,7 @@ export class TeamOwed {
     for (const run of runs) {
       const owed = this.host.owes(run.id).filter((o) => o.stop?.how !== "no");
       const stalls = openStalls(this.host.db, { run: run.id });
-      const of = (o: Owed) => stalls.find((s) => s.session === o.session && s.reason === o.reason && s.subject === o.record);
+      const of = (o: Owed) => stalls.find((s) => s.session === o.session && s.reason === o.reason && s.subject === o.subject);
       const lasting = new Set(owed.map((o) => of(o)?.seq));
       for (const s of stalls) if (!lasting.has(s.seq)) this.over(s, at);
       for (const o of owed) this.raise(run, o, of(o), at);
@@ -109,16 +107,19 @@ export class TeamOwed {
   private raise(run: Led, o: Owed, stall: Stall | undefined, at: number) {
     const causes = this.host.causes;
     const told = causes?.told?.({ reason: o.reason, record: o.task === null ? null : o.record }, o.session, run.id) ?? null;
-    // What it was told of the record, if that was the event that asks for it now. A plan is one request, whatever asked last.
-    const again = told !== null && (o.task === null || told.subject === o.subject);
-    const arise = (turn?: { last: number; ended: number }) => {
+    // Whether what it was last told of the record was the event that asks for it now.
+    const again = told !== null && told.subject === o.subject;
+    /** False: it was told of this very event before, and only a turn of its own raises it once more. */
+    const arise = (turn?: { last: number; ended: number }): boolean => {
+      const notBefore = turn ? turn.ended + TEAM_DEFAULTS.askAgainMs : o.notBefore;
+      const raised = causes?.arise({ reason: o.reason, subject: o.subject, task: o.task }, o.reason === "plan-requested" ? null : o.session, run.id, {
+        now: at,
+        ...(turn && { attempt: turnAct(o.session, turn.last) }),
+        ...(notBefore !== null && { notBefore }),
+      }) as { arisen?: boolean } | undefined;
+      if (raised?.arisen === false) return false;
       if (stall) this.over(stall, at);
-      causes?.arise(
-        { reason: o.reason, subject: again ? told.subject : o.subject, task: o.task },
-        o.reason === "plan-requested" ? null : o.session,
-        run.id,
-        turn ? { now: at, attempt: turnAct(o.session, turn.last), notBefore: turn.ended + TEAM_DEFAULTS.askAgainMs } : { now: at },
-      );
+      return true;
     };
     if (again && told.state === "coming") {
       if (stall) this.over(stall, at);
@@ -126,7 +127,7 @@ export class TeamOwed {
     }
     // Nobody told it of something its event would have told it of: a mark the owner has cleared kept it back, or it
     // stopped standing before the send and stands again. A claim is no event: its session took it itself.
-    if (again ? told.state === "withdrawn" : o.since === null) return arise();
+    if ((again ? told.state === "withdrawn" : o.since === null) && arise()) return;
     // Not now: it is neither raised nor given up on until it can be done.
     if (o.stop) return;
     const turns = this.turnsSince(o.session, told, o.since, stall);
@@ -158,8 +159,8 @@ export class TeamOwed {
   }
 
   /**
-   * Whether the session moved the run's work on since then: one of PROGRESS on one of its tasks, or a plan for it. A
-   * verdict counts where the project counts it: one that is only advice moves nothing.
+   * Whether the session moved the run's work on since then: one of PROGRESS on one of its tasks, a report on one, or a
+   * plan for it. A verdict counts where the project counts it: one that is only advice moves nothing.
    */
   private worked(run: string, session: string, from: number): boolean {
     const done = this.rows<{ project: string; trust: string | null; verdict: number }>(
@@ -173,8 +174,29 @@ export class TeamOwed {
     );
     return (
       done.some((d) => !d.verdict || this.host.reviews.counts(d.trust, this.host.settings(d.project))) ||
+      this.reported(run, session, from) ||
       this.row("SELECT 1 FROM team_plans WHERE run = ? AND author_session = ? AND proposed_at >= ? LIMIT 1", run, session, from) !== undefined
     );
+  }
+
+  /**
+   * Whether it reported something on a claim of its own since then. Where it said it is blocked, only a blocker it
+   * hadn't named before counts, and nothing it said beside it: blocked after blocked says nothing, however it is put
+   * and whatever is said in between (src/team-blockers.ts).
+   */
+  private reported(run: string, session: string, from: number): boolean {
+    const claims = this.rows<{ id: string; revision: number }>(
+      `SELECT DISTINCT e.claim AS id, t.revision FROM work_events e JOIN team_run_tasks t ON t.task = e.task AND t.run = ?
+        WHERE e.at >= ? AND e.action = 'report' AND e.outcome <> 'refused' AND json_extract(e.actor, '$.session') = ?`,
+      run,
+      from,
+      session,
+    );
+    return claims.some((claim) => {
+      const since = blockersOf(this.host.db, run, { ...claim, session }).reports.filter((r) => r.at >= from);
+      const said = since.filter((r) => r.blocked);
+      return (said.length ? said : since).some((r) => r.news);
+    });
   }
 
   /** The engine asks no more: the item is listed for the owner, and the leader is told once, unless it is the one that stalled. */
@@ -182,7 +204,7 @@ export class TeamOwed {
     const held = o.task === null ? null : this.held(o.task, "stalled", at);
     this.host.db
       .prepare("INSERT INTO team_stalls(run, session, reason, subject, task, held, turn, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
-      .run(run.id, o.session, o.reason, o.record, o.task, held && Number(held.split(":")[1]), turn, at);
+      .run(run.id, o.session, o.reason, o.subject, o.task, held && Number(held.split(":")[1]), turn, at);
     this.host.touched();
     if (held && run.leader !== o.session) this.host.causes?.arise({ reason: "task-stalled", subject: held, task: o.task }, null, run.id, { now: at });
   }

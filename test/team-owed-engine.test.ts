@@ -328,7 +328,7 @@ test("a proposal sent back is unfinished work of its worker, under that reason",
     assert.deepEqual(listed(s, run), [["one", "stalled", "changes-requested"]]);
   }));
 
-test("a claim reported blocked is the leader's to hear of, and its worker isn't asked to go on", () =>
+test("a claim reported blocked is the leader's to hear of, its worker isn't asked to go on, and the owner is shown what the leader leaves", () =>
   within({}, async (s) => {
     const { run } = await s.planned([task("one")]);
     const roles = rolesOf(s);
@@ -341,7 +341,7 @@ test("a claim reported blocked is the leader's to hear of, and its worker isn't 
       },
     });
     assert.equal(turnsOf(ran, WORKER), 1);
-    assert.deepEqual([s.causes("work-open"), s.causes("task-stalled"), listed(s, run)], [[], [], [["one", null, null]]]);
+    assert.deepEqual([s.causes("work-open"), s.causes("task-stalled"), listed(s, run)], [[], [], [["one", "worker-blocked", "unanswered"]]]);
   }));
 
 for (const what of ["the run", "everything"] as const)

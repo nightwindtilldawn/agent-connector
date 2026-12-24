@@ -758,7 +758,7 @@ export class TeamWakes {
         !delivery ||
         !this.permitted(to, projectNow ? projectNow() : this.deps.projectOf(session?.workspace ?? null), run) ||
         this.retrying(recipient, run.id, now),
-      "folder-busy": () => this.folderHolds(id, recipient, now),
+      "folder-busy": () => this.folderHolds(id, recipient, now, session?.workspace ?? null),
     };
     for (const hold of WAKE_HOLDS) {
       if (client === null && CLIENTS.includes(hold)) return "ask";
@@ -797,21 +797,34 @@ export class TeamWakes {
     return rows.map((r) => r.recipient);
   }
 
-  /** Where a session works, as its own log says. */
-  private folderOf(session: string): string | null {
-    return (this.db.prepare("SELECT cwd FROM sessions WHERE key = ?").get(session) as { cwd: string | null } | undefined)?.cwd ?? null;
+  /**
+   * Where a session may be working now: the folder its log named last, and the one its client has it in, which can be
+   * ahead of the log. They differ while a move isn't in the log yet, and then it can be in either. `listed`: the
+   * folder its client listed it in at this look. What can't be told is left out.
+   */
+  private foldersOf(session: string, listed: string | null = null): string[] {
+    const { cwd } = (this.db.prepare("SELECT cwd FROM sessions WHERE key = ?").get(session) as { cwd: string | null } | undefined) ?? { cwd: null };
+    const to = endpointOf(session);
+    let now: string | null | undefined;
+    try {
+      now = to && this.deps.integrations.get(to.agent)?.sessions?.folderNow?.(to.sessionId);
+    } catch {
+      now = undefined;
+    }
+    return [cwd, now, listed].filter((f) => typeof f === "string");
   }
 
   /**
    * Another session that has its turn in the recipient's folder now, or was sent a wake-up there and is about to: two
    * turns in one folder leave changes nobody can attribute. An open turn has the folder it began in, which is the one
-   * its changes are measured in until it ends (src/turn-changes.ts), and the one its session is in by now, where it
-   * writes. Where it began isn't always known, as for a turn read from an old log; then it can't be told to be
+   * its changes are measured in until it ends (src/turn-changes.ts), and the ones its session may be in by now, where
+   * it writes. Where it began isn't always known, as for a turn read from an old log; then it can't be told to be
    * elsewhere, and it counts. Null with none, or where no folder is known for the recipient.
    */
-  private folderTaken(recipient: string, now: number): string | null {
-    const folder = this.folderOf(recipient);
-    if (folder === null) return null;
+  private folderTaken(recipient: string, now: number, listed: string | null = null): string | null {
+    const mine = this.foldersOf(recipient, listed);
+    if (!mine.length) return null;
+    const here = (folders: string[]) => folders.some((f) => mine.some((m) => sameFolder(f, m)));
     const open = this.db
       .prepare("SELECT session, folder FROM turn_records WHERE ended_at IS NULL AND session <> ? ORDER BY started_at, id")
       .all(recipient) as Array<{
@@ -819,23 +832,18 @@ export class TeamWakes {
       folder: string | null;
     }>;
     const turn = open.find((t) => {
-      const latest = this.folderOf(t.session);
-      return t.folder === null ? latest !== null : sameFolder(t.folder, folder) || (latest !== null && sameFolder(latest, folder));
+      const theirs = this.foldersOf(t.session);
+      return t.folder === null ? theirs.length > 0 : here([t.folder, ...theirs]);
     });
-    if (turn) return turn.session;
-    const there = (session: string) => {
-      const other = session === recipient ? null : this.folderOf(session);
-      return other !== null && sameFolder(other, folder);
-    };
-    return this.awaited(now).find(there) ?? null;
+    return turn?.session ?? this.awaited(now).find((session) => session !== recipient && here(this.foldersOf(session))) ?? null;
   }
 
   /**
    * Whether that holds this wake-up, asked only when nothing else does. It holds it for FOLDER_BUSY_MS from the first
    * time, and never again: a turn that was never closed, or a very long one, can't starve a run.
    */
-  private folderHolds(id: string, recipient: string, now: number): boolean {
-    if (this.folderTaken(recipient, now) === null) return false;
+  private folderHolds(id: string, recipient: string, now: number, listed: string | null): boolean {
+    if (this.folderTaken(recipient, now, listed) === null) return false;
     const since = this.wakeRow(id)?.folder_since ?? null;
     if (since === null) this.db.prepare("UPDATE team_wakes SET folder_since = ? WHERE id = ? AND folder_since IS NULL").run(now, id);
     return since === null || now - Number(since) < FOLDER_BUSY_MS;

@@ -9,7 +9,7 @@ import { PLAN_SCHEMA, type WakeCause } from "../src/api-types.ts";
 import type { Asked } from "../src/team-owes.ts";
 import { ClaimError } from "../src/working-errors.ts";
 import { WorkspaceSnapshots } from "../src/workspace-snapshots.ts";
-import { engine, REVIEWER, REVIEWER2, REVIEWS, type Setup, task, WORKER, WORKER2 } from "./team-engine.ts";
+import { engine, LEAD, REVIEWER, REVIEWER2, REVIEWS, type Setup, task, WORKER, WORKER2 } from "./team-engine.ts";
 
 // Nobody writes a file in these histories, so git would find the same empty folder each time, in most of the test's own
 // time. It isn't asked. What a turn changed is held in test/changes.test.ts and test/team-baselines.test.ts.
@@ -89,6 +89,17 @@ function sentBack(s: Setup, id: string): boolean {
   return last?.state === "changes-requested";
 }
 
+/** Whether the last thing that happened to a claim's task, or was said to its session, is its own report that it is blocked. */
+function untouched(s: Setup, claim: string): boolean {
+  const last = s.db
+    .prepare("SELECT e.at, e.actor, e.outcome FROM work_events e JOIN work_claims c ON c.task = e.task WHERE c.id = ? ORDER BY e.seq DESC LIMIT 1")
+    .get(claim) as { at: number; outcome: string };
+  const later = s.db
+    .prepare("SELECT 1 FROM agent_messages m JOIN work_claims c ON c.session = m.to_agent || ':' || m.to_session WHERE c.id = ? AND m.created_at >= ?")
+    .get(claim, last.at);
+  return last.outcome === "blocked" && later === undefined;
+}
+
 /** How many histories one run of this test makes. More are made by hand, after a change to any of what they hold. */
 const HISTORIES = Number(process.env.TEAM_HISTORIES ?? 8);
 
@@ -109,8 +120,11 @@ test("in generated histories a wake-up goes only for what its tool would let the
       const settings = () => s.workClaims.setSettings(s.project, { mode: "ask", team: "ask", limits, reviewTrust: pick(["routing", "corroborated"]) });
       settings();
       const appoint = async (session: string) => s.reviews.set(session, (await s.workClaims.designate(s.project, session, REVIEWS)).designation);
+      /** A message of another session is on its way, which is nothing the engine asks for. */
+      let answering = false;
       // Every handoff is held against the tools, at the very moment it is made.
       s.during.handoff = (session) => {
+        if (answering) return;
         const wake = s.teamWakes.list().find((w) => w.recipient === session && w.state === "sending");
         if (!wake) return void wrong.push(`${at()}: a handoff to ${session} without a wake-up`);
         for (const c of wake.causes as WakeCause[]) {
@@ -226,6 +240,11 @@ test("in generated histories a wake-up goes only for what its tool would let the
             for (let i = 0; live && i < 3; i++) await s.ask(live.session, "report_progress", { claim: live.id, progress: "blocked" });
           },
           blocked: () => live && s.ask(live.session, "report_progress", { claim: live.id, progress: "blocked", blocker: "Waiting." }),
+          "the leader answers": async () => {
+            answering = true;
+            await s.say(LEAD, live?.session ?? WORKER).catch(() => {});
+            answering = false;
+          },
           unblocked: () => live && s.ask(live.session, "report_progress", { claim: live.id, progress: "in_progress" }),
           "take a review": () => take(reviewer),
           release: () => live && s.ask(live.session, "release_task", { claim: live.id, reason: "Not now." }),
@@ -278,6 +297,11 @@ test("in generated histories a wake-up goes only for what its tool would let the
           saw(o.stop ? `stopped: ${o.stop.why} (${o.stop.how})` : `owed: ${o.reason}`);
         }
         for (const t of s.workClaims.runTasks(run)) {
+          if (t.claim?.state === "active" && untouched(s, t.claim.id)) {
+            saw("blocked, and nobody acted");
+            const mine = owed.filter((o) => o.task === t.task && o.session === t.claim!.session && ["work-open", "changes-requested"].includes(o.reason));
+            assert.deepEqual(mine, [], `${at()}: ${t.key}'s worker waits for somebody else`);
+          }
           const last = t.listed?.reason === "stalled" ? t.listed.last : null;
           if (last && isAsk(last))
             assert.ok(

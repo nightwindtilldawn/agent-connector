@@ -56,6 +56,8 @@ const folder = (name: string) => {
 };
 const P1 = folder("project-one");
 const P2 = folder("project-two");
+/** A folder of a session's own in project one: two sessions in one folder wait for each other. */
+const own = (name: string) => folder(join("project-one", name));
 const WAKES = MIGRATIONS.find((m) => m.description.startsWith("Team: wake-ups"))!;
 const GOAL = "Ship the importer, quietly: zebra-quartz-17.";
 
@@ -169,8 +171,8 @@ function setup(
   const projectOf = (workspace: string | null) => (workspace ? (projects.placeUncached(workspace)?.project?.id ?? null) : null);
   const ids = { P1: projectOf(P1)!, P2: projectOf(P2)! };
   const access = new AgentAccess(db);
-  const alpha = fakeAgent("alpha", { a1: P1, a2: P1 });
-  const beta = fakeAgent("beta", { b1: P2, b2: P1 });
+  const alpha = fakeAgent("alpha", { a1: own("a1"), a2: own("a2") });
+  const beta = fakeAgent("beta", { b1: P2, b2: own("b2") });
   // With `alphaProof`, the agents are behind the engine's own billing gate, and alpha proves each delivery with this.
   if (opts.alphaProof) alpha.integration.billing = { verify: opts.alphaProof };
   if (opts.alphaManaged) alpha.integration.billing = { providerManaged: true };
@@ -674,7 +676,7 @@ test("a closed recipient is never opened: its wake-up waits with `closed`, and n
   assert.deepEqual([s.of("beta:b9"), s.of("beta:b2")], [[["waiting", "closed", "task-offered:o1"]], [["waiting", "closed", "task-offered:o2"]]]);
   assert.deepEqual([s.beta.dispatched.length, s.used(run.id)], [0, 1]);
   // The owner opens them: the wake-ups go on the next pass.
-  s.beta.sessions.b9 = P1;
+  s.beta.sessions.b9 = own("b9");
   s.beta.state.shut.clear();
   await s.tick();
   assert.deepEqual([s.of("beta:b9")[0]![0], s.of("beta:b2")[0]![0], s.used(run.id)], ["sent", "sent", 3]);
@@ -885,7 +887,7 @@ test("what the pass read before it waited is read again in the deciding transact
   meanwhile(() => (s.beta.sessions.b2 = P2));
   assert.deepEqual(await state(), [["waiting", "not-permitted", "task-offered:o1"], 0, 1, 1]);
   assert.equal(s.count("SELECT COUNT(*) AS n FROM team_turns"), 1);
-  s.beta.sessions.b2 = P1;
+  s.beta.sessions.b2 = own("b2");
   assert.deepEqual(await state(), [["sent", null, "task-offered:o1"], 1, 2, 2]);
 });
 
@@ -999,7 +1001,7 @@ test("the limit on working sessions holds across one pass: a wake-up already all
   s.readings.workingSessions = null;
   const names = ["b2", "b3", "b4", "b5", "b6", "b7"];
   for (const name of names) {
-    s.beta.sessions[name] = P1;
+    s.beta.sessions[name] = own(name);
     s.wakes.arise(offer(`for-${name}`), `beta:${name}`, run.id);
   }
   const begin = (session: string) => s.db.prepare("INSERT INTO turn_records(session, started_at) VALUES (?, ?)").run(session, ++s.time.now);
@@ -1050,7 +1052,7 @@ test("with three sessions working and a limit of four, one pass sends exactly on
   for (const session of ["codex:x", "codex:y", "codex:z"])
     s.db.prepare("INSERT INTO turn_records(session, started_at) VALUES (?, ?)").run(session, ++s.time.now);
   for (const name of ["b2", "b3", "b4", "b5", "b6"]) {
-    s.beta.sessions[name] = P1;
+    s.beta.sessions[name] = own(name);
     s.wakes.arise(offer(`for-${name}`), `beta:${name}`, run.id);
   }
   await s.tick();
@@ -1687,7 +1689,20 @@ const HOLDS: Record<WakeHold, Record<string, (r: Ready) => void>> = {
     "nothing can be done about its cause now": ({ s }) => s.later.add("o1"),
     "its cause can't be read": ({ s }) => s.broken.add("o1"),
   },
-  "folder-busy": { "another session has its turn there": ({ s }) => turnOf(s, "beta:b2") },
+  "folder-busy": {
+    "another session has its turn there": ({ s }) => turnOf(s, "beta:b2"),
+    // Neither move is in a log yet.
+    "its client has it where another session works": ({ s }) => {
+      works(s, { "alpha:a2": own("a2") });
+      turnOf(s, "beta:b2");
+      s.alpha.sessions.a2 = P1;
+    },
+    "another session's client has that one come there in its turn": ({ s }) => {
+      works(s, { "beta:b2": own("b2") });
+      turnOf(s, "beta:b2");
+      s.beta.sessions.b2 = P1;
+    },
+  },
 };
 
 test("whatever holds a wake-up holds it at the last look as well: true before the pass or only during any wait, nothing is sent and no turn is spent", async () => {
@@ -2532,11 +2547,14 @@ test("milestone 6's own migration only adds: its tables, three triggers on a run
 
 // ---- one turn at a time in a folder ----
 
-/** Where the engine found each session to work, as its log says. */
+/** Where each session works, as its log and its client both say. */
 const works = (s: ReturnType<typeof setup>, places: Record<string, string>) => {
   for (const [key, cwd] of Object.entries(places)) {
-    const [agent, id] = key.split(":");
-    s.db.prepare("INSERT INTO sessions(key, agent, session_id, cwd) VALUES (?, ?, ?, ?)").run(key, agent!, id!, cwd);
+    const [agent, id] = key.split(":") as ["alpha" | "beta", string];
+    s.db
+      .prepare("INSERT INTO sessions(key, agent, session_id, cwd) VALUES (?, ?, ?, ?) ON CONFLICT(key) DO UPDATE SET cwd = excluded.cwd")
+      .run(key, agent, id, cwd);
+    s[agent].sessions[id] = cwd;
   }
 };
 const turnOf = (s: ReturnType<typeof setup>, session: string) => {
@@ -2570,7 +2588,8 @@ test("a wake-up waits while another session has its turn in the recipient's fold
 test("an open turn has the folder it began in as well as the one its session is in by now, and one whose start isn't known counts anywhere", async () => {
   const s = setup();
   const { run } = await s.settled();
-  works(s, { "alpha:a1": P2, "alpha:a2": P1, "beta:b2": P1 });
+  const elsewhere = own("elsewhere");
+  works(s, { "alpha:a2": P1, "beta:b2": P1 });
   const over = turnOf(s, "alpha:a2");
   s.wakes.arise(offer("o1"), "beta:b2", run.id);
   const held = async () => {
@@ -2578,11 +2597,11 @@ test("an open turn has the folder it began in as well as the one its session is 
     const [wake] = s.wakes.list();
     return [wake!.state, wake!.hold, wake!.heldBy];
   };
-  const go = (session: string, cwd: string) => s.db.prepare("UPDATE sessions SET cwd = ? WHERE key = ?").run(cwd, session);
-  assert.throws(() => s.db.prepare("UPDATE turn_records SET folder = ?").run(P2), /never changes/);
-  go("alpha:a2", P2);
+  const go = (session: string, cwd: string) => works(s, { [session]: cwd });
+  assert.throws(() => s.db.prepare("UPDATE turn_records SET folder = ?").run(elsewhere), /never changes/);
+  go("alpha:a2", elsewhere);
   assert.deepEqual(await held(), ["waiting", "folder-busy", "alpha:a2"], "the folder it began in");
-  go("beta:b2", P2);
+  go("beta:b2", elsewhere);
   assert.deepEqual(await held(), ["waiting", "folder-busy", "alpha:a2"], "the folder it is in by now");
   go("beta:b2", P1);
   over();
