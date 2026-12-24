@@ -280,3 +280,32 @@ test("a stopped run keeps the sessions that had a part in it: one that claims it
     await world.stop();
   }
 });
+
+test("housekeeping keeps the ended designations that led a run and removes every other: the run still says that nobody leads it, and who was in it", async () => {
+  const { world, runs } = await open("audit-pruned");
+  try {
+    const first = (await world.claims.designate(world.project, world.keyOf("lead"), ROLE.lead)).designation;
+    world.runs.start(world.project, { goal: "Everything.", leader: first });
+    const second = (await world.claims.designate(world.project, world.keyOf("docs"), ROLE.lead)).designation;
+    world.claims.removeDesignation(second);
+    // One that led nothing, and that no task's event names.
+    const other = (await world.claims.designate(world.project, world.keyOf("docs"), ROLE.review)).designation;
+    world.claims.removeDesignation(other);
+    const kept = () => (world.db.prepare("SELECT id FROM work_designations WHERE state = 'ended' ORDER BY id").all() as Array<{ id: string }>).map((d) => d.id);
+    assert.deepEqual(kept(), [first, second, other].sort());
+    const told = async () => {
+      const { leader, leaders, sessions } = (await runs())[0];
+      return [leader, leaders.map((l: Json) => l.until !== null), sessions.earlier];
+    };
+    const was = [null, [true, true], [world.keyOf("docs"), world.keyOf("lead")]];
+    assert.deepEqual(await told(), was);
+    // 91 days later, by the clock housekeeping goes by.
+    (world.claims as unknown as { clock: () => number }).clock = () => Date.now() + 91 * 86_400_000;
+    world.claims.sweep();
+    assert.deepEqual(await told(), was);
+    assert.deepEqual(kept(), [first, second].sort());
+    assert.equal(world.db.prepare("SELECT 1 FROM work_events WHERE designation = ?").get(other), undefined, "its events go with it, as before");
+  } finally {
+    await world.stop();
+  }
+});

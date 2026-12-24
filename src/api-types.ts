@@ -1587,7 +1587,7 @@ export interface TeamRun {
 /** One time a designation led a run, from the run's own history. */
 export interface TeamRunLeader {
   designation: string;
-  /** Its session, as "<agent>:<session id>", or null when the designation ended so long ago that it is no longer kept. */
+  /** Its session, as "<agent>:<session id>", or null when the designation isn't in the ledger. One that led a run is kept with the run. */
   session: string | null;
   from: number;
   /** When it stopped leading, or null while it leads. Null too when nothing kept says when it stopped (`session` is null then). */

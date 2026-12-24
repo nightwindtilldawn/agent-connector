@@ -690,25 +690,29 @@ export class TeamRuns {
     });
   }
 
-  /** The sessions in a run now: its leader, those named to do and to review its tasks, and those that hold one, are offered one or are reviewing one. */
+  /**
+   * The sessions in a run now: its leader, those named to do and to review its tasks, and those that hold one, are
+   * offered one or are reviewing one. A task in another project is none of its tasks there.
+   */
   private sessionsOf(r: RunRow): string[] {
     const rows = this.db
       .prepare(
-        `SELECT session FROM work_designations WHERE id = :leader
-         UNION SELECT agent FROM team_run_tasks WHERE run = :run
-         UNION SELECT reviewer FROM team_run_tasks WHERE run = :run
-         UNION SELECT c.session FROM work_claims c JOIN team_run_tasks t ON t.task = c.task WHERE t.run = :run AND c.state = 'active'
-         UNION SELECT o.session FROM work_offers o JOIN team_run_tasks t ON t.task = o.task WHERE t.run = :run AND o.state = 'pending'
-         UNION SELECT v.session FROM work_reviews v JOIN team_run_tasks t ON t.task = v.task WHERE t.run = :run AND v.state = 'active'`,
+        `WITH tasks AS (SELECT t.task, t.agent, t.reviewer FROM team_run_tasks t JOIN work_tasks w ON w.id = t.task
+                         WHERE t.run = :run AND json_extract(w.body, '$.project') = :project)
+         SELECT session FROM work_designations WHERE id = :leader
+         UNION SELECT agent FROM tasks UNION SELECT reviewer FROM tasks
+         UNION SELECT c.session FROM work_claims c JOIN tasks t ON t.task = c.task WHERE c.state = 'active'
+         UNION SELECT o.session FROM work_offers o JOIN tasks t ON t.task = o.task WHERE o.state = 'pending'
+         UNION SELECT v.session FROM work_reviews v JOIN tasks t ON t.task = v.task WHERE v.state = 'active'`,
       )
-      .all({ leader: r.leader, run: r.id }) as Array<{ session: string | null }>;
+      .all({ leader: r.leader, run: r.id, project: r.project }) as Array<{ session: string | null }>;
     return rows.flatMap((x) => x.session ?? []);
   }
 
   /**
    * Every session that was in a run at any time: whoever led it, was named to do or to review one of its tasks, was
    * offered one, held one or took its review. The owner may have replaced it since. What came of its tasks once it had
-   * ended isn't the run's: they are ordinary tasks then.
+   * ended isn't the run's, since they are ordinary tasks then, nor what was done with one in another project.
    */
   private everyoneIn(r: RunRow): string[] {
     const rows = this.db
@@ -719,11 +723,13 @@ export class TeamRuns {
           WHERE n.action IN ('start', 'set-leader')
          UNION SELECT json_extract(detail, '$.from') FROM named WHERE action IN ('set-agent', 'set-reviewer')
          UNION SELECT agent FROM tasks UNION SELECT reviewer FROM tasks
-         UNION SELECT session FROM work_offers WHERE task IN (SELECT task FROM tasks) AND created_at < :ended AND coalesce(ended_at, :ended) >= :started
-         UNION SELECT session FROM work_claims WHERE task IN (SELECT task FROM tasks) AND acquired_at < :ended AND coalesce(ended_at, :ended) >= :started
-         UNION SELECT session FROM work_reviews WHERE task IN (SELECT task FROM tasks) AND taken_at < :ended AND coalesce(ended_at, verdict_at, :ended) >= :started`,
+         UNION SELECT session FROM work_offers WHERE task IN (SELECT task FROM tasks) AND project = :project AND created_at < :ended AND coalesce(ended_at, :ended) >= :started
+         UNION SELECT session FROM work_claims WHERE task IN (SELECT task FROM tasks) AND project = :project AND acquired_at < :ended AND coalesce(ended_at, :ended) >= :started
+         UNION SELECT session FROM work_reviews WHERE task IN (SELECT task FROM tasks) AND project = :project AND taken_at < :ended AND coalesce(ended_at, verdict_at, :ended) >= :started`,
       )
-      .all({ run: r.id, started: Number(r.started_at), ended: Number(r.ended_at ?? Number.MAX_SAFE_INTEGER) }) as Array<{ session: string | null }>;
+      .all({ run: r.id, project: r.project, started: Number(r.started_at), ended: Number(r.ended_at ?? Number.MAX_SAFE_INTEGER) }) as Array<{
+      session: string | null;
+    }>;
     return rows.flatMap((x) => x.session ?? []);
   }
 
