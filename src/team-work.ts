@@ -34,7 +34,7 @@ import {
   type WakeCause,
   type WakeReason,
 } from "./api-types.ts";
-import { type BesideWhen, type Others, othersBeside } from "./team-beside.ts";
+import { type BesideKnows, type BesideWhen, type Judged, judgedBeside, type Others, othersBeside } from "./team-beside.ts";
 import { type Db, TURN_CHANGES_KEEP_MS } from "./db.ts";
 import type { AgentSessionPrincipal } from "./messaging/principal.ts";
 import { answerWaits, type Blocker, blockerOf, circleOf, followBlockers, followCircle, sameBlocker } from "./team-blockers.ts";
@@ -537,6 +537,8 @@ interface Completed {
   turns: number[];
   /** The last thing noted of its folders by then (team_task_strays): what is noted after it is a late change. */
   strays: number;
+  /** Each turn of another session that one of `turns` was held against: what is known of it then is no late change. */
+  beside?: Judged[];
 }
 
 /** A turn recorded after a completion by the rule that began before it. */
@@ -1538,7 +1540,8 @@ export class TeamWork {
     // A task the rule completed before, that the owner reopened: this assessment covers every claim there has been, so
     // it replaces what the earlier completion assessed.
     const strays = this.count("SELECT coalesce(max(id), 0) AS n FROM team_task_strays");
-    const completed: Completed = { at, proposal: p.id, holds: found.holds, turns: found.turns, strays };
+    const beside = found.turns.flatMap((turn) => judgedBeside(this.db, turn, this.knows()));
+    const completed: Completed = { at, proposal: p.id, holds: found.holds, turns: found.turns, strays, beside };
     this.keep({ ...w, listed: null, listed_at: null, last: "completed", completed: JSON.stringify(completed), late: null }, at);
     // Its folders are looked at once more now (unlooked): what changed since this step's own look is a late change.
     this.host.confirm(p.id, evidence, TEAM_RULE, "team-rule", at);
@@ -1733,18 +1736,20 @@ export class TeamWork {
     return { wait, unread, findings: [...findings.values()], holds: windows, turns: [...turns] };
   }
 
+  /** What is asked of the sessions beside a turn, beside the ledger (src/team-beside.ts). */
+  private knows(): BesideKnows {
+    const { foldersOf, reaches, causes } = this.host;
+    return { foldersOf, reaches, ...(causes?.left && { left: (session) => causes.left!(session, this.host.clock()) }) };
+  }
+
   /** Who else may have changed a file that one of these turns did, and whether the turn's own calls named it: the one answer for all that is said of the turn. */
   private besides(
     turn: { id: number; session: string; startedAt: number; endedAt: number | null },
     when?: BesideWhen,
+    judged?: ReadonlyMap<number, boolean>,
   ): Others & { named(f: { path: string; old?: string }): boolean } {
-    const { foldersOf, reaches, ownCalls, causes } = this.host;
-    const others = othersBeside(
-      this.db,
-      turn.id,
-      { foldersOf, reaches, ...(causes?.left && { left: (session) => causes.left!(session, this.host.clock()) }) },
-      when,
-    );
+    const { ownCalls } = this.host;
+    const others = othersBeside(this.db, turn.id, this.knows(), when, judged);
     const calls = () => {
       const known = this.calls.get(turn.id);
       if (known !== undefined) return known;
@@ -1767,6 +1772,7 @@ export class TeamWork {
     turn: { id: number; session: string; startedAt: number; endedAt: number | null; changesId: number | null },
     places: () => string[],
     when?: BesideWhen,
+    judged?: ReadonlyMap<number, boolean>,
   ): Finding[] {
     const found: Finding[] = [];
     const find = (
@@ -1794,7 +1800,7 @@ export class TeamWork {
             .prepare("SELECT status, files FROM turn_changes WHERE id = ? AND session = ? AND turn_at = ? AND end_at = ?")
             .get(turn.changesId, turn.session, turn.startedAt, turn.endedAt) as { status: string; files: string } | undefined);
     const list = measured && parsed<Array<{ path: string; old?: string; status: string; attributed?: boolean }> | null>(measured.files, null);
-    const others = this.besides(turn, when);
+    const others = this.besides(turn, when, judged);
     // The turn's alone; what changed right before it, and so around it; and what somebody else may have changed.
     const [sensitive, around, anyones] = [0, 1, 2].map(() => new Map<string, TeamFinding["files"][number]>());
     for (const { path, status, concern, early } of Array.isArray(looks) ? looks : [])
@@ -1817,9 +1823,10 @@ export class TeamWork {
     // Measured in full only by a status that says so: any but these two, known to this engine or not, isn't.
     if (measured.status !== "complete" && measured.status !== "shared") find(`partial:${turn.id}`, "unassessed", "measured-late", turn.session);
     // In a folder another session worked in, only the files this turn's own calls named are its own. The measurement
-    // looked for that itself where it knew of the other session.
-    const named = (f: (typeof list)[number]) => (measured.status === "shared" ? f.attributed === true : f.attributed !== false && others.named(f));
-    const its = new Set(list.filter((f) => (others.folder ? named(f) : f.attributed !== false)));
+    // looked for that itself where it knew of the other session, or took one for at work that had left its turn.
+    const shared = measured.status === "shared";
+    const named = (f: (typeof list)[number]) => (shared ? f.attributed === true : f.attributed !== false && others.named(f));
+    const its = new Set(list.filter((f) => (others.folder ? named(f) : shared || f.attributed !== false)));
     const theirs = list.filter((f) => !its.has(f)).map((f) => changedFile(f, check?.place ?? ""));
     if (theirs.length) {
       const plain = theirs.filter((f) => !f.concern);
@@ -1990,7 +1997,7 @@ export class TeamWork {
         files: files ?? [],
       }));
       found.push(...missed.flatMap(({ task, ...f }) => (task === w.task ? [f] : [])));
-      const beside = this.knownBeside(w.task, done.turns).filter((f) => !told.has(acceptedAs(f)));
+      const beside = this.knownBeside(w.task, done).filter((f) => !told.has(acceptedAs(f)));
       // Asked again until it is noted, whatever becomes of this transaction.
       if (!beside.length) this.against.set(w.task, records);
       found.push(...beside);
@@ -2018,8 +2025,11 @@ export class TeamWork {
     }
   }
 
-  /** What of a completed task's assessed turns can't be said to be their own any more: a turn record made or read since shows another session at work beside them. */
-  private knownBeside(task: string, turns: readonly number[]): Finding[] {
+  /**
+   * What of a completed task's assessed turns can't be said to be their own any more: a turn record made or read since
+   * shows another session at work beside them. The turns the completion judged them against were known (`Judged`).
+   */
+  private knownBeside(task: string, { turns, beside = [] }: Completed): Finding[] {
     const since = this.against.get(task) ?? { last: 0, open: "[]" };
     const again = this.db
       .prepare(
@@ -2036,7 +2046,7 @@ export class TeamWork {
       changesId: number | null;
     }>;
     return again.flatMap((turn) =>
-      this.changesOf(turn, () => [""], "later")
+      this.changesOf(turn, () => [""], "later", new Map(beside.flatMap((j) => (j.turn === turn.id ? [[j.other, j.over]] : []))))
         .filter((f) => f.key === `shared:${turn.id}` || f.key === `sensitive:${turn.id}:beside`)
         .map((f) => ({ ...f, reason: "late-change" as const })),
     );
@@ -2119,7 +2129,7 @@ export class TeamWork {
     for (const f of beside ?? []) add(f, !f.early && (!others?.may(f.path) || others.named(f)));
     for (const f of own ?? []) {
       const file = changedFile(f, row?.place ?? "");
-      add(file, shared ? f.attributed === true : f.attributed !== false && (!others?.may(file.path) || others.named(f)));
+      add(file, (shared || f.attributed !== false) && (!others?.may(file.path) || (shared ? f.attributed === true : others.named(f))));
     }
     const whole = own !== null && beside !== null && (row?.status === "complete" || shared);
     if (own === null && !files.size) return { files: null };

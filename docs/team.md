@@ -922,11 +922,15 @@ A finding names the session when one turn alone covers the change. Another sessi
 - a turn from before an engine restart;
 - a turn whose log was read only after the other one was measured.
 
-A turn is work until the end its log tells. Where no log tells one, the record may be open or have been closed by something else. Then it is work for half an hour after its last sign of life, the same limit as for a wake-up, so a record nobody closes doesn't count for ever. A turn of which no folder is known counts as being there. So does a model call that no record holds, by a session that named no folder.
+A turn is work until the end its log tells. Where no log tells one, the record may be open or have been closed by something else. Then it is work for half an hour after its last sign of life, the same limit as for a wake-up, so a record nobody closes doesn't count for ever. A turn whose client was found idle is over from then. A turn of which no folder is known counts as being there. So does a model call that no record holds, by a session that named no folder.
 
-In the folder the turn ran in, only the files its own tool calls named are its own. The rest is `unassessed` (`shared-folder`). The calls are read from the session's log. If that is gone, none of the files is its own. In another folder of the same checkout, the other session takes nothing from ordinary work, and only the name off a sensitive change.
+The turn's own measurement also counts each turn in the folder that nothing ended. Team leaves its word aside where every turn it counted was over before this one began (`team_turn_checks.counted`). What each project's page shows of the turn stays as measured.
 
-What becomes known only after the rule completed the task is a late change. For that only the other turn's own record counts, with the folder it began in, never where its session is by then.
+A turn that was over before this one began stays over. Which ones were is noted when this one ends (`left_turns`), because a client that is at work again no longer says that it had left. Only the session's own log changes that: by an end of that turn after this one began, or by a model call of it during this one.
+
+In the folder the turn ran in, only the files its own tool calls named are its own. The rest is `unassessed` (`shared-folder`). The calls are read from the newest 2,000 entries of the session's log. A file named further back, or in a log that is gone, isn't known to be its own. In another folder of the same checkout, the other session takes nothing from ordinary work, and only the name off a sensitive change.
+
+What becomes known only after the rule completed the task is a late change. For that only the other turn's own record counts, with the folder it began in, never where its session is by then. The completion keeps which turns of others each assessed turn was held against, and which of those were over (`beside` in `team_task_work.completed`). What was known then is no late change, also after a restart, or once the calls can't be read any more.
 
 **Which turns lie in that time.** A turn does if its times say so, or if the order it was recorded in does (`team_hold_turns`, migration 43). Storage marks where each claim and offer begins and ends among the turn records, so a clock set back leaves out no turn that has a record. It also notes, in `team_hold_gaps`:
 - each turn record removed that lay in such a time, whatever removed it;

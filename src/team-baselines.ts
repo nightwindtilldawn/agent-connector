@@ -47,7 +47,7 @@ import type { TurnEvent } from "./engine.ts";
 import { isArchive } from "./files.ts";
 import { canonicalPath, type FolderPlace } from "./messaging/projects.ts";
 import { changedFile, sensitiveConcern } from "./team-sensitive.ts";
-import { workedBeside } from "./team-beside.ts";
+import { judgedBeside, workedBeside } from "./team-beside.ts";
 import { type FoldersLooked, loggedFolder, noteFolders, type TeamFolders } from "./team-work.ts";
 import type { MarkTaken, TurnMeasurer } from "./turn-records.ts";
 import { SKIPPED_FOLDERS, type WorkspaceSnapshots } from "./workspace-snapshots.ts";
@@ -683,6 +683,9 @@ export class TeamBaselines implements TurnMeasurer, TeamFolders {
     for (const { folders } of workedBeside(this.db, turn.record, by, "end"))
       for (const key of folders?.map((folder) => this.keyOf(folder)) ?? [turn.key]) turn.beside.add(key);
     if (turn.beside.has(turn.key)) this.db.prepare("UPDATE team_turn_checks SET alone = 0 WHERE turn = ?").run(turn.record);
+    // Noted while it is known: once such a session is at work again, its client's word that it had left its turn is gone.
+    const left = judgedBeside(this.db, turn.record, by, "end").flatMap((j) => (j.over ? [j.other] : []));
+    this.db.prepare("UPDATE team_turn_checks SET left_turns = ? WHERE turn = ?").run(left.length ? JSON.stringify(left) : null, turn.record);
   }
 
   private finish(record: number) {

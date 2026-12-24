@@ -2670,6 +2670,9 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
         -- was no look before the turn. 'place': the folder it ran in, by its path from the repository's root ('' there):
         -- its own measurement names files from that folder, and a path is judged from the root. 'alone': 0 when
         -- another session was at work in the same checkout meanwhile, so nobody can say which of them changed a file.
+        -- 'counted': the other sessions its own measurement says it shared the folder with (src/turn-changes.ts), each by
+        -- the turn record that was still being measured, or null where it was anything else. 'left_turns': the turn
+        -- records of others in its time that were known to be over before it began, when it ended.
         -- Written only while Team is on in the folder's project.
         CREATE TABLE team_turn_checks (
           turn INTEGER PRIMARY KEY, -- turn_records.id
@@ -2677,6 +2680,8 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
           files TEXT CHECK (files IS NULL OR json_type(files) = 'array'),
           place TEXT,
           alone INTEGER NOT NULL DEFAULT 1 CHECK (alone IN (0, 1)),
+          counted TEXT CHECK (counted IS NULL OR json_type(counted) = 'array'),
+          left_turns TEXT CHECK (left_turns IS NULL OR json_type(left_turns) = 'array'),
           CHECK ((state = 'complete') = (files IS NOT NULL))
         );
         CREATE INDEX team_turn_checks_open ON team_turn_checks(turn) WHERE state = 'under-way';
