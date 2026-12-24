@@ -63,7 +63,10 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   the request does nothing and the page shows the new state. Every file that needs the owner is shown, however many
   there are, with their number and a list that opens; only ordinary files in a shared folder are shortened, with how many
   more there were. A task with something found about it is confirmed on the Team page, not on the board, which doesn't
-  show it. A task that was in another
+  show it, and the form that sets such a task to Done there says so before it is saved. A review that is advice only is
+  said beside the confirmation with what it said, such as that it asked for changes. A finished task that waits for an approval
+  as it stands lists what was found about it. With Team on, the review settings say that a review they count completes a
+  run's task by itself. A task that was in another
   project for a time is the owner's to complete, and nothing is noted about it there. While some project has
   Team on, the task tools say what an approved plan can decide. The runs route shows where each task stands and what the owner can do. Completing merges and
   deploys nothing. With Team off, the default, nothing changes and nothing in Team's tables is written

@@ -22,6 +22,7 @@ import {
   type TaskStatus,
   type WorkstreamsSnapshot,
 } from "../../src/api-types.ts";
+import { FOUND_ON_TEAM_PAGE } from "./confirmation.ts";
 import { refused } from "./organization.ts";
 
 /** The engine's own limits (src/working-state.ts), which the page can't import. A test holds them to be the same. */
@@ -209,7 +210,7 @@ function effectsOf(task: BoardTask, next: TaskInput, statusOf: (id: string) => T
   if (offers.length) said.push(`${counted(offers.length, "open offer")} will end. An offer is for one revision of a task, and isn't made again by itself.`);
   if (claim) {
     const proposed = proposal ? " Its waiting proposal closes without your confirmation." : "";
-    if (next.status === "done") said.push(`The active claim ends as completed.${proposed}`);
+    if (next.status === "done") said.push(`The active claim ends as completed.${proposed}`, ...(proposal?.onTeamPage ? [FOUND_ON_TEAM_PAGE] : []));
     else if (next.status === "cancelled") said.push(`The active claim ends.${proposed} The agent's session isn't stopped.`);
     else if (moved) said.push(`The active claim ends, because the task leaves its project.${proposed}`);
     else if (added.length) said.push(`The active claim ends, because the task now waits for ${added.join(", ")}.${proposed}`);

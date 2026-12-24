@@ -1451,6 +1451,23 @@ export function earlierVerdicts(data: TeamPageData, task: TeamTask): string | nu
 }
 
 /**
+ * What each review that counts for nothing here said of the work that waits, in a sentence: a confirmation names the
+ * verdicts as shown (`proposal.shown`), and neither the task's state nor its rubric has these.
+ */
+export function advised(data: TeamPageData, task: TeamTask): string[] {
+  const work = workOf(data, task);
+  if (work?.proposal?.state !== "pending") return [];
+  const said = work.reviews
+    .filter((r) => r.countsForOwner === false)
+    .map((r) => {
+      const who = sessionName(data, r.reviewer);
+      if (r.verdict === "approved") return `${who} approved it. That is advice only here.`;
+      return `${who} asked for changes. That is advice only here${runOpen(data) ? ", and what it found is under “Updates from agents”" : ""}.`;
+    });
+  return [...new Set(said)];
+}
+
+/**
  * What was said of one criterion beside its state: the evidence, note or reason of whoever proposed the work, who may
  * not hold the task any more, and each reviewer's finding, also one that doesn't count now. Agent-reported.
  */
