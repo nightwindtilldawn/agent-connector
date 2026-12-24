@@ -363,7 +363,7 @@ for (const worked of [false, true])
       }
       assert.equal(s.waiting.filter((w) => w.to === WORKER).length, 1);
       // The message reaches it within the same turn, which goes on and then ends.
-      s.waiting.length = 0;
+      s.takes(WORKER);
       await s.read(WORKER);
       if (worked) await s.call(WORKER, "report_progress", { claim, note: "Half of it." });
       await s.end(WORKER);

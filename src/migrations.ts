@@ -2826,12 +2826,16 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
           message TEXT,   -- the messaging journal's id, once a send was allowed
           causes TEXT CHECK (causes IS NULL OR json_type(causes) = 'array'), -- what it was sent for
           created_at INTEGER NOT NULL, sending_at INTEGER, sent_at INTEGER,
+          handed_at INTEGER,  -- when it left, or may have: right before the handoff, after every wait
+          after_turn INTEGER, -- the last turn record there was then, before one of its session's that was open: the turn that takes it has a later one
           settled_at INTEGER,
           dismissed_at INTEGER, -- the owner dismissed an uncertain one
           CHECK (hold IS NULL OR state = 'waiting'),
           CHECK ((state IN ('waiting', 'cancelled')) = (message IS NULL)),
           CHECK ((message IS NULL) = (causes IS NULL)),
           CHECK ((message IS NULL) = (sending_at IS NULL)),
+          CHECK ((message IS NULL) = (handed_at IS NULL)),
+          CHECK ((message IS NULL) = (after_turn IS NULL)),
           CHECK (dismissed_at IS NULL OR state = 'uncertain'),
           CHECK ((settled_at IS NOT NULL) = (state IN ('answered', 'unanswered', 'refused', 'cancelled') OR dismissed_at IS NOT NULL))
         ) WITHOUT ROWID;
@@ -2843,7 +2847,9 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
         CREATE TRIGGER team_wakes_new BEFORE INSERT ON team_wakes
           WHEN NEW.state IS NOT 'waiting' OR NOT EXISTS (SELECT 1 FROM team_runs WHERE id IS NEW.run AND state <> 'ended')
           BEGIN SELECT RAISE(ABORT, 'A wake-up is waiting when it is recorded, for a run that hasn''t ended.'); END;
-        CREATE TRIGGER team_wakes_final BEFORE UPDATE ON team_wakes
+        -- (But for after_turn, which says what can still be told about its turn once the clock was set back.)
+        CREATE TRIGGER team_wakes_final BEFORE UPDATE OF id, run, recipient, state, hold, message, causes, created_at, sending_at, sent_at,
+            handed_at, settled_at, dismissed_at, folder_since ON team_wakes
           WHEN OLD.state IN ('answered', 'unanswered', 'refused', 'cancelled') OR OLD.dismissed_at IS NOT NULL
           BEGIN SELECT RAISE(ABORT, 'A settled wake-up never changes.'); END;
         -- While it is outstanding it follows its message in the journal, which may still learn that the message was

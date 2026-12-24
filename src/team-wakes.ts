@@ -68,6 +68,13 @@ export const UNANSWERED_MS = 30 * 60_000;
 export const FOLDER_BUSY_MS = 30 * 60_000;
 /** An open turn of which nothing is seen or heard for this long isn't work any more (TeamWakes.openTurns). */
 export const SIGN_OF_LIFE_MS = 30 * 60_000;
+/**
+ * A message its session's client still has in its queue starts a turn as soon as the client is idle. So a client found
+ * idle this long after the last sign of life has nothing left to start.
+ */
+export const QUEUE_EMPTY_MS = 10_000;
+/** Two clocks that are further apart than this since the last look weren't both left alone. */
+const CLOCK_SLACK_MS = 100;
 /** After a definite refusal, the same causes aren't tried again before this, doubling each time up to the limit. */
 export const REFUSED_RETRY_MS = 60_000;
 export const REFUSED_RETRY_MAX_MS = 30 * 60_000;
@@ -127,6 +134,8 @@ export interface TeamWakesDeps {
   limits?: () => WakeLimits & { leaderDigestMs: number };
   unansweredMs?: number;
   clock?: () => number;
+  /** A clock nobody sets, in milliseconds. Default: performance.now, or `clock` where that is given. */
+  ticks?: () => number;
   onChange?: () => void;
 }
 
@@ -170,6 +179,40 @@ interface ClientReading {
   session: { workspace: string | null } | null;
   /** Its client is known not to have list_tasks. */
   toolless: boolean;
+}
+
+/** A session that may be at work in a turn that no record tells of (TeamWakes.unrecorded). */
+interface Unrecorded {
+  session: string;
+  /** The session with what shows it: the wake-up, its read and when its message was taken. Its client's word is about this. */
+  about: string;
+  /** The last thing that shows it: its client is asked about a turn that was there then. */
+  shown: number;
+  /** Its client was asked since, and it is in no turn. */
+  over: boolean;
+}
+/** What a session's client said of a turn no record tells of. */
+interface Word {
+  /** When its client was first asked about this, or last had it in a turn, by the clock nobody sets. */
+  since: number;
+  /** When it last had it in a turn. */
+  busy: number | null;
+  /** It was in no turn, or its process was gone, when it was asked last. */
+  out: "idle" | "gone" | null;
+  /** That was long enough after the last sign of life for its queue to be empty (QUEUE_EMPTY_MS). */
+  settled: boolean;
+}
+
+/** An open turn record, as TeamWakes.openTurns takes it. */
+interface OpenTurn {
+  id: number;
+  session: string;
+  folder: string | null;
+  began: number;
+  /** When its client was found idle in it. */
+  idle: number | null;
+  /** Since when its session is no longer at work in it. Null while it is. */
+  over: number | null;
 }
 
 /** Everything one decision goes by that isn't read in it. */
@@ -235,6 +278,7 @@ export class TeamWakes {
   private readonly db: Db;
   private readonly deps: TeamWakesDeps;
   private readonly clock: () => number;
+  private readonly ticks: () => number;
   private readonly predicates = new Map<WakeReason, Stands>();
   private readonly showing = new Map<WakeReason, Shows>();
   /**
@@ -245,6 +289,19 @@ export class TeamWakes {
   private readonly inFlight = new Map<string, { read: number | null }>();
   /** When each session's client last said that it is in its open turn, or that it is there (heard). Null: not yet. */
   private readonly said = new Map<string, { turnAt: number; busy: number | null; running: number | null }>();
+  /** What a session's client said when it was asked about a turn no record tells of (ask), by what shows that turn. */
+  private readonly word = new Map<string, Word>();
+  /** The last wake-up to each session, and its last read, whose turn was found over: that stays so, whatever the clock says. */
+  private readonly finished = new Map<string, { wake: string | null; read: number }>();
+  /** When a turn in the folder first was all that held a wake-up, by the clock nobody sets (folderHolds). */
+  private readonly heldFrom = new Map<string, number>();
+  /** The two clocks at the last pass (turned). */
+  private clockAt: { at: number; ticks: number } | null = null;
+  /** Where the clock stood when it was last found set back, and up to where a time may be from before that. */
+  private turnedBack: number | null = null;
+  private untold = 0;
+  /** Sessions whose client is being asked now. A client that doesn't answer keeps no later pass waiting. */
+  private readonly asking = new Set<string>();
   /** When this engine run began to listen: until a client was asked about a turn, that is when it was last heard of. */
   private readonly began: number;
   /** Recipients a pass is deciding for now: a slow handoff to one session never holds up another's wake-up. */
@@ -280,6 +337,7 @@ export class TeamWakes {
     this.db = db;
     this.deps = deps;
     this.clock = deps.clock ?? Date.now;
+    this.ticks = deps.ticks ?? deps.clock ?? (() => performance.now());
     this.began = this.clock();
   }
 
@@ -718,16 +776,22 @@ export class TeamWakes {
    */
   async tick(now = this.clock()): Promise<void> {
     if (!this.active()) return;
+    this.turned(now);
     let changed = this.reconcile(now) > 0;
     const limit = now - (this.deps.unansweredMs ?? UNANSWERED_MS);
-    // Nobody read its tasks in time, or the turn that took the message is over without it.
+    // Nobody read its tasks in time, or the turn that took the message is over without it. That turn's record was made
+    // after the wake-up left and began after it: with the clock set back in between, only the time it has counts.
     const over = `EXISTS (SELECT 1 FROM agent_messages m WHERE m.id = team_wakes.message AND m.state = 'observed')
-      AND EXISTS (SELECT 1 FROM turn_records t WHERE t.session = team_wakes.recipient AND t.started_at >= team_wakes.sending_at AND t.ended_at IS NOT NULL)
+      AND EXISTS (SELECT 1 FROM turn_records t WHERE t.session = team_wakes.recipient AND t.id > team_wakes.after_turn AND t.started_at >= ${this.comparable("team_wakes.handed_at", now)} AND t.ended_at IS NOT NULL)
       AND NOT EXISTS (SELECT 1 FROM turn_records t WHERE t.session = team_wakes.recipient AND t.ended_at IS NULL)`;
     if (
       this.db.prepare(`UPDATE team_wakes SET state = 'unanswered', settled_at = ? WHERE state = 'sent' AND (sent_at <= ? OR (${over}))`).run(now, limit).changes
     )
       changed = true;
+    const maybe = this.unrecorded(now);
+    // (One that is being handed over is asked about without itself, so nothing is forgotten meanwhile.)
+    if (!this.inFlight.size) for (const about of this.word.keys()) if (!maybe.some((u) => u.about === about)) this.word.delete(about);
+    await this.ask(maybe);
     const sends: Array<Promise<boolean>> = [];
     for (const recipient of this.recipients()) {
       if (this.deciding.has(recipient)) continue;
@@ -764,7 +828,7 @@ export class TeamWakes {
       outstanding: () => this.outstanding(recipient, id),
       paused: () => this.deps.runs.pausedAll().paused || run.state === "paused",
       "turn-limit": () => run.turnsUsed - this.ownTurn(id, run.id) >= run.turnLimit,
-      busy: () => client?.busy === true || this.inTurn(recipient, now),
+      busy: () => client?.busy === true || this.inTurn(recipient, now, id),
       closed: () => delivery !== undefined && (session === null || !this.reachable(delivery, to!.sessionId, id, message)),
       "not-ready": () => client?.toolless === true,
       "sessions-working": () => this.resources(id, now) === "sessions-working",
@@ -789,6 +853,46 @@ export class TeamWakes {
     return Number(n);
   }
 
+  /**
+   * Notices that the clock was set back since the last pass, by the clock nobody sets, or by a turn record whose time
+   * lies ahead: that also shows it after a restart, and for a log read late. A record that was there then is of a turn
+   * from before any message that no client had taken yet. That is stored, so a restart doesn't lose it.
+   */
+  private turned(now: number): void {
+    const [last, ticks] = [this.clockAt, this.ticks()];
+    this.clockAt = { at: now, ticks };
+    const due = last ? last.at + Math.max(0, ticks - last.ticks) : 0;
+    const ahead = this.db
+      .prepare("SELECT max(max(started_at, coalesce(ended_at, 0))) AS at FROM turn_records WHERE id > (SELECT max(id) FROM turn_records) - 100")
+      .get() as { at: number | null };
+    const until = Math.max(due - now > CLOCK_SLACK_MS ? due : 0, Number(ahead.at ?? 0) > now ? Number(ahead.at) : 0);
+    if (due - now > CLOCK_SLACK_MS) this.turnedBack = now;
+    if (until <= this.untold) return;
+    this.untold = until;
+    this.db
+      .prepare(
+        `UPDATE team_wakes SET after_turn = ? WHERE message IS NOT NULL AND after_turn < ?
+           AND NOT EXISTS (SELECT 1 FROM agent_messages m WHERE m.id = team_wakes.message AND m.state = 'observed')`,
+      )
+      .run(this.lastRecord(), this.lastRecord());
+  }
+
+  /**
+   * SQL for the time from which a turn record's own time shows that it came after `at`. While the clock was set back,
+   * a time up to `untold` may be from before that, and shows nothing of what came later. Two such times can be compared.
+   */
+  private comparable(at: string, now: number): string {
+    return `iif(${at} > ${Math.floor(now)}, ${at}, max(${at}, ${Math.floor(this.untold) + 1}))`;
+  }
+
+  /**
+   * Whether something noted at `at` is less than `ms` old. A time that lies ahead was noted before the clock was set
+   * back. How old it is can't be told, so it counts, but not for good: from when the clock was found set back.
+   */
+  private recent(at: number, now: number, ms = SIGN_OF_LIFE_MS): boolean {
+    return Math.abs(now - at) < ms || (at > now && now - (this.turnedBack ?? this.began) < ms);
+  }
+
   /** What a session's client says of its open turn, each time the turn records ask it (src/compose.ts, watchTurns). */
   heard(session: string, turnAt: number, found: TurnEvidence): void {
     const before = this.said.get(session);
@@ -798,8 +902,8 @@ export class TeamWakes {
   }
 
   /**
-   * Every open turn record, or `only` one session's, with the folder its turn began in, and since when its session is no longer at work in it:
-   * `over` is null while it is. An open record alone isn't work: where a log never says that its turn ended, the record
+   * Every open turn record, or `only` one session's, with the folder its turn began in, and since when its session is no
+   * longer at work in it: `over` is null while it is. An open record alone isn't work: where a log never says that its turn ended, the record
    * stays open until the session's next turn, which may never come. So a turn whose client was found idle (`idle_at`,
    * src/turn-records.ts) is over, whatever its log gains. Any other is work for SIGN_OF_LIFE_MS after the last sign of
    * life: its beginning, something new in its log or in a file beside it, or its client's own word that it is in the
@@ -807,7 +911,7 @@ export class TeamWakes {
    * there, and no more, gives it only where its log has the turn open for certain. So nothing here waits for good on a
    * record that nobody will close. The record itself is given no ending: that is for src/turn-records.ts to say.
    */
-  private openTurns(now: number, only: string | null = null): Array<{ id: number; session: string; folder: string | null; over: number | null }> {
+  private openTurns(now: number, only: string | null = null): OpenTurn[] {
     const open = this.db
       .prepare(
         `SELECT t.id, t.session, t.folder, t.started_at, t.end_unsure, t.idle_at, s.updated_at,
@@ -829,15 +933,14 @@ export class TeamWakes {
       const word = this.said.get(session);
       const said = word?.turnAt === t.started_at ? word : null;
       const signs = [t.started_at, t.updated_at, t.written, said?.busy, t.end_unsure === 0 ? said?.running : null].filter((at) => typeof at === "number");
-      // (A time that lies ahead, as after the clock was set back, is no sign for good either.)
-      const lives = [...signs, ...(said ? [] : [this.began])].some((at) => Math.abs(now - at) < SIGN_OF_LIFE_MS);
+      const lives = [...signs, ...(said ? [] : [this.began])].some((at) => this.recent(at, now));
       const last = Math.max(0, ...signs.filter((at) => at <= now));
       const over = t.idle_at !== null ? Math.max(t.idle_at, last) : lives ? null : last ? last + SIGN_OF_LIFE_MS : now;
-      return { id, session, folder, over };
+      return { id, session, folder, began: t.started_at, idle: t.idle_at, over };
     });
   }
 
-  /** The sessions at work now, by their open turns. */
+  /** The sessions at work now, by their open turns. The others that may be are in `unrecorded`. */
   private atWork(now: number): Array<{ session: string; folder: string | null }> {
     return this.openTurns(now).filter((t) => t.over === null);
   }
@@ -851,26 +954,180 @@ export class TeamWakes {
     return turn && turn.over !== null ? { turn: turn.id, at: turn.over } : null;
   }
 
-  /** Whether the session is in a turn, by its last turn record: open, and at work. */
-  private inTurn(recipient: string, now: number): boolean {
+  /**
+   * Whether the session is in a turn, by its last turn record: open, and at work. Or it may be in one that no record
+   * tells of. `except`: its wake-up this is asked for, which is no turn yet.
+   */
+  private inTurn(recipient: string, now: number, except: string): boolean {
     const turn = lastTurn(this.db, recipient);
-    return turn !== null && turn.endedAt === null && this.atWork(now).some((t) => t.session === recipient);
+    if (turn !== null && turn.endedAt === null && this.atWork(now).some((t) => t.session === recipient)) return true;
+    return this.unrecorded(now, except).some((u) => u.session === recipient && !u.over);
   }
 
   /**
-   * Sessions a wake-up went to that may be about to work: outstanding, and its session hasn't begun a turn since. One
-   * that is at work is counted as that, so it isn't counted here as well. Only for as long as an answer may take: an uncertain wake-up can stay outstanding for good, and that must not use up the limit for every session.
+   * Sessions that may be at work though no turn record says so, each with the last sign of it. A record is made when
+   * the engine reads in the log that a turn began, and that can be long after it did, or never. So this holds from
+   * where a wake-up may leave to where the records take over, whatever state the wake-up is in by then:
+   *
+   * - **A wake-up went to it**, and no turn of its session that began since is recorded. It ends with such a record:
+   *   from there on that says whether the session is at work. It also ends if the message never arrived, or if the
+   *   owner dismissed it as uncertain and nothing shows that it arrived. The turn that read its tasks can be an
+   *   earlier one, with the message still in the client's queue. So a read alone doesn't end this: it is a sign of life.
+   * - **It read its tasks**, whoever started that turn, and no turn that was open then or began later is recorded.
+   *
+   * Without a record it is over (`over`) once its client is found in no turn after it was in one, or once its process
+   * is gone. Otherwise nothing counts for longer than SIGN_OF_LIFE_MS after the last sign of life: the wake-up itself,
+   * its message seen taken, a read or a report of the session's, its client's word, something new in its log. So a
+   * client that says nothing, or an agent whose log marks no turns, holds nothing for good.
+   *
+   * The clock can be set back between any two of these. A turn then looks older than its wake-up, and an old one newer.
+   * So a record is one of a turn since the wake-up only if it was also made since (`after_turn`), and its time shows
+   * something only where it can be compared (`comparable`). What can't be told isn't over: it ends as above, by its client
+   * or its time.
+   *
    * `except`: the wake-up this is asked for, which doesn't count against itself.
    */
-  private awaited(now: number, except = ""): string[] {
-    const rows = this.db
+  private unrecorded(now: number, except = ""): Unrecorded[] {
+    const written = this.db.prepare(
+      `SELECT max(coalesce((SELECT s.updated_at FROM sessions s WHERE s.key = ?1), 0),
+                  coalesce((SELECT max(f.mtime) FROM session_files o JOIN files f ON f.path = o.path WHERE o.session = ?1), 0)) AS at`,
+    );
+    interface Sent {
+      session: string;
+      id: string;
+      state: WakeState;
+      handed_at: number;
+      after_turn: number;
+      left: number;
+      settled_at: number | null;
+      taken: number | null;
+      queued: number;
+    }
+    // One at a time is out to a session, so the last says all. In the order they left, which no clock changes.
+    const wakes = new Map<string, Sent>();
+    for (const w of this.db
       .prepare(
-        `SELECT recipient FROM team_wakes WHERE ${OUTSTANDING} AND id <> ? AND coalesce(sent_at, sending_at) > ?
-           AND NOT EXISTS (SELECT 1 FROM turn_records t WHERE t.session = team_wakes.recipient AND t.started_at >= team_wakes.sending_at)`,
+        `SELECT w.recipient AS session, w.id, w.state, w.handed_at, w.after_turn, coalesce(w.sent_at, w.sending_at) AS left, w.settled_at,
+                iif(m.state = 'observed', m.updated_at, NULL) AS taken, m.state = 'queued' AS queued
+           FROM team_wakes w JOIN agent_messages m ON m.id = w.message
+          WHERE w.id <> ? AND w.state <> 'refused' AND m.state <> 'failed' AND (w.dismissed_at IS NULL OR m.state = 'observed') ORDER BY m.rowid`,
       )
-      .all(except, now - (this.deps.unansweredMs ?? UNANSWERED_MS)) as Array<{ recipient: string }>;
+      .all(except) as unknown as Sent[])
+      wakes.set(w.session, w);
+    const reads = new Map(
+      (this.db.prepare("SELECT session, seen_at AS at FROM team_sightings").all() as Array<{ session: string; at: number }>).map((r) => [r.session, r.at]),
+    );
+    const reports = this.reports(now);
+    const out: Unrecorded[] = [];
+    for (const session of new Set([...wakes.keys(), ...reads.keys()])) {
+      const wake = wakes.get(session);
+      const answered = wake?.state === "answered";
+      const read = Math.max(reads.get(session) ?? 0, answered ? Number(wake.settled_at) : 0);
+      const taken = wake?.taken ?? null;
+      const about = `${session} ${wake?.id ?? ""} ${read} ${taken ?? ""}`;
+      const word = this.word.get(about);
+      const log = Number((written.get(session) as { at: number }).at);
+      const signs = [wake?.left, read, taken, reports.get(session), word?.busy, log].filter((at): at is number => typeof at === "number" && at > 0);
+      if (!signs.some((at) => this.recent(at, now))) continue;
+
+      const [open] = this.openTurns(now, session);
+      const until = open && (open.idle ?? open.over);
+      const told = (at: number) => (at > now ? at : Math.max(at, this.untold + 1));
+      /** Whether a turn that was open at that time, or began later, is recorded, of the records made after `after`. */
+      const recorded = (at: number, after = 0) =>
+        (open !== undefined && (open.over === null || (open.id > after && Math.max(open.began, until!) >= told(at)))) ||
+        this.ended(session, "max(started_at, ended_at) >= ? AND id > ?", told(at), after);
+      const done = this.finished.get(session) ?? { wake: null, read: 0 };
+      const reading = read > 0 && done.read !== read && !recorded(read);
+      const coming =
+        wake !== undefined &&
+        done.wake !== wake.id &&
+        !(open !== undefined && open.id > wake.after_turn && open.began >= told(wake.handed_at)) &&
+        !this.ended(session, "started_at >= ? AND id > ?", told(wake.handed_at), wake.after_turn) &&
+        !(taken !== null && recorded(taken, wake.after_turn) && (!(answered || reading) || recorded(read, wake.after_turn)));
+      if (open?.over !== null) this.finished.set(session, { wake: coming ? done.wake : (wake?.id ?? null), read: reading ? done.read : read });
+      if (!coming && !reading) continue;
+
+      const since = coming ? wake.handed_at : read;
+      const inTurn = [answered || reading ? read : 0, taken ?? 0, word?.busy ?? 0, (reports.get(session) ?? 0) > since ? reports.get(session)! : 0];
+      const left = coming ? wake.left : 0;
+      const lives = this.recent(left, now, this.deps.unansweredMs ?? UNANSWERED_MS) || [...inTurn, log > since ? log : 0].some((at) => this.recent(at, now));
+      if (!lives) continue;
+      // While its client has the message in its queue, being idle for a moment is only the time between two turns.
+      const settled = !coming || taken !== null || (answered && !wake.queued) || word?.settled === true;
+      const over = settled && (word?.out === "gone" || (word?.out === "idle" && (!coming || answered || taken !== null)));
+      out.push({ session, about, shown: Math.max(left, ...inTurn), over });
+    }
+    return out;
+  }
+
+  /** Whether a turn of the session that has ended is recorded, of which this holds. */
+  private ended(session: string, where: string, ...values: number[]): boolean {
+    return !!this.db.prepare(`SELECT 1 FROM turn_records WHERE ${where} AND session = ? AND ended_at IS NOT NULL`).get(...values, session);
+  }
+
+  /** When each session last wrote about a task, of the time that a sign of life counts. From the newest back. */
+  private reports(now: number): Map<string, number> {
+    const out = new Map<string, number>();
+    const events = this.db.prepare(
+      "SELECT at, iif(json_extract(actor, '$.kind') = 'session', json_extract(actor, '$.session'), NULL) AS session FROM work_events ORDER BY seq DESC",
+    );
+    for (const { at, session } of events.iterate() as IterableIterator<{ at: number; session: string | null }>) {
+      if (!this.recent(Number(at), now)) break;
+      if (session !== null && !out.has(session)) out.set(session, Number(at));
+    }
+    return out;
+  }
+
+  /**
+   * Asks the client of each of these sessions whether it is in a turn: by what it shows of an open turn
+   * (`turnEvidence`), as the turn records do, or where it has none of that, by its delivery's own word. `message`: the
+   * one that is being handed over, for which the client may have taken the session already. That is no turn yet.
+   */
+  private async ask(sessions: readonly Unrecorded[], message?: string): Promise<void> {
+    await Promise.all(
+      sessions.map(async ({ session, about, shown }) => {
+        const to = endpointOf(session);
+        const integration = to ? this.deps.integrations.get(to.agent) : undefined;
+        if (!to || !integration || this.asking.has(session)) return;
+        const word: Word = this.word.get(about) ?? { since: this.ticks(), busy: null, out: null, settled: false };
+        this.word.set(about, word);
+        this.asking.add(session);
+        const [at, ticks] = [this.clock(), this.ticks()];
+        let found: TurnEvidence = "unknown";
+        try {
+          if (integration.turnEvidence) found = await integration.turnEvidence(to.sessionId, shown);
+          else {
+            const active = await integration.delivery?.turnActive?.(to.sessionId, message);
+            found = active === true ? "busy" : active === false ? "idle" : "unknown";
+          }
+        } catch {
+          found = "unknown";
+        } finally {
+          this.asking.delete(session);
+        }
+        if (found === "busy") Object.assign(word, { busy: at, since: ticks, out: null, settled: false });
+        // It is there, and no more is known: also where its process was gone before.
+        else if (found === "running") word.out = word.out === "gone" ? null : word.out;
+        else if (found !== "unknown") Object.assign(word, { out: found, settled: at - shown >= QUEUE_EMPTY_MS || ticks - word.since >= QUEUE_EMPTY_MS });
+      }),
+    );
+  }
+
+  /**
+   * The id of the last turn record there is. A later one was made later, whatever the clock says. For a message that
+   * leaves for `recipient` now, the one before its open turn, which can still take it. (Unless the clock was set back,
+   * and that turn's times can't be told from the message's.)
+   */
+  private lastRecord(recipient?: string, now = this.clock()): number {
+    const [open] = recipient !== undefined && this.untold < now ? this.openTurns(now, recipient) : [];
+    return open ? open.id - 1 : Number((this.db.prepare("SELECT coalesce(max(id), 0) AS n FROM turn_records").get() as { n: number }).n);
+  }
+
+  /** The sessions that may be at work without a record, and aren't counted by one. */
+  private awaited(now: number, except = ""): string[] {
     const working = new Set(this.atWork(now).map((t) => t.session));
-    return rows.map((r) => r.recipient).filter((session) => !working.has(session));
+    return this.unrecorded(now, except).flatMap((u) => (u.over || working.has(u.session) ? [] : [u.session]));
   }
 
   /**
@@ -878,7 +1135,7 @@ export class TeamWakes {
    * ahead of the log. They differ while a move isn't in the log yet, and then it can be in either. `listed`: the
    * folder its client listed it in at this look. What can't be told is left out.
    */
-  private foldersOf(session: string, listed: string | null = null): string[] {
+  private foldersOf(session: string, listed: string | null = null, unrecorded = false): string[] {
     const { cwd } = (this.db.prepare("SELECT cwd FROM sessions WHERE key = ?").get(session) as { cwd: string | null } | undefined) ?? { cwd: null };
     const to = endpointOf(session);
     let now: string | null | undefined;
@@ -887,35 +1144,44 @@ export class TeamWakes {
     } catch {
       now = undefined;
     }
-    return [cwd, now, listed, ...this.chargedFolders(session)].filter((f) => typeof f === "string");
+    return [cwd, now, listed, ...this.chargedFolders(session, unrecorded)].filter((f) => typeof f === "string");
   }
 
   /**
    * The folders a run was charged for a turn of the session in (team_turns), until that turn is over: the one its
-   * outstanding wake-up went for, and the last charged before its open turn began. Neither its client nor its log may
-   * name a folder for it.
+   * outstanding wake-up went for, and the last charged while it is in a turn, or may be in one that no record tells of
+   * (`unrecorded`). Neither its client nor its log may name a folder for it. A turn of before the charge isn't the one
+   * it was for: for a wake-up that is told by the order of the records, and for any other message by a turn that was
+   * over when the open one began. So one that only looks older or newer, with the clock set back, drops no folder.
    */
-  private chargedFolders(session: string): string[] {
-    const rows = this.db
+  private chargedFolders(session: string, unrecorded = false): string[] {
+    const out = this.db
       .prepare(
-        `SELECT t.folder FROM team_turns t WHERE t.state IN ('reserved', 'used') AND t.message IN (SELECT message FROM team_wakes WHERE recipient = ?1 AND ${OUTSTANDING})
-            AND NOT EXISTS (SELECT 1 FROM turn_records r WHERE r.session = ?1 AND r.started_at >= t.reserved_at AND r.ended_at IS NOT NULL)
-         UNION SELECT folder FROM (SELECT t.folder FROM agent_messages m JOIN team_turns t ON t.message = m.id AND t.state IN ('reserved', 'used')
-            WHERE m.to_agent || ':' || m.to_session = ?1
-              AND EXISTS (SELECT 1 FROM turn_records r WHERE r.session = ?1 AND r.started_at >= t.reserved_at AND r.ended_at IS NULL)
-              AND NOT EXISTS (SELECT 1 FROM turn_records r WHERE r.session = ?1 AND r.started_at >= t.reserved_at AND r.ended_at IS NOT NULL)
-            ORDER BY t.reserved_at DESC LIMIT 1)`,
+        `SELECT t.folder FROM team_turns t WHERE t.state IN ('reserved', 'used') AND t.message IN (SELECT message FROM team_wakes WHERE recipient = ? AND ${OUTSTANDING})`,
       )
       .all(session) as Array<{ folder: string }>;
-    return rows.map((r) => r.folder);
+    const [open] = this.openTurns(this.clock(), session);
+    const last = this.db
+      .prepare(
+        `SELECT t.folder, t.reserved_at, w.after_turn FROM agent_messages m JOIN team_turns t ON t.message = m.id AND t.state IN ('reserved', 'used')
+           LEFT JOIN team_wakes w ON w.message = m.id WHERE m.to_agent || ':' || m.to_session = ? ORDER BY m.rowid DESC LIMIT 1`,
+      )
+      .get(session) as { folder: string; reserved_at: number; after_turn: number | null } | undefined;
+    const told = this.comparable("?1", this.clock());
+    const over = (open: OpenTurn) =>
+      last!.after_turn !== null
+        ? this.ended(session, `started_at >= ${told} AND id > ?2`, last!.reserved_at, last!.after_turn)
+        : this.ended(session, `started_at >= ${told} AND ended_at <= ?2`, last!.reserved_at, open.began);
+    if (last && (unrecorded || (open && !over(open)))) out.push(last);
+    return out.map((r) => r.folder);
   }
 
   /**
-   * Another session that has its turn in the recipient's folder now, or was sent a wake-up there and is about to: two
-   * turns in one folder leave changes nobody can attribute. A turn of a session at work (atWork) has the folder it
+   * Another session that has its turn in the recipient's folder now, or may have one there that no record tells of, as
+   * one that was sent a wake-up (unrecorded): two turns in one folder leave changes nobody can attribute. A turn of a session at work (atWork) has the folder it
    * began in, which is the one its changes are measured in until it ends (src/turn-changes.ts), and the ones its
    * session may be in by now, where it writes. Where it began isn't always known, as for a turn read from an old log; then it can't be told to be
-   * elsewhere, and it counts. So does one that was sent a wake-up and of which no folder is known. Of any other session
+   * elsewhere, and it counts. So does one that may be in a turn without a record and of which no folder is known. Of any other session
    * no folder was ever known for, nothing is said: it would hold every wake-up there is. Null with none.
    *
    * A folder has more names than one: a run counts it by where its path leads, while a client or a log may give its
@@ -935,7 +1201,7 @@ export class TeamWakes {
       const theirs = this.foldersOf(t.session);
       return t.folder === null ? theirs.length > 0 : here([t.folder, ...theirs]);
     });
-    return turn?.session ?? this.awaited(now).find((session) => session !== recipient && here(this.foldersOf(session))) ?? null;
+    return turn?.session ?? this.awaited(now).find((session) => session !== recipient && here(this.foldersOf(session, null, true))) ?? null;
   }
 
   /**
@@ -946,7 +1212,10 @@ export class TeamWakes {
     if (this.folderTaken(recipient, now, listed) === null) return false;
     const since = this.wakeRow(id)?.folder_since ?? null;
     if (since === null) this.db.prepare("UPDATE team_wakes SET folder_since = ? WHERE id = ? AND folder_since IS NULL").run(now, id);
-    return since === null || now - Number(since) < FOLDER_BUSY_MS;
+    // By the clock nobody sets as well: one that is set back makes the half hour no longer.
+    const from = since === null ? undefined : this.heldFrom.get(id);
+    if (from === undefined) this.heldFrom.set(id, this.ticks());
+    return since === null || (now - Number(since) < FOLDER_BUSY_MS && this.ticks() - (from ?? this.ticks()) < FOLDER_BUSY_MS);
   }
 
   /**
@@ -1025,9 +1294,11 @@ export class TeamWakes {
   /**
    * What a decision goes by that only the session's client can say: the one part of it that is waited for, and nothing
    * else is read here. It is read for the pass, and again as the last wait before the handoff. Whether the session is
-   * in a turn comes last, since that changes soonest. `message`: this wake-up's own, once it has one.
+   * in a turn comes last, since that changes soonest. `id`: the wake-up that is being
+   * handed over, once it is.
    */
-  private async client(recipient: string, message?: string): Promise<ClientReading> {
+  private async client(recipient: string, id = ""): Promise<ClientReading> {
+    const message = this.wakeRow(id)?.message ?? undefined;
     const to = endpointOf(recipient);
     const integration = to ? this.deps.integrations.get(to.agent) : undefined;
     if (!to || !integration?.delivery) return { busy: false, session: null, toolless: false };
@@ -1039,6 +1310,11 @@ export class TeamWakes {
       session = null;
     }
     const toolless = session !== null && (await this.toolless(to, session.workspace));
+    const now = this.clock();
+    await this.ask(
+      this.unrecorded(now, id).filter((u) => u.session === recipient),
+      message,
+    );
     let busy = false;
     try {
       busy = (await integration.delivery.turnActive?.(to.sessionId, message)) === true;
@@ -1158,8 +1434,10 @@ export class TeamWakes {
           },
           accepted: (messageId) => {
             this.db
-              .prepare("UPDATE team_wakes SET state = 'sending', hold = NULL, message = ?, causes = ?, sending_at = ? WHERE id = ? AND state = 'waiting'")
-              .run(messageId, JSON.stringify(going.map(causeOf)), now, id);
+              .prepare(
+                "UPDATE team_wakes SET state = 'sending', hold = NULL, message = ?, causes = ?, sending_at = ?, handed_at = ?, after_turn = ? WHERE id = ? AND state = 'waiting'",
+              )
+              .run(messageId, JSON.stringify(going.map(causeOf)), now, now, this.lastRecord(recipient, now), id);
             const sent = this.db.prepare(
               "UPDATE team_wake_causes SET state = 'sent', wake = ?, leader = ?, settled_at = ? WHERE seq = ? AND state = 'waiting'",
             );
@@ -1170,12 +1448,18 @@ export class TeamWakes {
             return turn ? undefined : NO_TURN;
           },
           beforeLook: async () => {
-            client = await this.client(recipient, this.wakeRow(id)?.message ?? undefined);
+            client = await this.client(recipient, id);
           },
           lastLook: ({ folderNow }) => {
             // The message hasn't left yet, whatever the session read so far: only a read from here on answers it.
             flight.read = null;
-            return this.look(id, recipient, runId, client, folderNow);
+            const stop = this.look(id, recipient, runId, client, folderNow);
+            // It leaves now: a turn that began, or was recorded, while this waited isn't the one it starts.
+            if (stop === undefined)
+              this.db
+                .prepare("UPDATE team_wakes SET handed_at = ?, after_turn = ? WHERE id = ? AND state = 'sending'")
+                .run(this.clock(), this.lastRecord(recipient), id);
+            return stop;
           },
         },
         now,
