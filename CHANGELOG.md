@@ -154,6 +154,10 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 - **Team: Messages offers no "Send Again" for a wake-up.** The engine refuses to send its own messages again on
   request, so the button only led to an error. A wake-up that failed or is uncertain now says where it is handled:
   under "Needs you" on the project's Team page. Messages from sessions and from the owner keep the button.
+- **Team: a clock that is set back no longer changes which report is the latest.** What sessions sent about a run's
+  tasks, and which run began last, now go by their place in the ledger instead of their time. So a task's rubric keeps
+  the last word on each criterion, the newest updates are the last ones sent, and the page shows the run started last.
+  In the conversation, what the sessions sent stays in the order it was sent, and never comes before the plan.
 - **CI may take 45 minutes instead of 15.** Team's rehearsal and folder tests run whole engines on real Git folders,
   and the job took more than 15 minutes. About half an hour is expected. The rehearsal is split into files that run
   side by side.

@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { type ProjectWorkSettings, TEAM_MODES, type TeamTaskView, type TeamWake, WAKE_HOLDS, WAKE_REASONS, NEEDS_OWNER_REASONS } from "../src/api-types.ts";
+import { oneConversation } from "../web/src/team-compose.ts";
 import type { PlanSessionFacts, TeamEntry, TeamPageData, UpdateReport } from "../web/src/team-contract.ts";
 import { SAMPLE_STATES, isSampleState, teamSample } from "../web/src/team-sample.ts";
 import { SAMPLE_ONLY, act, loadTeam, sampleState } from "../web/src/team-source.ts";
@@ -385,17 +386,29 @@ test("one conversation: updates gathered, a filter over the same lines, and the 
   // Filtered: what was said and the run's own lines are about the whole run, so they stay; other workstreams' updates go.
   assert.deepEqual(shape("ws-mobile"), ["owner:c1", "run:c2", "leader-changed:c3", "leader-said:c4", "run:c5", "updates:c7", "leader-said:c9"]);
   assert.deepEqual(shape("ws-login"), ["owner:c1", "run:c2", "leader-changed:c3", "leader-said:c4", "run:c5", "updates:c6", "leader-said:c9"]);
-  // Out-of-order entries are shown oldest first, and updates apart in time by another line stay apart.
-  const mixed: TeamEntry[] = [
-    { kind: "update", id: "b", at: 30, session: "s", did: "progress", task: null, workstream: null, summary: "b", original: null, report: null },
-    { kind: "owner", id: "o", at: 20, text: "go on" },
-    { kind: "update", id: "a", at: 10, session: "s", did: "progress", task: null, workstream: null, summary: "a", original: null, report: null },
-  ];
-  const page: TeamPageData = { ...data, conversation: mixed };
-  assert.deepEqual(
-    conversation(page, null).map((b) => (b.kind === "updates" ? b.entries.map((e) => e.id).join("+") : b.entry.id)),
-    ["a", "o", "b"],
-  );
+  // Its parts are shown together oldest first, and updates apart in time by another line stay apart.
+  const sent = (id: string, at: number): TeamEntry => ({
+    kind: "update",
+    id,
+    at,
+    session: "s",
+    did: "progress",
+    task: null,
+    workstream: null,
+    summary: id,
+    original: null,
+    report: null,
+  });
+  const said = (id: string, at: number): TeamEntry => ({ kind: "to-leader", id, at, text: "go on" });
+  const drawn = (...parts: TeamEntry[][]) => {
+    const page: TeamPageData = { ...data, conversation: oneConversation(...parts) };
+    return conversation(page, null).map((b) => (b.kind === "updates" ? b.entries.map((e) => e.id).join("+") : b.entry.id));
+  };
+  assert.deepEqual(drawn([sent("a", 10), sent("b", 30)], [said("o", 20)]), ["a", "o", "b"]);
+  assert.deepEqual(drawn([sent("a", 10)], [], [said("o", 20)], [sent("b", 15)]), ["a+b", "o"]);
+  // With the clock set back meanwhile, each part keeps its own order, and nothing comes before the run's first line.
+  assert.deepEqual(drawn([sent("a", 10), sent("b", 30), sent("c", 25), sent("d", 31)], [said("o", 20), said("p", 8)]), ["a", "o", "p", "b+c+d"]);
+  assert.deepEqual(drawn([sent("a", 10)], [said("o", 5)]), ["a", "o"]);
   assert.deepEqual(
     troubledTurns(data).turns.map((t) => [t.id, t.ended]),
     [[41, "interrupted"]],

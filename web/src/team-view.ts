@@ -1457,13 +1457,13 @@ export type Block =
   | { kind: "updates"; id: string; at: number; entries: Array<Extract<TeamEntry, { kind: "update" }>> };
 
 /**
- * The conversation as the page draws it: one list, oldest first, with neighbouring updates gathered. A workstream
- * filter drops the updates about other workstreams. What the owner and the leader said, and the run's own lines, are
- * about the whole run, so they stay.
+ * The conversation as the page draws it: one list, in the order it was put together (oneConversation in
+ * team-compose.ts), with neighbouring updates gathered. A workstream filter drops the updates about other workstreams.
+ * What the owner and the leader said, and the run's own lines, are about the whole run, so they stay.
  */
 export function conversation(data: TeamPageData, filter: Filter): Block[] {
   const out: Block[] = [];
-  for (const entry of [...data.conversation].sort((a, b) => a.at - b.at)) {
+  for (const entry of data.conversation) {
     if (filter !== null && entry.kind === "update" && entry.workstream !== filter) continue;
     if (entry.kind !== "update") {
       out.push({ kind: "entry", entry });

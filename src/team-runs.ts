@@ -617,19 +617,20 @@ export class TeamRuns {
     return r ? runOf(this.db, r) : null;
   }
 
-  /** Runs, newest first: one project's, or every project's. */
+  /** Runs, newest first: one project's, or every project's. Which began last is told by their history, never by a time: a clock can be set back. */
   list(project?: string | null, limit = 50): TeamRun[] {
     const [where, of] = project ? ["project = ?", [project]] : ["1", []];
+    const began = (run: string) => `(SELECT min(e.seq) FROM team_run_events e WHERE e.run = ${run}.id)`;
     const rows = this.db
       .prepare(
         `SELECT * FROM team_runs r WHERE ${where} AND (state <> 'ended'
-           OR id IN (SELECT id FROM team_runs WHERE ${where} ORDER BY started_at DESC, id LIMIT ?)
+           OR id IN (SELECT id FROM team_runs l WHERE ${where} ORDER BY ${began("l")} DESC, started_at DESC, id LIMIT ?)
            OR EXISTS (SELECT 1 FROM team_run_tasks t WHERE t.run = r.id AND (
              EXISTS (SELECT 1 FROM json_each(t.needs_owner) WHERE value IN ('late-change', 'disagreement'))
              OR EXISTS (SELECT 1 FROM work_claims c WHERE c.task = t.task AND c.state = 'active')
              OR EXISTS (SELECT 1 FROM work_claim_requests q WHERE q.task = t.task AND q.state = 'pending')
              OR EXISTS (SELECT 1 FROM work_offers o WHERE o.task = t.task AND o.state = 'held'))))
-         ORDER BY started_at DESC, id`,
+         ORDER BY ${began("r")} DESC, started_at DESC, id`,
       )
       .all(...of, ...of, limit) as unknown as RunRow[];
     return rows.map((r) => runOf(this.db, r));

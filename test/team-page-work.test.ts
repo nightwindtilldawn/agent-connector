@@ -23,6 +23,7 @@ import {
   canReassign,
   changedText,
   confirmWaits,
+  conversation,
   criterionSaid,
   earlierVerdicts,
   foundLines,
@@ -1325,6 +1326,69 @@ test("reports of one moment stand in the order they were sent: a correction righ
     assert.equal(s.task(await s.page(), "reset").criteria[0].worker, "in-progress");
     const { updates, more } = s.world.claims.runUpdates(s.run.id, 2);
     assert.deepEqual([updates.map((u) => u.did), more], [["proposed", "progress"], 5]);
+  } finally {
+    await s.world.stop();
+  }
+});
+
+test("the computer's clock set back five seconds: the later report still has the last word, and the page tells what was sent in its order", async () => {
+  const s = await started("set-back", one());
+  const at = (time: number) => Object.assign(s.world.claims, { clock: () => time });
+  try {
+    const claim = await s.accept("auth", "reset");
+    const revision = s.world.state.task(s.id("reset"))!.revision;
+    const report = (summary: string, status: string) =>
+      s.world.call("auth", "report_progress", { claim, report: { revision, summary, criteria: [{ index: 0, status }] } });
+    // As the page draws it: the run's own lines first, then what was sent.
+    const told = (data: TeamPageData) =>
+      conversation(data, null).flatMap((b) => (b.kind === "updates" ? b.entries.map((e) => e.did) : [b.entry.kind === "run" ? b.entry.event : b.entry.kind]));
+    const begun = ["owner", "started", "plan-proposed", "plan-approved"];
+    const now = Date.now();
+    at(now);
+    await report("Begun.", "in-progress");
+    // A call that is refused is an event of the claim too, and sent nothing.
+    await assert.rejects(report("Begun.", "no such status"));
+    at(now - 5_000);
+    await s.propose("auth", "reset", claim);
+    let data = await s.page();
+    assert.equal(s.task(data, "reset").criteria[0].worker, "met");
+    assert.deepEqual(told(data), [...begun, "progress", "proposed"]);
+    // The newest one is the last that was sent, also where only so many are answered.
+    const { updates, more } = s.world.claims.runUpdates(s.run.id, 1);
+    assert.deepEqual([updates.map((u) => [u.did, u.at]), more], [[["proposed", now - 5_000]], 1]);
+    // And so on, while the clock hasn't caught up yet.
+    at(now - 4_000);
+    await s.review("reset", "changes-requested");
+    at(now - 3_000);
+    await report("It fails after all.", "in-progress");
+    data = await s.page();
+    assert.equal(s.task(data, "reset").criteria[0].worker, "in-progress");
+    assert.deepEqual(told(data), [...begun, "progress", "proposed", "changes-requested", "progress"]);
+    // The same from the board alone, for an engine that doesn't say where a run's tasks stand.
+    const answers = await s.answers();
+    const without = { ...answers, runs: { ...answers.runs, runs: answers.runs.runs.map(({ work: _, ...r }) => r) } } as TeamAnswers;
+    at(now - 4_000);
+    await report("Fixed.", "met");
+    const old = s.task(await s.page({ answers: without }), "reset");
+    assert.equal(old.criteria[0].worker, "met");
+  } finally {
+    await s.world.stop();
+  }
+});
+
+test("the computer's clock set back between two runs: the one started last is the newest, and the one the page shows", async () => {
+  const s = await started("set-back-runs", one());
+  try {
+    const { runs, project } = s.world;
+    runs.stop(s.run.id);
+    Object.assign(runs, { clock: () => s.run.startedAt - 5_000 });
+    const second = runs.start(project, { goal: "Get sign-in stable.", leader: s.leader });
+    runs.stop(second.id);
+    assert.deepEqual(
+      [runs.list(project).map((r) => r.id), runs.list().map((r) => r.id), runs.list(project, 1).map((r) => r.id)],
+      [[second.id, s.run.id], [second.id, s.run.id], [second.id]],
+    );
+    assert.equal((await s.page()).run?.goal, "Get sign-in stable.");
   } finally {
     await s.world.stop();
   }

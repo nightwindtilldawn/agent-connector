@@ -9,12 +9,14 @@ import { storedCompletionReport, storedProgressReport } from "./working-reports.
 import { storedReview } from "./working-reviews.ts";
 
 /**
- * What was sent within one millisecond is told apart by the event that was written with it (work_events.seq): a call that
- * reports leaves one, in the order of the claim's notes, and a proposal and a verdict each name theirs. `tasks`: a query
+ * What was sent last is told by its place in the ledger, never by its time: two can have the same one, and the computer's
+ * clock can be set back. Its place is that of the event written with it (work_events.seq): a call that reports and isn't
+ * refused leaves one, in the order of the claim's notes, and a proposal and a verdict each name theirs. `tasks`: a query
  * for the ids of the tasks concerned.
  */
 const noteEvents = (tasks: string) =>
-  `SELECT claim, seq AS event, row_number() OVER (PARTITION BY claim ORDER BY seq) AS note FROM work_events WHERE task IN (${tasks}) AND action = 'report'`;
+  `SELECT claim, seq AS event, row_number() OVER (PARTITION BY claim ORDER BY seq) AS note FROM work_events
+    WHERE task IN (${tasks}) AND action = 'report' AND outcome <> 'refused'`;
 const proposalEvent = "(SELECT min(e.seq) FROM work_events e WHERE e.task = p.task AND e.action = 'propose' AND e.proposal = p.id)";
 const verdictEvent = "(SELECT min(e.seq) FROM work_events e WHERE e.review = r.id AND e.action = 'review-verdict')";
 
@@ -27,13 +29,13 @@ export function latestWords(db: Db, task: string, revision: number, criteria: nu
   const reports = db
     .prepare(
       `WITH written AS (${noteEvents(":task")})
-       SELECT n.at, w.event, 0 AS completes, c.session, n.report FROM work_claims c JOIN work_claim_notes n ON n.claim = c.id
+       SELECT w.event, n.at, 0 AS completes, c.session, n.report FROM work_claims c JOIN work_claim_notes n ON n.claim = c.id
          LEFT JOIN written w ON w.claim = n.claim AND w.note = n.seq
         WHERE c.task = :task AND n.report IS NOT NULL
        UNION ALL
-       SELECT p.at, ${proposalEvent}, 1, c.session, p.report FROM work_proposals p JOIN work_claims c ON c.id = p.claim
+       SELECT ${proposalEvent}, p.at, 1, c.session, p.report FROM work_proposals p JOIN work_claims c ON c.id = p.claim
         WHERE p.task = :task AND p.report IS NOT NULL
-       ORDER BY 1, 2`,
+       ORDER BY 1`,
     )
     .all({ task }) as Array<{ at: number; completes: number; session: string; report: string }>;
   for (const r of reports) {
@@ -62,7 +64,7 @@ export function runUpdates(db: Db, run: string, limit: number, criteriaAt: (task
               UNION ALL
               SELECT 2, r.id, r.verdict_at, r.session, r.task, ${verdictEvent}, r.state, NULL, NULL, r.review, NULL
                 FROM work_reviews r WHERE r.task IN tasks AND r.review IS NOT NULL)
-       SELECT *, count(*) OVER () AS total FROM sent ORDER BY at DESC, event DESC LIMIT :limit`,
+       SELECT *, count(*) OVER () AS total FROM sent ORDER BY event DESC LIMIT :limit`,
     )
     .all({ run, limit }) as Array<{
     place: number;

@@ -220,8 +220,8 @@ All are the owner's, on the workbench, beside the other working-state routes.
 
 | Route | Body or query | Does |
 |---|---|---|
-| `GET /api/v1/working-state/runs` | `project` (optional) | Whether everything is paused, and the runs with their tasks, newest first. A run that is open, or in which something waits, is always among them, and beside those the newest 50. Each run also has `leaderScope`, `leaders`, `sessions`, `turns` and `unfinished` ([below](#what-a-run-records-of-its-leaders-and-turns)) |
-| `GET /api/v1/working-state/runs/updates` | `run`, `limit` (optional, 200) | What the run's sessions sent about its tasks (`TeamUpdates`): every note with something to read, every proposal and every verdict, over every claim a task had. The newest `limit`, oldest first, and in `more` how many came before them |
+| `GET /api/v1/working-state/runs` | `project` (optional) | Whether everything is paused, and the runs with their tasks, newest first by the order they were started in, whatever the clock said. A run that is open, or in which something waits, is always among them, and beside those the newest 50. Each run also has `leaderScope`, `leaders`, `sessions`, `turns` and `unfinished` ([below](#what-a-run-records-of-its-leaders-and-turns)) |
+| `GET /api/v1/working-state/runs/updates` | `run`, `limit` (optional, 200) | What the run's sessions sent about its tasks (`TeamUpdates`): every note with something to read, every proposal and every verdict, over every claim a task had. The newest `limit`, oldest first, and in `more` how many came before them. The order is the ledger's own (`work_events.seq`), never that of their times, and the last word on a criterion goes by it too |
 | `GET /api/v1/working-state/runs/pause` | | Whether everything is paused, and since when. It answers whatever any project's Team setting |
 | `POST /api/v1/working-state/runs` | `action: start`, `project`, `goal`, `leader`, `turnLimit` | Starts a run |
 | | `action: pause`, `resume` or `stop`, `run` | Pauses, resumes or stops it |
@@ -997,6 +997,8 @@ The page reads and changes everything through the owner's routes described above
 | Run status | Turns used of the limit and what counts as one, every turn of the run's sessions that didn't finish, the run's wake-ups, the limit, pause or stop this run, and starting a run with a goal and a limit. "Not in this version yet" names what an earlier engine doesn't report. |
 
 Text an agent wrote is shown as a quotation with its author's name. It is never rendered as a control or a link.
+
+The conversation is put together from what the run did and its sessions sent, its state now, and what each leader said. Each part keeps its own order. Between the parts only the times say what came first, so after the computer's clock was set back a leader's words can stand a little too early or too late among the updates.
 
 ### How it is put together
 

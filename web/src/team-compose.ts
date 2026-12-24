@@ -56,9 +56,9 @@ const same = (a: readonly string[] | null, b: readonly string[]) => a?.length ==
 /** What the holder reported of each criterion in the notes the board shows, for the task's revision. For `criteriaOf` alone: the board shows only the newest. */
 function notedOf(t: BoardTask): Map<number, CriterionClaim> {
   const worker = new Map<number, CriterionClaim>();
-  // Oldest first, so the newest word on a criterion stands. A report names criteria by position in its own revision:
-  // one written against another revision says nothing about these.
-  for (const n of [...t.notes].sort((a, b) => a.at - b.at))
+  // Oldest first, by their number in the claim, so the newest word on a criterion stands. A report names criteria by
+  // position in its own revision: one written against another revision says nothing about these.
+  for (const n of [...t.notes].sort((a, b) => a.seq - b.seq))
     if (n.report?.revision === t.revision) for (const c of n.report.criteria ?? []) worker.set(c.index, c.status);
   return worker;
 }
@@ -144,6 +144,25 @@ export function leaderTalk(items: readonly ConversationItem[], session: string, 
   }
   close();
   return out;
+}
+
+/**
+ * The parts of a conversation as one, oldest first. Each part is in its own order already, by its place in the ledger or
+ * in a log, and keeps it: a later line has an earlier time once the computer's clock was set back. Which of two parts'
+ * lines came first is known only by their times. There a line counts as no earlier than the one before it in its part,
+ * nor than the first line of all, and two at one time stand as the parts do.
+ */
+export function oneConversation(...parts: TeamEntry[][]): TeamEntry[] {
+  const first = parts.flat()[0]?.at ?? 0;
+  const placed: Array<{ entry: TeamEntry; from: number }> = [];
+  for (const part of parts) {
+    let from = first;
+    for (const entry of part) {
+      from = Math.max(from, entry.at);
+      placed.push({ entry, from });
+    }
+  }
+  return placed.sort((a, b) => a.from - b.from).map((p) => p.entry);
 }
 
 /** One thing a session sent, as a line of the conversation. Criteria that are no longer kept are named by position (web/src/report-view.ts). */
@@ -290,37 +309,41 @@ export function composeTeam(answers: TeamAnswers, context: TeamContext, now = Da
   const earlier = others.map((r): EarlierRun => ({ run: r, tasks: tasksOf(r), states: statesOf(r) }));
 
   // ---- the conversation ----
-  const conversation: TeamEntry[] = [];
-  const line = (id: string, at: number, event: Extract<TeamEntry, { kind: "run" }>["event"]) => conversation.push({ kind: "run", id, at, event });
+  const line = (id: string, at: number, event: Extract<TeamEntry, { kind: "run" }>["event"]): TeamEntry => ({ kind: "run", id, at, event });
+  // What the run did and what its sessions sent, its state now, and who led it with what each said.
+  const work: TeamEntry[] = [];
+  const state: TeamEntry[] = [];
+  const leads: TeamEntry[] = [];
   // The plans of the run that is shown, and of no other: approving one creates its tasks in its own run.
   const planned = answers.plans !== null && answers.plans.run === run?.id ? answers.plans : null;
   const plans = [...(planned?.plans ?? [])].sort((a, b) => a.revision - b.revision);
   const sent = answers.updates !== null && answers.updates.run === run?.id ? answers.updates : null;
   if (run) {
-    conversation.push({ kind: "owner", id: "goal", at: run.startedAt, text: run.goal });
-    line("started", run.startedAt, "started");
+    work.push({ kind: "owner", id: "goal", at: run.startedAt, text: run.goal }, line("started", run.startedAt, "started"));
     for (const p of plans) {
-      line(`plan:${p.id}`, p.proposedAt, p.author === "owner" ? "plan-edited" : "plan-proposed");
+      work.push(line(`plan:${p.id}`, p.proposedAt, p.author === "owner" ? "plan-edited" : "plan-proposed"));
       if (p.decidedAt !== null && (p.state === "approved" || p.state === "declined" || p.state === "stale"))
-        line(`plan:${p.id}:decided`, p.decidedAt, `plan-${p.state}`);
+        work.push(line(`plan:${p.id}:decided`, p.decidedAt, `plan-${p.state}`));
     }
-    if (run.state === "paused" && run.pausedAt !== null) line("paused", run.pausedAt, "paused");
-    if (run.endedAt !== null) line("ended", run.endedAt, "ended");
-    for (const u of sent?.updates ?? []) conversation.push(updateOf(u, streamOf(u.task)));
+    // The last plan is the approved one, if any is: whatever was sent of its tasks came after it.
+    for (const u of sent?.updates ?? []) work.push(updateOf(u, streamOf(u.task)));
+    if (run.state === "paused" && run.pausedAt !== null) state.push(line("paused", run.pausedAt, "paused"));
+    if (run.endedAt !== null) state.push(line("ended", run.endedAt, "ended"));
     // Each leader's words for the time it led, by the engine's own record of it. An engine without one can't say whose
     // words are the run's, so none are shown and the page says so.
     const led = run.leaders ?? [{ designation: "", session: null, from: run.startedAt, until: null }];
     for (const [i, l] of led.entries()) {
-      if (i > 0) conversation.push({ kind: "leader-changed", id: `leader:${i}`, at: l.from, to: l.session });
+      if (i > 0) leads.push({ kind: "leader-changed", id: `leader:${i}`, at: l.from, to: l.session });
       const talk = l.session === null ? null : answers.talks[l.session];
       const first = talk?.items.find((x) => x.at !== undefined)?.at;
       const why = l.session === null ? "unkept" : !talk ? "unread" : talk.cut && (first === undefined || first > l.from) ? "cut" : null;
-      if (why) conversation.push({ kind: "missing", id: `leader:${i}:missing`, at: l.from, of: l.session, why });
-      if (talk && l.session !== null) conversation.push(...leaderTalk(talk.items, l.session, l.from, l.until));
+      if (why) leads.push({ kind: "missing", id: `leader:${i}:missing`, at: l.from, of: l.session, why });
+      if (talk && l.session !== null) leads.push(...leaderTalk(talk.items, l.session, l.from, l.until));
       // The next leader and the run's end each have a line of their own.
-      if (l.until !== null && l.until !== led[i + 1]?.from && l.until !== run.endedAt) line(`leader:${i}:lost`, l.until, "leader-lost");
+      if (l.until !== null && l.until !== led[i + 1]?.from && l.until !== run.endedAt) leads.push(line(`leader:${i}:lost`, l.until, "leader-lost"));
     }
   }
+  const conversation = oneConversation(work, state, leads);
 
   // ---- loops among this project's tasks ----
   const loops = (board.waitingLoops ?? [])
