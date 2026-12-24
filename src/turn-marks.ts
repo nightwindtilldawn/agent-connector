@@ -6,6 +6,7 @@
 // some of a log unread, or reads it only once the log grows again: a line longer than a chunk, all that follows one,
 // and a whole last line with no newline yet. A turn's end can stand in any of these, so the listener goes on there by
 // itself, with a parser state of its own (Heard), until the engine has caught up.
+import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { Agent, Sink, TurnMark } from "./agents/types.ts";
 import type { Db } from "./db.ts";
@@ -32,6 +33,20 @@ interface Noted {
   heard?: Heard;
   /** The newest time in what the engine didn't read and the listener did. */
   at?: number;
+  /** Of each session, the turn that is open in the file (see TurnEvent.after). */
+  open?: Record<string, Starts>;
+  /** What the file was like when it was read up to where the listener is (see rewritten). */
+  print?: Print;
+}
+type Starts = NonNullable<TurnEvent["after"]>;
+type Name = Pick<TurnMark, "at" | "turn">;
+interface Print {
+  /** Up to where it was read. Of any other place this says nothing. */
+  to: number;
+  size: number;
+  mtime: number;
+  /** The last of what stood before that place, as a digest. */
+  tail: string;
 }
 interface Heard {
   to: number;
@@ -40,6 +55,10 @@ interface Heard {
   /** What the engine hasn't stored of what was heard: each session's folder by then. */
   cwd: Record<string, string>;
 }
+const LACKS_START = "UPDATE session_files SET start_read = 0 WHERE session = ? AND path = ?";
+/** Whether an end can be that of a turn with this start, right before it in the same file. */
+const mayEnd = (end: Name, start: Name) =>
+  (end.turn === undefined || start.turn === undefined || end.turn === start.turn) && (end.at === undefined || start.at === undefined || end.at >= start.at);
 /** The newest of some times, null if there is none. */
 const newest = (times: Array<number | null | undefined>): number | null => {
   const known = times.filter((t) => t != null);
@@ -99,6 +118,29 @@ export function readLongLine(read: ReadAt, offset: number, size: number, chunk =
   return { whole: line.whole, record: line.record };
 }
 
+/** How much of a file is looked at again to know it. */
+const TAIL = 1024;
+const tailOf = (read: ReadAt, to: number): string => {
+  const tail = Buffer.alloc(Math.min(TAIL, to));
+  return createHash("sha256")
+    .update(tail.subarray(0, read(tail, to - tail.length)))
+    .digest("base64");
+};
+
+/**
+ * Whether the file isn't the one that was read up to where the listener is, and so may hold marks there that nobody has
+ * read. A log only grows. One that has another time at the same size, or other text before that place, was written again.
+ * `now`: its text's size and its time. A file that was last read before this was noted is taken for the same one.
+ */
+export function rewritten(row: { offset: number; state: string | null }, now: { size: number; mtime: number }, read: ReadAt): boolean {
+  return changed(notedIn(row.state), row.offset, now, read);
+}
+function changed({ heard, print }: Noted, offset: number, now: { size: number; mtime: number }, read: ReadAt): boolean {
+  const to = heard?.to ?? offset;
+  if (to > now.size) return true;
+  return print?.to === to && ((print.size === now.size && print.mtime !== now.mtime) || print.tail !== tailOf(read, to));
+}
+
 /** One read of one file, as the engine makes it. */
 export interface FileRead {
   db: Db;
@@ -109,6 +151,8 @@ export interface FileRead {
   /** Where the engine begins, and where the log's text ends now. */
   offset: number;
   size: number;
+  /** When the file was written last. */
+  mtime: number;
   readAt: ReadAt;
   chunk: number;
 }
@@ -122,15 +166,20 @@ export class Listener {
   private apart: boolean;
   /** The file is read, or listened to, from its beginning. */
   private top: boolean;
+  /** Where the listener began in this read, and the marks above it, once they were asked for. */
+  private from: number;
+  private earlier?: TurnEvent[];
   /** Each session named in this read, and whether this file is its own log. */
   private named = new Map<string, boolean>();
 
   constructor(read: FileRead) {
     this.read = read;
     this.noted = read.state[TURNS] ?? {};
-    if (this.noted.heard && this.noted.heard.to > read.size) delete this.noted.heard; // the file was written again, shorter
+    // Another file by now than the one that was read: the listener begins anew. The engine goes on where it is.
+    if (changed(this.noted, read.offset, read, read.readAt)) this.noted = { heard: { to: 0, state: {}, cwd: {} } };
     this.apart = this.noted.heard !== undefined;
-    this.top = (this.noted.heard?.to ?? read.offset) === 0;
+    this.from = this.noted.heard?.to ?? read.offset;
+    this.top = this.from === 0;
     // The engine stands inside a line: before there was a listener it skipped the beginning of one longer than a chunk.
     // Nobody has read what that line said.
     if (!this.apart && !beginsLine(read.readAt, read.offset)) this.pass();
@@ -172,54 +221,75 @@ export class Listener {
   }
 
   /**
-   * Marks that stand in this file before the start of the session's last turn, which was read in another file already:
-   * they are from before that turn, whatever they are and whatever their times say. Those after it can be from before
-   * whatever was concluded about that turn in the meantime. And in a file without that start, or before it, an end is of
-   * the turn that began last in this file.
+   * What the file itself says of each mark, by its own order: whether it had that mark before (`again`), which turn was
+   * open in it (`after`), and where the mark stands to the start of the session's last turn, if this file has that and it
+   * was read in another before. Those before it are older (`past`), whatever their times say. Those after it can be from
+   * before whatever was concluded about that turn in the meantime (`late`).
    */
-  private past() {
-    const last = this.read.db.prepare(
-      `SELECT m.at, m.turn_id AS turn, (SELECT last_start FROM session_files WHERE session = ?1 AND path = ?2 AND start_read = 1) IS m.id AS here,
-         (SELECT last_start FROM session_files WHERE session = ?1 AND path = ?2) IS m.id AS known
+  private place() {
+    const lastStart = this.read.db.prepare(
+      `SELECT m.at, m.turn_id AS turn, EXISTS (SELECT 1 FROM session_files WHERE session = ?1 AND path = ?2 AND last_start = m.id AND start_read = 1) AS here
        FROM turn_marks m WHERE m.id = (SELECT MAX(last_start) FROM session_files WHERE session = ?1)`,
     );
-    for (const sessionId of new Set(this.marks.map((m) => m.sessionId))) {
-      const start = last.get(this.key(sessionId), this.read.path) as
-        | { at: number | null; turn: string | number | null; here: number; known: number }
-        | undefined;
-      if (!start || (start.here && !this.top)) continue;
-      const until = this.marks.findIndex((m) => m.sessionId === sessionId && m.phase === "start" && m.at === start.at && (m.turn ?? null) === start.turn);
-      if (until < 0 && start.known) continue;
-      // (Those of its starts that are written again there begin nothing. Only from the top is it known which that are: of
-      // a file read further, one that was read before may be the old line itself.)
-      const read = this.read.db.prepare("SELECT 1 FROM turn_marks WHERE session = ? AND phase = 'start' AND at IS ? AND turn_id IS ?");
-      const starts: TurnEvent[] = [];
-      let after: NonNullable<TurnEvent["after"]> = [];
-      for (const m of this.marks.slice(0, until < 0 ? undefined : until)) {
-        if (m.sessionId !== sessionId) continue;
-        if (until >= 0) m.past = true;
-        if (after.length) m.after = after;
-        if (m.phase === "end") {
-          // Whose end it is can't be told after a line that nobody read.
-          const its = after.length > 0 && !m.missed ? starts.at(-1) : undefined;
-          if (its?.at !== undefined && m.at !== undefined && m.at >= its.at && (m.turn === undefined || m.turn === its.turn))
-            its.ends ??= { at: m.at, ended: m.ended ?? "unknown" };
-          after = [];
-        } else if (!this.top && read.get(this.key(sessionId), m.at ?? null, m.turn ?? null)) after = [];
-        else if (!starts.some((x) => x.at === m.at && x.turn === m.turn)) {
-          // The turn before it was over by now, unless this is a later part of the same prompt.
-          const last = starts.at(-1);
-          const part = after.length > 0 && last?.turn === m.turn && Math.abs((m.at ?? 0) - (last?.at ?? 0)) < SAME_TURN_MS;
-          if (m.at !== undefined && !part) for (const s of starts) s.until ??= m.at;
-          starts.push(m);
-          after = [{ at: m.at, turn: m.turn, ...(m.missed && { missed: true as const }) }, ...after];
+    // Read before, or of a time of which the marks aren't known any more.
+    const past = this.read.db.prepare(
+      `SELECT 1 FROM turn_marks WHERE session = ?1 AND phase = ?2 AND at = ?3 AND turn_id IS ?4
+       UNION ALL SELECT 1 FROM session_files WHERE session = ?1 AND before_at >= ?3 LIMIT 1`,
+    );
+    const held = this.noted.open ?? {};
+    const open: Record<string, Starts> = {};
+    for (const sessionId of new Set([...Object.keys(held), ...this.marks.map((m) => m.sessionId)])) {
+      const marks = this.marks.filter((m) => m.sessionId === sessionId);
+      const start = lastStart.get(this.key(sessionId), this.read.path) as { at: number | null; turn: string | number | null; here: number } | undefined;
+      const known = !start || (start.here === 1 && !this.top);
+      const x = known ? -1 : marks.findIndex((m) => m.phase === "start" && m.at === (start.at ?? undefined) && (m.turn ?? null) === start.turn);
+      let after = held[sessionId] ?? [];
+      // The file was written again, without that start: it is a copy now, like any other that lacks it.
+      if (this.top && x < 0 && start?.here) this.read.db.prepare(LACKS_START).run(this.key(sessionId), this.read.path);
+      const seen: TurnEvent[] = [];
+      let opener: TurnEvent | undefined;
+      for (const [n, m] of marks.entries()) {
+        if (n < x) m.past = true;
+        else if (x >= 0 && n > x) m.late = true;
+        // A mark is known by its time. If it may stand further up, in what was read before, the file itself says so.
+        const same = (s: TurnMark) => s.sessionId === sessionId && s.phase === m.phase && s.at === m.at && s.turn === m.turn;
+        const old = !this.top && m.at !== undefined && past.get(this.key(sessionId), m.phase, m.at, m.turn ?? null) !== undefined;
+        if (m.at !== undefined && (seen.some(same) || (old && this.above().some(same)))) {
+          m.again = true;
+          continue;
         }
+        seen.push(m);
+        const [last] = after;
+        if (m.phase === "end") {
+          if (!last || !mayEnd(m, last)) continue;
+          m.after = after;
+          if (opener && m.at !== undefined && !m.missed) opener.ends = { at: m.at, ended: m.ended ?? null };
+          after = [];
+          opener = undefined;
+          continue;
+        }
+        if (last) m.after = after;
+        // (Of the turns before this one nothing more is asked, but where this may be a later part of the same prompt.)
+        const part = last?.at !== undefined && m.at !== undefined && last.turn === m.turn && Math.abs(m.at - last.at) < SAME_TURN_MS;
+        after = [{ at: m.at, turn: m.turn, ...(m.missed && { missed: true as const }) }, ...(part ? after : [])];
+        opener = m;
       }
-      if (until >= 0 && start.at !== null) for (const s of starts) s.until ??= start.at;
-      if (until < 0) continue;
-      delete this.marks[until].missed; // that line, too, is from before it
-      if (!start.known) for (const m of this.marks.slice(until + 1)) if (m.sessionId === sessionId) m.late = true;
+      if (after.length) open[sessionId] = after;
+      if (x >= 0) delete marks[x].missed; // that line, too, is from before it
     }
+    if (Object.keys(open).length) this.noted.open = open;
+    else delete this.noted.open;
+  }
+
+  /** The marks in the file above where this read began: it is read once more for them. */
+  private above(): TurnEvent[] {
+    if (!this.earlier) {
+      const upper = new Listener({ ...this.read, state: {}, offset: 0, size: this.from });
+      upper.leave(0);
+      upper.listen(upper.noted.heard!);
+      this.earlier = upper.marks;
+    }
+    return this.earlier;
   }
 
   /** A line was passed over that nobody has read. */
@@ -259,9 +329,10 @@ export class Listener {
       // Together again once the engine is here too, and its parser knows no less than the listener's.
       if (heard.to === offset && isDeepStrictEqual(heard.state, this.parser())) delete this.noted.heard;
     }
-    if (Object.keys(this.noted).length) state[TURNS] = this.noted;
-    else delete state[TURNS];
-    this.past();
+    this.place();
+    const to = this.noted.heard?.to ?? offset;
+    this.noted.print = { to, size, mtime: this.read.mtime, tail: tailOf(this.read.readAt, to) };
+    state[TURNS] = this.noted;
     this.file();
   }
 

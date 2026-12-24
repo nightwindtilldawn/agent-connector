@@ -1126,20 +1126,77 @@ async function live(db: ReturnType<typeof openDb>, name: string, r: Random, kind
     }
     if (x.changes === "pending") assert.equal(x.ended, null, `${which}: no record waits for a measurement that is over`);
   }
-  return { ...had, unread: readable.length < log.length };
+  return { ...had, unread: readable.length < log.length, format, key, text: readFileSync(existsSync(format.copy) ? format.copy : format.path) };
 }
 
+/**
+ * What is recorded of a session from these files alone, each read whole, or with `r` in as many reads as that says: cut
+ * after any of its lines.
+ */
+function reread(db: ReturnType<typeof openDb>, format: Format, key: string, files: Array<[path: string, text: Buffer]>, now: number, r?: Random) {
+  for (const [path] of files) {
+    rmSync(path, { force: true });
+    mkdirSync(dirname(path), { recursive: true });
+  }
+  const engine = new Engine(db, [{ ...format.agent, discover: () => files.map(([path]) => path).filter((path) => existsSync(path)) }], CHUNK);
+  const records = new TurnRecords(db, { since: T, now: () => now, ticks: () => 0, evidence: () => "unknown", chunk: CHUNK });
+  followTurns(engine, records, { onTurn() {}, end() {} });
+  const claim = db.prepare(
+    `INSERT INTO work_claims (id, task, project, session, integration, principal, trust, basis, state, progress, acquired_at, renewed_at)
+     VALUES (?1, ?1, 'p', ?2, 'x', '{}', 'corroborated', 'owner-approved', 'active', 'in_progress', ?3, ?3)`,
+  );
+  for (let n = 0; n < 8; n++) claim.run(`c${n}`, key, T + Math.round(((now - T) * n) / 8));
+  for (const [path, text] of files) {
+    writeFileSync(path, "");
+    for (let from = 0; from < text.length; ) {
+      let to = text.length;
+      if (r) for (to = text.indexOf(0x0a, from) + 1 || to; to < text.length && r.chance(0.6); ) to = text.indexOf(0x0a, to) + 1 || text.length;
+      appendFileSync(path, text.subarray(from, to));
+      engine.discover();
+      engine.poll();
+      from = to;
+    }
+  }
+  const got = db
+    .prepare(
+      `SELECT started_at - ${T} AS start, turn_id, ended, ended_at - ${T} AS end, closed_by, end_timed, late,
+         (SELECT group_concat(claim) FROM (SELECT claim FROM turn_record_claims WHERE turn = r.id ORDER BY claim)) AS claims
+       FROM turn_records r WHERE session = ? ORDER BY started_at, turn_id`,
+    )
+    .all(key)
+    .map((row) => JSON.stringify(row));
+  empty(db);
+  db.exec("DELETE FROM work_claims");
+  return got;
+}
+/** The turns whose ending two readings both know, and say differently, and those that only one of the two has. */
+function otherEndings(one: string[], two: string[]): string[] {
+  const of = (rows: string[]) => new Map(rows.map((row) => JSON.parse(row)).map((r) => [`${r.start} ${r.turn_id}`, r.ended as string | null]));
+  const [a, b] = [of(one), of(two)];
+  return [...new Set([...a.keys(), ...b.keys()])]
+    .filter((turn) => !a.has(turn) || !b.has(turn) || (a.get(turn) !== b.get(turn) && a.get(turn) !== "unknown" && b.get(turn) !== "unknown"))
+    .map((turn) => `${turn}: ${a.has(turn) ? a.get(turn) : "no record"}, ${b.has(turn) ? b.get(turn) : "no record"}`);
+}
+/** Leaves nothing of one history for the next one to look at. */
+const empty = (db: ReturnType<typeof openDb>) => {
+  for (const table of ["files", "turn_records", "turn_marks", "turn_changes", "session_files", "events", "sessions"]) db.exec(`DELETE FROM ${table}`);
+};
+
 /** Every history: each agent's log with each thing by itself, then with several at once. */
-function* names(): Generator<{ name: string; kind: string; features: Set<Feature> }> {
+function* names(): Generator<{ name: string; kind: string; features: Set<Feature>; from?: number }> {
   const kinds = Object.keys(formats("x", FOLDERS[0]));
+  const mixed = (seed: number, n: number) => {
+    const r = random(seed + n);
+    return new Set(FEATURES.filter(() => r.chance(0.4)));
+  };
   for (const kind of kinds) {
     for (const f of [undefined, ...FEATURES])
       for (let n = 0; n < 6; n++) yield { name: `${kind}, ${f ?? "plain"} ${n}`, kind, features: new Set(f ? [f] : []) };
-    for (let n = 0; n < 60; n++) {
-      const r = random(SEED + n);
-      yield { name: `${kind}, mixed ${n}`, kind, features: new Set(FEATURES.filter(() => r.chance(0.4))) };
-    }
+    for (let n = 0; n < 60; n++) yield { name: `${kind}, mixed ${n}`, kind, features: mixed(SEED, n) };
   }
+  // Found with another seed: a mark that waited was recorded while a copy that holds it was read, and that undid the read.
+  const kind = "codex without turn ids";
+  yield { name: `${kind}, mixed 57`, kind, features: mixed(20261224, 57), from: 20261224 };
 }
 
 test("what is recorded and measured of a session's turns is what happened, or says that it isn't known: over generated histories", async (context) => {
@@ -1149,12 +1206,13 @@ test("what is recorded and measured of a session's turns is what happened, or sa
   const only = process.env.AC_TURN_RULES_ONLY;
   if (!only) for (const say of ["log", "error"] as const) context.mock.method(console, say, () => {});
   let lived = 0;
+  let compared = 0;
   /** Of the histories of which every line can be read, and of the others. */
   const all = { read: { turns: 0, finished: 0, unsure: 0, lost: 0 }, unread: { turns: 0, finished: 0, unsure: 0, lost: 0 } };
   const failed: string[] = [];
-  for (const { name, kind, features } of names()) {
+  for (const { name, kind, features, from = SEED } of names()) {
     if (only && name !== only) continue;
-    const seed = [...name].reduce((sum, c) => Math.imul(sum, 31) + c.charCodeAt(0), SEED);
+    const seed = [...name].reduce((sum, c) => Math.imul(sum, 31) + c.charCodeAt(0), from);
     try {
       const had = await live(db, name, random(seed), kind, features, only ? (what) => console.log(what) : () => {});
       lived++;
@@ -1164,8 +1222,26 @@ test("what is recorded and measured of a session's turns is what happened, or sa
       const forgets = features.has("repeats") && (features.has("upgrade") || features.has("weeks"));
       if (!forgets && !(["clock", "late ends", "untimed"] as const).some((f) => features.has(f)))
         assert.equal(had.unsure, 0, "the log tells how each of its turns ended");
-      // Nothing of it is left for the next one to look at.
-      for (const table of ["files", "turn_records", "turn_marks", "turn_changes", "session_files", "events", "sessions"]) db.exec(`DELETE FROM ${table}`);
+      empty(db);
+      // And what is recorded of it depends on what its files say, never on how the reads of them were split: also where a
+      // copy brings lines, in any place, that the log read before it hasn't.
+      const { format, key, text } = had;
+      const r = random(seed);
+      const thinned = text
+        .toString("latin1")
+        .split(/(?<=\n)/)
+        .filter((_, n) => n === 0 || r.chance(0.6));
+      const files: Array<[string, Buffer]> = [
+        [format.path, Buffer.from(thinned.join(""), "latin1")],
+        [format.copy, text],
+      ];
+      const whole = reread(db, format, key, files, world.now());
+      const parts = reread(db, format, key, files, world.now(), r);
+      const what = "a log, and a copy that has more, read in parts";
+      // (With the clock set back meanwhile, or lines that nobody could read, either can say `unknown`, but not another ending.)
+      if (features.has("clock") || features.has("unreadable lines")) assert.deepEqual(otherEndings(whole, parts), [], what);
+      else assert.deepEqual(parts, whole, what);
+      compared++;
     } catch (error) {
       if (only) throw error;
       db = openDb(":memory:"); // whatever it left behind is no other history's
@@ -1180,6 +1256,7 @@ test("what is recorded and measured of a session's turns is what happened, or sa
   if (only) return;
   const { read, unread } = all;
   assert.ok(lived >= 600 && read.turns + unread.turns >= 1500, `${lived} histories, ${read.turns + unread.turns} turns`);
+  assert.equal(compared, lived, "each is read whole and in parts");
   assert.equal(read.lost, 0);
   assert.ok(unread.lost >= 50, `${unread.lost} turns that a line nobody could read touched`);
   // Of the turns a line that nobody could read touched, it is known what is said: apart from them.
