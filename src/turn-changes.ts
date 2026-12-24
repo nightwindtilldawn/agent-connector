@@ -51,6 +51,11 @@ const LIVE_SLACK_MS = 30_000;
 const SAME_TURN_MS = 2000;
 
 const slash = (p: string) => p.replaceAll("\\", "/").toLowerCase();
+/**
+ * Whether two sessions work in one folder, for what each changed there: with both in a turn at once, neither turn's
+ * changes can all be told apart. The wake-ups ask it too, so as not to bring that about (src/team-wakes.ts).
+ */
+export const sameFolder = (a: string, b: string) => slash(a) === slash(b);
 
 export class TurnChanges {
   private db: Db;
@@ -233,7 +238,7 @@ export class TurnChanges {
         )
         .all(key, turn.cwd, turn.turnAt, endAt + 2000) as Array<{ key: string }>
     ).map((r) => r.key);
-    const othersOpen = [...this.open.entries()].filter(([k, t]) => k !== key && slash(t.cwd) === slash(turn.cwd)).map(([k]) => k);
+    const othersOpen = [...this.open.entries()].filter(([k, t]) => k !== key && sameFolder(t.cwd, turn.cwd)).map(([k]) => k);
     const shared = others.length > 0 || othersOpen.length > 0;
 
     // What this turn's own tool calls named, for attribution when the folder was shared.
@@ -294,7 +299,7 @@ export class TurnChanges {
     if (files.length) console.log(`[changes] ${key.slice(0, 20)}: ${files.length} file(s) changed (${status})`);
     this.engine.emit("change");
     // Older snapshot data can go once no turn in this folder still needs it.
-    if (![...this.open.values()].some((t) => slash(t.cwd) === slash(turn.cwd))) this.shots.tidy(turn.cwd);
+    if (![...this.open.values()].some((t) => sameFolder(t.cwd, turn.cwd))) this.shots.tidy(turn.cwd);
   }
 }
 

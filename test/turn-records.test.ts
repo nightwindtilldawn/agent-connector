@@ -166,7 +166,23 @@ test("no column can hold a prompt or a reply, and a turn read from a real log st
   const db = openDb(":memory:");
   assert.deepEqual(
     (db.prepare("PRAGMA table_info(turn_records)").all() as any[]).map((c) => c.name),
-    ["id", "session", "started_at", "ended_at", "ended", "branch", "commit_sha", "changes", "changes_id", "closed_by", "end_timed", "idle_at", "turn_id"],
+    // `folder` is where the session worked, by its log: the sessions table has the same path.
+    [
+      "id",
+      "session",
+      "started_at",
+      "ended_at",
+      "ended",
+      "branch",
+      "commit_sha",
+      "changes",
+      "changes_id",
+      "closed_by",
+      "end_timed",
+      "idle_at",
+      "turn_id",
+      "folder",
+    ],
   );
   assert.deepEqual(
     (db.prepare("PRAGMA table_info(turn_record_claims)").all() as any[]).map((c) => c.name),

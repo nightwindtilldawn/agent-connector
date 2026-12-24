@@ -28,7 +28,7 @@ import type { Db } from "../db.ts";
 import type { AgentAccess } from "./access.ts";
 import { AuditLog } from "./audit.ts";
 import { type Exchange, Exchanges } from "./exchanges.ts";
-import { frame } from "./framing.ts";
+import { frame, frameNotice } from "./framing.ts";
 import { type DispatchFacts, type Guard, type GuardDeps, identifiedSender, runGuards, STAGE7_GUARDS } from "./guards.ts";
 import {
   type DispatchResult,
@@ -88,6 +88,56 @@ const STATE_NOTES: Partial<Record<MessageState, string>> = {
 
 const SKIPPED_FOR_PULL = new Set(["recipient-available", "return-channel", "reply-delivery", "native-billing"]);
 const SKIPPED_FOR_NATIVE = new Set(["return-channel", "reply-delivery"]);
+/**
+ * For a notice the engine sends itself: who sends is settled by how the sender was obtained (engineSender), not by a
+ * request, so only the check of a requesting sender is left out. Every other guard runs, and every limiter.
+ */
+const SKIPPED_FOR_ENGINE = new Set(["identified-sender"]);
+const MESSAGING_OFF = "Agent messaging is turned off in Settings.";
+/** Thrown inside the limiters' savepoint when a notice's own sender takes it back: the savepoint undoes the rest. */
+const WITHDRAWN = new Error("The notice was taken back by its sender.");
+
+/** The engine's own modules that may send a notice as Agent Connector itself. */
+export const ENGINE_SENDERS = ["team-wakes"] as const;
+export type EngineSenderName = (typeof ENGINE_SENDERS)[number];
+
+/** The folder a recipient is in as its source gives it at one look: null for none, undefined when that can't be told now. Read once. */
+type FolderNow = () => string | null | undefined;
+
+export interface EngineNotice {
+  /** The module's own key for this notice: the same key never makes a second message. */
+  key: string;
+  to: Endpoint;
+  /** Fixed text of the module's own. Never an agent's words. */
+  text: string;
+  /**
+   * Inside the deciding transaction, before any guard: the module's own last look. A string holds the notice back
+   * (nothing is journaled); what it wrote itself is kept.
+   */
+  before?: () => string | null;
+  /**
+   * Inside the deciding transaction, once every guard and limiter allowed it and the journal holds the message. A
+   * string takes it back: the journal entry and what the limiters reserved are undone, and the notice is held back.
+   */
+  accepted?: (messageId: string) => string | undefined;
+  /**
+   * Right before the handoff, after everything the delivery waited for (the billing check): the module's own look at
+   * whether the notice may still go. A string stops it, and it is recorded as definitely not delivered. It must
+   * answer at once, from what stands now. It is asked after each wait, so more than once for some notices, and the
+   * message leaves for the client after the last time. `folderNow`: the folder the recipient is in at this look, the
+   * same reading the limiters then go by.
+   */
+  lastLook?: (at: { folderNow: FolderNow }) => string | undefined;
+  /**
+   * What that look goes by and can only be waited for, read again: awaited right before each `lastLook`. If it fails,
+   * the look isn't asked and the notice is stopped, as definitely not delivered.
+   */
+  beforeLook?: () => Promise<void>;
+}
+
+/** A notice that was journaled, with its state after the handoff; or one held back, with nothing journaled. */
+export type EngineSendResult = { id: string; state: MessageState; reason?: string } | { heldBack: string; reason: string };
+export type EngineSender = (notice: EngineNotice, now?: number) => Promise<EngineSendResult>;
 
 /** How long the follower keeps looking for evidence of an uncertain message. */
 export const UNCERTAIN_WATCH_MS = 24 * 60 * 60_000;
@@ -236,6 +286,8 @@ export class Messenger extends EventEmitter {
   private readonly polls = new Map<string, { calls: number[]; empty: number; listing: string }>();
   /** Whether a pull-fallback pass is running (one at a time). */
   private pulling = false;
+  /** The engine's senders already handed out: each is taken once. */
+  private readonly engineSenders = new Set<string>();
 
   constructor(db: Db, integrations: Integrations, deps: MessagingDeps) {
     super();
@@ -384,7 +436,7 @@ export class Messenger extends EventEmitter {
    * What can't be read now is undefined, never what was read before; a folder the source can't give now is then
    * asked about as it was listed.
    */
-  private placeAgain(to: Endpoint, listed: string | null | undefined): Omit<LastLookRequest, "messageId" | "from" | "to" | "now"> {
+  private placeAgain(to: Endpoint, listed: string | null | undefined): Omit<LastLookRequest, "messageId" | "from" | "to" | "now"> & { folderNow: FolderNow } {
     let read: { folder: string | null | undefined; project?: { id: string | null | undefined } } | undefined;
     const now = () => {
       if (read) return read;
@@ -397,6 +449,7 @@ export class Messenger extends EventEmitter {
       return read;
     };
     return {
+      folderNow: () => now().folder,
       projectNow: () => {
         const at = now();
         return (at.project ??= { id: at.folder === undefined ? undefined : this.deps.projects.projectNow(at.folder) }).id;
@@ -712,6 +765,126 @@ export class Messenger extends EventEmitter {
     return this.afterDecision(decided, { fromTitle: req.fromTitle ?? null, fromAgentName: req.fromAgentName });
   }
 
+  /**
+   * The sender for one of the engine's own modules, handed out once, when the engine is composed (src/main.ts). No
+   * request can ask for one: send() refuses any sender but the user and an agent session, and nothing that serves
+   * a tool call or a relay holds what this returns. A second ask for the same module throws.
+   */
+  engineSender(component: EngineSenderName): EngineSender {
+    if (!(ENGINE_SENDERS as readonly string[]).includes(component)) throw new Error("Not one of the engine's own senders.");
+    if (this.engineSenders.has(component)) throw new Error(`The sender for ${component} was already taken.`);
+    this.engineSenders.add(component);
+    return (notice, now = Date.now()) => this.sendNotice(component, notice, now);
+  }
+
+  /**
+   * A notice from Agent Connector itself to one session. It is journaled, guarded, limited and handed over as any
+   * message is: the recipient's eligibility and place, every guard but the requesting sender's, every limiter (so a
+   * team run's turn is reserved and a pause refuses it), the last look before the handoff, and the integration's
+   * own delivery, which the billing gate wraps. Nothing is asked of the user and nothing is journaled for a notice
+   * that isn't allowed now: the module is told what held it back and decides when to try again. Never retried here.
+   */
+  private async sendNotice(component: EngineSenderName, notice: EngineNotice, now: number): Promise<EngineSendResult> {
+    const from = { kind: "system", component } as const;
+    const scope = `engine/${component}`;
+    const journaled = (m: JournalMessage): EngineSendResult => ({ id: m.id, state: m.state, ...(m.reason ? { reason: m.reason } : {}) });
+    if (typeof notice.key !== "string" || !notice.key || notice.key.length > MAX_KEY_LENGTH) throw new Error("A notice needs a key.");
+    const known = this.journal.byIdempotencyKey(scope, notice.key);
+    if (known) return journaled(known);
+    if (!isEndpoint(notice.to)) return { heldBack: "recipient-visible", reason: "The recipient isn't named as an agent and a session id." };
+    const to = { agent: notice.to.agent, sessionId: notice.to.sessionId };
+    const recipient = await this.eligibility(to);
+    if (recipient && isUnavailable(recipient)) return { heldBack: "unavailable", reason: recipient.reason };
+    const policy = this.currentPolicy();
+    const message = { from, to, text: notice.text, replyTo: null, requireReply: false, replyDelivery: null };
+    /** Its id once it was accepted. */
+    let messageId: string | undefined;
+    const judge = (policy: MessagingPolicy, now: number) => {
+      const facts = { ...this.facts(message, recipient as DispatchFacts["recipient"], { now, policy }), ...(messageId && { messageId }) };
+      const guards = this.guards.filter((g) => !SKIPPED_FOR_ENGINE.has(g.id));
+      return { facts, verdict: runGuards(guards, facts, this.deps) };
+    };
+    // Asked again right before the handoff: a notice starts a turn nobody at the keyboard asked for, so what allowed it
+    // must still hold then. The owner's switch, the recipient's place among the sessions that may take part, every
+    // guard (the recipient's access among them) and the module's own look, each from what stands now.
+    // A look that fails stops it: nothing was handed over yet, and that is certain.
+    let unread: Error | undefined;
+    const beforeLook = async () => {
+      unread = undefined;
+      try {
+        await notice.beforeLook?.();
+      } catch (error) {
+        unread = error as Error;
+      }
+    };
+    const lastLook = (folderNow: FolderNow): string | undefined => {
+      try {
+        if (unread) throw unread;
+        const policy = this.currentPolicy();
+        if (!policy.enabled) return MESSAGING_OFF;
+        const placed = this.placeNow(from, to);
+        if (placed) return placed.verdict.reason;
+        const { verdict } = judge(policy, Date.now());
+        return verdict.kind === "allow" ? notice.lastLook?.({ folderNow }) : verdict.reason;
+      } catch (error) {
+        return `Whether it may still be sent couldn't be checked: ${(error as Error).message}`;
+      }
+    };
+    const decided = this.transaction((): { message: JournalMessage; changed: boolean; folder?: string | null } | { heldBack: string; reason: string } => {
+      const earlier = this.journal.byIdempotencyKey(scope, notice.key);
+      if (earlier) return { message: earlier, changed: false };
+      // The owner's switch for agent messaging stops these too: a notice is a delivery nobody at the keyboard started.
+      // The guard of that name asks only about agent senders, so it is asked here.
+      if (!policy.enabled) return { heldBack: "enabled", reason: MESSAGING_OFF };
+      const held = notice.before?.();
+      if (held) return { heldBack: held, reason: "The sender held it back." };
+      const placed = this.placeNow(from, to, { recipient: !recipient?.ok });
+      if (placed) return { heldBack: isUnavailable(placed.verdict) ? "unavailable" : "recipient-visible", reason: placed.verdict.reason };
+      const { facts, verdict } = judge(policy, now);
+      if (verdict.kind !== "allow") return { heldBack: verdict.guard ?? "guard", reason: verdict.reason };
+      const id = newMessageId();
+      let accepted: JournalMessage | undefined;
+      let withdrawn: string | undefined;
+      let refused: LimitRefusal | null;
+      try {
+        refused = this.reserveAll({ messageId: id, from, to, ...this.placeIn(facts), exchangeId: id, policy, now, delivers: true }, () => {
+          accepted = this.journal.insert({
+            id,
+            exchangeId: id,
+            idempotencyKey: notice.key,
+            grantSession: scope,
+            originIntegration: null,
+            from,
+            to,
+            text: notice.text,
+            replyTo: null,
+            resendOf: null,
+            requireReply: false,
+            replyDelivery: null,
+            state: "accepted",
+            createdAt: now,
+          });
+          this.recordParticipants(id, from, to);
+          this.audit.record(from, "send", id, "accepted", null, now);
+          withdrawn = notice.accepted?.(id);
+          if (withdrawn) throw WITHDRAWN;
+        });
+      } catch (error) {
+        if (error !== WITHDRAWN || !withdrawn) throw error;
+        return { heldBack: withdrawn, reason: "The sender held it back." };
+      }
+      if (refused) return { heldBack: "limit", reason: refused.reason };
+      return { message: accepted!, changed: true, folder: folderOf(facts) };
+    });
+    if ("heldBack" in decided) return decided;
+    if (decided.changed) {
+      this.emitState(decided.message);
+      messageId = decided.message.id;
+      await this.dispatch(decided.message, { fromTitle: null }, decided.folder, { own: { lastLook, ...(notice.beforeLook && { beforeLook }) } });
+    }
+    return journaled(this.journal.get(decided.message.id)!);
+  }
+
   private recordParticipants(exchangeId: string, from: Principal, to: Endpoint) {
     this.exchanges.addParticipants(exchangeId, from.kind === "agent-session" ? [{ agent: from.agent, sessionId: from.sessionId }, to] : [to]);
   }
@@ -826,6 +999,8 @@ export class Messenger extends EventEmitter {
   /** The text as the recipient's runtime would have it natively: the same framing, so it reads the same. */
   private framed(message: JournalMessage, framing: { fromTitle: string | null; fromAgentName?: string }): string {
     const delivery = this.integrations.get(message.to.agent)?.delivery;
+    // The engine's own notice names no sender and offers no reply.
+    if (message.from.kind === "system") return frameNotice({ id: message.id, text: message.text ?? "" });
     const sender = message.from.kind === "agent-session" ? this.integrations.get(message.from.agent) : undefined;
     return frame({
       id: message.id,
@@ -933,7 +1108,7 @@ export class Messenger extends EventEmitter {
     });
     if (!changed) return false;
     this.emitState(this.journal.get(id)!);
-    if (claimed) await this.dispatch(claimed, { fromTitle: gathered.title }, folderOf(gathered), { heldBack });
+    if (claimed) await this.dispatch(claimed, { fromTitle: gathered.title }, folderOf(gathered), { waited: { heldBack } });
     return true;
   }
 
@@ -1095,13 +1270,18 @@ export class Messenger extends EventEmitter {
   /**
    * Step 6, outside the transaction. Whatever happens is journaled; nothing is retried. `folder` is the recipient's
    * folder as its source listed it for the decision that accepted the message (undefined: it wasn't listed).
-   * `waited`: it is a reply that waited for get_replies, and whether a limiter held it back meanwhile.
+   * `more.own`: a sender's own part of the last look (an engine notice), given the folder the recipient is in at that
+   * look and asked before the limiters, which may reserve; and what has to be waited for right before it.
+   * `more.waited`: it is a reply that waited for get_replies, and whether a limiter held it back meanwhile.
    */
   private async dispatch(
     message: JournalMessage,
     framing: { fromTitle: string | null; fromAgentName?: string },
     folder: string | null | undefined,
-    waited?: { heldBack: boolean },
+    {
+      own,
+      waited,
+    }: { own?: { beforeLook?: () => Promise<void>; lastLook: (folderNow: FolderNow) => string | undefined }; waited?: { heldBack: boolean } } = {},
   ) {
     const delivery = this.integrations.get(message.to.agent)?.delivery;
     this.dispatching.add(message.id);
@@ -1125,7 +1305,9 @@ export class Messenger extends EventEmitter {
           late = true;
           return TEXT_EXPIRED;
         }
-        const place = this.placeAgain(message.to, folder);
+        const { folderNow, ...place } = this.placeAgain(message.to, folder);
+        const reason = own?.lastLook(folderNow);
+        if (reason) return reason;
         for (const limiter of this.limiters) {
           const still = limiter.recheck?.({ messageId: message.id, from: message.from, to: message.to, ...place, textUntil, now });
           if (!still || still.ok) continue;
@@ -1138,11 +1320,17 @@ export class Messenger extends EventEmitter {
         late
           ? this.settleHandoff(message.id, "expired", "refused", { reason: TEXT_EXPIRED, clearText: true, from: ["accepted"] })
           : this.settleHandoff(message.id, "failed", "refused", { reason, from: ["accepted"] });
+      const beforeLook = own?.beforeLook;
+      if (beforeLook) await beforeLook();
       const stopped = lastLook();
       if (stopped) return stop(stopped);
       let result: DispatchResult;
       try {
-        result = await delivery.dispatch(message.to.sessionId, { id: message.id, text: framed }, { mayWake: false, lastLook });
+        result = await delivery.dispatch(
+          message.to.sessionId,
+          { id: message.id, text: framed },
+          { mayWake: false, ...(beforeLook && { beforeLook }), lastLook },
+        );
       } catch (error) {
         result = { state: "uncertain" as const, reason: `Delivery failed partway: ${(error as Error).message}` };
       }

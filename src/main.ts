@@ -108,7 +108,7 @@ const parts = composeEngine({
     }),
   reads: () => reads,
 });
-const { db, engine, integrations, access, tools, messenger, workstreams, registry } = parts;
+const { db, engine, integrations, access, tools, messenger, workstreams, teamWakes, registry } = parts;
 const webDir = resolve(import.meta.dirname, "..", "dist", "web");
 const requests = new Requests();
 setInterval(() => {
@@ -232,9 +232,12 @@ function begin() {
   // Pull replies (docs/pull-replies-design.md): a reply waiting for get_replies goes natively once its
   // requester's turn is over. One pass at a time; a failed pass is simply tried again.
   const followPulls = () => void messenger.followPulls().catch((error) => logOnce("messages:pull-fallback", "[messages] pull fallback pass failed", error));
+  // Team wake-ups: with no team run anywhere a pass is one read and nothing else.
+  const wake = () => void teamWakes.tick().catch((error) => logOnce("team:wakes", "[team] a wake-up pass failed", error));
   setInterval(() => {
     messenger.follow();
     followPulls();
+    wake();
   }, 3000).unref();
   // Antigravity's usage isn't in log lines: copied from its conversation files when they change.
   const antigravityRead = new Map<string, string>();

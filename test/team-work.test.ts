@@ -18,7 +18,7 @@ import { MIGRATIONS } from "../src/migrations.ts";
 import { planTaskId, TeamPlans } from "../src/team-plans.ts";
 import { TeamRuns } from "../src/team-runs.ts";
 import { sensitiveConcern } from "../src/team-sensitive.ts";
-import { offerStands, proposalReviewableBy, type TeamCauses, teamStands, type TurnLogs } from "../src/team-work.ts";
+import { type TeamCauses, teamStands, type TurnLogs } from "../src/team-work.ts";
 import { TurnRecords } from "../src/turn-records.ts";
 import { type SessionNow, WorkClaims } from "../src/working-claims.ts";
 import { workingStateTools } from "../src/working-claims-tools.ts";
@@ -112,7 +112,11 @@ function setup(opts: { db?: Db; team?: boolean } = {}) {
   const causes: TeamCauses = {
     arise(cause, recipient, run, opts = {}) {
       assert.ok(db.isTransaction, "a cause is raised inside the transaction that made it");
+      // As the wake-ups answer (TeamWakes.arise): one event is one cause, and only what its recipient did renews it.
+      const known = raised.some((r) => r.reason === cause.reason && r.subject === cause.subject && r.to === recipient && r.run === run);
+      if (known && !opts.attempt) return { arisen: false, why: "repeat" };
       raised.push({ ...cause, task: cause.task ?? null, to: recipient, run, ...(opts.attempt && { attempt: opts.attempt }) });
+      return { arisen: true, renewed: known };
     },
   };
   const unread = new Set<string>();
@@ -121,6 +125,8 @@ function setup(opts: { db?: Db; team?: boolean } = {}) {
   const reads: string[][] = [];
   /** What the session hierarchy says of any two sessions. */
   const relation: { now: "none" | "related" | "unknown" } = { now: "none" };
+  /** What the project's folder is, as it is read; null while it can't be. */
+  const folder: { identity: string | null } = { identity: "root-identity" };
   /** Agents whose integration isn't given the tool that accepts an offer. */
   const without = new Set<string>();
   /** What happens while the logs are being read, once. */
@@ -170,7 +176,7 @@ function setup(opts: { db?: Db; team?: boolean } = {}) {
     projectOf,
     projectNow,
     sessionNow,
-    scopeIdentity: () => "root-identity",
+    scopeIdentity: () => folder.identity,
     scopeProject: projectOf,
     contact: { check: () => "allow", hierarchy: () => "ok" },
     related: () => relation.now,
@@ -228,6 +234,7 @@ function setup(opts: { db?: Db; team?: boolean } = {}) {
     reads,
     wired,
     relation,
+    folder,
     without,
     trust,
     failures,
@@ -393,6 +400,9 @@ function setup(opts: { db?: Db; team?: boolean } = {}) {
     marks: (id: string) => JSON.parse(rows("SELECT needs_owner FROM team_run_tasks WHERE task = ?", id)[0].needs_owner) as NeedsOwnerReason[],
     /** Whether a session could take a review of a task, as the wake-ups ask it. */
     may: (session: string, id: string) => claims.reviewerStop(session, id) === null,
+    /** Whether a run asks this session now for something its tool would let it do. */
+    owes: (run: string, id: string, reason: string, session: string) =>
+      claims.owes(run, id).some((o) => o.reason === reason && o.session === session && o.stop === null),
     causesFor: (reason: string, id?: string) => raised.filter((c) => c.reason === reason && (id === undefined || c.task === id)),
     /**
      * Every row of every Team table: what may not change while Team is off. Not the plan calls counted against the
@@ -1441,13 +1451,12 @@ test("a run whose plan was declined asks its leader for another, once; each caus
   assert.equal(s.raised.filter((c) => c.run === next).length, 2);
 
   const ids = await s.plan(next, [task("a", { agent: W1 }), task("b", { agent: W2 })]);
-  const stands = teamStands(s.db, s.may);
+  const stands = teamStands(s.db, (run, id) => s.claims.owes(run, id));
   const cause = (reason: string, id: string) => {
     const c = s.causesFor(reason, id).at(-1)!;
     return stands[c.reason as keyof typeof stands]!({ reason: c.reason as never, subject: c.subject, task: c.task, at: 0 } as never, c.to, { id: next });
   };
-  const offer = s.pendingOffer(ids.a).id;
-  assert.deepEqual([cause("task-offered", ids.a), offerStands(s.db, offer, W1), offerStands(s.db, offer, W2)], [true, true, false]);
+  assert.deepEqual([cause("task-offered", ids.a), s.owes(next, ids.a, "task-offered", W1), s.owes(next, ids.a, "task-offered", W2)], [true, true, false]);
   const claim = await s.accept(W1, ids.a);
   assert.equal(cause("task-offered", ids.a), false, "taken");
   await s.call(W1, "report_progress", { claim, progress: "blocked", blocker: "Waiting." });
@@ -1460,7 +1469,7 @@ test("a run whose plan was declined asks its leader for another, once; each caus
   assert.equal(cause("task-blocked", ids.a), false);
   s.unread.add(W1);
   const proposal = await s.propose(W1, ids.a, claim);
-  assert.deepEqual([cause("review-ready", ids.a), proposalReviewableBy(s.db, proposal, REV2, s.may)], [true, false]);
+  assert.deepEqual([cause("review-ready", ids.a), s.owes(next, ids.a, "review-ready", REV2)], [true, false]);
   await s.review(REV, proposal, "changes-requested");
   assert.deepEqual([cause("review-ready", ids.a), cause("changes-requested", ids.a)], [false, true]);
   await s.propose(W1, ids.a, claim);
@@ -1639,7 +1648,9 @@ test("upgrading a ledger keeps every offer and claim as it was, with each index 
   const schema = new Map(objects(db).map((o) => [`${o.type} ${o.name}`, o.sql]));
   for (const o of schemaBefore) {
     if (o.name === "work_offers" || o.name === "work_claims") continue;
-    assert.equal(schema.get(`${o.type} ${o.name}`), o.sql, `${o.name} is exactly as it was`);
+    // Milestone 6 adds the folder a turn began in, and nothing else to a table that was there.
+    const was = o.name === "turn_records" ? o.sql.replace("turn_id TEXT,", "turn_id TEXT, folder TEXT,") : o.sql;
+    assert.equal(schema.get(`${o.type} ${o.name}`), was, `${o.name} is exactly as it was`);
   }
   assert.match(schema.get("table work_offers")!, /maker IN \('owner', 'designated', 'plan'\)/);
   assert.match(schema.get("table work_claims")!, /'owner-approved', 'plan-offer'\)/);
@@ -2777,12 +2788,30 @@ test("a named reviewer that can't take the review isn't woken for it: the owner 
   };
   assert.deepEqual(await state(), { listed: ["reviewer-cannot-review", "needs-role"], role: true, sees: false, may: false });
   assert.deepEqual([s.causesFor("review-ready"), s.view(run, id).can.includes("name-reviewer")], [[], true]);
-  assert.equal(proposalReviewableBy(s.db, proposal, REV, s.may), false);
+  assert.equal(s.owes(run, id, "review-ready", REV), false);
   const refused = await s.review(REV, proposal);
   assert.equal(refused.ok, false, "review_task says the same");
   await s.claims.designate(s.P, REV, REVIEWS, here);
   assert.deepEqual(await state(), { listed: null, role: false, sees: true, may: true });
-  assert.equal(proposalReviewableBy(s.db, proposal, REV, s.may), true, "a cause withheld before stands now");
+  assert.equal(s.owes(run, id, "review-ready", REV), true, "a cause withheld before stands now");
+
+  // The project's folder can't be read for a while. That is no word on anybody: what each owes waits, and isn't over.
+  const stands = teamStands(s.db, (of, on) => s.claims.owes(of, on));
+  const cause = { reason: "review-ready", subject: proposal, task: id, at: 0 } as const;
+  const stop = () => s.claims.owes(run).map((o) => [o.reason, o.session, o.stop]);
+  s.folder.identity = null;
+  const unread = { why: "scope-unavailable", how: "unknown" };
+  assert.deepEqual([stop(), stands["review-ready"](cause, REV, { id: run })], [[["review-ready", REV, unread]], null]);
+  assert.equal(s.view(run, id).listed?.reason, "scope-unavailable");
+  s.claims.sweep();
+  await s.claims.teamSettled();
+  s.folder.identity = "root-identity";
+  assert.deepEqual([stop(), stands["review-ready"](cause, REV, { id: run }), s.view(run, id).listed], [[["review-ready", REV, null]], true, null]);
+  s.claims.decideProposal(proposal, false);
+  assert.deepEqual(stop(), [["work-open", W1, null]]);
+  s.folder.identity = null;
+  assert.deepEqual([stop(), s.view(run, id).listed?.reason], [[["work-open", W1, unread]], "scope-unavailable"]);
+  s.folder.identity = "root-identity";
   s.db.close();
 
   // Not apart from who held the task: another reviewer settles it, no role does. A role taken away is the first case again.
@@ -3145,7 +3174,7 @@ async function waitsFor(s: ReturnType<typeof setup>, run: string, v: TeamTaskVie
     if (v.reviews.filter((r) => r.counts).at(-1)?.verdict === "changes-requested" && (await proposes())) return "worker: changes";
     const roles = s.rows("SELECT id FROM work_designations WHERE session = ? AND state = 'live'", v.reviewer ?? "");
     // It is woken for the proposal, and its call is accepted.
-    if (v.reviewer && proposalReviewableBy(s.db, proposal.id, v.reviewer, s.may))
+    if (v.reviewer && s.owes(run, v.task, "review-ready", v.reviewer))
       for (const { id } of roles) if (await accepted(v.reviewer, "review_task", { designation: id, proposal: proposal.id })) return "reviewer: a proposal";
   }
   if ((v.needsOwner.length || v.approvedRevision !== v.revision) && (await owners())) return "owner";
@@ -3356,9 +3385,21 @@ test("an open run always has work an agent can do, something the owner is shown 
       for (const w of open) {
         // What the reviewer would be woken for is what its own list_tasks shows it to review, and nothing else.
         if (w.proposal?.state === "pending" && w.reviewer && w.approvedRevision === w.revision && w.applies && w.status === "open") {
-          const shown = (await s.sees(w.reviewer!, w.task))?.review;
-          const answered = proposalReviewableBy(s.db, w.proposal.id, w.reviewer, () => true) === false;
-          assert.equal(proposalReviewableBy(s.db, w.proposal.id, w.reviewer, s.may), !!shown && !answered, `${at}: ${w.key}, ${JSON.stringify(shown ?? null)}`);
+          const shown = (await s.sees(w.reviewer, w.task))?.review;
+          const [{ seq }] = s.rows(
+            `SELECT max(e.seq) AS seq FROM work_events e JOIN work_reviews v ON v.id = e.review
+              WHERE e.action = 'review-verdict' AND e.outcome <> 'refused' AND v.proposal = ? AND v.session = ?`,
+            w.proposal.id,
+            w.reviewer,
+          );
+          const [{ cutoff }] = s.rows("SELECT review_cutoff AS cutoff FROM team_run_tasks WHERE task = ?", w.task);
+          const answered = seq !== null && (cutoff === null || seq > cutoff);
+          const owners = w.needsOwner.includes("disagreement") || w.needsOwner.includes("unassignable");
+          assert.equal(
+            s.owes(run, w.task, "review-ready", w.reviewer),
+            !!shown && !answered && !owners,
+            `${at}: ${w.key}, ${JSON.stringify([shown ?? null, w.needsOwner])}`,
+          );
         }
         // Everything the owner is told they can do is let through. Tried once for each kind of state.
         const {

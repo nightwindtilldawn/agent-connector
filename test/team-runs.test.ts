@@ -1595,16 +1595,15 @@ test("the engine's last look goes to the client's own handoff: a pause during a 
   }
 });
 
-test("Codex: a pause while its app-server starts is honoured: nothing is queued in the thread, and the turn is given back", async () => {
-  const THREAD = "01a225f8-4741-7b73-8ac1-9409658f1793";
-  for (const pause of ["none", "run", "all"] as const) {
-    const dir = folder(`codex-${pause}`);
-    const [methods, go] = [join(dir, "methods.txt"), join(dir, "go")];
-    const fake = join(dir, "fake-codex.mjs");
-    // An app-server that answers `initialize` only once the test says so, and writes down every method it is asked.
-    writeFileSync(
-      fake,
-      `import { appendFileSync, existsSync } from "node:fs";
+/** A Codex that has started and answers `initialize` only once the test says so (`go` exists). `asked`: every method it was asked. */
+function heldCodex(name: string) {
+  const dir = folder(name);
+  const [methods, go] = [join(dir, "methods.txt"), join(dir, "go")];
+  const fake = join(dir, "fake-codex.mjs");
+  // An app-server that answers `initialize` only once the test says so, and writes down every method it is asked.
+  writeFileSync(
+    fake,
+    `import { appendFileSync, existsSync } from "node:fs";
 let buf = "";
 const answer = (m, result) => process.stdout.write(JSON.stringify({ id: m.id, result }) + "\\n");
 process.stdin.on("data", (d) => {
@@ -1619,15 +1618,22 @@ process.stdin.on("data", (d) => {
       answer(m, { queuedSubmission: { id: "q1", threadId: m.params.threadId, clientUserMessageId: m.params.clientUserMessageId } });
   }
 });`,
-    );
-    const asked = () => (existsSync(methods) ? readFileSync(methods, "utf8").trim().split("\n") : []);
+  );
+  const asked = () => (existsSync(methods) ? readFileSync(methods, "utf8").trim().split("\n") : []);
+  return { command: [process.execPath, fake], go, asked };
+}
+
+test("Codex: a pause while its app-server starts is honoured: nothing is queued in the thread, and the turn is given back", async () => {
+  const THREAD = "01a225f8-4741-7b73-8ac1-9409658f1793";
+  for (const pause of ["none", "run", "all"] as const) {
+    const { command, go, asked } = heldCodex(`codex-${pause}`);
     const s = setup();
     s.beta.sessions[THREAD] = P1;
     s.beta.integration.delivery = {
       ...codexDelivery(s.db, {
         threadOpen: () => true,
         canSend: () => true,
-        enqueue: (thread, text, _command, _wake, opts) => codexEnqueue(thread, text, [process.execPath, fake], () => assert.fail("never wakes"), opts),
+        enqueue: (thread, text, _command, _wake, opts) => codexEnqueue(thread, text, command, () => assert.fail("never wakes"), opts),
       }),
       availability: () => ({ ok: true, needsWake: false }),
     };
@@ -1648,6 +1654,31 @@ process.stdin.on("data", (d) => {
       assert.deepEqual([s.runs.run(run.id)!.turnsUsed, s.turns()], [0, { [result.id!]: "returned" }]);
     }
   }
+});
+
+test("Codex: what the last look goes by is read again once Codex has started, right before it", async () => {
+  const s = setup();
+  const said: string[] = [];
+  const { command, go, asked } = heldCodex("codex-reads");
+  const delivery = codexDelivery(s.db, { enqueue: (thread, text, _command, _wake, opts) => codexEnqueue(thread, text, command, undefined, opts) });
+  const sending = delivery.dispatch(
+    "01a225f8-4741-7b73-8ac1-9409658f1793",
+    { id: "m-1", text: "x" },
+    {
+      mayWake: false,
+      beforeLook: async () => {
+        await new Promise((done) => setTimeout(done, 5));
+        said.push(`read after ${asked().at(-1)}`);
+      },
+      lastLook: () => (said.push("last look"), "Not now."),
+    },
+  );
+  while (!asked().length) await new Promise((done) => setTimeout(done, 10));
+  assert.deepEqual(said, []);
+  writeFileSync(go, "");
+  assert.deepEqual(await sending, { state: "refused", reason: "Not now." });
+  assert.deepEqual([said.length, said[1], asked().includes("thread/queue/add")], [2, "last look", false]);
+  assert.match(said[0]!, /^read after initialized?$/);
 });
 
 test("Codex: a refusal by the last look is a refusal whatever its words, never an uncertain handoff", async () => {
