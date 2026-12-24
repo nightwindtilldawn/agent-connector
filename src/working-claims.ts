@@ -2993,14 +2993,17 @@ export class WorkClaims {
     const { after } = this.db.prepare("SELECT coalesce(max(seq), 0) AS after FROM work_events").get() as { after: number };
     const ref = `reply:${session}:${randomUUID()}`;
     if (!ownerAnswered(this.db, session, ref, Number(after), this.clock(), true)) return undefined;
+    this.replies.set(ref, undefined);
     return (id) => {
-      if (id === undefined) replySettled(this.db, ref, true);
-      else this.replies.set(ref, id);
+      if (id === undefined) {
+        replySettled(this.db, ref, true);
+        this.replies.delete(ref);
+      } else this.replies.set(ref, id);
       this.deps.onChange?.();
     };
   }
-  /** The replies this engine handed over, by the answer each is, with the id its channel gave it. */
-  private readonly replies = new Map<string, string>();
+  /** The replies of this engine, by the answer each is: with the id its channel gave it, or none while it is on its way. */
+  private readonly replies = new Map<string, string | undefined>();
 
   /**
    * What became of the owner's replies since: one its channel refused after all answered nothing. One that an engine
@@ -3011,6 +3014,7 @@ export class WorkClaims {
     for (const ref of unsettledReplies(this.db)) {
       const [, agent, ...rest] = ref.split(":");
       const id = this.replies.get(ref);
+      if (id === undefined && this.replies.has(ref)) continue; // On its way: its own delivery says what became of it.
       let state: string | undefined;
       try {
         state = id === undefined ? undefined : this.deps.teamWork?.reply?.(agent!, rest.slice(0, -1).join(":"), id);

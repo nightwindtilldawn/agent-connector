@@ -145,10 +145,12 @@ export const unsettledReplies = (db: Db): string[] =>
       ref: string;
     }>
   ).map((r) => r.ref);
-/** What became of one: refused, so it answered nothing, or it can't be refused any more. */
+/** What became of one: refused, so it answered nothing, or it can't be refused any more. Once the Team rules no longer hold for its task, it is left as recorded. */
 export const replySettled = (db: Db, ref: string, refused: boolean) =>
   db
-    .prepare("UPDATE team_blockers_facts SET follow = 0, state = CASE WHEN ? THEN 'failed' ELSE state END WHERE ref = ? AND follow = 1")
+    .prepare(
+      "UPDATE team_blockers_facts SET follow = 0, state = CASE WHEN ? THEN 'failed' ELSE state END WHERE ref = ? AND follow = 1 AND task IN (SELECT task FROM team_ruled_tasks)",
+    )
     .run(refused ? 1 : 0, ref);
 
 /**
