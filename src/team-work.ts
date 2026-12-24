@@ -41,6 +41,7 @@ import type { Asked, Owed, Stop } from "./team-owes.ts";
 import type { LeaderRunView } from "./team-plans.ts";
 import { runTaskOf } from "./team-runs.ts";
 import { sensitiveConcern } from "./team-sensitive.ts";
+import { latestWords } from "./team-updates.ts";
 import { turnsBetween } from "./turn-records.ts";
 import type { Actor, AgentTask, SessionNow, WorkEvent } from "./working-claims.ts";
 import { ClaimError } from "./working-errors.ts";
@@ -1747,6 +1748,17 @@ export class TeamWork {
     return row ? parsed<Array<{ path: string; status: string }>>(row.files, []).map((f) => ({ path: f.path, status: f.status })) : null;
   }
 
+  /** The session a claim is or was held by. */
+  private holderOf(claim: string): string {
+    return (this.db.prepare("SELECT session FROM work_claims WHERE id = ?").get(claim) as { session: string }).session;
+  }
+
+  /** How many verdicts on a task's proposals asked for changes, at a trust that counts under these settings. */
+  private sentBack(task: string, settings: ProjectWorkSettings): number {
+    const rows = this.db.prepare("SELECT trust FROM work_reviews WHERE task = ? AND state = 'changes-requested'").all(task) as Array<{ trust: string | null }>;
+    return rows.filter((r) => this.host.reviews.counts(r.trust, settings)).length;
+  }
+
   /** Each task of a run as the owner's page shows it: where it stands, why the owner is shown it, and what the owner can do. */
   tasks(run: string): TeamTaskView[] {
     const rows = this.db.prepare("SELECT * FROM team_run_tasks WHERE run = ? ORDER BY position").all(run) as unknown as Array<{
@@ -1783,6 +1795,13 @@ export class TeamWork {
         (Number(proposal.revision) === task.revision ||
           (completion?.proposal === proposal.id && isDeepStrictEqual(this.host.criteriaAt(row.task, Number(proposal.revision)), task.acceptance)));
       const report = proposal && fits ? storedCompletionReport(proposal.report) : null;
+      // Confirming made the next revision: the reports are still about the criteria they were written for.
+      const words = latestWords(
+        this.db,
+        row.task,
+        fits && completion?.proposal === proposal?.id ? Number(proposal?.revision) : task.revision,
+        task.acceptance.length,
+      );
       const evidence = proposal ? (JSON.parse(proposal.evidence) as TaskEvidence[]) : [];
       const verdicts = proposal ? this.host.reviews.verdicts(proposal.id) : [];
       const standing = proposal ? new Set(this.host.reviews.standing(proposal.id).map((v) => v.id)) : new Set<string>();
@@ -1890,11 +1909,21 @@ export class TeamWork {
           listed: listed(),
           offer: offer ? { id: offer.id, to: offer.session, state: offer.state, reason: offer.reason, expiresAt: offer.expires_at } : null,
           claim: claim ? { id: claim.id, session: claim.session, state: claim.state, progress: claim.progress, basis: claim.basis } : null,
-          proposal: proposal ? { id: proposal.id, state: proposal.state, revision: Number(proposal.revision), at: Number(proposal.at), confirmNeeds } : null,
+          proposal: proposal
+            ? {
+                id: proposal.id,
+                by: this.holderOf(proposal.claim),
+                state: proposal.state,
+                revision: Number(proposal.revision),
+                at: Number(proposal.at),
+                confirmNeeds,
+              }
+            : null,
           rubric: task.acceptance.map((criterion, index) => {
             const said = report?.criteria.find((c) => c.index === index) ?? null;
             return {
               criterion,
+              latest: words[index],
               reported: said
                 ? said.status === "met"
                   ? { status: said.status, evidence: said.evidence.map((i) => evidence[i]).filter(Boolean), note: said.note ?? null }
@@ -1903,7 +1932,7 @@ export class TeamWork {
               findings: (fits ? verdicts : []).flatMap((v) =>
                 (storedReview(v.review)?.findings ?? [])
                   .filter((f) => f.criterion === index)
-                  .map((f) => ({ reviewer: v.session, verdict: v.state, counts: counts(v), blocking: f.blocking, text: f.text })),
+                  .map((f) => ({ review: v.id, reviewer: v.session, verdict: v.state, counts: counts(v), blocking: f.blocking, text: f.text })),
               ),
             };
           }),
@@ -1915,6 +1944,7 @@ export class TeamWork {
             countsForOwner: trusted(v),
             at: Number(v.verdict_at ?? 0),
           })),
+          sentBack: settings ? this.sentBack(row.task, settings) : 0,
           completed: completedBy ? { by: completedBy, at: task.updatedAt } : null,
           late: w.late === null ? null : parsed<Late[]>(w.late, []).map((l) => ({ ...l, files: this.filesOf(l.turn) })),
           can,

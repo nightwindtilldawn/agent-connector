@@ -377,6 +377,27 @@ test("every agent's list_tasks is the same, word for word, with Team off, with T
   assert.deepEqual(replaced.lacks, []);
 });
 
+test("the board lists each project's loops by themselves: another project's many don't take the room of this one's", async () => {
+  const s = setup();
+  s.open({ limits: { claimsPerSession: 5 } });
+  s.claims.setSettings(Q, { mode: "allow", team: "ask", limits: { writesPerMinute: 600 } });
+  /** Two sessions of a project that wait on each other. */
+  const pair = (project: string, name: string) => {
+    const ids = [`${name}-a`, `${name}-b`];
+    s.ws.create(ids.map((id) => ({ id, title: id, objective: id, acceptance: [id], project })));
+    if (project === Q) for (const id of ids) s.inQ.add(id);
+    const held = ids.map((id) => s.claim(id, id));
+    ids.forEach((id, i) => {
+      s.report(id, { claim: held[i], progress: "blocked", blocker: "Needs the other.", blockedOn: ids[1 - i] });
+    });
+  };
+  for (let i = 0; i <= OVERSEE_LIMITS.loops; i++) pair(P, `p${i}`);
+  pair(Q, "q");
+  const board = s.claims.board();
+  const of = (project: string) => board.waitingLoops!.filter((l) => l.project === project).length;
+  assert.deepEqual([of(P), of(Q), board.waitingLoopsMore], [OVERSEE_LIMITS.loops, 1, [P]]);
+});
+
 test("with Team off the owner's board is what it was: the same fields, the two earlier roles, and no loops", async () => {
   const s = setup();
   s.open({ team: "off", offers: "designated" });

@@ -19,7 +19,7 @@ import type { Db } from "./db.ts";
 import type { Engine } from "./engine.ts";
 import { claudeProcesses, openGrokSessions, type ClaudeProcess } from "./live.ts";
 import { conversationView, listSessions, summary } from "./queries.ts";
-import type { SessionView } from "./api-types.ts";
+import { type SessionView, TEAM_UPDATES_SHOWN } from "./api-types.ts";
 import { HELD_DECISION } from "./messaging/agent-api.ts";
 import { parseEdges, stats } from "./stats.ts";
 import type { Requests } from "./requests.ts";
@@ -673,7 +673,9 @@ export function startServer({
                 // The exact project id from the board, as for a setting; the session and role are checked by the decision.
                 if (body?.action === "scope-preview") result = workClaims.previewScope(body.request as import("./api-types.ts").ScopeRequest);
                 else if (body?.action === "scope-apply") result = await workClaims.applyScope(body.token);
-                else if (body?.action === "designate" && !("scope" in body)) result = await workClaims.designate(body.project, body.session, body.role);
+                // With a run, the session also becomes that run's leader, or nothing changes.
+                else if (body?.action === "designate" && !("scope" in body))
+                  result = await workClaims.designate(body.project, body.session, body.role, undefined, "run" in body ? { id: body.run } : undefined);
                 else if (body?.action === "remove") result = workClaims.removeDesignation(body.designation);
                 else return json(res, 400, { error: "Unsupported designation action." });
               } else if (path.endsWith("/offers")) {
@@ -712,6 +714,7 @@ export function startServer({
               // `work`: where each task stands with the engine, why the owner is shown it, and what they can do.
               runs: teamRuns.list(project).map((run) => ({
                 ...run,
+                ...teamRuns.record(run.id),
                 tasks: teamRuns.tasks(run.id),
                 work: workClaims?.runTasks(run.id) ?? [],
                 leaderLacks: teamRuns.leaderLacks(run.id),
@@ -720,6 +723,14 @@ export function startServer({
               })),
             });
           }
+          // What the run's sessions sent about its tasks (src/team-updates.ts): the newest first `limit` of them, and how many came before.
+          if (teamRuns && workClaims && path === "/api/v1/working-state/runs/updates" && method === "GET") {
+            const limit = Number(url.searchParams.get("limit") ?? TEAM_UPDATES_SHOWN);
+            if (!Number.isSafeInteger(limit) || limit < 1) return json(res, 400, { error: "The limit is a whole number from 1." });
+            return json(res, 200, workClaims.runUpdates(url.searchParams.get("run") ?? "", limit));
+          }
+          // Pause all by itself: the workbench shows it on every view while it is on, whatever any project's Team setting.
+          if (teamRuns && path === "/api/v1/working-state/runs/pause" && method === "GET") return json(res, 200, teamRuns.pausedAll());
           if (teamRuns && path === "/api/v1/working-state/runs" && method === "POST") {
             try {
               const body = await readBody(req);
@@ -1026,8 +1037,10 @@ export function startServer({
             const view = conversationView(db, engine, key, limit, true, url.searchParams.get("source"), integrations);
             return view ? json(res, 200, view) : json(res, 404, { error: "no such session" });
           }
-          const items = conversationView(db, engine, key, limit, false, undefined, integrations)?.items;
-          return items ? json(res, 200, items) : json(res, 404, { error: "no such session" });
+          const view = conversationView(db, engine, key, limit, false, undefined, integrations);
+          if (!view) return json(res, 404, { error: "no such session" });
+          // `read=1` also asks whether the log could be read: a list alone can't say that no items isn't "said nothing".
+          return json(res, 200, url.searchParams.get("read") === "1" ? { items: view.items, unreadable: view.unreadable === true } : view.items);
         }
         const changes = /^\/api\/sessions\/([^/]+)\/changes$/.exec(path);
         if (changes) return json(res, 200, turnChangesOf(db, decodeURIComponent(changes[1])));

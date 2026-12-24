@@ -1752,8 +1752,8 @@ test("whose a text is is decided at approval, field by field and task by task, a
       { ...parse, acceptance: ["zero", "one", "two, by Friday", "three"] },
       // A key renamed: still the agent's task, with an objective of the owner's.
       { ...store, key: "keep", objective: "Do it my way." },
-      // Every field the owner's own, each in words the agent used somewhere else: the workstream's name, another
-      // task's title and objective, a criterion of another task.
+      // Words the agent used in another task: the same kind of field makes them the agent's here too. A criterion in
+      // the words of a name or a title is the owner's.
       { ...report, title: store.title, objective: parse.objective, acceptance: ["Importer", "one", report.title] },
       last,
     ],
@@ -1768,7 +1768,7 @@ test("whose a text is is decided at approval, field by field and task by task, a
   const expected: Record<string, unknown> = {
     parse: marked({ title: true, objective: true, acceptance: [1, 3] }),
     keep: marked({ title: true, acceptance: [0] }),
-    report: undefined,
+    report: marked({ title: true, objective: true, acceptance: [1] }),
     last: whole,
     Importer: marked({ name: true }),
   };
@@ -1806,6 +1806,53 @@ test("whose a text is is decided at approval, field by field and task by task, a
   s.plans.describeWorkstream(lane, { purpose: "Mine." });
   s.plans.describeWorkstream(lane, { purpose: "Do the rest." });
   assert.deepEqual(await stream(), marked({ name: true }));
+});
+
+test("an agent's text stays the agent's wherever the owner's edit puts it, from any revision a leader proposed in the run", async () => {
+  const s = setup();
+  const { run } = await s.started();
+  const own = { title: "Mine", objective: "The owner's own.", acceptance: ["mine"] };
+  const approve = async (tasks: PlanTask[], more: Partial<PlanProposal> = {}) => {
+    const waits = s.waiting(run.id);
+    const { id, revision } = s.plans.edit(waits.id, waits.revision, plan({ tasks, ...more }));
+    const ids = s.plans.approve(id, revision).tasks!;
+    const { tasks: marks } = await marksFor(s, A1);
+    return Object.fromEntries(Object.entries(ids).map(([key, task]) => [key, marks[task]]));
+  };
+  // Proposed, then proposed again in other words, then edited by the owner twice.
+  await s.propose(A1, plan({ tasks: [task("first"), task("second", { title: "An early title", acceptance: ["early", "kept"] })] }));
+  await s.propose(A1, plan({ tasks: [task("first"), task("second", { objective: "The later objective.", acceptance: ["kept", "later"] })] }));
+  const [, second] = s.waiting(run.id).proposal.tasks;
+  s.plans.edit(s.waiting(run.id).id, 2, plan({ tasks: [task("first"), { ...second, ...own }] }));
+  assert.deepEqual(
+    await approve([
+      // The first task taken out and the second's key changed: nothing of it is at its key or in its place.
+      { ...second, key: "renamed" },
+      // The words of an earlier revision, which the owner's edit brought back.
+      { ...second, key: "early", title: "An early title", objective: own.objective, acceptance: ["mine", "early"] },
+      { ...second, key: "mine", ...own },
+    ]),
+    {
+      renamed: marked({ title: true, objective: true, acceptance: [0, 1] }),
+      early: marked({ title: true, acceptance: [1] }),
+      mine: undefined,
+    },
+  );
+  // Another run's words are no agent's of this one.
+  s.runs.stop(run.id);
+  const next = s.runs.start(s.ids.P1, { goal: "Again.", leader: run.leader });
+  await s.propose(
+    A1,
+    plan({ workstream: { create: { name: "Second", purpose: "" } }, tasks: [task("other", { title: "Other", objective: "Other.", acceptance: ["other"] })] }),
+  );
+  const waits = s.waiting(next.id);
+  const edited = s.plans.edit(
+    waits.id,
+    waits.revision,
+    plan({ workstream: { create: { name: "Second", purpose: "" } }, tasks: [{ ...second, key: "again" }] }),
+  );
+  const { again } = s.plans.approve(edited.id, edited.revision).tasks!;
+  assert.equal((await marksFor(s, A1)).tasks[again], undefined);
 });
 
 test("a refused plan is told where it is wrong and never what it said, and the stored outcome holds none of it", async () => {

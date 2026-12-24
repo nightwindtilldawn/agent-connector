@@ -1332,8 +1332,8 @@ export interface Board {
    * setting isn't off. Agent-reported; it changes nothing. Left out while Team is off in every project.
    */
   waitingLoops?: WaitingLoop[];
-  /** Set when `waitingLoops` isn't complete: there are more than OVERSEE_LIMITS.loops, or one read stopped looking before the end. */
-  waitingLoopsMore?: true;
+  /** The projects of which `waitingLoops` doesn't list every loop: there are more than OVERSEE_LIMITS.loops, or one read stopped looking before the end. Left out when it lists them all. */
+  waitingLoopsMore?: string[];
 }
 
 /** An operation's request for the owner's authorization (docs/operation-authorization.md). */
@@ -1579,6 +1579,75 @@ export interface TeamRun {
   endedAt: number | null;
 }
 
+/** One time a designation led a run, from the run's own history. */
+export interface TeamRunLeader {
+  designation: string;
+  /** Its session, as "<agent>:<session id>", or null when the designation ended so long ago that it is no longer kept. */
+  session: string | null;
+  from: number;
+  /** When it stopped leading, or null while it leads. Null too when nothing kept says when it stopped (`session` is null then). */
+  until: number | null;
+}
+
+/** What the owner's page reads of a run beside its present state (GET /api/v1/working-state/runs). */
+export interface TeamRunRecord {
+  /** The workstream the run was started for, or null for the whole project. It never changes, and stays when the leader is gone. */
+  leaderScope: string | null;
+  /** Everyone who led it, oldest first. A gap between two is a time nobody led it. */
+  leaders: TeamRunLeader[];
+  /**
+   * The last turn of each session in the run, when it is still open or ended since the run began: its leader, the
+   * sessions named to do and to review its tasks, and those that hold one now. Empty for a run that has ended.
+   */
+  turns: TurnRecord[];
+  /**
+   * The turns during the run that neither finished nor were stopped, of every session that was ever in it (one the
+   * owner replaced since too), also once the run has ended: the newest, newest first, and how many more there are.
+   */
+  unfinished: { turns: TurnRecord[]; more: number };
+  /**
+   * Everyone in the run, named by its plan or not. `now`: its leader, the sessions named to do and to review its
+   * tasks, and those that hold one, are offered one or are reviewing one; empty for a run that has ended. `earlier`:
+   * the rest of those that were in it at any time.
+   */
+  sessions: { now: string[]; earlier: string[] };
+}
+
+/** What a session last reported of one acceptance criterion. Agent-reported. */
+export interface CriterionWord {
+  status: (typeof PROGRESS_CRITERION_STATUSES)[number] | CompletionCriterion["status"];
+  session: string;
+  at: number;
+}
+
+/** One thing a session sent about one of a run's tasks. All of its words are agent-reported. */
+export interface TeamUpdate {
+  id: string;
+  at: number;
+  session: string;
+  task: string;
+  /** What it did, by Agent Connector's own record. */
+  did: "progress" | "blocked" | "proposed" | "approved" | "changes-requested";
+  /** The summary of its report or its review. */
+  summary: string | null;
+  /** The note, the blocker, the review's findings, or the links of a proposal without a report. */
+  text: string | null;
+  /** The report it came with, and the criteria of the revision that was written for: null when they are no longer kept. */
+  report:
+    | ({ revision: number; acceptance: string[] | null } & ({ progress: ProgressReport } | { completion: CompletionReport; evidence: TaskEvidence[] }))
+    | null;
+}
+
+/** How many of a run's updates one answer lists when the page doesn't say. */
+export const TEAM_UPDATES_SHOWN = 200;
+
+/** GET /api/v1/working-state/runs/updates: the newest updates of a run's tasks, oldest first, and how many came before them. */
+export interface TeamUpdates {
+  run: string;
+  updates: TeamUpdate[];
+  more: number;
+}
+
 /**
  * Why one of a run's tasks waits for the owner's own confirmation: the plan marked it, the owner marked it, a
  * holder's turn changed something that always needs the owner, those changes couldn't be assessed, two counting
@@ -1726,16 +1795,21 @@ export interface TeamTaskView {
   offer: { id: string; to: string; state: OfferState; reason: string | null; expiresAt: number | null } | null;
   /** The live claim, or else the latest one. */
   claim: { id: string; session: string; state: string; progress: string; basis: string } | null;
-  /** The pending proposal, or else the latest. `confirmNeeds`: what the owner's own confirmation still needs, or null. */
-  proposal: { id: string; state: string; revision: number; at: number; confirmNeeds: string | null } | null;
+  /**
+   * The pending proposal, or else the latest. `by`: the session that made it, which may not be the one that holds the
+   * task now. `confirmNeeds`: what the owner's own confirmation still needs, or null.
+   */
+  proposal: { id: string; by: string; state: string; revision: number; at: number; confirmNeeds: string | null } | null;
   /**
    * Each acceptance criterion with what the worker reported for it and what reviewers found. Both are empty when the
    * latest proposal was made for other criteria: a report says nothing about a revision it wasn't written for.
+   * `latest`: the last word on it in any report written for these criteria, whatever was sent since.
    */
   rubric: Array<{
     criterion: string;
+    latest: CriterionWord | null;
     reported: { status: "met"; evidence: TaskEvidence[]; note: string | null } | { status: "not-applicable"; reason: string; note: string | null } | null;
-    findings: Array<{ reviewer: string; verdict: string; counts: boolean; blocking: boolean; text: string }>;
+    findings: Array<{ review: string; reviewer: string; verdict: string; counts: boolean; blocking: boolean; text: string }>;
   }>;
   /**
    * The verdicts on its waiting proposal, and which decision each counts for. `counts`: completion by the project's
@@ -1743,6 +1817,8 @@ export interface TeamTaskView {
    * a review, which reads any reviewer's, also one named before.
    */
   reviews: Array<{ id: string; reviewer: string; verdict: string; counts: boolean; countsForOwner: boolean; at: number }>;
+  /** How many verdicts, over all its proposals, asked for changes at a trust that counts here. */
+  sentBack: number;
   /** Set once the task is done: by the project's rule, or by the owner. */
   completed: { by: "rule" | "owner"; at: number } | null;
   /** Turns recorded after a completion by the rule that began before it, with the files each changed when measured. */
