@@ -45,7 +45,8 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   named reviewer that `review_task` would refuse, which is no longer woken for that task, a part of the project that
   was suspended, or a log or a session that can't be read for too long. The board, the activity list and `list_tasks` say when the project's rule completed a task, not the
   owner. Clearing a mark and offering a task again name what the page showed, so a repeated or late request
-  does nothing. The owner clears one reason at a time, so a completion they reserved stays theirs until they
+  does nothing. A session that was away when its task couldn't be offered may claim it itself, which ends that mark, and
+  a reviewer named again after another is shown that a fresh review is due. The owner clears one reason at a time, so a completion they reserved stays theirs until they
   confirm it or give up that very reason. A task's folders are looked at last before the decision and once
   more right after it, and what changed in between is listed as a late change. A task that was in another
   project for a time is the owner's to complete, and nothing is noted about it there. While some project has

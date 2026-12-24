@@ -327,6 +327,8 @@ export interface AgentTask {
     underReview?: true;
     /** This session's last verdict via this integration on this exact pending proposal. */
     myVerdict?: Review["verdict"];
+    /** In a team run: the owner named the task's reviewer since this session's verdict, so that one no longer counts and another is due. */
+    dueAgain?: true;
   };
   /**
    * For the session of the designation that leads a team run, on one of that run's tasks its designation covers
@@ -4091,7 +4093,10 @@ export class WorkClaims {
     const found = this.reviews.reviewable(me, project, task, claim);
     if (!found) return {};
     const p = found.proposal;
-    const last = this.reviews.verdicts(p.id).findLast((r) => r.session === me.session && r.integration === me.integration);
+    const its = (r: ReviewRow) => r.session === me.session && r.integration === me.integration;
+    const given = this.reviews.verdicts(p.id).filter(its);
+    // Of a run's task whose reviewer the owner named since, only what was said after that counts: another is due.
+    const last = (this.team.named(task.id) ? this.reviews.standing(p.id).filter(its) : given).at(-1);
     const mine = last && storedReview(last.review);
     return {
       review: {
@@ -4099,6 +4104,7 @@ export class WorkClaims {
         ...(found.mine && { mine: { id: found.mine.id, lapsesAt: iso(found.mine.lapses_at) } }),
         ...(found.underReview && { underReview: true as const }),
         ...(mine && mine.verdict === last?.state && { myVerdict: mine.verdict }),
+        ...(!last && given.length && { dueAgain: true as const }),
       },
     };
   }

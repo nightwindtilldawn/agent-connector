@@ -883,6 +883,8 @@ export class TeamWork {
         // However it was taken, the task is held now, and isn't waiting for the owner.
         if (w.phase !== "claimed" || w.claim !== claim.id || shown)
           this.keep({ ...w, phase: "claimed", claim: claim.id, listed: null, listed_at: null, last: "claimed" }, at);
+        // Its own session took it by itself, so that it couldn't be offered to it says nothing any more.
+        if (claim.session === t.agent) this.unmark(t, ["unassignable"], at, ENGINE);
         continue;
       }
       if (!t.approved) continue;
@@ -1175,14 +1177,14 @@ export class TeamWork {
     this.host.event(ENGINE, { action: "team-mark", outcome: reason, task: t.task, revision: this.host.task(t.task)?.revision ?? null }, at);
   }
 
-  /** Takes reasons off a task's mark as part of an owner's act that answers them (naming another worker, offering again). */
-  private unmark(t: TeamTask, reasons: readonly NeedsOwnerReason[], at: number) {
+  /** Takes reasons off a task's mark as part of what answers them: an owner's act (naming another worker, offering again), or the claim of the session it couldn't be offered to. */
+  private unmark(t: TeamTask, reasons: readonly NeedsOwnerReason[], at: number, by: Actor = OWNER) {
     const left = t.needsOwner.filter((r) => !reasons.includes(r));
     if (left.length === t.needsOwner.length) return;
     t.needsOwner = left;
     this.db.prepare("UPDATE team_run_tasks SET needs_owner = ? WHERE task = ?").run(JSON.stringify(left), t.task);
     this.host.event(
-      OWNER,
+      by,
       { action: "team-mark-clear", outcome: "cleared", reason: reasons.join(","), task: t.task, revision: this.host.task(t.task)?.revision ?? null },
       at,
     );
