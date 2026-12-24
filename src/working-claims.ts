@@ -70,7 +70,7 @@ import {
 } from "./api-types.ts";
 import { type LeaderRunView, NO_PLAN_REQUEST, type PlanCaller, type PlanRequestArgs, type PlanReviewReadings, type PlanText } from "./team-plans.ts";
 import type { HandedOver } from "./messaging/integration.ts";
-import { ownerAnswered, replySettled, unsettledReplies } from "./team-blockers.ts";
+import { ownerAnswered, replySettled, reportedBlocked, unsettledReplies } from "./team-blockers.ts";
 import { TeamOwed } from "./team-owed.ts";
 import { approvedRunTaskOf } from "./team-runs.ts";
 import { type Asked, type Owed, owes, type Stop } from "./team-owes.ts";
@@ -2749,21 +2749,22 @@ export class WorkClaims {
 
   /**
    * Something was handed over to a session (Integrations.handedOver). What was sent for the owner, by any route, is the
-   * owner's answer to what the session is blocked on (src/team-blockers.ts).
+   * owner's answer to what the session is blocked on (src/team-blockers.ts). Most of what is handed over is nothing of
+   * a run's, and every handoff comes here, also with Team off: so it is a plain read first. An answer is one row, and
+   * nothing else is decided here; what follows from it is the next pass's.
    */
   handedOver(session: string, what: HandedOver) {
+    if (!reportedBlocked(this.db, session)) return;
     const at = this.clock();
-    this.tx(() => {
-      if (what.route === "reply") {
-        if (!ownerAnswered(this.db, session, `reply:${session}:${what.id}`, what.written, at, true)) return;
-      } else {
-        const message = this.db
-          .prepare("SELECT created_at FROM agent_messages WHERE id = ? AND json_extract(from_principal, '$.kind') = 'user'")
-          .get(what.id) as { created_at: number } | undefined;
-        if (!message || !ownerAnswered(this.db, session, `message:${what.id}`, Number(message.created_at), at, false)) return;
-      }
-      this.team.advance(at);
-    });
+    let answered: boolean;
+    if (what.route === "reply") answered = ownerAnswered(this.db, session, `reply:${session}:${what.id}`, what.written, at, true);
+    else {
+      const message = this.db.prepare("SELECT created_at FROM agent_messages WHERE id = ? AND json_extract(from_principal, '$.kind') = 'user'").get(what.id) as
+        | { created_at: number }
+        | undefined;
+      answered = message !== undefined && ownerAnswered(this.db, session, `message:${what.id}`, Number(message.created_at), at, false);
+    }
+    if (answered) this.deps.onChange?.();
   }
 
   /** What became of the owner's replies since: one its channel refused after all answered nothing. */

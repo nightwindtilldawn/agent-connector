@@ -2978,6 +2978,7 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
           -- The report that named it last: its claim, the claim's session, its note, its event and its time.
           claim TEXT NOT NULL, session TEXT NOT NULL, note INTEGER NOT NULL, seq INTEGER NOT NULL, at INTEGER NOT NULL,
           done_before INTEGER, -- the revision that had made the named task done by then, if it was
+          circle INTEGER NOT NULL DEFAULT 0 CHECK (circle IN (0, 1)), -- the task it names waits for this one, so it is the owner's until that is over
           anew INTEGER NOT NULL DEFAULT 0, -- what was told and answered up to this report no longer counts against it: the named task was done since
           news INTEGER NOT NULL DEFAULT 0 CHECK (news IN (0, 1)), first_at INTEGER NOT NULL, -- whether naming it the first time told the run something
           CHECK (state <> 'current' OR subject IS NOT NULL)
@@ -2999,8 +3000,8 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
         -- fate of their own: one that turns out never to have arrived has 'failed', and takes nothing else with it.
         --   'told'      the leader was told of the blocker, by a wake-up that arrived or its own read
         --   'answer'    a message to the worker, of whoever led the run at that moment ('m') or for the owner ('o'), or
-        --               the owner's word against what it proposed ('d'). For the owner's, 'blocker' may be null: it is
-        --               an answer to the task, and what was the owner's to settle no longer is
+        --               the owner's word against what it proposed ('d'). After the owner's, what was the owner's to
+        --               settle of the task no longer is
         --   'act'       another approved revision ('r<revision>'), or the named task was done ('s')
         --   'escalated' the task's blockers at this revision are the owner's from here on, until the owner answers
         CREATE TABLE team_blockers_facts (
@@ -3012,7 +3013,7 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
           state TEXT NOT NULL DEFAULT 'stands' CHECK (state IN ('stands', 'failed')),
           follow INTEGER NOT NULL DEFAULT 0 CHECK (follow IN (0, 1)), -- a reply whose channel can still say that it was refused
           at INTEGER NOT NULL,
-          CHECK (blocker IS NOT NULL OR (kind = 'answer' AND how IN ('o', 'd')) OR kind = 'escalated'),
+          CHECK ((blocker IS NULL) = (kind = 'escalated')),
           CHECK ((how IS NULL) = (kind IN ('told', 'escalated')))
         );
         CREATE UNIQUE INDEX team_blockers_facts_one ON team_blockers_facts(ref, kind, task, revision, coalesce(blocker, 0));
@@ -3034,8 +3035,7 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
           AND NOT EXISTS (SELECT 1 FROM team_blockers_facts o WHERE o.task = e.task AND o.revision = e.revision AND o.kind = 'answer' AND o.how IN ('o', 'd') AND o.state = 'stands' AND o.id > e.id);
 
         -- The leader is told of a blocker when a wake-up that went for it arrives while it is what the worker reported
-        -- last, or when the leader's own read showed it. Being on its way tells nobody, and nor does a wake-up whose
-        -- message definitely never arrived, whenever that is learned: in the statement that lets its causes wait again.
+        -- last, or when the leader's own read showed it. Being on its way tells nobody.
         CREATE TRIGGER team_blockers_delivered AFTER UPDATE OF state ON team_wakes
           WHEN OLD.state IN ('sending', 'uncertain') AND NEW.state IN ('sent', 'answered') AND NEW.sent_at IS NOT NULL BEGIN
           INSERT OR IGNORE INTO team_blockers_facts(task, revision, blocker, claim, report, note, kind, ref, at)
@@ -3043,9 +3043,11 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
              WHERE state = 'current' AND run = NEW.run
                AND subject IN (SELECT subject FROM team_wake_causes WHERE wake = NEW.id AND state = 'sent' AND reason = 'task-blocked');
         END;
-        CREATE TRIGGER team_blockers_undelivered AFTER UPDATE OF state ON team_wakes WHEN NEW.state = 'refused' AND OLD.state <> 'refused' BEGIN
-          UPDATE team_blockers_facts SET state = 'failed' WHERE ref = 'wake:' || NEW.id AND state = 'stands';
-        END;
+        -- The tellings that count now. One by a wake-up whose message is known never to have arrived doesn't, whatever
+        -- became of the wake-up before that was learned: this asks what is known of it each time.
+        CREATE VIEW team_blockers_tellings AS SELECT f.* FROM team_blockers_facts f WHERE f.kind = 'told' AND f.state = 'stands'
+          AND NOT EXISTS (SELECT 1 FROM team_wakes w LEFT JOIN agent_messages m ON m.id = w.message
+            WHERE f.ref LIKE 'wake:%' AND w.id = substr(f.ref, 6) AND (w.state = 'refused' OR m.state IN ('failed', 'denied', 'expired')));
         CREATE TRIGGER team_blockers_shown AFTER UPDATE OF state ON team_wake_causes
           WHEN NEW.reason = 'task-blocked' AND NEW.state = 'seen' AND OLD.state <> 'seen' BEGIN
           INSERT OR IGNORE INTO team_blockers_facts(task, revision, blocker, claim, report, note, kind, ref, at)
@@ -3055,7 +3057,7 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
         -- Another session's message answers what its recipient waits for once it reaches it, or once nobody can tell that
         -- it didn't: one that is held for approval, or was only accepted for delivery, is no answer yet. It is written
         -- in the statement that records the message, so it is an answer of the session that leads the run at that
-        -- moment, whoever leads it later, and only while the blocker is the leader's. What is sent for the owner has
+        -- moment, whoever leads it later, and only while the blocker isn't the owner's. What is sent for the owner has
         -- more routes than the journal, and is recorded where all of them hand over (WorkClaims.handedOver).
         ${["INSERT", "UPDATE OF state"]
           .map(
@@ -3065,7 +3067,7 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
             AND EXISTS (SELECT 1 FROM team_blockers WHERE session = NEW.to_agent || ':' || NEW.to_session) BEGIN
           INSERT OR IGNORE INTO team_blockers_facts(task, revision, blocker, claim, report, note, kind, how, ref, at)
             SELECT b.task, b.revision, b.id, b.claim, b.seq, b.note, 'answer', 'm', 'message:' || NEW.id, NEW.updated_at FROM team_blockers b
-             WHERE b.state = 'current' AND b.session = NEW.to_agent || ':' || NEW.to_session AND b.at <= NEW.created_at
+             WHERE b.state = 'current' AND b.circle = 0 AND b.session = NEW.to_agent || ':' || NEW.to_session AND b.at <= NEW.created_at
                AND EXISTS (SELECT 1 FROM team_ruled_tasks rt WHERE rt.task = b.task)
                AND NEW.from_agent || ':' || NEW.from_session IS NOT b.session
                AND NEW.from_agent || ':' || NEW.from_session = (SELECT d.session FROM team_runs r JOIN work_designations d ON d.id = r.leader AND d.state = 'live' WHERE r.id = b.run)

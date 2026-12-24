@@ -36,7 +36,7 @@ import {
 } from "./api-types.ts";
 import { type Db, TURN_CHANGES_KEEP_MS } from "./db.ts";
 import type { AgentSessionPrincipal } from "./messaging/principal.ts";
-import { type Blocker, blockerOf, circleOf, followBlockers, sameBlocker } from "./team-blockers.ts";
+import { type Blocker, blockerOf, circleOf, followBlockers, followCircle, sameBlocker } from "./team-blockers.ts";
 import type { Asked, Owed, Stop } from "./team-owes.ts";
 import type { LeaderRunView } from "./team-plans.ts";
 import { runTaskOf } from "./team-runs.ts";
@@ -709,8 +709,19 @@ export class TeamWork {
 
   /** What became of a task's blockers is written before anything is asked, told or listed by them (src/team-blockers.ts). */
   private follow(t: TeamTask) {
-    if (this.host.automatic) followBlockers(this.db, t, this.activeClaim(t.task) ?? null);
+    if (!this.host.automatic) return;
+    followBlockers(this.db, t, this.activeClaim(t.task) ?? null);
+    followCircle(this.db, t.task, this.underReview);
   }
+
+  /** By the verdict everything else goes by (WorkReviews.deciding): the counting one, of the reviewer the task names now. */
+  private readonly underReview = (claim: string): boolean => {
+    const proposal = this.db.prepare("SELECT id, task FROM work_proposals WHERE claim = ? AND state = 'pending'").get(claim) as
+      | { id: string; task: string }
+      | undefined;
+    const project = proposal && this.host.task(proposal.task)?.project;
+    return !!proposal && !!project && this.host.reviews.deciding(proposal, this.host.settings(project))?.state !== "changes-requested";
+  };
 
   /**
    * What a holder reported it is blocked on, for the run's leader, while that is the leader's to act on. The same
@@ -856,6 +867,8 @@ export class TeamWork {
     this.askForPlans(at);
     const tasks = teamTasks(this.db);
     for (const t of tasks) this.follow(t);
+    // Once more, now that all is written that each of them can wait for.
+    if (this.host.automatic) for (const t of tasks) followCircle(this.db, t.task, this.underReview);
     for (const t of tasks) {
       const task = this.host.task(t.task);
       if (!task) continue;
@@ -1945,7 +1958,7 @@ export class TeamWork {
       const adrift = running && !!t && task.status === "open" && !this.host.covers(row.task);
       const approval = pending && settings && t?.approved ? this.host.reviews.deciding(pending, settings) : undefined;
       const attempt = approval?.state === "approved" && !needsOwner.length ? (this.waiting.get(row.task) ?? { why: "completion", late: false }) : null;
-      const circle = running && t?.approved && task.status === "open" ? circleOf(this.db, row.task) : null;
+      const circle = running && t?.approved && task.status === "open" ? circleOf(this.db, row.task, this.underReview) : null;
       const now = (reason: string, at: number, last: string | null = null) => ({ id: null, reason, at, last });
       // While the run hasn't ended, whatever keeps it from ending and is the owner's alone is listed, stored or not.
       const listed = (): TeamTaskView["listed"] => {
