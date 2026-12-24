@@ -83,14 +83,15 @@ export function demoFolder(env: NodeJS.ProcessEnv, serve = false, held = false):
   if (same(dir, own) || within(dir, own) || within(own, dir))
     return { ok: false, reason: `${dir} is, holds or is inside Agent Connector's own data folder. Name another folder.` };
   if (existsSync(dir)) {
-    const running = readServerFile(dir);
-    if (running && running.pid !== process.pid && alive(running.pid))
-      return { ok: false, reason: `An engine is running from ${dir} (pid ${running.pid}). Stop it first, or name another folder.` };
+    // Whoever holds the folder comes first: a demo at work has its engine's file there or not yet, and is refused alike.
     if (!held && existsSync(join(dir, LOCK))) {
       const lock = holdFolder(dir);
       if (!lock) return { ok: false, reason: inUse(dir) };
       lock.close();
     }
+    const running = readServerFile(dir);
+    if (running && running.pid !== process.pid && alive(running.pid))
+      return { ok: false, reason: `An engine is running from ${dir} (pid ${running.pid}). Stop it first, or name another folder.` };
     if (!existsSync(join(dir, MARKER))) {
       if (existsSync(join(dir, "ledger.db")))
         return {

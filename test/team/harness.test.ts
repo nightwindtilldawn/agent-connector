@@ -9,6 +9,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { readServerFile } from "../../app/engine.mjs";
 import { AgentGone, type Script } from "./agents.ts";
 import { followBoard, runBaseline, SESSIONS, setUpBaseline } from "./baseline.ts";
 import { demoFolder } from "./demo.ts";
@@ -386,9 +387,15 @@ test("two demos never fill one folder, and one that was stopped on the way is ne
       await new Promise((r) => setTimeout(r, 25));
     }
     const during = demoFolder({ ...env, AGENT_CONNECTOR_DATA: cut }, true);
+    // The same once its engine has written that it runs there.
+    for (let i = 0; !readServerFile(cut); i++) {
+      assert.ok(i < 1200 && child.exitCode === null, "its engine starts");
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    const running = demoFolder({ ...env, AGENT_CONNECTOR_DATA: cut }, true);
     child.kill();
     await ended;
-    assert.match(during.ok ? "" : during.reason, /Another demo or an engine is using/);
+    for (const refused of [during, running]) assert.match(refused.ok ? "" : refused.reason, /Another demo or an engine is using/);
     const after = demoFolder({ ...env, AGENT_CONNECTOR_DATA: cut }, true);
     assert.match(after.ok ? "" : after.reason, /no finished demo/);
   } finally {
