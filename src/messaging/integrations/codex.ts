@@ -157,12 +157,13 @@ export function codexDelivery(db: Db, deps: CodexDeps = {}): Delivery {
       if (!canSend()) return { ok: false, reason: "Codex isn't installed where Agent Connector can find it." };
       return { ok: true, needsWake: threadOpen(thread) !== true };
     },
-    async dispatch(thread, message, { lastLook }) {
+    async dispatch(thread, message, { beforeLook, lastLook }) {
       // Codex starts before it takes the message: the engine's last look is asked after that, by codexEnqueue.
       let stopped: string | undefined;
       const sent = await enqueue(thread, message.text, undefined, undefined, {
         messageId: clientIdOf(message.id),
         mayWake: false,
+        ...(beforeLook && { beforeLook }),
         ...(lastLook && { lastLook: () => (stopped = lastLook()) }),
       });
       if ("messageId" in sent) return { state: "queued", receipt: sent.messageId };

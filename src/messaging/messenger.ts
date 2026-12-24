@@ -113,6 +113,11 @@ export interface EngineNotice {
    * (null: none; undefined: it can't be told), the same reading the limiters then go by.
    */
   lastLook?: (at: { projectNow: () => string | null | undefined }) => string | undefined;
+  /**
+   * What that look goes by and can only be waited for, read again: awaited right before each `lastLook`. If it fails,
+   * the look isn't asked and the notice is stopped, as definitely not delivered.
+   */
+  beforeLook?: () => Promise<void>;
 }
 
 /** A notice that was journaled, with its state after the handoff; or one held back, with nothing journaled. */
@@ -760,8 +765,10 @@ export class Messenger extends EventEmitter {
     if (recipient && isUnavailable(recipient)) return { heldBack: "unavailable", reason: recipient.reason };
     const policy = this.currentPolicy();
     const message = { from, to, text: notice.text, replyTo: null, requireReply: false, replyDelivery: null };
+    /** Its id once it was accepted. */
+    let messageId: string | undefined;
     const judge = (policy: MessagingPolicy, now: number) => {
-      const facts = this.facts(message, recipient as DispatchFacts["recipient"], { now, policy });
+      const facts = { ...this.facts(message, recipient as DispatchFacts["recipient"], { now, policy }), ...(messageId && { messageId }) };
       const guards = this.guards.filter((g) => !SKIPPED_FOR_ENGINE.has(g.id));
       return { facts, verdict: runGuards(guards, facts, this.deps) };
     };
@@ -769,8 +776,18 @@ export class Messenger extends EventEmitter {
     // must still hold then. The owner's switch, the recipient's place among the sessions that may take part, every
     // guard (the recipient's access among them) and the module's own look, each from what stands now.
     // A look that fails stops it: nothing was handed over yet, and that is certain.
+    let unread: Error | undefined;
+    const beforeLook = async () => {
+      unread = undefined;
+      try {
+        await notice.beforeLook?.();
+      } catch (error) {
+        unread = error as Error;
+      }
+    };
     const lastLook = (projectNow: () => string | null | undefined): string | undefined => {
       try {
+        if (unread) throw unread;
         const policy = this.currentPolicy();
         if (!policy.enabled) return MESSAGING_OFF;
         const placed = this.placeNow(from, to);
@@ -832,7 +849,8 @@ export class Messenger extends EventEmitter {
     if ("heldBack" in decided) return decided;
     if (decided.changed) {
       this.emitState(decided.message);
-      await this.dispatch(decided.message, { fromTitle: null }, decided.folder, lastLook);
+      messageId = decided.message.id;
+      await this.dispatch(decided.message, { fromTitle: null }, decided.folder, { lastLook, ...(notice.beforeLook && { beforeLook }) });
     }
     return journaled(this.journal.get(decided.message.id)!);
   }
@@ -1207,14 +1225,14 @@ export class Messenger extends EventEmitter {
   /**
    * Step 6, outside the transaction. Whatever happens is journaled; nothing is retried. `folder` is the recipient's
    * folder as its source listed it for the decision that accepted the message (undefined: it wasn't listed).
-   * `stopped` is a sender's own part of the last look (an engine notice), given the recipient's project as it is at
-   * that look. It is asked before the limiters, which may reserve.
+   * `own` is a sender's own part of the last look (an engine notice), given the recipient's project as it is at that
+   * look and asked before the limiters, which may reserve; and what has to be waited for right before it.
    */
   private async dispatch(
     message: JournalMessage,
     framing: { fromTitle: string | null; fromAgentName?: string },
     folder: string | null | undefined,
-    stopped?: (projectNow: () => string | null | undefined) => string | undefined,
+    own?: { beforeLook?: () => Promise<void>; lastLook: (projectNow: () => string | null | undefined) => string | undefined },
   ) {
     const delivery = this.integrations.get(message.to.agent)?.delivery;
     this.dispatching.add(message.id);
@@ -1232,7 +1250,7 @@ export class Messenger extends EventEmitter {
       const lastLook = () => {
         let placed: { project: string | null | undefined } | undefined;
         const projectNow = () => (placed ??= { project: this.projectNow(message.to, folder) }).project;
-        const reason = stopped?.(projectNow);
+        const reason = own?.lastLook(projectNow);
         if (reason) return reason;
         for (const limiter of this.limiters) {
           const still = limiter.recheck?.({ messageId: message.id, from: message.from, to: message.to, projectNow, now: Date.now() });
@@ -1240,6 +1258,8 @@ export class Messenger extends EventEmitter {
         }
         return undefined;
       };
+      const beforeLook = own?.beforeLook;
+      if (beforeLook) await beforeLook();
       const refused = lastLook();
       if (refused) {
         this.settleHandoff(message.id, "failed", "refused", { reason: refused, from: ["accepted"] });
@@ -1247,7 +1267,11 @@ export class Messenger extends EventEmitter {
       }
       let result: DispatchResult;
       try {
-        result = await delivery.dispatch(message.to.sessionId, { id: message.id, text: framed }, { mayWake: false, lastLook });
+        result = await delivery.dispatch(
+          message.to.sessionId,
+          { id: message.id, text: framed },
+          { mayWake: false, ...(beforeLook && { beforeLook }), lastLook },
+        );
       } catch (error) {
         result = { state: "uncertain" as const, reason: `Delivery failed partway: ${(error as Error).message}` };
       }

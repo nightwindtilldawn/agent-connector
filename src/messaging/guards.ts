@@ -32,6 +32,8 @@ export interface DispatchFacts {
   from: Principal;
   to: { agent: string; sessionId: string };
   text: unknown;
+  /** The message's own id, where it was accepted before and is about to be handed over: its delivery may have taken the session for it. */
+  messageId?: string;
   replyTo: string | null;
   requireReply: boolean;
   /** The trust the calling tool requires. */
@@ -143,7 +145,7 @@ export const recipientAvailable: Guard = {
   kind: "enforced",
   check(f) {
     if (!f.delivery) return deny(`${f.to.agent} sessions can't receive messages.`);
-    const available = f.delivery.availability(f.to.sessionId, { from: f.from, text: f.text });
+    const available = f.delivery.availability(f.to.sessionId, { from: f.from, text: f.text, ...(f.messageId && { message: f.messageId }) });
     if (!available.ok) return f.replyTo && f.delivery.deferReply?.(f.to.sessionId) ? allow : deny(available.reason);
     if (available.needsWake) return deny("The session isn't open, and agent messages don't wake sessions.");
     return allow;

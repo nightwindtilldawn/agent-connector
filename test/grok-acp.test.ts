@@ -656,12 +656,37 @@ test("a pause during the usage check stops the message before the prompt, and th
   const id = f.session.sessionId;
   let reason: string | undefined;
   let looks = 0;
-  const dispatch = () =>
-    f.integration.delivery!.dispatch(
+  // Right before the look comes what it goes by and has to be waited for. The session is taken for this very message
+  // by then, which is no turn: only another message finds it busy.
+  const read: string[] = [];
+  const dispatch = () => {
+    const message = "m-" + looks;
+    const request = { from: { kind: "system" as const, component: "team-wakes" as const }, text: "hello" };
+    const asks = (message?: string) => [
+      f.integration.delivery!.turnActive!(id, message),
+      f.integration.delivery!.availability(id, { ...request, ...(message && { message }) }).ok,
+    ];
+    return f.integration.delivery!.dispatch(
       id,
-      { id: "m-" + looks, text: "hello" },
-      { mayWake: false, lastLook: () => (looks++, assert.equal(f.prompts.length, 0), reason) },
+      { id: message, text: "hello" },
+      {
+        mayWake: false,
+        beforeLook: async () => {
+          await setImmediate();
+          read.push(message);
+          assert.deepEqual(
+            [asks(message), asks("m-other"), asks()],
+            [
+              [false, true],
+              [true, false],
+              [true, false],
+            ],
+          );
+        },
+        lastLook: () => (looks++, assert.equal(read.at(-1), message), assert.equal(f.prompts.length, 0), reason),
+      },
     );
+  };
   const stopped = dispatch();
   const release = await usage.checking();
   assert.deepEqual([looks, f.prompts.length], [0, 0], "still checking usage");
@@ -675,6 +700,7 @@ test("a pause during the usage check stops the message before the prompt, and th
   (await usage.checking())();
   assert.equal((await next).state, "queued");
   assert.deepEqual([looks, f.prompts.length], [2, 1]);
+  assert.equal(f.integration.delivery!.turnActive!(id), true);
 
   // A supervised, confirmed turn, through Messenger: refused by the look, the same confirmation still releases one.
   const confirmation = { codexSession: "codex-test", text: "reply once", expiresAt: Date.now() + 60_000 };
