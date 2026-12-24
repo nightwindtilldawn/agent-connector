@@ -309,10 +309,13 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
   const grants = new Grants();
   const bindLimiter = new BindLimiter();
   // Expired grants and empty rate windows go on a timer (main.ts runs it), not only when presented again.
-  const sweep = () => {
+  const sweep = async () => {
     grants.sweep();
     readiness.sweep();
     bindLimiter.sweep();
+    // A claim that lapses in this pass, or an offer that expires, can leave its session room for a run's next task:
+    // how it is listed and its folders are read first, so the pass's own transaction offers it.
+    await workClaims.readDue();
     workClaims.sweep();
     teamRuns.reconcile();
     workGuidelines.sweep();

@@ -363,7 +363,7 @@ export function workingStateTools(claims: WorkClaims, guidelines?: GuidelinesVer
       },
       requiredTrust: "routing",
       async run(call) {
-        return claims.release(callerOf(call), releaseArgs(call.args));
+        return claims.releaseTask(callerOf(call), releaseArgs(call.args));
       },
       refused: recordRefusal(claims, "release", releaseArgs),
     },

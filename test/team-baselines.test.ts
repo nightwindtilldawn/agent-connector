@@ -80,7 +80,10 @@ async function setup(
     tree = false,
     client,
     also = [],
+    limits,
   }: {
+    /** The project's claim limits from the start, where they aren't the defaults. */
+    limits?: Record<string, number>;
     team?: boolean;
     second?: boolean | "after";
     /** More tasks after those, each for a session and after the tasks with these keys. */
@@ -288,7 +291,7 @@ async function setup(
   s.parts.projects.register(project);
   const id = s.parts.projects.contactPlacement(project)!.project!.id;
   if (!team) return s;
-  s.parts.workClaims.setSettings(id, { mode: "ask", team: "ask" });
+  s.parts.workClaims.setSettings(id, { mode: "ask", team: "ask", ...(limits && { limits }) });
   s.leader = (await s.parts.workClaims.designate(id, LEAD, TEAM_LEADER)).designation;
   await s.parts.workClaims.designate(id, REVIEWER, REVIEWS);
   s.run = s.parts.teamRuns.start(id, { goal: "Ship it.", leader: s.leader }).id;
@@ -1826,12 +1829,16 @@ async function turnOn(s: Awaited<ReturnType<typeof setup>>, n: number, file: str
  * engine that stopped right after a commit would leave is one of these, so two things are in one transaction only if
  * no state here has one without the other.
  */
-function afterCommits(s: Awaited<ReturnType<typeof setup>>): string[] {
+function afterCommits(s: Awaited<ReturnType<typeof setup>>, ends = false): string[] {
+  // With `ends`, how each offer and each claim of the task stands, oldest first, as `open/declined,pending/active`.
   const read = s.parts.db.prepare(
-    `SELECT json_extract(t.body, '$.status') AS status, (SELECT count(*) FROM work_offers o WHERE o.task = rt.task) AS offers
+    `SELECT json_extract(t.body, '$.status') AS status, (SELECT count(*) FROM work_offers o WHERE o.task = rt.task) AS offers,
+            (SELECT group_concat(state) FROM (SELECT state FROM work_offers o WHERE o.task = rt.task ORDER BY o.created_at, o.state = 'pending')) AS offered,
+            (SELECT group_concat(state) FROM (SELECT state FROM work_claims c WHERE c.task = rt.task ORDER BY c.id)) AS held
        FROM team_run_tasks rt JOIN work_tasks t ON t.id = rt.task ORDER BY rt.position`,
   );
-  const now = () => (read.all() as Array<{ status: string; offers: number }>).map((t) => `${t.status}:${t.offers}`).join(" ");
+  type Row = { status: string; offers: number; offered: string | null; held: string | null };
+  const now = () => (read.all() as Row[]).map((t) => (ends ? `${t.status}/${t.offered ?? ""}/${t.held ?? ""}` : `${t.status}:${t.offers}`)).join(" ");
   const states = [now()];
   atCommits(s.parts.db, () => {
     if (now() !== states.at(-1)) states.push(now());
@@ -1881,19 +1888,22 @@ test("the commit that ends a session's claim by completing its task holds the of
 
 test("the owner's confirmation of a run's task, and their own edit of it to Done, offer what waited for it in the same commit", async (t) => {
   quickStore(t, () => {});
-  for (const way of ["confirms", "edits"] as const) {
+  for (const way of ["confirms", "edits", "edits with no proposal"] as const) {
     const s = await setup(folder(t, "ac-team-owner-commit-"), { second: "after", tree: true, repository: "project", where: { [OTHER]: "../tree" } });
     const claim = await turnOn(s, 0, "one.txt");
     const { revision } = s.view();
     const report = { revision, criteria: [{ index: 0, status: "met", evidence: [0] }] };
-    const made = await s.call(WORKER, "report_progress", { claim, proposal: { revision, evidence: [{ label: "check", ref: "ran it" }], report } });
+    const made =
+      way === "edits with no proposal"
+        ? { ok: true, proposal: "" }
+        : await s.call(WORKER, "report_progress", { claim, proposal: { revision, evidence: [{ label: "check", ref: "ran it" }], report } });
     assert.equal(made.ok, true, JSON.stringify(made));
     await s.settled();
     const { schema, revision: _, createdAt, updatedAt, ...one } = s.parts.workingState.task(s.view().task)! as unknown as Record<string, unknown>;
     const states = afterCommits(s);
     // What the page shows is what is confirmed: a press that finds something new shows it first, and the next one confirms.
     const press = async () => {
-      const { shown } = s.view().proposal!;
+      const shown = s.view().proposal?.shown;
       if (way === "confirms") return (await s.parts.workClaims.confirmProposal(made.proposal, shown)).state === "confirmed";
       const edit = s.parts.workClaims.editTask({ ...one, status: "done", evidence: [{ label: "seen", ref: "mine" }] }, revision, shown);
       return edit.then(
@@ -1938,6 +1948,111 @@ test("where the completed task's own folder takes long to look at, the next sess
   assert.deepEqual(await does(s, 1, "../tree/two.txt"), ["done", []]);
   await s.stop();
 });
+
+// The same sentence of the ADR: "or the end of another of that session's claims or offers." The worker may hold one
+// task at a time here, so its second task waits for room. However its claim or its offer of the first ends, the
+// commit that ends it holds the offer of the second: an engine that stops right after it leaves both.
+{
+  type Engine = Awaited<ReturnType<typeof setup>>;
+  const MINUTE = 60_000;
+  const clock = { ahead: 0 };
+  const ways: ReadonlyArray<[name: string, held: boolean, ends: (s: Engine, claim: string) => Promise<unknown>, after: string]> = [
+    ["the agent declines its offer", false, (s) => s.call(WORKER, "release_task", { offer: s.view().offer!.id }), "open/declined/ open/pending/"],
+    [
+      "the agent releases its claim",
+      true,
+      (s, claim) => s.call(WORKER, "release_task", { claim, reason: "Not mine to do." }),
+      "open/accepted/released open/pending/",
+    ],
+    ["the owner ends its claim", true, (s, claim) => s.parts.workClaims.ownerRevokes(claim), "open/accepted/revoked open/pending/"],
+    ["the owner withdraws its offer", false, (s) => s.parts.workClaims.ownerWithdraws(s.view().offer!.id), "open/withdrawn/ open/pending/"],
+    [
+      "its claim lapses, at the engine's pass",
+      true,
+      async (s) => {
+        clock.ahead += MINUTE + 1000;
+        await s.parts.sweep();
+      },
+      "open/accepted/lapsed open/pending/",
+    ],
+    [
+      "its offer expires, at the engine's pass",
+      false,
+      async (s) => {
+        clock.ahead += MINUTE + 1000;
+        await s.parts.sweep();
+      },
+      "open/expired/ open/pending/",
+    ],
+    [
+      // As the owner's page sends it (src/server.ts): the reading, then the act. The other session is offered the
+      // first task in that commit too.
+      "the owner names another worker for the task it is offered",
+      false,
+      async (s) => {
+        await s.parts.workClaims.readForTask(s.view().task, OTHER);
+        s.parts.teamRuns.setAgent(s.view().task, OTHER);
+      },
+      "open/ended,pending/ open/pending/",
+    ],
+    [
+      "the owner cancels the task it holds",
+      true,
+      (s) => {
+        const { schema, revision, createdAt, updatedAt, ...one } = s.parts.workingState.task(s.view().task)! as unknown as Record<string, unknown>;
+        return s.parts.workClaims.editTask({ ...one, status: "cancelled" }, revision);
+      },
+      "cancelled/accepted/superseded open/pending/",
+    ],
+  ];
+  for (const [name, held, ends, after] of ways)
+    test(`the commit that ends a session's claim or offer holds the offer of its task that waited for room: ${name}`, async (t) => {
+      quickStore(t, () => {});
+      const now = Date.now;
+      t.mock.method(Date, "now", () => now() + clock.ahead);
+      // The other session works in a folder of its own, so a look for it says nothing of the worker's.
+      const s = await setup(folder(t, "ac-team-end-commit-"), {
+        tree: true,
+        repository: "project",
+        where: { [OTHER]: "../tree" },
+        also: [{ key: "task-2", agent: WORKER, after: [] }],
+        limits: { claimsPerSession: 1, lapseAfterMs: MINUTE, offerExpiresAfterMs: MINUTE },
+      });
+      const claim = held ? await s.claim() : "";
+      const states = afterCommits(s, true);
+      assert.equal(states[0], held ? "open/accepted/active open//" : "open/pending/ open//", name);
+      await ends(s, claim);
+      assert.deepEqual(states.slice(1), [after], name);
+      await s.stop();
+    });
+
+  test("where nothing could be read before a session's claim or offer ends, the offer of its next task alone waits, and is made right after", async (t) => {
+    quickStore(t, () => {});
+    const looks = failingLooks(t);
+    const now = Date.now;
+    t.mock.method(Date, "now", () => now() + clock.ahead);
+    // The look fails; or the end is found due by another transaction than the engine's pass, which reads nothing first.
+    for (const failed of [true, false]) {
+      const s = await setup(folder(t, "ac-team-end-later-"), {
+        also: [{ key: "task-2", agent: WORKER, after: [] }],
+        limits: { claimsPerSession: 1, lapseAfterMs: MINUTE, offerExpiresAfterMs: MINUTE },
+      });
+      const states = afterCommits(s, true);
+      if (failed) {
+        looks.fails = 1;
+        await s.call(WORKER, "release_task", { offer: s.view().offer!.id });
+      } else {
+        clock.ahead += MINUTE + 1000;
+        s.parts.workClaims.sweep();
+      }
+      const ended = failed ? "declined" : "expired";
+      assert.deepEqual(states, ["open/pending/ open//", `open/${ended}/ open//`], `failed: ${failed}`);
+      await s.settled();
+      assert.deepEqual(states.slice(2), [`open/${ended}/ open/pending/`], `failed: ${failed}`);
+      await s.stop();
+    }
+  });
+}
 
 test("where the look at the next session's folder fails as a task is completed, its offer alone waits: made right after on a look of its own, or by the next pass after a stop", async (t) => {
   quickStore(t, () => {});
