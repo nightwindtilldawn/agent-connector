@@ -106,6 +106,8 @@ export interface TeamWakesDeps {
    * because another project may have a say. Then a wake-up waits, and is decided again: that is no word on the session.
    */
   projectNow: (folder: string | null) => string | null | undefined;
+  /** Where a folder's path leads (Projects.leadsTo): the same for each name one folder has, as a run counts it. */
+  leadsTo: (folder: string) => string;
   /** The messenger's sender for this module (Messenger.engineSender), taken once when the engine is composed. */
   send: EngineSender;
   /** The project's settings as they stand now (src/working-claims.ts): nothing goes where Team or agents are off. */
@@ -846,10 +848,19 @@ export class TeamWakes {
    * it writes. Where it began isn't always known, as for a turn read from an old log; then it can't be told to be
    * elsewhere, and it counts. So does one that was sent a wake-up and of which no folder is known. Of any other session
    * no folder was ever known for, nothing is said: it would hold every wake-up there is. Null with none.
+   *
+   * A folder has more names than one: a run counts it by where its path leads, while a client or a log may give its
+   * short 8.3 name, or a link to it. So where the names differ, what counts is where they lead.
    */
   private folderTaken(recipient: string, now: number, listed: string | null = null): string | null {
     const mine = this.foldersOf(recipient, listed);
-    const here = (folders: string[]) => !mine.length || !folders.length || folders.some((f) => mine.some((m) => sameFolder(f, m)));
+    const led = new Map<string, string>();
+    const leads = (folder: string) => {
+      if (!led.has(folder)) led.set(folder, this.deps.leadsTo(folder));
+      return led.get(folder)!;
+    };
+    const same = (a: string, b: string) => sameFolder(a, b) || sameFolder(leads(a), leads(b));
+    const here = (folders: string[]) => !mine.length || !folders.length || folders.some((f) => mine.some((m) => same(f, m)));
     const open = this.db
       .prepare("SELECT session, folder FROM turn_records WHERE ended_at IS NULL AND session <> ? ORDER BY started_at, id")
       .all(recipient) as Array<{
