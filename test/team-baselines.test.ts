@@ -2026,6 +2026,155 @@ test("where the completed task's own folder takes long to look at, the next sess
       await s.stop();
     });
 
+  // Each of those calls waits for a reading before its transaction. What changes during that wait is decided on as if
+  // it had changed just before the call: nothing asked before the reading decides anything after it.
+  type Ids = { task: string; offer: string; claim: string; proposal: string; edit: () => [Record<string, unknown>, number] };
+  const proposes = async (s: Engine, claim: string) => {
+    const { revision } = s.view();
+    const report = { revision, criteria: [{ index: 0, status: "met", evidence: [0] }] };
+    const made = await s.call(WORKER, "report_progress", { claim, proposal: { revision, evidence: [{ label: "check", ref: "ran it" }], report } });
+    assert.equal(made.ok, true, JSON.stringify(made));
+    return made.proposal as string;
+  };
+  const seen = [{ label: "seen", ref: "mine" }];
+  const meanwhile: ReadonlyArray<
+    [name: string, has: "offer" | "claim" | "proposal", call: (s: Engine, ids: Ids) => Promise<unknown>, change: (s: Engine, ids: Ids) => unknown]
+  > = [
+    [
+      "release_task declines an offer that the owner withdraws meanwhile",
+      "offer",
+      (s, { offer }) => s.call(WORKER, "release_task", { offer }),
+      (s, { offer }) => s.parts.workClaims.withdrawOffer(offer),
+    ],
+    [
+      "release_task gives back a claim that the owner ends meanwhile",
+      "claim",
+      (s, { claim }) => s.call(WORKER, "release_task", { claim, reason: "Not mine to do." }),
+      (s, { claim }) => s.parts.workClaims.revokeClaim(claim),
+    ],
+    [
+      "the owner ends a claim whose task is cancelled meanwhile",
+      "claim",
+      (s, { claim }) => s.parts.workClaims.ownerRevokes(claim),
+      (s, { edit }) => s.parts.workingState.update({ ...edit()[0], status: "cancelled" }, edit()[1]),
+    ],
+    [
+      "the owner withdraws an offer whose task is edited meanwhile",
+      "offer",
+      (s, { offer }) => s.parts.workClaims.ownerWithdraws(offer),
+      (s, { edit }) => s.parts.workingState.update({ ...edit()[0], title: "One, again" }, edit()[1]),
+    ],
+    [
+      "the owner names another worker for a task that is claimed meanwhile",
+      "offer",
+      async (s, { task }) => {
+        await s.parts.workClaims.readForTask(task, OTHER);
+        return s.parts.teamRuns.setAgent(task, OTHER);
+      },
+      (s, { task, offer }) => s.call(WORKER, "claim_task", { task, offer }),
+    ],
+    [
+      "the owner sets a task to Done, and its worker proposes it as done meanwhile",
+      "claim",
+      (s, { edit }) => s.parts.workClaims.editTask({ ...edit()[0], status: "done", evidence: seen }, edit()[1]),
+      (s, { claim }) => proposes(s, claim),
+    ],
+    [
+      "the engine's pass finds a claim lapsing, which the owner ends meanwhile",
+      "claim",
+      (s) => s.parts.sweep(),
+      (s, { claim }) => s.parts.workClaims.revokeClaim(claim),
+    ],
+    [
+      "the owner confirms a proposal whose task is edited meanwhile",
+      "proposal",
+      (s, { proposal }) => s.parts.workClaims.confirmProposal(proposal, s.view().proposal?.shown),
+      (s, { edit }) => s.parts.workingState.update({ ...edit()[0], title: "One, again" }, edit()[1]),
+    ],
+  ];
+  for (const [name, has, call, change] of meanwhile)
+    test(`what changes while a call waits for its reading is decided on as if it had changed before the call: ${name}`, async (t) => {
+      quickStore(t, () => {});
+      const now = Date.now;
+      t.mock.method(Date, "now", () => now() + clock.ahead);
+      let during: (() => unknown) | null = null;
+      beginLooks(t, async () => {
+        const does = during;
+        during = null;
+        await does?.();
+      });
+      const ends: unknown[] = [];
+      for (const when of ["before", "during"] as const) {
+        const s = await setup(folder(t, "ac-team-meanwhile-"), {
+          also: [{ key: "task-2", agent: WORKER, after: [] }],
+          limits: { claimsPerSession: 1, lapseAfterMs: MINUTE, offerExpiresAfterMs: MINUTE },
+        });
+        const { task, offer } = s.view();
+        const claim = has === "offer" ? "" : await s.claim();
+        const proposal = has === "proposal" ? await proposes(s, claim) : "";
+        await s.settled();
+        // The owner looked once already: what a first look finds is shown, and isn't what is asked here.
+        if (proposal) await s.parts.workClaims.confirmProposal(proposal, s.view().proposal?.shown);
+        const edit = (): [Record<string, unknown>, number] => {
+          const { schema, revision, createdAt, updatedAt, ...one } = s.parts.workingState.task(task)! as unknown as Record<string, unknown>;
+          return [one, revision as number];
+        };
+        const ids: Ids = { task, offer: offer!.id, claim, proposal, edit };
+        if (name.includes("lapsing")) clock.ahead += MINUTE + 1000;
+        // The revision the owner's page had, and what it sends: read before anything changes.
+        const sent = edit();
+        const asked = { ...ids, edit: () => sent };
+        if (when === "before") await change(s, ids);
+        else during = () => change(s, ids);
+        const said = await call(s, asked).then(
+          (answer) => (({ ok, state, status, code, reason, error }) => ({ ok, state, status, code, reason, error }))((answer ?? {}) as Record<string, unknown>),
+          (error) => String((error as Error).message),
+        );
+        assert.equal(during, null, `${when}: the call waited for a look`);
+        await s.settled();
+        const rows = (sql: string) => (s.parts.db.prepare(sql).all() as Array<{ said: string }>).map((r) => r.said).join(" ");
+        ends.push({
+          said,
+          tasks: rows("SELECT json_extract(t.body, '$.status') AS said FROM team_run_tasks rt JOIN work_tasks t ON t.id = rt.task ORDER BY rt.position"),
+          offers: rows(
+            "SELECT o.state AS said FROM work_offers o JOIN team_run_tasks rt ON rt.task = o.task ORDER BY rt.position, o.created_at, o.state = 'pending'",
+          ),
+          claims: rows("SELECT state || ':' || coalesce(reason, '') AS said FROM work_claims ORDER BY id"),
+          proposals: rows("SELECT state || ':' || coalesce(reason, '') AS said FROM work_proposals ORDER BY id"),
+        });
+        await s.stop();
+      }
+      assert.deepEqual(ends[1], ends[0]);
+      if (name.includes("proposes it as done"))
+        assert.deepEqual([(ends[1] as { tasks: string }).tasks, (ends[1] as { proposals: string }).proposals], ["open open", "pending:"]);
+    });
+
+  test("what changes while the rule's attempt looks at the folders is decided on in its transaction: a claim the owner ends meanwhile completes nothing", async (t) => {
+    quickStore(t, () => {});
+    let during: (() => unknown) | null = null;
+    beginLooks(t, async () => {
+      const does = during;
+      during = null;
+      await does?.();
+    });
+    const s = await setup(folder(t, "ac-team-attempt-meanwhile-"), { second: "after" });
+    const claim = await turnOn(s, 0, "one.txt");
+    const proposal = await proposes(s, claim);
+    await s.settled();
+    const designation = (s.parts.db.prepare("SELECT id FROM work_designations WHERE session = ? AND state = 'live'").get(REVIEWER) as { id: string }).id;
+    const taken = await s.call(REVIEWER, "review_task", { designation, proposal });
+    await s.settled();
+    // The approval has the engine attempt the completion: its look at the folders is the next one.
+    const verdict = await s.call(REVIEWER, "review_task", { review: taken.review, verdict: "approved", findings: [], summary: "Fine." });
+    assert.equal(verdict.ok, true, JSON.stringify(verdict));
+    during = () => s.parts.workClaims.revokeClaim(claim);
+    await s.settled();
+    assert.equal(during, null, "the attempt looked");
+    const claimed = s.parts.db.prepare("SELECT state FROM work_claims WHERE id = ?").get(claim) as { state: string };
+    assert.deepEqual([s.view(0).status, claimed.state, s.view(1).offer], ["open", "revoked", null]);
+    await s.stop();
+  });
+
   test("where nothing could be read before a session's claim or offer ends, the offer of its next task alone waits, and is made right after", async (t) => {
     quickStore(t, () => {});
     const looks = failingLooks(t);
