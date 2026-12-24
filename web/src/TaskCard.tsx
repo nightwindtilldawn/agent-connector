@@ -2,7 +2,7 @@ import type { AgentWriteMode, BoardTask } from "../../src/api-types.ts";
 import { api, type Session, timeAgo } from "./api.ts";
 import { TaskOffers } from "./BoardOffers.tsx";
 import { ProposalReviews } from "./BoardReviews.tsx";
-import { ON_TEAM_PAGE } from "./confirmation.ts";
+import { FOUND_ON_TEAM_PAGE, ON_TEAM_PAGE } from "./confirmation.ts";
 import { readableNotes, reportTarget } from "./report-view.ts";
 import { ReportView } from "./ReportView.tsx";
 import { foundByRun } from "./team-view.ts";
@@ -103,7 +103,7 @@ export function TaskCard({
               <ProposalReviews task={task} proposal={proposal} />
               {proposal.onTeamPage && (
                 <div className="board-meta" role="note">
-                  {ON_TEAM_PAGE}
+                  {proposal.confirmationNeeds ? `${FOUND_ON_TEAM_PAGE} You can still decline here.` : ON_TEAM_PAGE}
                 </div>
               )}
               {left && (
