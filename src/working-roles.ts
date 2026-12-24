@@ -60,7 +60,7 @@ const ROLES: readonly RoleTemplate[] = [
     id: "leader-2",
     label: "Team leader",
     summary:
-      "Can offer a Ready task to a session, propose a plan for a team run it leads, and see the work on that run's tasks. A project has at most one leader.",
+      "Can offer a Ready task to a session, propose a plan for a team run it leads, and see the work on that run's tasks. The whole project has at most one leader, and so does each workstream.",
     actions: ["offer", "oversee", "propose"],
     exclusive: true,
   },

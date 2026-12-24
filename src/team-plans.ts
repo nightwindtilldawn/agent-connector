@@ -604,32 +604,32 @@ export class TeamPlans {
   }
 
   /**
-   * Records, at the approval, each text the owner approved as the agent proposed it, compared with the same field of
-   * the same task or workstream alone. What the agent proposed is the approved revision, or, when the owner wrote
-   * that one, the leader's last before it. A task is the same by its key; one whose key the owner changed is the one
-   * that stood in its place.
+   * Records, at the approval, which of the approved text is an agent's: what any revision a leader proposed for this
+   * run holds, word for word, in the same kind of field (a title, an objective, a criterion, a workstream's name, its
+   * purpose), whichever task it stood in. So no edit of the owner's, however many, takes the mark off words they left
+   * alone. Words of the owner's own that a leader also wrote there count as the agent's: that is the safe side.
    */
   private recordAgentText(plan: PlanRow, ids: Record<string, string>, workstream: string) {
-    const from = this.one<PlanRow>(
-      "SELECT * FROM team_plans WHERE run = ? AND revision <= ? AND author = 'session' ORDER BY revision DESC LIMIT 1",
-      plan.run,
-      Number(plan.revision),
-    ) as PlanRow;
-    const [approved, proposed] = [plan, from].map((r) => JSON.parse(r.proposal) as PlanProposal);
-    const record = (item: string, field: string, text: string, agents: readonly string[]) => {
-      if (text && agents.includes(text)) this.run("INSERT OR IGNORE INTO team_plan_texts(item, field, text) VALUES (?, ?, ?)", item, field, text);
-    };
-    const kept = new Set(approved.tasks.map((t) => t.key));
-    for (const [i, t] of approved.tasks.entries()) {
-      const was = proposed.tasks.find((p) => p.key === t.key) ?? proposed.tasks.find((p, n) => n === i && !kept.has(p.key));
-      if (!was) continue;
-      record(ids[t.key], "title", t.title, [was.title]);
-      record(ids[t.key], "objective", t.objective, [was.objective]);
-      for (const c of t.acceptance) record(ids[t.key], "acceptance", c, was.acceptance);
-    }
-    if (!("create" in approved.workstream && "create" in proposed.workstream)) return;
-    record(workstream, "name", approved.workstream.create.name, [proposed.workstream.create.name]);
-    record(workstream, "purpose", approved.workstream.create.purpose, [proposed.workstream.create.purpose]);
+    const texts = (p: PlanProposal) => [
+      ...p.tasks.flatMap((t) => [
+        { item: ids[t.key], field: "title", text: t.title },
+        { item: ids[t.key], field: "objective", text: t.objective },
+        ...t.acceptance.map((text) => ({ item: ids[t.key], field: "acceptance", text })),
+      ]),
+      ...("create" in p.workstream
+        ? [
+            { item: workstream, field: "name", text: p.workstream.create.name },
+            { item: workstream, field: "purpose", text: p.workstream.create.purpose },
+          ]
+        : []),
+    ];
+    const read = (r: { proposal: string }) => texts(JSON.parse(r.proposal) as PlanProposal);
+    const kind = (t: { field: string; text: string }) => JSON.stringify([t.field, t.text]);
+    const agents = new Set(
+      this.all<{ proposal: string }>("SELECT proposal FROM team_plans WHERE run = ? AND author = 'session'", plan.run).flatMap(read).map(kind),
+    );
+    for (const t of read(plan))
+      if (t.text && agents.has(kind(t))) this.run("INSERT OR IGNORE INTO team_plan_texts(item, field, text) VALUES (?, ?, ?)", t.item, t.field, t.text);
   }
 
   // ---- the owner's decisions ----

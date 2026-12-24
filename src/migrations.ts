@@ -2462,7 +2462,7 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
           BEGIN SELECT RAISE(ABORT, 'A note is about a workstream that exists.'); END;
 
         -- The text an agent wrote in what an approved plan created: a row for each field of a task or a workstream (for
-        -- each criterion, in acceptance) that the owner approved as the agent proposed it. Written at the approval.
+        -- each criterion, in acceptance) that the owner approved in an agent's words. Written at the approval.
         -- A row goes in the statement that takes its text out of that field, and nothing brings it back: what the
         -- owner writes there afterwards is the owner's.
         CREATE TABLE team_plan_texts (
