@@ -22,6 +22,7 @@ import { AGENTS, formatTokens, projectName, timeAgo, type Session } from "./api.
 import { ResizeHandle } from "./ResizeHandle.tsx";
 import { sortGesture } from "./sortable.ts";
 import { AgentLogo } from "./AgentLogo.tsx";
+import { counted } from "./words.ts";
 import {
   ancestorsOf,
   byStart,
@@ -298,8 +299,6 @@ interface RowProps {
   context?: boolean;
 }
 
-const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
-
 function Row({ s, label, active, onSelect, onKeyDown, edit, onPointerDown, slot, branch, owner, context }: RowProps) {
   const renaming = !!edit?.renaming;
   const state = rowState(s.state);
@@ -312,8 +311,8 @@ function Row({ s, label, active, onSelect, onKeyDown, edit, onPointerDown, slot,
     text,
     owner ? `${provider} sub-agent of ${owner.name}` : provider,
     state.label,
-    branch && `${plural(branch.total, "sub-agent session")} in total`,
-    hidden > 0 && `${plural(hidden, "sub-agent")} below need${hidden === 1 ? "s" : ""} you`,
+    branch && `${counted(branch.total, "sub-agent session")} in total`,
+    hidden > 0 && `${counted(hidden, "sub-agent")} below need${hidden === 1 ? "s" : ""} you`,
     branch?.holdsCurrent && !branch.open && "contains the open session",
     context && "shown for its sub-agents",
   ]
@@ -339,8 +338,8 @@ function Row({ s, label, active, onSelect, onKeyDown, edit, onPointerDown, slot,
           className="disclosure"
           aria-expanded={branch.open}
           aria-controls={branch.open ? branch.controls : undefined}
-          aria-label={`${branch.open ? "Collapse" : "Expand"} ${text}: ${plural(branch.total, "sub-agent session")}${branch.holdsCurrent && !branch.open ? ", contains the open session" : ""}`}
-          title={`${branch.open ? "Hide" : "Show"} ${plural(branch.total, "sub-agent session")}`}
+          aria-label={`${branch.open ? "Collapse" : "Expand"} ${text}: ${counted(branch.total, "sub-agent session")}${branch.holdsCurrent && !branch.open ? ", contains the open session" : ""}`}
+          title={`${branch.open ? "Hide" : "Show"} ${counted(branch.total, "sub-agent session")}`}
           data-no-drag
           onClick={branch.onToggle}
         >
