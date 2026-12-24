@@ -1,6 +1,7 @@
 // Where the workbench shows a session (src/session-projects.ts): the engine's own placement of its folder, on the
 // real file system, and for a folder that is gone the nearest folder above it that still exists. Display only: the
 // placement that authorizes (Projects.place) is asserted unchanged beside each case.
+import "./empty-homes.ts";
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";

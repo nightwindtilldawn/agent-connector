@@ -1,9 +1,10 @@
+import "./empty-homes.ts";
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
+import { before, test } from "node:test";
 import { AgentAccess } from "../src/messaging/access.ts";
 import { AgentTools } from "../src/messaging/agent-tools.ts";
 import { BindLimiter, Grants } from "../src/messaging/grants.ts";
@@ -17,6 +18,9 @@ import { Engine } from "../src/engine.ts";
 import { Requests } from "../src/requests.ts";
 import { startServer } from "../src/server.ts";
 import { freePort, wb, WORKBENCH_INSTANCE, WORKBENCH_KEY } from "./workbench-client.ts";
+import { askAboutTempDrive } from "./temp-drive.ts";
+
+before(askAboutTempDrive);
 
 const path = "/api/v1/workbench/native-sessions";
 

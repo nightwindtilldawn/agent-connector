@@ -2,51 +2,28 @@
 // release, reads through a reference, the attempt facts R1's delivery classification needs, and the owner-side
 // resolution and citation check. Generated data only.
 import assert from "node:assert/strict";
-import { createHash, randomUUID } from "node:crypto";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { randomUUID } from "node:crypto";
 import { test, type TestContext } from "node:test";
 import { openDb } from "../src/db.ts";
 import { ClaudeMemoryAdmission } from "../src/knowledge/claude-admission.ts";
 import { registerClaudeMemoryReads } from "../src/knowledge/claude-read-pilot.ts";
-import { OwnerCuration } from "../src/knowledge/curation.ts";
-import { KnowledgeEnrollment } from "../src/knowledge/enrollment.ts";
 import { MEMORY_DELIVER_REFERENCE_OPERATIONS, memoryReadReference } from "../src/knowledge/memory-operations.ts";
 import type { ReadLimits } from "../src/knowledge/read-budget.ts";
 import { ClaudeTaskReads, contextRef, encodeUnit, TASK_LIFETIME_MS, type ReadUnitGrant } from "../src/knowledge/task-reads.ts";
 import { AgentTools } from "../src/messaging/agent-tools.ts";
 import { AuditLog } from "../src/messaging/audit.ts";
-import { Projects } from "../src/messaging/projects.ts";
 import { toolResultText } from "../src/tool-text.ts";
+import { evidenceStore } from "./evidence-store.ts";
 
 const live = () => true;
-const sha = (text: string) => createHash("sha256").update(text).digest("hex");
 
 function setup(t: TestContext, limits?: ReadLimits) {
-  const temp = realpathSync.native(tmpdir());
-  const dir = mkdtempSync(join(temp, "ac-refs-"));
-  const workspace = join(dir, "workspace");
-  mkdirSync(workspace);
-  const db = openDb(join(dir, "test.db"));
-  t.after(() => {
-    db.close();
-    const target = realpathSync.native(dir);
-    assert.ok(target === dir && dirname(target) === temp && basename(target).startsWith("ac-refs-"));
-    rmSync(target, { recursive: true, maxRetries: 3, retryDelay: 200 });
+  const { db, store, curation, enrollment, audience, profile, clock, setClock } = evidenceStore(t, {
+    prefix: "ac-refs-",
+    profile: "generated reference profile",
+    limits,
+    collection: { name: "Generated evidence", includeNew: false },
   });
-  const p = new Projects(db).register(workspace);
-  assert.ok(p.ok);
-  const enrollment = randomUUID(),
-    audience = randomUUID(),
-    profile = sha("generated reference profile");
-  const owner = new KnowledgeEnrollment(db);
-  owner.change({ action: "enroll", id: enrollment, root: p.root });
-  const curation = new OwnerCuration(db, owner);
-  let now = Date.now();
-  const store = new ClaudeTaskReads(db, limits, () => now);
-  store.configure(enrollment, { name: "Generated evidence", audience, includeNew: false }, null);
-  store.setTrust(profile, null);
   const collection = () => store.view(enrollment).collection!.id;
   const submit = (body: string) => {
     const id = randomUUID();
@@ -63,8 +40,8 @@ function setup(t: TestContext, limits?: ReadLimits) {
       profile,
       epoch: store.view(enrollment).epoch!,
       collection: collection(),
-      launchedAt: now,
-      expiresAt: now + TASK_LIFETIME_MS,
+      launchedAt: clock(),
+      expiresAt: clock() + TASK_LIFETIME_MS,
       operations,
       ...(operations.includes("context") && { context: { query: "generated rollout checklist", budget: 2048, delivery } }),
     };
@@ -85,10 +62,7 @@ function setup(t: TestContext, limits?: ReadLimits) {
     return packet;
   };
   const debits = (unit: string) => (db.prepare("SELECT count(*) AS n FROM knowledge_read_debits WHERE unit=?").get(unit) as { n: number }).n;
-  const tick = (at: number) => {
-    now = at;
-  };
-  return { db, store, submit, remove, authorize, deliver, debits, tick };
+  return { db, store, submit, remove, authorize, deliver, debits, tick: setClock };
 }
 
 test("a unit id encodes losslessly into 26 base-32 characters, and references number the packet's entries from one", () => {

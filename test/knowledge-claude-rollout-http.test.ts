@@ -1,10 +1,11 @@
+import "./empty-homes.ts";
 import assert from "node:assert/strict";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
-import { test } from "node:test";
+import { before, test } from "node:test";
 import { openDb } from "../src/db.ts";
 import { Engine } from "../src/engine.ts";
 import { CLAUDE_MEMORY, ClaudeMemoryAdmission } from "../src/knowledge/claude-admission.ts";
@@ -20,6 +21,9 @@ import { Projects } from "../src/messaging/projects.ts";
 import { Requests } from "../src/requests.ts";
 import { startServer } from "../src/server.ts";
 import { APP_BEARER, freePort, WORKBENCH_INSTANCE, WORKBENCH_KEY } from "./workbench-client.ts";
+import { askAboutTempDrive } from "./temp-drive.ts";
+
+before(askAboutTempDrive);
 
 test("Claude pilot over HTTP separates owner setup, live scoped reads and withdrawn tasks", {
   skip: process.platform !== "win32",

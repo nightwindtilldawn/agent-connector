@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
+import { after, test } from "node:test";
 
 const home = mkdtempSync(join(tmpdir(), "ac-live-"));
 process.env.CLAUDE_CONFIG_DIR = home;
@@ -15,6 +15,7 @@ const register = (name: string, v: object) => {
   writeFileSync(join(home, "sessions", `${name}.json`), JSON.stringify(v));
 };
 const clearRegistry = () => rmSync(join(home, "sessions"), { recursive: true, force: true });
+after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }));
 
 /** A lookup that answers what `answer` says, counting calls and the most running at once. */
 function fakeLookUp(answer: (pids: number[]) => Map<number, string | { start: string; path: string | null } | null> | null, delayMs = 5) {
@@ -352,7 +353,8 @@ test("start times match within a second, and only when Windows says one", () => 
 });
 
 test("Windows reports this process's start time and executable", { skip: process.platform !== "win32" }, async () => {
-  const found = await lookUpStartTimesAsync([process.pid, 2 ** 31 - 2]);
+  // PowerShell may start slowly on a busy machine; the time limit itself is tested below.
+  const found = await lookUpStartTimesAsync([process.pid, 2 ** 31 - 2], 30_000);
   assert.match(found?.get(process.pid)?.start ?? "", /^\d{18}$/);
   assert.equal(found?.get(process.pid)?.path?.toLowerCase(), process.execPath.toLowerCase());
   assert.equal(found?.get(2 ** 31 - 2), null);

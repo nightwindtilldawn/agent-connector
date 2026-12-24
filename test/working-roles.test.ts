@@ -2,6 +2,7 @@
 // grants one session, in one project, a fixed set of working-state actions. The engine decides from the actions a
 // designation stored and the trust each action needs, never from a role's name or an agent's. A designation belongs
 // to its session and never transfers, ends for good, and changes nothing that increment 2 checks.
+import "./empty-homes.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createHash } from "node:crypto";
@@ -10,19 +11,16 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { DesignationView } from "../src/api-types.ts";
-import { openDb } from "../src/db.ts";
-import { Engine } from "../src/engine.ts";
 import { AgentAccess } from "../src/messaging/access.ts";
-import { Integrations } from "../src/messaging/integration.ts";
 import type { AgentSessionPrincipal, TrustLevel } from "../src/messaging/principal.ts";
 import { MIGRATIONS, migrate } from "../src/migrations.ts";
-import { Requests } from "../src/requests.ts";
-import { startServer } from "../src/server.ts";
 import { type AgentCaller, ClaimError, type ListedSession, type SessionNow, UNLINKED_RETENTION_MS, WorkClaims } from "../src/working-claims.ts";
 import { workingStateTools } from "../src/working-claims-tools.ts";
 import { actionTrust, exclusivityConflict, ROLE_SCHEMA, roleTemplate, roleTemplates } from "../src/working-roles.ts";
 import { type TaskInput, WorkingState } from "../src/working-state.ts";
-import { freePort, WORKBENCH_INSTANCE, WORKBENCH_KEY, wb } from "./workbench-client.ts";
+import { freshLedger } from "./ledger.ts";
+import { tempDir } from "./temp-dir.ts";
+import { serveWorkbench, wb } from "./workbench-client.ts";
 
 const P = "C:\\work\\project";
 const OTHER = "C:\\work\\other";
@@ -43,7 +41,7 @@ type Listing = "gone" | "unknown" | { workspace: string | null };
 
 function setup(options: { sessionNow?: boolean; sessionsListed?: boolean } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "ac-roles-"));
-  const db = openDb(join(dir, "ledger.db"));
+  const db = freshLedger(join(dir, "ledger.db"));
   const ws = new WorkingState(db);
   let now = 1_000_000;
   const access = new AgentAccess(db);
@@ -847,7 +845,7 @@ test("the engine records its role templates in the ledger when it starts, and do
   };
   const start = (role: Partial<typeof recorded> | null) => {
     const dir = mkdtempSync(join(tmpdir(), "ac-roles-catalogue-"));
-    const db = openDb(join(dir, "ledger.db"));
+    const db = freshLedger(join(dir, "ledger.db"));
     try {
       // The migration names no role: until an engine starts on it, the catalogue is empty.
       assert.equal((db.prepare("SELECT count(*) AS n FROM work_roles").get() as { n: number }).n, 0);
@@ -890,7 +888,7 @@ test("the engine records its role templates in the ledger when it starts, and do
 test("the engine doesn't start on a ledger whose recorded roles disagree with its templates about whether an action is exclusive", () => {
   const start = (id: string, actions: string, exclusive: number) => {
     const dir = mkdtempSync(join(tmpdir(), "ac-roles-agree-"));
-    const db = openDb(join(dir, "ledger.db"));
+    const db = freshLedger(join(dir, "ledger.db"));
     try {
       // A role an earlier engine recorded, which this one's registry no longer has.
       db.prepare("INSERT INTO work_roles(id, schema, label, actions, exclusive) VALUES (?, 'role/1', 'Earlier', ?, ?)").run(id, actions, exclusive);
@@ -2150,24 +2148,9 @@ test("the board carries the role templates, every live designation and each proj
   }
 });
 
-test("the workbench route: the owner designates and removes through it; a refusal is a 409 with its message, and an unknown action a 400", async () => {
+test("the workbench route: the owner designates and removes through it; a refusal is a 409 with its message, and an unknown action a 400", async (t) => {
   const s = setup();
-  const port = await freePort();
-  const server = startServer({
-    db: s.db,
-    engine: new Engine(s.db, []),
-    requests: new Requests(),
-    webDir: join(tmpdir(), "ac-roles-no-web"),
-    dataDir: mkdtempSync(join(tmpdir(), "ac-roles-http-")),
-    port,
-    integrations: new Integrations(),
-    workingState: s.ws,
-    workClaims: s.claims,
-    workbenchKey: WORKBENCH_KEY,
-    instance: WORKBENCH_INSTANCE,
-  });
-  await new Promise((ok) => server.once("listening", ok));
-  const base = `http://127.0.0.1:${port}`;
+  const { server, base } = await serveWorkbench({ db: s.db, dataDir: tempDir(t, "ac-roles-http-"), workingState: s.ws, workClaims: s.claims });
   const post = async (body: unknown, init: RequestInit = wb()) => {
     const res = await fetch(`${base}/api/v1/working-state/designations`, {
       ...init,

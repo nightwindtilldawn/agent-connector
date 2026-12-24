@@ -152,7 +152,13 @@ test("Antigravity sidecar delivers a workbench reply with literal arguments", { 
     assert.ok(!JSON.stringify(r).includes("SENSITIVE"));
     if (word === "bare" || word === "json") {
       assert.equal(channel.status("test-session", word)?.state, "taken");
-      assert.deepEqual(channel.candidate("test-session", word), { session: "test-session", prompt: word, message, finished: false });
+      // The sidecar's clock may be slightly ahead of this process's, and a submission in the future is no candidate.
+      assert.deepEqual(channel.candidate("test-session", word, Math.max(Date.now(), r.submittedAt)), {
+        session: "test-session",
+        prompt: word,
+        message,
+        finished: false,
+      });
       assert.equal(channel.candidate("test-session", word, r.expiresAt), undefined);
     } else {
       assert.equal(channel.status("test-session", word)?.state, "refused");
