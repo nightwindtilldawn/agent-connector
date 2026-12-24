@@ -352,7 +352,8 @@ test("start times match within a second, and only when Windows says one", () => 
 });
 
 test("Windows reports this process's start time and executable", { skip: process.platform !== "win32" }, async () => {
-  const found = await lookUpStartTimesAsync([process.pid, 2 ** 31 - 2]);
+  // PowerShell may start slowly on a busy machine; the time limit itself is tested below.
+  const found = await lookUpStartTimesAsync([process.pid, 2 ** 31 - 2], 30_000);
   assert.match(found?.get(process.pid)?.start ?? "", /^\d{18}$/);
   assert.equal(found?.get(process.pid)?.path?.toLowerCase(), process.execPath.toLowerCase());
   assert.equal(found?.get(2 ** 31 - 2), null);
