@@ -2163,7 +2163,10 @@ test("the workbench reads and saves a project's guidelines; a stale, oversized o
   }
 });
 
-test("a save tells open pages once, as the engine wires it; a refused save and a read tell them nothing", async () => {
+test("a save tells open pages once, as the engine wires it; a refused save and a read tell them nothing", async (t) => {
+  // The server also looks at live sessions every two seconds, and its first look always tells the pages. Its clocks
+  // stand still here, so only what the test does is counted.
+  t.mock.timers.enable({ apis: ["setInterval"] });
   const dir = mkdtempSync(join(tmpdir(), "ac-guidelines-notify-"));
   const db = openDb(join(dir, "ledger.db"));
   const port = await freePort();
