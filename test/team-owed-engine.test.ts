@@ -445,7 +445,8 @@ test("a task the plan leaves to the owner is still its worker's to do and its re
   }));
 
 for (const reason of ["plan", "owner", "sensitive-change", "unassessed", "disagreement", "unassignable"] as const) {
-  const owners = reason === "disagreement" || reason === "unassignable";
+  // A task its own worker holds is no longer one that couldn't be offered: that mark ends with the claim, and the work goes on.
+  const owners = reason === "disagreement";
   test(`a task marked ${reason}: ${owners ? "nothing is raised, since the next step is the owner's" : "its worker's claim, and then its reviewer's proposal, are raised once more, then listed"}`, () =>
     within({}, async (s) => {
       const { run, ids } = await s.planned([task("one")]);
@@ -456,6 +457,7 @@ for (const reason of ["plan", "owner", "sensitive-change", "unassessed", "disagr
       });
       marked(s, ids.one!, reason);
       const claimed = await s.play({});
+      assert.deepEqual(s.workClaims.runTasks(run)[0]!.needsOwner, reason === "unassignable" ? [] : [reason]);
       assert.deepEqual([turnsOf(claimed, WORKER), listed(s, run)], owners ? [0, [["one", null, null]]] : [1, [["one", "stalled", "work-open"]]]);
       await s.turn(WORKER, (session) => s.complete(ids.one!, claim, session));
       await s.turn(REVIEWER, s.read);
