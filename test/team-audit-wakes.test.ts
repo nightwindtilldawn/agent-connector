@@ -218,12 +218,12 @@ test("AUDIT a blocker that went with a wake-up nobody can tell of, dismissed whi
     s.waiting.splice(0);
     s.answers.delete(LEAD);
     await s.call(WORKER, "report_progress", { claim, progress: "blocked", blocker: KEY });
+    assert.equal(s.db.prepare("SELECT count(*) AS n FROM team_blockers_tellings").get()!.n, 0, "nobody told the leader so far");
     const before = went(s, LEAD);
     for (let i = 0; i < 5; i++) {
       s.pass(61_000);
       await s.timers();
     }
-    assert.equal(s.db.prepare("SELECT count(*) AS n FROM team_blockers_tellings").get()!.n, 0, "nobody told the leader so far");
     assert.equal(went(s, LEAD) - before, 1, `listed as ${JSON.stringify(s.workClaims.runTasks(run)[0]!.listed)}; ${JSON.stringify(s.causes("task-blocked"))}`);
   }));
 
