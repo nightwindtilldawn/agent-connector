@@ -386,8 +386,7 @@ export class TeamBaselines implements TurnMeasurer, TeamFolders {
       const left = this.db
         .prepare(
           `SELECT k.turn FROM team_turn_checks k WHERE k.state = 'under-way' AND EXISTS (
-             SELECT 1 FROM team_hold_turns v JOIN team_run_tasks rt ON rt.task = v.task JOIN team_runs r ON r.id = rt.run AND r.state <> 'ended'
-             WHERE v.turn = k.turn)`,
+             SELECT 1 FROM team_hold_turns v JOIN team_ruled_tasks rt ON rt.task = v.task WHERE v.turn = k.turn)`,
         )
         .all() as Array<{ turn: number }>;
       const lost = left.map((k) => Number(k.turn)).filter((turn) => !this.open.has(turn) && !this.checking.has(turn));
@@ -413,7 +412,7 @@ export class TeamBaselines implements TurnMeasurer, TeamFolders {
       this.db
         .prepare(
           `INSERT INTO team_task_strays(task, kind, session, at) SELECT DISTINCT h.task, 'mark', h.session, ? FROM team_holds h
-             JOIN team_run_tasks rt ON rt.task = h.task JOIN team_runs r ON r.id = rt.run AND r.state <> 'ended' WHERE h.session = ? AND h.ended IS NULL`,
+             JOIN team_ruled_tasks rt ON rt.task = h.task WHERE h.session = ? AND h.ended IS NULL`,
         )
         .run(this.now(), session);
     } catch (error) {
@@ -426,7 +425,7 @@ export class TeamBaselines implements TurnMeasurer, TeamFolders {
     this.db
       .prepare(
         `INSERT OR IGNORE INTO team_hold_folders(hold, folder) SELECT v.hold, ? FROM team_hold_turns v
-           JOIN team_run_tasks rt ON rt.task = v.task JOIN team_runs r ON r.id = rt.run AND r.state <> 'ended' WHERE v.turn = ?`,
+           JOIN team_ruled_tasks rt ON rt.task = v.task WHERE v.turn = ?`,
       )
       .run(folder, record);
   }
@@ -604,7 +603,7 @@ export class TeamBaselines implements TurnMeasurer, TeamFolders {
     const rows = this.db
       .prepare(
         `SELECT f.hold, f.folder, f.closed, h.task, rt.run, h.ended IS NOT NULL AS ended FROM team_hold_folders f JOIN team_holds h ON h.hold = f.hold
-           JOIN team_run_tasks rt ON rt.task = h.task JOIN team_runs r ON r.id = rt.run AND r.state <> 'ended'
+           JOIN team_ruled_tasks rt ON rt.task = h.task
           WHERE f.hold IN (SELECT hold FROM team_hold_folders WHERE closed = 0) AND (?1 IS NULL OR h.task = ?1)`,
       )
       .all(task) as unknown as Array<Omit<HoldIn, "key" | "seenAt"> & { closed: number }>;

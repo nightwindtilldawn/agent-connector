@@ -632,6 +632,36 @@ test("Team turned off at any moment of a look, a turn's check or a completion: n
   for (let at = 0; at < moments; at++) await through(at);
 });
 
+test("a run's task that is in another project gathers nothing of what its sessions do", async (t) => {
+  quickStore(t, () => {});
+  const s = await setup(folder(t, "ac-team-moved-"));
+  await s.baseline();
+  await s.claim();
+  const { task } = s.view();
+  const { schema: _s, revision, createdAt: _c, updatedAt: _u, ...body } = s.parts.workingState.task(task)!;
+  s.parts.workingState.update({ ...body, project: null }, revision);
+  const rows = () =>
+    ["team_task_strays", "team_hold_folders", "team_hold_marks", "team_hold_gaps"].map((name) =>
+      s.parts.db
+        .prepare(`SELECT * FROM ${name}`)
+        .all()
+        .map((r) => ({ ...r })),
+    );
+  const before = rows();
+  // Its folder is still looked at for the others of the run: what changes there isn't about this one now.
+  s.log(WORKER, "start", { at: undefined });
+  s.delete("old-1.txt");
+  await s.poll();
+  s.log(WORKER, "start", { cwd: join(s.project, "web") });
+  await s.poll();
+  s.log(WORKER, "end");
+  await s.poll();
+  await s.parts.teamBaselines.lookAt(task);
+  await s.settled();
+  assert.deepEqual(rows(), before);
+  await s.stop();
+});
+
 test("the look through a folder is bounded, passes by dependencies, build output and .git, and follows no link", async (t) => {
   const root = folder(t, "ac-team-watched-");
   const outside = folder(t, "ac-team-outside-");

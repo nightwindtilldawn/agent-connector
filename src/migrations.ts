@@ -2599,6 +2599,15 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
         CREATE TRIGGER team_turn_checks_final BEFORE UPDATE ON team_turn_checks WHEN OLD.state <> 'under-way' OR NEW.turn IS NOT OLD.turn
           BEGIN SELECT RAISE(ABORT, 'A turn''s check ends once.'); END;
 
+        -- Every run's task the Team rules hold for now: its run hasn't ended, Team and agent claims are on in the run's
+        -- project, and the task is in that project. Whatever is written below about a task is written only while it is
+        -- here, read by the statement that writes. A task moved to another project is nothing of Team's there.
+        CREATE VIEW team_ruled_tasks AS
+          SELECT rt.task, rt.run FROM team_run_tasks rt
+            JOIN team_runs r ON r.id = rt.run AND r.state <> 'ended'
+            JOIN work_project_settings s ON s.project = r.project AND s.team <> 'off' AND s.mode <> 'off'
+            JOIN work_tasks t ON t.id = rt.task AND json_extract(t.body, '$.project') IS r.project;
+
         -- Every time a session had to do with a task: a claim it held, or an offer it was made, whether it took it or
         -- not. An offer counts from when the session could see it. 'ended' is null while it lasts.
         CREATE VIEW team_holds AS
@@ -2612,8 +2621,7 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
         CREATE TABLE team_hold_marks (hold TEXT PRIMARY KEY, after INTEGER NOT NULL, during INTEGER, until INTEGER) WITHOUT ROWID;
         -- Those whose session's turn records are no longer whole: each record removed that was one of its turns, whatever
         -- removed it. What a turn changed can't be assessed once its record is gone, so the hold says that it is. One
-        -- removed while still open is taken to have lasted. Written only while the run hasn't ended: nothing is
-        -- completed by the rule after that. A turn below zero is no record: see team_clock_back_read.
+        -- removed while still open is taken to have lasted. A turn below zero is no record: see team_clock_back_read.
         CREATE TABLE team_hold_gaps (hold TEXT NOT NULL, turn INTEGER NOT NULL, PRIMARY KEY (hold, turn)) WITHOUT ROWID;
         -- The folders those sessions worked in meanwhile, as the ledger knew them: the engine notes the one a session is
         -- in as its claim or offer begins, and each one it goes to is noted as the ledger learns of it. Whatever changes
@@ -2625,7 +2633,7 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
         CREATE INDEX team_hold_folders_open ON team_hold_folders(hold) WHERE closed = 0;
         CREATE TRIGGER team_holds_moved AFTER UPDATE OF cwd ON sessions WHEN NEW.cwd IS NOT NULL AND NEW.cwd IS NOT OLD.cwd BEGIN
           INSERT OR IGNORE INTO team_hold_folders(hold, folder)
-            SELECT h.hold, NEW.cwd FROM team_holds h JOIN team_run_tasks rt ON rt.task = h.task JOIN team_runs r ON r.id = rt.run AND r.state <> 'ended'
+            SELECT h.hold, NEW.cwd FROM team_holds h JOIN team_ruled_tasks rt ON rt.task = h.task
             WHERE h.session = NEW.key AND h.ended IS NULL;
         END;
         -- The last look at each folder (src/team-baselines.ts), so that what changed between it and the next one is known
@@ -2648,28 +2656,28 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
         CREATE TRIGGER team_task_strays_fixed BEFORE UPDATE ON team_task_strays BEGIN SELECT RAISE(ABORT, 'What no turn accounts for stays noted.'); END;
         CREATE TRIGGER team_task_strays_kept BEFORE DELETE ON team_task_strays BEGIN SELECT RAISE(ABORT, 'What no turn accounts for stays noted.'); END;
         CREATE TRIGGER team_holds_claim AFTER INSERT ON work_claims WHEN NEW.state = 'active'
-          AND EXISTS (SELECT 1 FROM team_run_tasks rt JOIN team_runs r ON r.id = rt.run AND r.state <> 'ended' WHERE rt.task = NEW.task) BEGIN
+          AND EXISTS (SELECT 1 FROM team_ruled_tasks rt WHERE rt.task = NEW.task) BEGIN
           INSERT OR IGNORE INTO team_hold_marks(hold, after, during)
             VALUES (NEW.id, (SELECT coalesce(max(id), 0) FROM turn_records), (SELECT max(id) FROM turn_records WHERE session = NEW.session AND ended IS NULL));
         END;
         CREATE TRIGGER team_holds_offer AFTER INSERT ON work_offers WHEN NEW.state = 'pending'
-          AND EXISTS (SELECT 1 FROM team_run_tasks rt JOIN team_runs r ON r.id = rt.run AND r.state <> 'ended' WHERE rt.task = NEW.task) BEGIN
+          AND EXISTS (SELECT 1 FROM team_ruled_tasks rt WHERE rt.task = NEW.task) BEGIN
           INSERT OR IGNORE INTO team_hold_marks(hold, after, during)
             VALUES (NEW.id, (SELECT coalesce(max(id), 0) FROM turn_records), (SELECT max(id) FROM turn_records WHERE session = NEW.session AND ended IS NULL));
         END;
         CREATE TRIGGER team_holds_offer_released AFTER UPDATE OF state ON work_offers WHEN OLD.state = 'held' AND NEW.state = 'pending'
-          AND EXISTS (SELECT 1 FROM team_run_tasks rt JOIN team_runs r ON r.id = rt.run AND r.state <> 'ended' WHERE rt.task = NEW.task) BEGIN
+          AND EXISTS (SELECT 1 FROM team_ruled_tasks rt WHERE rt.task = NEW.task) BEGIN
           INSERT OR IGNORE INTO team_hold_marks(hold, after, during)
             VALUES (NEW.id, (SELECT coalesce(max(id), 0) FROM turn_records), (SELECT max(id) FROM turn_records WHERE session = NEW.session AND ended IS NULL));
         END;
         CREATE TRIGGER team_holds_claim_ended AFTER UPDATE OF state ON work_claims WHEN OLD.state = 'active' AND NEW.state <> 'active'
-          AND EXISTS (SELECT 1 FROM team_run_tasks rt JOIN team_runs r ON r.id = rt.run AND r.state <> 'ended' WHERE rt.task = NEW.task) BEGIN
+          AND EXISTS (SELECT 1 FROM team_ruled_tasks rt WHERE rt.task = NEW.task) BEGIN
           UPDATE team_hold_marks SET until = (SELECT coalesce(max(id), 0) FROM turn_records) WHERE hold = NEW.id;
           -- See team_clock_back_read, below.
           INSERT OR IGNORE INTO team_hold_gaps(hold, turn) SELECT NEW.id, -l.at FROM turn_logs_read l WHERE l.session = NEW.session AND l.at > NEW.ended_at;
         END;
         CREATE TRIGGER team_holds_offer_ended AFTER UPDATE OF state ON work_offers WHEN OLD.state = 'pending' AND NEW.state <> 'pending'
-          AND EXISTS (SELECT 1 FROM team_run_tasks rt JOIN team_runs r ON r.id = rt.run AND r.state <> 'ended' WHERE rt.task = NEW.task) BEGIN
+          AND EXISTS (SELECT 1 FROM team_ruled_tasks rt WHERE rt.task = NEW.task) BEGIN
           UPDATE team_hold_marks SET until = (SELECT coalesce(max(id), 0) FROM turn_records) WHERE hold = NEW.id;
           -- See team_clock_back_read, below.
           INSERT OR IGNORE INTO team_hold_gaps(hold, turn) SELECT NEW.id, -l.at FROM turn_logs_read l WHERE l.session = NEW.session AND l.at > NEW.ended_at;
@@ -2684,7 +2692,7 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
             AND (h.ended IS NULL OR t.started_at <= h.ended OR m.until IS NULL OR t.id <= m.until);
         CREATE TRIGGER team_turns_gone BEFORE DELETE ON turn_records BEGIN
           INSERT OR IGNORE INTO team_hold_gaps(hold, turn)
-            SELECT v.hold, OLD.id FROM team_hold_turns v JOIN team_run_tasks rt ON rt.task = v.task JOIN team_runs r ON r.id = rt.run AND r.state <> 'ended'
+            SELECT v.hold, OLD.id FROM team_hold_turns v JOIN team_ruled_tasks rt ON rt.task = v.task
             WHERE v.turn = OLD.id;
         END;
         -- The clock was set back while it lasted. A turn that begins before the session's last one is taken for a mark
@@ -2695,7 +2703,7 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
           WHEN NEW.at < (SELECT l.at FROM turn_logs_read l WHERE l.session = NEW.session) BEGIN
           INSERT OR IGNORE INTO team_hold_gaps(hold, turn)
             SELECT h.hold, -l.at FROM turn_logs_read l JOIN team_holds h ON h.session = l.session AND h.ended IS NULL
-              JOIN team_run_tasks rt ON rt.task = h.task JOIN team_runs r ON r.id = rt.run AND r.state <> 'ended'
+              JOIN team_ruled_tasks rt ON rt.task = h.task
             WHERE l.session = NEW.session;
         END;
         CREATE TRIGGER team_hold_gaps_fixed BEFORE UPDATE ON team_hold_gaps BEGIN SELECT RAISE(ABORT, 'A record lost from under a claim or an offer stays noted.'); END;

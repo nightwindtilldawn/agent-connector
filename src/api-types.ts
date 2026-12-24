@@ -1628,7 +1628,8 @@ export interface TeamRunTask {
  * computer's clock went back while a session held it, so a turn of that time may have no record. `log-unread`: a
  * session's log couldn't be read to its end in the time a review may stay open. `no-record`: a session's log shows
  * work, or a turn, that no turn record holds. `folder-gap`: what changed in the folder between two looks can't be told.
- * `folder-unread`: a folder of its sessions couldn't be looked at when the task was to be completed.
+ * `folder-unread`: a folder of its sessions couldn't be looked at when the task was to be completed. `task-moved`: the
+ * task was in another project for a time, where nothing about it was noted.
  * `session`: whose turn alone covers it. Null when none does: someone working in this folder. `around`: the files
  * changed right before that session's turn, with no other turn in the folder. So it is said to be around that
  * session's turn, never that the session changed them.
@@ -1648,6 +1649,7 @@ export interface TeamFinding {
     | "no-record"
     | "folder-gap"
     | "folder-unread"
+    | "task-moved"
     | "changes-twice";
   session: string | null;
   around?: true;

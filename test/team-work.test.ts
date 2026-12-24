@@ -211,6 +211,7 @@ function setup(opts: { db?: Db; team?: boolean } = {}) {
   const s = {
     db,
     P,
+    projectOf,
     access,
     listing,
     ws,
@@ -1704,6 +1705,86 @@ test("a mark isn't cleared while Team is off, and the page isn't told it can be"
   assert.equal(
     code(() => s.claims.clearMark(ids.a, v.mark, "plan")),
     "team-off",
+  );
+  assert.deepEqual(s.teamRows(), before);
+  s.db.close();
+});
+
+test("a run's task in a project without Team is nothing of Team's: nothing that happens to it there is written, and back again its completion is the owner's", async () => {
+  const s = setup();
+  const { run, ids } = await s.begin([task("a"), task("b", { agent: W2 })]);
+  const Q = s.projectOf(P2)!;
+  s.claims.setSettings(Q, { mode: "allow" });
+  const cwd = (session: string, folder: string) =>
+    s.db
+      .prepare("INSERT INTO sessions(key, agent, session_id, cwd) VALUES (?, ?, ?, ?) ON CONFLICT(key) DO UPDATE SET cwd = excluded.cwd")
+      .run(session, session.split(":")[0], session.split(":")[1], folder);
+  cwd(OUT, P1);
+  await s.accept(W1, ids.a);
+  const mine = s.turn(W1, s.clock(), null);
+  // The other one was completed by the rule, and is moved done.
+  await s.review(REV, await s.propose(W2, ids.b, await s.accept(W2, ids.b)));
+  const done = s.rows("SELECT at FROM work_events WHERE task = ? AND action = 'proposal-close'", ids.b)[0].at as number;
+  const before = s.teamRows();
+  for (const id of [ids.a, ids.b]) s.edit(id, { project: Q });
+  assert.deepEqual(s.teamRows(), before, "the move itself");
+  s.turn(W2, done - 2, s.clock(), ["src/late.ts"]);
+  const checks = () => ({ ...s.teamRows(), team_turn_checks: [] });
+  const still = (when: string) => assert.deepEqual(checks(), { ...before, team_turn_checks: [] }, when);
+  // Claimed there, by a session the plan doesn't name; its turns, folders, log and records are as anyone's.
+  const taken = await s.call(OUT, "claim_task", { task: ids.a }, P2);
+  assert.equal(taken.ok, true, JSON.stringify(taken));
+  still("claimed there");
+  const its = s.turn(OUT, s.clock(), s.clock(), ["src/x.ts"]);
+  cwd(OUT, join(P1, "src"));
+  still("its session goes elsewhere");
+  s.db.prepare("INSERT INTO turn_logs_read(session, at) VALUES (?, ?)").run(OUT, s.clock() + DAY);
+  s.db.prepare("INSERT INTO turn_logs_read(session, at) VALUES (?, ?) ON CONFLICT(session) DO UPDATE SET at = excluded.at").run(OUT, s.clock());
+  still("the clock goes back");
+  s.db.prepare("DELETE FROM turn_records WHERE id IN (?, ?)").run(mine, its);
+  still("records are removed");
+  const released = await s.call(OUT, "release_task", { claim: taken.claim, reason: "Not now." }, P2);
+  assert.equal(released.ok, true, JSON.stringify(released));
+  still("its claim ends");
+  s.listing.set(OUT, { workspace: P2 });
+  const offer = await s.claims.offer(ids.a, s.ws.task(ids.a)!.revision, OUT);
+  still("offered there");
+  s.claims.withdrawOffer(offer.offer);
+  s.pass(HOUR);
+  s.claims.sweep();
+  await s.claims.sweepOffers();
+  await s.claims.teamSettled();
+  still("withdrawn, and swept");
+  const v = s.view(run, ids.a);
+  assert.deepEqual([v.applies, v.listed?.reason, v.can], [false, "task-moved", ["edit-task", "stop-run"]]);
+  // Back in the run's project, approved as it stands and done again: nobody can say what happened to it meanwhile.
+  s.edit(ids.a, { project: s.P });
+  s.runs.approveTask(ids.a, s.ws.task(ids.a)!.revision);
+  await s.offerAgain(run, ids.a);
+  const proposal = await s.propose(W1, ids.a, await s.accept(W1, ids.a));
+  assert.equal((await s.review(REV, proposal)).counts, true);
+  assert.deepEqual([s.ws.task(ids.a)!.status, s.marks(ids.a)], ["open", ["unassessed"]]);
+  assert.ok(
+    s.view(run, ids.a).found.some((f) => f.why === "task-moved"),
+    JSON.stringify(s.view(run, ids.a).found),
+  );
+  s.clear(run, ids.a);
+  s.claims.sweep();
+  await s.claims.teamSettled();
+  assert.deepEqual([s.ws.task(ids.a)!.status, s.view(run, ids.a).completed?.by], ["done", "rule"], "accepted once, for that move");
+  s.db.close();
+});
+
+test("a mark on a run's task isn't cleared while the task is in another project", async () => {
+  const s = setup();
+  const { run, ids } = await s.begin([task("a", { ownerOnly: true })]);
+  s.edit(ids.a, { project: null });
+  const before = s.teamRows();
+  const v = s.view(run, ids.a);
+  assert.equal(v.can.includes("clear-mark"), false);
+  assert.equal(
+    code(() => s.claims.clearMark(ids.a, v.mark, "plan")),
+    "task-moved",
   );
   assert.deepEqual(s.teamRows(), before);
   s.db.close();

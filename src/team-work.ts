@@ -681,7 +681,7 @@ export class TeamWork {
     this.db
       .prepare(
         `INSERT OR IGNORE INTO team_hold_folders(hold, folder)
-           SELECT h.hold, s.cwd FROM team_holds h JOIN team_run_tasks rt ON rt.task = h.task JOIN team_runs r ON r.id = rt.run AND r.state <> 'ended'
+           SELECT h.hold, s.cwd FROM team_holds h JOIN team_ruled_tasks rt ON rt.task = h.task
              JOIN sessions s ON s.key = h.session AND s.cwd IS NOT NULL WHERE h.ended IS NULL`,
       )
       .run();
@@ -881,6 +881,8 @@ export class TeamWork {
     if (!row) throw new ClaimError("unknown", "That task isn't part of a run.");
     if (this.host.settings(row.project).team === "off")
       throw new ClaimError("team-off", "Team is off in this project, so nothing completes its tasks but you. Turn it on to clear what a run marked.");
+    if (this.host.task(row.task)?.project !== row.project)
+      throw new ClaimError("task-moved", "This task is in another project now, where its run says nothing. Move it back first.");
     const cleared = CLEARABLE_REASONS.find((r) => r === reason);
     if (!cleared) throw new ClaimError("invalid", `Name the one reason to clear: ${CLEARABLE_REASONS.join(", ")}.`);
     const reasons = reasonsOf(row.needs_owner);
@@ -1295,6 +1297,15 @@ export class TeamWork {
       if (looked.folders.never.has(folder)) find(`folder:${folder}`, "unassessed", "folder-unread", null);
       else if (!looked.folders.seen.has(folder)) wait = "folder";
     }
+    // While it was in another project nothing about it was written, so nobody can say what happened to it then. Read
+    // from its own history, and once for each time it was away.
+    const away = this.db
+      .prepare(
+        `SELECT max(h.revision) AS revision FROM work_task_history h JOIN team_run_tasks rt ON rt.task = h.task JOIN team_runs r ON r.id = rt.run
+          WHERE h.task = ? AND json_extract(h.body, '$.project') IS NOT r.project`,
+      )
+      .get(task) as { revision: number | null };
+    if (away.revision !== null) find(`moved:${away.revision}`, "unassessed", "task-moved", null);
     const strays = this.db.prepare("SELECT id, session, files FROM team_task_strays WHERE task = ? AND kind = 'folder' ORDER BY id").all(task) as Array<{
       id: number;
       session: string | null;
@@ -1467,13 +1478,14 @@ export class TeamWork {
 
   /**
    * Turns of a completed task's holders that began before the completion by the rule and were recorded afterwards.
-   * Read only while turn records of that age are kept, and only while Team is on in the project.
+   * Read only while turn records of that age are kept, and only while Team is on in the project and the task is in it.
    */
   private lateChanges(at: number) {
     const rows = this.db
       .prepare(
         `SELECT w.* FROM team_task_work w JOIN team_runs r ON r.id = w.run
            JOIN work_project_settings s ON s.project = r.project AND s.team <> 'off'
+           JOIN work_tasks t ON t.id = w.task AND json_extract(t.body, '$.project') IS r.project
          WHERE w.completed IS NOT NULL AND json_extract(w.completed, '$.at') > ?`,
       )
       .all(at - TURN_CHANGES_KEEP_MS) as unknown as WorkRow[];
@@ -1620,7 +1632,7 @@ export class TeamWork {
         if (row.agent && !live && w.phase === "owner" && t.approved) can.push("offer-again");
         can.push("name-reviewer", ...(stop === "needs-role" ? ["give-role"] : []));
       }
-      if (!teamOff && needsOwner.some((r) => CLEARABLE_REASONS.includes(r))) can.push("clear-mark");
+      if (!teamOff && task.project === project && needsOwner.some((r) => CLEARABLE_REASONS.includes(r))) can.push("clear-mark");
       const completedBy = task.status !== "done" ? null : completion?.byRule ? "rule" : "owner";
       return [
         {
