@@ -1696,7 +1696,20 @@ test("however a task becomes free, its session's folder is looked at right befor
       "the owner confirms the one it waits for",
       async (s) => {
         const proposal = await propose(s);
-        return () => s.parts.workClaims.decideProposal(proposal, true);
+        // As the page shows it, and once more with what their own look found: the deletion is about that one. No turn
+        // of its worker is recorded here.
+        return async () => {
+          const press = () => s.parts.workClaims.confirmProposal(proposal, s.view().proposal!.shown);
+          assert.equal((await press()).reason, "changed-since-shown");
+          assert.deepEqual(
+            s.view().found.map((f) => [f.why, f.files.map((x) => x.path)]),
+            [
+              ["files", ["old-1.txt"]],
+              ["no-turns", []],
+            ],
+          );
+          assert.equal((await press()).state, "confirmed");
+        };
       },
     ],
     ["the owner marks that one done", async (s) => () => revise(s, 0, { status: "done", evidence: [{ label: "seen", ref: "mine" }] })],
@@ -1732,7 +1745,7 @@ test("however a task becomes free, its session's folder is looked at right befor
       if (!way.startsWith("another")) await s.settled();
       s.delete("old-1.txt");
       if (read) await s.parts.workClaims.readWaiting();
-      act();
+      await act();
       await s.settled();
       const said = `${way}${read ? ", after a reading" : ""}`;
       assert.equal(s.view(1).offer?.state, "pending", said);

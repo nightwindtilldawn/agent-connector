@@ -521,7 +521,7 @@ test("the plan card shows the whole plan before it is approved: where it goes, a
   assert.ok(
     drawn.includes(
       `${first.title} | ${by} | ${first.objective} | ${done(first)} | Would be created as rsample-signup | ` +
-        `${second.title} | Yours to confirm | ${by} | · After: ${first.title} | ${second.objective} | ${done(second)} | Would be created as rsample-signup-migration | `,
+        `${second.title} | Yours to confirm | ${by} | · After: “${first.title}” | ${second.objective} | ${done(second)} | Would be created as rsample-signup-migration | `,
     ),
     drawn,
   );
@@ -533,7 +533,7 @@ test("the plan card shows the whole plan before it is approved: where it goes, a
     plan: { ...card.plan, proposal: { ...card.plan.proposal, workstream: { create } } },
   };
   const made = written(await part("PlanView", { ...data, card: creates }));
-  assert.match(made, /Revision 2 · In a new workstream, Accounts \| The leader wrote \| Everything about an account\. \| /);
+  assert.match(made, /Revision 2 · In a new workstream, “Accounts” \| The leader wrote \| Everything about an account\. \| /);
   // Three decisions, and nothing that is decided is left out of the revisions under it.
   assert.match(drawn, /Approve \| Edit \| Decline \| Earlier revisions \| Revision 1 · Approved \| Proposed by Claude Code · Lead the login work · /);
 });
@@ -544,12 +544,14 @@ test("the plan card says of each session it names what it would do and review, h
   const drawn = written(await part("PlanView", data));
   assert.match(
     drawn,
-    new RegExp(`Codex · Auth \\| Does: ${first.title}, ${second.title}\\. \\| Listed by its agent · In this project · Identity by session id only, last seen `),
+    new RegExp(
+      `Codex · Auth \\| Does: “${first.title}”, “${second.title}”\\. \\| Listed by its agent · In this project · Identity by session id only, last seen `,
+    ),
   );
   assert.match(
     drawn,
     new RegExp(
-      `Claude Code · Docs and reviews \\| Reviews: ${first.title}, ${second.title}\\. \\| Listed by its agent · In this project · Corroborated identity, by the connection it holds now · May review here · Its verdict would count`,
+      `Claude Code · Docs and reviews \\| Reviews: “${first.title}”, “${second.title}”\\. \\| Listed by its agent · In this project · Corroborated identity, by the connection it holds now · May review here · Its verdict would count`,
     ),
   );
   const advice = { ...data.card!, sessions: data.card!.sessions.map((s) => ({ ...s, verdictWouldCount: false })) };

@@ -90,7 +90,7 @@ for (const sentBack of [false, true])
         on: true,
         act: async (s, ids) => {
           const proposal = await s.complete(ids.two!, await s.accept(ids.two!, WORKER2), WORKER2);
-          s.workClaims.decideProposal(proposal, true);
+          await s.confirm(proposal);
         },
       },
     };
@@ -121,7 +121,7 @@ for (const sentBack of [false, true])
 test("a task that was done already when it was named settles nothing", () =>
   within(async (s) => {
     const { run, ids, claim } = await held(s, false, [task("one"), task("two", { agent: WORKER2 })]);
-    s.workClaims.decideProposal(await s.complete(ids.two!, await s.accept(ids.two!, WORKER2), WORKER2), true);
+    await s.confirm(await s.complete(ids.two!, await s.accept(ids.two!, WORKER2), WORKER2));
     await blocked(s, claim, "It doesn't work here.", { blockedOn: ids.two! });
     assert.deepEqual(asked(s, run), []);
   }));
@@ -634,7 +634,7 @@ test("a blocker that comes back though the task it named is done is something ne
     const other = await s.accept(ids.two!, WORKER2);
     await blocked(s, claim, A, { blockedOn: ids.two! });
     await s.quiet();
-    s.workClaims.decideProposal(await s.complete(ids.two!, other, WORKER2), true);
+    await s.confirm(await s.complete(ids.two!, other, WORKER2));
     assert.deepEqual(asked(s, run), ["work-open"]);
     await blocked(s, claim, A, { blockedOn: ids.two! });
     assert.deepEqual(

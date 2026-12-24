@@ -303,7 +303,7 @@ for (const when of ["before the pass", "while the delivery is proved"] as const)
         await s.moves(LEAD, inside(s, "sub"));
         // The leader is told that a task is done, and hasn't begun its turn.
         await s.complete(s.idsOf(s.teamRuns.openRun(s.project)!.id).two!, await s.accept(s.idsOf(s.teamRuns.openRun(s.project)!.id).two!, WORKER2), WORKER2);
-        s.workClaims.decideProposal(s.workClaims.runTasks(s.teamRuns.openRun(s.project)!.id)[1]!.proposal!.id, true);
+        await s.confirm(s.workClaims.runTasks(s.teamRuns.openRun(s.project)!.id)[1]!.proposal!.id);
         await s.tick();
         assert.deepEqual(sent(s, LEAD).at(-1), ["task-done"]);
         return () => s.opens(LEAD, s.folder);

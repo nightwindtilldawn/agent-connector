@@ -11,6 +11,7 @@ const NEEDS: Record<string, string> = {
   "reviewer-revoked": "an approving reviewer whose access isn’t revoked: the one who approved is revoked now",
   separation: "an approving reviewer separate from the sessions that held the task: the one who approved isn’t, as this project is set now",
   "evidence-full": "room on the task for all of its evidence, and it has none: decline it, and ask its worker to propose it again with less",
+  "changes-unread": "a look at everything its sessions changed, which isn’t finished: a turn is still open, or a log or a folder couldn’t be read yet",
   "separation-unknown": "to know that the approving reviewer is separate from the sessions that held the task, which can’t be told now",
 };
 

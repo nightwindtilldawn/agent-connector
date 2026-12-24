@@ -422,7 +422,7 @@ test("a new event goes at its usual time and takes what is owed with it", () =>
       return [w.state, w.hold, w.causes.map((c) => [c.reason, c.task])];
     };
     assert.deepEqual(newest(), ["waiting", "grouping", [["work-open", ids.mine]]]);
-    s.workClaims.decideProposal(proposal, true);
+    await s.confirm(proposal);
     await s.workClaims.teamSettled();
     await s.teamWakes.tick();
     assert.deepEqual(newest(), [
@@ -548,7 +548,7 @@ test("a task the plan leaves to the owner is still its worker's to do and its re
     assert.deepEqual([view!.needsOwner, view!.reviews.at(-1)?.verdict, view!.listed], [["plan", "unassessed"], "approved", null]);
     assert.deepEqual([s.teamRuns.run(run)!.state, s.causes("task-stalled")], ["running", []]);
     assert.deepEqual(await s.play(allOf(roles)), [], "nobody owes it anything: it waits for the owner");
-    s.workClaims.decideProposal(view!.proposal!.id, true, view!.proposal!.shown);
+    await s.confirm(view!.proposal!.id);
     await s.workClaims.teamSettled();
     assert.deepEqual([s.workingState.task(ids.one!)!.status, finished(s, run)], ["done", ["ended", "completed"]]);
   }));

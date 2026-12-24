@@ -319,6 +319,15 @@ export async function engine(opts: EngineOptions = {}) {
       return (await s.call(session, "report_progress", { claim, proposal: { revision, evidence: [{ label: "check", ref: "ran it" }], report } }))
         .proposal as string;
     },
+    /** The owner confirms a proposal on the Team page: as it shows it, and again where their own look found more. */
+    async confirm(proposal: string) {
+      const { task } = s.db.prepare("SELECT task FROM work_proposals WHERE id = ?").get(proposal) as { task: string };
+      const { run } = s.db.prepare("SELECT run FROM team_run_tasks WHERE task = ?").get(task) as { run: string };
+      const press = () => s.workClaims.confirmProposal(proposal, s.workClaims.runTasks(run).find((t) => t.task === task)!.proposal!.shown);
+      const first = await press();
+      const { state, reason } = first.reason === "changed-since-shown" ? await press() : first;
+      assert.deepEqual([state, reason], ["confirmed", undefined]);
+    },
     take: async (proposal: string, session = REVIEWER) =>
       (await s.call(session, "review_task", { designation: reviews.get(session), proposal })).review as string,
     askForChanges: (review: string, session = REVIEWER) =>

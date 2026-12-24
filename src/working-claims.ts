@@ -575,8 +575,16 @@ export function grantedActions(d: Pick<DesignationRow, "schema" | "actions">): s
 }
 /** How many times one attempt to complete by the project's rule starts over because a log changed while it read. */
 const COMPLETION_TRIES = 3;
-/** How often the folders of a task that already needs its owner are looked at again, to show what else changed. */
-const MARKED_LOOK_MS = 10 * 60_000;
+/** How often the folders of a task that no attempt could complete as it stands are looked at again, to show its owner what else changed. */
+const RESTING_LOOK_MS = 10 * 60_000;
+/** What was read of a run's task for a decision about it: whether its sessions' logs could be, and the look at its folders. */
+interface ChangesRead {
+  logs: boolean;
+  folders: FoldersLooked;
+  /** Set where the folders weren't to be looked at this time. */
+  rested?: boolean;
+}
+const NO_FOLDERS: ChangesRead = { logs: true, folders: { seen: new Set(), never: new Set() } };
 const UNREADABLE_GRANT = "This designation can't be used as it is recorded. Ask the owner to designate this session again.";
 
 /** A report's check, with its refusal as this module's: recorded and charged like any other refused write. */
@@ -1784,6 +1792,8 @@ export class WorkClaims {
           at,
         );
         this.team.proposed(task.id, at);
+        // What it changed is looked at now, whoever is to decide it: the owner may confirm it before any review.
+        if (this.team.active()) this.soon("completions");
       }
       if (progress === "blocked") this.team.blocked(task.id, at);
       return {
@@ -1983,21 +1993,29 @@ export class WorkClaims {
    * and every dependency done. Then the evidence is recorded, the task becomes done, and the claim completes.
    * Otherwise only the attempt is recorded. `shown`: for a run's task, the name of what the Team page showed with it
    * (TeamTaskView.proposal), which a confirmation is for; without it, one with something found about it isn't confirmed.
+   * Nor is a run's task whose changes can't be told yet: `read` is what was read for this confirmation (confirmProposal).
    */
-  decideProposal(proposalId: unknown, confirm: boolean, shown?: unknown): { state: string; reason?: string; task?: TaskRecord } {
+  decideProposal(
+    proposalId: unknown,
+    confirm: boolean,
+    shown?: unknown,
+    read: ChangesRead = NO_FOLDERS,
+  ): { state: string; reason?: string; waits?: string; task?: TaskRecord } {
     const at = this.clock();
+    const ruled = confirm ? this.team.looksFirst(proposalId) : null;
+    const looked = ruled === null ? null : this.lookedAt(ruled, read);
     return this.tx(() => {
       this.settleDue(at);
       const p = typeof proposalId === "string" ? this.row<ProposalRow>("SELECT * FROM work_proposals WHERE id = ?", proposalId) : undefined;
       if (!p) throw new ClaimError("unknown", "There's no such proposal.");
       const claim = this.row<ClaimRow>("SELECT * FROM work_claims WHERE id = ?", p.claim) as ClaimRow;
-      const attempt = (reason: string) => {
+      const attempt = (reason: string, waits?: string) => {
         this.event(
           { kind: "owner" },
           { action: confirm ? "confirm" : "decline-proposal", outcome: "not-applied", reason, task: p.task, claim: p.claim, proposal: p.id },
           at,
         );
-        return { state: p.state, reason };
+        return { state: p.state, reason, ...(waits && { waits }) };
       };
       if (p.state !== "pending") return attempt(`proposal-${p.state}`);
       if (claim.state !== "active") return attempt(`claim-${claim.state}`);
@@ -2019,10 +2037,27 @@ export class WorkClaims {
       if (!this.covers(p.task)) return attempt("scope-unavailable");
       const needs = this.reviews.confirmationNeeds(p, settings);
       if (needs) return attempt(needs);
-      const unseen = this.team.unseen(p, shown);
-      if (unseen) return attempt(unseen);
+      const unseen = this.team.unseen(p, shown, looked, at);
+      if (unseen) return attempt(unseen.reason, unseen.waits);
       return { state: "confirmed", task: this.confirmWithin(p, evidence, { kind: "owner" }, "owner-confirmed", at) };
     });
+  }
+
+  /**
+   * The owner's confirmation as their page sends it. For a run's task what changed is read first, as an attempt to
+   * complete it does: the logs, then the folders. What waits for that task is offered right after, on a look of its
+   * own (readWaiting). For any other, how the sessions that runs' tasks wait for are listed is read before.
+   */
+  async confirmProposal(proposal: unknown, shown?: unknown) {
+    const task = this.team.looksFirst(proposal);
+    if (task === null) {
+      await this.readWaiting([], proposal);
+      return this.decideProposal(proposal, true, shown);
+    }
+    let read = await this.readChanges(task);
+    const whole = () => this.team.covered(task).every((session) => this.lookedAt(task, read).read.has(session));
+    for (let tries = 1; tries < COMPLETION_TRIES && !whole(); tries++) read = await this.readChanges(task);
+    return this.decideProposal(proposal, true, shown, read);
   }
 
   /**
@@ -2650,8 +2685,8 @@ export class WorkClaims {
     );
   }
 
-  /** When the folders of each task that needs its owner were last looked at. */
-  private readonly markedLooks = new Map<string, number>();
+  /** When the folders of each task that no attempt could complete as it stands were last looked at. */
+  private readonly restingLooks = new Map<string, number>();
 
   /** Offers what can be. What is held back then for want of a look, which failed or took too long, is tried once more, and again at each pass. */
   private async offerWaiting() {
@@ -2664,8 +2699,9 @@ export class WorkClaims {
   }
 
   /**
-   * One attempt for each proposal of a run's task that a review has approved, to complete it by the project's rule
-   * (docs/adr/0007-team-coordination-loop.md, "Completing"). An attempt reads the log of every session that held the
+   * One attempt for each proposal of a run's task, to complete it by the project's rule where a review has approved it
+   * (docs/adr/0007-team-coordination-loop.md, "Completing"), and to find what the owner is shown before they confirm
+   * it, whatever the rule says. An attempt reads the log of every session that held the
    * task to its end, waits for whatever else it needs, and looks last at the folders those sessions worked in. Then it
    * ends in one step nothing else can run inside: it looks at each of those logs again, and decides with every
    * condition read in that transaction. If a log changed since it was read, the attempt is abandoned and a new one
@@ -2685,8 +2721,31 @@ export class WorkClaims {
 
   /** One attempt. True when a log changed under it, so that another may do better right away. */
   private async attempt(proposal: string, task: string): Promise<boolean> {
+    // Where the owner is asked already, or no review approves it yet, its folders are looked at again now and then, not
+    // at every turn's end: a turn's own changes are found all the same, and the owner's confirmation makes its own look.
+    const since = this.clock() - (this.restingLooks.get(task) ?? Number.NEGATIVE_INFINITY);
+    const rests = !this.team.completable(task);
+    if (!rests) this.restingLooks.delete(task);
+    const looks = !this.restingLooks.has(task) || since < 0 || since >= RESTING_LOOK_MS;
+    if (looks && rests) this.restingLooks.set(task, this.clock());
+    const read = await this.readChanges(task, looks);
+    const at = this.clock();
+    const looked = this.lookedAt(task, { ...read, rested: !looks });
+    const attempt = this.tx(() => {
+      this.settleDue(at);
+      return this.team.complete(proposal, looked, at);
+    });
+    if (looks && this.team.folderUnread(proposal)) this.restingLooks.delete(task); // it is looked at again the next time
+    if (attempt.state === "completed") await this.lookAfter(task);
+    return read.logs && attempt.state === "waiting" && attempt.why === "history";
+  }
+
+  /**
+   * Reads what a task's sessions changed, for a decision made right after: their logs to the end, and last the folders
+   * they worked in, with nothing waited for between that look and the decision, so what changed before it is known.
+   */
+  private async readChanges(task: string, looks = true): Promise<ChangesRead> {
     const { folders, ...work } = this.deps.teamWork ?? {};
-    const logs = work.logs?.();
     const done = async (read: () => Promise<unknown> | undefined) => {
       try {
         await read();
@@ -2696,27 +2755,18 @@ export class WorkClaims {
         return false;
       }
     };
-    const refreshed = await done(() => logs?.refresh(this.team.covered(task)));
-    // Last, with nothing waited for between this look and the decision: what changed before it is known.
-    // The owner of a marked task is asked already: its folders are looked at again now and then, not at every turn's end.
-    const since = this.clock() - (this.markedLooks.get(task) ?? Number.NEGATIVE_INFINITY);
-    let looked: FoldersLooked = { seen: new Set(), never: new Set() };
-    if (!this.team.marked(task)) this.markedLooks.delete(task);
-    if (!this.markedLooks.has(task) || since < 0 || since >= MARKED_LOOK_MS) {
-      if (this.team.marked(task)) this.markedLooks.set(task, this.clock());
+    const logs = await done(() => work.logs?.()?.refresh(this.team.covered(task)));
+    let looked = NO_FOLDERS.folders;
+    if (looks)
       await done(async () => {
         looked = (await folders?.lookAt(task)) ?? looked;
       });
-    }
-    const at = this.clock();
-    // From this look to the commit nothing else runs, and only what it answers says a log is read to its end.
-    const read = refreshed ? this.look(logs, task) : new Set<string>();
-    const attempt = this.tx(() => {
-      this.settleDue(at);
-      return this.team.complete(proposal, { read, folders: looked }, at);
-    });
-    if (attempt.state === "completed") await this.lookAfter(task);
-    return refreshed && attempt.state === "waiting" && attempt.why === "history";
+    return { logs, folders: looked };
+  }
+
+  /** What was read, as a decision goes by it. From here to its commit nothing else runs, and only this look at the logs says one is read to its end. */
+  private lookedAt(task: string, { logs, folders, rested }: ChangesRead) {
+    return { read: logs ? this.look(this.deps.teamWork?.logs?.(), task) : new Set<string>(), folders, rested };
   }
 
   /**
@@ -3983,7 +4033,7 @@ export class WorkClaims {
       evidence: JSON.parse(p.evidence),
       report: storedCompletionReport(p.report),
       reviews: this.reviews.of(p.id).map((r) => this.reviews.view(r, settings)),
-      confirmationNeeds: this.reviews.confirmationNeeds(p, settings),
+      confirmationNeeds: this.reviews.confirmationNeeds(p, settings) ?? this.team.confirmationWaits(p),
       ...(this.team.onTeamPage(p.task) && { onTeamPage: true }),
     };
   }

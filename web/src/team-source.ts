@@ -137,6 +137,8 @@ const NOT_APPLIED: Record<string, string> = {
   "evidence-full": "The task holds as much evidence as it can.",
   "scope-unavailable": "Its workstream couldn't be read just now.",
   "changed-since-shown": "What there is to know about this task changed since the page showed it. Look again.",
+  "changes-unread":
+    "What changed for this task is still being looked at. Try again in a moment. If it can't be told, you can confirm it once it has waited as long as a review may stay open. You can decline it now.",
 };
 
 async function send(a: TeamAction): Promise<TeamResult> {
