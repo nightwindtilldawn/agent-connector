@@ -25,13 +25,15 @@ export interface TurnEvent extends TurnMark {
   /** The start of the session's last turn stands after it in this file, and was read before, in another: it is older. */
   past?: true;
   /**
-   * In a file that wasn't known to be read as far as that start: the starts before this
-   * mark in it, the nearest first, back to an end. An end there is the end of one of those turns, whichever began last by what is known elsewhere.
+   * The turn that was open in this file when the mark was written: its start there, and before it any that may be an
+   * earlier part of the same prompt. An end has it only if it can be that turn's. The file's own order says it, kept
+   * from read to read: however the reads of a file are split, it is the same.
    */
   after?: Array<Pick<TurnMark, "at" | "turn"> & { missed?: true }>;
-  /** There too, of a start: how its turn ended by that file, and when the next turn in it began. */
-  ends?: { at: number; ended: NonNullable<TurnMark["ended"]> | "unknown" };
-  until?: number;
+  /** Of a start: the end of its turn in this file, where that was read with it. */
+  ends?: { at: number; ended: NonNullable<TurnMark["ended"]> | null };
+  /** This file had the same mark before: it is written again there. */
+  again?: true;
   /** It stands after that start, in a file that wasn't known to be read as far as that before now. */
   late?: true;
   /** A line between the mark before and this one was passed over unread (passedOver): it may have been a mark. */
@@ -141,7 +143,7 @@ export class Engine extends EventEmitter {
     try {
       this.db.exec("BEGIN");
       const readAt = (into: Buffer, at: number) => (text ? text.copy(into, 0, at, at + into.length) : readSync(fd, into, 0, into.length, at));
-      const listener = new Listener({ db: this.db, agent, path: row.path, state, offset, size, readAt, chunk: this.chunk });
+      const listener = new Listener({ db: this.db, agent, path: row.path, state, offset, size, mtime, readAt, chunk: this.chunk });
       const sink = listener.beside(this.sink(agent.id, seen));
       while (offset < size) {
         const length = Math.min(this.chunk, size - offset);

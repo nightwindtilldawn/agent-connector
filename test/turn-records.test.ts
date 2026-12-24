@@ -3,7 +3,7 @@
 // thread is known to be gone. Temporary ledgers, logs and folders only. No agent is started.
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { zstdCompressSync } from "node:zlib";
@@ -3195,6 +3195,168 @@ test("a turn that only a late copy of the log holds, between two that are record
       assert.deepEqual(turns(), [first, between, [50_000, "finished", 71_000, 1], [80_000, null, null, 1]], which);
       live.db.close();
       l.gone();
+    }
+});
+
+test("an end that was read without its start waits for it: a later copy with both gives the turn its record, wherever it stands", async () => {
+  const id = "0190cccc-0000-7ccc-8ddd-000000000045";
+  for (const l of copied(id))
+    for (const next of [true, false])
+      for (const parts of [false, true]) {
+        const key = `${l.agent.id}:${id}`;
+        const which = `${key}, next ${next}, in parts ${parts}`;
+        const live = wiredFor([l.agent], join(root, `startless-${l.agent.id}-${next}-${parts}.db`), T, key);
+        const third = next ? [l.start(T + 50_000, 3)] : [];
+        l.jsonl(l.home, [...l.head, l.start(T + 1000, 1), l.end(T + 9000, 1), l.end(T + 25_000, 2), ...third]);
+        live.clock.t = T + 60_000;
+        live.read();
+        claimFor(live.db, "c-middle", key, T + 21_000);
+        assert.deepEqual(
+          rows(live.db)
+            .filter((r) => r.session === key)
+            .map((r) => r.started_at - T),
+          next ? [1000, 50_000] : [1000],
+          which,
+        );
+        const lines = [...l.head, l.start(T + 1000, 1), l.end(T + 9000, 1), l.start(T + 20_000, 2), l.end(T + 25_000, 2), ...third];
+        for (const part of parts ? lines.map((line) => [line]) : [lines]) {
+          l.jsonl(l.away, part);
+          live.read();
+        }
+        for (let n = 0; n < 2; n++) {
+          live.clock.t += 20_000;
+          await live.reconcile();
+        }
+        assert.deepEqual(
+          (live.db.prepare("SELECT * FROM turn_records WHERE session = ? ORDER BY started_at").all(key) as any[]).map((r) => [
+            r.started_at - T,
+            r.ended,
+            r.ended_at - T,
+            r.end_timed,
+          ]),
+          [[1000, "finished", 9000, 1], [20_000, "finished", 25_000, 1], ...(next ? [[50_000, "interrupted", 100_000, 0]] : [])],
+          which,
+        );
+        assert.equal(lastTurn(live.db, key)?.startedAt, T + (next ? 50_000 : 20_000), which);
+        assert.deepEqual(
+          (
+            live.db
+              .prepare("SELECT t.started_at AS at FROM turn_record_claims c JOIN turn_records t ON t.id = c.turn WHERE t.session = ? AND t.started_at = ?")
+              .all(key, T + 20_000) as any[]
+          ).length,
+          1,
+          which,
+        );
+        live.db.close();
+        l.gone();
+      }
+});
+
+test("a late copy read in two passes says what it says in one: the older turn hit its limit, and the newer one finished", () => {
+  const id = "limit-in-parts";
+  const l = copied(id).find((x) => x.agent === claude)!;
+  const limit = {
+    sessionId: id,
+    type: "assistant",
+    timestamp: iso(T + 11_000),
+    isApiErrorMessage: true,
+    error: "rate_limit",
+    message: { role: "assistant", content: [] },
+  };
+  for (const parts of [false, true]) {
+    const live = wiredFor([claude], join(root, `limit-in-parts-${parts}.db`), T);
+    // (Whoever holds a task meanwhile is told of a record that goes. This one is only put right.)
+    live.db.exec("CREATE TRIGGER stays BEFORE DELETE ON turn_records BEGIN SELECT RAISE(ABORT, 'a record went'); END");
+    l.jsonl(l.home, [l.start(T + 20_000, 2)]);
+    live.clock.t = T + 21_000;
+    live.read();
+    l.jsonl(l.away, [l.start(T + 6000, 1), ...(parts ? [] : [limit])]);
+    live.read();
+    if (parts) l.jsonl(l.away, [limit]);
+    live.read();
+    l.jsonl(l.home, [l.end(T + 26_000, 2)]);
+    live.read();
+    assert.deepEqual(
+      (live.db.prepare("SELECT * FROM turn_records WHERE session = ? ORDER BY started_at").all(`claude:${id}`) as any[]).map((r) => [
+        r.started_at - T,
+        r.ended,
+        r.ended_at - T,
+        r.end_timed,
+      ]),
+      [
+        [6000, "usage-limit", 11_000, 1],
+        [20_000, "finished", 26_000, 1],
+      ],
+      `in parts: ${parts}`,
+    );
+    for (const change of ["ended = 'unknown'", "ended_at = ended_at + 1", "late = 0"])
+      assert.throws(() => live.db.exec(`UPDATE turn_records SET ${change} WHERE late = 1`), /An ended turn never changes/, change);
+    live.db.close();
+    l.gone();
+  }
+});
+
+test("a log that was written again is read again, though it isn't shorter: the end it holds now is the turn's, and nothing else is read twice", async () => {
+  const id = "0190cccc-0000-7ccc-8ddd-000000000046";
+  const text = (...lines: object[]) => Buffer.from(lines.map((line) => `${JSON.stringify(line)}\n`).join(""));
+  for (const l of movable(id))
+    for (const how of ["at the same length", "at the same length and time", "longer"]) {
+      const key = `${l.agent.id}:${id}`;
+      const which = `${key}, ${how}`;
+      const ledger = join(root, `again-${l.agent.id}-${how.replaceAll(" ", "-")}.db`);
+      const before = [...l.head, l.start(T + 1000, 1), l.end(T + 5000, 1), l.start(T + 20_000, 2)];
+      const end = l.end(T + 25_000, 2);
+      const first = wiredFor([l.agent], ledger, T, key);
+      first.clock.t = T + 21_000;
+      // What stands after the start is as long as the end that will stand there.
+      l.jsonl(l.home, before);
+      appendFileSync(l.home, `${JSON.stringify({ x: "x".repeat(text(end).length - text({ x: "" }).length) })}\n`);
+      const was = statSync(l.home);
+      first.read();
+      const stored = (db: any) => ["sessions", "events"].map((table) => db.prepare(`SELECT * FROM ${table} ORDER BY 1`).all());
+      const known = stored(first.db);
+      const turns = (db: any) =>
+        rows(db)
+          .filter((r) => r.session === key)
+          .map((r) => [r.started_at - T, r.ended, r.ended_at && r.ended_at - T]);
+      assert.deepEqual(
+        turns(first.db),
+        [
+          [1000, "finished", 5000],
+          [20_000, null, null],
+        ],
+        which,
+      );
+      first.db.close();
+      // The engine is off. The same log is written again, and now it holds the turn's end.
+      writeFileSync(l.home, text(...before, end, ...(how === "longer" ? [l.other(T + 26_000)] : [])));
+      const again = how.endsWith("time") ? was.mtime : new Date(was.mtimeMs + 60_000);
+      utimesSync(l.home, again, again);
+      if (how.startsWith("at")) assert.equal(statSync(l.home).size, was.size, which);
+      const live = wiredFor([l.agent], ledger, T + 10 * MIN, key);
+      for (let n = 0; n < 5; n++) {
+        live.clock.t += 20_000;
+        live.read();
+        await live.reconcile();
+      }
+      assert.deepEqual(
+        turns(live.db),
+        [
+          [1000, "finished", 5000],
+          [20_000, "finished", 25_000],
+        ],
+        which,
+      );
+      assert.equal(readThrough(live.db, key) !== null, true, which);
+      // The engine's own reading is as it was: a log that isn't shorter is read on from where it was.
+      if (how.startsWith("at")) assert.deepEqual(stored(live.db), known, which);
+      // And the session goes on as ever.
+      l.jsonl(l.home, [l.start(T + 11 * MIN, 3), l.end(T + 12 * MIN, 3)]);
+      live.clock.t = T + 13 * MIN;
+      live.read();
+      assert.deepEqual(turns(live.db).slice(2), [[11 * MIN, "finished", 12 * MIN]], which);
+      live.db.close();
+      rmSync(l.home, { force: true });
     }
 });
 

@@ -2144,9 +2144,9 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
       // `read_at`: when the session's log was last read to its true end with every mark recorded. `behind`: the file holds
       // text that nobody has read. `through_at`: what `read_at` was when no file of the session last was behind. The three
       // times are the session's, and the same in all its files that have them. (sessions.file isn't this: messaging reads
-      // it, and it names the log that was opened last.) `last_start`: the mark that began the session's last turn, once the
-      // file is known to have been read up to there: whatever is read of it from then on is from after that. `start_read`:
-      // that mark was read in this file itself, and not in another while this one was read to its end.
+      // it, and it names the log that was opened last.) `last_start`: the mark that began the session's last turn that was
+      // read in this file: whatever is read of it from then on is from after that. `start_read`: the file still holds that
+      // mark. It was written again without it otherwise.
       db.exec(`
         CREATE TABLE turn_records (
           id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -2180,6 +2180,10 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
             AND (NEW.closed_by = 'log' OR (NEW.closed_by = 'evidence' AND OLD.ended = 'interrupted' AND NEW.ended = 'unknown'))
             AND (NEW.session, NEW.started_at, NEW.ended_at, NEW.branch, NEW.commit_sha, NEW.idle_at, NEW.turn_id, NEW.end_unsure, NEW.late)
               IS (OLD.session, OLD.started_at, OLD.ended_at, OLD.branch, OLD.commit_sha, OLD.idle_at, OLD.turn_id, OLD.end_unsure, OLD.late)
+          ) AND NOT (
+            OLD.late = 1 AND OLD.closed_by = 'next-start' AND NEW.ended <> 'interrupted' AND NEW.closed_by IN ('log', 'next-start')
+            AND (NEW.session, NEW.started_at, NEW.branch, NEW.commit_sha, NEW.idle_at, NEW.turn_id, NEW.end_unsure, NEW.late)
+              IS (OLD.session, OLD.started_at, OLD.branch, OLD.commit_sha, OLD.idle_at, OLD.turn_id, OLD.end_unsure, OLD.late)
           )
           BEGIN SELECT RAISE(ABORT, 'An ended turn never changes.'); END;
         CREATE TABLE turn_record_claims (
