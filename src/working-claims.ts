@@ -2127,13 +2127,12 @@ export class WorkClaims {
       const p = this.row<ProposalRow>("SELECT * FROM work_proposals WHERE task = ? AND state = 'pending'", String(id));
       return status === "done" && p && this.team.shown(p) !== null && this.state.task(p.task)?.revision === expectedRevision ? p : null;
     };
+    // An edit can end the task's claim or its offer (cancelled, moved, changed): what that may free is read first.
+    // Set to Done with no proposal waiting, it also frees the tasks that wait for this one. Whether a proposal waits
+    // is asked again after that reading, and only that answer decides: one can be made meanwhile.
+    if (!waiting()) await this.readFreed({ task: id, sessions: status === "done" && typeof id === "string" ? this.team.offeredNext(id) : [] });
     const first = waiting();
-    if (!first) {
-      // An edit can end the task's claim or its offer (cancelled, moved, changed): what that may free is read first.
-      // Set to Done with no proposal waiting, it also frees the tasks that wait for this one.
-      await this.readFreed({ task: id, sessions: status === "done" && typeof id === "string" ? this.team.offeredNext(id) : [] });
-      return this.state.update(raw, expectedRevision);
-    }
+    if (!first) return this.state.update(raw, expectedRevision);
     const input = taskInput(raw);
     const read = this.team.looksFirst(first.id) === null ? NO_FOLDERS : await this.readWhole(first.task);
     const at = this.clock();

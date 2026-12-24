@@ -52,7 +52,9 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   and offers the tasks that waited for it or for its session's room: an engine that stops right after it leaves both.
   The same holds however else a session's claim or offer ends: the agent releases or declines, the owner ends the
   claim, withdraws the offer, names another session or edits the task, a claim lapses or an offer expires at the
-  engine's pass. The reading and the look are made before that transaction, and it offers the session's next task.
+  engine's pass. The reading and the look are made before that transaction, and it offers the session's next task. What changes
+  during that reading is decided on as if it had changed before the call: the owner's edit of a task to Done asks
+  after it whether a proposal waits, so one made meanwhile isn't settled unseen.
   Only an offer whose look failed or took too long is made right after, in a transaction of its own, or by the next
   pass after a stop; so is one freed by an end that another transaction finds due, or by a change of access or of a
   project's setting or registration. While no look can be made the task isn't offered, no earlier look is used instead, and after
