@@ -119,6 +119,19 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
     earlier turn had too. The next start ends that measurement. A turn that begins more than two seconds before
     the last one, by such a clock, is measured as its own. Before, it was taken for a part of the last one's prompt.
 - **Team, milestone 0: the decision record, the record shapes and the setting.** [ADR 0007](docs/adr/0007-team-coordination-loop.md), status Proposed, describes a coordination loop the owner starts with one goal and one approved plan, and the five decisions of 12 December 2026 it changes for a project that has Team on. `src/api-types.ts` gains the shapes of a run, a plan, a wake-up and a turn record. Each project gains a `team` setting (`off`, `ask` or `auto`; migration 38), off by default and changed only by the owner's settings decision, which records the old and new value. `auto` is refused until it is built. Nothing acts on the setting yet, so a project set to `ask` is decided exactly as one left off (`test/team-setting.test.ts`). [What is built so far](docs/team.md).
+- **Team rehearsal: test agents and a harness (M8; nothing changes for the app).** Test agents with small scripts call
+  the real tools through the real relay client, against a real engine in a folder of its own, with no live agent, no
+  provider request and no wall-clock wait. A test can stop the engine or an agent mid-turn and restart it. A baseline
+  with Team off counts 18 owner actions for three dependent tasks. With Team on, one goal and one approval lead to the
+  same three tasks offered, reviewed and completed, one of them sent back and fixed, with every turn started by the
+  engine's own wake-ups. The same run is rehearsed with the engine stopping mid-turn and right after a wake-up, a
+  worker's process ending, both pauses, the turn limit, two sessions waiting on each other, a worker that stays
+  blocked, a replaced leader, two sessions in one folder, sessions that end their turn with work left, and workers
+  that change or delete what the owner always decides. It is also rehearsed with the engine restarted at random
+  points, from fixed seeds. It prints a short account of the run. `npm run team:demo` fills a folder of its own with
+  the same steps, never Agent Connector's data folder. The engine's parts are now put together in `src/compose.ts`,
+  which `src/main.ts` and the rehearsal both call, and a process that starts several servers keeps one exit hook
+  instead of one each. See [docs/team-rehearsal.md](docs/team-rehearsal.md).
 - **Everyday Grok Build setup.** `experiments/grok-acp/grok-setup.mjs` prepares Grok Build sessions for the owner's own Windows account: a sign-in folder and workspace apart from the ordinary Grok CLI's, the private sign-in, the model list, and a review in which the owner types a decision for each session type. It selects no release, trusts nothing and changes no billing setting. Each operation is recorded with the offline check it rests on and the words "Live run not checked in this review"; the supervised exchange is cited as history only. Offline checks now press Stop during a coding turn, at a waiting edit and at a waiting peer reply. `test/grok-setup.test.ts` rehearses it with an invented sign-in. The client is named once by its full path, which is the path checked, measured and started; a start that fails still clears the command's temporary folder. A rehearsal keeps its own unfinished-import marker and cannot remove the owner's. See [after the first exchange](experiments/grok-acp/after-first-exchange.md#everyday-setup-on-the-owners-account).
 - A review helper for the first supervised Grok trial, `experiments/grok-acp/review-trial.mjs`, and the
   trial folder's start script as a template. The helper shows the sign-in's account without any token,
