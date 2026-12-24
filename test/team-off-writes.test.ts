@@ -59,7 +59,14 @@ test("with Team switched off after a run, no ordinary act writes a Team table: m
       await reached;
       flying.push({ answer, sent });
     }
-    assert.deepEqual([rows("team_blockers_facts WHERE kind = 'answer' AND state = 'stands'"), rows("team_blockers_facts WHERE follow = 1")], [5, 4]);
+    assert.deepEqual(
+      [
+        rows("team_blockers_facts WHERE kind = 'answer' AND state = 'stands'"),
+        rows("team_blockers_facts WHERE state = 'sent'"),
+        rows("team_blockers_facts WHERE follow = 1"),
+      ],
+      [2, 3, 4],
+    );
 
     s.workClaims.setSettings(s.project, { mode: "ask", team: "off" });
     // The engine's own closing pass, once.

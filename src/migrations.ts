@@ -3032,7 +3032,7 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
           kind TEXT NOT NULL CHECK (kind IN ('told', 'answer', 'act', 'escalated')),
           how TEXT, -- as above
           ref TEXT NOT NULL, -- the wake-up, the read, the message, the reply or the event that it is
-          state TEXT NOT NULL DEFAULT 'stands' CHECK (state IN ('stands', 'failed')),
+          state TEXT NOT NULL DEFAULT 'stands' CHECK (state IN ('stands', 'failed', 'sent')), -- 'sent': the owner's reply on its way, which counts for nothing yet
           follow INTEGER NOT NULL DEFAULT 0 CHECK (follow IN (0, 1)), -- a reply whose channel can still say that it was refused
           at INTEGER NOT NULL,
           CHECK ((blocker IS NULL) = (kind = 'escalated')),
