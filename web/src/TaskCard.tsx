@@ -5,6 +5,7 @@ import { ProposalReviews } from "./BoardReviews.tsx";
 import { ON_TEAM_PAGE } from "./confirmation.ts";
 import { readableNotes, reportTarget } from "./report-view.ts";
 import { ReportView } from "./ReportView.tsx";
+import { foundByRun } from "./team-view.ts";
 
 export function TaskCard({
   task,
@@ -20,6 +21,7 @@ export function TaskCard({
 }) {
   const { claim, proposal } = task;
   const notes = readableNotes(task.notes);
+  const left = proposal?.runFound && foundByRun(proposal.runFound);
   return (
     <article className="board-card">
       <div className="board-card-head">
@@ -102,6 +104,31 @@ export function TaskCard({
               {proposal.onTeamPage && (
                 <div className="board-meta" role="note">
                   {ON_TEAM_PAGE}
+                </div>
+              )}
+              {left && (
+                <div className="board-meta" role="note">
+                  {left.why}
+                  <ul className="board-reported">
+                    {left.found.map(({ line, files }) => (
+                      <li key={JSON.stringify([line, files?.names])}>
+                        {line}
+                        {files && (
+                          <details>
+                            <summary>{files.label}</summary>
+                            <ul>
+                              {files.names.map((name) => (
+                                <li key={name}>
+                                  <code>{name}</code>
+                                </li>
+                              ))}
+                            </ul>
+                            {files.rest}
+                          </details>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
                 </div>
               )}
               <div className="board-actions">

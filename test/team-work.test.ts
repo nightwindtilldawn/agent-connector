@@ -9,6 +9,7 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, wr
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
+import { isDeepStrictEqual } from "node:util";
 import { type NeedsOwnerReason, PLAN_SCHEMA, type PlanProposal, type PlanTask, type TeamFinding, type TeamTaskView } from "../src/api-types.ts";
 import { type Db, openDb, tidyLedger } from "../src/db.ts";
 import { AgentAccess } from "../src/messaging/access.ts";
@@ -1816,13 +1817,55 @@ test("a proposal with no room for its evidence is looked at like any other, thou
   s.db.close();
 });
 
-test("while what a proposal changed can't be told yet, the owner is told so and nothing is confirmed; after as long as a review may stay open they decide with that finding", async () => {
-  const waits: Record<string, { wait: string; why: string; begins: (s: ReturnType<typeof setup>) => () => void }> = {
-    "a log that isn't read to its end": {
-      wait: "history",
-      why: "log-unread",
-      begins: (s) => (s.unread.add(W1), () => void s.unread.delete(W1)),
+test("a log that can't be read or a folder that can't be looked at doesn't keep the owner waiting: their own press finds it, and the next one confirms with it shown", async () => {
+  const cant: Record<string, { why: string; session: string | null; begins: (s: ReturnType<typeof setup>, claim: string) => unknown }> = {
+    "a log that isn't read to its end": { why: "log-unread", session: W1, begins: (s) => s.unread.add(W1) },
+    "a log whose reading fails": { why: "log-unread", session: W1, begins: (s) => s.broken.add(W1) },
+    // Nothing looks at folders here, so one that the task has is never looked at.
+    "a folder that isn't looked at": {
+      why: "folder-unread",
+      session: null,
+      begins: (s, claim) => s.db.prepare("INSERT INTO team_hold_folders(hold, folder) VALUES (?, 'C:\\work\\elsewhere')").run(claim),
     },
+  };
+  for (const [what, { why, session, begins }] of Object.entries(cant))
+    for (const open of [false, true]) {
+      const at = `${what}${open ? ", with its worker in a turn" : ""}`;
+      const s = setup();
+      const { run, ids } = await s.begin([task("a"), task("z")]);
+      const claim = await s.accept(W1, ids.a);
+      s.turn(W1, s.clock(), s.clock(), ["src/importer.ts"]);
+      begins(s, claim);
+      const turn = open ? s.turn(W1, s.clock(), null) : null;
+      const proposal = await s.propose(W1, ids.a, claim, [], false);
+      s.claims.sweep();
+      await s.claims.teamSettled();
+      const view = () => s.view(run, ids.a);
+      assert.deepEqual(s.marks(ids.a), [], `${at}: the engine's own pass keeps its time`);
+      if (turn !== null) {
+        // It may still be changing files: that is waited for, whatever else can't be read.
+        assert.deepEqual([view().proposal!.confirmNeeds, view().can.includes("confirm")], ["changes-unread", false], at);
+        assert.deepEqual(
+          await s.claims.confirmProposal(proposal, view().proposal!.shown),
+          { state: "pending", reason: "changes-unread", waits: "turn-open" },
+          at,
+        );
+        assert.deepEqual(s.marks(ids.a), [], at);
+        s.close(turn, s.clock(), ["src/a.ts"]);
+        s.claims.turnsChanged();
+        await s.claims.teamSettled();
+      }
+      assert.deepEqual([view().proposal!.confirmNeeds, view().can.includes("confirm")], [null, true], at);
+      assert.deepEqual(await s.claims.confirmProposal(proposal, view().proposal!.shown), { state: "pending", reason: "changed-since-shown" }, at);
+      assert.deepEqual([s.marks(ids.a), view().found.map((f) => [f.why, f.session])], [["unassessed"], [[why, session]]], at);
+      assert.equal((await s.claims.confirmProposal(proposal)).reason, "team-findings", at);
+      assert.equal((await s.claims.confirmProposal(proposal, view().proposal!.shown)).state, "confirmed", `${at}: the next press`);
+      s.db.close();
+    }
+});
+
+test("while a turn that may still change files is open or being measured, the owner is told whose it is and nothing is confirmed; after as long as a review may stay open they decide with that finding", async () => {
+  const waits: Record<string, { wait: string; why: string; begins: (s: ReturnType<typeof setup>) => () => void }> = {
     "a turn still open": {
       wait: "turn-open",
       why: "not-measured",
@@ -1859,7 +1902,9 @@ test("while what a proposal changed can't be told yet, the owner is told so and 
       const proposal = await s.propose(W1, ids.a, claim, [], false);
       const view = () => s.view(run, ids.a);
       assert.deepEqual([view().proposal!.confirmNeeds, view().can.includes("confirm"), view().can.includes("decline")], ["changes-unread", false, true], at);
-      assert.equal(s.claims.board().tasks.find((t) => t.id === ids.a)!.proposal!.confirmationNeeds, "changes-unread", at);
+      const onBoard = s.claims.board().tasks.find((t) => t.id === ids.a)!.proposal!;
+      const openTurn = { session: W1, ended: wait === "changes-pending" };
+      assert.deepEqual([onBoard.confirmationNeeds, onBoard.openTurn, view().proposal!.openTurn], ["changes-unread", openTurn, openTurn], at);
       for (const shown of [undefined, view().proposal!.shown])
         assert.deepEqual(await s.claims.confirmProposal(proposal, shown), { state: "pending", reason: "changes-unread", waits: wait }, at);
       assert.deepEqual(s.marks(ids.a), [], at);
@@ -3771,7 +3816,15 @@ const ownerActs = (s: ReturnType<typeof setup>, run: string, v: TeamTaskView): R
     s.claims.applyScope(s.claims.previewScope({ project: s.P, scope: part, ...request } as Parameters<typeof s.claims.previewScope>[0]).token);
   return {
     "approve-task": () => s.runs.approveTask(v.task, s.ws.task(v.task)!.revision),
-    confirm: async () => assert.equal((await s.claims.confirmProposal(v.proposal!.id, v.proposal!.shown)).state, "confirmed"),
+    /** One press, or two where the first finds a log or a folder that can't be read: then that is new in what it shows. */
+    confirm: async () => {
+      const first = await s.claims.confirmProposal(v.proposal!.id, v.proposal!.shown);
+      if (first.reason !== "changed-since-shown") return assert.equal(first.state, "confirmed");
+      const now = s.view(run, v.task);
+      const added = now.found.filter((f) => !v.found.some((x) => isDeepStrictEqual(x, f))).map((f) => f.why);
+      assert.ok(added.length > 0 && added.every((why) => ["log-unread", "folder-unread"].includes(why)), `the first press found ${added.join()}`);
+      assert.equal((await s.claims.confirmProposal(v.proposal!.id, now.proposal!.shown)).state, "confirmed");
+    },
     decline: () => assert.equal(s.claims.decideProposal(v.proposal!.id, false).state, "declined"),
     "end-claim": () => s.claims.revokeClaim(v.claim!.id),
     "name-worker": () => s.runs.setAgent(v.task, v.reservedFor === W1 ? OUT : W1),

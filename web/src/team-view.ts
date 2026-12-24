@@ -4,6 +4,7 @@ import type {
   NeedsOwnerReason,
   PlanProposal,
   ProjectWorkSettings,
+  ProposalView,
   TeamFinding,
   TeamPlan,
   TeamPlanState,
@@ -665,25 +666,29 @@ export function adriftAs(data: RunData, task: TeamTask): string | null {
   return `${part} can't be verified now, ${nobody} If the workstream is archived, restore it. If the project's folder can't be read, put that right.`;
 }
 
-const ruleCannot = (why: string | null): string =>
-  RULE_CANNOT[why ?? ""] ?? "A review approved it, but it can't complete it as things stand. Confirm it, or decline it.";
-/** Why the reviewer a task names can't take its review, by the engine's code for it, with what settles it. */
-function reviewerCannot(data: RunData, task: TeamTask, why: string | null): string {
+/** `confirm`: whether this project's settings let the owner confirm it as it is. Not said where they don't. */
+const ruleCannot = (why: string | null, confirm: boolean): string => {
+  const said = RULE_CANNOT[why ?? ""] ?? "A review approved it, but it can't complete it as things stand. Confirm it, or decline it.";
+  return confirm ? said : said.replace(/Confirm it, or (\w)/, (_, next: string) => next.toUpperCase());
+};
+/** Why the reviewer a task names can't take its review, by the engine's code for it, with what settles it: also to `confirm` it, where they can. */
+function reviewerCannot(data: RunData, task: TeamTask, why: string | null, confirm: boolean): string {
+  const or = confirm ? ", or confirm it yourself." : ".";
+  const nameOr = `${confirm ? "" : "or "}name another reviewer${or}`;
   const who = sessionName(data, task.reviewer);
-  if (why === "access-revoked")
-    return `${who}'s access to Agent Connector is revoked, so it can't take this review. Restore its access, name another reviewer, or confirm it yourself.`;
+  if (why === "access-revoked") return `${who}'s access to Agent Connector is revoked, so it can't take this review. Restore its access, ${nameOr}`;
   if (why === "not-separate")
-    return `${who} held this task, or isn't separate enough from a session that did, so it can't take this review. Name another reviewer, or confirm it yourself.`;
+    return `${who} held this task, or isn't separate enough from a session that did, so it can't take this review. Name another reviewer${or}`;
   if (why === "separation-unknown")
-    return `How ${who} relates to a session that held this task can't be told now, so it can't take this review yet. Name another reviewer, or confirm it yourself.`;
+    return `How ${who} relates to a session that held this task can't be told now, so it can't take this review yet. Name another reviewer${or}`;
   if (why === "scope-unavailable")
     return `This task's part of the project can't be verified now, so ${who} can't take this review. Make the project's folder and workstream available again.`;
-  if (why === "no-tool") return `${who} isn't given the tool to review with, so it can't take this review. Name another reviewer, or confirm it yourself.`;
-  if (why !== "needs-role") return `${who} can't take this review now. Name another reviewer, or confirm it yourself.`;
+  if (why === "no-tool") return `${who} isn't given the tool to review with, so it can't take this review. Name another reviewer${or}`;
+  if (why !== "needs-role") return `${who} can't take this review now. Name another reviewer${or}`;
   const give = sessionOf(data, task.reviewer)?.open === false ? "Open its session to give it" : "Give it";
   return task.part === null
-    ? `${who} hasn't the role to review here, so it can't take this review. ${give} that role, name another reviewer, or confirm it yourself.`
-    : `${who} hasn't the role to review in ${partName(data, task.part)}, so it can't take this review: a role for the whole project doesn't reach this task. ${give} that role there, name another reviewer, or confirm it yourself.`;
+    ? `${who} hasn't the role to review here, so it can't take this review. ${give} that role, ${nameOr}`
+    : `${who} hasn't the role to review in ${partName(data, task.part)}, so it can't take this review: a role for the whole project doesn't reach this task. ${give} that role there, ${nameOr}`;
 }
 /** Listed for something this page says elsewhere: a mark, proposed work that is the owner's to decide, or an edit. */
 const SAID_ELSEWHERE = new Set([
@@ -791,8 +796,8 @@ export function whyYours(data: RunData, task: TeamTask): string[] {
   const why: Record<string, () => string> = {
     "advisory-review": () =>
       `${LISTED["advisory-review"].says} ${confirm ? "Confirm it yourself, or name another reviewer." : "Name a reviewer whose verdict counts here."}`,
-    "rule-cannot-complete": () => ruleCannot(last),
-    "reviewer-cannot-review": () => reviewerCannot(data, task, last),
+    "rule-cannot-complete": () => ruleCannot(last, confirm),
+    "reviewer-cannot-review": () => reviewerCannot(data, task, last, confirm),
     "no-reviewer": () => `Nobody is named to review it. ${confirm ? "Confirm it yourself, or name a reviewer." : "Name a reviewer."}`,
     "completion-waiting": () =>
       `A review approved it, and it has waited long to complete by itself: ${COMPLETES[last ?? ""]?.not ?? "what it waits for hasn't come"}. ${
@@ -810,7 +815,8 @@ export function confirmWaits(data: RunData & Pick<TeamPageData, "tasks">, task: 
   const work = workOf(data, task);
   if (work?.proposal?.state !== "pending" || work.can.includes("confirm")) return null;
   if (work.listed?.reason === "rule-cannot-complete" && work.listed.last === "evidence-full") return null;
-  if (work.proposal.confirmNeeds) return `Confirming needs ${confirmationNeed(work.proposal.confirmNeeds)}. You can still decline.`;
+  if (work.proposal.confirmNeeds)
+    return `Confirming needs ${confirmationNeed(work.proposal.confirmNeeds, work.proposal.openTurn, (s) => sessionName(data, s))}. You can still decline.`;
   const before = data.tasks.filter((t) => task.dependencies.includes(t.id) && t.column !== "done");
   if (before.length) return `It can't be confirmed before ${list(before.map((t) => `“${t.title}”`))} is done. You can still decline.`;
   // Nothing else keeps it that has no card of its own, so it is one of those this page has no title for.
@@ -1026,6 +1032,33 @@ const FOUND_WHY: Record<TeamFinding["why"], (who: string, files: string) => stri
   "changes-twice": (who) => `${who} asked for changes the second time.`,
 };
 
+/** One thing found, with its files. `others`: it is about a session that isn't the one whose work this is. */
+function foundLine(f: TeamFinding, name: (session: string) => string, others = false): FoundLine {
+  const files = distinct(f.files);
+  // With no session, no one turn covers the change: it is somebody's who works in the same folder.
+  const who = f.session !== null ? name(f.session) : f.why === "files" ? "Someone working in this task's folder" : "A session";
+  // Right before a turn isn't in it: nobody can say that the turn did it.
+  const said =
+    f.around && f.why === "files"
+      ? `Around a turn of ${who}, someone ${changed(files)}. Whether that turn did it isn't known.`
+      : ((FOUND_WHY as Partial<typeof FOUND_WHY>)[f.why]?.(who, changed(files, f.more)) ?? `Something about ${who}'s work needs you.`);
+  return { line: others ? `${said} It had this task before, or was offered it.` : said, files: allOf(files, f.more) };
+}
+
+/** What the board says beside the confirmation of a task whose run has ended with a mark the owner never settled: why, and each thing found. */
+export function foundByRun({ needsOwner, found }: NonNullable<ProposalView["runFound"]>): { why: string; found: FoundLine[] } {
+  const words: typeof KEEPS = {
+    ...KEEPS,
+    disagreement: "two reviews in a row asked for changes",
+    "late-change": "something was found after it had been completed",
+  };
+  const why = needsOwner.flatMap((r) => words[r] ?? []);
+  return {
+    why: `Its run has ended. Before that it left this to you${why.length ? `, because ${list(why)}` : ""}. Look at that before you confirm it.`,
+    found: found.map((f) => foundLine(f, (session) => session)),
+  };
+}
+
 /**
  * What the engine found about a task that needs the owner, or recorded after its completion: one line for each. No file
  * it names is left out without a word: a long list is folded away, with how many there are (docs/team.md).
@@ -1033,17 +1066,9 @@ const FOUND_WHY: Record<TeamFinding["why"], (who: string, files: string) => stri
 export function foundOn(data: TeamPageData, task: TeamTask): FoundLine[] {
   const work = workOf(data, task);
   const out = (work?.found ?? []).map((f): FoundLine => {
-    const files = distinct(f.files);
-    // With no session, no one turn covers the change: it is somebody's who works in the same folder.
-    const who = f.session !== null ? sessionName(data, f.session) : f.why === "files" ? "Someone working in this task's folder" : "A session";
-    // Right before a turn isn't in it: nobody can say that the turn did it.
-    const said =
-      f.around && f.why === "files"
-        ? `Around a turn of ${who}, someone ${changed(files)}. Whether that turn did it isn't known.`
-        : ((FOUND_WHY as Partial<typeof FOUND_WHY>)[f.why]?.(who, changed(files, f.more)) ?? `Something about ${who}'s work needs you.`);
     // The work is somebody else's: this session had the task before, or was offered it and never took it.
     const others = f.why !== "changes-twice" && f.session !== null && f.session !== work?.proposal?.by && f.session !== work?.claim?.session;
-    return { line: others ? `${said} It had this task before, or was offered it.` : said, files: allOf(files, f.more) };
+    return foundLine(f, (session) => sessionName(data, session), others);
   });
   if (work?.needsOwner.includes("late-change"))
     for (const l of work.late ?? []) {

@@ -144,7 +144,7 @@ export function ProposalReviews({ task, proposal }: { task: BoardTask; proposal:
       )}
       {proposal.confirmationNeeds && (
         <div className="board-meta" role="note">
-          Confirming needs {confirmationNeed(proposal.confirmationNeeds)}.
+          Confirming needs {confirmationNeed(proposal.confirmationNeeds, proposal.openTurn)}.
         </div>
       )}
       {earlier.length > 0 && (

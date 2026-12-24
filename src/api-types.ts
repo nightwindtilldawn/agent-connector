@@ -1206,10 +1206,17 @@ export interface ProposalView {
   /**
    * What the owner's confirmation would need now that it doesn't have, under the project's acceptance policy: null
    * when nothing (always under `owner`), else `needs-report`, `needs-approving-review`, `reviewer-revoked`,
-   * `separation` or `separation-unknown`; and for a run's task under either policy `changes-unread` while what its
-   * sessions changed is still being looked at. Declining needs nothing, and the owner can still set the task done directly.
+   * `separation` or `separation-unknown`; and for a run's task under either policy `changes-unread` while
+   * one of its sessions may still be changing files (`openTurn`). Declining needs nothing, and the owner can still set the task done directly.
    */
   confirmationNeeds: string | null;
+  /** With `changes-unread`: whose turn is waited for, and whether it `ended` and what it changed is being measured. */
+  openTurn?: { session: string; ended: boolean };
+  /**
+   * What the task's run had marked it for and found about it, where that run has ended and the owner never settled it.
+   * It keeps nobody from confirming the proposal: it is shown beside that.
+   */
+  runFound?: { needsOwner: NeedsOwnerReason[]; found: TeamFinding[] };
   /**
    * Set where the task's run found something about it that the owner has to see to confirm it, which this view doesn't
    * have: it is confirmed on the Team page, which shows it.
@@ -1811,12 +1818,21 @@ export interface TeamTaskView {
   /**
    * The pending proposal, or else the latest. `by`: the session that made it, which may not be the one that holds the
    * task now. `confirmNeeds`: what the owner's own confirmation still needs, or null (`evidence-full`: the task has no
-   * room for the proposal's evidence, so it can only be declined; `changes-unread`: what its sessions changed is still
-   * being looked at). `shown` names what they confirm it
+   * room for the proposal's evidence, so it can only be declined; `changes-unread`: one of its sessions
+   * may still be changing files, or what its last turn changed is being measured, `openTurn` says whose). `shown` names what they confirm it
    * by: the proposal, everything the task is marked with (`mark`), and the verdicts on it. The confirmation sends it
    * back, and isn't applied once any of that has changed.
    */
-  proposal: { id: string; by: string; state: string; revision: number; at: number; confirmNeeds: string | null; shown: string } | null;
+  proposal: {
+    id: string;
+    by: string;
+    state: string;
+    revision: number;
+    at: number;
+    confirmNeeds: string | null;
+    openTurn?: { session: string; ended: boolean };
+    shown: string;
+  } | null;
   /**
    * Each acceptance criterion with what the worker reported for it and what reviewers found. Both are empty when the
    * latest proposal was made for other criteria: a report says nothing about a revision it wasn't written for.
