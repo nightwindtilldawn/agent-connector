@@ -510,7 +510,7 @@ A named reviewer that can't take a proposal isn't woken for it. Naming another r
 | `separation-unknown` | How it relates to a session that held the task can't be told now | Clears by itself once that can be told |
 | `scope-unavailable` | The task's part of the project can't be verified now | Make the project's folder and workstream available again |
 
-The engine asks the checks `review_task` itself makes, so the two can't differ. Once the reviewer can review, the task leaves the list and `teamStands` says its `review-ready` cause holds.
+The engine asks the checks `review_task` itself makes, so the two can't differ. Once the reviewer can review, the task leaves the list, and the next pass raises its `review-ready` cause.
 
 An open run always has something an agent can do, something here for the owner, or a wait that needs nobody, which `waits` states:
 
@@ -570,9 +570,13 @@ The history names the engine as the decider, with the reason `team-rule`. The bo
 
 **Whoever made the change.** While a task is offered or held, every sensitive change or deletion in its folder goes to the owner, whoever made it, unless it was made in a turn already assessed for another task of the run. That covers turns of the reviewer, the leader and sessions outside the run, a turn whose log tells no time, a script that goes on after its turn, and the owner's own edits. An ordinary change outside those turns asks nothing.
 
-Its folder is each folder a session worked in while it was offered or held the task (`team_hold_folders`, migration 43). A folder inside another of the same claim is seen through that one, unless it is a repository of its own. Each look at a folder is compared with the one before it, and what no turn accounts for is stored with the task (`team_task_strays`). The first look is made right before the offer. The last is the first one begun after the claim or the offer ended. For the claim that completed the task, that is the look right after the completion.
+Its folder is the whole checkout around each folder a session worked in while it was offered or held the task (`team_hold_folders`, migration 43). A session started in `project/web` can change `../billing` as easily as its own folder, so the look is at the root of the repository's checkout. A linked worktree is a checkout of its own. Where there is no repository, the look is at the project's folder, and where the project is a registered folder inside a repository, it is at that folder alone: the rest is another project's.
 
-A finding names the session when one turn alone covers the change. Where a turn began within 10 seconds of the look before, with no other turn in the folder, what changed in between names its session too, with `around`: it is said to be around that session's turn, never that the session changed it. Otherwise `session` is null: someone working in this folder.
+**Every path is judged from the repository's root**, wherever the session stood and whoever measured the change, and it is shown that way. `ledger.ts` changed by a session in `project/billing` is `billing/ledger.ts`, which needs the owner. Without a repository the path starts at the project's folder. Inside a registered folder it still starts at the repository's root, so in a project registered at `repo/billing` every change needs the owner. The folder each turn ran in is stored with the turn's check (`team_turn_checks.place`).
+
+Each look at a checkout is compared with the one before it, and what no turn accounts for is stored with the task (`team_task_strays`). The first look is made right before the offer, whatever made the task Ready: the one it waited for was confirmed, by the owner or the rule, the owner took a dependency out, approved the task as it stands or named another session, or its session has room again. An offer whose session's folder wasn't looked at right before is held back until it was, and then made at once. The last is the first one begun after the claim or the offer ended. For the claim that completed the task, that is the look right after the completion.
+
+A finding names the session when one turn alone covers the change. Another session at work anywhere in the same checkout means that none does, unless the turn's own tool calls named the file. Where a turn began within 10 seconds of the look before, with no other turn in the checkout, what changed in between names its session too, with `around`: it is said to be around that session's turn, never that the session changed it. Otherwise `session` is null: someone working in this checkout.
 
 **Which turns lie in that time.** A turn does if its times say so, or if the order it was recorded in does (`team_hold_turns`, migration 43). Storage marks where each claim and offer begins and ends among the turn records, so a clock set back leaves out no turn that has a record. It also notes, in `team_hold_gaps`:
 - each turn record removed that lay in such a time, whatever removed it;
@@ -588,14 +592,14 @@ A turn is compared from the latest look finished before its own start mark to th
 
 **After a restart.** The last look at each folder is in the ledger (`team_folder_looks`), for the 100 folders looked at last. It names a state in the snapshot store, and holds the size and time of each file in the next paragraph and the length of each log of the folder's sessions. The next engine compares clocks with nothing: a turn began after that look if its log had been read past that length when the engine started, because all it reads there was then written later. A log it hadn't read that far shows no order, and the turn is `no-baseline`. A turn the engine stopped in can't be measured, and is `not-measured`, once.
 
-**Files the snapshots leave out.** They take in nothing the project's `.gitignore` names, no secrets (`.env*`, key files) and no logs, archives, databases or other large files. Each look therefore also lists every such file whose path is on the owner's list, by its size and modified time alone. It looks through at most 100,000 entries, for at most 10 seconds, and follows no link. A folder that is larger, slower or unreadable gives no look.
+**Files the snapshots leave out.** They take in nothing the project's `.gitignore` names, no secrets (`.env*`, key files) and no logs, archives, databases or other large files. Each look therefore also lists every such file whose path is on the owner's list, by its size and modified time alone. It looks through at most 100,000 entries, for at most 10 seconds, and follows no link. A checkout that is larger, slower or unreadable gives no look, also for a session in a small folder of it.
 
 Still not watched:
 - anything in dependency folders, build output and caches (`node_modules`, `vendor/bundle`, `.venv`, `dist`, `build`, `out`, `target`, `coverage` and the others in `SKIPPED_FOLDERS`), and in `.git`;
 - a change to, or the deletion of, an ignored or left-out file whose path isn't on the list, such as a log or a database;
 - ordinary files in a repository nested in the folder;
 - a file changed and changed back within one turn, or changed with its size and modified time kept;
-- files outside the session's folder.
+- files outside the checkout the session works in: in another worktree of the repository, in a project registered around it, or anywhere else on the computer.
 
 **With Team off** in a project none of this runs there: nothing is looked at, nothing is stored, and a message waits for nothing new. Everything written about a folder reads the setting in the transaction that writes, so a look under way when Team is turned off leaves nothing. A folder whose project can't be told at that moment, such as a worktree whose `.git` file is gone, is taken for the project it was last seen in.
 
@@ -624,7 +628,7 @@ Clearing sends back `mark`, which names what the page showed. Each mark has its 
 
 ### What wake-ups read
 
-The engine raises a cause in the transaction that made it (`TeamCauses.arise`): `task-offered`, `review-ready` and `changes-requested` for the named session; `plan-requested`, `plan-decided`, `task-blocked`, `task-done` and `task-stalled` for the leader. `teamStands` says whether one still holds. Nothing listens until wake-ups are built.
+The engine raises a cause in the transaction that made it (`TeamCauses.arise`): `task-offered`, `review-ready` and `changes-requested` for the named session; `plan-requested`, `plan-decided`, `task-blocked`, `task-done` and `task-stalled` for the leader. Something can keep one back at that moment: a reviewer without its role yet, or a mark the owner clears later. So each housekeeping pass also raises what stands on a held task by then: a proposal its reviewer can take, changes asked of its worker, a claim reported blocked. Each is raised once for each assignment (`team_raised`, migration 43). `teamStands` says whether one still holds. Nothing listens until wake-ups are built.
 
 ### What the page reads and does
 

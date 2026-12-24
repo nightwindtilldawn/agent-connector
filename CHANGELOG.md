@@ -32,8 +32,10 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   (`src/team-baselines.ts`), so a file deleted before a turn was noticed is found, and so is a change to a
   secret the snapshots leave out, by its size and time alone. A turn with no such look before it is the
   owner's to decide. While a task is offered or held, every such change in its folder goes to the owner, whoever
-  made it, unless a turn assessed for another of the run's tasks did, and the last look at each folder is kept, so a
-  restart costs the owner nothing. Whatever keeps a run open is in the owner's list with what settles it, such as a
+  made it, unless a turn assessed for another of the run's tasks did. Its folder is the whole checkout its sessions
+  work in, wherever in it they started, and each path is judged from the repository's root. The last look at each folder is kept, so a
+  restart costs the owner nothing. A folder is also looked at right before a task is offered there, whatever made the
+  task ready, so earlier changes don't count against it. Whatever keeps a run open is in the owner's list with what settles it, such as a
   named reviewer that `review_task` would refuse, which is no longer woken for that task, a part of the project that
   was suspended, or a log or a session that can't be read for too long. The board, the activity list and `list_tasks` say when the project's rule completed a task, not the
   owner. Clearing a mark and offering a task again name what the page showed, so a repeated or late request

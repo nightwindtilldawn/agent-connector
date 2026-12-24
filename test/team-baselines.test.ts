@@ -937,6 +937,29 @@ test("tidying the store leaves the states that are still compared with, and drop
   await assert.rejects(later.changed(project, first, second));
 });
 
+test("the store of a checkout looked at only for sessions further in is tidied too, but not while a turn is measured there", async (t) => {
+  quickStore(t, () => {});
+  const tidied: string[] = [];
+  t.mock.method(WorkspaceSnapshots.prototype, "tidy", (cwd: string) => void tidied.push(cwd));
+  const s = await setup(folder(t, "ac-team-tidy-inner-"), { files: { "web/page.ts": "one\n" }, where: { [WORKER]: "web" } });
+  const turn = async () => {
+    s.log(WORKER, "start");
+    await s.poll();
+    s.log(WORKER, "end");
+    await s.poll();
+  };
+  const [root, inner] = [s.project, join(s.project, "web")];
+  s.log(OTHER, "start");
+  await turn();
+  assert.deepEqual(tidied.splice(0), [inner], "another session's turn is measured at the root");
+  s.log(OTHER, "end");
+  await s.poll();
+  assert.deepEqual(tidied.splice(0), [root], "by that turn's own measurement");
+  await turn();
+  assert.deepEqual(tidied.splice(0).sort(), [root, inner].sort());
+  await s.stop();
+});
+
 test("a message handed over to a session, an agent's or the owner's, is preceded by a look, so the turn it starts needs no owner", async (t) => {
   const s = await setup(folder(t, "ac-team-handoff-"));
   const agent = s.parts.integrations.get("test")!;
@@ -1169,6 +1192,31 @@ test("a session that works in a folder of its project: each path is judged from 
       await s.stop();
     }
   }
+});
+
+test("a turn with no look before it has its own measured files judged from the repository's root all the same", async (t) => {
+  const blind = t.mock.method(WorkspaceSnapshots.prototype, "snapshot", async () => {
+    throw new Error("not now");
+  });
+  const s = await setup(folder(t, "ac-team-inner-blind-"), {
+    files: { "billing/ledger.ts": "one\n" },
+    repository: "project",
+    where: { [WORKER]: "billing" },
+  });
+  blind.mock.restore();
+  s.log(WORKER, "start");
+  await s.poll();
+  const claim = await s.claim();
+  s.write("billing/ledger.ts", "two\n");
+  s.log(WORKER, "end");
+  await s.poll();
+  assert.equal(await s.finish(claim), "open");
+  const named = () => found(s).filter(([reason]) => reason === "sensitive-change");
+  assert.deepEqual(named(), [["sensitive-change", "files", "M billing/ledger.ts billing"]]);
+  s.parts.workClaims.clearMark(s.view().task, s.view().mark, "unassessed");
+  await s.settled();
+  assert.deepEqual([s.view().needsOwner, s.parts.workingState.task(s.view().task)!.status], [["sensitive-change"], "open"]);
+  await s.stop();
 });
 
 test("a sensitive change while two sessions work in different folders of one checkout is named as nobody's", async (t) => {
