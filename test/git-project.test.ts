@@ -230,9 +230,8 @@ test("what the .git file, commondir and gitdir can hold: the true project, or th
         const said = `${l.name}: ${file} ${what}`;
         assert.equal(projects.projectNow(l.folder), expected, said);
         if (what.startsWith("naming ")) return;
-        // With one file damaged, the project it is truly in still has a say; one it was never in doesn't. A checkout that
-        // is a project by itself is gone with its .git file.
-        assert.equal(may(l.folder, l.project), !(what === "missing" && file === dot && !common), said);
+        // With one file damaged or gone, the project it is truly in still has a say; one it was never in doesn't.
+        assert.equal(may(l.folder, l.project), true, said);
         for (const other of [at.source!, at.bare!, at.separateGit!].filter((o) => o !== l.project))
           assert.equal(may(l.folder, other), false, `${said}: ${other}`);
       });
@@ -311,7 +310,7 @@ test("cut off anywhere, with or without a newline after the cut, each file gives
     }
 });
 
-test("a repository missing what git needs still has its checkout and its worktrees; one that is gone has none", real, () => {
+test("a repository whose .git is gone, or missing what git needs, still has its checkout and its worktrees; one whose folder is gone has none", real, () => {
   const { projects, plain, layouts: all, around, at } = layouts();
   const linked = all.filter((l) => l.project === plain.project);
   const strangers = [at.separate!, at.innerSeparate!, at.innerRepo!, join(at.repo!, "inner-linked"), folder("around", "ordinary"), at.bare!];
@@ -325,7 +324,7 @@ test("a repository missing what git needs still has its checkout and its worktre
       // Without a .git at all the checkout is part of the folder around it, as for the rest of the app.
       assert.equal(projects.projectNow(inside), part ? undefined : around, part);
       for (const l of linked) assert.equal(projects.projectNow(l.folder), undefined, `${l.name} ${part}`);
-      for (const f of its) assert.equal(may(f, plain.project), part !== "", `${part}: ${f}`);
+      for (const f of its) assert.equal(may(f, plain.project), true, `${part}: ${f}`);
       for (const f of strangers) assert.equal(may(f, plain.project), false, `${part}: ${f}`);
     } finally {
       renameSync(away, here);
@@ -354,7 +353,6 @@ test("a registered folder is a project only while it is registered: unregistered
     const says = () =>
       [inner, join(inner, "src")].map((f) => [projects.projectNow(f), may(f, inner), projects.whereNow(f).claimedBy(inner, true), may(f, project)]);
     const without = [project, false, false, true];
-    assert.deepEqual(says(), [without, without]);
     assert.ok(projects.register(inner).ok);
     assert.deepEqual(says(), [
       [inner, true, true, false],
@@ -362,6 +360,29 @@ test("a registered folder is a project only while it is registered: unregistered
     ]);
     projects.unregister(inner);
     assert.deepEqual(says(), [without, without]);
+  }
+});
+
+test("a worktree git has forgotten is still claimed by the repository its .git file names, also a bare one, registered once or not", real, () => {
+  const { projects, layouts: all, at } = layouts();
+  for (const l of all.filter((l) => l.files[1])) {
+    const admin = dirname(l.files[1]!);
+    const pruned = join(root, "forgotten");
+    const claimed = () => {
+      renameSync(admin, pruned);
+      try {
+        assert.equal(projects.projectNow(l.folder), undefined, l.name);
+        assert.deepEqual([may(l.folder, l.project), may(l.folder, at.source!)], [true, false], l.name);
+      } finally {
+        renameSync(pruned, admin);
+      }
+    };
+    claimed();
+    // Unregistered, a repository is a project still, also when it has no checkout of its own.
+    assert.ok(projects.register(l.project).ok);
+    claimed();
+    projects.unregister(l.project);
+    claimed();
   }
 });
 

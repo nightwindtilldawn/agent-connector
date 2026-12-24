@@ -54,7 +54,8 @@ export interface Whereabouts {
   projects: readonly string[];
   /**
    * Whether another project claims the folder all the same, from its own side: by its list of worktrees, or by
-   * `counted`, that the last turn counted for the folder was counted there. A project that no longer exists claims nothing.
+   * `counted`, that the last turn counted for the folder was counted there. A project the owner unregistered, or whose
+   * folder is gone, claims nothing.
    */
   claimedBy(project: string, counted?: boolean): boolean;
 }
@@ -190,14 +191,17 @@ export class Projects {
   }
 
   /** Removes a registration, named by its root or any spelling that still resolves to it. */
-  unregister(folder: string): boolean {
+  unregister(folder: string, now = Date.now()): boolean {
     const roots = [...new Set([folder, this.canonical(folder)].filter((r): r is string => !!r))];
     let removed = false;
     contactWrite(this.db, () => {
       for (const root of roots) {
         if (this.db.prepare("SELECT 1 FROM agent_project_folders WHERE root=?").get(root)) this.onUnregister?.(root);
         this.consents.unregister(root);
-        removed = Number(this.db.prepare("DELETE FROM agent_project_folders WHERE root = ?").run(root).changes) > 0 || removed;
+        if (!Number(this.db.prepare("DELETE FROM agent_project_folders WHERE root = ?").run(root).changes)) continue;
+        removed = true;
+        // A repository is still that project. Any other folder is none from now on, because the owner said so.
+        if (!this.ownProject(root)) this.db.prepare("INSERT OR REPLACE INTO agent_projects_unregistered (root, at) VALUES (?, ?)").run(root, now);
       }
     });
     this.cache.clear();
@@ -295,13 +299,19 @@ export class Projects {
   }
 
   /**
-   * Whether a project's folder is that same project today: registered, or by its repository. One that was unregistered,
-   * or whose folder or repository is gone, isn't. What can't be read isn't known to be gone.
+   * Whether a project still exists. It is gone only by what someone did on purpose: the owner unregistered it, or its
+   * folder isn't there any more. A folder that is there without the .git that made it a project, or with one that is
+   * damaged, only can't be read.
    */
   private stands(project: string): boolean {
-    if (!this.canonical(project)) return !isGone(project);
-    const now = this.findNow(project).project;
-    return now === project || now === undefined || isRepository(project, this.reads());
+    if (this.ownProject(project)) return true;
+    return !this.db.prepare("SELECT 1 FROM agent_projects_unregistered WHERE root = ?").get(project) && !isGone(project);
+  }
+
+  /** Whether a folder is a project of its own now: registered, or by its repository. Undefined when that can't be told. */
+  private ownProject(root: string): boolean | undefined {
+    const now = this.findNow(root).project;
+    return now === undefined ? undefined : now === root || isRepository(root, this.reads());
   }
 
   private reads(): GitReads {

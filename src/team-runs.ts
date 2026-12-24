@@ -576,7 +576,8 @@ export class TeamRuns {
    * placement's and the strict lookup's: a run in either holds the delivery and counts it, and so do both when both
    * have one. Any other run's project may still claim it, by its list of worktrees or, when the strict lookup found no
    * project, by the last turn counted for its folder. Then the delivery can't be counted, and is refused for now. A
-   * project that was unregistered or is gone claims nothing. Otherwise no run has a say.
+   * project the owner unregistered, or whose folder is gone, claims nothing; one whose .git is missing still does.
+   * Otherwise no run has a say.
    */
   private admit(request: Omit<DeliveryRequest, "to">): { ok: true } | LimitRefusal {
     const refused = (reason: string): LimitRefusal => ({ ok: false, forNow: true, reason });

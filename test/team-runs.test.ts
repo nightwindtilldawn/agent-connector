@@ -2359,7 +2359,8 @@ test("a recipient whose source can't say where it works now is held by whichever
 test("a run whose project the owner unregistered claims nothing: its folder is decided as part of the project around it, with Team off there", async () => {
   // The project around it is a registered folder, or a repository.
   for (const kind of ["registered", "repository"] as const) {
-    const s = setup({ policy: { sendsPerMinute: 60 } });
+    let failing = false;
+    const s = setup({ policy: { sendsPerMinute: 60 }, lookupsFail: () => failing });
     const at = `parent-${kind}`;
     const parent = folder(at);
     if (kind === "registered") assert.ok(s.projects.register(parent).ok);
@@ -2400,6 +2401,11 @@ test("a run whose project the owner unregistered claims nothing: its folder is d
     assert.equal((await s.send(N, toN2, "registered again")).reason, TEAM_REFUSALS.turnLimit, kind);
     s.runs.pause(run.id);
     assert.equal((await s.send(N, toN2, "registered again, paused")).reason, TEAM_REFUSALS.runPaused, kind);
+    // Also when its folder doesn't answer; unregistered then, it claims nothing.
+    failing = true;
+    assert.equal((await s.send(N, toN2, "registered, and it doesn't answer")).reason, TEAM_REFUSALS.unplaced, kind);
+    s.projects.unregister(nested);
+    assert.equal(s.projects.whereNow(nested).claimedBy(nested, true), false, kind);
   }
 });
 
@@ -2444,23 +2450,106 @@ test("from the side of the project around it: its run holds a nested folder only
   assert.deepEqual([alone.state, Object.values(TEAM_REFUSALS).includes(alone.reason as never)], ["denied", false]);
 });
 
-test("a repository that is gone claims nothing either; one that only can't be read does", async () => {
-  for (const gone of ["its .git", "its folder"] as const) {
+test("a repository whose .git is gone still holds: in its checkout, below it, and in its worktrees, whatever is around them", async () => {
+  for (const around of ["nothing", "a registered folder", "a registered folder with a run"] as const) {
     const s = besideARun();
-    const run = await s.startedThere(5);
-    assert.equal((await s.send(s.Z1, s.toZ2, "counted")).state, "queued", gone);
+    const deep = folder(join(`busy-${linkedRepos}`, "repo", "src"));
+    // A worktree whose folder no turn was ever counted for, and one inside the repository's own checkout.
+    const at = `busy-${linkedRepos}`;
+    const uncounted = worktree(join(at, "repo"), join(at, "uncounted"), "uncounted");
+    const inside = worktree(join(at, "repo"), join(at, "repo", "inside"), "inside");
+    Object.assign(s.beta.sessions, { z3: s.busy, z4: deep, z5: uncounted.folder, z6: inside.folder });
+    if (around !== "nothing") assert.ok(s.projects.register(folder(at)).ok);
+    const run = await s.startedThere(2);
+    if (around === "a registered folder with a run") {
+      s.alpha.sessions.y1 = folder(at);
+      const outer = realpathSync.native(folder(at));
+      s.claims.setSettings(outer, { mode: "ask", team: "ask" });
+      const leader = (await s.claims.designate(outer, "alpha:y1", "leader")).designation;
+      s.runs.start(outer, { goal: "Around it.", leader, turnLimit: 50 });
+    }
+    const git = join(s.busy, ".git");
+    const all = ["z2", "z3", "z4", "z5", "z6"].map((sessionId) => ({ agent: "beta", sessionId }));
+    for (const f of [s.busy, deep, s.tree.folder, uncounted.folder, inside.folder])
+      assert.equal(s.projects.place(f)?.project?.id, s.busy, "messaging remembers it");
+    /** One message to each session, while the repository's .git is somewhere else. */
+    const each = async (reason: string, when: string) => {
+      renameSync(git, `${git}-away`);
+      for (const to of all) {
+        const held = await s.send(s.Z1, to, when);
+        assert.deepEqual([held.state, held.reason], ["denied", reason], `${around}: ${to.sessionId}, ${when}`);
+      }
+      renameSync(`${git}-away`, git);
+    };
     s.runs.pause(run.id);
-    const what = gone === "its .git" ? join(s.busy, ".git") : s.busy;
-    assert.equal(s.projects.place(s.tree.folder)?.project?.id, s.busy, "messaging remembers it");
-    const release = locked(s.tree.pointer);
-    assert.equal((await s.send(s.Z1, s.toZ2, "locked")).reason, TEAM_REFUSALS.unplaced, gone);
-    release();
-    renameSync(what, `${what}-away`);
-    assert.equal(s.projects.projectNow(s.tree.folder), undefined);
-    assert.equal((await s.send(s.Z1, s.toZ2, "gone")).state, "queued", gone);
-    renameSync(`${what}-away`, what);
-    assert.equal((await s.send(s.Z1, s.toZ2, "there again")).reason, TEAM_REFUSALS.runPaused, gone);
+    await each(TEAM_REFUSALS.unplaced, "paused");
+    s.runs.resume(run.id);
+    // Gone while a message waits for its client, and the run paused.
+    const g = gate();
+    s.beta.state.preparing = g.promise;
+    const sending = s.send(s.Z1, all[1]!, "waiting");
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(s.runs.run(run.id)!.turnsUsed, 1);
+    s.runs.pause(run.id);
+    renameSync(git, `${git}-away`);
+    g.open();
+    const stopped = await sending;
+    assert.deepEqual([stopped.state, stopped.reason, s.runs.run(run.id)!.turnsUsed], ["failed", TEAM_REFUSALS.unplaced, 0], around);
+    renameSync(`${git}-away`, git);
+    s.beta.state.preparing = null;
+    s.runs.resume(run.id);
+    for (const _ of [1, 2]) assert.equal((await s.send(s.Z1, all[1]!, "its turns")).state, "queued");
+    await each(TEAM_REFUSALS.unplaced, "at its limit");
+    assert.equal((await s.send(s.Z1, all[1]!, "there again")).reason, TEAM_REFUSALS.turnLimit, around);
+    assert.equal(s.runs.run(run.id)!.turnsUsed, 2, around);
   }
+});
+
+test("a repository that was also registered is one still after the owner unregisters it, and holds without its .git too", async () => {
+  const s = besideARun();
+  assert.ok(s.projects.register(s.busy).ok);
+  const run = await s.startedThere(5);
+  s.beta.sessions.z3 = s.busy;
+  const toZ3 = { agent: "beta", sessionId: "z3" };
+  assert.equal(s.projects.unregister(s.busy), true);
+  s.runs.pause(run.id);
+  assert.equal((await s.send(s.Z1, toZ3, "still its repository")).reason, TEAM_REFUSALS.runPaused);
+  for (const f of [s.busy, s.tree.folder]) assert.equal(s.projects.place(f)?.project?.id, s.busy, "messaging remembers it");
+  renameSync(join(s.busy, ".git"), join(s.busy, ".git-away"));
+  assert.equal((await s.send(s.Z1, toZ3, "without its .git")).reason, TEAM_REFUSALS.unplaced);
+  assert.equal((await s.send(s.Z1, s.toZ2, "its worktree")).reason, TEAM_REFUSALS.unplaced);
+});
+
+test("a run started after its folder was unregistered holds without its .git: the folder was a project again", async () => {
+  const s = besideARun();
+  const git = join(s.busy, ".git");
+  assert.ok(s.projects.register(s.busy).ok);
+  renameSync(git, `${git}-away`);
+  assert.equal(s.projects.unregister(s.busy), true);
+  assert.equal(s.projects.whereNow(s.busy).claimedBy(s.busy), false, "no project while it has neither");
+  renameSync(`${git}-away`, git);
+  const run = await s.startedThere(5);
+  s.beta.sessions.z3 = s.busy;
+  s.runs.pause(run.id);
+  assert.equal(s.projects.place(s.busy)?.project?.id, s.busy, "messaging remembers it");
+  renameSync(git, `${git}-away`);
+  assert.equal((await s.send(s.Z1, { agent: "beta", sessionId: "z3" }, "without its .git")).reason, TEAM_REFUSALS.unplaced);
+});
+
+test("a repository whose folder is gone claims nothing; one with a worktree that can't be read does", async () => {
+  const s = besideARun();
+  const run = await s.startedThere(5);
+  assert.equal((await s.send(s.Z1, s.toZ2, "counted")).state, "queued");
+  s.runs.pause(run.id);
+  assert.equal(s.projects.place(s.tree.folder)?.project?.id, s.busy, "messaging remembers it");
+  const release = locked(s.tree.pointer);
+  assert.equal((await s.send(s.Z1, s.toZ2, "locked")).reason, TEAM_REFUSALS.unplaced);
+  release();
+  renameSync(s.busy, `${s.busy}-away`);
+  assert.equal(s.projects.projectNow(s.tree.folder), undefined);
+  assert.equal((await s.send(s.Z1, s.toZ2, "gone")).state, "queued");
+  renameSync(`${s.busy}-away`, s.busy);
+  assert.equal((await s.send(s.Z1, s.toZ2, "there again")).reason, TEAM_REFUSALS.runPaused);
 });
 
 // ---- the review of 23 December (round 7): a held reply's text is deleted on time ----

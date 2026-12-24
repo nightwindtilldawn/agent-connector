@@ -81,14 +81,18 @@ export interface Found extends Pick<GitProject, "names" | "untied"> {
  *   - An answer found above that checkout settles nothing: the .git there is missing, and was passed over.
  *   - Nor does a .git there which names a folder above its entry in the list (it was cut off), or an administrative
  *     folder that belongs to another checkout.
- * A folder that can't be told is also claimed by the project it is inside, and by the one whose list its .git file
- * names. What can't be read claims nothing. A path that doesn't resolve now is compared as it is written.
+ * A project also claims a folder inside it when the answer was found above it, since its own .git is missing then. A
+ * folder that can't be told is claimed by the project it is inside, and by the one whose list its .git file names.
+ * What can't be read claims nothing. A path that doesn't resolve now is compared as it is written.
  */
 export function claims(project: string, folder: string, found: Found, canonical: GitReads["canonical"]): boolean {
   const inside = compared(canonical);
   const { root, names, untied } = found;
   const unsure = found.project === undefined;
-  if (unsure && inside(folder, project)) return true;
+  /** The .git at a checkout was passed over: the answer was found above it, or nowhere. */
+  const passed = (checkout: string) => unsure || !root || !inside(root, checkout);
+  // A project that is a Git folder itself has its sessions in its worktrees, never inside it.
+  if (inside(folder, project) && passed(project) && (unsure || !isRepository(project, { canonical }))) return true;
   // Its repository: its .git, or the project itself (a bare repository, a submodule's Git folder).
   const own = join(project, ".git");
   const list = join(attempt(() => statSync(own).isDirectory()) ? own : project, "worktrees");
@@ -98,12 +102,13 @@ export function claims(project: string, folder: string, found: Found, canonical:
     // The .git file of a checkout, and nothing shorter: a path cut off could name a folder around everything.
     const dot = back && resolve(entry, back);
     if (!dot || basename(dot).toLowerCase() !== ".git" || !inside(folder, dirname(dot))) continue;
-    if (unsure || !root || !inside(root, dirname(dot))) return true;
-    if (inside(dirname(dot), root) && (untied || (names !== undefined && inside(entry, names)))) return true;
+    if (passed(dirname(dot))) return true;
+    if (inside(dirname(dot), root!) && (untied || (names !== undefined && inside(entry, names)))) return true;
   }
   const text = unsure && root ? attempt(() => readFileSync(join(root, ".git"), "utf8")) : undefined;
   const named = /gitdir:\s*(\S.*)/.exec(text ?? "")?.[1];
-  return !!named && inside(resolve(root!, named.trim()), list);
+  // The list may be gone with the .git it was in.
+  return !!named && [list, join(own, "worktrees")].some((l) => inside(resolve(root!, named.trim()), l));
 }
 
 /** Whether a path is a folder or inside it: by their canonical forms, or as they are written when one doesn't resolve. */
