@@ -63,3 +63,10 @@ export function sensitiveConcern(path: string): SensitiveConcern | null {
   const normal = normalized(path);
   return SENSITIVE_PATHS.find((p) => p.pattern.test(normal))?.concern ?? null;
 }
+
+/** A file that changed, named from the repository's root, with why it needs the owner, if it does: its path, the one it had before, or that it is gone. */
+export function changedFile(file: { path: string; old?: string; status: string }, place: string) {
+  const from = (path: string) => (place ? `${place}/${path}` : path);
+  const concern = file.status === "D" ? "deleted" : (sensitiveConcern(from(file.path)) ?? (file.old ? sensitiveConcern(from(file.old)) : null));
+  return { path: from(file.path), status: file.status, concern };
+}

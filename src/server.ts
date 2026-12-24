@@ -666,8 +666,9 @@ export function startServer({
                 result = workClaims.revokeClaim(body.claim);
               } else if (path.endsWith("/proposals")) {
                 if (body?.action !== "confirm" && body?.action !== "decline") return json(res, 400, { error: "Unsupported proposal action." });
-                // A run's tasks that wait for this one are offered as it is confirmed: how their sessions are listed is read first.
-                if (body.action === "confirm") await workClaims.readWaiting();
+                // A run's tasks that wait for this one are offered as it is confirmed: how their sessions are listed is
+                // read first, and their folders are looked at.
+                if (body.action === "confirm") await workClaims.readWaiting([], body.proposal);
                 result = workClaims.decideProposal(body.proposal, body.action === "confirm");
               } else if (path.endsWith("/designations")) {
                 // The exact project id from the board, as for a setting; the session and role are checked by the decision.
@@ -726,7 +727,9 @@ export function startServer({
               let result: unknown;
               // Read first how the sessions waiting tasks name are listed now, so a task the act makes ready is offered with it.
               if (body?.action === "approve-task" || body?.action === "set-agent")
-                await workClaims?.readWaiting(typeof body.agent === "string" ? [body.agent] : []);
+                await workClaims?.readWaiting(
+                  [body.action === "set-agent" ? body.agent : workClaims.reservedFor(body.task)].filter((session) => typeof session === "string"),
+                );
               // The exact project id from the board, as for a setting; the run's own id for everything after.
               if (body?.action === "start") result = teamRuns.start(body.project, { goal: body.goal, leader: body.leader, turnLimit: body.turnLimit });
               else if (body?.action === "pause") result = teamRuns.pause(body.run);

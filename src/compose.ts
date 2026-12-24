@@ -96,7 +96,7 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
       const now = integrations.get(session.slice(0, split))?.sessions?.folderNow?.(session.slice(split + 1));
       return now ?? (folderOf.get(session) as { cwd: string | null } | undefined)?.cwd;
     },
-    projectNow: (folder) => projects.onlyProject(folder),
+    placeNow: (folder) => projects.onlyPlace(folder),
     teamOn: (project) =>
       project === undefined ? workClaims.teamAnywhere() : workClaims.settings(project).mode !== "off" && workClaims.settings(project).team !== "off",
     onChange: () => engine.emit("change"),

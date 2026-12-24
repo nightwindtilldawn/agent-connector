@@ -769,6 +769,7 @@ export class WorkClaims {
       },
       offered: deps.teamWork?.offered,
       sessionNow: deps.sessionNow,
+      looks: deps.teamWork?.folders !== undefined,
       causes: deps.teamWork?.causes,
     };
     this.teamHost = host;
@@ -2577,13 +2578,19 @@ export class WorkClaims {
 
   /**
    * Reads how the sessions that runs' waiting tasks name are listed now, and any others named here, so that the next
-   * decision can offer in its own transaction. A caller needn't: an offer held back for want of a reading is made in
-   * a transaction of its own right after. The folders of those a task would be offered to are looked at too, so what
-   * changed there before the offer isn't taken for the task's.
+   * decision can offer in its own transaction. The folders of those a task would be offered to are looked at too, so
+   * what changed there before the offer isn't taken for the task's: with `finishing`, a task or a proposal the decision
+   * is about to confirm, also those of the tasks that wait for it. A caller needn't, and may leave out one it doesn't
+   * know will be free: an offer held back for want of a reading or a look is made in a transaction of its own right after.
    */
-  async readWaiting(also: readonly string[] = []): Promise<void> {
+  async readWaiting(also: readonly string[] = [], finishing?: unknown): Promise<void> {
     await this.team.observe([...this.team.waitingAgents(), ...also], this.clock);
-    await this.deps.teamWork?.folders?.beforeOffer([...new Set([...this.team.offeredNext(), ...also])]);
+    const { folders } = this.deps.teamWork ?? {};
+    if (!folders) return;
+    const proposal = typeof finishing === "string" ? this.row<ProposalRow>("SELECT * FROM work_proposals WHERE id = ?", finishing) : undefined;
+    const sessions = [...new Set([...this.team.offeredNext(proposal?.task ?? finishing), ...also])];
+    await folders.beforeOffer(sessions);
+    this.team.looked(sessions);
   }
 
   /** What each session still owes its run, once a turn has ended (src/team-owed.ts). */
@@ -2641,7 +2648,7 @@ export class WorkClaims {
     };
     const refreshed = await done(() => logs?.refresh(this.team.covered(task)));
     // For the tasks that wait for this one: their offers are made in the transaction that completes it.
-    await this.readWaiting(this.team.offeredNext(task));
+    await this.readWaiting([], task);
     // Last, with nothing waited for between this look and the decision: what changed before it is known.
     // The owner of a marked task is asked already: its folders are looked at again now and then, not at every turn's end.
     const since = this.clock() - (this.markedLooks.get(task) ?? Number.NEGATIVE_INFINITY);
@@ -2730,6 +2737,11 @@ export class WorkClaims {
     this.readSoon();
   }
 
+  /** The session a run's task is reserved for, or null. */
+  reservedFor(task: unknown): string | null {
+    return typeof task === "string" ? this.team.reservedFor(task) : null;
+  }
+
   /** Inside the transaction in which the owner approved a run's task as it stands (TeamRunsDeps.approved). */
   taskApproved(task: string) {
     const at = this.clock();
@@ -2752,7 +2764,7 @@ export class WorkClaims {
 
   /** The owner offers a run's reserved task again, after the engine's one offer or a claim ended without completing it: `held` names which. */
   async offerAgain(task: unknown, held: unknown): Promise<{ task: string; offer: string | null; phase: string }> {
-    const agent = typeof task === "string" ? this.team.reservedFor(task) : null;
+    const agent = this.reservedFor(task);
     await this.readWaiting(agent ? [agent] : []);
     const at = this.clock();
     return this.tx(() => {

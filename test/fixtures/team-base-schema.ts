@@ -6,6 +6,8 @@
 // migration or a new one joins the list. It replaces that version's step and leaves the others:
 //   git archive <commit> src package.json | tar -x -C <empty folder>
 //   node test/fixtures/team-base-schema.ts <that folder> <the commit> <the migration's version>
+// Milestone 5's step was made without its table team_raised: its merge into milestone 6 took that out of migration 43,
+// so no ledger but a development one of that branch ever had it.
 // Once these migrations are released, the steps and this file never change again.
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";

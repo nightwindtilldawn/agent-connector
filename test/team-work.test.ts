@@ -85,9 +85,10 @@ let setups = 0;
 /**
  * One project with a leader, two workers, two reviewers and a session no plan names; and a second project. The turn
  * records are written by the tests, and `logs` stands in for the engine's log reads: every look says each log is
- * read to its end now, but for the sessions in `unread`.
+ * read to its end now, but for the sessions in `unread`. `told`: the causes also say what a session was told, so each
+ * pass raises what is owed by then (src/team-owed.ts).
  */
-function setup(opts: { db?: Db; team?: boolean } = {}) {
+function setup(opts: { db?: Db; team?: boolean; told?: boolean } = {}) {
   const db = opts.db ?? openDb(":memory:");
   const projects = new Projects(db);
   projects.register(P1);
@@ -119,6 +120,14 @@ function setup(opts: { db?: Db; team?: boolean } = {}) {
       return { arisen: true, renewed: known };
     },
   };
+  if (opts.told)
+    // Nothing is sent here, so whatever was raised is still on its way (TeamWakes.told).
+    causes.told = ({ reason, record }, session, run) => {
+      const last = raised.findLast(
+        (r) => r.reason === reason && r.run === run && (r.to ?? session) === session && (!record || r.subject.split(":")[0] === record),
+      );
+      return last ? { subject: last.subject, state: "coming", at: now, turn: null } : null;
+    };
   const unread = new Set<string>();
   /** Sessions whose log can't be read: every try throws. */
   const broken = new Set<string>();
@@ -2840,6 +2849,100 @@ test("a named reviewer that can't take the review isn't woken for it: the owner 
   t.runs.setReviewer(other.ids.a, REV2);
   assert.deepEqual([t.view(other.run, other.ids.a).listed, t.causesFor("review-ready").map((c) => c.to)], [null, [REV2]]);
   t.db.close();
+});
+
+test("what a session or the leader has to act on is raised once it stands, on the next pass, and once for each time it was assigned", async () => {
+  const passes = async (s: ReturnType<typeof setup>, reason: string, id: string) => {
+    for (let i = 0; i < 3; i++) {
+      s.claims.sweep();
+      await s.claims.teamSettled();
+    }
+    return s.causesFor(reason, id).map((c) => [c.to, c.subject]);
+  };
+  /** Whom a wake-up could go to now for a review: a cause raised while something can't be told waits until it can. */
+  const goes = (s: ReturnType<typeof setup>, id: string) => {
+    const stands = teamStands(s.db, (run, task) => s.claims.owes(run, task))["review-ready"];
+    return s.causesFor("review-ready", id).filter((c) => stands({ reason: "review-ready", subject: c.subject, task: id, at: 0 }, c.to, { id: c.run }) === true);
+  };
+
+  // Whatever kept the named reviewer from the review when the proposal was made.
+  const kept: Array<[string, (s: ReturnType<typeof setup>) => void, (s: ReturnType<typeof setup>) => unknown]> = [
+    [
+      "no role yet",
+      (s) => {
+        for (const d of s.rows("SELECT id FROM work_designations WHERE session = ? AND state = 'live'", REV)) s.claims.removeDesignation(d.id);
+      },
+      (s) => s.claims.designate(s.P, REV, REVIEWS),
+    ],
+    ["not known to be apart", (s) => void (s.relation.now = "unknown"), (s) => void (s.relation.now = "none")],
+    [
+      "no access",
+      (s) => s.access.revoke({ kind: "session", agent: "gamma", sessionId: "rev" }),
+      async (s) => {
+        s.access.restore({ kind: "session", agent: "gamma", sessionId: "rev" });
+        if (!s.rows("SELECT 1 FROM work_designations WHERE session = ? AND state = 'live'", REV).length) await s.claims.designate(s.P, REV, REVIEWS);
+      },
+    ],
+  ];
+  for (const [what, keep, free] of kept) {
+    const s = setup({ told: true });
+    const { ids } = await s.begin([task("a")]);
+    const claim = await s.accept(W1, ids.a);
+    keep(s);
+    const proposal = await s.propose(W1, ids.a, claim);
+    const waits = what === "not known to be apart" ? [[REV, proposal]] : [];
+    assert.deepEqual([await passes(s, "review-ready", ids.a), goes(s, ids.a)], [waits, []], what);
+    await free(s);
+    assert.deepEqual(await passes(s, "review-ready", ids.a), [[REV, proposal]], what);
+    assert.equal(goes(s, ids.a).length, 1, what);
+    // Named again after another: another assignment.
+    s.runs.setReviewer(ids.a, REV2);
+    s.runs.setReviewer(ids.a, REV);
+    assert.deepEqual(
+      (await passes(s, "review-ready", ids.a)).map(([to]) => to),
+      [REV, REV2, REV],
+      what,
+    );
+    assert.deepEqual(goes(s, ids.a), s.causesFor("review-ready", ids.a).slice(-1), what);
+    s.db.close();
+  }
+
+  // What a mark kept back, once the owner has cleared it: the changes asked of the worker, or, when it said what it is
+  // blocked on, that, which is the leader's.
+  for (const blocked of [false, true]) {
+    const s = setup({ told: true });
+    const { run, ids } = await s.begin([task("a")]);
+    const claim = await s.accept(W1, ids.a);
+    const verdicts: string[] = [];
+    for (let i = 0; i < 2; i++) verdicts.push((await s.review(REV, await s.propose(W1, ids.a, claim), "changes-requested")).review);
+    assert.deepEqual(await passes(s, "changes-requested", ids.a), [[W1, verdicts[0]]]);
+    if (blocked) assert.equal((await s.call(W1, "report_progress", { claim, progress: "blocked", blocker: "Which way?" })).ok, true);
+    assert.deepEqual(await passes(s, "task-blocked", ids.a), []);
+    s.clear(run, ids.a);
+    assert.deepEqual(
+      (await passes(s, "changes-requested", ids.a)).map(([, review]) => review),
+      blocked ? verdicts.slice(0, 1) : verdicts,
+    );
+    assert.equal((await passes(s, "task-blocked", ids.a)).length, blocked ? 1 : 0);
+    s.db.close();
+  }
+});
+
+test("a proposal reserved for another reviewer answers a reviewer as an unknown one does, whatever part of the project it is in", async () => {
+  for (const scope of ["", "workstream", "suspended"]) {
+    const s = setup();
+    const { ids } = await s.begin([task("a")]);
+    const claim = await s.accept(W1, ids.a);
+    const proposal = await s.propose(W1, ids.a, claim);
+    if (scope)
+      s.db
+        .prepare("UPDATE work_task_scopes SET suspended = ?, scope = (SELECT id FROM workstreams LIMIT 1), identity = 'root-identity'")
+        .run(+(scope === "suspended"));
+    const [reserved, unknown] = [await s.review(REV2, proposal), await s.review(REV2, "no-such-proposal")];
+    assert.equal(unknown.ok, false);
+    assert.deepEqual(reserved, unknown, scope || "the whole project");
+    s.db.close();
+  }
 });
 
 /** Every task's part of the project is suspended, as at the revision the owner approved after that. */

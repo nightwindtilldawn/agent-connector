@@ -2605,18 +2605,23 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
 
         -- What a turn's record and its measured files can't say (src/team-baselines.ts): what changed in its folder from
         -- the last look before the turn began, and which files the snapshots leave out changed that always need the
-        -- owner. 'files': those that need the owner, each { path, status, concern }, and no file's content. A turn with
-        -- no row had no look before it. Written only while Team is on in the folder's project.
+        -- owner. 'files': those that need the owner, each { path, status, concern }, and no file's content. 'none': there
+        -- was no look before the turn. 'place': the folder it ran in, by its path from the repository's root ('' there):
+        -- its own measurement names files from that folder, and a path is judged from the root. 'alone': 0 when
+        -- another session was at work in the same checkout meanwhile, so nobody can say which of them changed a file.
+        -- Written only while Team is on in the folder's project.
         CREATE TABLE team_turn_checks (
           turn INTEGER PRIMARY KEY, -- turn_records.id
-          state TEXT NOT NULL CHECK (state IN ('under-way', 'complete', 'failed')),
+          state TEXT NOT NULL CHECK (state IN ('under-way', 'complete', 'failed', 'none')),
           files TEXT CHECK (files IS NULL OR json_type(files) = 'array'),
+          place TEXT,
+          alone INTEGER NOT NULL DEFAULT 1 CHECK (alone IN (0, 1)),
           CHECK ((state = 'complete') = (files IS NOT NULL))
         );
         CREATE INDEX team_turn_checks_open ON team_turn_checks(turn) WHERE state = 'under-way';
-        CREATE TRIGGER team_turn_checks_new BEFORE INSERT ON team_turn_checks WHEN NEW.state IS NOT 'under-way'
+        CREATE TRIGGER team_turn_checks_new BEFORE INSERT ON team_turn_checks WHEN NEW.state IS NOT 'under-way' AND NEW.state IS NOT 'none'
           BEGIN SELECT RAISE(ABORT, 'A turn''s check begins when the turn does.'); END;
-        CREATE TRIGGER team_turn_checks_final BEFORE UPDATE ON team_turn_checks WHEN OLD.state <> 'under-way' OR NEW.turn IS NOT OLD.turn
+        CREATE TRIGGER team_turn_checks_final BEFORE UPDATE OF turn, state, files, place ON team_turn_checks WHEN OLD.state <> 'under-way' OR NEW.turn IS NOT OLD.turn
           BEGIN SELECT RAISE(ABORT, 'A turn''s check ends once.'); END;
 
         -- Every run's task the Team rules hold for now: its run hasn't ended, Team and agent claims are on in the run's

@@ -578,10 +578,11 @@ export class WorkReviews {
     const h = this.host;
     const grant = h.checkDesignation(caller, project, args.designation, REVIEW_ACTION);
     const { p, task, settings } = this.pendingProposal(project, args.proposal);
-    h.checkScope(task.id, grant.id, caller.integration);
     const me: Reviewer = { session: sessionKey(caller.principal), integration: caller.integration };
-    // A run's task that names a reviewer: any other session is answered as for a proposal it may not review.
+    // A run's task that names a reviewer: any other session is answered as for a proposal there isn't, before anything
+    // else is said of this one.
     if (!this.mayReview(me.session, task.id)) throw noProposal();
+    h.checkScope(task.id, grant.id, caller.integration);
     this.requireSeparate(me, task.id, settings.reviewSeparation);
     const active = this.activeOn(p.id);
     // Its own review of this proposal, asked for again: the one it has, unchanged.
