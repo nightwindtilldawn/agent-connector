@@ -734,7 +734,7 @@ export class WorkClaims {
       },
       offered: deps.teamWork?.offered,
       sessionNow: deps.sessionNow,
-      looks: deps.teamWork?.folders !== undefined,
+      foldersOf: deps.teamWork?.folders && ((session) => deps.teamWork?.folders?.foldersOf(session) ?? []),
       causes: deps.teamWork?.causes,
     });
     state.observeOwnerEdits((before, after, at) => this.ownerEdited(before, after, at));
@@ -2469,24 +2469,32 @@ export class WorkClaims {
    * what changed there before the offer isn't taken for the task's: with `finishing`, a task or a proposal the decision
    * is about to confirm, also those of the tasks that wait for it. A caller needn't, and may leave out one it doesn't
    * know will be free: an offer held back for want of a reading or a look is made in a transaction of its own right after.
+   * `patient`: a look that takes longer than a call can wait for is waited for to its end.
    */
-  async readWaiting(also: readonly string[] = [], finishing?: unknown): Promise<void> {
-    await this.team.observe([...this.team.waitingAgents(), ...also], this.clock);
+  async readWaiting(also: readonly string[] = [], finishing?: unknown, patient = false): Promise<void> {
+    const observe = () => this.team.observe([...this.team.waitingAgents(), ...also], this.clock);
+    await observe();
     const { folders } = this.deps.teamWork ?? {};
     if (!folders) return;
     const proposal = typeof finishing === "string" ? this.row<ProposalRow>("SELECT * FROM work_proposals WHERE id = ?", finishing) : undefined;
     const sessions = [...new Set([...this.team.offeredNext(proposal?.task ?? finishing), ...also])];
-    await folders.beforeOffer(sessions);
-    this.team.looked(sessions);
+    const looked = await folders.beforeOffer([...new Set(sessions.flatMap((session) => this.team.whereabouts(session)))], patient);
+    // By then the listing may be too old to go by.
+    if (patient) await observe();
+    this.team.looked(looked);
   }
 
   /** When the folders of each task that needs its owner were last looked at. */
   private readonly markedLooks = new Map<string, number>();
 
+  /** Offers what can be. What is held back then for want of a look, which failed or took too long, is tried once more, and again at each pass. */
   private async offerWaiting() {
-    await this.readWaiting();
-    const at = this.clock();
-    this.tx(() => this.settleDue(at));
+    for (const patient of [false, true]) {
+      await this.readWaiting([], undefined, patient);
+      const at = this.clock();
+      this.tx(() => this.settleDue(at), { asks: false });
+      if (!this.team.wantsReading()) return;
+    }
   }
 
   /**
@@ -2921,7 +2929,11 @@ export class WorkClaims {
     return !!row && this.scopeRoots().some((root) => root.project === row.project && this.replaced(root));
   }
 
-  private tx<T>(fn: () => T): T {
+  /**
+   * One decision, in a transaction, and what a run's tasks need after it. `asks`: an offer it holds back is tried right
+   * after. Not so for that try's own transaction: what it holds back waits for the next pass, or the next decision.
+   */
+  private tx<T>(fn: () => T, { asks = true } = {}): T {
     this.changed = false;
     let failure: unknown;
     let failed = false;
@@ -2955,7 +2967,7 @@ export class WorkClaims {
     });
     if (this.changed) this.deps.onChange?.();
     if (failed) throw failure;
-    this.readSoon();
+    if (asks) this.readSoon();
     return result as T;
   }
 
@@ -3378,6 +3390,7 @@ export class WorkClaims {
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', 'in_progress', ?, ?, ?)`,
       )
       .run(id, task.id, task.project as string, session, integration, JSON.stringify(principal), principal.trust, basis, card, at, at, offer);
+    this.team.worksIn(id, [principal.workspace]);
     return id;
   }
 

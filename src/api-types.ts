@@ -1693,9 +1693,10 @@ export interface TeamTaskView {
   queued: boolean;
   /**
    * What it waits for that needs nobody: a dependency (`dependency-not-done`), its session's `room`, a word on whether
-   * its session is there (`session-unread`), or with an approved proposal what the rule's completion waits for:
-   * `turn-open`, `changes-pending`, a log (`history`) or a `folder` still to be read, or `completion` before the first
-   * attempt. Null otherwise.
+   * its session is there (`session-unread`), a look at that session's folders before the offer
+   * (`folder-unread`), or with an approved proposal what the rule's completion waits for: `turn-open`,
+   * `changes-pending`, a log (`history`) or a `folder` still to be read, or `completion` before the first attempt. Null
+   * otherwise.
    */
   waits: string | null;
   /**
@@ -1705,9 +1706,9 @@ export interface TeamTaskView {
    * which can't take it (`reviewer-cannot-review`, with why in `last`: `access-revoked`, `needs-role`, `not-separate`,
    * `separation-unknown` or `scope-unavailable`), it names no reviewer, so nobody is asked (`no-reviewer`), its part of
    * the project is suspended or can't be verified (`scope-unavailable`), whether its session is there can't be told
-   * (`session-unread`), its completion waits longer than a review may stay open (`completion-waiting`, with what for in
-   * `last`), its proposal is approved and the rule can
-   * never complete it (`rule-cannot-complete`, with why in `last`), or it was completed and a turn that began before
+   * (`session-unread`), that session's folders can't be looked at, so it isn't offered (`folder-unread`), its completion
+   * waits longer than a review may stay open (`completion-waiting`, with what for in `last`), its proposal is approved
+   * and the rule can never complete it (`rule-cannot-complete`, with why in `last`), or it was completed and a turn that began before
    * that was recorded afterwards (`late-change`). Or something the owner did keeps the run from going on or ending: an
    * edit they haven't approved (`task-edited`), or the task set aside (`task-moved`, `task-cancelled`, `task-blocked`,
    * `task-in_progress`). `last`: the last thing that happened to it, as a code. `id` names this listing: `offer-again`
