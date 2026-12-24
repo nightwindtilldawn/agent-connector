@@ -69,7 +69,7 @@ other side's card goes away. Each agent's way in, switched on in **Settings** (t
 | Claude Code | `PermissionRequest` hook in `~/.claude/settings.json` (permissions, questions, plans) | Settings, or `npm run hooks:install` |
 | Codex (app and CLI) | The same hook in `~/.codex/hooks.json` (permissions) | Settings, or `npm run hooks:install -- codex`; then in Codex: **Review hooks** → **Allow all** |
 | Codex questions | Read from session logs (`request_user_input_async`). Dismissal stays local. Queued answers require Codex Provider Managed authorization. | [Billing compatibility](docs/billing-qualification.md) |
-| DeepSeek Harness | The plugin's `asks/` folder (approvals and questions) | `npm run dsh-plugin:install` (also gives replies) |
+| DeepSeek Harness | The plugin's `asks/` folder (approvals and questions) | `npm run dsh-plugin:install` |
 
 `hooks:remove` (with `-- codex` for Codex) takes a hook out; a copy of each file from before the first
 change is kept as `*.agent-connector-backup`. While the engine is not running, the hook does nothing and
@@ -112,7 +112,8 @@ In the Windows desktop Workbench, select **+** beside Workspace. Confirm a verif
 
 ## Replying
 
-**Qualification branch** — The following describes the existing production connections. See [billing compatibility](docs/billing-qualification.md) for the native queues blocked on this branch.
+A reply can start a turn that is charged, so billing settings decide first. Claude Code and Codex replies need **Provider Managed** for that
+provider in **Settings → Usage & Billing**. See [billing choices](docs/subscription-only.md).
 
 The reply box under a conversation sends your words as the session's next message, for the agents that can
 take one. While the agent works, the line under the box says the message waits for the turn to end.
@@ -164,9 +165,9 @@ Only the desktop owner can save changes in **Settings → Usage & Billing**. A p
 
 Both budget modes allow verified local inference. In those modes purchased credits, overage and API billing require separate source selection and positive USD budgets. Each Connector-started turn counts as one task. The UTC month at admission owns the charge. A change requests cancellation of affected paid work. The ledger retains each reservation through failure, stop and restart until a final task-specific charge replaces it, including overshoot. Unresolved prior months block new paid starts.
 
-**Compatibility warning.** Codex and Claude Code native messages and replies, including pending native fallback, can incur charges under Provider Managed. The Codex override also covers queued question answers. No other native queue is qualified. Disabling Subscription Only alone leaves Strict Budget selected. Provider Managed applies to supported queues across sessions until revoked. Existing work can still run after revocation, incur API or overage charges, use credits or trigger the provider’s existing automatic refill. Provider-controlled charges are excluded from Connector budget totals. Explicit pull collection remains available under existing permissions and retention rules.
+**Compatibility warning.** Codex and Claude Code native messages and replies, including pending native fallback, can incur charges under Provider Managed. The Codex override also covers queued question answers. The Grok override covers [Grok Build sessions you open yourself](#your-own-grok-build-sessions). No other native queue is supported. Disabling Subscription Only alone leaves Strict Budget selected. Provider Managed applies to supported queues across sessions until revoked. Existing work can still run after revocation, incur API or overage charges, use credits or trigger the provider’s existing automatic refill. Provider-controlled charges are excluded from Connector budget totals. Explicit pull collection remains available under existing permissions and retention rules.
 
-Workbench Claude memory tasks are also disabled. The qualified profile cannot establish that extra usage is off before bootstrap. Trust withdrawal remains available. Managed Grok hosted execution remains disabled in every mode. The supervised prepaid balance confirmation no longer authorizes a workbench turn, and the engine leaves that file untouched. Stops, passive usage readings and collecting replies remain available. Agent Connector cannot control work started externally.
+Workbench Claude memory tasks are also disabled. The qualified profile cannot establish that extra usage is off before bootstrap. Trust withdrawal remains available. The AppContainer launcher for Grok Build refuses turns in every mode. The supervised prepaid balance confirmation no longer authorizes a workbench turn, and the engine leaves that file untouched. Stops, passive usage readings and collecting replies remain available. Agent Connector cannot control work started externally.
 
 Budget adapters declare supported sources in `BillingCapability`. They bind the engine’s unique billing ID to one operation, read a fresh zero baseline without generating a turn, report cumulative estimated USD cents, cancel that specific operation and report its definitive charge. The engine polls once a second, rejects readings ten seconds old or from the future, and treats a three-second read timeout as lost usage. Missing or unreliable data stops the task and blocks new paid work for that provider pending settlement. Usage windows and shared wallet balances are informational. Only a guaranteed adapter may declare a strict maximum. Audit records contain decisions and amounts without prompt text.
 
@@ -185,6 +186,10 @@ renews it when it runs). Grok Bot: the weekly quota the app caches. A failed rea
 last numbers and says why. Readings are kept in `quotas.json`.
 
 ## Grok Build in Workbench
+
+### Your own Grok Build sessions
+
+On Windows x64, the desktop app can open a Grok Build session on your own Grok account. It is off until you have reviewed the installed client for that session type, set Grok to Provider Managed, selected the release under **Settings → Agents** and trusted it for one session. Only you start turns in an owner or coding session. In a collaboration session, approved agents can too, after a separate acknowledgement. Turns can be charged, and Connector cannot limit the charges. Each session needs fresh trust, and an engine restart clears the selection. [Setup and first session](experiments/grok-acp/after-first-exchange.md#everyday-setup-on-the-owners-account)
 
 ### Trusted Local offline rehearsal
 
@@ -240,8 +245,8 @@ Live sessions are written compressed too, one zstd frame per write; every frame 
 
 **Replying.** `npm run dsh-plugin:install` copies `deepseek-plugin/agent-connector.mjs` into the data folder
 and adds one marked row to `~/.dsh/cordis.patch.yml`, which loads it into every Harness host (the Desktop
-app's included). Open sessions then check in, and words typed on the page are queued as the session's next
-message. `npm run dsh-plugin:remove` takes the row out (and deletes the file if it held only that row).
+app's included). Open sessions then check in. Billing blocks replies to them in every mode today,
+because this channel can neither enforce a spending limit nor prove a turn is local. `npm run dsh-plugin:remove` takes the row out (and deletes the file if it held only that row).
 
 ## File changes
 
@@ -351,7 +356,8 @@ architecture they build is in [docs/architecture.md](docs/architecture.md); what
 
 ### Grok CLI identity relay
 
-The engine supervises an opt-in HTTPS MCP relay on 127.0.0.1:4322. The development branch exposes `whoami`, `list_sessions` and `send_message` for Grok CLI.
+The engine supervises an opt-in HTTPS MCP relay on 127.0.0.1:4322. It gives Grok CLI
+`whoami`, `list_sessions`, `send_message`, `publish_plan`, the [task tools](docs/working-state-claiming.md) and `get_guidelines`.
 Set `AGENT_CONNECTOR_GROK_TLS_CERT` and `AGENT_CONNECTOR_GROK_TLS_KEY` on the engine and installer to
 the PEM certificate chain and protected private key. The certificate must cover IP 127.0.0.1. The Grok
 process must trust its issuer. For a private issuer, start Grok with `GROK_EXTRA_CA_BUNDLE` pointing
