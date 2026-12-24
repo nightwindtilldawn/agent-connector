@@ -240,12 +240,12 @@ export function teamWorld(dir: string, server: { port: number; webDir: string; w
     look: (sessions) => new Set(sessions),
   };
   /** Every folder is looked at whenever it is asked, and nothing is found there but what a test records. */
-  let [looks, offers] = [true, true];
+  let looks = true;
   const heldIn = db.prepare("SELECT DISTINCT f.folder FROM team_hold_folders f JOIN team_holds h ON h.hold = f.hold WHERE h.task = ?");
   const looked: TeamFolders = {
     lookAt: async (task) => ({ seen: new Set(looks ? heldIn.all(task).map((f) => String(f.folder)) : []), never: new Set() }),
     foldersOf: () => [folder],
-    beforeOffer: async (folders) => new Set(offers ? folders : []),
+    beforeOffer: async (folders) => new Set(looks ? folders : []),
   };
   const claims: WorkClaims = new WorkClaims(db, state, {
     access,
@@ -344,7 +344,7 @@ export function teamWorld(dir: string, server: { port: number; webDir: string; w
     /** The engine has done whatever follows by itself from what happened. */
     settled: () => claims.teamSettled(),
     /** Whether the sessions' folders can be looked at now. */
-    looks: (on: boolean, beforeOffers = on) => void ([looks, offers] = [on, beforeOffers]),
+    looks: (on: boolean) => void (looks = on),
     /** One pass over the wake-ups, as the engine makes on its timer. */
     async wake() {
       await wakes.tick();

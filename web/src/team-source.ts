@@ -138,7 +138,7 @@ const NOT_APPLIED: Record<string, string> = {
   "scope-unavailable": "Its workstream couldn't be read just now.",
   "changed-since-shown": "What there is to know about this task changed since the page showed it. Look again.",
   "changes-unread":
-    "What changed for this task is still being looked at. Try again in a moment. If it can't be told, you can confirm it once it has waited as long as a review may stay open. You can decline it now.",
+    "A session that worked on this task is still in a turn and may be changing files, or its last turn is still being measured. The task says whose. Confirm it once that has ended, or decline it now.",
 };
 
 async function send(a: TeamAction): Promise<TeamResult> {

@@ -4025,6 +4025,9 @@ export class WorkClaims {
     const p = this.row<ProposalRow>("SELECT * FROM work_proposals WHERE claim = ? AND state = 'pending'", claim.id);
     if (!p) return null;
     const settings = this.settings(claim.project);
+    const openTurn = this.team.openTurn(p);
+    const confirmationNeeds = this.reviews.confirmationNeeds(p, settings) ?? (openTurn && "changes-unread");
+    const runFound = this.team.runFound(p.task);
     return {
       id: p.id,
       claim: p.claim,
@@ -4033,8 +4036,10 @@ export class WorkClaims {
       evidence: JSON.parse(p.evidence),
       report: storedCompletionReport(p.report),
       reviews: this.reviews.of(p.id).map((r) => this.reviews.view(r, settings)),
-      confirmationNeeds: this.reviews.confirmationNeeds(p, settings) ?? this.team.confirmationWaits(p),
+      confirmationNeeds,
+      ...(confirmationNeeds === "changes-unread" && openTurn && { openTurn }),
       ...(this.team.onTeamPage(p.task) && { onTeamPage: true }),
+      ...(runFound && { runFound }),
     };
   }
 

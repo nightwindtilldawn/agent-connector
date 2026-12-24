@@ -623,6 +623,16 @@ const parsed = <T>(json: string | null, or: T): T => {
 const nameOf = (what: unknown) => createHash("sha256").update(JSON.stringify(what)).digest("hex").slice(0, 16);
 /** What an assessment can wait for (TeamWork.assess). As a finding it is never accepted for good: it is found again while it lasts. */
 const WAITS: ReadonlySet<string> = new Set(["history", "folder", "turn-open", "changes-pending"]);
+/** What an assessment waited for (WAITS), each with whose it is: a folder is nobody's. */
+type Waits = ReadonlyMap<string, string | null>;
+/** The turn among them that may still change files, or whose changes are being measured. */
+const openIn = (waits: Waits | undefined) => {
+  for (const wait of ["turn-open", "changes-pending"]) {
+    const who = waits?.get(wait);
+    if (who) return { wait, who };
+  }
+  return null;
+};
 /** What the owner accepts with a finding: that finding with the files it was shown with, and not whatever it names later. */
 const acceptedAs = (f: Finding) => (f.files.length ? `${f.key}#${nameOf(f.files)}` : f.key);
 /** The same for a turn recorded after its task's completion, whose measurement can come later still. */
@@ -651,8 +661,8 @@ export class TeamWork {
   private readonly asked = new Map<string, number>();
   /** What each approved proposal's completion waited for at the last attempt, and whether it has waited too long. */
   private readonly waiting = new Map<string, { why: string; late: boolean }>();
-  /** The proposals whose changes couldn't be assessed to the end yet, each with what the last look waited for. */
-  private readonly unsettled = new Map<string, string>();
+  /** The proposals whose changes couldn't be assessed to the end yet, each with all that the last look waited for. */
+  private readonly unsettled = new Map<string, Waits>();
 
   constructor(host: TeamWorkHost) {
     this.host = host;
@@ -1218,13 +1228,28 @@ export class TeamWork {
 
   /** Whether the last look at a proposal's folders, as far as it knows, left one that couldn't be looked at. */
   folderUnread(proposal: string): boolean {
-    return this.unsettled.get(proposal) === "folder";
+    return !!this.unsettled.get(proposal)?.has("folder");
   }
 
-  /** What the owner's confirmation of a proposal waits for where nothing else keeps it: the end of the look at what changed, as `unseen` answers it. */
-  confirmationWaits(p: Pick<ProposalRow, "id" | "task" | "at">): "changes-unread" | null {
-    const t = this.unsettled.has(p.id) ? teamTask(this.db, p.task) : null;
-    return t && !this.waitedLong(p, t, this.host.clock()) ? "changes-unread" : null;
+  /** The turn the owner's confirmation of a proposal waits for where nothing else keeps it (`changes-unread`), as `unseen` answers it: whose, and whether it `ended` and is being measured. */
+  openTurn(p: Pick<ProposalRow, "id" | "task" | "at">): { session: string; ended: boolean } | null {
+    const turn = openIn(this.unsettled.get(p.id));
+    const t = turn && teamTask(this.db, p.task);
+    return t && !this.waitedLong(p, t, this.host.clock()) ? { session: turn.who, ended: turn.wait === "changes-pending" } : null;
+  }
+
+  /** What a run that has ended found about a task, with its reasons, where the owner never settled it: none of it keeps them from confirming the task now. Null where there is none. */
+  runFound(task: string): { needsOwner: NeedsOwnerReason[]; found: TeamFinding[] } | null {
+    const row = this.db
+      .prepare("SELECT rt.task, rt.run, rt.needs_owner FROM team_run_tasks rt JOIN team_runs r ON r.id = rt.run AND r.state = 'ended' WHERE rt.task = ?")
+      .get(task) as { task: string; run: string; needs_owner: string } | undefined;
+    const needsOwner = row ? reasonsOf(row.needs_owner).filter((r) => r !== "unassignable") : [];
+    return row && needsOwner.length ? { needsOwner, found: this.foundAs(row) } : null;
+  }
+
+  /** What was found about a task, as the owner is shown it. */
+  private foundAs(row: { task: string; run: string }): TeamFinding[] {
+    return parsed<Finding[]>(this.work(row).found, []).map(({ key: _key, ...f }) => f);
   }
 
   /** The task of a pending proposal while the rules hold for it, or null: its confirmation is for what changed up to then. */
@@ -1239,8 +1264,10 @@ export class TeamWork {
    * changed up to now is assessed first, as for a completion by the rule (`looked`, null where the rules don't hold),
    * whatever the rule says of the proposal. `shown` names what they were shown: with anything else there by now, they
    * decide again. One that names nothing comes from a place that doesn't show what a run found, and is applied only
-   * where nothing was. While something can't be assessed yet, none is applied (`changes-unread`, with what it `waits`
-   * for): after as long as a review may stay open that is a finding itself, and the owner decides with it.
+   * where nothing was. While a turn may still change files, or is being measured, none is applied (`changes-unread`,
+   * with what it `waits` for): after as long as a review may stay open that is a finding itself, and the owner decides
+   * with it. A log that can't be read, or a folder that can't be looked at, is one at once: the owner is there, and
+   * waiting tells nobody more.
    */
   unseen(
     p: Pick<ProposalRow, "id" | "claim" | "task" | "at">,
@@ -1252,8 +1279,8 @@ export class TeamWork {
     let waits: string | null = null;
     if (t) {
       const found = this.examine(p, t, looked, at, true);
-      if (found.wait && this.waitedLong(p, t, at)) this.unassessed(t, found, at);
-      else waits = found.wait;
+      waits = this.waitedLong(p, t, at) ? null : (openIn(found.waits)?.wait ?? null);
+      if (!waits) this.unassessed(t, found.waits, at);
     }
     if (shown !== undefined && shown !== null) {
       if (shown !== this.shown(p)) return { reason: "changed-since-shown" };
@@ -1565,18 +1592,24 @@ export class TeamWork {
    */
   private examine(p: Pick<ProposalRow, "id" | "claim">, t: TeamTask, looked: Looked, at: number, decided: boolean) {
     const found = this.assess(t.task, looked, at);
+    const waits = new Map(found.waits);
     // Where the folders weren't to be looked at this time, what the last look at them came to stands.
-    if (found.wait && !(looked.rested && found.wait === "folder")) this.unsettled.set(p.id, found.wait);
-    else if (!looked.rested || !this.folderUnread(p.id)) this.unsettled.delete(p.id);
+    if (looked.rested && !this.folderUnread(p.id)) waits.delete("folder");
+    if (waits.size) this.unsettled.set(p.id, waits);
+    else this.unsettled.delete(p.id);
     const findings = decided ? found.findings : found.findings.filter((f) => f.why !== "no-turns" || !f.key.startsWith(`claim:${p.claim}`));
     this.record(t, [...this.disagreements(t.task, this.host.settings(t.project)), ...findings], at);
     return found;
   }
 
-  /** What an assessment still waited for after all that time is a finding itself: nobody can say what changed there. */
-  private unassessed(t: TeamTask, { wait, who }: { wait: string | null; who: string | null }, at: number) {
-    const why = wait === "history" ? "log-unread" : wait === "folder" ? "folder-unread" : "not-measured";
-    this.record(t, [{ key: wait as string, reason: "unassessed", why, session: wait === "folder" ? null : who, files: [] }], at);
+  /** What an assessment waited for, and no longer does, is a finding itself: nobody can say what changed there. */
+  private unassessed(t: TeamTask, waits: Waits, at: number) {
+    const why = (wait: string) => (wait === "history" ? "log-unread" : wait === "folder" ? "folder-unread" : "not-measured");
+    this.record(
+      t,
+      [...waits].map(([wait, session]) => ({ key: wait, reason: "unassessed", why: why(wait), session, files: [] })),
+      at,
+    );
   }
 
   private decide(proposalId: string, looked: Looked, at: number): Attempt {
@@ -1604,7 +1637,7 @@ export class TeamWork {
       // may stay open, then it is the owner's. From the verdict the completion stands on: one that doesn't count moves
       // nothing.
       if ((found.wait === "history" || found.wait === "folder") && this.waitedLong(p, t, at)) {
-        this.unassessed(t, found, at);
+        this.unassessed(t, new Map([[found.wait, found.waits.get(found.wait) ?? null]]), at);
         return { state: "owner", why: "unassessed" };
       }
       return { state: "waiting", why: found.wait };
@@ -1720,7 +1753,7 @@ export class TeamWork {
    * held that always needs the owner, and that no assessed turn accounts for, up to this step's own look.
    *
    * `wait`: something isn't there yet (a log not read to its end, a folder not looked at, a turn still open, a
-   * measurement under way), with whose it is in `who`. `findings`: what needs the owner, each with its session where one turn alone covers it.
+   * measurement under way); `waits` has all of those, each with the first session it is of. `findings`: what needs the owner, each with its session where one turn alone covers it.
    * `unassessed`: a turn's changes weren't or can't be measured in full, also from the last look at its folder before
    * it to its beginning (src/team-baselines.ts), a record of that time was removed since, the clock went back during
    * it, it has no recorded turn at all though its session's log is read through, or that log shows work outside its
@@ -1731,10 +1764,10 @@ export class TeamWork {
     task: string,
     looked: Looked,
     at: number,
-  ): { wait: string | null; who: string | null; findings: Finding[]; holds: Completed["holds"]; turns: number[] } {
+  ): { wait: string | null; waits: Waits; findings: Finding[]; holds: Completed["holds"]; turns: number[] } {
     const holds = this.db.prepare("SELECT * FROM team_holds WHERE task = ? ORDER BY began, hold").all(task) as unknown as Hold[];
-    let wait: string | null = null;
-    let who: string | null = null;
+    const waits = new Map<string, string | null>();
+    const waitFor = (what: string, who: string | null) => void (waits.has(what) || waits.set(what, who));
     const findings = new Map<string, Finding>();
     const turns = new Set<number>();
     const windows: Completed["holds"] = [];
@@ -1750,7 +1783,7 @@ export class TeamWork {
     };
     for (const folder of this.foldersOf(task)) {
       if (looked.folders.never.has(folder)) find(`folder:${folder}`, "unassessed", "folder-unread", null);
-      else if (!looked.folders.seen.has(folder)) wait = "folder";
+      else if (!looked.folders.seen.has(folder)) waitFor("folder", null);
     }
     // While it was in another project nothing about it was written, so nobody can say what happened to it then. Read
     // from its own history, and once for each time it was away.
@@ -1768,10 +1801,7 @@ export class TeamWork {
     for (const c of holds) {
       windows.push({ session: c.session, from: Number(c.began), to: Number(c.ended ?? at) });
       const current = looked.read.has(c.session);
-      if (!current) {
-        // Named before a folder that wasn't looked at: with a log unread, no look is the last word anyway.
-        if (wait === null || wait === "folder") [wait, who] = ["history", c.session];
-      }
+      if (!current) waitFor("history", c.session);
       const gaps = (this.db.prepare("SELECT turn FROM team_hold_gaps WHERE hold = ?").all(c.hold) as Array<{ turn: number }>).map((g) => Number(g.turn));
       // Named with how many there are: one more, after the owner accepted these, is another thing to accept.
       const gone = gaps.filter((turn) => turn > 0).length;
@@ -1784,12 +1814,12 @@ export class TeamWork {
       if (!during.length && current && c.kind === "claim") find(`claim:${c.hold}`, "unassessed", "no-turns", c.session);
       for (const turn of during) {
         if (turn.ended === null) {
-          if (wait === null) [wait, who] = ["turn-open", c.session];
+          waitFor("turn-open", c.session);
           continue;
         }
         const check = this.db.prepare("SELECT state FROM team_turn_checks WHERE turn = ?").get(turn.id) as { state: string } | undefined;
         if (turn.changes === "pending" || check?.state === "under-way") {
-          if (wait === null) [wait, who] = ["changes-pending", c.session];
+          waitFor("changes-pending", c.session);
           continue;
         }
         turns.add(turn.id);
@@ -1806,7 +1836,9 @@ export class TeamWork {
       if (missing) missing.key += `|${untold}`;
       else find(`untold:${session}|${untold}`, "unassessed", "no-record", session);
     }
-    return { wait, who, findings: [...findings.values()], holds: windows, turns: [...turns] };
+    // A log is named before a folder that wasn't looked at: with one unread, no look is the last word anyway.
+    const wait = waits.has("folder") && waits.has("history") ? "history" : ([...waits.keys()][0] ?? null);
+    return { wait, waits, findings: [...findings.values()], holds: windows, turns: [...turns] };
   }
 
   /** What is asked of the sessions beside a turn, beside the ledger (src/team-beside.ts). */
@@ -2275,10 +2307,11 @@ export class TeamWork {
       const live = claim?.state === "active";
       // As the confirmation itself would answer now: what it needs, and that the task has room for the evidence.
       const crowded = !!pending && evidenceWith(task, pending.evidence).length > TASK_LIMITS.evidence;
+      const openTurn = pending ? this.openTurn(pending) : null;
       const confirmNeeds = crowded
         ? "evidence-full"
         : pending && settings
-          ? (this.host.reviews.confirmationNeeds(pending, settings) ?? this.confirmationWaits(pending))
+          ? (this.host.reviews.confirmationNeeds(pending, settings) ?? (openTurn && "changes-unread"))
           : null;
       // What the owner's own confirmation reads (confirmationNeeds): any reviewer's, also from before another was named.
       const trusted = (v: ReviewRow) => !!settings && this.host.reviews.counts(v.trust, settings);
@@ -2380,7 +2413,7 @@ export class TeamWork {
           reviewer: row.reviewer,
           needsOwner,
           mark: this.markId(row, needsOwner),
-          found: parsed<Finding[]>(w.found, []).map(({ key: _key, ...f }) => f),
+          found: this.foundAs(row),
           phase: w.phase,
           queued: !!t?.approved && w.phase === "waiting" && !!row.agent && task.status === "open" && !live && !adrift,
           waits: waits(),
@@ -2395,6 +2428,7 @@ export class TeamWork {
                 revision: Number(proposal.revision),
                 at: Number(proposal.at),
                 confirmNeeds,
+                ...(confirmNeeds === "changes-unread" && openTurn && { openTurn }),
                 shown: this.shown(proposal) as string,
               }
             : null,

@@ -2240,7 +2240,7 @@ export function Workspace({
             </b>
             <p>
               {q.proposal.confirmationNeeds !== null
-                ? "Confirming needs " + confirmationNeed(q.proposal.confirmationNeeds) + ". You can still decline."
+                ? "Confirming needs " + confirmationNeed(q.proposal.confirmationNeeds, q.proposal.openTurn, label) + ". You can still decline."
                 : q.proposal.onTeamPage
                   ? ON_TEAM_PAGE
                   : "Confirm completion or decline proposal " + q.proposal.id + "."}

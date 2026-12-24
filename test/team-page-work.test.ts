@@ -9,7 +9,7 @@ import { after, test } from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { createServer } from "vite";
-import type { Board, NeedsOwnerReason, PlanTask, TaskStatus, TeamFinding, TeamTaskView } from "../src/api-types.ts";
+import { type Board, CLEARABLE_REASONS, type NeedsOwnerReason, type PlanTask, type TaskStatus, type TeamFinding, type TeamTaskView } from "../src/api-types.ts";
 import { api } from "../web/src/api.ts";
 import { effects, ownerRecord } from "../web/src/taskForms.ts";
 import { composeTeam, type TeamContext } from "../web/src/team-compose.ts";
@@ -28,6 +28,7 @@ import {
   conversation,
   criterionSaid,
   earlierVerdicts,
+  foundByRun,
   foundLines,
   foundOn,
   fromRun,
@@ -531,6 +532,102 @@ test("work that no review will complete is the owner's, whatever the reason, and
   }
 });
 
+test("the owner is told to confirm it themselves only where the project's settings let them", async () => {
+  const s = await started("advice", one());
+  try {
+    const at = Date.now();
+    await s.propose("auth", "reset", await s.accept("auth", "reset"));
+    await s.world.turn("auth", at, "finished", [{ path: "src/reset.ts", status: "M" }]);
+    for (const [acceptance, needs] of [
+      ["owner", null],
+      ["owner-after-review", "needs-approving-review"],
+    ] as const) {
+      s.world.claims.setSettings(s.world.project, { acceptance });
+      const data = await s.page();
+      const { proposal, can } = data.taskStates![s.id("reset")];
+      assert.deepEqual([proposal!.confirmNeeds, can.includes("confirm")], [needs, needs === null], "as the engine would answer");
+      const cannot = (reason: string, codes: string[]) => codes.map((code) => [reason, code] as const);
+      for (const [reason, last] of [
+        ["advisory-review", null] as const,
+        ["no-reviewer", null] as const,
+        ...cannot("reviewer-cannot-review", ["access-revoked", "not-separate", "separation-unknown", "no-tool", "needs-role", "a-later-reason"]),
+        ...cannot("rule-cannot-complete", ["reviewer-revoked", "separation"]),
+      ]) {
+        const seen = told(s, data, "reset", listed(reason, last));
+        const task = s.task(seen, "reset");
+        const said = whyYours(seen, task).join(" ");
+        assert.deepEqual([/onfirm it/.test(said), /ame a(nother)? reviewer/.test(said)], [needs === null, true], `${acceptance}, ${reason}: ${said}`);
+        assert.equal(/^Confirming needs an approving review that counts/.test(confirmWaits(seen, task) ?? ""), needs !== null, said);
+      }
+    }
+  } finally {
+    await s.world.stop();
+  }
+});
+
+test("while its worker is in a turn, the page and the board say whose turn the confirmation waits for", async () => {
+  const s = await started("in-turn", one({ ownerOnly: true }));
+  try {
+    const at = Date.now();
+    const claim = await s.accept("auth", "reset");
+    await s.world.turn("auth", at, null);
+    await s.propose("auth", "reset", claim);
+    const data = await s.page();
+    const [work, onBoard] = [data.taskStates![s.id("reset")], (await s.board()).tasks.find((t) => t.id === s.id("reset"))!];
+    assert.deepEqual([work.proposal!.confirmNeeds, work.can.includes("confirm"), work.can.includes("decline")], ["changes-unread", false, true]);
+    const said = "Confirming needs Codex · Auth’s turn to end: it may still be changing files. You can still decline.";
+    assert.equal(confirmWaits(data, s.task(data, "reset")), said);
+    assert.ok((await drawn(data)).needs.includes(said));
+    const { TaskCard } = await vite.ssrLoadModule("/src/TaskCard.tsx");
+    const card = renderToStaticMarkup(createElement(TaskCard, { task: onBoard, byId: new Map(), act() {} }));
+    assert.ok(card.includes(`Confirming needs ${s.world.keyOf("auth")}’s turn to end: it may still be changing files.`), card);
+    const measured = told(s, data, "reset", { proposal: { ...work.proposal!, openTurn: { session: s.world.keyOf("auth"), ended: true } } });
+    assert.match(confirmWaits(measured, s.task(measured, "reset"))!, /^Confirming needs what Codex · Auth’s last turn changed to be measured\./);
+  } finally {
+    await s.world.stop();
+  }
+});
+
+test("once its run has ended the board confirms a task without a look, and says beside that what the run had found and nobody settled", async () => {
+  // docs/team.md: "What the run had found by then and the owner never settled is said beside that confirmation, with each file (`runFound`)."
+  const { TaskCard } = await vite.ssrLoadModule("/src/TaskCard.tsx");
+  for (const reason of CLEARABLE_REASONS)
+    assert.match(foundByRun({ needsOwner: [reason], found: [] }).why, /^Its run has ended\. Before that it left this to you, because [a-z ']+\. Look/, reason);
+  for (const [ends, files] of [
+    ["stopped", 1],
+    ["stopped", 12],
+    ["Team off", 1],
+    ["stopped, and nothing found", 0],
+    ["stopped, and accepted since", 1],
+  ] as const) {
+    const s = await started(`ended-${files}-${ends.replaceAll(/\W+/g, "-")}`, one());
+    try {
+      const at = Date.now();
+      await s.propose("auth", "reset", await s.accept("auth", "reset"));
+      const changed = [{ path: "src/reset.ts", status: "M" }, ...Array.from({ length: files }, (_, i) => ({ path: `src/billing/price${i}.ts`, status: "M" }))];
+      await s.world.turn("auth", at, "finished", changed);
+      if (ends === "Team off") s.world.claims.setSettings(s.world.project, { team: "off" });
+      else s.world.runs.stop(s.run.id);
+      await s.world.settled();
+      const work = (await s.page()).taskStates![s.id("reset")];
+      if (ends.endsWith("accepted since")) s.world.claims.clearMark(s.id("reset"), work.mark, "sensitive-change");
+      const task = (await s.board()).tasks.find((t) => t.id === s.id("reset"))!;
+      const card = renderToStaticMarkup(createElement(TaskCard, { task, byId: new Map(), act() {} }));
+      assert.match(card, /<button type="button" class="set-button">Confirm done<\/button>/, ends);
+      const says = files > 0 && !ends.endsWith("accepted since");
+      assert.equal(
+        /Its run has ended\. Before that it left this to you, because a turn changed files that always need you\./.test(card),
+        says,
+        `${ends}: ${card}`,
+      );
+      for (let i = 0; i < files; i++) assert.equal(card.includes(`src/billing/price${i}.ts (billing)`), says, `${ends}: each file`);
+      assert.equal((await api.decideProposal(task.proposal!.id, "confirm")).result.state, "confirmed", ends);
+    } finally {
+      await s.world.stop();
+    }
+  }
+});
+
 test("work whose reviewer asked for changes in a review that is advice only says so where the owner would confirm it", async () => {
   // docs/team.md: "A confirmation is for what was shown, too. `proposal.shown` names the proposal, the mark with all it says, and the verdicts on it."
   for (const verdict of ["changes-requested", "approved"] as const) {
@@ -609,33 +706,6 @@ test("with Team on, the review settings say that a review they count completes a
     s.world.claims.setSettings(project, { reviewTrust: "routing" });
     await s.world.housekeeping();
     assert.equal(s.label(await s.page(), "reset"), "Done, after its review");
-  } finally {
-    await s.world.stop();
-  }
-});
-
-test("the owner is told to confirm it themselves only where the project's settings let them", async () => {
-  const s = await started("advice", one());
-  try {
-    const at = Date.now();
-    await s.propose("auth", "reset", await s.accept("auth", "reset"));
-    await s.world.turn("auth", at, "finished", [{ path: "src/reset.ts", status: "M" }]);
-    for (const [acceptance, needs] of [
-      ["owner", null],
-      ["owner-after-review", "needs-approving-review"],
-    ] as const) {
-      s.world.claims.setSettings(s.world.project, { acceptance });
-      const data = await s.page();
-      const { proposal, can } = data.taskStates![s.id("reset")];
-      assert.deepEqual([proposal!.confirmNeeds, can.includes("confirm")], [needs, needs === null], "as the engine would answer");
-      for (const reason of ["advisory-review", "no-reviewer"]) {
-        const seen = told(s, data, "reset", listed(reason));
-        const task = s.task(seen, "reset");
-        const said = whyYours(seen, task).join(" ");
-        assert.deepEqual([/onfirm it yourself/.test(said), /ame a(nother)? reviewer/.test(said)], [needs === null, true], `${acceptance}, ${reason}: ${said}`);
-        assert.equal(/^Confirming needs an approving review that counts/.test(confirmWaits(seen, task) ?? ""), needs !== null, said);
-      }
-    }
   } finally {
     await s.world.stop();
   }
@@ -2239,10 +2309,7 @@ test("what an approved task still waits for is said beside it, and is the owner'
       assert.ok(waiting(code) && waiting(code) !== waiting("a-later-reason"), code);
     assert.equal(waiting("a-later-reason"), "It goes on by itself, once something this page has no words for has happened.");
     // The same for as long as a review may stay open: confirming it is the owner's way out.
-    const { proposal, can } = data.taskStates![s.id("reset")];
-    assert.deepEqual([proposal!.confirmNeeds, can.includes("confirm")], ["changes-unread", false], "until then not even they confirm it");
-    const confirmable = { proposal: { ...proposal!, confirmNeeds: null }, can: [...can, "confirm"] };
-    const late = told(s, data, "reset", { ...listed("completion-waiting", "turn-open"), ...confirmable });
+    const late = told(s, data, "reset", listed("completion-waiting", "turn-open"));
     assert.deepEqual([s.label(late, "reset"), s.needsOf(late, "reset")], ["Yours to confirm", ["confirm"]]);
     assert.deepEqual(whyYours(late, s.task(late, "reset")), [
       "A review approved it, and it has waited long to complete by itself: a turn of one of its sessions hasn't ended. Look at the work and confirm it. Or leave it: it completes once that has changed.",
@@ -2251,14 +2318,15 @@ test("what an approved task still waits for is said beside it, and is the owner'
     const after = { ...s.task(late, "reset"), dependencies: [s.id("stay")] };
     assert.equal(confirmWaits(late, after), null);
     assert.equal(
-      confirmWaits(told(s, late, "reset", { can: ["decline"] }), after),
+      confirmWaits(told(s, data, "reset", { can: ["decline"] }), after),
       "It can't be confirmed before “Keep people signed in” is done. You can still decline.",
     );
-    // Pressed before its folders could be looked at, nothing is confirmed, and the page says why.
-    const early = await act({ to: "proposal", proposal: proposal!.id, decision: "confirm", shown: proposal!.shown }, "");
-    assert.match(early.ok ? "" : early.message, /^Not confirmed\. What changed for this task is still being looked at\./);
-    s.world.looks(true, false);
-    await s.press(late, "reset", "confirm");
+    // They needn't wait that long. Their first press finds that its folder can't be looked at, and the page then says so.
+    const first = await act(taskActs(data, s.task(data, "reset")).find((a) => a.act === "confirm")!.action, "");
+    assert.match(first.ok ? "" : first.message, /^Not confirmed\. .*changed since the page showed it\. Look again/);
+    data = await s.page();
+    assert.deepEqual(foundLines(data, s.task(data, "reset")), ["A folder its sessions worked in couldn't be looked at, so what changed there isn't known."]);
+    await s.press(data, "reset", "confirm");
     // The next one isn't offered either before its session's folder can be looked at.
     data = await s.page();
     assert.deepEqual([s.label(data, "reset"), s.label(data, "stay")], ["Done", "Waits for its session"]);
