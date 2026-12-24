@@ -347,7 +347,6 @@ textarea.ui-input { height: auto; min-height: 5em; padding: var(--space-1-5) var
 }
 .ui-confirm--danger { background: var(--color-danger-bg); }
 .ui-confirm-text { font-size: var(--font-size-sm); line-height: var(--line-height-tight); color: var(--color-fg-primary); }
-p.ui-confirm-text { margin: 0; }
 :is(.ui-row, .ms-item, .ms-item-row):has(> .ui-confirm) { flex-wrap: wrap; row-gap: var(--space-2); }
 :is(.ui-row, .ms-item, .ms-item-row) > .ui-confirm { flex: 1 0 100%; }
 :is(.ui-row, .ms-item, .ms-item-row) > .ui-confirm .ui-confirm-text { margin-right: auto; }

@@ -186,7 +186,7 @@ export function MessagingSettings({ onSubpage }: { onSubpage: (s: Subpage | null
       <Notice tone={uiTone(notice.tone)}>{notice.text}</Notice>
     </div>
   );
-  const policyPage = (groups: Array<{ id: string; title: string; help: string; keys: PolicyKey[] }>) => (
+  const policyPage = (groups: FormGroup[]) => (
     <PolicyForm
       key={groups[0].id}
       groups={groups}
