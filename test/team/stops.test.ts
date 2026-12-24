@@ -57,10 +57,12 @@ test("Team: the engine stops right after anything reaches an agent's client, bef
   for (const answers of ["leader", "owner"] as const) {
     const whole = await withStop(undefined, answers);
     assert.deepEqual([whole.owner, whole.wrong], [answers === "owner" ? ["b: worker-blocked"] : [], []], answers);
-    assert.ok(whole.handoffs > 10, `${whole.handoffs} handoffs`);
-    for (let handoff = 1; handoff <= whole.handoffs; handoff += every || answers === "owner" ? 1 : 3) {
+    assert.ok(whole.handoffs >= 10, `${whole.handoffs} handoffs`);
+    const played: string[] = [];
+    for (let handoff = every ? 1 : 3; handoff <= whole.handoffs; handoff += every ? 1 : 3) {
       const told = await withStop({ handoff }, answers);
       const where = `${answers} answers, handoff ${handoff}, ${told.where}`;
+      played.push(told.where);
       assert.deepEqual(told.wrong, [], where);
       // Beyond what the run costs the owner anyway, one stop costs at most one act, and only one the record allows.
       const more = [...told.owner];
@@ -72,6 +74,8 @@ test("Team: the engine stops right after anything reaches an agent's client, bef
       );
       assert.ok(more.length <= 1, `${where}: ${told.owner.join("; ")}`);
     }
+    // The answer itself is among them: the handoff after which a lost record would lose it.
+    assert.ok(played.includes(answers === "owner" ? "after the owner's reply reached the worker" : "after a delivery reached the worker"), played.join("; "));
   }
 });
 

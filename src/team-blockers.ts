@@ -138,9 +138,13 @@ export const ownerAnswered = (db: Db, session: string, ref: string, after: numbe
       .run(ref, follow ? 1 : 0, at, session, after).changes,
   ) > 0;
 
-/** The owner's replies whose channel may still say that they were refused. */
+/** The owner's replies whose channel may still say that they were refused, while the Team rules hold for their task: after that nobody asks. */
 export const unsettledReplies = (db: Db): string[] =>
-  (db.prepare("SELECT DISTINCT ref FROM team_blockers_facts WHERE follow = 1").all() as Array<{ ref: string }>).map((r) => r.ref);
+  (
+    db.prepare("SELECT DISTINCT ref FROM team_blockers_facts WHERE follow = 1 AND task IN (SELECT task FROM team_ruled_tasks)").all() as Array<{
+      ref: string;
+    }>
+  ).map((r) => r.ref);
 /** What became of one: refused, so it answered nothing, or it can't be refused any more. */
 export const replySettled = (db: Db, ref: string, refused: boolean) =>
   db

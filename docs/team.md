@@ -588,7 +588,7 @@ Claims, reports, reviews, the earlier roles' offers and the project's guidelines
 
 ### With Team off
 
-A project with Team off behaves as it did before Team. No Team table gains or changes a row for it, by any act or pass, the ledger's triggers included. `test/team-off-writes.test.ts` plays every ordinary act after a run and compares every `team_*` table. Two things are still closed, each once, and neither adds a row: a wake-up that was out when the run ended is settled when its time is over, since a session has one out at most over all projects, and a text the owner changes is no longer marked as an agent's (`team_plan_texts`).
+A project with Team off behaves as it did before Team. No Team table gains or changes a row for it, by any act or pass, the ledger's triggers included. `test/team-off-writes.test.ts` plays every ordinary act after a run and compares every `team_*` table. Two things are still closed, each once, and neither adds a row: a wake-up that was out when the run ended is settled when its time is over, since a session has one out at most over all projects, and a text the owner changes is no longer marked as an agent's (`team_plan_texts`). An answer from before that turns out never to have arrived is left as it was recorded: nobody asks any more.
 
 - **A Team role can't be designated there.** The engine refuses with the reason (`team-off`), for a project's leader and for a workstream's, before it ends any designation or offer.
 - **It isn't offered there either.** The board's `teamRoles` names, for each project with Team on, the Team roles that can be designated in it. Both role pickers (a project's roles and a workstream's) offer a role marked `team` only where `teamRoles` names it for the project.

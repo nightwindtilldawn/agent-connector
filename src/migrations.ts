@@ -3129,9 +3129,11 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
         END;`,
           )
           .join("")}
-        -- It never arrived after all. That takes away this answer, and no other.
+        -- It never arrived after all. That takes away this answer, and no other, while the Team rules hold for its task:
+        -- after that nobody asks.
         CREATE TRIGGER team_blockers_unanswered AFTER UPDATE OF state ON agent_messages WHEN NEW.state IN ('failed', 'denied', 'expired') BEGIN
-          UPDATE team_blockers_facts SET state = 'failed' WHERE ref = 'message:' || NEW.id AND state = 'stands';
+          UPDATE team_blockers_facts SET state = 'failed'
+           WHERE ref = 'message:' || NEW.id AND state = 'stands' AND task IN (SELECT task FROM team_ruled_tasks);
         END;
 
         -- A run that ends sends nothing more: what waits for it is cancelled in the statement that ends it.

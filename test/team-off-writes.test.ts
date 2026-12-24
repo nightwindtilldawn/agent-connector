@@ -41,6 +41,11 @@ test("with Team switched off after a run, no ordinary act writes a Team table: m
       [1, 1, 1, 1, true],
     );
 
+    // And two answers of the owner's that are on their way: a message its client hasn't taken, and a reply.
+    const { id: message } = await s.writes(WORKER);
+    const { id: reply } = await s.say("owner", WORKER);
+    assert.deepEqual([rows("team_blockers_facts WHERE kind = 'answer' AND state = 'stands'"), rows("team_blockers_facts WHERE follow = 1")], [2, 1]);
+
     s.workClaims.setSettings(s.project, { mode: "ask", team: "off" });
     // The engine's own closing pass, once.
     await s.timers();
@@ -56,6 +61,16 @@ test("with Team switched off after a run, no ordinary act writes a Team table: m
       before = now;
     };
     await act("another pass", () => s.timers());
+    await act("a reply from before that is refused", async () => {
+      s.replied.set(reply, "refused");
+      await s.timers();
+    });
+    await act("a message from before that never arrived", async () => {
+      s.shows.set(WORKER, { failed: "Its client refused it." });
+      await s.timers();
+      assert.equal(s.messenger.journal.get(message!)!.state, "failed");
+      s.shows.delete(WORKER);
+    });
     for (let i = 0; i < 2; i++) await act("the owner's message", () => s.writes(WORKER));
     await act("the owner's reply", () => s.say("owner", WORKER));
     await act("an agent's message", () => s.say(LEAD, WORKER));
