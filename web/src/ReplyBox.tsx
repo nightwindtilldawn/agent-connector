@@ -9,6 +9,7 @@
 // Which state applies is decided exactly as before; only how it looks changed.
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { AGENTS, api, type ReplyStatus, type Session, type StopStatus } from "./api.ts";
+import { CopyButton } from "./markdown.tsx";
 import { OpenInApp } from "./OpenInApp.tsx";
 
 const NOTE: Record<ReplyStatus["state"], string> = {
@@ -375,28 +376,6 @@ function StateBar({
   );
 }
 
-function CopyAction({ text, label }: { text: string; label: string }) {
-  const [copied, setCopied] = useState(false);
-  useEffect(() => {
-    if (!copied) return;
-    const t = window.setTimeout(() => setCopied(false), 2000);
-    return () => clearTimeout(t);
-  }, [copied]);
-  return (
-    <button
-      className="bar-action"
-      onClick={async () => {
-        try {
-          await navigator.clipboard.writeText(text);
-          setCopied(true);
-        } catch {} // no clipboard access: the button stays as it was
-      }}
-    >
-      {copied ? "Copied" : label}
-    </button>
-  );
-}
-
 /** Under every conversation: the composer when the session takes words now, else one line saying why not and what to do. */
 export function SessionFooter({ session, working }: { session: Session; working?: boolean }) {
   const reply = session.reply;
@@ -405,7 +384,7 @@ export function SessionFooter({ session, working }: { session: Session; working?
     const resume = `${session.cwd ? `cd ${psQuote(session.cwd)}; ` : ""}${reply.resumeCli} --resume ${session.sessionId}`;
     return (
       <StateBar tone="ended" title={reply.title} detailLabel="Show command" detail={<code className="state-code">{resume}</code>}>
-        <CopyAction text={resume} label="Copy resume command" />
+        <CopyButton text={resume} label="Copy resume command" className="bar-action" />
       </StateBar>
     );
   }
