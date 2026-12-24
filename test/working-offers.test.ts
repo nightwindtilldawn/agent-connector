@@ -30,6 +30,7 @@ import { type AgentCaller, type AgentOutcome, ClaimError, DEFAULT_CLAIM_LIMITS, 
 import { workingStateTools } from "../src/working-claims-tools.ts";
 import { type TaskInput, WorkingState } from "../src/working-state.ts";
 import { freshLedger } from "./ledger.ts";
+import { tempDir } from "./temp-dir.ts";
 import { freePort, WORKBENCH_INSTANCE, WORKBENCH_KEY, wb } from "./workbench-client.ts";
 
 const HOUR = 60 * 60_000;
@@ -1618,7 +1619,7 @@ test("a ledger with designations, guidelines, reports, claims and requests upgra
 
 // ---- the owner's route ----
 
-test("the workbench route: the owner offers, withdraws and decides a held offer through it; a refusal is a 409 with its message, and an unknown action a 400", async () => {
+test("the workbench route: the owner offers, withdraws and decides a held offer through it; a refusal is a 409 with its message, and an unknown action a 400", async (t) => {
   const s = setup();
   const port = await freePort();
   const server = startServer({
@@ -1626,7 +1627,7 @@ test("the workbench route: the owner offers, withdraws and decides a held offer 
     engine: new Engine(s.db, []),
     requests: new Requests(),
     webDir: join(tmpdir(), "ac-offers-no-web"),
-    dataDir: mkdtempSync(join(tmpdir(), "ac-offers-http-")),
+    dataDir: tempDir(t, "ac-offers-http-"),
     port,
     integrations: new Integrations(),
     workingState: s.ws,

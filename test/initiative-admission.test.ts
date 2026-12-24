@@ -1,16 +1,19 @@
-import { test } from "node:test";
+import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, renameSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { admitDiscovery } from "../src/initiative-admission.ts";
 import { Grants } from "../src/messaging/grants.ts";
 import { Integrations, type AgentIntegration } from "../src/messaging/integration.ts";
 import { directoryId } from "../src/messaging/project-consent.ts";
 import type { AgentSessionPrincipal } from "../src/messaging/principal.ts";
+import { tempDir } from "./temp-dir.ts";
+
+/** Every checkout is made in here. */
+const checkouts = tempDir({ after }, "ac-a1-");
 
 function fixture() {
-  const root = mkdtempSync(join(tmpdir(), "ac-a1-"));
+  const root = mkdtempSync(join(checkouts, "checkout-"));
   const metadata = join(root, ".git");
   mkdirSync(metadata);
   const principal: AgentSessionPrincipal = {

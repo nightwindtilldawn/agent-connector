@@ -22,6 +22,7 @@ import { workingStateTools } from "../src/working-claims-tools.ts";
 import { actionTrust, exclusivityConflict, ROLE_SCHEMA, roleTemplate, roleTemplates } from "../src/working-roles.ts";
 import { type TaskInput, WorkingState } from "../src/working-state.ts";
 import { freshLedger } from "./ledger.ts";
+import { tempDir } from "./temp-dir.ts";
 import { freePort, WORKBENCH_INSTANCE, WORKBENCH_KEY, wb } from "./workbench-client.ts";
 
 const P = "C:\\work\\project";
@@ -2150,7 +2151,7 @@ test("the board carries the role templates, every live designation and each proj
   }
 });
 
-test("the workbench route: the owner designates and removes through it; a refusal is a 409 with its message, and an unknown action a 400", async () => {
+test("the workbench route: the owner designates and removes through it; a refusal is a 409 with its message, and an unknown action a 400", async (t) => {
   const s = setup();
   const port = await freePort();
   const server = startServer({
@@ -2158,7 +2159,7 @@ test("the workbench route: the owner designates and removes through it; a refusa
     engine: new Engine(s.db, []),
     requests: new Requests(),
     webDir: join(tmpdir(), "ac-roles-no-web"),
-    dataDir: mkdtempSync(join(tmpdir(), "ac-roles-http-")),
+    dataDir: tempDir(t, "ac-roles-http-"),
     port,
     integrations: new Integrations(),
     workingState: s.ws,

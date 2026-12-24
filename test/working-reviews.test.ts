@@ -22,6 +22,7 @@ import { type AgentCaller, type AgentOutcome, DEFAULT_CLAIM_LIMITS, WorkClaims }
 import { workingStateTools } from "../src/working-claims-tools.ts";
 import { hierarchyRelation, REVIEW_LIMITS, reviewOf, storedReview } from "../src/working-reviews.ts";
 import { WorkingState } from "../src/working-state.ts";
+import { tempDir } from "./temp-dir.ts";
 import { freePort, WORKBENCH_INSTANCE, WORKBENCH_KEY, wb } from "./workbench-client.ts";
 
 const P = "C:\\work\\p";
@@ -1357,7 +1358,7 @@ test("storage holds a review to its rules for any writer", async () => {
 
 // ---- the owner's route ----
 
-test("the workbench route: the owner sets the review settings with the project's others, the board carries reviews, and a confirmation that needs a review says so", async () => {
+test("the workbench route: the owner sets the review settings with the project's others, the board carries reviews, and a confirmation that needs a review says so", async (t) => {
   const s = setup();
   const port = await freePort();
   const server = startServer({
@@ -1365,7 +1366,7 @@ test("the workbench route: the owner sets the review settings with the project's
     engine: new Engine(s.db, []),
     requests: new Requests(),
     webDir: join(tmpdir(), "ac-reviews-no-web"),
-    dataDir: mkdtempSync(join(tmpdir(), "ac-reviews-http-")),
+    dataDir: tempDir(t, "ac-reviews-http-"),
     port,
     integrations: new Integrations(),
     workingState: s.ws,
@@ -2333,7 +2334,7 @@ test("scoped revocation ends current offers immediately and restoring access can
   }
 });
 
-test("the owner route accepts only explicit scoped actions, with a fresh single-use confirmation", async () => {
+test("the owner route accepts only explicit scoped actions, with a fresh single-use confirmation", async (t) => {
   const s = scoped();
   const port = await freePort();
   const server = startServer({
@@ -2341,7 +2342,7 @@ test("the owner route accepts only explicit scoped actions, with a fresh single-
     engine: new Engine(s.db, []),
     requests: new Requests(),
     webDir: join(tmpdir(), "ac-reviews-no-web"),
-    dataDir: mkdtempSync(join(tmpdir(), "ac-reviews-http-")),
+    dataDir: tempDir(t, "ac-reviews-http-"),
     port,
     integrations: new Integrations(),
     workingState: s.ws,
