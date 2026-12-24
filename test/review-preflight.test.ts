@@ -255,7 +255,18 @@ test("Claude status stays diagnostic with extra usage off, no quota, ambiguous k
   assert.equal(claudeReviewSignals(status, { ...status, apiKeySource: "env" }, msg).authenticated, false);
   limits.extra_usage.is_enabled = true;
   assert.equal(claudeReviewSignals(status, status, msg).extraUsage, "enabled");
+  // A limit for a family this code doesn't know can only hold a review back, never let one through.
+  const reset = w.resets_at;
+  const withNew = (percent: number, resets_at?: string) => {
+    Object.assign(limits, { limits: [{ kind: "weekly_scoped", scope: { model: { id: "claude-nova-6" } }, percent, resets_at }] });
+    return claudeReviewSignals(status, status, msg).windows;
+  };
+  assert.deepEqual([withNew(9, reset), withNew(100, reset), withNew(9)], ["headroom", "exhausted", "unknown"]);
   w.utilization = 100;
+  assert.equal(withNew(9, reset), "exhausted");
+  Object.assign(limits, { seven_day: null });
+  assert.equal(withNew(9, reset), "unknown"); // it doesn't stand in for the weekly limit
+  Object.assign(limits, { seven_day: w, limits: undefined });
   assert.equal(claudeReviewSignals(status, status, msg).windows, "exhausted");
   Object.assign(data, { rate_limits: null });
   assert.equal(claudeReviewSignals(status, status, msg).extraUsage, "unknown");

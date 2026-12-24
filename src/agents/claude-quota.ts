@@ -55,7 +55,7 @@ export function claudeWindows(limits: any): QuotaWindow[] | null {
     if (entry?.kind !== "weekly_scoped") continue;
     const model = entry.scope?.model ?? {};
     const name = String(model.display_name ?? model.id ?? "").toLowerCase();
-    const family = FAMILIES.find((f) => name.split(/[^a-z0-9]+/).includes(f)) ?? (model.display_name ? name : "");
+    const family = FAMILIES.find((f) => name.split(/[^a-z0-9]+/).includes(f)) ?? name;
     const w = window(entry, "percent");
     if (family && w) families.set(family, w);
   }
@@ -73,10 +73,8 @@ export function claudePlan(profile: any, reported?: string): string | undefined 
   const type = String(profile?.organizationType ?? "").replace(/^claude_/, "") || reported;
   if (!type) return undefined;
   const tier = String(profile?.userRateLimitTier ?? profile?.organizationRateLimitTier ?? "");
-  if (type === "max") {
-    if (tier.includes("max_20x")) return "Max 20x";
-    if (tier.includes("max_5x")) return "Max 5x";
-  }
+  const times = type === "max" && /max_(\d+x)/.exec(tier)?.[1];
+  if (times) return `Max ${times}`;
   return capital(type);
 }
 

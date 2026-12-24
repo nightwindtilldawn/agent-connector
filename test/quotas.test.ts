@@ -62,7 +62,33 @@ test("Claude's windows: session, week, then each family's week", () => {
   assert.equal(claudeWindows({ seven_day_opus: { utilization: 3 } }), null);
 });
 
+test("a weekly limit of a Claude family this code doesn't know is shown by the name Claude gives, or by its id", () => {
+  const scoped = (model: unknown) =>
+    claudeWindows({ five_hour: RATE_LIMITS.five_hour, seven_day: RATE_LIMITS.seven_day, limits: [{ kind: "weekly_scoped", scope: { model }, percent: 40 }] })!
+      .slice(2)
+      .map((w) => [w.id, w.name, w.usedPercent]);
+  assert.deepEqual(scoped({ display_name: "Claude Nova 6", id: "claude-nova-6" }), [["weekly-claude nova 6", "Weekly · Claude nova 6", 40]]);
+  assert.deepEqual(scoped({ id: "claude-nova-6" }), [["weekly-claude-nova-6", "Weekly · Claude-nova-6", 40]]);
+  // A new model of a known family needs only the family's name, in either field.
+  assert.deepEqual(scoped({ id: "claude-opus-9-1-20280101" }), [["weekly-opus", "Weekly · Opus", 40]]);
+  // Neither name nor id: there is nothing to call it.
+  for (const model of [{}, { id: "" }, { display_name: "", id: "claude-nova-6" }, null, undefined]) assert.deepEqual(scoped(model), []);
+  // An unknown seven_day_ key is not read: nothing says it is a model family's.
+  const keyed = claudeWindows({ seven_day: RATE_LIMITS.seven_day, seven_day_nova: { utilization: 40 } })!;
+  assert.deepEqual(
+    keyed.map((w) => w.id),
+    ["weekly"],
+  );
+});
+
 test("Claude's plan comes from the profile, with Max tiers", () => {
+  const max = (userRateLimitTier?: string) => claudePlan({ organizationType: "claude_max", userRateLimitTier });
+  assert.equal(max("default_claude_max_5x"), "Max 5x");
+  assert.equal(max("default_claude_max_40x"), "Max 40x"); // a tier added later
+  assert.equal(max("max_20x_trial"), "Max 20x");
+  assert.equal(max("default_claude_max"), "Max");
+  assert.equal(max(), "Max");
+  assert.equal(claudePlan({ organizationType: "claude_pro", userRateLimitTier: "default_claude_max_5x" }), "Pro");
   assert.equal(claudePlan({ organizationType: "claude_pro" }), "Pro");
   assert.equal(claudePlan({ organizationType: "claude_max", userRateLimitTier: "default_claude_max_20x" }), "Max 20x");
   assert.equal(claudePlan({}, "team"), "Team");
