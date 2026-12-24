@@ -69,6 +69,33 @@ test("Team: the commit that completes a task also offers the task that waited fo
   }
 });
 
+test("Team: the engine stops right after anything reaches an agent's client, before it records that, and nothing is lost", async () => {
+  // With a leader that answers its worker's blocker, and with one that only reads, so that the owner answers it.
+  for (const answers of ["leader", "owner"] as const) {
+    const whole = await withStop(undefined, answers);
+    assert.deepEqual([whole.owner, whole.wrong], [answers === "owner" ? ["b: worker-blocked"] : [], []], answers);
+    assert.ok(whole.handoffs >= 10, `${whole.handoffs} handoffs`);
+    const played: string[] = [];
+    for (let handoff = every ? 1 : 3; handoff <= whole.handoffs; handoff += every ? 1 : 3) {
+      const told = await withStop({ handoff }, answers);
+      const where = `${answers} answers, handoff ${handoff}, ${told.where}`;
+      played.push(told.where);
+      assert.deepEqual(told.wrong, [], where);
+      // Beyond what the run costs the owner anyway, one stop costs at most one act, and only one the record allows.
+      const more = [...told.owner];
+      for (const usual of whole.owner) if (more.includes(usual)) more.splice(more.indexOf(usual), 1);
+      assert.deepEqual(
+        more.filter((why) => !told.may.some((m) => m.test(why))),
+        [],
+        where,
+      );
+      assert.ok(more.length <= 1, `${where}: ${told.owner.join("; ")}`);
+    }
+    // The answer itself is among them: the handoff after which a lost record would lose it.
+    assert.ok(played.includes(answers === "owner" ? "after the owner's reply reached the worker" : "after a delivery reached the worker"), played.join("; "));
+  }
+});
+
 test("Team: an agent's client closes around any of its calls, and the run goes on once it is opened again", async () => {
   const stops: Stop[] = [];
   if (every) for (let call = 1; call <= 27; call++) stops.push({ call }, { call, after: true });

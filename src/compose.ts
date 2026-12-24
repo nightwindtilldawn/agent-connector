@@ -269,7 +269,7 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
     onChange: () => engine.emit("change"),
   });
   // What is sent for the owner is an answer to what a blocked worker waits for, whichever way it went.
-  integrations.handedOver = (agent, sessionId, what) => workClaims.handedOver(`${agent}:${sessionId}`, what);
+  integrations.replying = (agent, sessionId) => workClaims.replying(`${agent}:${sessionId}`);
   // A turn reserved by an engine that stopped before its handoff was recorded is settled from the journal.
   teamRuns.reconcile();
   // A wake-up an earlier engine left in the middle of its send is recorded as uncertain now, and is never sent again.

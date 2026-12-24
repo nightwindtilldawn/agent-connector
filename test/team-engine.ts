@@ -171,6 +171,7 @@ export async function engine(opts: EngineOptions = {}) {
               dispatched.push({ to: `test:${session}`, text });
               waiting.push({ to: `test:${session}`, id });
               replied.set(id, "waiting");
+              during.handoff?.(`test:${session}`);
               return { id };
             },
             status: (_session: string, id: string) => (replied.has(id) ? { id, state: replied.get(id) } : undefined),

@@ -143,6 +143,8 @@ export interface Faults {
    * the session takes the message.
    */
   onDispatch?: (session: string, message: { id: string }) => "take" | "refuse" | "uncertain" | undefined | Promise<"take" | "refuse" | "uncertain" | undefined>;
+  /** Runs when the owner's reply from the app has reached a session, before the engine is answered. */
+  onReply?: (session: string) => void;
   /** Runs as a turn begins: its start is in the session's log, and the engine hasn't read that yet. */
   onStart?: (at: { session: string; turn: number }) => void | Promise<void>;
   /** Runs before each tool call of a turn, with the calls made so far in it. Throw AgentGone to end the agent there. */
@@ -507,6 +509,7 @@ export class TestAgents {
           while (s.taken.has(`reply-${s.id}-${n}`)) n++;
           const reply = `reply-${s.id}-${n}`;
           arrive(s, { id: reply, via: "owner", text });
+          this.faults.onReply?.(s.key);
           return { id: reply };
         },
         status: (id, reply) => {

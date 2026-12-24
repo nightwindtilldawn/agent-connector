@@ -739,21 +739,21 @@ test("with Team off, or for a session that isn't blocked, a reply of the owner's
       const after = rows();
       return [[...after.keys()].filter((name) => after.get(name) !== before.get(name)), writes() - from];
     };
-    const { handedOver } = s.integrations;
-    assert.ok(handedOver);
+    const { replying } = s.integrations;
+    assert.ok(replying);
     for (const team of ["ask", "off"] as const) {
       s.workClaims.setSettings(s.project, { team });
-      s.integrations.handedOver = undefined;
+      s.integrations.replying = undefined;
       const without = await reply();
-      s.integrations.handedOver = handedOver;
+      s.integrations.replying = replying;
       assert.deepEqual(await reply(), without, `Team ${team}`);
     }
     // Another folder took the project's place, which any claims transaction would answer by ending the scoped role.
     renameSync(s.folder, `${s.folder}-before`);
     mkdirSync(s.folder);
-    s.integrations.handedOver = undefined;
+    s.integrations.replying = undefined;
     const without = await reply();
-    s.integrations.handedOver = handedOver;
+    s.integrations.replying = replying;
     assert.deepEqual(await reply(), without);
     assert.deepEqual(
       s.db

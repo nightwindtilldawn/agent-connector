@@ -70,7 +70,6 @@ import {
   type WaitingLoop,
 } from "./api-types.ts";
 import { type LeaderRunView, NO_PLAN_REQUEST, type PlanCaller, type PlanRequestArgs, type PlanReviewReadings, type PlanText } from "./team-plans.ts";
-import type { HandedOver } from "./messaging/integration.ts";
 import { ownerAnswered, replySettled, reportedBlocked, unsettledReplies } from "./team-blockers.ts";
 import { TeamOwed } from "./team-owed.ts";
 import { approvedRunTaskOf } from "./team-runs.ts";
@@ -2908,39 +2907,46 @@ export class WorkClaims {
   }
 
   /**
-   * Something was handed over to a session (Integrations.handedOver). What was sent for the owner, by any route, is the
-   * owner's answer to what the session is blocked on (src/team-blockers.ts). Most of what is handed over is nothing of
-   * a run's, and every handoff comes here, also with Team off: so it is a plain read first. An answer is one row, and
-   * nothing else is decided here; what follows from it is the next pass's.
+   * The owner's reply from the app is about to be handed over to a session (Integrations.replying). It is the owner's
+   * answer to what the session is blocked on (src/team-blockers.ts), and has no record but this one: so it is written
+   * before the handoff, and an engine that stops right after it still has it. What became of it is told to what this
+   * returns: its channel's id, or nothing where it wasn't taken, which takes the answer away again. The owner's message
+   * has the journal's record instead: the statement that records that it arrived records the answer (migration 44).
+   * Every reply comes here, also with Team off: so it is a plain read first, and one row where there is an answer.
    */
-  handedOver(session: string, what: HandedOver) {
-    if (!reportedBlocked(this.db, session)) return;
-    const at = this.clock();
-    let answered: boolean;
-    if (what.route === "reply") answered = ownerAnswered(this.db, session, `reply:${session}:${what.id}`, what.written, at, true);
-    else {
-      const message = this.db
-        .prepare(
-          "SELECT w.after FROM agent_messages m JOIN team_blockers_written w ON w.message = m.id WHERE m.id = ? AND json_extract(m.from_principal, '$.kind') = 'user'",
-        )
-        .get(what.id) as { after: number } | undefined;
-      answered = message !== undefined && ownerAnswered(this.db, session, `message:${what.id}`, Number(message.after), at, false);
-    }
-    if (answered) this.deps.onChange?.();
+  replying(session: string): ((id?: string) => void) | undefined {
+    if (!reportedBlocked(this.db, session)) return undefined;
+    // By the ledger's own order: the computer's clock can be set back before the reply is handed over.
+    const { after } = this.db.prepare("SELECT coalesce(max(seq), 0) AS after FROM work_events").get() as { after: number };
+    const ref = `reply:${session}:${randomUUID()}`;
+    if (!ownerAnswered(this.db, session, ref, Number(after), this.clock(), true)) return undefined;
+    return (id) => {
+      if (id === undefined) replySettled(this.db, ref, true);
+      else this.replies.set(ref, id);
+      this.deps.onChange?.();
+    };
   }
+  /** The replies this engine handed over, by the answer each is, with the id its channel gave it. */
+  private readonly replies = new Map<string, string>();
 
-  /** What became of the owner's replies since: one its channel refused after all answered nothing. */
+  /**
+   * What became of the owner's replies since: one its channel refused after all answered nothing. One that an engine
+   * before this one handed over, or was about to, can't be asked about any more: nobody can tell that it didn't arrive,
+   * so it stands, as a message does of which nobody can tell.
+   */
   private followReplies() {
     for (const ref of unsettledReplies(this.db)) {
       const [, agent, ...rest] = ref.split(":");
-      const id = rest.pop()!;
+      const id = this.replies.get(ref);
       let state: string | undefined;
       try {
-        state = this.deps.teamWork?.reply?.(agent!, rest.join(":"), id);
+        state = id === undefined ? undefined : this.deps.teamWork?.reply?.(agent!, rest.slice(0, -1).join(":"), id);
       } catch {
         continue; // Unreadable now: asked again at the next pass.
       }
-      if (state !== "waiting" && state !== "taken") replySettled(this.db, ref, state === "refused");
+      if (state === "waiting" || state === "taken") continue;
+      replySettled(this.db, ref, state === "refused");
+      this.replies.delete(ref);
     }
   }
 
