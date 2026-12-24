@@ -689,7 +689,10 @@ export function startServer({
           // agent tool reads or changes a run.
           if (teamRuns && path === "/api/v1/working-state/runs" && method === "GET") {
             const project = url.searchParams.get("project");
-            return json(res, 200, { pausedAll: teamRuns.pausedAll(), runs: teamRuns.list(project).map((run) => ({ ...run, tasks: teamRuns.tasks(run.id) })) });
+            return json(res, 200, {
+              pausedAll: teamRuns.pausedAll(),
+              runs: teamRuns.list(project).map((run) => ({ ...run, tasks: teamRuns.tasks(run.id), leaderLacks: teamRuns.leaderLacks(run.id) })),
+            });
           }
           if (teamRuns && path === "/api/v1/working-state/runs" && method === "POST") {
             try {

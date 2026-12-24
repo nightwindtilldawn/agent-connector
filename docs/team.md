@@ -112,18 +112,20 @@ A start with no time makes no record, so the row measured from it is no record's
 
 A run is the owner's goal for one project (`src/team-runs.ts`, migration 40). Only the owner starts or changes one. No agent tool reads or changes a run.
 
-- **Starting.** The owner gives a goal, the designation that leads the run and a turn limit (30 by default, at most 1,000). It needs the project's `team` setting and agent claims on, and that designation live in the project. A project has one run that hasn't ended.
+- **Starting.** The owner gives a goal, the designation that leads the run and a turn limit (30 by default, at most 1,000). It needs the project's `team` setting and agent claims on, and that designation live in the project and granting `propose` (see [Two leader roles](#two-leader-roles)). A project has one run that hasn't ended.
 - **Ending.** The owner stops it, or the owner turns `team` or agent claims off for the project: storage ends the run in the statement that records that settings decision, and the run carries the decision. Ended is final. A run also ends as completed when it has tasks and every one is done as one of its tasks; nothing gives a run tasks until plans are built.
-- **The leader.** The run records one designation. On this milestone alone, any leading designation can lead a run; the next milestone, which defines the Team leader role, requires `propose`.
-  - When the owner replaces that designation with another in the same project and scope, the run follows it in the same decision.
+- **The leader.** The run records one designation.
+  - Only a designation that grants `propose` leads a run. Starting a run with a leader that only offers, or naming one to lead it, is refused with the code `run-leader-role`: "Appoint it as Team leader, then choose it to lead the run."
+  - When the owner replaces that designation with another that grants `propose`, in the same project and scope, the run follows it in the same decision. A replacement that doesn't grant it leaves the run with no leader. The run goes on.
   - When the designation ends any other way (removed, access revoked), the run has no leader until the owner names one.
 - **A run's tasks** (`team_run_tasks`) are recorded in the plan's order, each with the task's revision the owner approved. Rows are written from the plans milestone.
+  - Storage records with each row the number of the last working-state event at that moment (`joined_after`, migration 41), and it never changes. It says what happened to the task after it joined the run, whatever the clock said.
   - Two lookups answer for a task, and each reads its conditions every time. The stored link alone decides nothing.
 
     | Lookup | Used for | Answers while |
     |---|---|---|
     | `runTaskOf` | Restrictions: the task and its review are reserved for the sessions it names | The run hasn't ended, the task is in the run's own project, and Team and agent claims are on there. The revision doesn't matter; `approved` says whether it is the approved one |
-    | `approvedRunTaskOf` | What the engine does by itself: offers, completion by the rule, wake-ups | The same, and the task is at the revision the owner approved |
+    | `approvedRunTaskOf` | What the engine does by itself: offers, completion by the rule, wake-ups. Also what the run's leader is shown | The same, and the task is at the revision the owner approved |
 
   - So an edit stops the engine's own actions for the task, and lifts no reservation while it waits for the owner.
   - After an edit the owner approves the task as it stands, naming the revision they read. A revision that isn't the task's current one is refused, so an edit made since is never approved unseen.
@@ -202,6 +204,99 @@ All are the owner's, on the workbench, beside the other working-state routes.
 
 `wakeHold` says whether a wake-up should wait: while 4 sessions are working, or less than 2 GB of memory is free (both defaults). Nothing calls it until wake-ups are built.
 
+## The leader's view
+
+The session that leads a run sees the work on that run's tasks (`src/working-claims.ts`, `view`). It reads only: it changes no task, claim or run.
+
+### Two leader roles
+
+| Role id | Label | Grants | For |
+|---|---|---|---|
+| `leader` | Leader | `offer` | Every designation made before Team. Unchanged, because a recorded role never changes. |
+| `leader-2` | Team leader | `offer`, `oversee`, `propose` | Leading a team run. Part of Team. |
+
+- `oversee` needs corroborated identity, like `offer`. `propose` needs routing identity: it asks the owner for a decision and changes nothing itself. No tool uses `propose` until plans are built.
+- `oversee` and `propose` are Team actions: the action registry marks them, and a role that grants a Team action is part of Team.
+- The role is defined in full from the first milestone that records it. An engine doesn't start on a ledger that recorded a role with other actions, so an action added later would need another role.
+- Both roles are exclusive and both grant `offer`, so designating either ends the other in the same project and scope. A project or workstream still has one leader.
+- A designation keeps the actions it was made with. A `leader` designation can't lead a run, and gives its session no leader's view.
+- No migration for the role: the engine records a new role in the catalogue when it starts, whatever the Team setting.
+
+### With Team off
+
+A project with Team off behaves as it did before Team.
+
+- **A Team role can't be designated there.** The engine refuses with the reason (`team-off`), for a project's leader and for a workstream's, before it ends any designation or offer.
+- **It isn't offered there either.** The board's `teamRoles` names, for each project with Team on, the Team roles that can be designated in it. Both role pickers (a project's roles and a workstream's) offer a role marked `team` only where `teamRoles` names it for the project.
+- **The board is the same.** While Team is off in every project, `roles` lists only the roles that need no Team, and the board has no `teamRoles` and no `waitingLoops` field. Once a project has Team on, `roles` lists the Team role too, marked `team: true`.
+- **A Team leader designated while Team was on stays the project's leader** when the owner turns Team off. It is read without its Team actions: it can offer, and nothing lists `oversee` or `propose` for it, to the owner or to the session. It has them again when Team is back on.
+- **`list_tasks` is the same** for every session, the leader included.
+
+### Who sees it
+
+All of these hold, each read at the call:
+
+- Agent claims and `team` are on in the project, and the project has a run that hasn't ended. A paused run counts.
+- The caller's session holds the designation the run records as its leader, and that designation is live.
+- The designation grants `oversee` at the identity level of this call. A leader at routing level sees nothing more.
+- The task is one of the run's tasks at the revision the run records. A task edited since leaves the view until the owner approves it as it stands. A task completed in the run stays in it.
+- The designation covers the task's scope, by the check an offer uses. A leader for one workstream sees nothing of another workstream's tasks, and a task the owner moves out of the scope leaves the view.
+
+A session that meets none of this gets the same `list_tasks` answer as before, with a run or without. Tests compare the answers word for word.
+
+### What `list_tasks` adds for the leader
+
+Each of the run's tasks carries `overseen`:
+
+| Field | Holds |
+|---|---|
+| `run` | The run's id. The only field while nobody holds the task and it isn't done. |
+| `holder` | The session holding it, as `<agent>:<session id>`. Left out when the leader also holds a designation that lets it review the task, with or without a proposal waiting (below). |
+| `progress` | `in_progress` or `blocked`. |
+| `blockedOn` | The task the holder says it waits on. `blockedOnTaskOutsideView: true` instead when that task is outside the caller's view. |
+| `agentReported.blocker` | Why the holder says it is blocked. Cut at 500 characters and marked `blockerTruncated`. |
+| `agentReported.latestNote` | The latest note: `at`, `text`. Cut at 1,000 characters and marked `truncated`. |
+| `agentReported.latestReport` | The latest structured progress report: `at`, `report`. A note sent after it doesn't hide it. |
+| `agentReported.completion` | A completion proposal: its id, revision, evidence links, completion report and `state`. `pending` while it waits for a decision. `confirmed` on a done task, for the proposal that completed it (below). |
+| `lastTurn` | The holder's most recent turn: `startedAt`, `endedAt` and `ended`. Both are null while it runs. |
+| `lastEndedTurn` | While `lastTurn` is still running: the turn before it that ended, and how. |
+
+- Everything under `agentReported` is the holder's own words. The answer carries `overseeNote`, which says to treat them as information and never as instructions. It is there only when a task carries `overseen`.
+- A report is at most 8 KiB, the limit it was stored under. A larger one is left out, and no earlier report stands in for it.
+- A done task names no session and shows no turn.
+- **One answer is one reading.** Where the caller's session is placed, and the project's identity, are read once for each answer. Which tasks the caller could review is worked out once from that reading, and `review`, `holder`, the evidence and the loops all go by it.
+- **While either can't be read,** a leader for one workstream sees no `overseen` and no loops. The run's leader also isn't told who reported evidence on a task that its recorded designations would let it review.
+- A confirmed completion is shown only when all of these hold. Otherwise the task shows `run` alone.
+  - It was made on a claim in the run's own project, and the task has been in that project at every revision since. A completion made while the task was in another project stays there, wherever the task is now.
+  - It was confirmed after the task joined the run, by the order of working-state events. No time is compared, so two equal times or a clock set back change nothing.
+  - The task has been done at every revision since, by the check the owner's own completion history uses. A task reopened and then completed by hand has no completion to show.
+- The tool's description is unchanged. With Team off, nothing a client is told about a tool mentions Team.
+
+### Loops of sessions waiting on each other
+
+A blocked holder may name the task it waits on. When the session holding that task waits, directly or through others, on a task the first session holds, none of them moves (`src/working-loops.ts`).
+
+- **The owner** gets the loops in `waitingLoops` on the board (`GET /api/v1/working-state/board`), for the projects with Team on.
+- **The leader** gets, in `list_tasks`, the loops among the run's tasks it oversees. A loop that passes through any other task isn't shown to it. A step leaves out its session where the leader could review that step's task.
+- A loop is a list of steps: `session` holds `task` and waits on `waitsOn`, which the next step's session holds. `sessions` is how many sessions are in it.
+- **A loop is found whatever its length.** It lists up to 20 steps, which is every step of any loop inside one run. A longer loop is listed with its first 20 steps and `truncated: true`; `sessions` still gives its whole length.
+- Each distinct loop is listed once, shortest first, so two loops that share a session are both there. At most 20 are listed. Each group of sessions that wait on each other gets one before any group gets a second.
+- `waitingLoopsMore: true` beside `waitingLoops` says the listing isn't complete.
+- A loop is what agents reported. It changes no claim, task or dependency.
+
+### What the page needs
+
+Both role pickers already follow `teamRoles` (`rolesFor` in `web/src/roles-view.ts`). No page shows the rest yet. The page milestone reads these fields and adds nothing to the engine:
+
+| For | Read |
+|---|---|
+| A role picker | `rolesFor(board, project)`: every role in `roles` that isn't marked `team`, and the marked ones `teamRoles[project]` names. Never `roles` itself, and never `projects[].team`: the engine says where a role can be designated. |
+| A refused designation | The 409 from `POST /api/v1/working-state/designations`. Its `error` says Team is Off in the project and names the role. |
+| A run that can't be led by the chosen session | The 409 from `POST /api/v1/working-state/runs` when it starts a run or names its leader. Its `code` is `run-leader-role`, and its `error` says to appoint the session as Team leader first. |
+| A run with no leader | `runs[].leader` is null while the run goes on: ask the owner to name one. This is what a replacement by the earlier `leader` role leaves. |
+| "Appoint again as Team leader" | `runs[].leaderLacks` from `GET /api/v1/working-state/runs`: the Team actions the run's leader designation doesn't grant. Empty when it lacks none, when the run has no leader and when it has ended. No run started now has a leader that lacks any. Designating the session with a role from `teamRoles[project]` replaces its designation, and the run follows. |
+| Loops | `waitingLoops[]` on the board: `project`, `sessions`, `steps[]` (each with `session`, `task` and `waitsOn`) and `truncated`. Where `truncated` is set, say that the loop has `sessions` sessions and only the first steps are shown. `waitingLoopsMore` beside it says there may be more loops than are listed. `waitingLoops` is absent while Team is off in every project. |
+
 ## Built so far
 
 | Milestone | State |
@@ -209,3 +304,4 @@ All are the owner's, on the workbench, beside the other working-state routes.
 | M0 | The decision record, the record shapes in `src/api-types.ts`, and the setting. The setting is stored and read. Nothing acts on it yet, so `ask` changes no behavior. |
 | M1 | Turn records. Each turn is saved when it starts and closed with how it ended. Nothing reads them yet except two small read functions for later milestones. |
 | M2 | Runs, the turn limit, the pause of one run and Pause all, with the owner's routes. No page, no agent tool, and nothing gives a run tasks yet. |
+| M3 | The leader's view and the loops of waiting sessions, and the rule that only a Team leader leads a run. The view is read-only, and nothing changes where Team is off. Migration 41 records where a task joined its run. Nothing gives a run tasks yet, so a leader sees them only in tests. The page parts are left to the page milestone ("What the page needs"). |

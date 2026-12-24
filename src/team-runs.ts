@@ -37,13 +37,20 @@ import { ClaimError } from "./working-errors.ts";
 export const TURN_LIMIT_MAX = 1000;
 
 /**
- * The actions a designation must grant one of to lead a run: making offers (increment 3), and the leader's view and
- * plans that later Team milestones add to the Leader role. Read from the designation's own recorded actions, never
- * from a role's name.
+ * The action a designation must grant to lead a run: proposing its plan. A leader appointed before Team existed
+ * can offer and can't propose, so it can't lead a run until the owner appoints it again. Read from the
+ * designation's own recorded actions, never from a role's name.
  */
-const LEADING_ACTIONS: readonly string[] = ["offer", "oversee", "propose"];
+const LEADING_ACTION = "propose";
 /** A session as the working state names it: "<agent>:<session id>". */
 const SESSION_NAME = /^[\w-]{1,40}:[\w-]{1,128}$/;
+
+/**
+ * What leading a team run adds to offering. A run started now is led only by a designation that grants proposing, and
+ * the Team leader role grants both. A ledger can hold a run whose leader was named before that was asked for: the
+ * owner's page says what it lacks, and the owner appoints the session again to give it the rest.
+ */
+const TEAM_LEADING_ACTIONS: readonly string[] = ["oversee", "propose"];
 
 /** What a refused sender is told. The same words whichever project the recipient is in. */
 export const TEAM_REFUSALS = {
@@ -115,11 +122,15 @@ const taskOf = (r: RunTaskRow): TeamRunTask => ({
   needsOwner: (JSON.parse(r.needs_owner) as unknown[]).filter((x): x is NeedsOwnerReason => (NEEDS_OWNER_REASONS as readonly unknown[]).includes(x)),
 });
 
-/** The designation of this id when it is live and can lead a run; null for any other. */
+/** The designation of this id when it is live and a leader's of any kind, appointed to offer before Team or since; null for any other. */
 function leaderOf(db: Db, designation: string): DesignationRow | null {
   const d = db.prepare("SELECT * FROM work_designations WHERE id = ? AND state = 'live'").get(designation) as DesignationRow | undefined;
-  return d && grantedActions(d)?.some((a) => LEADING_ACTIONS.includes(a)) ? d : null;
+  return d && (grants(d, "offer") || leads(d)) ? d : null;
 }
+
+const grants = (d: DesignationRow, action: string) => !!grantedActions(d)?.includes(action);
+/** Whether a leader's designation can lead a run. */
+const leads = (d: DesignationRow) => grants(d, LEADING_ACTION);
 
 function runOf(db: Db, r: RunRow): TeamRun {
   const leader = r.leader ? leaderOf(db, r.leader) : null;
@@ -435,7 +446,7 @@ export class TeamRuns {
       const next = leaderOf(this.db, by);
       for (const run of led) {
         const r = this.db.prepare("SELECT * FROM team_runs WHERE id = ?").get(run.id) as unknown as RunRow;
-        if (!next || r.state === "ended" || r.leader !== null || next.project !== r.project || next.scope !== r.leader_scope) continue;
+        if (!next || !leads(next) || r.state === "ended" || r.leader !== null || next.project !== r.project || next.scope !== r.leader_scope) continue;
         this.db.prepare("UPDATE team_runs SET leader = ? WHERE id = ?").run(next.id, r.id);
         this.event(r.id, "set-leader", "owner", { from: run.leader, to: next.id, replaced: true }, at);
       }
@@ -544,6 +555,18 @@ export class TeamRuns {
       ? this.db.prepare("SELECT * FROM team_runs WHERE project = ? ORDER BY started_at DESC, id LIMIT ?").all(project, limit)
       : this.db.prepare("SELECT * FROM team_runs ORDER BY started_at DESC, id LIMIT ?").all(limit)) as unknown as RunRow[];
     return rows.map((r) => runOf(this.db, r));
+  }
+
+  /**
+   * The Team actions the designation leading this run doesn't grant, for the owner's page: with any, the page asks
+   * the owner to appoint the session again. Empty when it grants them all, when the run has no leader, and for a run
+   * that has ended. Read from the designation's own recorded actions, never from a role.
+   */
+  leaderLacks(run: string): string[] {
+    const r = this.db.prepare("SELECT * FROM team_runs WHERE id = ?").get(run) as RunRow | undefined;
+    if (!r?.leader || r.state === "ended") return [];
+    const d = this.db.prepare("SELECT * FROM work_designations WHERE id = ? AND state = 'live'").get(r.leader) as DesignationRow | undefined;
+    return d ? TEAM_LEADING_ACTIONS.filter((action) => !grants(d, action)) : [];
   }
 
   pausedAll(): { paused: boolean; at: number } {
@@ -664,6 +687,12 @@ export class TeamRuns {
   private leading(designation: unknown, project: string): DesignationRow {
     const d = typeof designation === "string" ? leaderOf(this.db, designation) : null;
     if (!d || d.project !== project) throw new ClaimError("run-leader", "Choose a session that is designated as leader in this project now.");
+    // Said apart, so the page can tell the owner what to do about it.
+    if (!leads(d))
+      throw new ClaimError(
+        "run-leader-role",
+        "That session was appointed as leader before Team, so it can't propose a plan. Appoint it as Team leader, then choose it to lead the run.",
+      );
     return d;
   }
 
