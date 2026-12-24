@@ -46,6 +46,30 @@ test("Team rehearsal: a task the plan leaves to the owner is still finished by i
     assert.deepEqual([end.run?.state, end.run?.reason], ["ended", "completed"]);
   }));
 
+test("Team rehearsal: a reviewer the owner names again after another reads that its earlier verdict no longer counts, and reviews anew", () =>
+  rehearse(async (h) => {
+    const team = await setUpTeam(h, {
+      worker: { sloppyFirst: [] },
+      plan: (goal, s) => {
+        const plan = teamPlan(goal, s);
+        return { ...plan, tasks: plan.tasks.map((t) => (t.key === "b" ? { ...t, ownerOnly: true } : t)) };
+      },
+    });
+    const { card } = await goalToPlan(h, team);
+    await approvePlan(h, card);
+    const reviews = async () => (await shown(h, team)).work("b").reviews.map((r) => [r.verdict, r.counts]);
+    assert.deepEqual(await reviews(), [["approved", true]]);
+    const { task } = (await shown(h, team)).work("b");
+    h.parts.teamRuns.setReviewer(task, team.leader);
+    h.parts.teamRuns.setReviewer(task, team.reviewer);
+    await h.settle();
+    // Its script goes by list_tasks alone, and passes by whatever shows a verdict of its own.
+    assert.deepEqual(await reviews(), [
+      ["approved", false],
+      ["approved", true],
+    ]);
+  }));
+
 /** Files the project has before a run, for a worker that does more than its task says. */
 const KEPT = ["docs/notes.md", ".env.local", "src/billing.ts", ".github/workflows/ci.yml"];
 const layFiles = (h: Harness) => {
