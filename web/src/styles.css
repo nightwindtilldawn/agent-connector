@@ -768,13 +768,13 @@ button.link:disabled { color: var(--muted); cursor: default; }
  * Both scrolling areas reserve the scrollbar's gutter on both edges, so the
  * transcript and the dock are centred on the same line and share both edges.
  */
-.pane { flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; --col: 820px; --col-pad: 24px; --msg-gap: 22px; --step-gap: 4px; --row-h: 28px; }
+.pane { flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; --col: 820px; --col-pad: 24px; --step-gap: 4px; --row-h: 28px; }
 .pane.width-wide { --col: 1120px; }
-.pane.mode-compact { --msg-gap: 12px; --step-gap: 2px; --row-h: 24px; }
+.pane.mode-compact { --step-gap: 2px; --row-h: 24px; }
 .scroll-area { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .messages { position: relative; flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: 24px var(--col-pad) 16px; scrollbar-gutter: stable both-edges; }
 .transcript, .dock > * { width: 100%; max-width: var(--col); margin-left: auto; margin-right: auto; min-width: 0; }
-.transcript { display: flex; flex-direction: column; gap: var(--msg-gap); }
+.transcript { display: flex; flex-direction: column; gap: 14px; }
 .transcript > * { min-width: 0; max-width: 100%; }
 
 /* Words: the user's in a soft block, the assistant's as the page itself */
@@ -832,9 +832,6 @@ button.link:disabled { color: var(--muted); cursor: default; }
 
 /* Raw logs: every call open, under its own name */
 .mode-raw .t-label { font-family: ui-monospace, Consolas, monospace; font-size: 12px; }
-
-/* Requests the agent waits on, at the end of the transcript */
-.t-cards { display: flex; flex-direction: column; gap: 12px; }
 
 /* Floating above the composer: back to the latest, or to what waits */
 .float-chip { position: absolute; left: 50%; bottom: 10px; transform: translateX(-50%); z-index: 5; display: inline-flex; align-items: center; gap: 7px; font: inherit; font-size: 12px; font-weight: 600; padding: 6px 14px; border-radius: 999px; border: 1px solid var(--line); background: var(--panel); color: var(--text); box-shadow: 0 4px 16px #00000033; cursor: pointer; }
@@ -943,7 +940,6 @@ button.link:disabled { color: var(--muted); cursor: default; }
 
 /* Turns breathe a little more than the steps inside them */
 .transcript > .t-user:not(:first-child) { margin-top: 8px; }
-.transcript { gap: 14px; }
 .pane.mode-compact .transcript { gap: 8px; }
 .t-icon.error { color: #e5484d; opacity: 1; }
 .t-row.pending .t-label { color: var(--text); }
