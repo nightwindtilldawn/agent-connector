@@ -1514,8 +1514,8 @@ function seeded(seed: number) {
   return { next, pick: <T>(list: readonly T[]): T => list[Math.floor(next() * list.length)] };
 }
 
-/** Each is a real engine, folder and git store, so only a few run here. 200 were run when this was last changed. */
-const SEEDS = 12;
+/** Each is a real engine, folder and git store, so only a few run here. */
+const SEEDS = 16;
 /** Where each of the two sessions works: the project's own folder, folders in it, a linked worktree beside it and a folder in that. */
 const PLACES = ["project", "project/web", "project/billing", "tree", "tree/web"];
 const ANY = [
@@ -1556,9 +1556,11 @@ test("whatever the order of offers, refusals, hand-overs, moves, looks made and 
       tree: true,
       where: Object.fromEntries([...at].map(([session, place]) => [session, join("..", place)])),
     });
-    s.moves = seed % 4 !== 1;
-    // A third of them have no clock step, no stop and nothing sensitive: they show that the rule does complete.
-    const calm = seed % 3 === 0;
+    s.moves = next() < 0.6;
+    // A quarter of them have no clock step, no stop and nothing sensitive: they show that the rule does complete. In
+    // another quarter one act alone needs the owner, so nothing else can hide that it was missed.
+    const [calm, lone] = [seed % 4 === 0, seed % 4 === 1];
+    const needs: string[] = [];
     const did: string[] = [];
     const inTurn = new Set<string>();
     let running = true;
@@ -1627,10 +1629,13 @@ test("whatever the order of offers, refusals, hand-overs, moves, looks made and 
       } else if (act === "change") changes(pick(["work.txt", "web/page.ts"]), "write");
       else if (act === "delete" || act === "left out") {
         const inWeb = next() < 0.2 && changes("web/old.txt", "delete");
-        if (act === "delete") inWeb || changes(`old-${old++}.txt`, "delete");
-        else changes(pick([".env.local", "ignored/credentials.json", "keys/server.key", "billing/ledger.ts"]), "write");
+        const other = act === "delete" ? `old-${old}.txt` : pick([".env.local", "ignored/credentials.json", "keys/server.key", "billing/ledger.ts"]);
+        const path = act === "delete" && inWeb ? "web/old.txt" : other;
+        if (act === "left out") changes(path, "write");
+        else if (!inWeb && changes(path, "delete")) old++;
         if (whose.by) {
           sensitive = true;
+          needs.push(path);
           seen[inTurn.has(whose.by) ? (whose.held ? "held" : "offered") : inTurn.size ? "others" : "nobodys"]++;
         }
       } else if (act === "put back") {
@@ -1646,6 +1651,7 @@ test("whatever the order of offers, refusals, hand-overs, moves, looks made and 
         writeFileSync(file, said);
         if (looked) {
           sensitive = true;
+          needs.push(path);
           seen.putBack++;
         }
       } else if (act === "goes" && !gone.has(session) && (s.moves || whose.by !== session)) {
@@ -1681,9 +1687,16 @@ test("whatever the order of offers, refusals, hand-overs, moves, looks made and 
       // With one hand-over in half of them, after a turn of the first session that changed something harmless.
       // Once nobody has to do with the task a file goes, and the first look before the next offer fails.
       const early = ["baseline", "start", "change", "poll", "end", "poll", "refuse", "baseline", "delete", "look fails", "hand over"];
-      if (seed % 2) for (const act of early) await step(act, WORKER);
+      if (seed % 8) for (const act of early) await step(act, WORKER);
       const by = whose.by;
       for (const act of ["baseline", "start", pick(["poll", "change"]), "claim", "change", "poll", "change", "end"]) await step(act, by);
+    } else if (lone) {
+      // Offered to the first session, or to the other one, which its client has somewhere else by then.
+      if (seed % 8 === 1) for (const act of ["baseline", "refuse", "baseline", "goes", "hand over"]) await step(act, act === "goes" ? OTHER : WORKER);
+      const by = whose.by;
+      const acts = ["baseline", "start", "poll", pick(["poll", "change"]), "claim", "change", "poll", "change", "end"];
+      acts.splice(3 + Math.floor(next() * 5), 0, pick(["put back", "put back", "delete", "left out"]));
+      for (const act of acts) await step(act, by);
     } else {
       const acts = seed % 2 ? ANY : [...ANY, ...HANDS];
       for (let i = 0; i < 18; i++) await step(pick(acts));
@@ -1724,6 +1737,7 @@ test("whatever the order of offers, refusals, hand-overs, moves, looks made and 
     const status = await s.finish(s.view().claim!.id);
     const said = `seed ${seed}, in ${[...at.values()].join(" and ")}: ${did.join(", ")}: ${JSON.stringify(found(s))}`;
     if (sensitive) assert.equal(status, "open", said);
+    if (lone) assert.deepEqual([needs.length, needs.filter((path) => !JSON.stringify(found(s)).includes(path))], [1, []], said);
     if (calm) assert.equal(status, "done", said);
     if (status === "done") ends.done++;
     else {
