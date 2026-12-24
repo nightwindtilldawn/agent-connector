@@ -509,7 +509,7 @@ app
       // The last thing the step does to a task. The page reads the run before the wake-ups, so one read made meanwhile has the first without the second.
       await wait(`${state(titles.hint)} === ${JSON.stringify(shown.hint)}`, "the last task of the step in review");
       for (const [key, label] of Object.entries(shown)) if ((await run(state(titles[key]))) !== label) failures.push(`${titles[key]} reads "${await run(state(titles[key]))}", not "${label}"`);
-      for (const text of ["“Accept the changed files”: its review can then complete it.", "db/migrations/0007_sessions.sql (migrations)", "src/mail/links.ts", "Waits up to a minute, to go with other events"]) if (!(await run(says(text)))) failures.push(`The page doesn't show "${text}"`);
+      for (const text of ["“Accept the changed files”: its review can then complete it.", "db/migrations/0007_sessions.sql (migrations)", "src/mail/links.ts", "Waits a short while, to go with other events"]) if (!(await run(says(text)))) failures.push(`The page doesn't show "${text}"`);
       await real("yours");
       await real("yours-tasks", async () => {
         await tab("Tasks and rubrics");

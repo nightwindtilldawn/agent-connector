@@ -975,7 +975,7 @@ const WAKE_REASON: Record<WakeReason, string> = {
 const wakeReason = (reason: string): string => (WAKE_REASON as Record<string, string>)[reason] ?? "about something this page has no words for";
 
 export const WAKE_HOLD: Record<WakeHold, string> = {
-  grouping: "Waits up to a minute, to go with other events",
+  grouping: "Waits a short while, to go with other events",
   outstanding: "An earlier wake-up to this session hasn't settled",
   paused: "Paused",
   "turn-limit": "The turn limit is reached",
