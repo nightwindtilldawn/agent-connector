@@ -15,8 +15,8 @@
 //
 // The files can also be gone, or name a genuine repository wrongly, and then the answer looks as good as any. What
 // shows it is the other side: a project's own list of worktrees (`claims`).
-import { lstatSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { basename, dirname, join, resolve, sep } from "node:path";
+import { existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, statSync } from "node:fs";
+import { basename, dirname, join, parse, resolve, sep } from "node:path";
 
 export interface GitProject {
   /** The checkout's root: the folder that holds its .git. */
@@ -84,46 +84,57 @@ export interface Found extends Pick<GitProject, "names" | "untied"> {
  * A project also claims a folder inside it when the answer was found above it, since its own .git is missing then, or
  * when the folder can't be told. A folder that can't be told is claimed by the project whose list its .git file names
  * too. But lying inside something is evidence only for the nearest project: with one between (`apart`), that one's
- * answer stands. What can't be read claims nothing. A path that doesn't resolve now is compared as it is written.
+ * answer stands. What can't be read claims nothing. Every path counts by where it leads (`leads`), as `folder` does.
  */
 export function claims(project: string, folder: string, found: Found, apart: (around: string) => boolean, canonical: GitReads["canonical"]): boolean {
-  const inside = compared(canonical);
   const { root, names, untied } = found;
   const unsure = found.project === undefined;
   /** The .git at a checkout was passed over: the answer was found above it, or nowhere. */
-  const passed = (checkout: string) => (unsure ? !apart(checkout) : !root || !inside(root, checkout));
+  const passed = (checkout: string) => (unsure ? !apart(checkout) : !root || !under(root, checkout));
   // A project that is a Git folder itself has its sessions in its worktrees, never inside it.
-  if (inside(folder, project) && passed(project) && (unsure || !isRepository(project, { canonical }))) return true;
+  if (under(folder, project) && passed(project) && (unsure || !isRepository(project, { canonical }))) return true;
   // Its repository: its .git, or the project itself (a bare repository, a submodule's Git folder).
   const own = join(project, ".git");
+  // A .git that is a link leads to a Git folder kept elsewhere, and the worktrees are that one's project.
+  if (!under(leads(own, canonical), own)) return false;
   const list = join(attempt(() => statSync(own).isDirectory()) ? own : project, "worktrees");
   for (const name of attempt(() => readdirSync(list)) ?? []) {
     const entry = join(list, name);
     const back = attempt(() => readFileSync(join(entry, "gitdir"), "utf8").trim());
     // The .git file of a checkout, and nothing shorter: a path cut off could name a folder around everything.
     const dot = back && resolve(entry, back);
-    if (!dot || basename(dot).toLowerCase() !== ".git" || !inside(folder, dirname(dot))) continue;
-    if (passed(dirname(dot))) return true;
-    if (!unsure && inside(dirname(dot), root!) && (untied || (names !== undefined && inside(entry, names)))) return true;
+    if (!dot || basename(dot).toLowerCase() !== ".git") continue;
+    const checkout = leads(dirname(dot), canonical);
+    if (!under(folder, checkout)) continue;
+    if (passed(checkout)) return true;
+    if (!unsure && under(checkout, root!) && (untied || (names !== undefined && under(entry, names)))) return true;
   }
   const text = unsure && root ? attempt(() => readFileSync(join(root, ".git"), "utf8")) : undefined;
   const named = /gitdir:\s*(\S.*)/.exec(text ?? "")?.[1];
+  if (!named) return false;
+  const its = leads(resolve(root!, named.trim()), canonical);
   // The list may be gone with the .git it was in.
-  return !!named && [list, join(own, "worktrees")].some((l) => inside(resolve(root!, named.trim()), l));
+  return [list, join(own, "worktrees")].some((l) => under(its, l));
 }
 
-/** Whether a path is a folder or inside it: by their canonical forms, or as they are written when one doesn't resolve. */
-export function compared(canonical: GitReads["canonical"]) {
-  const known = new Map<string, string[]>();
-  const forms = (path: string) => {
-    let found = known.get(path);
-    if (!found) known.set(path, (found = [canonical(path), resolve(path)].flatMap((p) => (p === null ? [] : [p.toLowerCase()]))));
-    return found;
-  };
-  return (path: string, dir: string) => {
-    const dirs = forms(dir);
-    return forms(path).some((p) => dirs.some((d) => p === d || p.startsWith(d.endsWith(sep) ? d : d + sep)));
-  };
+/**
+ * Where a path leads: its canonical form, and nothing else once it resolves. When it doesn't resolve now, the part of
+ * it that does, with the rest as it is written, and a link there followed by what it says.
+ */
+export function leads(path: string, canonical: GitReads["canonical"], links = 10): string {
+  const found = canonical(path);
+  if (found) return found;
+  const link = links > 0 ? attempt(() => readlinkSync(path)) : undefined;
+  if (link) return leads(resolve(dirname(path), link), canonical, links - 1);
+  const up = dirname(path);
+  // On a drive or share that isn't there nothing more can be learned, and every look may take long.
+  return up === path || !existsSync(parse(path).root) ? path : join(leads(up, canonical, links), basename(path));
+}
+
+/** Whether a path that `leads` gave is a folder, or inside it. */
+export function under(path: string, dir: string): boolean {
+  const [p, d] = [path.toLowerCase(), dir.toLowerCase()];
+  return p === d || p.startsWith(d.endsWith(sep) ? d : d + sep);
 }
 
 /** What a read gives, or undefined when it fails. */

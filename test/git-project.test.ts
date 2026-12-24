@@ -485,6 +485,60 @@ test("a link in each place: the folder's own project always has a say, so has th
   assert.ok(checked > 60, String(checked));
 });
 
+test("a worktree git has forgotten is its repository's, also when its .git names the list through a link, or the list is one", real, () => {
+  const { projects, linked, at } = layouts();
+  const [dot, , back] = linked.files as [string, string, string];
+  const admin = dirname(back);
+  const list = dirname(admin);
+  const away = join(root, "forgotten-too");
+  const forgotten = (said: string) => {
+    renameSync(admin, away);
+    try {
+      assert.equal(projects.projectNow(linked.folder), undefined, said);
+      assert.deepEqual([may(linked.folder, linked.project), may(linked.folder, at.source!)], [true, false], said);
+    } finally {
+      renameSync(away, admin);
+    }
+  };
+  const through = join(root, "through");
+  symlinkSync(at.repo!, through, "junction");
+  holding(dot, `gitdir: ${join(through, ".git", "worktrees", "linked")}\n`, () => {
+    assert.equal(projects.projectNow(linked.folder), linked.project);
+    forgotten("named through a link");
+  });
+  const moved = join(root, "moved-list");
+  renameSync(list, moved);
+  symlinkSync(moved, list, "junction");
+  try {
+    forgotten("the list is a link");
+  } finally {
+    rmSync(list);
+    renameSync(moved, list);
+  }
+});
+
+test("the worktrees of a repository whose .git is a link are the Git folder's project, as the rest of the app has it, and never the checkout's", real, () => {
+  const { projects, around, at } = layouts();
+  const checkout = join(around, "junction");
+  const common = join(around, "junction-git");
+  git(checkout, "commit", "-q", "--allow-empty", "-m", "first");
+  const tree = join(around, "junction-linked");
+  git(checkout, "worktree", "add", "-q", "-b", "junction-tree", tree);
+  assert.deepEqual([projects.placeUncached(tree)?.project?.id, projects.projectNow(tree), projects.projectNow(checkout)], [common, common, checkout]);
+  const says = (said: string) => assert.deepEqual([may(tree, common), may(tree, checkout), may(tree, at.source!)], [true, false, false], said);
+  says("whole");
+  const admin = join(common, "worktrees", "junction-linked");
+  for (const file of [join(tree, ".git"), join(admin, "commondir"), join(admin, "gitdir")])
+    for (const content of ["", null, `${join(root, "gone")}\n`]) {
+      // Its .git gone or empty, only the list says whose it is.
+      holding(file, content, () => says(`${file}: ${content}`));
+    }
+  const away = join(root, "forgotten-junction");
+  renameSync(admin, away);
+  says("forgotten");
+  renameSync(away, admin);
+});
+
 test("a Git folder kept elsewhere is its checkout's own, whatever its config says", real, () => {
   const { projects, layouts: all, at } = layouts();
   const sub = all.find((l) => l.name === "submodule")!;

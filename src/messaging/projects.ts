@@ -30,7 +30,7 @@ import { lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, parse, resolve, sep } from "node:path";
 import { randomUUID } from "node:crypto";
 import { AuditLog } from "./audit.ts";
-import { claims, compared, type Found, gitProject, type GitReads, isRepository } from "./git-project.ts";
+import { claims, type Found, gitProject, type GitReads, isRepository, leads, under } from "./git-project.ts";
 import { ProjectConsents, contactWrite } from "./project-consent.ts";
 import type { Db } from "../db.ts";
 
@@ -48,6 +48,8 @@ export interface Placement {
 
 /** Where a folder is now, for the Team rules (docs/adr/0007-team-coordination-loop.md): Projects.whereNow. */
 export interface Whereabouts {
+  /** The folder itself, by where its path leads (git-project.ts, `leads`). Null when there is none, or it isn't known. */
+  folder: string | null;
   /** The strict lookup's answer, as Projects.projectNow gives it: null for no project, undefined when it can't be told. */
   project: string | null | undefined;
   /** The projects the folder may belong to: the ordinary placement's answer and the strict one's, which are nearly always the same. */
@@ -59,8 +61,8 @@ export interface Whereabouts {
    */
   claimedBy(project: string, counted?: boolean): boolean;
   /**
-   * Whether another project lies between the folder and `around`, a folder it is inside. What is known of `around`
-   * says nothing of the folder then.
+   * Whether another project lies between the folder and `around`, a folder it is inside, also by where its path leads.
+   * What is known of `around` says nothing of the folder then.
    */
   apart(around: string): boolean;
 }
@@ -268,35 +270,34 @@ export class Projects {
    * folder that isn't known at all (undefined) may be in any project that exists.
    */
   whereNow(folder: string | null | undefined): Whereabouts {
-    if (folder === undefined) return { project: undefined, projects: [], claimedBy: (project) => this.stands(project), apart: () => false };
-    if (!folder) return { project: null, projects: [], claimedBy: () => false, apart: () => false };
+    if (folder === undefined) return { folder: null, project: undefined, projects: [], claimedBy: (project) => this.stands(project), apart: () => false };
+    if (!folder) return { folder: null, project: null, projects: [], claimedBy: () => false, apart: () => false };
     const found = this.findNow(folder);
     const canonical = (p: string) => this.canonical(p);
-    const inside = compared(canonical);
+    const at = leads(resolve(folder), canonical);
     let nearest: string | null | undefined;
     const apart = (around: string) => {
-      if (nearest === undefined) nearest = this.nearest(folder, inside);
-      return nearest !== null && !inside(around, nearest);
+      if (nearest === undefined) nearest = this.nearest(at);
+      return nearest !== null && !under(around, nearest);
     };
     return {
+      folder: at,
       project: found.project,
       projects: [...new Set([found.project, this.ordinary(folder)].filter((p) => typeof p === "string"))],
-      claimedBy: (project, counted = false) => this.stands(project) && (counted || claims(project, folder, found, apart, canonical)),
+      claimedBy: (project, counted = false) => this.stands(project) && (counted || claims(project, at, found, apart, canonical)),
       apart,
     };
   }
 
   /**
    * The root of the nearest project around a folder: the deepest registered folder, whether or not it can be read now,
-   * or the checkout the rest of the app finds, whether or not its repository is whole. Null when there is none. A
-   * folder that doesn't resolve now is looked up as it is written.
+   * or the checkout the rest of the app finds, whether or not its repository is whole. Null when there is none.
    */
-  private nearest(folder: string, inside: (path: string, dir: string) => boolean): string | null {
-    const from = this.canonical(folder) ?? resolve(folder);
+  private nearest(folder: string): string | null {
     let nearest: string | null = null;
-    for (const { root } of this.registered()) if (inside(from, root) && (!nearest || depth(root) > depth(nearest))) nearest = root;
+    for (const { root } of this.registered()) if (under(folder, root) && (!nearest || depth(root) > depth(nearest))) nearest = root;
     try {
-      const git = gitBoundary(from, this.deps);
+      const git = gitBoundary(folder, this.deps);
       if (git && (!nearest || depth(git.worktree) > depth(nearest))) nearest = git.worktree;
     } catch {
       // Nothing can be said of what is there: the registered folder is what is known.
@@ -331,10 +332,12 @@ export class Projects {
 
   /**
    * Whether a project with an open run still exists. It is gone only by what someone did on purpose: the owner
-   * unregistered it, or its folder isn't there any more. A folder that is there without the .git that made it a
-   * project, or with one that is damaged, only can't be read.
+   * unregistered it, or its folder isn't there any more, also when a link to another is there instead. A folder that
+   * is there without the .git that made it a project, or with one that is damaged, only can't be read.
    */
   private stands(project: string): boolean {
+    const at = this.canonical(project);
+    if (at && at.toLowerCase() !== project.toLowerCase()) return false;
     if (this.ownProject(project)) return true;
     return !this.db.prepare("SELECT 1 FROM agent_projects_unregistered WHERE root = ?").get(project) && !isGone(project);
   }

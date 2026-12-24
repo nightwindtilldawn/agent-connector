@@ -2316,7 +2316,7 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
         -- from reserved.
         CREATE TABLE team_turns (
           message TEXT NOT NULL, run TEXT NOT NULL,
-          folder TEXT, -- where the recipient worked when it was counted: its project was read then, and may not be readable later
+          folder TEXT, -- where the recipient worked when it was counted, by where its path led: its project was read then, and may not be readable later
           state TEXT NOT NULL CHECK (state IN ('reserved', 'used', 'uncertain', 'returned')),
           reserved_at INTEGER NOT NULL, settled_at INTEGER,
           PRIMARY KEY (message, run),

@@ -18,8 +18,6 @@ export interface RecipientPlace {
    * worktree for part of the folder around it.
    */
   where(): Whereabouts;
-  /** The folder it works in, as its source gives it: null for none, undefined when that can't be told. */
-  toFolder(): string | null | undefined;
 }
 
 /**
@@ -35,6 +33,16 @@ export interface DeliveryRequest extends RecipientPlace {
   /** For a reply that waited for get_replies: when its text is due to be deleted. From then on it isn't sent. */
   textUntil?: number;
   now: number;
+}
+
+/** What a last look is asked about: a delivery that was allowed, and may have waited since. */
+export interface LastLookRequest extends DeliveryRequest {
+  /**
+   * Whether both sessions are still in the projects the message was allowed between. "moved": that one is in another
+   * project now, or in none, because it changed folder or its folder's project changed. "unread": its project can't be
+   * read now. Read when it is asked. Nothing is said for a sender that isn't an agent's session.
+   */
+  moved(): { who: "sender" | "recipient"; how: "moved" | "unread" } | undefined;
 }
 
 export interface LimitRequest extends DeliveryRequest {
@@ -69,7 +77,7 @@ export interface Limiter {
    * what the delivery now needs (in a transaction of its own) or refuse. A refusal means the message is not handed
    * over: it is recorded as failed, as a delivery its client refused, and `settled` is told.
    */
-  recheck?(request: DeliveryRequest): { ok: true } | { ok: false; reason: string };
+  recheck?(request: LastLookRequest): { ok: true } | { ok: false; reason: string };
   /**
    * Inside the transaction that records how an allowed handoff went: `refused` only when the recipient's client
    * definitely did not run the message. That can come after `queued`: a client that took the message can still

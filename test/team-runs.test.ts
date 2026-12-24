@@ -1154,7 +1154,7 @@ test("a recipient whose project can't be told is refused for now while any run h
   const s = setup();
   const policy: MessagingPolicy = { ...DEFAULT_POLICY, enabled: true };
   let asked = 0;
-  const at = (folder: string | null | undefined) => ({ toFolder: () => folder, where: () => (asked++, s.projects.whereNow(folder)) });
+  const at = (folder: string | null | undefined) => ({ where: () => (asked++, s.projects.whereNow(folder)) });
   const ask = (folder: string | null | undefined) => {
     const request = { messageId: "msg-unplaced", from: A3, to: toB1, ...at(folder), now: 5 };
     return [s.runs.limiter.reserve({ ...request, exchangeId: "x", policy, delivers: true }), s.runs.limiter.claim!(request)];
@@ -1493,16 +1493,13 @@ test("the last look places the recipient again: a project unregistered during th
     assert.equal(s.projects.placeUncached(nested)?.project?.id, s.ids.P1);
     g.open();
     const result = await sending;
-    if (parent === "paused") {
-      assert.deepEqual([result.state, result.reason], ["failed", TEAM_REFUSALS.runPaused]);
-      assert.deepEqual([s.beta.dispatched.length, s.runs.run(run.id)!.turnsUsed], [0, 0]);
-      // Exactly as a message sent now is decided.
-      const fresh = await s.send(A9, toB9, "sent after the move");
-      assert.deepEqual([fresh.state, fresh.reason], ["denied", TEAM_REFUSALS.runPaused]);
-    } else {
-      assert.deepEqual([result.state, s.beta.dispatched.length, s.runs.run(run.id)!.turnsUsed], ["queued", 1, 1]);
-      assert.deepEqual(s.turns(), { [result.id!]: "used" });
-    }
+    // It was allowed in another project than the one they are in now, so it isn't sent, and uses no turn.
+    assert.deepEqual([result.state, result.reason], ["failed", TEAM_REFUSALS.recipientMoved]);
+    assert.deepEqual([s.beta.dispatched.length, s.runs.run(run.id)!.turnsUsed, s.turns()], [0, 0, {}]);
+    // One sent now is decided by the run.
+    const fresh = await s.send(A9, toB9, "sent after the move");
+    if (parent === "paused") assert.deepEqual([fresh.state, fresh.reason], ["denied", TEAM_REFUSALS.runPaused]);
+    else assert.deepEqual([fresh.state, s.runs.run(run.id)!.turnsUsed, s.turns()], ["queued", 1, { [fresh.id!]: "used" }]);
   }
 
   // A folder that stops answering during the wait: where the recipient is can't be told, though messaging still
@@ -1560,7 +1557,7 @@ test("the last look reads the folder the recipient works in now: a session that 
       s.beta.sessions.b1 = P1;
       g.open();
       const stopped = await sending;
-      assert.deepEqual([stopped.state, stopped.reason], ["failed", TEAM_REFUSALS.runPaused]);
+      assert.deepEqual([stopped.state, stopped.reason], ["failed", TEAM_REFUSALS.recipientMoved]);
       assert.deepEqual([s.beta.dispatched.length, s.runs.run(run.id)!.turnsUsed], [0, 0]);
     } else {
       const sending = s.send(A2, toB2, "to project one");
@@ -2626,7 +2623,6 @@ const asks = (s: ReturnType<typeof setup>, at: string, message = "msg-asked") =>
     messageId: message,
     from: A1,
     to: toB1,
-    toFolder: () => at,
     where: () => s.projects.whereNow(at),
     now: 5,
   });
@@ -2849,6 +2845,289 @@ test("registering and unregistering a folder writes nothing for Team, unless a r
   again();
   assert.equal(kept(), 0, "it has ended");
   s.runs.stop(other.run.id);
+});
+
+// ---- the review of 23 December (round 11): a path counts by where it leads, and a message goes where it was allowed ----
+
+/** A link to a folder, of either kind; false when this account may not make one (a symbolic link needs a right). */
+function linkTo(target: string, at: string, kind: "junction" | "dir"): boolean {
+  try {
+    symlinkSync(target, at, kind);
+    return true;
+  } catch (error) {
+    if (kind === "dir" && (error as NodeJS.ErrnoException).code === "EPERM") return false;
+    throw error;
+  }
+}
+
+test("a run in one project doesn't hold a delivery through a link in it to another, and the other's run does: before, during, paused, at its limit and after", async () => {
+  for (const kind of ["junction", "dir"] as const) {
+    const s = setup({ policy: { sendsPerMinute: 60 } });
+    const at = `linked-to-${++linkedRepos}`;
+    const [A, B] = ["a", "b"].map((f) => realpathSync.native(folder(join(at, f)))) as [string, string];
+    for (const f of [A, B]) assert.ok(s.projects.register(f).ok);
+    const through = join(A, "link");
+    if (!linkTo(B, through, kind)) continue;
+    Object.assign(s.alpha.sessions, { p1: A, q1: B, l1: through });
+    Object.assign(s.beta.sessions, { p2: A, l2: through });
+    const [toP2, toL2] = ["p2", "l2"].map((sessionId) => ({ agent: "beta", sessionId })) as [typeof toA1, typeof toA1];
+    const goes = async (when: string) => {
+      for (const from of [who("alpha", "q1", B), who("alpha", "l1", through)])
+        assert.equal((await s.send(from, toL2, when)).state, "queued", `${kind}: ${when}`);
+    };
+    await goes("before");
+    const start = async (project: string, session: string, turnLimit: number) => {
+      s.claims.setSettings(project, { mode: "ask", team: "ask" });
+      const leader = (await s.claims.designate(project, `alpha:${session}`, "leader")).designation;
+      return s.runs.start(project, { goal: "One of two.", leader, turnLimit });
+    };
+    const run = await start(A, "p1", 1);
+    await goes("running");
+    assert.equal((await s.send(who("alpha", "p1", A), toP2, "the only turn")).state, "queued");
+    await goes("at its limit");
+    s.runs.pause(run.id);
+    await goes("paused");
+    assert.equal(s.runs.run(run.id)!.turnsUsed, 1);
+    const its = await start(B, "q1", 2);
+    await goes("counted by the run where the link leads");
+    assert.equal(s.runs.run(its.id)!.turnsUsed, 2);
+    assert.equal((await s.send(who("alpha", "q1", B), toL2, "one too many")).reason, TEAM_REFUSALS.turnLimit, kind);
+    s.runs.stop(its.id);
+    s.runs.stop(run.id);
+    await goes("after");
+  }
+});
+
+test("links into and out of each of three folders, one inside another: a folder is where its path leads, whatever is damaged there", async () => {
+  let failing = false;
+  const s = setup({ lookupsFail: () => failing });
+  let asked = 0;
+  for (const kind of ["junction", "dir"] as const)
+    for (const what of ["registered", "a repository"] as const) {
+      const base = `links-${kind}-${what === "registered" ? "r" : "g"}`;
+      // a > b > c, and beside them "out", a project of its own, and "plain", which is in none. A checkout in each of the
+      // four can't be read, so that only what is around it says whose it is.
+      const levels = ["a", "a/b", "a/b/c", "out"].map((f) => realpathSync.native(folder(join(base, f))));
+      const plain = realpathSync.native(folder(join(base, "plain")));
+      for (const dir of levels) {
+        if (what === "registered") assert.ok(s.projects.register(dir).ok);
+        else gitFolder(join(dir, ".git"));
+        mkdirSync(join(dir, "unread"));
+        writeFileSync(join(dir, "unread", ".git"), "");
+      }
+      /** Each folder a session may be listed in, and the project it is in. */
+      const places: Array<[string, string | null]> = [];
+      const link = (target: string, at: string) => linkTo(target, at, kind);
+      if (!link(plain, join(plain, "..", "try"))) continue;
+      for (const [i, dir] of levels.entries()) {
+        for (const [j, to] of levels.entries()) {
+          if (i === j) continue;
+          assert.ok(link(to, join(dir, `to-${j}`)));
+          for (const below of ["", "unread"]) places.push([join(dir, `to-${j}`, below), to]);
+          // A link to a link.
+          assert.ok(link(join(dir, `to-${j}`), join(dir, `twice-${j}`)));
+          places.push([join(dir, `twice-${j}`, "unread"), to]);
+        }
+        assert.ok(link(dir, join(plain, `in-${i}`)));
+        for (const below of ["", "unread"]) places.push([join(plain, `in-${i}`, below), dir]);
+        assert.ok(link(plain, join(dir, "to-plain")));
+        places.push([join(dir, "to-plain"), null], [join(dir, "unread"), dir]);
+      }
+      for (const project of levels) {
+        s.alpha.sessions.n1 = project;
+        s.claims.setSettings(project, { mode: "ask", team: "ask" });
+        const leader = (await s.claims.designate(project, "alpha:n1", "leader")).designation;
+        const run = s.runs.start(project, { goal: "One of four.", leader, turnLimit: 5 });
+        assert.equal(asks(s, project, `msg-${run.id}`), "goes");
+        s.runs.pause(run.id);
+        // The links are followed as they are written when nothing there answers.
+        for (const silent of [false, true]) {
+          failing = silent;
+          for (const [f, its] of places) {
+            const says = asks(s, f);
+            assert.equal(says !== "goes", its === project, `${kind}, ${what}, ${silent ? "silent, " : ""}a run in ${project}: ${f}: ${says}`);
+            asked++;
+          }
+        }
+        failing = false;
+        s.runs.stop(run.id);
+      }
+    }
+  assert.ok(asked > 500, String(asked));
+});
+
+test("a turn counted through a link was counted where the link led: the link changed since, or its target silent", async () => {
+  let failing = false;
+  const s = setup({ lookupsFail: () => failing });
+  const [A, B, C] = ["turns-a", "turns-b", "turns-c"].map((f) => realpathSync.native(folder(f))) as [string, string, string];
+  assert.ok(s.projects.register(B).ok);
+  const link = join(A, "link");
+  symlinkSync(B, link, "junction");
+  s.alpha.sessions.n1 = B;
+  s.claims.setSettings(B, { mode: "ask", team: "ask" });
+  const leader = (await s.claims.designate(B, "alpha:n1", "leader")).designation;
+  const run = s.runs.start(B, { goal: "Where the link leads.", leader, turnLimit: 5 });
+  assert.equal(asks(s, link, "msg-through"), "goes");
+  s.runs.pause(run.id);
+  failing = true;
+  assert.equal(asks(s, link), TEAM_REFUSALS.unplaced);
+  failing = false;
+  rmSync(link);
+  symlinkSync(C, link, "junction");
+  assert.equal(asks(s, link), "goes", "it leads elsewhere now");
+  // The project's own folder is a link to another now, as after a move: it isn't a folder of that project any more.
+  assert.ok(s.projects.register(C).ok);
+  renameSync(B, `${B}-moved`);
+  symlinkSync(C, B, "junction");
+  mkdirSync(join(C, "unread"));
+  writeFileSync(join(C, "unread", ".git"), "");
+  for (const f of [C, join(C, "unread"), join(B, "unread")]) assert.equal(asks(s, f), "goes", f);
+});
+
+test("a repository moved elsewhere with a link left in its place is another project now, as for the rest of the app", async () => {
+  const s = besideARun();
+  const run = await s.startedThere(5);
+  assert.equal((await s.send(s.Z1, s.toZ2, "counted")).state, "queued");
+  s.runs.pause(run.id);
+  const tree = realpathSync.native(s.tree.folder);
+  assert.equal(asks(s, tree), TEAM_REFUSALS.runPaused);
+  const moved = `${s.busy}-moved`;
+  renameSync(s.busy, moved);
+  symlinkSync(moved, s.busy, "junction");
+  assert.equal(s.projects.placeUncached(tree)?.project?.id, moved);
+  for (const f of [tree, s.busy, moved]) assert.equal(asks(s, f), "goes", f);
+  const mend = damage(s.tree.pointer, () => "");
+  assert.equal(asks(s, tree), "goes", "nor when its worktree can't be read");
+  mend();
+  rmSync(s.busy);
+  renameSync(moved, s.busy);
+  assert.equal(asks(s, tree), TEAM_REFUSALS.runPaused);
+});
+
+test("a session that moves while a message waits: with a run where it is now nothing is sent and no turn is used; with none, main decides", async () => {
+  const included = { source: "subscription", paidFallback: false } as const;
+  const WAITS = ["the billing check", "the client's own preparation", "the start of the handoff", "the owner's approval", "a reply's turn to go"] as const;
+  let checked = 0;
+  for (const during of WAITS)
+    for (const mover of ["recipient", "sender"] as const)
+      for (const permitted of [false, true])
+        for (const runs of ["none", "where it was", "where it goes", "both"] as const) {
+          let wait: Promise<void> | null = null;
+          const s = setup({
+            policy: { firstContactApproval: during === "the owner's approval", sendsPerMinute: 60 },
+            ...(during === "the billing check" ? { betaProof: async () => (await wait, included) } : {}),
+          });
+          const said = `${during}, the ${mover} moves, ${permitted ? "permitted" : "not permitted"}, runs: ${runs}`;
+          for (const agent of [s.alpha, s.beta]) agent.integration.sessions!.folderNow = (id) => agent.sessions[id] ?? null;
+          if (permitted)
+            for (const [from, to] of [
+              [s.ids.P1, s.ids.P2],
+              [s.ids.P2, s.ids.P1],
+            ] as const)
+              s.projects.allow(from, to);
+          // Everyone starts in project two and one of them ends in project one. The run is where the recipient is.
+          Object.assign(s.alpha.sessions, { m1: P2, l1: P1, l2: P2 });
+          Object.assign(s.beta.sessions, { m2: P2 });
+          const started: Record<string, string> = {};
+          const start = async (project: string, leaderIs: string) => {
+            s.claims.setSettings(project, { mode: "ask", team: "ask" });
+            const leader = (await s.claims.designate(project, leaderIs, "leader")).designation;
+            started[project] = s.runs.start(project, { goal: "g", leader, turnLimit: 5 }).id;
+          };
+          if (runs === "where it goes" || runs === "both") await start(s.ids.P1, "alpha:l1");
+          if (runs === "where it was" || runs === "both") await start(s.ids.P2, "alpha:l2");
+          const M1 = who("alpha", "m1", P2);
+          const toM2 = { agent: "beta", sessionId: "m2" };
+          const g = gate();
+          const move = () => {
+            if (mover === "recipient") s.beta.sessions.m2 = P1;
+            else s.alpha.sessions.m1 = P1;
+          };
+          let sending: ReturnType<typeof s.send>;
+          if (during === "the start of the handoff") {
+            s.messenger.on("message", (e: MessageEvent) => e.type === "accepted" && move());
+            sending = s.send(M1, toM2, said);
+          } else if (during === "the owner's approval") {
+            const held = await s.send(M1, toM2, said);
+            assert.equal(held.state, "held", said);
+            s.beta.state.preparing = g.promise;
+            sending = s.messenger.approve(held.id!);
+          } else if (during === "a reply's turn to go") {
+            // m2 asked m1 before, and m1's answer waits for get_replies until m2's turn is over.
+            const request = await s.send(who("beta", "m2", P2), { agent: "alpha", sessionId: "m1" }, "question", { replyDelivery: "pull" });
+            assert.equal(request.state, "queued", said);
+            s.seen(s.alpha, request.id!);
+            s.beta.state.turn.m2 = true;
+            const reply = await s.send(M1, null, said, { replyTo: request.id! });
+            assert.equal(reply.state, "retrievable", said);
+            s.beta.state.turn.m2 = false;
+            s.beta.state.preparing = g.promise;
+            sending = s.messenger.followPulls().then(() => {
+              const m = s.messenger.journal.get(reply.id!)!;
+              return { id: m.id, state: m.state, reason: m.reason ?? undefined };
+            });
+          } else {
+            if (during === "the billing check") wait = g.promise;
+            else s.beta.state.preparing = g.promise;
+            sending = s.send(M1, toM2, said);
+          }
+          await new Promise((r) => setTimeout(r, 5));
+          const used = () => [s.ids.P1, s.ids.P2].map((p) => (started[p] ? s.runs.run(started[p]!)!.turnsUsed : 0));
+          const before = during === "a reply's turn to go" && started[s.ids.P2] ? 1 : 0; // the question's own turn
+          const reserved = started[s.ids.P2] ? 1 : 0;
+          if (during !== "the start of the handoff") {
+            assert.deepEqual(used(), [0, before + reserved], `${said}: reserved where it was allowed`);
+            move();
+          }
+          g.open();
+          const result = await sending;
+          // A run has a say where the recipient is at the handoff.
+          const say = started[mover === "recipient" ? s.ids.P1 : s.ids.P2] !== undefined;
+          if (say) {
+            const reason = mover === "recipient" ? TEAM_REFUSALS.recipientMoved : TEAM_REFUSALS.senderMoved;
+            assert.deepEqual([result.state, result.reason, s.beta.dispatched.length], ["failed", reason, 0], said);
+            assert.deepEqual(used(), [0, before], said);
+          } else {
+            assert.deepEqual([result.state, s.beta.dispatched.length], ["queued", 1], said);
+            assert.deepEqual(used(), [0, before + reserved], said);
+          }
+          checked++;
+        }
+  assert.equal(checked, 80);
+});
+
+test("a move inside one project is no move, an ended sender keeps its place, and one whose project can't be read isn't taken for either", async () => {
+  const s = linkedRepo({ policy: { sendsPerMinute: 60 } });
+  const run = await s.startedHere(10);
+  let sender: string | null | undefined = s.w2.folder;
+  s.alpha.integration.sessions!.folderNow = () => sender;
+  s.beta.integration.sessions!.folderNow = (id) => s.beta.sessions[id] ?? null;
+  /** Sent from the repository to its worktree w1, and `meanwhile` while the client prepares. */
+  const sent = async (meanwhile: () => void) => {
+    const g = gate();
+    s.beta.state.preparing = g.promise;
+    const sending = s.send(s.R1, s.toW1, "waiting");
+    await new Promise((r) => setTimeout(r, 5));
+    meanwhile();
+    g.open();
+    const { state, reason } = await sending;
+    s.beta.sessions.w1 = s.w1.folder;
+    return state === "queued" ? "queued" : reason;
+  };
+  // From the repository to its worktree and to a folder in it.
+  assert.equal(await sent(() => {}), "queued");
+  assert.equal(await sent(() => (s.beta.sessions.w1 = s.project)), "queued");
+  sender = undefined;
+  assert.equal(await sent(() => {}), "queued", "ended, or not told now");
+  sender = s.w2.folder;
+  const used = s.runs.run(run.id)!.turnsUsed;
+  assert.equal(used, 3);
+  let mend = () => {};
+  assert.equal(await sent(() => (mend = locked(s.w2.pointer))), TEAM_REFUSALS.senderUnplaced);
+  mend();
+  sender = null;
+  assert.equal(await sent(() => {}), TEAM_REFUSALS.senderMoved, "in no folder");
+  assert.equal(s.runs.run(run.id)!.turnsUsed, used);
 });
 
 // ---- the review of 23 December (round 7): a held reply's text is deleted on time ----
