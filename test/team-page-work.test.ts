@@ -726,9 +726,11 @@ test("a reviewer who gave a verdict isn't said to have given none, by any criter
 /** Finds a button by its words in what a component draws, and gives what pressing it as it was drawn then does. */
 function pressing(node: unknown, words: string): (() => unknown) | null {
   if (Array.isArray(node)) return node.map((n) => pressing(n, words)).find(Boolean) ?? null;
-  const props = (node as { props?: { children?: unknown; onClick?: () => unknown; disabled?: boolean } } | null)?.props;
+  type Pressed = { children?: unknown; onClick?: () => unknown; disabled?: boolean; act?: () => unknown; off?: boolean };
+  const props = (node as { props?: Pressed } | null)?.props;
   if (!props) return null;
-  if (props.onClick && props.children === words) return props.disabled ? null : props.onClick;
+  const press = props.onClick ?? props.act;
+  if (press && props.children === words) return props.disabled || props.off ? null : press;
   return pressing(props.children, words);
 }
 
@@ -748,6 +750,10 @@ test("a confirmation is for what was shown wherever it is pressed: the Team page
     forms.observe(tasks);
     forms.openFor("edit", onBoard);
     forms.change({ status: "done", evidence: [{ label: "tests", ref: "npm test" }] });
+    // The form as it is drawn now. Its Save is pressed later as this drawing has it.
+    let answered = (_: string | null) => {};
+    const refresh = () => answered(forms.get().form?.message ?? null);
+    const save = pressing(TaskFormBody({ forms, state: forms.get(), projects: [], places: [], grouping: null, refresh, close() {} }), "Save changes");
     return {
       "the Team page":
         onPage === undefined
@@ -762,10 +768,17 @@ test("a confirmation is for what was shown wherever it is pressed: the Team page
           card();
           return notApplied((await sent!).result);
         }),
-      "the Plan form": async () => {
-        await forms.save();
-        return forms.get().form?.message ?? null;
-      },
+      "the Plan form":
+        save &&
+        (async () => {
+          // A board read that arrives before the press reaches the form's state, and not what it drew. One that shows
+          // the task at another revision holds the form back unsent, so that one is left to the engine here.
+          const read = (await s.board()).tasks;
+          if (read.find((t) => t.id === onBoard.id)?.revision === onBoard.revision) forms.observe(read);
+          const said = new Promise<string | null>((done) => (answered = done));
+          save();
+          return said;
+        }),
     };
   };
   const { TaskFormBody } = await vite.ssrLoadModule("/src/TaskForms.tsx");

@@ -77,8 +77,9 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   as it stands lists what was found about it. With Team on, the review settings say that a review they count completes a
   run's task by itself. While work can't be confirmed yet, no sentence beside it tells the owner to confirm it, and a
   finished task no longer shows a mark its completion settled. A criterion that a request for changes doesn't name says
-  so, not that there is no verdict. Where nobody is named to review a task, dropping its mark says that a reviewer has to
-  be named first, and the plan editor shows the names of its worker and reviewer whole. A task that was in another
+  so, not that there is no verdict. Saving a task as Done from the Plan form confirms the proposal the form showed when
+  Save was pressed, never one that a refresh brought in behind it. Where nobody is named to review a task, dropping its
+  mark says that a reviewer has to be named first, and the plan editor shows the names of its worker and reviewer whole. A task that was in another
   project for a time is the owner's to complete, and nothing is noted about it there. While some project has
   Team on, the task tools say what an approved plan can decide. The runs route shows where each task stands and what the owner can do. Completing merges and
   deploys nothing. With Team off, the default, nothing changes and nothing in Team's tables is written

@@ -189,7 +189,7 @@ export function TaskFormBody({
           </>
         ) : (
           <>
-            <Action primary off={why !== null} act={() => send(() => forms.save())}>
+            <Action primary off={why !== null} act={() => send(() => forms.save(waiting?.shown))}>
               {SAVE[kind]}
             </Action>
             <Action

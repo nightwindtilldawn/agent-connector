@@ -472,8 +472,11 @@ export class TaskForms {
     this.update({ draft, conflicts: form.conflicts.filter((f) => f !== field) });
   }
 
-  /** Sends the form once, at the revision it stands on. */
-  async save() {
+  /**
+   * Sends the form once, at the revision it stands on. `shown`: the name of the proposal that the form drew as the one
+   * this settles (`settles`), as it was drawn: a board read since then isn't what the owner pressed on.
+   */
+  async save(shown?: string) {
     const { form, tasks } = this.state;
     if (!form || held(form, tasks)) return;
     const task = wanted(form);
@@ -483,7 +486,7 @@ export class TaskForms {
     let revision = 1;
     try {
       if (form.base) {
-        const answer = await this.api.update(task, form.base.revision, settles(tasks, task)?.shown);
+        const answer = await this.api.update(task, form.base.revision, shown);
         if (answer?.task?.id !== task.id) throw new Error("The engine's answer was cut short.");
         revision = answer.task.revision;
       } else {
