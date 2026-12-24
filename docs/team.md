@@ -485,7 +485,7 @@ The engine offers a task once. After that the task is the owner's to offer again
 | `unassignable` | The offer couldn't be made: the session isn't listed or isn't in the project, its access is revoked, or its agent isn't given `claim_task` |
 | `stalled` | Ready, and nobody holds it, is offered it or is queued for it. Found at the housekeeping pass, once a minute, listed once and kept until something can be done with it |
 | `session-unread` | It would be offered, but for 10 minutes nothing has said whether its session is there, or which project its folder is in. It is offered, and listed no more, once that can be told |
-| `late-change` | Completed by the rule, and a turn that began before that was recorded afterwards |
+| `late-change` | Completed by the rule. Then a turn that began before that was recorded, or the look right after it found a sensitive change or a deletion |
 
 Whatever else keeps a run open is listed as well, with what settles it in `can`. These are worked out when the list is read, not stored, so `listed.id` is null:
 
@@ -531,15 +531,16 @@ A task that names no session is listed as `stalled` at the first pass while it i
 
 Only the reviewer a task names can take its proposals. Any other session gets the answer it gets for a proposal that doesn't exist, and `list_tasks` doesn't offer it the review.
 
-Naming another reviewer, or none, starts the review over in that transaction. Active reviews by other sessions end. Verdicts from before the change stay in the history and count for nothing, by their place in the event sequence and never by a time. The limit on verdicts counts only later ones.
+Naming another reviewer, or none, starts the review over in that transaction. Active reviews by other sessions end. Verdicts from before the change stay in the history and count for nothing, by their place in the event sequence and never by a time. That stays so after the run has ended. The limit on verdicts counts only later ones.
 
 ### Completed by the project's rule
 
 An approving verdict completes nothing in its own transaction. The engine then makes an attempt:
 
-1. It reads the log of every session that ever held the task, or was offered it, to its end. Then it looks at the folders those sessions worked in.
+1. It reads the log of every session that ever held the task, or was offered it, to its end. It waits for whatever else it needs, such as the sessions the next tasks go to. Last, it looks at the folders the covered sessions worked in.
 2. In one step nothing else can run inside, it looks at each of those logs again and decides, with every condition read in that transaction. Only the answer of this look says that a log is read to its end. No earlier reading and no time counts.
 3. If a log changed since it was read, the attempt starts over, up to 3 times. The next housekeeping pass tries again.
+4. When it completed the task, it looks at those folders once more. A look takes time, so a file can change between the last look and the decision. What this one finds is a `late-change`: the task stays done, and the owner is shown the files. It is tried again at each pass until it was made, also when that completion ended the run and by the next engine. A folder that can't be looked at for as long as a review may stay open is a `late-change` itself (`folder-unread`).
 
 A read or a look that fails counts as one not made. The step is taken all the same, so the time a proposal may wait runs out whatever fails, and one proposal's failure stops no other.
 
@@ -569,7 +570,7 @@ The history names the engine as the decider, with the reason `team-rule`. The bo
 
 **Whoever made the change.** While a task is offered or held, every sensitive change or deletion in its folder goes to the owner, whoever made it, unless it was made in a turn already assessed for another task of the run. That covers turns of the reviewer, the leader and sessions outside the run, a turn whose log tells no time, a script that goes on after its turn, and the owner's own edits. An ordinary change outside those turns asks nothing.
 
-Its folder is each folder a session worked in while it was offered or held the task (`team_hold_folders`, migration 43). A folder inside another of the same claim is seen through that one, unless it is a repository of its own. Each look at a folder is compared with the one before it, and what no turn accounts for is stored with the task (`team_task_strays`). The first look is made right before the offer. The last is the deciding step's own, or for a claim that ended before, the first look after that.
+Its folder is each folder a session worked in while it was offered or held the task (`team_hold_folders`, migration 43). A folder inside another of the same claim is seen through that one, unless it is a repository of its own. Each look at a folder is compared with the one before it, and what no turn accounts for is stored with the task (`team_task_strays`). The first look is made right before the offer. The last is the first one begun after the claim or the offer ended. For the claim that completed the task, that is the look right after the completion.
 
 A finding names the session when one turn alone covers the change. Where a turn began within 10 seconds of the look before, with no other turn in the folder, what changed in between names its session too, with `around`: it is said to be around that session's turn, never that the session changed it. Otherwise `session` is null: someone working in this folder.
 
@@ -596,7 +597,9 @@ Still not watched:
 - a file changed and changed back within one turn, or changed with its size and modified time kept;
 - files outside the session's folder.
 
-With Team off in a project none of this runs there: nothing is looked at, nothing is stored, and a message waits for nothing new.
+**With Team off** in a project none of this runs there: nothing is looked at, nothing is stored, and a message waits for nothing new. Everything written about a folder reads the setting in the transaction that writes, so a look under way when Team is turned off leaves nothing. A folder whose project can't be told at that moment, such as a worktree whose `.git` file is gone, is taken for the project it was last seen in.
+
+**A task in another project.** The owner can move a run's task away while the run goes on. Nothing is noted about it there: no claim, folder, lost record or late change. One view says which tasks the rules hold for (`team_ruled_tasks`, migration 43), and every statement that writes about a task reads it. Nobody can say afterwards what happened to it meanwhile, so once it is back its completion is the owner's (`unassessed`, `task-moved`), once for each time it was away.
 
 ### Needs the owner
 
@@ -606,7 +609,7 @@ A mark on the task, with one or more reasons. While there is any, no review comp
 |---|---|
 | `plan` | The plan says the task's completion needs the owner. Marked when the plan is approved, and read from the approved plan again whenever the task is decided |
 | `sensitive-change` | While the task was offered or held, a file in its folder was deleted, or one changed that is on the short list in `src/team-sensitive.ts`: migrations, billing, authorization (key files too) and releases |
-| `unassessed` | What was changed can't be known in full: a holder with no turn recorded, a record gone since, the clock set back meanwhile, no look at the folder from before the turn, not measured, measured late, changes in a shared folder that aren't its own, work in a session's log outside its recorded turns (`no-record`), two looks at a folder that can't be compared (`folder-gap`), or a log or a folder that couldn't be read for as long as a review may stay open |
+| `unassessed` | What was changed can't be known in full: a holder with no turn recorded, a record gone since, the clock set back meanwhile, no look at the folder from before the turn, not measured, measured late, changes in a shared folder that aren't its own, work in a session's log outside its recorded turns (`no-record`), two looks at a folder that can't be compared (`folder-gap`), a log or a folder that couldn't be read for as long as a review may stay open, or a time the task spent in another project (`task-moved`) |
 | `unassignable` | As above. Naming a session or offering the task again clears it |
 | `disagreement` | Two counting change requests in a row on one claim, at whatever revision each was given. Marked at the second, and worked out from the verdicts again whenever the task is decided. The engine sends nothing more for the task |
 | `late-change` | As above. The task stays done |
@@ -615,7 +618,7 @@ The list matches whole words of a path and never reads a file. It errs toward th
 
 **One reason at a time.** `reason` is `plan`, `owner`, `sensitive-change`, `unassessed`, `disagreement` or `late-change`. That reason goes, with what was `found` for it, and every other one stays. So a completion the plan or the owner reserved stays the owner's until they confirm it, or clear that very reason, which says that the review may complete it. A request that names no reason, or more than one, is refused as `invalid`. `can` keeps `clear-mark` while such a reason is left. `unassignable` isn't one of them: offering again, naming another session or releasing the task answers that.
 
-Clearing sends back `mark`, which names what the page showed. Each mark has its own name, the event that last changed it, so a request sent twice or late never clears another. Anything new in what was found gives it another name, also more of what was found before. Then the request is refused as `mark-changed`. A finding the owner accepted doesn't mark the task again. With Team off in the project a mark isn't cleared (`team-off`).
+Clearing sends back `mark`, which names what the page showed. Each mark has its own name, the event that last changed it, so a request sent twice or late never clears another. Anything new in what was found gives it another name, also more of what was found before. Then the request is refused as `mark-changed`. A finding the owner accepted doesn't mark the task again. With Team off in the project a mark isn't cleared (`team-off`), nor while the task is in another project (`task-moved`).
 
 `offer-again` works the same way. It sends back `held`, the `listed.id` the page showed, and is refused as `listing-changed` when another offer or claim has ended since.
 
