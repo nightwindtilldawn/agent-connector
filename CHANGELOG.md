@@ -567,6 +567,18 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   offline case observed, and the signed-in check gained two cases where the service never finishes.
   See the [trial guide](experiments/grok-acp/supervised-native.md#what-the-message-decision-requires).
 
+- **Repository cleanup.** No new feature, and no change to permissions, billing, sign-in or the ledger's schema.
+  - The session list picks its page before adding up usage, so it opens faster on a large ledger. The answer is the same.
+  - A message's Markdown is parsed again only when its text changes, and a turn's file summary only when it is shown.
+  - Things written out in several places now have one home: the ledger's transactions (`src/transaction.ts`), the caller
+    of an agent's tool, a session key's form, the end of a log, the Codex client's name, the statistics answer's shape,
+    and what the browser remembers (`web/src/browserStore.ts`).
+  - Page parts and styles that nothing used are gone, and so is an import cycle between two Codex files.
+  - The type check now covers the experiments, and lint covers the operator scripts and the Antigravity helper. A test
+    follows the links between the repository's documents.
+  - [Values still fixed in the code](docs/client-qualification.md#values-still-fixed-in-the-code) lists each version, model
+    and limit that stays fixed, and why. The README, the architecture and the roadmap say what has shipped.
+
 - Added offline coverage for a disabled [one-message Desktop probe](docs/antigravity-desktop-probe.md).
   It requires a fresh owner statement for the selected conversation. No live controls are enabled.
 - The Antigravity Desktop helper now refuses missing or changed executable paths and no longer
@@ -638,6 +650,11 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 - Task cards no longer list an empty line, or count a note, for a completion proposed without one. The role
   pickers name a session as the rest of the Workbench does (#141).
+
+- A weekly limit for a Claude model family this version doesn't know is shown even when Claude Code gives only the model's
+  id, and any Max tier is named, such as "Max 40x". A limit known only by its id gets its own line and never replaces another.
+- The log says once when Grok Bot's saved usage has a format this version doesn't know.
+- The saved plan limits are written whole, so a crash can't leave half a file.
 
 - Native startup checks on Windows now share a cancellable drive check. Cancelling one
   check leaves other callers running, and a cancelled result cannot qualify a drive.
