@@ -114,7 +114,7 @@ export function claims(project: string, folder: string, found: Found, apart: (ar
   if (!named) return false;
   const its = leads(resolve(root!, named.trim()), canonical);
   // The list may be gone with the .git it was in.
-  return [list, join(own, "worktrees")].some((l) => under(its, l));
+  return [list, join(own, "worktrees")].some((l) => under(its, leads(l, canonical)));
 }
 
 /**
