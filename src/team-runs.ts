@@ -700,7 +700,8 @@ export class TeamRuns {
 
   /**
    * Every session that was in a run at any time: whoever led it, was named to do or to review one of its tasks, was
-   * offered one, held one or took its review. The owner may have replaced it since.
+   * offered one, held one or took its review. The owner may have replaced it since. What came of its tasks once it had
+   * ended isn't the run's: they are ordinary tasks then.
    */
   private everyoneIn(r: RunRow): string[] {
     const rows = this.db
@@ -711,11 +712,11 @@ export class TeamRuns {
           WHERE n.action IN ('start', 'set-leader')
          UNION SELECT json_extract(detail, '$.from') FROM named WHERE action IN ('set-agent', 'set-reviewer')
          UNION SELECT agent FROM tasks UNION SELECT reviewer FROM tasks
-         UNION SELECT session FROM work_offers WHERE task IN (SELECT task FROM tasks)
-         UNION SELECT session FROM work_claims WHERE task IN (SELECT task FROM tasks)
-         UNION SELECT session FROM work_reviews WHERE task IN (SELECT task FROM tasks)`,
+         UNION SELECT session FROM work_offers WHERE task IN (SELECT task FROM tasks) AND created_at < :ended AND coalesce(ended_at, :ended) >= :started
+         UNION SELECT session FROM work_claims WHERE task IN (SELECT task FROM tasks) AND acquired_at < :ended AND coalesce(ended_at, :ended) >= :started
+         UNION SELECT session FROM work_reviews WHERE task IN (SELECT task FROM tasks) AND taken_at < :ended AND coalesce(ended_at, verdict_at, :ended) >= :started`,
       )
-      .all({ run: r.id }) as Array<{ session: string | null }>;
+      .all({ run: r.id, started: Number(r.started_at), ended: Number(r.ended_at ?? Number.MAX_SAFE_INTEGER) }) as Array<{ session: string | null }>;
     return rows.flatMap((x) => x.session ?? []);
   }
 

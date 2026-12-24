@@ -248,3 +248,35 @@ test("a run carries the last turn of each of its sessions while it is open, and 
     await world.stop();
   }
 });
+
+test("a stopped run keeps the sessions that had a part in it: one that claims its task or is offered it afterwards isn't added", async () => {
+  const { world } = await open("after-the-run");
+  try {
+    const { designation } = await world.claims.designate(world.project, world.keyOf("lead"), ROLE.lead);
+    const run = world.runs.start(world.project, { goal: "Fix the sign-in emails.", leader: designation });
+    await world.propose("lead", {
+      workstream: { create: { name: "Emails", purpose: "Working sign-in emails." } },
+      tasks: ["reset", "welcome"].map((key) => planTask(key, `Fix the ${key} email`, { agent: world.keyOf("auth"), reviewer: world.keyOf("auth") })),
+    });
+    const waiting = world.plans.waitingFor(run.id)!;
+    world.plans.approve(waiting.id, waiting.revision);
+    // Two sessions that aren't in the run have a turn go wrong while it is on, and so has its worker.
+    for (const p of ["mobile", "docs", "auth"] as const) await world.turn(p, run.startedAt + 1, "error");
+    const record = () => {
+      const { unfinished, sessions } = world.runs.record(run.id);
+      return [unfinished.turns.map((t) => t.session), unfinished.more, [...sessions.now, ...sessions.earlier].sort()];
+    };
+    await wait();
+    world.runs.stop(run.id);
+    const before = record();
+    assert.deepEqual(before, [[world.keyOf("auth")], 0, [world.keyOf("auth"), world.keyOf("lead")].sort()]);
+    await wait();
+    const [reset, welcome] = world.runs.tasks(run.id).map((t) => t.task) as [string, string];
+    await world.claim("mobile", reset);
+    assert.deepEqual(record(), before, "a claim after the run");
+    await world.claims.offer(welcome, world.state.task(welcome)!.revision, world.keyOf("docs"));
+    assert.deepEqual(record(), before, "an offer after the run");
+  } finally {
+    await world.stop();
+  }
+});

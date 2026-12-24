@@ -72,7 +72,7 @@ export const REFUSED_RETRY_MAX_MS = 30 * 60_000;
 
 /** The leader's own reasons: they follow the run, not a session. */
 export const LEADER_REASONS: readonly WakeReason[] = ["plan-requested", "task-blocked", "task-stalled", "task-done", "plan-decided"];
-/** The ones gathered for TEAM_DEFAULTS.leaderDigestMs before the leader is woken. */
+/** The ones gathered for a while (`leaderDigestMs`) before the leader is woken. */
 const GROUPED: readonly WakeReason[] = ["task-blocked", "task-stalled", "task-done", "plan-decided"];
 const TOOL = "list_tasks";
 const NO_TURN = "team-wakes:no-turn";
@@ -119,7 +119,8 @@ export interface TeamWakesDeps {
    * list_tasks isn't woken. Without this, or where it says "unknown", the wake-up goes.
    */
   readiness?: (sessions: ReadinessSubject[]) => Promise<Map<string, SessionReadiness>>;
-  limits?: () => WakeLimits;
+  /** The owner's limits (src/config.ts). Without them, TEAM_DEFAULTS. */
+  limits?: () => WakeLimits & { leaderDigestMs: number };
   unansweredMs?: number;
   clock?: () => number;
   onChange?: () => void;
@@ -747,10 +748,10 @@ export class TeamWakes {
     const delivery = to ? this.deps.integrations.get(to.agent)?.delivery : undefined;
     const session = client?.session ?? null;
     const message = this.wakeRow(id)?.message ?? undefined;
+    const gathered = this.deps.limits?.().leaderDigestMs ?? TEAM_DEFAULTS.leaderDigestMs;
     const holds: Record<WakeHold, () => boolean> = {
       // Each cause has a time from which it can be sent. The first of them that comes takes the others along.
-      grouping: () =>
-        Math.min(...send.map((c) => Number(c.not_before ?? (GROUPED.includes(c.reason) ? Number(c.at) + TEAM_DEFAULTS.leaderDigestMs : 0)))) > now,
+      grouping: () => Math.min(...send.map((c) => Number(c.not_before ?? (GROUPED.includes(c.reason) ? Number(c.at) + gathered : 0)))) > now,
       outstanding: () => this.outstanding(recipient, id),
       paused: () => this.deps.runs.pausedAll().paused || run.state === "paused",
       "turn-limit": () => run.turnsUsed - this.ownTurn(id, run.id) >= run.turnLimit,

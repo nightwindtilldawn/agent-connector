@@ -9,6 +9,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
+import { teamLimits } from "../src/config.ts";
 import { TEAM_DEFAULTS, WAKE_HOLDS, WAKE_REASONS, type WakeCause, type WakeHold } from "../src/api-types.ts";
 import { Billing, type BillingProof } from "../src/billing.ts";
 import { type Db, openDb } from "../src/db.ts";
@@ -176,6 +177,8 @@ function setup(
     /** Alpha's provider bills its own queue, which the owner accepted: nothing is proved before a delivery. */
     alphaManaged?: boolean;
     readiness?: TeamWakesDeps["readiness"];
+    /** The owner's settings. */
+    limits?: TeamWakesDeps["limits"];
   } = {},
 ) {
   const db = opts.db ?? openDb(":memory:");
@@ -241,6 +244,7 @@ function setup(
     workingSessions: () => readings.workingSessions ?? openTurns(db),
     freeMemoryMb: () => readings.freeMemoryMb,
     ...(opts.readiness && { readiness: opts.readiness }),
+    ...(opts.limits && { limits: opts.limits }),
     clock,
     onChange: () => changes++,
   });
@@ -977,6 +981,53 @@ test("at the turn limit a wake-up waits with `turn-limit` and spends nothing; it
   s.runs.setLimit(run.id, 2);
   await s.tick();
   assert.deepEqual([s.of("beta:b2"), s.beta.dispatched.length, s.used(run.id)], [[["sent", null, "task-offered:o1"]], 1, 2]);
+});
+
+test("the owner's own limits decide how many sessions may work, how much memory must be free and how long the leader's events gather", async () => {
+  const s = setup({ limits: () => ({ workingSessions: 2, freeMemoryMb: 500, leaderDigestMs: 5_000 }) });
+  const { run } = await s.settled();
+  s.wakes.arise(offer("o1"), "beta:b2", run.id);
+  const hold = async () => {
+    await s.tick();
+    return s.of("beta:b2").at(-1)!.slice(0, 2);
+  };
+  Object.assign(s.readings, { workingSessions: 2, freeMemoryMb: 500 });
+  assert.deepEqual(await hold(), ["waiting", "sessions-working"]);
+  Object.assign(s.readings, { workingSessions: 1, freeMemoryMb: 499 });
+  assert.deepEqual(await hold(), ["waiting", "low-memory"]);
+  s.readings.freeMemoryMb = 500;
+  assert.deepEqual(await hold(), ["sent", null]);
+  s.readings.workingSessions = 0;
+  s.wakes.arise({ reason: "task-done", subject: "t1", task: "t1" }, null, run.id);
+  await s.tick();
+  assert.deepEqual(s.of("alpha:a1").at(-1)!.slice(0, 2), ["waiting", "grouping"]);
+  s.time.now += 5_000;
+  await s.tick();
+  assert.deepEqual(s.of("alpha:a1").at(-1)!.slice(0, 2), ["sent", null]);
+});
+
+test("the owner's settings are read from the environment: whole numbers in range, today's values without one, and a bad value is logged and changes nothing", () => {
+  const read = (env: Record<string, string>) => {
+    const said: string[] = [];
+    return { limits: teamLimits(env, (line) => said.push(line)), said };
+  };
+  const [SESSIONS, MEMORY, DIGEST] = ["AGENT_CONNECTOR_TEAM_WORKING_SESSIONS", "AGENT_CONNECTOR_TEAM_FREE_MEMORY_MB", "AGENT_CONNECTOR_TEAM_DIGEST_SECONDS"];
+  const usual = { workingSessions: 4, freeMemoryMb: 2048, leaderDigestMs: 60_000 };
+  assert.deepEqual(read({}), { limits: usual, said: [] });
+  assert.deepEqual(read({ [SESSIONS]: "8", [MEMORY]: " 512 ", [DIGEST]: "0" }), {
+    limits: { workingSessions: 8, freeMemoryMb: 512, leaderDigestMs: 0 },
+    said: [],
+  });
+  assert.deepEqual(read({ [SESSIONS]: "1", [MEMORY]: "0", [DIGEST]: "3600" }).limits, { workingSessions: 1, freeMemoryMb: 0, leaderDigestMs: 3_600_000 });
+  for (const [name, bad] of [
+    ...["0", "101", "four", "", " ", "4.5", "-1", "1e1", "0x4", "Infinity"].map((v) => [SESSIONS, v]),
+    ...["-1", "1048577", "2GB", "NaN"].map((v) => [MEMORY, v]),
+    ...["-1", "3601", "1m"].map((v) => [DIGEST, v]),
+  ] as Array<[string, string]>) {
+    const { limits, said } = read({ [name]: bad });
+    assert.deepEqual([limits, said.length], [usual, 1], `${name}=${bad}`);
+    assert.match(said[0]!, new RegExp(`^${name} `));
+  }
 });
 
 test("too many sessions working, low memory, billing and access each hold a wake-up with their own reason", async () => {

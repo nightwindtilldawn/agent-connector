@@ -100,6 +100,7 @@ let reads: ReturnType<typeof createWorkbenchClaudeReads> | undefined;
 const parts = composeEngine({
   ledger,
   dataDir: config.dataDir,
+  teamLimits: config.team,
   agents: TRANSCRIPT_AGENTS,
   integrations: (db) =>
     workbenchIntegrations(db, {
