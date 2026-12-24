@@ -203,6 +203,8 @@ function needModels() {
 
 const EXPECTED = "AC_AGY_OK_01";
 const CHECK_FILE = "ac-check.txt";
+// Raised when an exchange has to show more. A record of an earlier check supports no review.
+const CHECK = 2;
 const PROMPTS = {
   reply: "Return only " + EXPECTED + ". Do not use tools.",
   tools:
@@ -232,7 +234,7 @@ async function exchange() {
   if ((await ask("Type send to send it once:")) !== "send") stop("not confirmed. Nothing was sent.");
   const { bothDeclined, ranAnyway, singleAcpExchange } = await source("messaging/integrations/acp-session.ts");
   const file = join(EXCHANGES, new Date().toISOString().replace(/[:.]/g, "-") + "-" + kind + ".json");
-  const record = { kind, build: state.client.build, version: state.client.version, model, at: Date.now(), rehearsal, finished: false, passed: false };
+  const record = { check: CHECK, kind, build: state.client.build, version: state.client.version, model, at: Date.now(), rehearsal, finished: false, passed: false };
   const frames = [];
   const save = () => writeFileSync(file, JSON.stringify({ ...record, frames }, null, 2) + "\n");
   let sent = false;
@@ -368,7 +370,8 @@ async function review() {
   });
 }
 function passed(kind, model) {
-  return attempts().filter((a) => a.passed && a.kind === kind && a.build === state.client.build && a.rehearsal === rehearsal && (!model || a.model === model));
+  const shown = (a) => a.passed === true && a.check === CHECK && a.ran === false && (a.kind === "reply" || a.both === true);
+  return attempts().filter((a) => shown(a) && a.kind === kind && a.build === state.client.build && a.rehearsal === rehearsal && (!model || a.model === model));
 }
 
 const steps = { check: () => {}, client: adopt, login, models, exchange, review };

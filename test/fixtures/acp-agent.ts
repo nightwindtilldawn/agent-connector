@@ -113,9 +113,9 @@ export class AcpAgent {
     this.send({ id: this.prompts.at(-1)!.id, error: { code, message: "private provider detail" } });
   }
   /** Asks for permission and returns the option Connector chose, or "cancelled". */
-  async ask(toolCall: Frame, options: Frame[] = AcpAgent.choices) {
+  async ask(toolCall: Frame, options: Frame[] = AcpAgent.choices, sessionId = this.session) {
     const id = "ask-" + ++this.requests;
-    this.send({ id, method: "session/request_permission", params: { sessionId: this.session, toolCall, options } });
+    this.send({ id, method: "session/request_permission", params: { sessionId, toolCall, options } });
     await this.until(() => this.answers.has(id), "an answer to " + id);
     const { outcome } = this.answers.get(id)!;
     return outcome.outcome === "selected" ? (outcome.optionId as string) : "cancelled";

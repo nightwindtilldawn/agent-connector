@@ -23,6 +23,7 @@ has been sent. The steps under [Live qualification](#live-qualification) are the
   which Connector can neither see nor switch off.
 - **Every approval is for one action.** Connector never picks the client's "always allow". A request that changes or
   ends while its card waits is declined. A finished action that differs from the allowed one closes the session.
+  A deletion or a move lists every file it names, and is declined when it names none.
 - **An Agent Connector call goes out only as approved.** Connector compares the tool and its arguments with the card
   just before it runs them. Any other call is refused, and so is a repeat.
 - **Ordinary reads** inside the workspace need no card. Other reads the client asks for are declined, for example

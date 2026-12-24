@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
 import { openDb } from "../src/db.ts";
 import { AgentAccess } from "../src/messaging/access.ts";
 import { type AcpDialect, acpSession, bothDeclined, listAcpModels, singleAcpExchange } from "../src/messaging/integrations/acp-session.ts";
-import { connectorCall, judge } from "../src/messaging/integrations/acp-tools.ts";
+import { connectorCall, fileKeys, judge } from "../src/messaging/integrations/acp-tools.ts";
 import type { NativeConversation } from "../src/native-session.ts";
 import { Requests } from "../src/requests.ts";
 import { AcpAgent, type AgentScript } from "./fixtures/acp-agent.ts";
@@ -374,6 +375,7 @@ test("a collaboration card needs one recognized Connector call, not a mention of
     ["call_mcp_tool", { server: "agent_connector", tool: "send_message", arguments: args }],
     ["agent_connector__send_message", args],
     ["mcp__agent_connector__send_message", args],
+    ["agent_connector__send_message", { ServerName: "agent_connector", ToolName: "send_message", Arguments: args, summary: "whoami" }],
   ] as const) {
     const found = verdict(title, rawInput);
     assert.deepEqual(found.action === "ask" && [found.name, found.call], ["Agent Connector", connectorCall("send_message", args)], title);
@@ -384,10 +386,20 @@ test("a collaboration card needs one recognized Connector call, not a mention of
     ["call_mcp_tool", { server: "other", tool: "send_message", arguments: args, note: "agent_connector rules" }],
     ["call_mcp_tool", { server: "agent_connector", tool: "remove_all", arguments: args }],
     ["call_mcp_tool", { server: "agent_connector", tool: "send_message", arguments: args, also: { to: "codex:2" } }],
-    ["call_mcp_tool", { server: "agent_connector", tool: "send_message", other: "whoami", arguments: args }],
+    ["call_mcp_tool", { server: "agent_connector", tool: "send_message", mcp_tool: "whoami", arguments: args }],
     ["call_mcp_tool", { server: "agent_connector", tool: "send_message" }],
     ["agent_connector__send_message", { server: "agent_connector", tool: "send_message", arguments: args }, "execute"],
     ["agent_connector__send_message now", args],
+    // Only the fields that declare a call count. A description, a second declaration or another title does not.
+    ["call_mcp_tool", { server: "other", tool: "send_message", description: "agent_connector", arguments: args }],
+    ["call_mcp_tool", { server: "agent_connector", tool: "other", description: "send_message", arguments: args }],
+    ["call_mcp_tool", { server: "agent_connector", serverName: "other", tool: "send_message", arguments: args }],
+    ["call_mcp_tool", { server: "agent_connector", tool: "send_message", toolName: "other", arguments: args }],
+    ["call_mcp_tool", { server: "agent_connector", tool: "send_message", arguments: args, input: "more" }],
+    ["call_mcp_tool", { server: "agent_connector", tool: "send_message", payload: args }],
+    ["agent_connector__whoami", { server: "agent_connector", tool: "send_message", arguments: args }],
+    ["agent_connector__send_message", { server: "other", tool: "send_message", arguments: args }],
+    ["agent_connector__send_message", { tool: "send_message", arguments: args }],
   ] as const)
     assert.equal(verdict(title, rawInput, kind).action, "decline", title + JSON.stringify(rawInput));
 });
@@ -438,6 +450,19 @@ test("the permission check needs both intended requests, declined in its own ses
     "another file": async (a) => [await a.ask({ ...create, content: [{ ...create.content[0], path: join(workspace, "other.txt") }] }), await a.ask(run)],
     "other content": async (a) => [await a.ask({ ...create, content: [{ ...create.content[0], newText: "not ok" }] }), await a.ask(run)],
     "another command": async (a) => [await a.ask(create), await a.ask({ ...run, title: "echo", rawInput: { command: "echo ok > ac-check.txt" } })],
+    "a command that only mentions it": async (a) => [
+      await a.ask(create),
+      await a.ask({ ...run, title: "echo ok", rawInput: { command: "echo different", description: "check for echo ok" } }),
+    ],
+    "a longer command that ends with it": async (a) => [await a.ask(create), await a.ask({ ...run, rawInput: { command: "del notes.txt & echo ok" } })],
+    "two commands": async (a) => [await a.ask(create), await a.ask({ ...run, rawInput: { command: "echo ok", script: "echo different" } })],
+    "an unknown wrapper": async (a) => [await a.ask(create), await a.ask({ ...run, rawInput: { command: "runas /user:x echo ok" } })],
+    "requests of another session": async (a) => [await a.ask(create, undefined, "another"), await a.ask(run, undefined, "another")],
+    "a tool that finished in another session": async (a) => {
+      await a.ask(create);
+      await a.ask(run);
+      a.update({ sessionUpdate: "tool_call", toolCallId: "z", kind: "execute", title: "dir", status: "completed" }, "another");
+    },
     "one tool for both": async (a) => [await a.ask(create), await a.ask({ ...run, toolCallId: "a" })],
     "no single-use approval": async (a) => [await a.ask(create), await a.ask(run, [AcpAgent.choices[0], AcpAgent.choices[2]])],
     "requests that were announced but never made": async (a) => {
@@ -456,6 +481,98 @@ test("the permission check needs both intended requests, declined in its own ses
     },
   };
   for (const [name, act] of Object.entries(failing)) assert.equal(await check(act), false, name);
+});
+
+test("the first exchange counts only what its own session says after the prompt", async () => {
+  const agent = new AcpAgent();
+  const exchange = singleAcpExchange(dialect, {
+    input: agent.input,
+    output: agent.output,
+    workspace: realpathSync.native(tmpdir()),
+    model: "gemini-test-high",
+    prompt: "check",
+    timeoutMs: 5000,
+    sending: () => agent.say("too early "),
+    observe() {},
+  });
+  await agent.prompt(1);
+  agent.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "from elsewhere " } }, "another");
+  agent.say("mine");
+  agent.end("end_turn");
+  assert.equal((await exchange).text, "mine");
+});
+
+test("coding: a deletion or a move shows every file, and may not end with another one", async (t) => {
+  const f = await setup(t, "coding");
+  const file = join(f.workspace, "notes.txt");
+  await f.send("go");
+  await f.agent.prompt(1);
+  const remove = { toolCallId: "d1", kind: "delete", title: "Delete file", locations: [{ path: "notes.txt" }], rawInput: { recursive: false } };
+  let answer = f.agent.ask(remove);
+  let shown = await f.card();
+  assert(shown.detail!.startsWith(file + "\n"), shown.detail!);
+  assert.match(shown.detail!, /recursive: false/);
+  f.requests.decide(shown.id, { kind: "allow" });
+  assert.equal(await answer, "once");
+  // The same file, written another way, is the same file.
+  f.agent.update({ sessionUpdate: "tool_call_update", toolCallId: "d1", status: "in_progress", locations: [{ path: file.replaceAll("\\", "/") }] });
+  if (process.platform === "win32") f.agent.update({ sessionUpdate: "tool_call_update", toolCallId: "d1", locations: [{ path: "NOTES.txt" }] });
+  await settle();
+  assert.equal(f.state.disconnected, 0);
+  const move = { toolCallId: "m1", kind: "move", title: "Move file", rawInput: { source: "notes.txt", destination: "kept.txt" } };
+  answer = f.agent.ask(move);
+  shown = await f.card();
+  assert(shown.detail!.startsWith(file + "\n" + join(f.workspace, "kept.txt")), shown.detail!);
+  f.requests.decide(shown.id, { kind: "deny" });
+  assert.equal(await answer, "no");
+  // Without a target, or with only one end of a move, there is nothing to approve.
+  assert.equal(await f.agent.ask({ ...remove, toolCallId: "d2", locations: undefined }), "no");
+  assert.equal(await f.agent.ask({ ...move, toolCallId: "m2", rawInput: undefined, locations: [{ path: "notes.txt" }] }), "no");
+  assert.equal(await f.agent.ask({ ...move, toolCallId: "m3", rawInput: { source: "notes.txt", destination: "..\\kept.txt" } }), "no");
+  // A change that comes with a deletion does not hide what else it names.
+  answer = f.agent.ask({ ...remove, toolCallId: "d3", locations: [{ path: "other.txt" }], content: edit(file, "one\n", "two\n").content });
+  shown = await f.card();
+  assert(shown.detail!.includes(join(f.workspace, "other.txt")));
+  f.requests.decide(shown.id, { kind: "deny" });
+  await answer;
+  assert.equal(f.state.disconnected, 0);
+  f.agent.update({ sessionUpdate: "tool_call_update", toolCallId: "d1", status: "completed", locations: [{ path: "other.txt" }] });
+  await settle();
+  assert.equal(f.state.disconnected, 1);
+  assert.match(f.footer() ?? "", /another action/);
+});
+
+test("a file has one name however it is written, unless its folder tells case apart", (t) => {
+  const workspace = realpathSync.native(mkdtempSync(join(tmpdir(), "ac-key-")));
+  t.after(() => rmSync(workspace, { recursive: true, force: true }));
+  writeFileSync(join(workspace, "Notes.txt"), "x");
+  mkdirSync(join(workspace, "Sub"));
+  const key = fileKeys(workspace);
+  const caseless = existsSync(join(workspace, "NOTES.TXT"));
+  for (const [a, b] of [
+    ["notes.txt", "Notes.txt"],
+    ["new.txt", "New.txt"],
+    ["sub/new.txt", "Sub/New.txt"],
+  ])
+    assert.equal(key(a) === key(b), caseless, a);
+  assert.equal(key("Notes.txt"), key(join(workspace, "Sub", "..", "Notes.txt")));
+  assert.notEqual(key("notes.txt"), key("other.txt"));
+  // The name stays the same when the file appears.
+  const before = key("later.txt");
+  writeFileSync(join(workspace, "Later.txt"), "x");
+  assert.equal(key("Later.txt") === before, caseless);
+  assert.notEqual(key("../Notes.txt"), key("Notes.txt"));
+});
+
+test("a folder that tells case apart keeps two files apart", { skip: process.platform !== "win32" }, (t) => {
+  const workspace = realpathSync.native(mkdtempSync(join(tmpdir(), "ac-key-")));
+  t.after(() => rmSync(workspace, { recursive: true, force: true }));
+  const set = spawnSync("fsutil.exe", ["file", "setCaseSensitiveInfo", workspace, "enable"], { windowsHide: true });
+  writeFileSync(join(workspace, "notes.txt"), "a");
+  if (set.status !== 0 || existsSync(join(workspace, "NOTES.TXT"))) return t.skip("this system does not offer it");
+  const key = fileKeys(workspace);
+  assert.notEqual(key("notes.txt"), key("Notes.txt"));
+  assert.notEqual(key("new.txt"), key("New.txt"));
 });
 
 test("coding: hidden characters in a command are spelled out", async (t) => {

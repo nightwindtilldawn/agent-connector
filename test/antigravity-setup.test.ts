@@ -121,6 +121,18 @@ test("the setup goes from a client file to reviewed session types, one confirmed
   assert.match(kept, /"kind": "execute"[\s\S]*"command": "<string>"/);
   assert.equal(/echo ok|declined\.|AC_AGY_OK/.test(kept), false, "a record holds no text");
 
+  // A record of an earlier form of the check, or one without its evidence, supports no review.
+  const folderOf = join(f.sessions, "rehearsal-exchanges");
+  for (const name of readdirSync(folderOf).filter((n) => n.endsWith("-tools.json"))) {
+    const text = readFileSync(join(folderOf, name), "utf8");
+    if (!JSON.parse(text).passed) continue;
+    for (const change of [{ check: undefined }, { check: 1 }, { both: undefined }, { ran: undefined }, { ran: true }]) {
+      writeFileSync(join(folderOf, name), JSON.stringify({ ...JSON.parse(text), ...change }));
+      await f.refused(/need the permission check/, ["review"], start);
+    }
+    writeFileSync(join(folderOf, name), text);
+  }
+
   // Owner and collaboration pass, coding is skipped, and agent-started turns need their own word.
   const review = await f.ok(["review"], [...start, "pass", "skip", "pass", "peers", "RECORD"]);
   assert.match(review, /TO BE RECORDED AS A REHEARSAL: owner, collaboration/);
