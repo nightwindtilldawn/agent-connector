@@ -112,7 +112,7 @@ export interface TeamWorkHost {
   /** A task's acceptance criteria as a revision of it had them, or null when that isn't known. */
   criteriaAt(task: string, revision: number): string[] | null;
   access(principal: AgentSessionPrincipal, integration: string): boolean;
-  /** The project a folder is in now (ClaimDeps.projectNow): null for none, undefined when that couldn't be read. */
+  /** The project a folder is in now (ClaimDeps.projectNow): null for none, undefined when that can't be told. */
   projectNow(workspace: string | null): string | null | undefined;
   /** Ready: open, every dependency done, no active claim, its scope readable. Refuses otherwise. */
   ready(task: TaskRecord): void;
@@ -1498,7 +1498,10 @@ export class TeamWork {
    * unless the owner accepted already that it can't be.
    */
   lookedAfter(task: string, folders: FoldersLooked, at: number): void {
-    if (!this.unlooked().includes(task)) return this.lateChanges(at);
+    if (!this.unlooked().includes(task)) {
+      this.lateChanges(at);
+      return;
+    }
     const w = this.db.prepare("SELECT * FROM team_task_work WHERE task = ?").get(task) as unknown as WorkRow;
     const { project } = this.db.prepare("SELECT project FROM team_runs WHERE id = ?").get(w.run) as { project: string };
     const over = at - (parsed<Completed | null>(w.completed, null)?.at ?? 0) >= this.host.settings(project).limits.reviewLapsesAfterMs;

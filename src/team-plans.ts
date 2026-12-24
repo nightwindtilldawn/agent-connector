@@ -35,7 +35,7 @@ import {
 } from "./api-types.ts";
 import type { Db } from "./db.ts";
 import { type AgentSessionPrincipal, meetsTrust, type TrustLevel } from "./messaging/principal.ts";
-import { hiddenScope, type TeamRuns } from "./team-runs.ts";
+import { hiddenScope, mayPlan, type TeamRuns } from "./team-runs.ts";
 import { ClaimError } from "./working-errors.ts";
 import { TASK_LIMITS, TaskError, type WorkingState } from "./working-state.ts";
 
@@ -204,9 +204,10 @@ const planOf = (r: PlanRow): TeamPlan => ({
 });
 
 /**
- * Whether a run's leader is to be asked for a plan: the run hasn't ended, a designation leads it, it has no plan that
- * is proposed or approved, and what it is led for isn't hidden from agents (hiddenScope): that leader couldn't write
- * one. A plain read, for a caller's own transaction (milestone 6 asks the leader for one while this holds).
+ * Whether a run's leader is to be asked for a plan: the run hasn't ended, the designation that leads it may propose
+ * one (mayPlan, the same rule list_tasks and propose_plan go by), it has no plan that is proposed or approved, and
+ * what it is led for isn't hidden from agents (hiddenScope): that leader couldn't write one. A plain read, for a
+ * caller's own transaction (milestone 6 asks the leader for one while this holds).
  */
 export function needsPlan(db: Db, run: string): boolean {
   const r = db.prepare("SELECT leader, leader_scope FROM team_runs WHERE id = ? AND state <> 'ended'").get(run) as
@@ -214,23 +215,28 @@ export function needsPlan(db: Db, run: string): boolean {
     | undefined;
   return (
     !!r?.leader &&
+    mayPlan(db, r.leader) &&
     hiddenScope(db, r.leader_scope) === null &&
     !db.prepare("SELECT 1 FROM team_plans WHERE run = ? AND state IN ('proposed', 'approved')").get(run)
   );
 }
 
 /**
- * Whose words the text of something a plan created is, for the sessions that read it. Approving a plan makes its text
- * the terms of the work, not the owner's own words: what the agent proposed and the owner approved as it was stays
- * marked as that agent's. A field the owner wrote instead, before approving or since, isn't named here.
+ * The text in something a plan created that an agent proposed and the owner approved as it was. Approving a plan makes
+ * its text the terms of the work, not the owner's own words. A field the owner wrote instead, before approving or
+ * since, isn't named here. Which session proposed it isn't said: a task can be read in another project than the
+ * run's, and by a session that isn't to be told who worked on it.
  */
-export type PlanText<Field extends string> = {
-  /** The session that proposed it. */
-  proposedBy: string;
+export interface PlanText {
   approvedBy: "owner";
-  /** For a task: the acceptance criteria that are the agent's, by position, counted from 0. */
+  title?: true;
+  objective?: true;
+  /** The acceptance criteria that are an agent's, by position, counted from 0. */
   acceptance?: number[];
-} & { [F in Field]?: true };
+  /** For a workstream. */
+  name?: true;
+  purpose?: true;
+}
 
 /** A workstream as a run's leader may read it to plan. */
 export interface PlanningWorkstream {
@@ -238,13 +244,7 @@ export interface PlanningWorkstream {
   name: string;
   purpose: string;
   /** In what a leader reads, for a workstream a plan created: which of these an agent proposed. */
-  fromPlan?: PlanText<"name" | "purpose">;
-}
-
-/** Who proposed an approved plan, and every text it proposed. */
-interface PlanSource {
-  proposedBy: string;
-  texts: ReadonlySet<string>;
+  fromPlan?: PlanText;
 }
 
 /** What a session leading a run reads in list_tasks: the owner's goal, where its plan stands, and what it can name. */
@@ -430,9 +430,9 @@ export interface TeamPlansDeps {
   workstreams?: PlanWorkstreams;
   settings: (project: string) => ProjectWorkSettings;
   /**
-   * The project a folder is in now (Projects.projectNow), for the card: null when it is in none, undefined when that
-   * couldn't be read. A call from an unreadable folder could be taken for one from no project, or from the project
-   * around it, so the card says neither.
+   * The project a folder is in now (Projects.onlyProject), for the card: null when it is in none, undefined when that
+   * can't be told. A call from such a folder could be taken for one from no project, or from the project around it, so
+   * the card says neither.
    */
   projectNow: (workspace: string | null) => string | null | undefined;
   /** Whether the session's access to Agent Connector holds now. */
@@ -495,9 +495,6 @@ export class TeamPlans {
   private readonly db: Db;
   private readonly deps: TeamPlansDeps;
   private readonly clock: () => number;
-  /** The approved plans read so far: a decided plan never changes, so each is read once. And what each created, by the task's or workstream's id. */
-  private readonly read = new Set<string>();
-  private readonly created = new Map<string, PlanSource>();
 
   constructor(db: Db, deps: TeamPlansDeps) {
     this.db = db;
@@ -587,68 +584,59 @@ export class TeamPlans {
    * purpose. A leader designated for one workstream reads that one only. Never another project's.
    */
   planning(project: string, scope = ""): PlanningWorkstream[] {
-    const sources = this.sources();
     return this.all<StreamRow>(`${STREAMS} WHERE w.project = ? AND w.state = 'active' ORDER BY w.position, w.id`, project)
       .filter((w) => !w.hidden && (!scope || w.id === scope))
       .map((w) => {
-        const workstream = { id: w.id, name: w.name, purpose: w.purpose ?? "" };
-        const source = sources.get(`workstream ${w.id}`);
-        const [name, purpose] = [!!source?.texts.has(w.name), !!source?.texts.has(workstream.purpose)];
-        if (!source || !(name || purpose)) return workstream;
-        return { ...workstream, fromPlan: { proposedBy: source.proposedBy, approvedBy: "owner", ...(name && { name }), ...(purpose && { purpose }) } };
+        const fromPlan = this.agentText(w.id);
+        return { id: w.id, name: w.name, purpose: w.purpose ?? "", ...(fromPlan && { fromPlan }) };
       });
   }
 
   // ---- whose words a plan's text is ----
 
   /**
-   * Which of each task's text an agent proposed in the approved plan that created it, or null when none is: the task
-   * came from no plan, or the owner has written all of it since. Read from the task as it is now, whatever the
-   * project's Team setting is: turning Team off doesn't make the text the owner's.
+   * Which text of a task or a workstream an agent proposed, or null when none is: no plan created it, or the owner has
+   * written all of it since. Read as the approval recorded it, whatever the project's Team setting is: turning Team
+   * off doesn't make the text the owner's.
    */
-  taskTexts(): (task: TaskRecord) => PlanText<"title" | "objective"> | null {
-    const sources = this.sources();
-    return (task) => {
-      const source = sources.get(`task ${task.id}`);
-      if (!source) return null;
-      const [title, objective] = [source.texts.has(task.title), source.texts.has(task.objective)];
-      const acceptance = task.acceptance.flatMap((c, i) => (source.texts.has(c) ? [i] : []));
-      if (!title && !objective && !acceptance.length) return null;
-      return {
-        proposedBy: source.proposedBy,
-        approvedBy: "owner",
-        ...(title && { title }),
-        ...(objective && { objective }),
-        ...(acceptance.length > 0 && { acceptance }),
-      };
+  agentText(item: string, acceptance: readonly string[] = []): PlanText | null {
+    const rows = this.all<{ field: string; text: string }>("SELECT field, text FROM team_plan_texts WHERE item = ?", item);
+    if (!rows.length) return null;
+    const criteria = new Set(rows.filter((r) => r.field === "acceptance").map((r) => r.text));
+    return {
+      approvedBy: "owner",
+      ...Object.fromEntries(rows.filter((r) => r.field !== "acceptance").map((r) => [r.field, true])),
+      ...(criteria.size > 0 && { acceptance: acceptance.flatMap((c, i) => (criteria.has(c) ? [i] : [])) }),
     };
   }
 
   /**
-   * What approved plans created, each with the plan's source. A plan the owner edited was written from a leader's
-   * revision: the last one before it. A text is the agent's if that revision held it, wherever: an owner who renames
-   * a key or moves a task leaves its words what they were.
+   * Records, at the approval, each text the owner approved as the agent proposed it, compared with the same field of
+   * the same task or workstream alone. What the agent proposed is the approved revision, or, when the owner wrote
+   * that one, the leader's last before it. A task is the same by its key; one whose key the owner changed is the one
+   * that stood in its place.
    */
-  private sources(): ReadonlyMap<string, PlanSource> {
-    for (const { id } of this.all<{ id: string }>("SELECT id FROM team_plans WHERE state = 'approved'")) {
-      if (this.read.has(id)) continue;
-      this.read.add(id);
-      const row = this.one<PlanRow>("SELECT * FROM team_plans WHERE id = ?", id) as PlanRow;
-      const from = this.one<PlanRow>(
-        "SELECT * FROM team_plans WHERE run = ? AND revision <= ? AND author = 'session' ORDER BY revision DESC LIMIT 1",
-        row.run,
-        Number(row.revision),
-      );
-      if (!from) continue;
-      const approved = planOf(row);
-      const { proposal } = planOf(from);
-      const texts = proposal.tasks.flatMap((t) => [t.title, t.objective, ...t.acceptance]);
-      if ("create" in proposal.workstream) texts.push(proposal.workstream.create.name, proposal.workstream.create.purpose);
-      const source = { proposedBy: from.author_session as string, texts: new Set(texts.filter((text) => text !== "")) };
-      for (const task of Object.values(approved.tasks ?? {})) this.created.set(`task ${task}`, source);
-      if ("create" in approved.proposal.workstream) this.created.set(`workstream ${approved.workstream}`, source);
+  private recordAgentText(plan: PlanRow, ids: Record<string, string>, workstream: string) {
+    const from = this.one<PlanRow>(
+      "SELECT * FROM team_plans WHERE run = ? AND revision <= ? AND author = 'session' ORDER BY revision DESC LIMIT 1",
+      plan.run,
+      Number(plan.revision),
+    ) as PlanRow;
+    const [approved, proposed] = [plan, from].map((r) => JSON.parse(r.proposal) as PlanProposal);
+    const record = (item: string, field: string, text: string, agents: readonly string[]) => {
+      if (text && agents.includes(text)) this.run("INSERT OR IGNORE INTO team_plan_texts(item, field, text) VALUES (?, ?, ?)", item, field, text);
+    };
+    const kept = new Set(approved.tasks.map((t) => t.key));
+    for (const [i, t] of approved.tasks.entries()) {
+      const was = proposed.tasks.find((p) => p.key === t.key) ?? proposed.tasks.find((p, n) => n === i && !kept.has(p.key));
+      if (!was) continue;
+      record(ids[t.key], "title", t.title, [was.title]);
+      record(ids[t.key], "objective", t.objective, [was.objective]);
+      for (const c of t.acceptance) record(ids[t.key], "acceptance", c, was.acceptance);
     }
-    return this.created;
+    if (!("create" in approved.workstream && "create" in proposed.workstream)) return;
+    record(workstream, "name", approved.workstream.create.name, [proposed.workstream.create.name]);
+    record(workstream, "purpose", approved.workstream.create.purpose, [proposed.workstream.create.purpose]);
   }
 
   // ---- the owner's decisions ----
@@ -753,6 +741,7 @@ export class TeamPlans {
         at,
         row.id,
       );
+      this.recordAgentText(row, ids, workstream);
       this.deps.runs.recordOwnerAct(row.run, "plan-approve", { plan: row.id, revision: Number(row.revision), workstream, tasks: created.length }, at);
       announce = org.finish();
       this.deps.decided?.({ run: row.run, plan: row.id, state: "approved", at });

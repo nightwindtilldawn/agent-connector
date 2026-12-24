@@ -73,7 +73,7 @@ export interface OfferHost {
   task(id: string): TaskRecord | null;
   /** The project a folder is placed in now, read uncached. */
   projectOf(workspace: string | null): string | null;
-  /** The same for an offer made for a plan (ClaimDeps.projectNow): undefined when it couldn't be read. */
+  /** The same for an offer made for a plan (ClaimDeps.projectNow): undefined when that can't be told. */
   projectNow(workspace: string | null): string | null | undefined;
   /** Whether this designation can be used by a session in this folder now: one that is part of Team needs the folder's project told for certain. */
   usableFrom(designation: string, workspace: string | null): boolean;

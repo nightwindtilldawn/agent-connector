@@ -97,6 +97,8 @@ async function setup(
   const handed: string[] = [];
   const s = {
     handed,
+    /** Where a session works, when it isn't the project's own folder. */
+    where: new Map<string, string>(),
     dataDir,
     project,
     parts: undefined as unknown as EngineParts,
@@ -123,7 +125,7 @@ async function setup(
             sessions: {
               eligibility: (id: string) => {
                 moment();
-                return { ok: true as const, session: { agent: "test", sessionId: id, title: id, workspace: project } };
+                return { ok: true as const, session: { agent: "test", sessionId: id, title: id, workspace: s.where.get(`test:${id}`) ?? project } };
               },
               list: () => [],
             },
@@ -165,7 +167,7 @@ async function setup(
         kind: "agent-session",
         agent: "test",
         sessionId: session.slice("test:".length),
-        workspace: project,
+        workspace: s.where.get(session) ?? project,
         evidence: [{ kind: "runtime-corroborated", source: "test" }],
         trust: "corroborated",
       };
@@ -739,6 +741,61 @@ test("a file deleted at any moment while the rule completes its task is shown to
   }
 });
 
+test("a worktree of another project inside this one, whose .git file is gone, is never taken for this project: not on the card, for no offer and for no look", async (t) => {
+  const root = folder(t, "ac-team-no-git-");
+  const s = await setup(root, { team: false });
+  // Another repository, with its linked worktree inside this project's folder.
+  const other = join(root, "other");
+  const entry = join(other, ".git", "worktrees", "tree");
+  const tree = join(s.project, "tree");
+  for (const dir of [join(other, ".git", "objects"), join(other, ".git", "refs"), entry, tree]) mkdirSync(dir, { recursive: true });
+  writeFileSync(join(other, ".git", "HEAD"), "ref: refs/heads/main\n");
+  writeFileSync(join(entry, "commondir"), "../..\n");
+  writeFileSync(join(entry, "gitdir"), `${join(tree, ".git")}\n`);
+  writeFileSync(join(tree, ".git"), `gitdir: ${entry}\n`);
+  const { projects, workClaims, teamPlans, teamRuns, teamBaselines, db } = s.parts;
+  projects.register(other);
+  const [id, others] = [s.project, other].map((f) => projects.projectNow(f)!);
+  assert.equal(projects.projectNow(tree), others);
+  workClaims.setSettings(id, { mode: "ask", team: "ask" });
+  s.leader = (await workClaims.designate(id, LEAD, TEAM_LEADER)).designation;
+  await workClaims.designate(id, REVIEWER, REVIEWS);
+  s.run = teamRuns.start(id, { goal: "Ship it.", leader: s.leader }).id;
+  s.where.set(WORKER, tree);
+  const looks = () =>
+    db
+      .prepare("SELECT folder FROM team_folder_looks")
+      .all()
+      .filter((r) => String(r.folder).endsWith("tree")).length;
+  assert.equal(await teamBaselines.baselineFor(WORKER, tree), false, "Team is off in the project it is in");
+
+  rmSync(join(tree, ".git"));
+  assert.equal(projects.projectNow(tree), id, "by what is there, it is a part of this project");
+  const task = { key: "one", title: "One", objective: "Do one.", acceptance: ["done"], dependencies: [], agent: WORKER, reviewer: REVIEWER };
+  const plan = { schema: PLAN_SCHEMA, workstream: { create: { name: "Shipping", purpose: "" } }, tasks: [task] };
+  assert.equal((await s.call(LEAD, "propose_plan", { run: s.run, designation: s.leader, plan })).ok, true);
+  const waiting = teamPlans.waitingFor(s.run)!;
+  assert.equal((await teamPlans.card(waiting.id)).sessions.find((x) => x.session === WORKER)?.inProject, null, "the card can't tell");
+  await workClaims.readWaiting(teamPlans.named(waiting.id));
+  teamPlans.approve(waiting.id, waiting.revision);
+  await s.settled();
+  assert.deepEqual([s.view().offer, s.view().waits], [null, "session-unread"], "it waits, and nothing is offered there");
+  assert.equal(await teamBaselines.baselineFor(WORKER, tree), false);
+  await s.settled();
+  assert.equal(looks(), 0, "nothing looked at the other project's folder");
+  // The setting that counts is the other project's own.
+  workClaims.setSettings(others, { mode: "ask", team: "ask" });
+  assert.equal(await teamBaselines.baselineFor(WORKER, tree), true);
+  assert.equal(looks(), 1);
+
+  // In this project's own folder again, it is offered the task.
+  s.where.delete(WORKER);
+  workClaims.sweep();
+  await s.settled();
+  assert.equal(s.view().offer?.to, WORKER);
+  await s.stop();
+});
+
 test("a folder that can't be looked at after a completion, for as long as a review may stay open, is a late change by itself, once", async (t) => {
   let blind = () => false;
   quickStore(t, () => {
@@ -894,10 +951,10 @@ test("with Team off in its project a message waits for nothing: no look, no prom
 test("a moment when the folder's project can't be read is not Team turned off: a turn keeps its baseline, and the completion waits", async (t) => {
   const s = await setup(folder(t, "ac-team-unplaced-"));
   const { projects } = s.parts;
-  const placed = projects.projectNow.bind(projects);
+  const placed = projects.onlyProject.bind(projects);
   /** What a locked .git file answers. */
   const unreadable = (on: boolean) => {
-    projects.projectNow = on ? () => undefined : placed;
+    projects.onlyProject = on ? () => undefined : placed;
   };
   const claim = await s.claim();
   await s.baseline();

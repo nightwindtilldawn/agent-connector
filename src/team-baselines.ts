@@ -85,7 +85,7 @@ interface HoldIn {
 
 export interface TeamBaselinesOptions {
   snapshots: WorkspaceSnapshots;
-  /** The project a folder is in now: null for none, undefined when that couldn't be read (Projects.projectNow). */
+  /** The project a folder is in now: null for none, undefined when that can't be told, also because another may have a say (Projects.onlyProject). */
   projectNow: (folder: string) => string | null | undefined;
   /** Whether Team is on in a project now, or in any at all with none named: the settings as the ledger has them. */
   teamOn: (project?: string) => boolean;

@@ -30,7 +30,7 @@ import { readFileSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { randomUUID } from "node:crypto";
 import { AuditLog } from "./audit.ts";
-import { gitProject } from "./git-project.ts";
+import { type Found, gitProject, mayBeCheckoutOf, passedOver } from "./git-project.ts";
 import { ProjectConsents, contactWrite } from "./project-consent.ts";
 import type { Db } from "../db.ts";
 
@@ -223,26 +223,78 @@ export class Projects {
    * The id of the project a folder is in now, for the Team rules (docs/adr/0007-team-coordination-loop.md): null when
    * there is no folder or it is in no project, undefined when that can't be told. That is never "no project", nor the
    * project around it, nor one of its own: a folder that doesn't answer, or git files that can't be read or make no
-   * sense (src/messaging/git-project.ts), where `place` may name another. Read now: `place`'s short memory isn't used
-   * or changed. A caller must decide what undefined means for it, and not by treating it as null.
+   * sense (src/messaging/git-project.ts), where `place` may name another. For every checkout git works in, the answer is
+   * `place`'s. Read now: `place`'s short memory isn't used or changed. A caller must decide what undefined means for
+   * it, and not by treating it as null; and before it takes null or a project to mean that some other project has no
+   * say, it asks `mayBeIn` of that one.
    */
   projectNow(folder: string | null): string | null | undefined {
     if (!folder) return null;
     try {
-      const workspace = this.canonical(folder);
-      if (!workspace) return undefined;
-      let registered: string | null = null;
-      for (const { root } of this.registered()) {
-        if (!within(workspace, root)) continue;
-        if (this.canonical(root) !== root) return undefined;
-        if (!registered || depth(root) > depth(registered)) registered = root;
-      }
-      // Nothing above the deepest registered folder can change the answer, so nothing there is read.
-      const git = gitProject(workspace, registered, { canonical: (p) => this.canonical(p), isDir: this.deps.isDir, read: this.deps.read });
-      return git && (!registered || depth(git.worktree) > depth(registered)) ? git.project : registered;
+      return this.findNow(folder).project;
     } catch {
       return undefined;
     }
+  }
+
+  /** `projectNow`'s reading, with where it found the answer. Throws when that can't be told. */
+  private findNow(folder: string): Found & { project: string | null } {
+    const workspace = this.canonical(folder);
+    if (!workspace) throw new Error("The folder can't be resolved.");
+    let registered: string | null = null;
+    for (const { root } of this.registered()) {
+      if (!within(workspace, root)) continue;
+      if (this.canonical(root) !== root) throw new Error("A registered folder around it can't be resolved.");
+      if (!registered || depth(root) > depth(registered)) registered = root;
+    }
+    // Nothing above the deepest registered folder can change the answer, so nothing there is read.
+    const git = gitProject(workspace, registered, { canonical: (p) => this.canonical(p), isDir: this.deps.isDir, read: this.deps.read });
+    if (git && (!registered || depth(git.worktree) > depth(registered))) return { ...git, root: git.worktree };
+    return { project: registered, root: registered };
+  }
+
+  /**
+   * Whether a folder may be in this project now. When `projectNow` tells its project, only that one, unless what would
+   * have named this one is gone or wrong (passedOver, git-project.ts). When it can't: yes when the ordinary placement
+   * says so, or anything on this project's side does (mayBeCheckoutOf, git-project.ts). Otherwise nothing ties the
+   * folder to the project.
+   */
+  mayBeIn(folder: string, project: string): boolean {
+    const canonical = (p: string) => this.canonical(p);
+    let found: (Found & { project: string | null }) | undefined;
+    try {
+      found = this.findNow(folder);
+    } catch {}
+    if (found) return found.project === project || passedOver(folder, project, found, canonical);
+    try {
+      if (this.placeUncached(folder)?.project?.id === project) return true;
+    } catch {}
+    return mayBeCheckoutOf(folder, project, canonical);
+  }
+
+  /**
+   * `projectNow`, for what a session is given or shown on account of its project (a team leader's view, a plan it
+   * proposes), or told of it: undefined also when another project may be the folder's (`mayBeIn`). A worktree whose
+   * .git file is gone reads as part of the project around it, or as in none, and only its own project's list of
+   * worktrees says otherwise. Asked of every project the owner registered or made a decision about agents for; of a
+   * project Agent Connector has no record of, nothing can be asked.
+   */
+  onlyProject(folder: string | null): string | null | undefined {
+    if (!folder) return null;
+    let found: Found & { project: string | null };
+    try {
+      found = this.findNow(folder);
+    } catch {
+      return undefined;
+    }
+    const { project, root, names, untied } = found;
+    // Found at the folder itself, by a registration or by a .git that is whole and tied to it: nothing was passed over
+    // (passedOver, git-project.ts). That is most sessions, and a project's list of worktrees can be long.
+    if (root !== null && root === this.canonical(folder) && !names && !untied) return project;
+    const known = this.db.prepare("SELECT root AS id FROM agent_project_folders UNION SELECT project FROM work_project_settings").all() as Array<{
+      id: string;
+    }>;
+    return known.some(({ id }) => id !== project && this.mayBeIn(folder, id)) ? undefined : project;
   }
 
   /** Common metadata for an ordinary repository or a submodule with a gitdir file. */

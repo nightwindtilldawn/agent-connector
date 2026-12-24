@@ -2303,6 +2303,7 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
         -- from reserved.
         CREATE TABLE team_turns (
           message TEXT NOT NULL, run TEXT NOT NULL,
+          folder TEXT, -- where the recipient worked when it was counted: its project was read then, and may not be readable later
           state TEXT NOT NULL CHECK (state IN ('reserved', 'used', 'uncertain', 'returned')),
           reserved_at INTEGER NOT NULL, settled_at INTEGER,
           PRIMARY KEY (message, run),
@@ -2322,7 +2323,7 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
           BEGIN SELECT RAISE(ABORT, 'A turn given back stays so, and one that was used is only ever given back.'); END;
         CREATE TRIGGER team_turns_returned AFTER UPDATE OF state ON team_turns WHEN OLD.state IN ('reserved', 'used') AND NEW.state = 'returned'
           BEGIN UPDATE team_runs SET turns_used = turns_used - 1 WHERE id = NEW.run; END;
-        CREATE TRIGGER team_turns_fixed BEFORE UPDATE OF message, run, reserved_at ON team_turns
+        CREATE TRIGGER team_turns_fixed BEFORE UPDATE OF message, run, folder, reserved_at ON team_turns
           BEGIN SELECT RAISE(ABORT, 'A turn stays with its message and its run.'); END;
         CREATE TRIGGER team_turns_kept BEFORE DELETE ON team_turns
           BEGIN SELECT RAISE(ABORT, 'A turn''s record is kept.'); END;
@@ -2459,6 +2460,25 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
         CREATE TRIGGER team_workstream_notes_of BEFORE INSERT ON team_workstream_notes
           WHEN NOT EXISTS (SELECT 1 FROM workstreams w WHERE w.id IS NEW.workstream)
           BEGIN SELECT RAISE(ABORT, 'A note is about a workstream that exists.'); END;
+
+        -- The text an agent wrote in what an approved plan created: a row for each field of a task or a workstream (for
+        -- each criterion, in acceptance) that the owner approved as the agent proposed it. Written at the approval.
+        -- A row goes in the statement that takes its text out of that field, and nothing brings it back: what the
+        -- owner writes there afterwards is the owner's.
+        CREATE TABLE team_plan_texts (
+          item TEXT NOT NULL, -- the task's or the workstream's id
+          field TEXT NOT NULL CHECK (field IN ('title', 'objective', 'acceptance', 'name', 'purpose')),
+          text TEXT NOT NULL,
+          PRIMARY KEY (item, field, text)
+        ) WITHOUT ROWID;
+        CREATE TRIGGER team_plan_texts_task AFTER UPDATE OF body ON work_tasks BEGIN
+          DELETE FROM team_plan_texts WHERE item = NEW.id AND field IN ('title', 'objective', 'acceptance')
+            AND NOT EXISTS (SELECT 1 FROM json_each(NEW.body, '$.' || team_plan_texts.field) j WHERE j.atom IS team_plan_texts.text);
+        END;
+        CREATE TRIGGER team_plan_texts_name AFTER UPDATE OF name ON workstreams
+          BEGIN DELETE FROM team_plan_texts WHERE item = NEW.id AND field = 'name' AND text IS NOT NEW.name; END;
+        CREATE TRIGGER team_plan_texts_purpose AFTER UPDATE OF purpose ON team_workstream_notes
+          BEGIN DELETE FROM team_plan_texts WHERE item = NEW.workstream AND field = 'purpose' AND text IS NOT NEW.purpose; END;
 
         -- One row for each propose_plan call of the last minute, where Team is on: that tool's own limit. The writes
         -- of the other task tools are counted in work_agent_writes, and neither count touches the other.

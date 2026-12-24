@@ -31,7 +31,7 @@ const recordsNote = (proposed: boolean, byRule: boolean) =>
         `Titles, objectives${proposed ? ", acceptance criteria" : ""} and evidence are the owner's task records, except evidence marked reportedBy, which an agent reported`,
         byRule ? "" : " and the owner confirmed",
         proposed
-          ? ", and text marked fromPlan, which an agent (proposedBy) wrote in a plan and the owner approved: fromPlan names the fields that are its words, and its criteria by position, counted from 0. "
+          ? ", and text marked fromPlan, which an agent proposed in a plan and the owner approved: fromPlan names the fields that are the agent's words, and the criteria by position, counted from 0. "
           : ". ",
         byRule
           ? "The owner confirmed reported evidence, unless confirmedBy says team-rule: then the project's Team rule completed the task after a review, and the owner didn't. "

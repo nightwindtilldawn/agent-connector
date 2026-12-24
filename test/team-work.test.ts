@@ -1686,7 +1686,10 @@ test("with Team off nothing in Team's tables changes: a task the rule completed 
   s.claims.sweep();
   await s.claims.sweepOffers();
   await s.claims.teamSettled();
-  assert.deepEqual(s.teamRows(), before);
+  // The one thing the owner's edit takes with it, whatever the setting: the title isn't the plan's text any more.
+  const titled = (r: { item: string; field: string }) => r.item === ids.a && r.field === "title";
+  assert.equal(before.team_plan_texts.filter(titled).length, 1);
+  assert.deepEqual(s.teamRows(), { ...before, team_plan_texts: before.team_plan_texts.filter((r) => !titled(r)) });
   // On again: the turn recorded late belongs to a completion that no longer stands.
   s.claims.setSettings(s.P, { team: "ask" });
   s.claims.sweep();

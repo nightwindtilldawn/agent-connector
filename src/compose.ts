@@ -92,7 +92,7 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
       const now = integrations.get(session.slice(0, split))?.sessions?.folderNow?.(session.slice(split + 1));
       return now ?? (folderOf.get(session) as { cwd: string | null } | undefined)?.cwd;
     },
-    projectNow: (folder) => projects.projectNow(folder),
+    projectNow: (folder) => projects.onlyProject(folder),
     teamOn: (project) =>
       project === undefined ? workClaims.teamAnywhere() : workClaims.settings(project).mode !== "off" && workClaims.settings(project).team !== "off",
     onChange: () => engine.emit("change"),
@@ -169,7 +169,7 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
       createRefusal: (project, name) => workstreams.createRefusal(project, name),
     },
     settings: (project) => workClaims.settings(project),
-    projectNow: (workspace) => projects.projectNow(workspace),
+    projectNow: (workspace) => projects.onlyProject(workspace),
     access: (principal, integration) => access.check(principal, integration).ok,
     sessionNow,
     // What the card says of a named session comes from the checks its calls get: the claim's and the review's own rules,
@@ -188,7 +188,7 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
     scopeProject: (folder) => (folder ? (projects.contactPlacement(folder)?.project?.id ?? null) : null),
     access,
     projectOf,
-    projectNow: (workspace) => projects.projectNow(workspace),
+    projectNow: (workspace) => projects.onlyProject(workspace),
     // For the owner's approval of a request, or designation of a session.
     sessionNow,
     // For the owner's picker of sessions to designate: what each integration's session source lists now, as the
