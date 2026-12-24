@@ -677,7 +677,11 @@ test("a file deleted at any moment while the rule completes its task is shown to
     moment();
   });
   const approved = async (second: false | "after") => {
-    const s = await setup(folder(t, "ac-team-last-look-"), { second, moment });
+    const s = await setup(folder(t, "ac-team-last-look-"), { second, moment, files: { "web/page.txt": "one" } });
+    // The next task's session works in a folder of its own, so the look at that one shows nothing of this task's.
+    const web = join(s.project, "web");
+    s.where.set(OTHER, web);
+    s.log(OTHER, undefined, { cwd: web });
     const { task } = s.view();
     const status = () => s.parts.workingState.task(task)!.status;
     await s.baseline();
@@ -696,6 +700,7 @@ test("a file deleted at any moment while the rule completes its task is shown to
   };
   const shown = (s: Awaited<ReturnType<typeof setup>>) => [s.view().needsOwner, found(s), s.view().listed?.reason ?? null];
   const late = [["late-change"], [["late-change", "files", "D old-1.txt deleted"]], "late-change"];
+  const lateMoments: number[] = [];
   for (const second of [false, "after"] as const) {
     const through = async (at: number) => {
       const { s, status, finish, open } = await approved(second);
@@ -717,6 +722,7 @@ test("a file deleted at any moment while the rule completes its task is shown to
     const kinds: string[] = [];
     for (let at = 0; at < moments; at++) kinds.push((await through(at)).kind);
     assert.deepEqual([...new Set(kinds)].sort(), ["after", "kept open", "late"], kinds.join(", "));
+    lateMoments.push(kinds.filter((k) => k === "late").length);
 
     // The engine stops, or can't look, right after the completion: the look is made once it can be.
     const { s, status, finish } = await approved(second);
@@ -739,6 +745,8 @@ test("a file deleted at any moment while the rule completes its task is shown to
     assert.deepEqual([status(), ...shown(s)], ["done", [], [], null], "what changes from then on isn't about it");
     await s.stop();
   }
+  // What is waited for on account of the next task's session comes before that look, so it leaves nothing more to be late.
+  assert.equal(lateMoments[1], lateMoments[0]);
 });
 
 test("a worktree of another project inside this one, whose .git file is gone, is never taken for this project: not on the card, for no offer and for no look", async (t) => {
