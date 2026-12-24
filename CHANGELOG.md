@@ -32,7 +32,9 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   task to the owner, as does a computer clock set back meanwhile. In a project with Team on, the engine also
   looks at a session's folder right before a message is handed over to it and at each turn's start and end
   (`src/team-baselines.ts`), so a file deleted before a turn was noticed is found, and so is a change to a
-  secret the snapshots leave out, by its size and time alone. A turn with no such look before it is the
+  secret the snapshots leave out, by its size and time alone. The deletion of any file git tracks is found too, also of
+  a database, committed build output or another file the snapshots leave out; that such a file changed is not reported,
+  unless its path is a sensitive one. A turn with no such look before it is the
   owner's to decide. While a task is offered or held, every such change in its folder goes to the owner, whoever
   made it, unless a turn assessed for another of the run's tasks did. Its folder is the whole checkout its sessions
   work in, wherever in it they started, and each path is judged from the repository's root. The last look at each folder is kept, so a

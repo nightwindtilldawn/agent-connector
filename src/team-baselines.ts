@@ -10,7 +10,9 @@
 // started in one folder of a repository changes files in the next one too. Every path is judged and named from the
 // repository's root, so that `ledger.ts` in the folder `billing` is `billing/ledger.ts`; where there is no
 // repository, from the project's folder. A look is a snapshot, and beside it the size and the time of
-// every file it leaves out whose path always needs the owner. Each look is compared with the one before it. A turn's
+// every file it leaves out whose path always needs the owner, and which of the other files git tracks and it leaves
+// out are there: databases, large files, committed build output. One of those can change and ask nothing, but the
+// deletion of any file under version control is the owner's. Each look is compared with the one before it. A turn's
 // check begins at the latest look at its folder that was finished before the turn's own start mark, and is all that
 // differs from one look to the next from there to its end: what a look in the middle saw counts, though it was put
 // back since. It is the turn's, whoever changed it: nobody can tell afterwards, and the owner decides. With no look
@@ -32,11 +34,13 @@
 // goes the length of each log of the folder's sessions, and where the engine had read past that, all that the next
 // engine reads there was written after the look. Where that can't be shown the turn has nothing before it. The ledger
 // also holds what each comparison found (team_turn_checks, team_task_strays), and only the files that need the owner.
-// No file's content is stored here, and no hash of one: a watched file the snapshots leave out is a size and a time.
+// No file's content is stored here, and no hash of one: a watched file the snapshots leave out is a size and a time, or
+// only that it is there.
 // With Team off in a folder's project nothing is looked at and nothing is stored.
-import { statSync } from "node:fs";
+import { execFile } from "node:child_process";
+import { existsSync, statSync } from "node:fs";
 import { lstat, readdir } from "node:fs/promises";
-import { join, relative, resolve, sep } from "node:path";
+import { dirname, join, relative, resolve, sep } from "node:path";
 import type { TeamFinding } from "./api-types.ts";
 import type { Db } from "./db.ts";
 import type { TurnEvent } from "./engine.ts";
@@ -54,7 +58,7 @@ type File = TeamFinding["files"][number];
  */
 type Checked = File & { early?: "soon" | "anyone" };
 
-/** One finished look at a folder. `left`: the watched files its snapshot may have left out, each with its size and time. */
+/** One finished look at a folder. `left`: the watched files its snapshot may have left out, each with its size and time, or as THERE. */
 interface Look {
   /** Its place among this engine's looks, and how many had been begun when it was finished. Both 0 for an earlier engine's. */
   n: number;
@@ -169,34 +173,73 @@ const skipped = new Set([".git", ...SKIPPED_FOLDERS.filter((f) => f.indexOf("/")
 const skippedPaths = SKIPPED_FOLDERS.filter((f) => f.indexOf("/") !== f.length - 1).map((f) => f.slice(0, -1));
 const skips = (path: string, name: string) => skipped.has(name) || skippedPaths.some((s) => path === s || path.endsWith(`/${s}`));
 
+/** What is kept of a file that only has to stay: git tracks it, its snapshot leaves it out, and its path isn't sensitive. */
+const THERE = "there";
+
+/**
+ * The files git tracks in a folder of a repository's checkout, those of its submodules too, by their path from the
+ * folder. Names only, from the checkout's own index: no file is read and nothing is written. It throws when that can't
+ * be read, or not in time. A repository further out never answers for this one.
+ */
+export function trackedFiles(folder: string, repository: string, ms = SCAN_LIMITS.ms): Promise<string[]> {
+  const above = dirname(repository);
+  const env = {
+    ...process.env,
+    ...{ GIT_DIR: undefined, GIT_WORK_TREE: undefined, GIT_INDEX_FILE: undefined, GIT_COMMON_DIR: undefined },
+    GIT_CEILING_DIRECTORIES: above === repository ? undefined : above,
+  };
+  const options = { cwd: folder, env, maxBuffer: 50 * 1024 * 1024, timeout: Math.max(1, Math.ceil(ms)), windowsHide: true };
+  // A repository can name a program that is run to tell what changed. Nothing here needs one.
+  const args = ["-c", "core.fsmonitor=false", "ls-files", "-z", "--recurse-submodules"];
+  return new Promise((done, fail) => execFile("git", args, options, (error, out) => (error ? fail(error) : done(out.split("\0").filter(Boolean)))));
+}
+
 /**
  * Every file under a folder whose path always needs the owner (src/team-sensitive.ts), with its size and the time it
  * was modified. Dependency folders, build output, caches and .git are passed by, and links aren't followed. Null when
  * it couldn't look through all the rest: too much of it, too slow, or a folder that can't be read. `place`: the
- * folder's own path from the repository's root, which its files' paths are judged from.
+ * folder's own path from the repository's root, which its files' paths are judged from. `tracked`: files that are
+ * looked for wherever they are, also in what is otherwise passed by. One whose path isn't sensitive is only THERE.
  */
-export async function watchedFiles(root: string, limits: ScanLimits = SCAN_LIMITS, place = ""): Promise<Map<string, string> | null> {
+export async function watchedFiles(
+  root: string,
+  limits: ScanLimits = SCAN_LIMITS,
+  place = "",
+  tracked: readonly string[] = [],
+): Promise<Map<string, string> | null> {
   const found = new Map<string, string>();
+  // By lower case, as Windows finds them: git keeps a name as it was added.
+  const known = new Set(tracked.map((path) => path.toLowerCase()));
+  const around = new Set<string>();
+  for (const path of known)
+    for (let end = path.lastIndexOf("/"); end > 0 && !around.has(path.slice(0, end)); end = path.lastIndexOf("/", end - 1)) around.add(path.slice(0, end));
   const until = performance.now() + limits.ms;
   let left = limits.entries;
   const gone = (error: unknown) => (error as NodeJS.ErrnoException).code === "ENOENT";
-  const folders = [""];
-  for (let at = folders.pop(); at !== undefined; at = folders.pop()) {
+  // `passed`: it is passed by, but for the tracked files in it.
+  const folders = [{ at: "", passed: false }];
+  for (let next = folders.pop(); next; next = folders.pop()) {
+    const { at, passed } = next;
     try {
       const entries = await readdir(join(root, at), { withFileTypes: true });
       left -= entries.length;
       if (left < 0 || performance.now() > until) return null;
       for (const entry of entries) {
         const path = at ? `${at}/${entry.name}` : entry.name;
+        const name = path.toLowerCase();
         if (entry.isDirectory()) {
-          if (!skips(path.toLowerCase(), entry.name.toLowerCase())) folders.push(path);
-        } else if (sensitiveConcern(place ? `${place}/${path}` : path)) {
+          const passes = passed || skips(name, entry.name.toLowerCase());
+          if (!passes || around.has(name)) folders.push({ at: path, passed: passes });
+          continue;
+        }
+        if (passed && !known.has(name)) continue;
+        if (sensitiveConcern(place ? `${place}/${path}` : path)) {
           const file = await lstat(join(root, path)).catch((error) => {
             if (gone(error)) return null;
             throw error;
           });
           if (file) found.set(path, `${file.size}:${file.mtimeMs}`);
-        }
+        } else if (known.has(name)) found.set(path, THERE);
       }
     } catch (error) {
       // Removed while it was being looked through: what was in it is gone. Anything else can't be known.
@@ -798,8 +841,7 @@ export class TeamBaselines implements TurnMeasurer, TeamFolders {
     this.taking.set(taking, { key, tree });
     try {
       this.keep(folder);
-      const left = await watchedFiles(folder, this.deps.limits, this.placeIn(key));
-      if (!left) throw new Error("the folder couldn't be looked through for the files its snapshots leave out");
+      const left = await this.leftOut(folder, key, tree);
       // The logs after the clock: what is beyond these lengths was written after both.
       const look: Look = { n, end: this.begun, tree, left, finished: this.clock(), since: null };
       const logs = this.logsOf(key);
@@ -816,6 +858,21 @@ export class TeamBaselines implements TurnMeasurer, TeamFolders {
       this.taking.delete(taking);
       this.keep(folder);
     }
+  }
+
+  /** The watched files in a checkout that a snapshot of it may have left out, among them all that git tracks there and that snapshot doesn't hold. */
+  private async leftOut(folder: string, key: string, tree: string): Promise<Look["left"]> {
+    // Without its .git a checkout is a plain folder: what was tracked there counts as gone. One git can't read fails.
+    const at = this.places.get(key)?.repository;
+    const repository = at && existsSync(join(at, ".git")) ? at : null;
+    const held = new Set(repository ? (await this.deps.snapshots.paths(folder, tree)).map((path) => path.toLowerCase()) : []);
+    const { entries, ms } = this.deps.limits ?? SCAN_LIMITS;
+    const until = performance.now() + ms;
+    const tracked = repository ? await trackedFiles(folder, repository, ms) : [];
+    const rest = tracked.filter((path) => !held.has(path.toLowerCase()));
+    const left = await watchedFiles(folder, { entries, ms: until - performance.now() }, this.placeIn(key), rest);
+    if (!left) throw new Error("the folder couldn't be looked through for the files its snapshots leave out");
+    return left;
   }
 
   /**
@@ -957,7 +1014,8 @@ export class TeamBaselines implements TurnMeasurer, TeamFolders {
     for (const path of differ) {
       if (held.has(path)) continue;
       const status = !from.left.has(path) ? "A" : !to.left.has(path) ? "D" : "M";
-      files.push(changedFile({ path, status }, place));
+      const file = changedFile({ path, status }, place);
+      if (file.concern) files.push(file);
     }
     return files;
   }

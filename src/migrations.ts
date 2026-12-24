@@ -2725,7 +2725,7 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
         END;
         -- The last look at each folder (src/team-baselines.ts), so that what changed between it and the next one is known
         -- also when the engine stopped in between: the state in the snapshot store, and the size and the time of each
-        -- watched file that state leaves out. No file's content. 'logs': how long each log of the folder's sessions was
+        -- watched file that state leaves out, or only that it is there. No file's content. 'logs': how long each log of the folder's sessions was
         -- when the look was finished. What is read beyond that was written later, whatever any clock says.
         CREATE TABLE team_folder_looks (
           folder TEXT PRIMARY KEY, tree TEXT NOT NULL, left_out TEXT NOT NULL CHECK (json_type(left_out) = 'object'),
