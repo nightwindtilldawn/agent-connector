@@ -143,7 +143,11 @@ function BalancePopover({
     let live = true;
     api
       .fx(dayOf(Date.now(), 31))
-      .then((r) => live && (setFx(r), setFxError(r.error ?? null)))
+      .then((r) => {
+        if (!live) return;
+        setFx(r);
+        setFxError(r.error ?? null);
+      })
       .catch((e) => live && setFxError(`Exchange rates couldn't be loaded (${(e as Error).message}).`));
     return () => {
       live = false;

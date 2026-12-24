@@ -160,7 +160,7 @@ function useSelectionBox(container: RefObject<HTMLElement | null>, box: RefObjec
     const b = box.current;
     if (!c || !b) return;
     const row = selected ? c.querySelector<HTMLElement>(sel(selected)) : null;
-    if (!row || !row.offsetParent) {
+    if (!row?.offsetParent) {
       b.style.opacity = "0";
       shown.current = null;
       return;
