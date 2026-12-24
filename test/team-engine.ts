@@ -13,6 +13,7 @@ import { composeEngine, watchTurns } from "../src/compose.ts";
 import { Integrations } from "../src/messaging/integration.ts";
 import type { AgentSessionPrincipal } from "../src/messaging/principal.ts";
 import { ledgerOwners } from "../src/session-hierarchy.ts";
+import type { TurnEvidence } from "../src/turn-records.ts";
 import { roleTemplates } from "../src/working-roles.ts";
 
 export const TEAM_LEADER = roleTemplates().find((r) => r.actions.includes("propose"))!.id;
@@ -75,6 +76,8 @@ export async function engine(opts: EngineOptions = {}) {
   /** What became of each reply of the owner's. */
   const replied = new Map<string, "waiting" | "taken" | "started" | "refused">();
   const inTurn = new Set<string>();
+  /** What a session's client says of its open turn, where that isn't what `inTurn` and `closed` make of it. */
+  const says = new Map<string, TurnEvidence>();
   /** Sessions whose process ended. */
   const closed = new Set<string>();
   /** The folder each session's client has it in, where that isn't the project's. */
@@ -108,7 +111,7 @@ export async function engine(opts: EngineOptions = {}) {
             folderNow: at,
             list: () => SESSIONS.map((s) => info(idOf(s))),
           },
-          turnEvidence: (id: string) => (closed.has(`test:${id}`) ? "gone" : inTurn.has(`test:${id}`) ? "busy" : "idle"),
+          turnEvidence: (id: string) => says.get(`test:${id}`) ?? (closed.has(`test:${id}`) ? "gone" : inTurn.has(`test:${id}`) ? "busy" : "idle"),
           delivery: {
             availability: (id: string) => (closed.has(`test:${id}`) ? { ok: false, reason: "Closed." } : { ok: true, needsWake: false }),
             turnActive: async (id: string) => inTurn.has(`test:${id}`),
@@ -325,12 +328,20 @@ export async function engine(opts: EngineOptions = {}) {
       else line(session, { phase: "end", ...more });
       if (running) await s.readLogs();
     },
+    /** Sessions whose log never says that a turn of theirs ended: their client is in no turn any more, and that is all. */
+    unended: new Set<string>(),
     async turn(session: string, does: Turn) {
       await s.begin(session);
       await does(session);
-      await s.end(session);
+      if (s.unended.has(session)) s.leaves(session);
+      else await s.end(session);
     },
     reopen: (session: string) => closed.delete(session),
+    says,
+    /** Its client is in no turn any more, and its log never says that the turn ended. */
+    leaves: (session: string) => inTurn.delete(session),
+    /** A line of its own in a session's log that is no turn mark. */
+    writesLog: (session: string) => line(session),
     /** Its client is in a turn from now on, and its log doesn't say so yet. */
     busy: (session: string) => inTurn.add(session),
     /** Its client has it in another folder from now on, and its log doesn't say so yet. */
