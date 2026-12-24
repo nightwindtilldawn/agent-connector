@@ -4,11 +4,18 @@
 // src/team-owes.ts, the wake-ups or the owner's list believe is held against claim_task, report_progress, review_task
 // and propose_plan themselves (docs/adr/0007-team-coordination-loop.md, "One answer to what a session owes").
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { mock, test } from "node:test";
 import { PLAN_SCHEMA, type WakeCause } from "../src/api-types.ts";
 import type { Asked } from "../src/team-owes.ts";
 import { ClaimError } from "../src/working-errors.ts";
+import { WorkspaceSnapshots } from "../src/workspace-snapshots.ts";
 import { engine, REVIEWER, REVIEWER2, REVIEWS, type Setup, task, WORKER, WORKER2 } from "./team-engine.ts";
+
+// Nobody writes a file in these histories, so git would find the same empty folder each time, in most of the test's own
+// time. It isn't asked. What a turn changed is held in test/changes.test.ts and test/team-baselines.test.ts.
+mock.method(WorkspaceSnapshots.prototype, "snapshot", async () => "4b825dc642cb6eb9a060e54bf8d69288fbee4904");
+for (const reads of ["changed", "paths", "diff"] as const) mock.method(WorkspaceSnapshots.prototype, reads, async () => []);
+for (const writes of ["keep", "tidy"] as const) mock.method(WorkspaceSnapshots.prototype, writes, () => {});
 
 /** Numbers that look random and are the same on every run: a failure names its seed. */
 function seeded(seed: number) {
@@ -108,6 +115,10 @@ test("in generated histories a wake-up goes only for what its tool would let the
         if (!wake) return void wrong.push(`${at()}: a handoff to ${session} without a wake-up`);
         for (const c of wake.causes as WakeCause[]) {
           saw(`sent: ${c.reason}`);
+          // After two requests for changes the task waits for the owner, and its leader hears nothing more of it.
+          const waits = s.workClaims.runTasks(wake.run).some((t) => t.task === c.task && t.needsOwner.includes("disagreement"));
+          if (waits && (c.reason === "task-blocked" || c.reason === "task-stalled"))
+            wrong.push(`${at()}: ${session} was woken for ${c.reason}, and the task waits for the owner`);
           if (!isAsk(c.reason)) continue;
           const record = c.reason === "plan-requested" ? wake.run : c.subject.split(":")[0]!;
           const answer = done(s, { reason: c.reason, record, session, run: wake.run, task: c.task });
