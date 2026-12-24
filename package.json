@@ -3,7 +3,7 @@
   "version": "0.5.1",
   "private": true,
   "type": "module",
-  "description": "One workbench for Claude Code, Codex, DeepSeek Harness and Grok on Windows.",
+  "description": "One workbench for Claude Code, Codex, DeepSeek Harness, Grok and Antigravity on Windows.",
   "license": "Apache-2.0",
   "engines": {
     "node": ">=24"

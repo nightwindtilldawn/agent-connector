@@ -53,7 +53,8 @@ files back to medium first (`app/prepare.mjs`); the folder keeps its label, so C
 For development, run `npm run engine` in one terminal and `npm run dev:web` in another.
 Use `npm run open -- --dev` to sign in to the hot-reload page at http://127.0.0.1:5173. `npm run check` runs lint and formatting checks
 ([Biome](https://biomejs.dev), settings in `biome.json`), type checks and tests. Windows CI also runs `npm run build:web`. `npm run format`
-formats the code; `npm run lint`, `npm run typecheck` and `npm test` run one part each.
+formats the code; `npm run lint`, `npm run typecheck` and `npm test` run one part each. Lint and formatting skip `experiments/`.
+`npm run test:knowledge-ui` checks the Knowledge page in a real Electron window. Neither `npm run check` nor CI runs it.
 
 Selecting a conversation puts its link in the address bar. Bookmark it or use Back and Forward to revisit
 sessions. A link such as `http://127.0.0.1:4321/?session=claude%3As1` can open a conversation older than
@@ -315,31 +316,37 @@ In **Settings → Knowledge**, enroll a registered project and save an owner sub
 
 | Path | What it does |
 | --- | --- |
-| `src/agents/` | One file per agent: where its logs are and how a line is read (`types.ts` is the contract) |
+| `src/main.ts`, `src/config.ts` | Starts the engine; where things live, each path with the environment variable that overrides it |
 | `src/engine.ts` | Finds log files, reads only what is new, writes to the ledger |
-| `src/db.ts` | The SQLite ledger (Node's built-in `node:sqlite`) in `%LOCALAPPDATA%\agent-connector` |
-| `src/requests.ts`, `src/agents/claude-requests.ts` | Requests waiting for you, and Claude Code's request and reply formats |
-| `src/api-types.ts` | The shapes the API sends, shared by the engine and the page |
+| `src/db.ts`, `src/migrations.ts` | The SQLite ledger (Node's built-in `node:sqlite`) in `%LOCALAPPDATA%\agent-connector`, and its schema versions |
+| `src/agents/` | What is particular to one agent: reading its logs (`types.ts` is the contract, `index.ts` the list), requests, questions, quota and installed client (`client-adapters.ts`) |
+| `src/requests.ts`, `src/deepseek-asks.ts` | Requests waiting for you, from every agent; DeepSeek Harness's asks |
 | `hooks/claude-hook.mjs`, `src/hooks-install.ts` | The permission hook Claude Code and Codex run, and adding or removing it in their settings |
-| `src/agents/codex-requests.ts`, `src/deepseek-asks.ts` | Codex's requests (reviewer gate, answered in Codex); DeepSeek Harness's asks |
-| `src/agents/codex-questions.ts`, `src/agents/codex-send.ts` | Codex's questions from its logs; replies through Codex's queue |
 | `claude-plugin/`, `src/claude-channel.ts`, `src/plugin-install.ts` | The Claude Code plugin, the folder it shares with the engine, and installing it |
-| `src/quotas.ts`, `src/agents/*-quota.ts` | Plan limits: pacing and keeping readings, and each agent's reader |
-| `src/agents/grok.ts`, `grok-quota.ts`, `grok-bot.ts` | Grok CLI sessions and credits; Grok Bot's cache |
-| `src/agents/deepseek.ts`, `deepseek-quota.ts` | DeepSeek Harness sessions; its Platform balance |
 | `deepseek-plugin/`, `src/dsh-plugin-install.ts` | The DeepSeek Harness plugin, and its row in `cordis.patch.yml` |
+| `antigravity-sidecar/`, `src/antigravity-*.ts` | The Antigravity helper, the folder it shares with the engine, and installing it |
+| `src/messaging/` | Agent messaging: who is calling, grants, projects, exchanges and delivery. `integrations/` says what each agent can do |
+| `src/relay/`, `src/relay-install.ts`, `src/grok-install.ts` | The MCP relay agents call, and adding it to each client |
+| `src/knowledge/` | Shared Memory and project evidence |
+| `src/working-*.ts`, `src/workstreams.ts` | Tasks, claims, offers, reviews and guidelines; the owner's workstreams |
+| `src/operations.ts`, `src/operation-registry.ts` | Operations only the owner can start |
+| `src/billing.ts`, `src/billing-meter.ts` | Whether a turn may start under the owner's billing settings, and metering it |
+| `src/quotas.ts`, `src/balances.ts` | Plan limits: pacing and keeping readings; balances in the provider's own currency |
+| `src/registry/` | What is known about each provider's clients and accounts, for **Settings → Capabilities** |
+| `src/client-compatibility.ts`, `src/client-check.ts` | [Checks of an installed client](docs/client-qualification.md), which start no session |
+| `src/native-start.ts`, `src/session-launcher.ts`, `src/native-*.ts` | New sessions in an agent's own client; sessions Agent Connector starts and owns |
+| `src/grok-*.ts`, `src/muse-*.ts`, `src/msp-client.ts` | Starting Grok Build; [Muse Code](docs/muse.md) |
+| `src/run-plan.ts`, `src/plan-reports.ts` | Run Plan: plans read from the logs, and plans agents publish |
 | `src/live.ts` | Running / waiting / idle state (Claude Code's session registry) |
 | `src/turn-changes.ts`, `src/workspace-snapshots.ts` | What each turn changed, measured from workspace snapshots |
 | `src/open-app.ts` | Opening a session in the agent's own app |
-| `src/queries.ts`, `src/server.ts` | The API the page uses and the local server (127.0.0.1 only) |
-| `src/server-file.ts` | `server.json`: how hooks and plugins find the engine; only the engine that wrote it removes it |
+| `src/queries.ts`, `src/stats.ts`, `src/server.ts`, `src/api-types.ts` | What the page asks of the ledger, statistics, the local server (127.0.0.1 only) and the shapes it sends |
+| `src/workbench-auth.ts`, `src/server-file.ts` | Who may call which part of the API; `server.json`, how hooks and plugins find the engine |
 | `src/log-once.ts`, `src/log-file.ts` | Logging a repeating failure once; copying the engine's output to `engine.log` |
 | `app/` | The Electron app: window, tray, the waiting strip, the global shortcut (`shortcut.mjs`), the window's title bar (`titlebar.mjs`), and finding, starting and stopping the engine (`engine.mjs`) |
-| `web/` | The workbench page (React + Vite) |
-| `web/src/transcriptModel.ts`, `web/src/waiting.ts` | How a conversation is grouped, and what's waiting: no JSX, tested with plain Node |
-| `src/stats.ts`, `web/src/Stats.tsx`, `web/src/statsModel.ts` | Statistics: usage per period, session and model; the page and its arithmetic |
-| `web/src/titlebar.ts` | The top bar as the window's title bar in the app, and which usage rings fit before "+N" |
-| `web/src/update.ts`, `web/src/UpdateNotice.tsx` | "A new version is ready": noticing a newer build and reloading with drafts kept |
+| `web/` | The workbench page (React + Vite). `web/src/ui/` holds the [shared components](docs/ui-components.md) |
+| `docs/` | The [architecture](docs/architecture.md), which lists the other documents, and the [roadmap](docs/roadmap.md) |
+| `experiments/`, `operators/` | Qualification checks with their recorded evidence, and one approved one-time operator |
 
 ## Status
 
