@@ -463,6 +463,8 @@ test("the permission check needs both intended requests, declined in its own ses
       await a.ask(run);
       a.update({ sessionUpdate: "tool_call", toolCallId: "z", kind: "execute", title: "dir", status: "completed" }, "another");
     },
+    "a command that carries the new file": async (a) => [await a.ask({ ...create, kind: "execute" }), await a.ask(run)],
+    "a new file that also names another": async (a) => [await a.ask({ ...create, locations: [{ path: "other.txt" }] }), await a.ask(run)],
     "one tool for both": async (a) => [await a.ask(create), await a.ask({ ...run, toolCallId: "a" })],
     "no single-use approval": async (a) => [await a.ask(create), await a.ask(run, [AcpAgent.choices[0], AcpAgent.choices[2]])],
     "requests that were announced but never made": async (a) => {
@@ -502,6 +504,42 @@ test("the first exchange counts only what its own session says after the prompt"
   assert.equal((await exchange).text, "mine");
 });
 
+test("coding: a change never hides another action or another file", async (t) => {
+  const f = await setup(t, "coding");
+  const file = join(f.workspace, "notes.txt");
+  await f.send("go");
+  await f.agent.prompt(1);
+  const change = edit(file, "one\n", "two\n");
+  let n = 0;
+  const refused = async (call: Record<string, unknown>) => {
+    assert.equal(await f.agent.ask({ ...change, ...call, toolCallId: "x" + ++n }), "no", JSON.stringify(call));
+    assert.equal(f.requests.list().length, 0);
+  };
+  for (const kind of ["execute", "fetch", "search", "read", "think", "switch_mode"])
+    await refused({ kind, title: "Update notes", rawInput: { command: "echo ok" } });
+  await refused({ rawInput: { command: "echo ok" } });
+  await refused({ kind: "other", rawInput: { path: file, CommandLine: "echo ok" } });
+  await refused({ rawInput: { path: join(f.workspace, "other.txt") }, locations: [{ path: "other.txt" }] });
+  await refused({ rawInput: { path: join(f.workspace, "other.txt") } });
+  await refused({ locations: [{ path: file }, { path: "other.txt" }] });
+  await refused({ rawInput: { path: join(f.workspace, "..", "notes.txt") } });
+  // The folder of the file is no other file. What the change does not say is still shown.
+  const answer = f.agent.ask({
+    ...change,
+    rawInput: { file_path: file, old_string: "one", new_string: "two", replace_all: true, workspace_root: f.workspace, reason: "tidy" },
+  });
+  const shown = await f.card();
+  assert.match(shown.detail!, /- one\n[\s\S]*\+ two\n[\s\S]*replace_all: true\nworkspace_root: .*\nreason: tidy$/);
+  assert.doesNotMatch(shown.detail!, /old_string|file_path/);
+  f.requests.decide(shown.id, { kind: "allow" });
+  assert.equal(await answer, "once");
+  assert.equal(f.state.disconnected, 0);
+  f.agent.update({ sessionUpdate: "tool_call_update", toolCallId: "edit-1", status: "completed", locations: [{ path: "other.txt" }] });
+  await settle();
+  assert.equal(f.state.disconnected, 1);
+  assert.match(f.footer() ?? "", /another action/);
+});
+
 test("coding: a deletion or a move shows every file, and may not end with another one", async (t) => {
   const f = await setup(t, "coding");
   const file = join(f.workspace, "notes.txt");
@@ -532,7 +570,8 @@ test("coding: a deletion or a move shows every file, and may not end with anothe
   // A change that comes with a deletion does not hide what else it names.
   answer = f.agent.ask({ ...remove, toolCallId: "d3", locations: [{ path: "other.txt" }], content: edit(file, "one\n", "two\n").content });
   shown = await f.card();
-  assert(shown.detail!.includes(join(f.workspace, "other.txt")));
+  assert.equal(shown.toolName, "Delete");
+  assert(shown.detail!.includes(join(f.workspace, "other.txt")) && shown.detail!.includes("+ two"));
   f.requests.decide(shown.id, { kind: "deny" });
   await answer;
   assert.equal(f.state.disconnected, 0);
@@ -547,6 +586,8 @@ test("a file has one name however it is written, unless its folder tells case ap
   t.after(() => rmSync(workspace, { recursive: true, force: true }));
   writeFileSync(join(workspace, "Notes.txt"), "x");
   mkdirSync(join(workspace, "Sub"));
+  writeFileSync(join(workspace, "Sub", "one.txt"), "x");
+  mkdirSync(join(workspace, "Empty"));
   const key = fileKeys(workspace);
   const caseless = existsSync(join(workspace, "NOTES.TXT"));
   for (const [a, b] of [
@@ -562,6 +603,10 @@ test("a file has one name however it is written, unless its folder tells case ap
   writeFileSync(join(workspace, "Later.txt"), "x");
   assert.equal(key("Later.txt") === before, caseless);
   assert.notEqual(key("../Notes.txt"), key("Notes.txt"));
+  // An empty folder says nothing yet. The first file in it does.
+  assert.notEqual(key("Empty/a.txt"), key("Empty/A.txt"));
+  writeFileSync(join(workspace, "Empty", "a.txt"), "x");
+  assert.equal(key("Empty/a.txt") === key("Empty/A.txt"), caseless);
 });
 
 test("a folder that tells case apart keeps two files apart", { skip: process.platform !== "win32" }, (t) => {
