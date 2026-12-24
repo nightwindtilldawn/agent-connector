@@ -270,15 +270,11 @@ export interface ReviewHost {
   /**
    * Team (src/team-work.ts): what one of a run's tasks says of its review while Team is on and the run hasn't
    * ended, or null for every other task. It names the one session that may review its proposals, or null when any
-   * may. `byRule`: an approving review that counts may complete it now.
+   * may. `byRule`: an approving review that counts may complete it now. `cutoff`: the number of the ledger event of
+   * the owner's last change of its reviewer, or null. No verdict recorded before that takes a place among a proposal's
+   * verdicts while these rules hold, and every verdict does from the moment they don't.
    */
-  named?: (task: string) => { reviewer: string | null; byRule?: boolean } | null;
-  /**
-   * The number of the ledger event of the owner's last change of a run's task's reviewer, or null: no verdict recorded
-   * before it takes a place among a proposal's verdicts. What was so stays so: it is read whether the run has ended,
-   * the task was moved or Team is off.
-   */
-  cutoff?: (task: string) => number | null;
+  named?: (task: string) => { reviewer: string | null; byRule?: boolean; cutoff: number | null } | null;
 }
 
 type Reviewer = { session: string; integration: string };
@@ -411,14 +407,18 @@ export class WorkReviews {
   }
 
   /**
-   * A proposal's verdicts that stand for the Team rules: all of them, unless its task is a run's task whose reviewer
-   * the owner changed or cleared, and then only those recorded after that change, by the ledger's event sequence.
+   * A proposal's verdicts that stand now: all of them, unless its task is a run's task whose reviewer the owner
+   * changed or cleared, and then only those recorded after that change. Once Team is off or the run has ended, the
+   * task is any other task and all of them stand again.
    */
   standing(proposal: string): ReviewRow[] {
     const all = this.verdicts(proposal);
-    const cutoff = all.length ? (this.host.cutoff?.(all[0].task) ?? null) : null;
-    if (cutoff === null) return all;
-    return all.filter((v) => (this.verdictEvent(v.id) ?? 0) > cutoff);
+    return this.since(all, all.length ? (this.host.named?.(all[0].task)?.cutoff ?? null) : null);
+  }
+
+  /** Those of these verdicts recorded after an event, by the ledger's event sequence: all of them where there is none. */
+  since(verdicts: ReviewRow[], cutoff: number | null): ReviewRow[] {
+    return cutoff === null ? verdicts : verdicts.filter((v) => (this.verdictEvent(v.id) ?? 0) > cutoff);
   }
 
   /**

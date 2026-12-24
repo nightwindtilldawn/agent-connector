@@ -156,6 +156,10 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 - **Team: Messages offers no "Send Again" for a wake-up.** The engine refuses to send its own messages again on
   request, so the button only led to an error. A wake-up that failed or is uncertain now says where it is handled:
   under "Needs you" on the project's Team page. Messages from sessions and from the owner keep the button.
+- **Team: a run's review limit ends with the run.** After the owner names another reviewer, a proposal takes new verdicts
+  beyond the project's limit. That went on after Team was switched off or the run had ended, so a late change request
+  could stop the owner's confirmation. A proposal still open then is now judged as any other task's, by all the verdicts
+  it has.
 - **Team: a clock that is set back no longer changes which report is the latest.** What sessions sent about a run's
   tasks, and which run began last, now go by their place in the ledger instead of their time. So a task's rubric keeps
   the last word on each criterion, the newest updates are the last ones sent, and the page shows the run started last.

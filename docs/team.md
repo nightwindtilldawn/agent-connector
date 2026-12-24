@@ -787,7 +787,7 @@ Two kinds of rule:
 
 Every lookup of a run's task is `runTaskOf` (a restriction) or its `approved` answer (what the engine does by itself). Claims that nobody wired for Team work (`teamWork` in `src/working-claims.ts`) hold the restrictions and do nothing by themselves.
 
-With Team off, after the run ends, or for a task no plan made, every call is decided as before. A test compares the answers and events with those of the code before this milestone, byte for byte. Nothing in Team's own tables changes either, whatever happens to a run's old tasks. Turning Team off ends the project's runs, and that is the last thing it writes.
+With Team off, after the run ends, or for a task no plan made, every call is decided as before. A test compares the answers and events with those of the code before this milestone, byte for byte. Another plays one history on a run's task and on one no plan made. It ends the run, in each way and after each step, and requires the same answer to everything the worker, the reviewers, the leader, a stranger and the owner can ask then. What the record keeps of the plan is listed in that test. Nothing in Team's own tables changes either, whatever happens to a run's old tasks. Turning Team off ends the project's runs, and that is the last thing it writes.
 
 ### Reserved for a session
 
@@ -864,7 +864,9 @@ A task that names no session is listed as `stalled` at the first pass while it i
 
 Only the reviewer a task names can take its proposals. Any other session gets the answer it gets for a proposal that doesn't exist, and `list_tasks` doesn't offer it the review.
 
-Naming another reviewer, or none, starts the review over in that transaction. Active reviews by other sessions end. Verdicts from before the change stay in the history and count for nothing, by their place in the event sequence and never by a time. That stays so after the run has ended. The limit on verdicts counts only later ones.
+Naming another reviewer, or none, starts the review over in that transaction. Active reviews by other sessions end. Verdicts from before the change stay in the history and count for nothing, by their place in the event sequence and never by a time. The limit on verdicts counts only later ones.
+
+That holds while the run's rules do. Once Team is off or the run has ended, a proposal that is still open is any other task's: every verdict on it counts toward the limit again. The run's own history goes on saying which verdicts its rule counted.
 
 ### Completed by the project's rule
 

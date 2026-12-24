@@ -748,7 +748,6 @@ export class WorkClaims {
       actorOf: (caller) => this.actorOf(caller),
       related: deps.related,
       named: (task) => this.team.named(task),
-      cutoff: (task) => this.team.cutoff(task),
     });
     const host: TeamWorkHost = {
       db,
@@ -4097,7 +4096,7 @@ export class WorkClaims {
     const its = (r: ReviewRow) => r.session === me.session && r.integration === me.integration;
     const given = this.reviews.verdicts(p.id).filter(its);
     // Of a run's task whose reviewer the owner named since, only what was said after that counts: another is due.
-    const last = (this.team.named(task.id) ? this.reviews.standing(p.id).filter(its) : given).at(-1);
+    const last = this.reviews.standing(p.id).filter(its).at(-1);
     const mine = last && storedReview(last.review);
     return {
       review: {
