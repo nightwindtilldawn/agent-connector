@@ -666,10 +666,9 @@ export function startServer({
                 result = workClaims.revokeClaim(body.claim);
               } else if (path.endsWith("/proposals")) {
                 if (body?.action !== "confirm" && body?.action !== "decline") return json(res, 400, { error: "Unsupported proposal action." });
-                // A run's tasks that wait for this one are offered as it is confirmed: how their sessions are listed is
-                // read first, and their folders are looked at.
-                if (body.action === "confirm") await workClaims.readWaiting([], body.proposal);
-                result = workClaims.decideProposal(body.proposal, body.action === "confirm", body.shown);
+                // For a run's task what changed is read first: the owner confirms nothing that they weren't shown.
+                result =
+                  body.action === "confirm" ? await workClaims.confirmProposal(body.proposal, body.shown) : workClaims.decideProposal(body.proposal, false);
               } else if (path.endsWith("/designations")) {
                 // The exact project id from the board, as for a setting; the session and role are checked by the decision.
                 if (body?.action === "scope-preview") result = workClaims.previewScope(body.request as import("./api-types.ts").ScopeRequest);

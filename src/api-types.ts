@@ -1206,7 +1206,8 @@ export interface ProposalView {
   /**
    * What the owner's confirmation would need now that it doesn't have, under the project's acceptance policy: null
    * when nothing (always under `owner`), else `needs-report`, `needs-approving-review`, `reviewer-revoked`,
-   * `separation` or `separation-unknown`. Declining needs nothing, and the owner can still set the task done directly.
+   * `separation` or `separation-unknown`; and for a run's task under either policy `changes-unread` while what its
+   * sessions changed is still being looked at. Declining needs nothing, and the owner can still set the task done directly.
    */
   confirmationNeeds: string | null;
   /**
@@ -1810,7 +1811,8 @@ export interface TeamTaskView {
   /**
    * The pending proposal, or else the latest. `by`: the session that made it, which may not be the one that holds the
    * task now. `confirmNeeds`: what the owner's own confirmation still needs, or null (`evidence-full`: the task has no
-   * room for the proposal's evidence, so it can only be declined). `shown` names what they confirm it
+   * room for the proposal's evidence, so it can only be declined; `changes-unread`: what its sessions changed is still
+   * being looked at). `shown` names what they confirm it
    * by: the proposal, everything the task is marked with (`mark`), and the verdicts on it. The confirmation sends it
    * back, and isn't applied once any of that has changed.
    */

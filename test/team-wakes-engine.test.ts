@@ -126,7 +126,7 @@ const SCENARIOS: Record<WakeReason, Scenario> = {
     to: LEAD,
     before: proposed,
     async happens(s, c) {
-      s.workClaims.decideProposal(c.proposal, true);
+      await s.confirm(c.proposal);
       return { subject: `${c.one}:${s.workingState.task(c.one)!.revision}`, task: c.one };
     },
     async undone(s, c) {
@@ -345,7 +345,7 @@ test("a finished task the owner then edited still tells the leader it finished, 
   try {
     const c = await proposed(s);
     await s.quiet();
-    s.workClaims.decideProposal(c.proposal, true);
+    await s.confirm(c.proposal);
     const { schema: _s, revision, createdAt: _c, updatedAt: _u, ...done } = s.workingState.task(c.one)!;
     s.workingState.update({ ...done, title: "One, renamed" }, revision);
     await s.tick();
@@ -561,7 +561,7 @@ test("a wake-up held for a busy folder names the session that holds it, where on
     delete (s.integrations.get("test")!.sessions as { folderNow?: unknown }).folderNow;
     await s.moves(WORKER2, sub);
     await s.begin(WORKER2);
-    s.workClaims.decideProposal(proposal, true);
+    await s.confirm(proposal);
     await s.workClaims.teamSettled();
     s.pass(61_000);
     await s.timers();

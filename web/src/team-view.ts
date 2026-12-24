@@ -520,7 +520,7 @@ const LISTED: Record<string, { label: string; says: string }> = {
   },
   "advisory-review": {
     label: "Yours to confirm",
-    says: "Its reviewer's verdict is advice only here, by this project's review trust. Confirm it yourself, or name another reviewer.",
+    says: "Its reviewer's verdict is advice only here, by this project's review trust.",
   },
 };
 /**
@@ -786,11 +786,14 @@ export function whyYours(data: RunData, task: TeamTask): string[] {
   const work = workOf(data, task);
   if (!work?.applies) return out.length || !p.confirmable ? out : ["Nothing completes it by itself. Confirm it, or decline it."];
   const last = work.listed?.last ?? null;
+  // Not said where the engine's confirmation needs something first, such as a review that counts: confirmWaits says what.
+  const confirm = !work.proposal?.confirmNeeds;
   const why: Record<string, () => string> = {
-    "advisory-review": () => LISTED["advisory-review"].says,
+    "advisory-review": () =>
+      `${LISTED["advisory-review"].says} ${confirm ? "Confirm it yourself, or name another reviewer." : "Name a reviewer whose verdict counts here."}`,
     "rule-cannot-complete": () => ruleCannot(last),
     "reviewer-cannot-review": () => reviewerCannot(data, task, last),
-    "no-reviewer": () => "Nobody is named to review it. Confirm it yourself, or name a reviewer.",
+    "no-reviewer": () => `Nobody is named to review it. ${confirm ? "Confirm it yourself, or name a reviewer." : "Name a reviewer."}`,
     "completion-waiting": () =>
       `A review approved it, and it has waited long to complete by itself: ${COMPLETES[last ?? ""]?.not ?? "what it waits for hasn't come"}. ${
         work.can.includes("confirm")
