@@ -4178,3 +4178,69 @@ test("from the moment Team is off or the run has ended, a run's task is answered
   assert.equal(wrong.length, 0, `${wrong.length} answers differ:\n${wrong.slice(0, 40).join("\n")}`);
   s.db.close();
 });
+
+// ---- audit of f9048d2d: each of these fails there, and names the sentence it holds the engine to ----
+
+test("AUDIT 1: a run whose task depends on a cancelled task outside the run doesn't wait for ever without the owner being told", async () => {
+  // docs/team.md: "An open run always has something an agent can do, something here for the owner, or a wait that needs nobody".
+  const s = setup();
+  const { run, ids } = await s.begin([task("a"), task("b", { dependencies: ["a"], agent: W2 })]);
+  s.ws.create([{ id: "outside", title: "Outside", objective: "Do it.", acceptance: ["works"], project: s.P }]);
+  s.runs.approveTask(ids.b, s.edit(ids.b, { dependencies: [ids.a, "outside"] }).revision);
+  await s.review(REV, await s.propose(W1, ids.a, await s.accept(W1, ids.a)));
+  s.edit("outside", { status: "cancelled" });
+  for (let day = 0; day < 5; day++) {
+    s.pass(24 * HOUR);
+    s.claims.sweep();
+    await s.claims.teamSettled();
+  }
+  const v = s.view(run, ids.b);
+  assert.deepEqual([s.runs.run(run)!.state, v.status, v.waits], ["running", "open", "dependency-not-done"]);
+  assert.ok(v.listed, "nobody will ever do the task it waits for, and the owner is told nothing");
+  s.db.close();
+});
+
+test("AUDIT 2: a confirmation the engine refuses for want of room for the evidence isn't among what the owner can do", async () => {
+  // docs/team.md: "`can`: what the owner can do now, each let through as things stand".
+  const s = setup();
+  const { run, ids } = await s.begin([task("a", { ownerOnly: true })]);
+  const full = Array.from({ length: 20 }, (_, i) => ({ label: `earlier ${i}`, ref: `ref ${i}` }));
+  s.runs.approveTask(ids.a, s.edit(ids.a, { evidence: full }).revision);
+  await s.claims.teamSettled();
+  await s.offerAgain(run, ids.a);
+  await s.claims.teamSettled();
+  const proposal = await s.propose(W1, ids.a, await s.accept(W1, ids.a));
+  const v = s.view(run, ids.a);
+  assert.deepEqual(s.claims.decideProposal(proposal, true, v.proposal!.shown), { state: "pending", reason: "evidence-full" });
+  assert.ok(!v.can.includes("confirm"), `offered: ${v.can}`);
+  s.db.close();
+});
+
+test("AUDIT 3: a released task that can't start any more, since what it depends on was reopened, isn't listed as ready with nobody on it", async () => {
+  // docs/team.md: "`stalled` | Ready, and nobody holds it, is offered it or is queued for it".
+  const s = setup();
+  const { run, ids } = await s.begin([task("a"), task("b", { dependencies: ["a"], agent: null })]);
+  await s.review(REV, await s.propose(W1, ids.a, await s.accept(W1, ids.a)));
+  const pass = async () => {
+    s.claims.sweep();
+    await s.claims.teamSettled();
+  };
+  for (let i = 0; i < 3; i++) await pass();
+  assert.equal(s.view(run, ids.b).listed?.reason, "stalled", "it is ready, and nobody has it");
+  s.edit(ids.a, { status: "open" });
+  await pass();
+  const v = s.view(run, ids.b);
+  assert.deepEqual([v.waits, v.listed?.reason ?? null], ["dependency-not-done", null]);
+  s.db.close();
+});
+
+test("AUDIT 5: the owner's own edit that marks the last task done doesn't complete the run until they approve the task as it stands", async () => {
+  // docs/team.md: "A task done any other way (the owner's own edit, ...) doesn't complete the run until the owner approves it as it stands."
+  // The ADR ("A run ends when every one of its tasks is done") says otherwise: if that holds, the sentence goes and this test turns round.
+  const s = setup();
+  const { run, ids } = await s.begin([task("a")]);
+  s.edit(ids.a, { status: "done", title: "Another title", acceptance: ["something else"], evidence: [{ label: "check", ref: "by hand" }] });
+  await s.claims.teamSettled();
+  assert.deepEqual([s.runs.run(run)!.state, s.runs.run(run)!.reason], ["running", null]);
+  s.db.close();
+});

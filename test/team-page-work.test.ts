@@ -2163,3 +2163,86 @@ test("what was found in a folder names a session only where its turn covers it, 
     await s.world.stop();
   }
 });
+
+// ---- audit of f9048d2d: each of these fails there, and names the sentence it holds the page to ----
+
+/** The owner's own edit of a run's task, approved as it then stands. */
+function edited(s: Awaited<ReturnType<typeof started>>, key: string, change: Record<string, unknown>) {
+  const { schema: _s, revision, createdAt: _c, updatedAt: _u, ...input } = s.world.state.task(s.id(key))!;
+  s.world.runs.approveTask(s.id(key), s.world.state.update({ ...input, ...change }, revision).revision);
+}
+
+test("AUDIT 1, page: a run that can't go on for a cancelled task outside it isn't said to have nothing for the owner", async () => {
+  // docs/team.md: "An open run always has something an agent can do, something here for the owner, or a wait that needs nobody".
+  const s = await started("audit-outside", (key) => [
+    planTask("reset", "Fix the reset email", { agent: key("auth"), reviewer: key("docs") }),
+    planTask("stay", "Keep people signed in", { agent: key("mobile"), reviewer: key("docs"), dependencies: ["reset"] }),
+  ]);
+  try {
+    s.world.task("outside", "Outside this run");
+    edited(s, "stay", { dependencies: [s.id("reset"), "outside"] });
+    const at = Date.now();
+    await s.propose("auth", "reset", await s.accept("auth", "reset"));
+    await s.world.turn("auth", at, "finished", [{ path: "src/reset.ts", status: "M" }]);
+    await s.review("reset", "approved");
+    const { schema: _s, revision, createdAt: _c, updatedAt: _u, ...input } = s.world.state.task("outside")!;
+    s.world.state.update({ ...input, status: "cancelled" }, revision);
+    for (let i = 0; i < 3; i++) await s.world.housekeeping();
+    const data = await s.page();
+    assert.deepEqual([data.run?.state, s.label(data, "stay")], ["running", "Waiting on another task"]);
+    assert.notEqual(pageState(data), "nothing", JSON.stringify(notices(data).map((n) => n.text)));
+    assert.equal(needs(data, null).length, 1);
+  } finally {
+    await s.world.stop();
+  }
+});
+
+test("AUDIT 4: accepting a late change of a task that was reopened says that its review can then complete it, not that it stays done", async () => {
+  // docs/team.md: "Each control that clears a mark ... says beside it what is left: "you will still confirm it, ...", or that its review can then complete it."
+  const s = await started("audit-late", (key) => [
+    planTask("reset", "Fix the reset email", { agent: key("auth"), reviewer: key("docs") }),
+    planTask("stay", "Keep people signed in", { agent: key("mobile"), reviewer: key("docs") }),
+  ]);
+  try {
+    const round = async () => {
+      const at = Date.now();
+      await s.propose("auth", "reset", await s.accept("auth", "reset"));
+      await s.world.turn("auth", at, "finished", [{ path: "src/reset.ts", status: "M" }]);
+      await s.review("reset", "approved");
+      return at;
+    };
+    await s.world.turn("auth", (await round()) + 1, "finished", [{ path: "src/late.ts", status: "M" }]);
+    await s.world.housekeeping();
+    assert.deepEqual(s.needsOf(await s.page(), "reset"), ["late"]);
+    edited(s, "reset", { status: "open" });
+    await s.world.settled();
+    await s.press(await s.page(), "reset", "offer-again");
+    await round();
+    await s.world.housekeeping();
+    const data = await s.page();
+    const accept = taskActs(data, s.task(data, "reset")).find((a) => a.act === "clear-mark:late-change")!;
+    assert.equal(s.world.state.task(s.id("reset"))!.status, "open");
+    await s.press(data, "reset", "clear-mark:late-change");
+    await s.world.housekeeping();
+    assert.equal(s.world.state.task(s.id("reset"))!.status, "done", "that press completed it");
+    assert.equal(accept.leaves, "its review can then complete it.");
+  } finally {
+    await s.world.stop();
+  }
+});
+
+test("AUDIT 6: a role for a reviewer whose session is closed isn't offered, as the engine refuses it", async () => {
+  // docs/team.md: "`can`: what the owner can do now, each let through as things stand".
+  const s = await started("audit-role", one(), { reviewer: false });
+  try {
+    const at = Date.now();
+    await s.propose("auth", "reset", await s.accept("auth", "reset"));
+    await s.world.turn("auth", at, "finished", [{ path: "src/reset.ts", status: "M" }]);
+    s.world.close("docs");
+    const data = await s.page();
+    const give = taskActs(data, s.task(data, "reset")).find((a) => a.act === "give-role");
+    assert.deepEqual(give ? await act(give.action, "") : { ok: true }, { ok: true });
+  } finally {
+    await s.world.stop();
+  }
+});
