@@ -27,3 +27,17 @@ export function confirmationNeed(code: string, turn?: { session: string; ended: 
     return turn.ended ? `what ${name(turn.session)}’s last turn changed to be measured` : `${name(turn.session)}’s turn to end: it may still be changing files`;
   return NEEDS[code] ?? words(code);
 }
+
+/** Why a run's task isn't confirmed, where that is for what the owner was shown (`shown` in TeamTaskView.proposal and ProposalView). */
+export const NOT_SHOWN: Record<string, string> = {
+  "changed-since-shown": "What there is to know about this task changed since the page showed it. Look again.",
+  "not-shown": "Nothing says what you were shown of this task. Look again, and reload the page if this comes back.",
+  "team-findings": "Its run found something about it that is shown on the project’s Team page. Confirm it there.",
+  "changes-unread":
+    "A session that worked on this task is still in a turn and may be changing files, or its last turn is still being measured. The task says whose. Confirm it once that has ended, or decline it now.",
+};
+/** What the board says of a decision that wasn't applied, or null for one that was. */
+export function notApplied({ state, reason }: { state?: string; reason?: string }): string | null {
+  if (!reason) return null;
+  return NOT_SHOWN[reason] ? `Not confirmed. ${NOT_SHOWN[reason]}` : `Not applied (${state}) · ${words(reason)}`;
+}

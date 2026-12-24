@@ -1,4 +1,4 @@
-import type { AgentWriteMode, BoardTask } from "../../src/api-types.ts";
+import type { AgentWriteMode, BoardTask, ProposalView } from "../../src/api-types.ts";
 import { api, type Session, timeAgo } from "./api.ts";
 import { TaskOffers } from "./BoardOffers.tsx";
 import { ProposalReviews } from "./BoardReviews.tsx";
@@ -6,6 +6,37 @@ import { FOUND_ON_TEAM_PAGE, ON_TEAM_PAGE } from "./confirmation.ts";
 import { readableNotes, reportTarget } from "./report-view.ts";
 import { ReportView } from "./ReportView.tsx";
 import { foundByRun } from "./team-view.ts";
+
+/** What a proposal's run marked its task for, and each thing it found, where that is shown with the project's plan. */
+export function RunFound({ proposal }: { proposal: ProposalView }) {
+  if (!proposal.runFound) return null;
+  const { why, found } = foundByRun(proposal.runFound);
+  return (
+    <div className="board-meta" role="note">
+      {why}
+      <ul className="board-reported">
+        {found.map(({ line, files }) => (
+          <li key={JSON.stringify([line, files?.names])}>
+            {line}
+            {files && (
+              <details>
+                <summary>{files.label}</summary>
+                <ul>
+                  {files.names.map((name) => (
+                    <li key={name}>
+                      <code>{name}</code>
+                    </li>
+                  ))}
+                </ul>
+                {files.rest}
+              </details>
+            )}
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
 
 export function TaskCard({
   task,
@@ -21,7 +52,6 @@ export function TaskCard({
 }) {
   const { claim, proposal } = task;
   const notes = readableNotes(task.notes);
-  const left = proposal?.runFound && foundByRun(proposal.runFound);
   return (
     <article className="board-card">
       <div className="board-card-head">
@@ -106,37 +136,13 @@ export function TaskCard({
                   {proposal.confirmationNeeds ? `${FOUND_ON_TEAM_PAGE} You can still decline here.` : ON_TEAM_PAGE}
                 </div>
               )}
-              {left && (
-                <div className="board-meta" role="note">
-                  {left.why}
-                  <ul className="board-reported">
-                    {left.found.map(({ line, files }) => (
-                      <li key={JSON.stringify([line, files?.names])}>
-                        {line}
-                        {files && (
-                          <details>
-                            <summary>{files.label}</summary>
-                            <ul>
-                              {files.names.map((name) => (
-                                <li key={name}>
-                                  <code>{name}</code>
-                                </li>
-                              ))}
-                            </ul>
-                            {files.rest}
-                          </details>
-                        )}
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              )}
+              <RunFound proposal={proposal} />
               <div className="board-actions">
                 <button
                   type="button"
                   className="set-button"
                   disabled={!!proposal.confirmationNeeds || proposal.onTeamPage}
-                  onClick={() => act(() => api.decideProposal(proposal.id, "confirm"))}
+                  onClick={() => act(() => api.decideProposal(proposal.id, "confirm", proposal.shown))}
                 >
                   Confirm done
                 </button>

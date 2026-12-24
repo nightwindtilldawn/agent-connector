@@ -371,7 +371,7 @@ export const api = {
   decideClaimRequest: (request: string, action: "approve" | "decline") =>
     post<{ ok: true; result: { state: string; reason?: string } }>("/api/v1/working-state/requests", { action, request }),
   revokeClaim: (claim: string) => post<{ ok: true }>("/api/v1/working-state/claims", { action: "revoke", claim }),
-  /** `shown`: for a run's task, the name of what the Team page showed with it (TeamTaskView.proposal). */
+  /** `shown`: for a run's task, the name of what the page showed with it (TeamTaskView.proposal, ProposalView.shown). */
   decideProposal: (proposal: string, action: "confirm" | "decline", shown?: string) =>
     post<{ ok: true; result: { state: string; reason?: string } }>("/api/v1/working-state/proposals", { action, proposal, shown }),
   /** The owner gives a session in a project a role, or removes one (docs/working-state-teams.md §2). */
@@ -402,9 +402,16 @@ export const api = {
     post<{ ok: true }>("/api/v1/operations/decisions", { action, request: r.id, operation: r.operation, digest: r.digest }),
   /** Adds the tasks of an owner-curated `tasks/1` file, all or none. */
   importTasks: (file: unknown) => post<{ ok: true; added: string[] }>(TASKS, { action: "import", file }, AbortSignal.timeout(30_000)),
-  /** Replaces one task's whole record, only at the revision it was read at (docs/working-state.md). */
-  updateTask: (task: import("../../src/api-types.ts").TaskInput, expectedRevision: number) =>
-    post<{ ok: true; task: import("../../src/api-types.ts").TaskRecord }>(TASKS, { action: "update", task, expectedRevision }, AbortSignal.timeout(30_000)),
+  /**
+   * Replaces one task's whole record, only at the revision it was read at (docs/working-state.md). `shown`: to set a
+   * run's task to Done while a proposal of it waits, the name of what the page showed with that (ProposalView.shown).
+   */
+  updateTask: (task: import("../../src/api-types.ts").TaskInput, expectedRevision: number, shown?: string) =>
+    post<{ ok: true; task: import("../../src/api-types.ts").TaskRecord }>(
+      TASKS,
+      { action: "update", task, expectedRevision, shown },
+      AbortSignal.timeout(30_000),
+    ),
   /** Every project that has guidelines saved, without their text: what the Workbench lists (docs/working-state-teams.md §8). */
   guidelinesList: (signal?: AbortSignal) => get<import("../../src/api-types.ts").GuidelinesList>("/api/v1/working-state/guidelines", signal),
   /** A project's guidelines with their text: your advice to its agents, which Agent Connector doesn't enforce. */
