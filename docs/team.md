@@ -231,7 +231,7 @@ All are the owner's, on the workbench, beside the other working-state routes.
 | | `action: set-reviewer`, `task`, `reviewer` (a session, or null) | Names the session that reviews a run's task, or none, and moves its review cutoff |
 | | `action: set-agent`, `task`, `agent` (a session, or null) | Names the session that does a run's task, or releases it |
 | | `action: offer-again`, `task`, `held` | Offers a reserved task to its session once more, after the engine's one offer or a claim ended. `held` is the listing the owner was shown (`listed.id`): refused as `listing-changed` when it isn't the one that stands |
-| | `action: clear-mark`, `task`, `mark`, `reason` | Clears one reason a task needs the owner, and no other. `mark` is what the page showed. Refused as `mark-changed` when more was found since, and as `invalid` with no `reason` |
+| | `action: clear-mark`, `task`, `mark`, `reason` | Clears one reason a task needs the owner, and no other. `mark` is what the page showed. Refused as `mark-changed` when anything it said has changed since, and as `invalid` with no `reason` |
 | | `action: pause-all` or `resume-all` | Pauses or resumes every delivery agents start |
 
 ### What a run records of its leaders and turns
@@ -964,7 +964,11 @@ The list matches whole words of a path and never reads a file. It errs toward th
 
 **One reason at a time.** `reason` is `plan`, `owner`, `sensitive-change`, `unassessed`, `disagreement` or `late-change`. That reason goes, with what was `found` for it, and every other one stays. So a completion the plan or the owner reserved stays the owner's until they confirm it, or clear that very reason, which says that the review may complete it. A request that names no reason, or more than one, is refused as `invalid`. `can` keeps `clear-mark` while such a reason is left. `unassignable` isn't one of them: offering again, naming another session or releasing the task answers that.
 
-Clearing sends back `mark`, which names what the page showed. Each mark has its own name, the event that last changed it, so a request sent twice or late never clears another. Anything new in what was found gives it another name, also more of what was found before. Then the request is refused as `mark-changed`. A finding the owner accepted doesn't mark the task again. With Team off in the project a mark isn't cleared (`team-off`), nor while the task is in another project (`task-moved`).
+Clearing sends back `mark`, which names what the page showed: the event that last changed the mark, and everything it says, with each file. So a request sent twice or late never clears another mark. Anything new in what was found gives it another name, also more of what was found before, and so does a late turn whose files are measured only now. Then the request is refused as `mark-changed`, and the page shows what stands. What the owner accepted doesn't mark the task again. They accepted it as it was shown: a late turn cleared while its files weren't known marks the task again once a measurement names any. With Team off in the project a mark isn't cleared (`team-off`), nor while the task is in another project (`task-moved`).
+
+**Nothing that needs the owner is left out.** `found` has every file that was deleted or is on the short list, however many there are. Only ordinary files changed in a shared folder are shortened, to 20, and `more` says how many others there were. A late turn (`late`) has every file it is known to have changed: by its own measurement, and by the looks at its folders, which also see secrets and other files a snapshot leaves out. `partly` says that one of the two is missing or doesn't cover the whole turn, and `around` marks a file that somebody else may have changed.
+
+**A confirmation is for what was shown, too.** `proposal.shown` names the proposal, the mark with all it says, and the verdicts on it. The page sends it back with `confirm`. With any of that changed since, nothing is confirmed (`changed-since-shown`). The project's plan and board don't show what a run found. So a task with something found about it isn't confirmed there (`team-findings`), and its card says that the Team page is the place for it (`onTeamPage`). With nothing found, with Team off, or once the run has ended, it is confirmed there as before. Declining needs only the proposal.
 
 `offer-again` works the same way. It sends back `held`, the `listed.id` the page showed, and is refused as `listing-changed` when another offer or claim has ended since.
 
@@ -983,7 +987,7 @@ Each entry of `reviews` says which decision it counts for. `counts` is completio
 | `approve-task`, `name-worker`, `release`, `name-reviewer` | `POST /api/v1/working-state/runs`: `approve-task`, `set-agent`, `set-reviewer` |
 | `offer-again` | `POST /api/v1/working-state/runs`: `offer-again`, `task`, `held` |
 | `clear-mark` | `POST /api/v1/working-state/runs`: `clear-mark`, `task`, `mark`, `reason` |
-| `confirm`, `decline` | `POST /api/v1/working-state/proposals` |
+| `confirm`, `decline` | `POST /api/v1/working-state/proposals`: `action`, `proposal`, and to confirm also `shown` |
 | `end-claim` | `POST /api/v1/working-state/claims`: `revoke` |
 | `give-role` | `POST /api/v1/working-state/designations`: for the whole project directly, for a workstream with `scope-preview` and then `scope-apply` |
 | `delegate-task` | `POST /api/v1/working-state/designations`: `scope-preview` with `kind: "delegate"`, and then `scope-apply` |
@@ -1093,6 +1097,8 @@ A run that ended can still leave something for the owner: a change found late, t
 A request that was answered already isn't under "Needs you", though the engine still lists it until its session has the answer (`unanswered` in `web/src/waiting.ts`). A session's question and its own plan are called that, and not a permission.
 
 A leader that was asked for a plan twice and wrote none (`runs[].planStalled`) is also under "Needs you", with its conversation and the choice of another leader. The page then no longer says that the leader is asked for one.
+
+A sentence names up to 5 files. With more it says how many there are and of which kinds, such as "changed 21 files (20 billing, 1 migrations)", and a list under it, closed at first, has every one of them. Where ordinary files were left out, the list says how many.
 
 Each control that clears a mark names one reason, sends that one alone, and says beside it what is left: "you will still confirm it, because the plan marked it as yours", or that its review can then complete it. While work is sent back it is its worker's, and what it is marked with waits until it is proposed again.
 

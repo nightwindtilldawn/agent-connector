@@ -746,6 +746,30 @@ test("a sensitive change or a deletion in the folder outside every turn is the o
   }
 });
 
+test("however many files go, in a turn before it was noticed or outside every turn, each of them is kept and shown", async (t) => {
+  const many = Array.from({ length: 70 }, (_, i) => `gone/part-${String(i).padStart(2, "0")}.txt`);
+  for (const outside of [true, false]) {
+    const s = await setup(folder(t, "ac-team-many-"), { files: Object.fromEntries(many.map((path) => [path, "1\n"])) });
+    const claim = await worked(s);
+    await s.baseline();
+    if (!outside) s.log(WORKER, "start");
+    await wait(3);
+    for (const path of many) s.delete(path);
+    if (!outside) {
+      await s.poll();
+      s.log(WORKER, "end");
+    }
+    await s.poll();
+    assert.equal(await s.finish(claim), "open");
+    assert.deepEqual(
+      s.view().found.map((f) => [f.reason, f.why, f.files.map((x) => `${x.status} ${x.path}`).sort()]),
+      [["sensitive-change", "files", many.map((path) => `D ${path}`)]],
+      outside ? "outside every turn" : "in a turn",
+    );
+    await s.stop();
+  }
+});
+
 test("a sensitive change is the owner's whoever's turn it was made in, the reviewer's and the leader's too, and names the session when one turn alone covers it", async (t) => {
   for (const session of [REVIEWER, LEAD, OTHER]) {
     const s = await setup(folder(t, "ac-team-others-"));

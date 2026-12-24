@@ -5,7 +5,7 @@
 // page is the build in --web (default dist/web), shown in a hidden window of its own.
 //
 //   node experiments/team-page/capture.mjs --out <folder> [--web <dist>] [--against <dist>] [--electron <electron.exe>]
-//                                          [--only off,real,work,moves,sample,keys] [--states run,limit]
+//                                          [--only off,real,work,moves,files,sample,keys] [--states run,limit]
 //
 // off     Team off: no Team control anywhere. With --against (a build of the page from another commit), the same
 //         pages are taken from both builds and must be the same pixel for pixel.
@@ -15,6 +15,7 @@
 //         thing it leaves to the owner, pressed in the page.
 // moves   The same, for what changes between the owner's choice or press and the engine's answer: a chosen session that
 //         closes, a task settled in another window meanwhile, and what still waits in a run once the next has started.
+// files   The same, for a change of more files than a sentence names: their number, and the list that shows each.
 // sample  team-<state>-<theme>-<width>.png: the page's made-up data (`?team-sample=<state>`), many states at once.
 // keys    The keyboard, on the engine's own data.
 import { spawn } from "node:child_process";
@@ -30,7 +31,7 @@ const { values: args } = parseArgs({
     web: { type: "string", default: "dist/web" },
     against: { type: "string" },
     electron: { type: "string" },
-    only: { type: "string", default: "off,real,work,moves,sample,keys" },
+    only: { type: "string", default: "off,real,work,moves,files,sample,keys" },
     states: { type: "string" },
   },
 });
@@ -264,6 +265,13 @@ const steps = {
     world.takes("docs", "uncertain");
     await world.housekeeping();
     await world.wake();
+  },
+  /** Approved, and its worker changed more files that need the owner than a sentence can name. */
+  "many-files": async () => {
+    const billing = Array.from({ length: 20 }, (_, i) => ({ path: `src/billing/statements/monthly/part-${String(i + 1).padStart(2, "0")}-of-the-statement.ts`, status: "M" }));
+    await world.turn("auth", Date.now(), "finished", [...billing, { path: "db/migrations.sql", status: "A" }, { path: "src/billing/old-price.ts", status: "D" }]);
+    await review("hint", "approved", "Both criteria hold.", []);
+    world.changed();
   },
   "auth-closed": () => world.close("auth"),
   "auth-open": () => world.open("auth"),

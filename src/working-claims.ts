@@ -1969,9 +1969,10 @@ export class WorkClaims {
    * Confirms or declines a completion proposal under the project's acceptance policy (rule 11). Confirmation is one
    * transaction: after settling what is due, the proposal pending, its claim active, the task at the bound revision
    * and every dependency done. Then the evidence is recorded, the task becomes done, and the claim completes.
-   * Otherwise only the attempt is recorded.
+   * Otherwise only the attempt is recorded. `shown`: for a run's task, the name of what the Team page showed with it
+   * (TeamTaskView.proposal), which a confirmation is for; without it, one with something found about it isn't confirmed.
    */
-  decideProposal(proposalId: unknown, confirm: boolean): { state: string; reason?: string; task?: TaskRecord } {
+  decideProposal(proposalId: unknown, confirm: boolean, shown?: unknown): { state: string; reason?: string; task?: TaskRecord } {
     const at = this.clock();
     return this.tx(() => {
       this.settleDue(at);
@@ -2006,6 +2007,8 @@ export class WorkClaims {
       if (!this.covers(p.task)) return attempt("scope-unavailable");
       const needs = this.reviews.confirmationNeeds(p, settings);
       if (needs) return attempt(needs);
+      const unseen = this.team.unseen(p, shown);
+      if (unseen) return attempt(unseen);
       return { state: "confirmed", task: this.confirmWithin(p, evidence, { kind: "owner" }, "owner-confirmed", at) };
     });
   }
@@ -3952,6 +3955,7 @@ export class WorkClaims {
       report: storedCompletionReport(p.report),
       reviews: this.reviews.of(p.id).map((r) => this.reviews.view(r, settings)),
       confirmationNeeds: this.reviews.confirmationNeeds(p, settings),
+      ...(this.team.onTeamPage(p.task) && { onTeamPage: true }),
     };
   }
 

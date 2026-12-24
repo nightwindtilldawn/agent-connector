@@ -1093,7 +1093,7 @@ test("a turn that changed what the owner always decides, or that can't be assess
       what,
     );
     // The owner still confirms it, as under the project's own completion setting, and is the one the history names.
-    assert.equal(s.claims.decideProposal(proposal, true).state, "confirmed", what);
+    assert.equal(s.claims.decideProposal(proposal, true, s.view(run, ids.a).proposal!.shown).state, "confirmed", what);
     assert.equal(s.view(run, ids.a).completed?.by, "owner", what);
     s.db.close();
   }
@@ -1438,6 +1438,211 @@ test("a turn recorded after a completion that began before it leaves the task do
   s.claims.sweep();
   assert.deepEqual(s.marks(ids.a), [], "what the owner has seen isn't listed again");
   s.db.close();
+});
+
+/** A turn of a session that a late copy of its log held: recorded with what was measured of it so far, which is nothing. */
+function unmeasured(s: ReturnType<typeof setup>, session: string, from: number, to: number, changes: "pending" | "none" = "pending") {
+  const id = Number(
+    s.db
+      .prepare("INSERT INTO turn_records(session, started_at, ended_at, ended, closed_by, changes) VALUES (?, ?, ?, 'finished', 'log', ?)")
+      .run(session, from, to, changes).lastInsertRowid,
+  );
+  return {
+    id,
+    /** Its measurement is written, as src/turn-changes.ts does. */
+    arrives(files: Array<{ path: string; status?: string }>, status = "complete") {
+      const row = s.db
+        .prepare("INSERT INTO turn_changes(session, turn_at, end_at, status, files) VALUES (?, ?, ?, ?, ?)")
+        .run(session, from, to, status, JSON.stringify(files.map((f) => ({ status: "M", attributed: true, ...f })))).lastInsertRowid;
+      s.db.prepare("UPDATE turn_records SET changes = 'recorded', changes_id = ? WHERE id = ?").run(row, id);
+    },
+  };
+}
+
+test("what a late turn changed is measured after the owner was shown it: the mark they saw clears nothing, and one cleared before that is listed again with the files", async () => {
+  /** A task the rule completed, and a turn from before that recorded afterwards, not measured yet. */
+  const completed = async () => {
+    const s = setup();
+    const { run, ids } = await s.begin([task("a"), task("b", { agent: W2 })]);
+    await s.review(REV, await s.propose(W1, ids.a, await s.accept(W1, ids.a)));
+    const done = s.rows("SELECT at FROM work_events WHERE task = ? AND action = 'proposal-close'", ids.a)[0].at as number;
+    const turn = unmeasured(s, W1, done - 3, done - 2);
+    s.claims.sweep();
+    const shown = s.view(run, ids.a);
+    assert.deepEqual([shown.needsOwner, shown.late?.map((l) => l.files)], [["late-change"], [null]]);
+    return { s, run, id: ids.a, turn, shown };
+  };
+  const after = (r: Awaited<ReturnType<typeof completed>>) => r.s.view(r.run, r.id);
+
+  // It is measured between the page's reading and the owner's press.
+  const one = await completed();
+  one.turn.arrives([{ path: "src/billing.ts" }]);
+  assert.equal(
+    code(() => one.s.claims.clearMark(one.id, one.shown.mark, "late-change")),
+    "mark-changed",
+  );
+  assert.deepEqual([one.s.marks(one.id), after(one).late?.map((l) => l.files?.map((f) => f.path))], [["late-change"], [["src/billing.ts"]]]);
+  assert.notEqual(after(one).mark, one.shown.mark);
+  one.s.clear(one.run, one.id);
+  one.s.claims.sweep();
+  assert.deepEqual([one.s.marks(one.id), after(one).listed], [[], null], "cleared as it was shown, it stays cleared");
+  one.s.db.close();
+
+  // It is measured after the owner cleared what wasn't known: what it changed is another thing to decide.
+  const two = await completed();
+  const told = two.s.causesFor("task-stalled", two.id).length;
+  two.s.clear(two.run, two.id);
+  two.s.claims.sweep();
+  assert.deepEqual([two.s.marks(two.id), after(two).listed], [[], null]);
+  two.turn.arrives([{ path: "src/billing.ts" }]);
+  two.s.claims.sweep();
+  two.s.claims.sweep();
+  assert.deepEqual(
+    [two.s.marks(two.id), after(two).listed?.reason, after(two).late?.map((l) => l.files?.map((f) => f.path))],
+    [["late-change"], "late-change", [["src/billing.ts"]]],
+  );
+  assert.equal(two.s.ws.task(two.id)!.status, "done", "nothing is undone");
+  assert.equal(two.s.causesFor("task-stalled", two.id).length, told + 1, "and is told once more");
+  two.s.clear(two.run, two.id);
+  two.s.claims.sweep();
+  assert.deepEqual([two.s.marks(two.id), after(two).listed], [[], null]);
+  two.s.db.close();
+
+  // Measured to have changed nothing: there is nothing new to decide.
+  const none = await completed();
+  none.s.clear(none.run, none.id);
+  none.turn.arrives([]);
+  none.s.claims.sweep();
+  assert.deepEqual([none.s.marks(none.id), after(none).listed], [[], null]);
+  none.s.db.close();
+});
+
+test("a late turn is shown with everything its two measurements saw, what needs the owner first, and says when one of them is missing", async () => {
+  const s = setup();
+  const { run, ids } = await s.begin([task("a"), task("b", { agent: W2 })]);
+  await s.review(REV, await s.propose(W1, ids.a, await s.accept(W1, ids.a)));
+  const done = s.rows("SELECT at FROM work_events WHERE task = ? AND action = 'proposal-close'", ids.a)[0].at as number;
+  const late = () => s.view(run, ids.a).late!.map(({ files, partly }) => [files?.map((f) => `${f.status} ${f.path}`) ?? null, partly ?? false]);
+  // Its snapshots leave the secrets file out: only the look at its folder saw that.
+  const turn = s.turn(W1, done - 5, null);
+  s.check(turn, "complete", [{ path: ".env.local", status: "M", concern: "authorization" }]);
+  s.close(turn, done - 4, ["src/a.ts", "src/z.ts", "src/billing.ts"]);
+  s.claims.sweep();
+  assert.deepEqual(late(), [[["M .env.local", "M src/billing.ts", "M src/a.ts", "M src/z.ts"], false]]);
+  assert.deepEqual(
+    s.view(run, ids.a).late![0].files!.map((f) => f.concern ?? null),
+    ["authorization", "billing", null, null],
+  );
+  s.clear(run, ids.a);
+  s.claims.sweep();
+  assert.deepEqual(s.marks(ids.a), []);
+  // The look answers first, then the measurement: each new file is shown, and each time the owner is asked.
+  const next = unmeasured(s, W1, done - 3, done - 2);
+  s.check(next.id, "complete", [{ path: ".env.local", status: "D", concern: "deleted" }]);
+  s.claims.sweep();
+  assert.deepEqual(late()[1], [["D .env.local"], true]);
+  s.clear(run, ids.a);
+  next.arrives([{ path: "src/b.ts" }]);
+  s.claims.sweep();
+  assert.deepEqual([s.marks(ids.a), late()[1]], [["late-change"], [["D .env.local", "M src/b.ts"], false]]);
+  s.clear(run, ids.a);
+  // Measured only from partway, and one with no look from before it.
+  const partial = unmeasured(s, W1, done - 2, done - 1);
+  partial.arrives([{ path: "src/c.ts" }], "partial");
+  s.check(partial.id);
+  unmeasured(s, W1, done - 1, done).arrives([{ path: "src/d.ts" }]);
+  s.claims.sweep();
+  assert.deepEqual(late().slice(2), [
+    [["M src/c.ts"], true],
+    [["M src/d.ts"], true],
+  ]);
+  s.db.close();
+});
+
+test("every file that needs the owner is in what they are shown, however many there are; only ordinary ones are shortened, and then their number is said", async () => {
+  const billing = Array.from({ length: 60 }, (_, i) => `src/billing/part-${String(i).padStart(2, "0")}.ts`);
+  const all = [...billing, "db/migrations.sql"];
+  const ordinary = Array.from({ length: 45 }, (_, i) => `src/page-${String(i).padStart(2, "0")}.ts`);
+  const names = (files: ReadonlyArray<{ path: string }>) => files.map((f) => f.path).sort();
+  // In a turn's own measurement, in the look at its folder, right before it, by nobody known, and outside every turn.
+  const s = setup();
+  const { run, ids } = await s.begin([task("a")]);
+  const claim = await s.accept(W1, ids.a);
+  const looked = (concern: string, early?: "soon" | "anyone") => all.map((path) => ({ path, status: "M", concern, ...(early && { early }) }));
+  s.turn(W1, s.clock(), s.clock(), all);
+  for (const early of [undefined, "soon", "anyone"] as const) {
+    const turn = s.turn(W1, s.clock(), null);
+    s.check(turn, "complete", looked("billing", early));
+    s.close(turn, s.clock());
+  }
+  s.db
+    .prepare("INSERT INTO team_task_strays(task, kind, session, files, at) VALUES (?, 'folder', NULL, ?, ?)")
+    .run(ids.a, JSON.stringify(looked("billing")), s.clock());
+  await s.review(REV, await s.propose(W1, ids.a, claim));
+  const { found, needsOwner } = s.view(run, ids.a);
+  assert.deepEqual([needsOwner, found.length], [["sensitive-change"], 5]);
+  for (const f of found) assert.deepEqual([names(f.files), f.more], [names(all.map((path) => ({ path }))), undefined], JSON.stringify([f.session, f.around]));
+  s.db.close();
+
+  // In a shared folder: what others changed there is ordinary work, but for the files that aren't.
+  const b = setup();
+  const two = await b.begin([task("a")]);
+  const held = await b.accept(W1, two.ids.a);
+  const shared = [...ordinary, ...all].map((path) => ({ path, attributed: false }));
+  b.turn(W1, b.clock(), b.clock(), [...shared, { path: "src/gone.ts", status: "D", attributed: false }], "shared");
+  await b.review(REV, await b.propose(W1, two.ids.a, held));
+  const [f, ...rest] = b.view(two.run, two.ids.a).found;
+  assert.deepEqual([rest.length, f.why], [0, "shared-folder"]);
+  assert.deepEqual(names(f.files.filter((x) => x.concern !== null)), names([...all, "src/gone.ts"].map((path) => ({ path }))));
+  const plain = f.files.filter((x) => x.concern === null);
+  assert.ok(plain.length > 0 && plain.length < ordinary.length, "these may be shortened");
+  assert.equal(plain.length + (f.more ?? 0), ordinary.length, "with how many more there are");
+  b.db.close();
+});
+
+test("the owner's confirmation says what the page showed: one made for less than what stands now isn't applied, and one that says nothing of a marked task isn't either", async () => {
+  const s = setup();
+  const { run, ids } = await s.begin([task("a", { ownerOnly: true }), task("b", { agent: W2 })]);
+  const claim = await s.accept(W1, ids.a);
+  const proposal = await s.propose(W1, ids.a, claim);
+  const shown = s.view(run, ids.a).proposal!.shown;
+  assert.equal(typeof shown, "string");
+  // Meanwhile a review sends it back.
+  await s.review(REV, proposal, "changes-requested");
+  assert.deepEqual(s.claims.decideProposal(proposal, true, shown), { state: "pending", reason: "changed-since-shown" });
+  const next = await s.propose(W1, ids.a, claim);
+  const before = s.view(run, ids.a).proposal!.shown;
+  // Another turn deletes a file, and the approval that follows has it assessed.
+  s.turn(W1, s.clock(), s.clock(), [{ path: "src/old.ts", status: "D" }]);
+  await s.review(REV, next);
+  const now = s.view(run, ids.a);
+  assert.deepEqual([now.needsOwner, now.can.includes("confirm")], [["plan", "sensitive-change"], true]);
+  assert.deepEqual(s.claims.decideProposal(next, true, before), { state: "pending", reason: "changed-since-shown" });
+  // From a place that doesn't show what was found, nothing is confirmed.
+  assert.deepEqual(s.claims.decideProposal(next, true), { state: "pending", reason: "team-findings" });
+  assert.deepEqual(s.claims.decideProposal(next, true, 7), { state: "pending", reason: "changed-since-shown" });
+  assert.equal(s.ws.task(ids.a)!.status, "open");
+  const board = () => s.claims.board().tasks.find((t) => t.id === ids.a)!.proposal!;
+  assert.equal(board().onTeamPage, true, "the board says where it is confirmed");
+  // Read again, it is.
+  assert.equal(s.claims.decideProposal(next, true, now.proposal!.shown).state, "confirmed");
+  assert.equal(s.view(run, ids.a).completed?.by, "owner");
+
+  // One with nothing found is confirmed from the board as ever.
+  const other = await s.propose(W2, ids.b, await s.accept(W2, ids.b));
+  assert.equal(s.claims.board().tasks.find((t) => t.id === ids.b)!.proposal!.onTeamPage, undefined);
+  assert.equal(s.claims.decideProposal(other, true).state, "confirmed");
+  s.db.close();
+
+  // With Team off its marks are nobody's, and the board confirms.
+  const off = setup();
+  const second = await off.begin([task("a")]);
+  const last = await off.propose(W1, second.ids.a, await off.accept(W1, second.ids.a), ["src/billing.ts"]);
+  await off.review(REV, last);
+  assert.deepEqual(off.claims.decideProposal(last, true), { state: "pending", reason: "team-findings" });
+  off.claims.setSettings(off.P, { team: "off" });
+  assert.equal(off.claims.decideProposal(last, true).state, "confirmed");
+  off.db.close();
 });
 
 test("a turn that only a late copy of the log held is placed by its own time: before the claim it is no part of the task, during it the owner is asked, after the completion it is a late change", async () => {
@@ -3313,7 +3518,7 @@ const ownerActs = (s: ReturnType<typeof setup>, run: string, v: TeamTaskView): R
     s.claims.applyScope(s.claims.previewScope({ project: s.P, scope: part, ...request } as Parameters<typeof s.claims.previewScope>[0]).token);
   return {
     "approve-task": () => s.runs.approveTask(v.task, s.ws.task(v.task)!.revision),
-    confirm: () => assert.equal(s.claims.decideProposal(v.proposal!.id, true).state, "confirmed"),
+    confirm: () => assert.equal(s.claims.decideProposal(v.proposal!.id, true, v.proposal!.shown).state, "confirmed"),
     decline: () => assert.equal(s.claims.decideProposal(v.proposal!.id, false).state, "declined"),
     "end-claim": () => s.claims.revokeClaim(v.claim!.id),
     "name-worker": () => s.runs.setAgent(v.task, v.reservedFor === W1 ? OUT : W1),
@@ -3481,7 +3686,7 @@ test("an open run always has work an agent can do, something the owner is shown 
         "approve as it stands": () => s.runs.approveTask(id, s.ws.task(id)!.revision),
         "end the claim": () => claim && s.claims.revokeClaim(claim.id),
         decline: () => v.proposal?.state === "pending" && s.claims.decideProposal(v.proposal.id, false),
-        confirm: () => v.proposal?.state === "pending" && s.claims.decideProposal(v.proposal.id, true),
+        confirm: () => v.proposal?.state === "pending" && s.claims.decideProposal(v.proposal.id, true, v.proposal.shown),
         "offer again": () => s.offerAgain(run, id),
         "clear one reason": () => {
           const others = v.needsOwner.filter((r) => r !== "plan");

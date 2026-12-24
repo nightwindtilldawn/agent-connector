@@ -478,7 +478,7 @@ test("what the sessions did is told from the records: reports, a blocker, a revi
       [proposed.completion.limitations, proposed.evidence, proposed.task.acceptance.length],
       ["Only the newest client was tried.", [{ label: "tests", ref: "reset.test.ts" }], 2],
     );
-    world.claims.decideProposal(task("reset").proposal!.id, true);
+    world.claims.decideProposal(task("reset").proposal!.id, true, data.taskStates![task("reset").id].proposal!.shown);
     data = await page();
     assert.deepEqual(
       [task("reset").column, task("reset").criteria.map((c) => [c.worker, c.reviewer])],

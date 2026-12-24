@@ -2,6 +2,7 @@ import type { AgentWriteMode, BoardTask } from "../../src/api-types.ts";
 import { api, type Session, timeAgo } from "./api.ts";
 import { TaskOffers } from "./BoardOffers.tsx";
 import { ProposalReviews } from "./BoardReviews.tsx";
+import { ON_TEAM_PAGE } from "./confirmation.ts";
 import { readableNotes, reportTarget } from "./report-view.ts";
 import { ReportView } from "./ReportView.tsx";
 
@@ -98,11 +99,16 @@ export function TaskCard({
                 <ReportView task={reportTarget(task, proposal.revision)} completion={proposal.report} evidence={proposal.evidence} />
               )}
               <ProposalReviews task={task} proposal={proposal} />
+              {proposal.onTeamPage && (
+                <div className="board-meta" role="note">
+                  {ON_TEAM_PAGE}
+                </div>
+              )}
               <div className="board-actions">
                 <button
                   type="button"
                   className="set-button"
-                  disabled={!!proposal.confirmationNeeds}
+                  disabled={!!proposal.confirmationNeeds || proposal.onTeamPage}
                   onClick={() => act(() => api.decideProposal(proposal.id, "confirm"))}
                 >
                   Confirm done

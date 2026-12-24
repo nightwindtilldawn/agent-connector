@@ -21,7 +21,7 @@ import { watchQuery } from "./watchQuery.ts";
 import { guidelineDrafts, useGuidelinesList } from "./BoardGuidelines.tsx";
 import { canOffer } from "./BoardOffers.tsx";
 import { SEPARATION } from "./BoardReviews.tsx";
-import { confirmationNeed } from "./confirmation.ts";
+import { confirmationNeed, ON_TEAM_PAGE } from "./confirmation.ts";
 import { TaskCard, TaskEvidenceList } from "./TaskCard.tsx";
 import { GroupingPreview, SUGGEST } from "./GroupingPreview.tsx";
 import { ProjectSettings } from "./ProjectSettings.tsx";
@@ -2239,9 +2239,11 @@ export function Workspace({
               )}
             </b>
             <p>
-              {q.proposal.confirmationNeeds === null
-                ? "Confirm completion or decline proposal " + q.proposal.id + "."
-                : "Confirming needs " + confirmationNeed(q.proposal.confirmationNeeds) + ". You can still decline."}
+              {q.proposal.confirmationNeeds !== null
+                ? "Confirming needs " + confirmationNeed(q.proposal.confirmationNeeds) + ". You can still decline."
+                : q.proposal.onTeamPage
+                  ? ON_TEAM_PAGE
+                  : "Confirm completion or decline proposal " + q.proposal.id + "."}
             </p>
             <button type="button" className="wb-btn outline reviewReport" onClick={() => popup("Completion report")}>
               Review report <I name="next" size={14} />

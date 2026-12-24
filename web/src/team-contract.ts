@@ -192,7 +192,9 @@ export type TeamAction =
   /** The one thing to do with a wake-up: stop waiting for an uncertain one. */
   | { to: "wakes"; change: { action: "dismiss"; wake: string } }
   /** The owner's decision on a task's completion proposal, and ending a claim, by the routes the board uses. */
-  | { to: "proposal"; proposal: string; decision: "confirm" | "decline" }
+  /** A confirmation names what the page showed with the work (TeamTaskView.proposal.shown). */
+  | { to: "proposal"; proposal: string; decision: "confirm"; shown: string }
+  | { to: "proposal"; proposal: string; decision: "decline" }
   | { to: "claim"; claim: string }
   /**
    * Designates a session with a role the board names (POST /api/v1/working-state/designations). With `run`, it also

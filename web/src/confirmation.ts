@@ -13,6 +13,10 @@ const NEEDS: Record<string, string> = {
   "separation-unknown": "to know that the approving reviewer is separate from the sessions that held the task, which can’t be told now",
 };
 
+/** Said where the project's plan shows a run's task and not what its run found about it (ProposalView.onTeamPage). */
+export const ON_TEAM_PAGE =
+  "Its run found something about it that you haven’t been shown here. Confirm it on the project’s Team page, which shows it. You can still decline here.";
+
 export function confirmationNeed(code: string) {
   return NEEDS[code] ?? words(code);
 }

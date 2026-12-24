@@ -136,6 +136,7 @@ const NOT_APPLIED: Record<string, string> = {
   "dependency-not-done": "A task it comes after isn't done.",
   "evidence-full": "The task holds as much evidence as it can.",
   "scope-unavailable": "Its workstream couldn't be read just now.",
+  "changed-since-shown": "What there is to know about this task changed since the page showed it. Look again.",
 };
 
 async function send(a: TeamAction): Promise<TeamResult> {
@@ -145,7 +146,7 @@ async function send(a: TeamAction): Promise<TeamResult> {
   else if (a.to === "claim") await api.revokeClaim(a.claim);
   else if (a.to === "proposal") {
     // This route answers what became of the proposal, and refuses nothing: one it didn't apply says why.
-    const { state, reason } = (await api.decideProposal(a.proposal, a.decision)).result;
+    const { state, reason } = (await api.decideProposal(a.proposal, a.decision, a.decision === "confirm" ? a.shown : undefined)).result;
     const [wanted, not] = a.decision === "confirm" ? ["confirmed", "Not confirmed"] : ["declined", "Not declined"];
     if (state !== wanted) return { ok: false, message: `${not}. ${NOT_APPLIED[reason ?? ""] ?? `It needs ${confirmationNeed(reason ?? "")}.`}` };
   } else if (a.to === "scope") {

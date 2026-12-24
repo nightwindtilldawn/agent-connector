@@ -51,7 +51,12 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   does nothing. A session that was away when its task couldn't be offered may claim it itself, which ends that mark, and
   a reviewer named again after another is shown that a fresh review is due. The owner clears one reason at a time, so a completion they reserved stays theirs until they
   confirm it or give up that very reason. A task's folders are looked at last before the decision and once
-  more right after it, and what changed in between is listed as a late change. A task that was in another
+  more right after it, and what changed in between is listed as a late change. Clearing a mark and confirming the work
+  are for exactly what the page showed: when more is found since, also when a late turn's files are measured only later,
+  the request does nothing and the page shows the new state. Every file that needs the owner is shown, however many
+  there are, with their number and a list that opens; only ordinary files in a shared folder are shortened, with how many
+  more there were. A task with something found about it is confirmed on the Team page, not on the board, which doesn't
+  show it. A task that was in another
   project for a time is the owner's to complete, and nothing is noted about it there. While some project has
   Team on, the task tools say what an approved plan can decide. The runs route shows where each task stands and what the owner can do. Completing merges and
   deploys nothing. With Team off, the default, nothing changes and nothing in Team's tables is written

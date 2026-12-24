@@ -371,8 +371,9 @@ export const api = {
   decideClaimRequest: (request: string, action: "approve" | "decline") =>
     post<{ ok: true; result: { state: string; reason?: string } }>("/api/v1/working-state/requests", { action, request }),
   revokeClaim: (claim: string) => post<{ ok: true }>("/api/v1/working-state/claims", { action: "revoke", claim }),
-  decideProposal: (proposal: string, action: "confirm" | "decline") =>
-    post<{ ok: true; result: { state: string; reason?: string } }>("/api/v1/working-state/proposals", { action, proposal }),
+  /** `shown`: for a run's task, the name of what the Team page showed with it (TeamTaskView.proposal). */
+  decideProposal: (proposal: string, action: "confirm" | "decline", shown?: string) =>
+    post<{ ok: true; result: { state: string; reason?: string } }>("/api/v1/working-state/proposals", { action, proposal, shown }),
   /** The owner gives a session in a project a role, or removes one (docs/working-state-teams.md §2). */
   previewScope: (request: import("../../src/api-types.ts").ScopeRequest) =>
     post<{ ok: true; result: import("../../src/api-types.ts").ScopeSummary }>("/api/v1/working-state/designations", { action: "scope-preview", request }),
