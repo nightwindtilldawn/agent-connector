@@ -143,7 +143,7 @@ export interface Delivery {
    * after its last wait and before it reserves or spends anything of its own, with nothing awaited from there to the
    * handoff, and refuses with the reason given. One that hands over without waiting has nothing to ask again.
    * `looked`: said by the billing check when it also waited for a look at the session's folder (beforeHandoff). From
-   * then on the last look asks who may write to whom again too.
+   * then on the last look asks again whether the message may be sent too, by the folders both sessions are in now.
    *
    * `beforeLook`, where it is given, reads what that check goes by and can only be waited for (whether the session is
    * in a turn, by its client's own word). So it is the last of the waits: awaited right before each `lastLook`.

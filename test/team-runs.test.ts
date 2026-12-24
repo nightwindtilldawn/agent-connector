@@ -89,13 +89,15 @@ function fakeAgent(id: string, sessions: Record<string, string>) {
     during: null as (() => void) | null,
     /** The client's own preparation before its handoff: it waits for this, then asks the engine's last look. */
     preparing: null as Promise<void> | null,
+    /** What it waited for was a look at the session's folder: it says so, as the billing gate does. */
+    looked: false,
   };
   const delivery: Delivery = {
     availability: () => ({ ok: true, needsWake: false }),
     async dispatch(session, message, opts) {
       if (state.preparing) {
         await state.preparing;
-        const stopped = opts.lastLook?.();
+        const stopped = opts.lastLook?.(state.looked);
         if (stopped) return { state: "refused", reason: stopped };
       }
       state.during?.();
@@ -1590,7 +1592,8 @@ test("a message that waited for the look at its recipient's folder asks again wh
   const included = { source: "subscription", paidFallback: false } as const;
   type S = ReturnType<typeof setup>;
   const session = (agent: string, sessionId: string) => ({ kind: "session", agent, sessionId }) as const;
-  /** What the owner does while the message waits, and what its sender is told. */
+  const elsewhere = folder("project-elsewhere");
+  /** What changes while the message waits, and what its sender is told. */
   const acts: Record<string, [(s: S, policy: MessagingPolicy) => void, RegExp?]> = {
     nothing: [() => {}],
     "the recipient's access": [(s) => s.access.revoke(session("beta", "b2")), /isn't one this session can reach/],
@@ -1602,6 +1605,14 @@ test("a message that waited for the look at its recipient's folder asks again wh
     "the switch": [(_s, policy) => (policy.enabled = false), /turned off/],
     "the exchange": [(s) => s.messenger.stopExchange(s.messenger.journal.recent()[0].exchangeId), /stopped this exchange/],
     "the run": [(s) => s.runs.pauseAll(), new RegExp(TEAM_REFUSALS.pausedAll.slice(0, 20))],
+    "the recipient's project": [(s) => (s.beta.sessions.b2 = elsewhere), /isn't one this session can reach/],
+    "the sender's project": [(s) => (s.alpha.sessions.a3 = elsewhere), /isn't one this session can reach/],
+    "where the recipient is, which can't be told any more": [
+      (s) => (s.beta.integration.sessions!.folderNow = () => undefined),
+      /isn't one this session can reach/,
+    ],
+    // It has ended, or its client doesn't say: it keeps the folder the message was allowed from.
+    "where the sender is, which can't be told any more": [(s) => (s.alpha.integration.sessions!.folderNow = () => undefined)],
   };
   for (const client of ["at once", "after a wait of its own"])
     for (const [what, [act, told]] of Object.entries(acts)) {
@@ -1610,6 +1621,8 @@ test("a message that waited for the look at its recipient's folder asks again wh
       const { run } = await s.started(5);
       s.projects.allow(s.ids.P2, s.ids.P1);
       s.projects.approvePair("alpha:a3", "beta:b2");
+      s.projects.register(elsewhere);
+      for (const agent of [s.alpha, s.beta]) agent.integration.sessions!.folderNow = (id) => agent.sessions[id] ?? null;
       const [look, own] = [gate(), gate()];
       s.integrations.beforeHandoff = () => look.promise;
       if (client !== "at once") s.beta.state.preparing = own.promise;
@@ -1632,6 +1645,44 @@ test("a message that waited for the look at its recipient's folder asks again wh
         assert.deepEqual([s.beta.dispatched.length, s.runs.run(run.id)!.turnsUsed, s.turns()], [0, 0, { [sent.id!]: "returned" }], label);
       }
     }
+});
+
+test("a reply that waited for get_replies is asked again after the look at its requester's folder what its claim was asked, and no more", async () => {
+  const elsewhere = folder("project-elsewhere");
+  const unanswerable = /^Replies between these projects aren't allowed\.$/;
+  const acts: Record<string, [(s: ReturnType<typeof setup>) => void, RegExp?]> = {
+    nothing: [() => {}],
+    // The claim doesn't ask whether an answer to the reply could come back, so neither does the last look.
+    "its sender can take no message any more": [(s) => (s.alpha.integration.delivery!.availability = () => ({ ok: false, reason: "Closed." }))],
+    "the direction between the projects": [(s) => s.projects.removeDirection(s.ids.P2, s.ids.P1), unanswerable],
+    "the requester's project": [(s) => (s.beta.sessions.b1 = elsewhere), unanswerable],
+    "its sender's project": [(s) => (s.alpha.sessions.a1 = elsewhere), unanswerable],
+    "the requester's access": [(s) => s.access.revoke({ kind: "session", agent: "beta", sessionId: "b1" }), /isn't one this session can reach/],
+  };
+  for (const [what, [act, told]] of Object.entries(acts)) {
+    const s = setup();
+    s.projects.allow(s.ids.P2, s.ids.P1);
+    s.projects.register(elsewhere);
+    for (const agent of [s.alpha, s.beta]) agent.integration.sessions!.folderNow = (id) => agent.sessions[id] ?? null;
+    const request = await s.send(who("beta", "b1", P2), toA1, "question", { replyDelivery: "pull" });
+    s.seen(s.alpha, request.id!);
+    s.beta.state.turn.b1 = true;
+    const answer = { from: A1, presenter: "alpha:a1", idempotencyKey: `answer ${what}`, text: "answer", replyTo: request.id!, requireReply: true };
+    const reply = await s.messenger.send(answer);
+    assert.equal(reply.state, "retrievable", what);
+    s.beta.state.turn.b1 = false;
+    const look = gate();
+    Object.assign(s.beta.state, { preparing: look.promise, looked: true });
+    const passing = s.messenger.followPulls();
+    await new Promise((r) => setTimeout(r, 5));
+    assert.equal(s.messenger.journal.get(reply.id!)!.state, "accepted", what);
+    act(s);
+    look.open();
+    await passing;
+    const { state, reason } = s.messenger.journal.get(reply.id!)!;
+    assert.deepEqual([state, s.beta.dispatched.length], told ? ["failed", 0] : ["queued", 1], what);
+    if (told) assert.match(reason!, told, what);
+  }
 });
 
 test("the engine's last look goes to the client's own handoff: a pause during a client's own preparation is honoured", async () => {
