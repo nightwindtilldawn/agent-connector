@@ -1435,6 +1435,47 @@ test("a turn recorded after a completion that began before it leaves the task do
   s.db.close();
 });
 
+test("a turn that only a late copy of the log held is placed by its own time: before the claim it is no part of the task, during it the owner is asked, after the completion it is a late change", async () => {
+  /** As src/turn-records.ts records one: ended, its files never measured, with a higher number than the turns after it. */
+  const late = (s: ReturnType<typeof setup>, from: number, to: number) =>
+    s.db
+      .prepare("INSERT INTO turn_records(session, started_at, ended_at, ended, closed_by, end_timed, late) VALUES (?, ?, ?, 'unknown', 'next-start', 0, 1)")
+      .run(W1, from, to);
+  const s = setup();
+  const before = s.clock();
+  s.pass(HOUR);
+  const { run, ids } = await s.begin([task("a"), task("b", { agent: W2 })]);
+  const proposal = await s.propose(W1, ids.a, await s.accept(W1, ids.a));
+  late(s, before, before + 1);
+  await s.review(REV, proposal);
+  assert.deepEqual([s.ws.task(ids.a)!.status, s.marks(ids.a)], ["done", []], "it was over long before the task was offered");
+  const done = s.rows("SELECT at FROM work_events WHERE task = ? AND action = 'proposal-close'", ids.a)[0].at as number;
+  late(s, done - 3, done - 2);
+  s.claims.sweep();
+  assert.deepEqual([s.ws.task(ids.a)!.status, s.marks(ids.a)], ["done", ["late-change"]]);
+  assert.deepEqual(
+    s.view(run, ids.a).late?.map((l) => [l.session, l.files]),
+    [[W1, null]],
+    "files that weren't measured, not none",
+  );
+  s.db.close();
+
+  const during = setup();
+  const second = await during.begin([task("a")]);
+  const proposed = await during.propose(W1, second.ids.a, await during.accept(W1, second.ids.a));
+  late(during, during.clock(), during.clock());
+  await during.review(REV, proposed);
+  assert.deepEqual([during.ws.task(second.ids.a)!.status, during.marks(second.ids.a)], ["open", ["unassessed"]]);
+  assert.deepEqual(
+    during
+      .view(second.run, second.ids.a)
+      .found.map((f) => f.why)
+      .sort(),
+    ["no-baseline", "not-measured"],
+  );
+  during.db.close();
+});
+
 test("a run whose plan was declined asks its leader for another, once; each cause's own predicate says whether it still stands", async () => {
   const s = setup();
   const { run } = await s.begin([task("z")]);
@@ -1657,7 +1698,10 @@ test("upgrading a ledger keeps every offer and claim as it was, with each index 
   for (const o of schemaBefore) {
     if (o.name === "work_offers" || o.name === "work_claims") continue;
     // Milestone 6 adds the folder a turn began in, and nothing else to a table that was there.
-    const was = o.name === "turn_records" ? o.sql.replace("turn_id BLOB,", "turn_id BLOB, folder TEXT,") : o.sql;
+    const was =
+      o.name === "turn_records"
+        ? o.sql.replace("late INTEGER NOT NULL DEFAULT 0 CHECK (late IN (0, 1)),", "late INTEGER NOT NULL DEFAULT 0 CHECK (late IN (0, 1)), folder TEXT,")
+        : o.sql;
     assert.equal(schema.get(`${o.type} ${o.name}`), was, `${o.name} is exactly as it was`);
   }
   assert.match(schema.get("table work_offers")!, /maker IN \('owner', 'designated', 'plan'\)/);

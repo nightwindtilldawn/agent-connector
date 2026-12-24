@@ -13,7 +13,8 @@
 //   had changes nothing, and neither does a quiet log: there is no timer here.
 // An ended record never changes, but once: a turn that only the next one's start closed, or its process being gone,
 // takes the manner its own end gives, when the log has it after all (the table's trigger holds that too). The
-// measurers are told of it (MarkTaken.said). When it was found to be over stays, and so does what was measured. And
+// measurers are told of it (MarkTaken.said). When it was found to be over stays, and so does what was measured, but the
+// claims it held are worked out again up to its real end, or up to the start of the next turn if that is all there is. And
 // `interrupted` becomes `unknown` once a line turns up that may have told of the end and can't be read or placed, or
 // the start of the next turn in a file that wasn't read by then.
 //
@@ -45,6 +46,8 @@
 //     by nothing else: not by where it stands, nor by what else was read. A log can stand in several files, each with
 //     lines the others haven't. Which of two marks in different files came first is known only where one of the files
 //     holds the last turn's start, or was read to its end since (last_start). Else it can't be told (rule 4).
+//     But a mark is handled only with a record it belongs to. So a turn that only such a file holds gets its record too,
+//     placed by its own time (`late`), with the end that file gives it or else `unknown`. The last turn stays the last.
 //  4. What can't be told isn't guessed. An end that may be another turn's (it has no time, or one from before the
 //     open turn began, with an earlier turn whose end isn't known; or a line stands before it that nobody could read)
 //     never says how the open turn ended, and that turn is never called `interrupted`.
@@ -59,7 +62,7 @@
 //     known to be gone. What is left of another process, or of one never seen alive, says nothing of the turn. A line
 //     of the log that was passed over unread may have told of the end, so a turn such a line may belong to ends
 //     `unknown`. Nothing is concluded while any file of the session, or any that nobody knows yet whose it is, isn't
-//     read to its end. How long ago something was goes by a clock that nobody sets, never by the computer's.
+//     read to its end, and that is looked at once more in the very step that closes the turn. How long ago something was goes by a clock that nobody sets, never by the computer's.
 //  8. readThrough is the time of the last read of the session's own log by which everything in it had been read and
 //     recorded. A line that wasn't read, a read that was undone and a mark that waits for its record leave it where it
 //     was. So does a read of another file of the session, and one of those with text that nobody has read holds it back.
@@ -78,7 +81,7 @@ import type { TurnEnding, TurnRecord } from "./api-types.ts";
 import { HELD_TURNS, TURN_CHANGES_KEEP_MS, type Db } from "./db.ts";
 import type { TurnEvent } from "./engine.ts";
 import { isArchive, readText } from "./files.ts";
-import { beginsLine, CHUNK, heardTo, passedOver, readLongLine, wholeRecord } from "./turn-marks.ts";
+import { beginsLine, CHUNK, heardTo, passedOver, readLongLine, SAME_TURN_MS, wholeRecord } from "./turn-marks.ts";
 
 /** Where a turn's measured file changes stand. `recorded` and `none` are final. */
 export const TURN_CHANGES_STATES = ["pending", "recorded", "none"] as const;
@@ -126,7 +129,7 @@ export interface MarkTaken {
    * (so no turn of now begins then), or in a file that wasn't read when the last turn began.
    */
   old?: true;
-  /** It says how a turn ended that was over already: the record, and its ending from now on. */
+  /** It says how a turn ended that was over already, or tells of such a turn: the record, and its ending from now on. */
   said?: { record: number; ended: TurnEnding };
 }
 
@@ -154,8 +157,6 @@ export interface TurnRecordsOptions {
   chunk?: number;
 }
 
-/** A second start mark this soon after the first is the same turn's prompt in several parts (as in turn-changes.ts). */
-const SAME_TURN_MS = 2000;
 /** A turn this young isn't judged by the runtime's evidence yet: the runtime may not show it. */
 const EVIDENCE_GRACE_MS = 10_000;
 
@@ -174,6 +175,7 @@ interface Row {
   changes_id: number | null;
   idle_at: number | null;
   turn_id: string | number | null;
+  late: number;
 }
 /** What ended a turn's record: its own log, the start of the next turn, or its process or thread being gone. */
 type ClosedBy = "log" | "next-start" | "evidence";
@@ -479,7 +481,14 @@ export class TurnRecords {
     const session = `${e.agent}:${e.sessionId}`;
     // It is from before the last turn, or stands in a file that hasn't got that one's start. An end with an id is known by
     // that. Another is of the turn that began before it in its file, which may be over without the log having said so.
-    const mark = this.placed(session, e);
+    let mark = this.placed(session, e);
+    if (e.phase === "start" && (e.past || mark.apart) && this.unheard(session, e)) {
+      const last = this.turnsOf(session).last;
+      if (e.past || (last && e.at! < last.started_at)) return this.takeLate(session, e, mark, now);
+      // No file says which of the two came first, so it goes by its own time: it is the last one now.
+      const { apart: _, ...after } = mark;
+      mark = after;
+    }
     const of = e.phase === "end" && typeof e.turn === "string" ? undefined : this.before(session, e);
     if (of || (e.past && !(e.phase === "end" && typeof e.turn === "string"))) {
       const { missed: _, ...old } = mark;
@@ -570,16 +579,101 @@ export class TurnRecords {
     }
   }
 
+  /** Whether a start is of a turn that nothing is known of, by its own name and time alone (see decide). */
+  private unheard(session: string, e: TurnEvent): boolean {
+    const turns = this.turnsOf(session);
+    if (e.at === undefined || turns.read(e) || turns.blind(e.at)) return false;
+    return typeof e.turn !== "string" || !(turns.named(e.turn).length || turns.over(e.turn));
+  }
+
+  /**
+   * A turn that stands only in a copy of the log, found after a later turn was recorded. It gets its record all the
+   * same, placed by its own time, with the end that file gives it. If it gives none, the turn was over by the start of
+   * the one after it, and how it ended is `unknown`, until its own end is read. If that can't be written now, the read is
+   * undone and made again.
+   */
+  private takeLate(session: string, e: TurnEvent, mark: Mark, now: number): MarkTaken {
+    const at = e.at!;
+    const id = e.turn ?? null;
+    if (!this.drain(session)) throw new Error("The session's turns can't be recorded now.");
+    const said = this.atomic(() => {
+      const { missed: _, ...old } = mark;
+      this.keep(session, old, now, false);
+      // A later part of the prompt of a turn that is known.
+      const part = `SELECT 1 FROM turn_records WHERE session = ? AND turn_id IS ? AND started_at < ? AND started_at > ?
+        AND NOT (closed_by IS 'log' AND ended_at <= ?)`;
+      if (this.db.prepare(part).get(session, id, at, at - SAME_TURN_MS, at)) return;
+      // The turn before it was over by now.
+      const before = this.before(session, e)?.turn ?? this.lastBefore(session, at);
+      if (before) this.overBy(before, at);
+      if (before?.ended === "interrupted" && e.after) this.amend(before, "unknown", "evidence");
+      const { next } = this.db.prepare("SELECT MIN(started_at) AS next FROM turn_records WHERE session = ? AND started_at > ?").get(session, at) as {
+        next: number | null;
+      };
+      const over = [e.until, next].filter((t) => t !== undefined && t !== null && t >= at) as number[];
+      const end = e.ends?.at ?? (over.length ? Math.min(...over) : at);
+      const ended = e.ends?.ended ?? "unknown";
+      if (end < now - TURN_CHANGES_KEEP_MS) return;
+      const { lastInsertRowid } = this.db
+        .prepare("INSERT INTO turn_records (session, started_at, ended, ended_at, closed_by, end_timed, turn_id, late) VALUES (?, ?, ?, ?, ?, ?, ?, 1)")
+        .run(session, at, ended, end, e.ends ? "log" : "next-start", e.ends ? 1 : 0, id);
+      this.linkClaims(Number(lastInsertRowid), session, at, end);
+      return { record: Number(lastInsertRowid), ended };
+    });
+    return { at, moves: [], ...(said && { said }) };
+  }
+
+  /** The turn that began last before a time, by the times alone. */
+  private lastBefore(session: string, at: number): Row | undefined {
+    return this.db.prepare("SELECT * FROM turn_records WHERE session = ? AND started_at < ? ORDER BY started_at DESC LIMIT 1").get(session, at) as
+      | Row
+      | undefined;
+  }
+
+  /** A turn that was over already, its log not having said when, was over by then: a claim taken later wasn't its. */
+  private overBy(turn: Row, at: number) {
+    if (turn.ended_at !== null && turn.closed_by !== "log" && turn.started_at <= at && at < turn.ended_at)
+      this.linkClaims(turn.id, turn.session, turn.started_at, at);
+  }
+
+  /** Stores which claims the session held during a turn. Those it was said to have held by another end of it go. */
+  private linkClaims(turn: number, session: string, from: number, to: number) {
+    // (One that has no row any more is known by the link alone.)
+    this.db.prepare("DELETE FROM turn_record_claims WHERE turn = ? AND (acquired_at > ? OR claim IN (SELECT id FROM work_claims))").run(turn, to);
+    const link = this.db.prepare("INSERT OR IGNORE INTO turn_record_claims (turn, claim, acquired_at) VALUES (?, ?, ?)");
+    for (const c of claimsDuring(this.db, session, from, to)) link.run(turn, c.id, c.acquired_at);
+  }
+
+  /**
+   * How a turn ended that was over already, as it is known from now on. When it was found to be over stays as it was
+   * (with `end_timed` 0): its files were measured then. But the claims it held are those up to `until`, its real end.
+   */
+  private amend(turn: Row, ended: TurnEnding, by: ClosedBy, until?: number): MarkTaken["said"] {
+    this.atomic(() => {
+      this.db.prepare("UPDATE turn_records SET ended = ?, closed_by = ?, end_timed = 0 WHERE id = ?").run(ended, by, turn.id);
+      if (until !== undefined) this.linkClaims(turn.id, turn.session, turn.started_at, until);
+    });
+    return { record: turn.id, ended };
+  }
+
+  /** Until when a turn ran that was over already, by its own end in the log: never past the start of the next one. */
+  private endSaid(turn: Row, e: TurnEvent | Mark): number {
+    const { next } = this.db
+      .prepare("SELECT MIN(started_at) AS next FROM turn_records WHERE session = ? AND started_at > ?")
+      .get(turn.session, turn.started_at) as {
+      next: number | null;
+    };
+    const said = e.at !== undefined && e.at !== null && e.at >= turn.started_at ? e.at : Number.POSITIVE_INFINITY;
+    return Math.min(turn.ended_at!, next ?? Number.POSITIVE_INFINITY, said);
+  }
+
   /** What a mark in another file says of a turn that is over: how it ended, or that this isn't known after all. */
   private sayOf({ turn, sure }: { turn: Row; sure: boolean }, e: TurnEvent): MarkTaken["said"] {
     if (turn.closed_by === "log" || (e.at !== undefined && !e.missed && this.turnsOf(turn.session).read(e))) return;
     // (With no time it can be the end of an earlier turn, written again. So can one from before the turn began.)
     const its = e.phase === "end" && sure && e.at !== undefined && e.at >= turn.started_at && (e.turn === undefined || e.turn === turn.turn_id);
     if (!its && turn.ended !== "interrupted") return;
-    const ended = its ? (e.ended ?? "unknown") : "unknown";
-    const by = its ? "log" : turn.closed_by;
-    this.db.prepare("UPDATE turn_records SET ended = ?, closed_by = ?, end_timed = 0 WHERE id = ?").run(ended, by, turn.id);
-    return { record: turn.id, ended };
+    return its ? this.amend(turn, e.ended ?? "unknown", "log", this.endSaid(turn, e)) : this.amend(turn, "unknown", "evidence");
   }
 
   /** Whether that stored mark is this very start. */
@@ -600,7 +694,7 @@ export class TurnRecords {
 
   /** The session's turns as they are recorded. */
   private turnsOf(session: string): Turns {
-    const last = this.db.prepare("SELECT * FROM turn_records WHERE session = ? ORDER BY id DESC LIMIT 1").get(session) as Row | undefined;
+    const last = this.db.prepare("SELECT * FROM turn_records WHERE session = ? ORDER BY late, id DESC LIMIT 1").get(session) as Row | undefined;
     return {
       last,
       unsaid: () =>
@@ -614,8 +708,8 @@ export class TurnRecords {
           )
           .get(session, since?.started_at ?? null, since?.turn_id ?? null) !== undefined,
       named: (name) =>
-        (this.db.prepare("SELECT * FROM turn_records WHERE session = ? AND turn_id = ? ORDER BY id DESC").all(session, name) as unknown as Row[]).map((r) =>
-          r.id === last?.id ? last : r,
+        (this.db.prepare("SELECT * FROM turn_records WHERE session = ? AND turn_id = ? ORDER BY late, id DESC").all(session, name) as unknown as Row[]).map(
+          (r) => (r.id === last?.id ? last : r),
         ),
       read: (e) =>
         this.db
@@ -788,9 +882,8 @@ export class TurnRecords {
     if (does.does === "undecided") return doubt ?? {};
     if (does.does === "nothing") return { moves: [], part: does.part, ...doubt };
     if (does.does === "tells") {
-      const ended = e.ended ?? "unknown";
-      this.db.prepare("UPDATE turn_records SET ended = ?, closed_by = 'log', end_timed = 0 WHERE id = ? AND closed_by <> 'log'").run(ended, does.turn.id);
-      return { moves: [], said: { record: does.turn.id, ended } };
+      const turn = record(does.turn);
+      return { moves: [], said: this.amend(turn, e.ended ?? "unknown", "log", this.endSaid(turn, e)) };
     }
     const moves: TurnMove[] = [];
     const live = fresh && e.at !== undefined && this.live(e.at);
@@ -809,6 +902,8 @@ export class TurnRecords {
       const move = this.ending(session, turn, end, "next-start");
       if (this.close(turn, end.at, "unknown", "next-start", { timed: end.timed })) moves.push(move);
     }
+    const last = this.turnsOf(session).last;
+    if (last) this.overBy(record(last), e.at!);
     // The checkout is read only for a turn starting now: a turn read as history ran somewhere this computer can
     // no longer look at.
     const head = live ? this.head(session, cwd) : { branch: null, commit: null };
@@ -823,7 +918,9 @@ export class TurnRecords {
 
   /** The session's last turn, if it was called interrupted, is `unknown` from now on: its log may have told of its end. */
   private doubtCut(session: string, after = Number.MAX_SAFE_INTEGER): Pick<MarkTaken, "said"> | undefined {
-    const last = this.db.prepare("SELECT id, started_at, ended FROM turn_records WHERE session = ? ORDER BY id DESC LIMIT 1").get(session) as Row | undefined;
+    const last = this.db.prepare("SELECT id, started_at, ended FROM turn_records WHERE session = ? ORDER BY late, id DESC LIMIT 1").get(session) as
+      | Row
+      | undefined;
     if (last?.ended !== "interrupted" || last.started_at > after) return;
     this.db.prepare("UPDATE turn_records SET ended = 'unknown' WHERE id = ?").run(last.id);
     return { said: { record: last.id, ended: "unknown" } };
@@ -879,8 +976,7 @@ export class TurnRecords {
           .prepare("UPDATE turn_records SET ended = ?, ended_at = ?, closed_by = ?, end_timed = ?, branch = ?, commit_sha = ? WHERE id = ? AND ended IS NULL")
           .run(ended, at, by, timed ? 1 : 0, head.branch, head.commit, turn.id).changes > 0;
       if (done) {
-        const link = this.db.prepare("INSERT OR IGNORE INTO turn_record_claims (turn, claim, acquired_at) VALUES (?, ?, ?)");
-        for (const c of claimsDuring(this.db, turn.session, turn.started_at, at)) link.run(turn.id, c.id, c.acquired_at);
+        this.linkClaims(turn.id, turn.session, turn.started_at, at);
       }
       return done;
     });
@@ -1108,8 +1204,10 @@ export class TurnRecords {
       this.db.prepare("DELETE FROM turn_records WHERE id = ? AND ended IS NULL").run(r.id);
       return;
     }
+    // And once more, in the same step as the closing: what was written meanwhile is read first, in any file of its.
     discover?.();
-    if (this.unread(r.session)) return;
+    const still = this.log(r.session);
+    if (!still.read || still.stamp !== log.stamp || this.unread(r.session)) return;
     // A line that was passed over may have been its end. So may one in a file by the session's id that says no more.
     const unsaid = unsaidFiles(this.db, r.session.slice(0, r.session.indexOf(":"))).some((f) => mayBeOf(r.session, f));
     const maybeSaid = r.end_unsure === 1 || unsaid || (log.passedOver !== undefined && log.passedOver.after !== null && r.started_at <= log.passedOver.after);
@@ -1313,13 +1411,13 @@ export function tidyTurns(db: Db, now = Date.now()): number {
 
 /** The session's most recent turn, open or ended. */
 export function lastTurn(db: Db, session: string): StoredTurn | null {
-  const row = db.prepare("SELECT * FROM turn_records WHERE session = ? ORDER BY id DESC LIMIT 1").get(session) as Row | undefined;
+  const row = db.prepare("SELECT * FROM turn_records WHERE session = ? ORDER BY late, id DESC LIMIT 1").get(session) as Row | undefined;
   return row ? view(db, row) : null;
 }
 
 /** The session's most recent turn that has ended, or null. With `lastTurn`, it says how the turn before a running one ended. */
 export function lastEndedTurn(db: Db, session: string): StoredTurn | null {
-  const row = db.prepare("SELECT * FROM turn_records WHERE session = ? AND ended IS NOT NULL ORDER BY id DESC LIMIT 1").get(session) as Row | undefined;
+  const row = db.prepare("SELECT * FROM turn_records WHERE session = ? AND ended IS NOT NULL ORDER BY late, id DESC LIMIT 1").get(session) as Row | undefined;
   return row ? view(db, row) : null;
 }
 

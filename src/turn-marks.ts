@@ -18,6 +18,9 @@ export const CHUNK = 4 * 1024 * 1024;
 /** How much of each text in such a line is kept: this part of a chunk. What the parsers look for is far shorter. */
 const KEPT_OF_CHUNK = 64;
 
+/** Two starts of one turn this close are parts of one prompt, where no name says otherwise. */
+export const SAME_TURN_MS = 2000;
+
 /** The listener's own entry in a file's stored state, beside what the agent's parser keeps there. */
 const TURNS = "engine:turns";
 interface Noted {
@@ -187,20 +190,32 @@ export class Listener {
       if (!start || (start.here && !this.top)) continue;
       const until = this.marks.findIndex((m) => m.sessionId === sessionId && m.phase === "start" && m.at === start.at && (m.turn ?? null) === start.turn);
       if (until < 0 && start.known) continue;
-      // (Only from the top is it known which of its starts are written again there: those begin nothing.)
-      const starts: Array<NonNullable<TurnEvent["after"]>[number]> = [];
+      // (Those of its starts that are written again there begin nothing. Only from the top is it known which that are: of
+      // a file read further, one that was read before may be the old line itself.)
+      const read = this.read.db.prepare("SELECT 1 FROM turn_marks WHERE session = ? AND phase = 'start' AND at IS ? AND turn_id IS ?");
+      const starts: TurnEvent[] = [];
       let after: NonNullable<TurnEvent["after"]> = [];
       for (const m of this.marks.slice(0, until < 0 ? undefined : until)) {
         if (m.sessionId !== sessionId) continue;
         if (until >= 0) m.past = true;
-        if (this.top && after.length) m.after = after;
-        if (m.phase === "end") after = [];
+        if (after.length) m.after = after;
+        if (m.phase === "end") {
+          // Whose end it is can't be told after a line that nobody read.
+          const its = after.length > 0 && !m.missed ? starts.at(-1) : undefined;
+          if (its?.at !== undefined && m.at !== undefined && m.at >= its.at && (m.turn === undefined || m.turn === its.turn))
+            its.ends ??= { at: m.at, ended: m.ended ?? "unknown" };
+          after = [];
+        } else if (!this.top && read.get(this.key(sessionId), m.at ?? null, m.turn ?? null)) after = [];
         else if (!starts.some((x) => x.at === m.at && x.turn === m.turn)) {
-          const start = { at: m.at, turn: m.turn, ...(m.missed && { missed: true as const }) };
-          starts.push(start);
-          after = [start, ...after];
+          // The turn before it was over by now, unless this is a later part of the same prompt.
+          const last = starts.at(-1);
+          const part = after.length > 0 && last?.turn === m.turn && Math.abs((m.at ?? 0) - (last?.at ?? 0)) < SAME_TURN_MS;
+          if (m.at !== undefined && !part) for (const s of starts) s.until ??= m.at;
+          starts.push(m);
+          after = [{ at: m.at, turn: m.turn, ...(m.missed && { missed: true as const }) }, ...after];
         }
       }
+      if (until >= 0 && start.at !== null) for (const s of starts) s.until ??= start.at;
       if (until < 0) continue;
       delete this.marks[until].missed; // that line, too, is from before it
       if (!start.known) for (const m of this.marks.slice(until + 1)) if (m.sessionId === sessionId) m.late = true;

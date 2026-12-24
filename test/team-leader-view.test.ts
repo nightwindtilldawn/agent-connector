@@ -659,6 +659,23 @@ test("a running turn doesn't hide how the holder's turn before it ended", async 
   assert.ok((running.lastEndedTurn?.endedAt ?? "") < (running.lastTurn?.startedAt ?? ""));
 });
 
+test("a turn that only a late copy of the log held never stands for the holder's last one, running or ended", async () => {
+  const s = setup();
+  s.open();
+  s.tasks("a");
+  s.run(await s.designate("lead", TEAM_LEADER), "a");
+  s.claim("w1", "a");
+  const late = (at: number, ended: string) =>
+    s.db.prepare("UPDATE turn_records SET late = 1 WHERE id = ?").run(s.turn("claude:w1", at, null).lastInsertRowid) &&
+    s.db.prepare("UPDATE turn_records SET ended = ?, ended_at = started_at + 5000, closed_by = 'log' WHERE ended IS NULL").run(ended);
+  s.turn("claude:w1", 2_000_000, "usage-limit");
+  late(1_900_000, "error");
+  assert.equal(s.listed(s.caller("lead"), "a").overseen?.lastTurn?.ended, "usage-limit");
+  s.turn("claude:w1", 2_200_000, null);
+  const running = s.listed(s.caller("lead"), "a").overseen!;
+  assert.deepEqual([running.lastTurn?.ended, running.lastEndedTurn?.ended], [null, "usage-limit"]);
+});
+
 test("the view needs the caller to be the run's own leader, at corroborated identity, with Team on and the run not ended", async () => {
   const s = setup();
   s.open();

@@ -143,6 +143,24 @@ test("a worker that does nothing is woken twice for its offer, then the task is 
     assert.equal(s.workingState.task(ids.one!)!.status, "done");
   }));
 
+test("a turn that only a late copy of the log held counts by its own time: over before its session was told, it raises nothing; after it, the task is asked for again", () =>
+  within({}, async (s) => {
+    await s.planned([task("one")]);
+    const late = (from: number) =>
+      s.db
+        .prepare("INSERT INTO turn_records(session, started_at, ended_at, ended, closed_by, end_timed, late) VALUES (?, ?, ?, 'unknown', 'next-start', 0, 1)")
+        .run(WORKER, from, from + 1000);
+    const before = Date.now() - 60_000;
+    // Told of its offer by its own look at its tasks. No turn of it has ended since.
+    await s.read(WORKER);
+    assert.equal(turnsOf(await s.play({}), WORKER), 0);
+    late(before);
+    assert.deepEqual(await s.play({}), []);
+    late(Date.now() - 2000);
+    assert.equal((await s.play({}))[0], WORKER);
+    assert.deepEqual(reasons(s, WORKER)[0], ["task-offered"]);
+  }));
+
 test("a session that stalls on one item and works on another is asked for the stalled one again", () =>
   within({}, async (s) => {
     const { run } = await s.planned([task("one"), task("two")]);
