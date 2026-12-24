@@ -34,9 +34,9 @@ import {
   type WakeCause,
   type WakeReason,
 } from "./api-types.ts";
+import { type BesideWhen, type Others, othersBeside } from "./team-beside.ts";
 import { type Db, TURN_CHANGES_KEEP_MS } from "./db.ts";
 import type { AgentSessionPrincipal } from "./messaging/principal.ts";
-import { type BesideWhen, type Others, othersBeside } from "./team-beside.ts";
 import { type Blocker, blockerOf, circleOf, followBlockers, followCircle, sameBlocker } from "./team-blockers.ts";
 import type { Asked, Owed, Stop } from "./team-owes.ts";
 import type { LeaderRunView } from "./team-plans.ts";
