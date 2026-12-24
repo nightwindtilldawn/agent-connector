@@ -156,8 +156,8 @@ export const claude: Agent = {
   id: "claude",
   name: "Claude Code",
 
-  discover() {
-    return findFiles(join(config.claudeHome, "projects"), (n) => n.endsWith(".jsonl"));
+  discover(sessions) {
+    return findFiles(join(config.claudeHome, "projects"), (n) => n.endsWith(".jsonl"), undefined, sessions);
   },
 
   parseLine(v, line, sink) {

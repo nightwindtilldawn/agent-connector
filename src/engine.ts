@@ -4,8 +4,9 @@
 // taken from the same reading, and listened for beyond it (turn-marks.ts).
 import { EventEmitter } from "node:events";
 import { closeSync, openSync, readSync } from "node:fs";
+import { basename } from "node:path";
 import type { Db } from "./db.ts";
-import { isArchive, readText, statOrNull } from "./files.ts";
+import { anothersFile, isArchive, readText, statOrNull } from "./files.ts";
 import type { Agent, Line, SessionUpdate, Sink, TurnMark, UsageEvent } from "./agents/types.ts";
 import { validIntegrationId } from "./agents/types.ts";
 import { ownerKey, roleText } from "./session-hierarchy.ts";
@@ -55,6 +56,8 @@ export class Engine extends EventEmitter {
   private agents: Map<string, Agent>;
   private db: Db;
   private chunk: number;
+  /** The files whose last read failed. */
+  private readonly failed = new Set<string>();
 
   constructor(db: Db, agents: Agent[], chunk = CHUNK) {
     super();
@@ -83,6 +86,36 @@ export class Engine extends EventEmitter {
   }
 
   /**
+   * Of these sessions, by key, the ones with no log that is yet to be found, as their clients' folders are at this very
+   * instant: the folders are listed now, and every file there that can hold a line of such a session was read, and said
+   * whose lines it holds. Whether it grew since isn't asked here (TurnRecords.readNow does). A file that was never tried
+   * can be of any session of its client, whatever its name. One that can't be read, or says nothing of whose it is, holds
+   * back every session but where its name says that it is another's: it may stay like that. And a session isn't in the
+   * answer when a folder of its client's can't be listed. Synchronous. Nothing is registered or read here: that is for
+   * the next `discover` and `poll`.
+   */
+  allFound(sessions: readonly string[]): string[] {
+    const ids = Map.groupBy(sessions, (session) => session.slice(0, session.indexOf(":")));
+    return [...ids].flatMap(([id, keys]) => {
+      const agent = this.agents.get(id);
+      if (!agent) return keys;
+      const own = new Set(keys.map((key) => key.slice(id.length + 1)));
+      try {
+        const rows = this.db.prepare("SELECT path, mtime, path IN (SELECT path FROM session_files WHERE session <> '') AS said FROM files WHERE agent = ?");
+        const files = new Map(rows.all(id).map((row) => [String(row.path), row]));
+        const unknown = (path: string) => {
+          const file = files.get(path);
+          if (!file || (file.mtime === 0 && !this.failed.has(path))) return true;
+          return !file.said && !anothersFile(basename(path), own);
+        };
+        return agent.discover(own).some(unknown) ? [] : keys;
+      } catch {
+        return [];
+      }
+    });
+  }
+
+  /**
    * Reads every file that grew. Returns how many files changed. The sessions whose records were stored in this pass
    * are then named once, by key ("sessions" event): whatever times the records carry, they were read now.
    *
@@ -108,9 +141,11 @@ export class Engine extends EventEmitter {
       try {
         const marks: TurnEvent[] = [];
         if (this.read(agent, row, st.size, st.mtimeMs, sessions, marks)) changed++;
+        this.failed.delete(row.path);
         files.push(row.path);
         if (marks.length) this.emit("turns", marks);
       } catch (error) {
+        this.failed.add(row.path);
         console.error(`[engine] could not read ${row.path}:`, error);
       }
     }

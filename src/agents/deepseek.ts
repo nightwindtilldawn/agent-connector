@@ -56,8 +56,8 @@ export const deepseek: Agent = {
   id: "deepseek",
   name: "DeepSeek Harness",
 
-  discover() {
-    return findFiles(join(config.dshHome, "sessions"), isSession, 3);
+  discover(sessions) {
+    return findFiles(join(config.dshHome, "sessions"), isSession, 3, sessions);
   },
 
   parseLine(v, line, sink) {

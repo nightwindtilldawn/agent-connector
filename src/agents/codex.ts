@@ -170,8 +170,8 @@ export const codex: Agent = {
   name: "Codex",
   reportsOwnership: true,
 
-  discover() {
-    return [...findFiles(join(config.codexHome, "sessions"), isRollout), ...findFiles(join(config.codexHome, "archived_sessions"), isRollout)];
+  discover(sessions) {
+    return ["sessions", "archived_sessions"].flatMap((folder) => findFiles(join(config.codexHome, folder), isRollout, undefined, sessions));
   },
 
   parseLine(v, line, sink) {

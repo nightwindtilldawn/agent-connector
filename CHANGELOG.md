@@ -28,6 +28,7 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   to the owner instead when a turn deleted a file, changed one that concerns migrations, billing,
   authorization or releases, or can't be assessed, and when a review asks for changes twice in a row.
   Each condition is proved in the step that completes: a log counts as read only by that step's own look,
+  which also finds a log file that a session began meanwhile, and waits where a folder of logs can't be listed;
   records of an unfinished task's claims and offers are kept past 30 days, and one that is gone sends the
   task to the owner, as does a computer clock set back meanwhile. In a project with Team on, the engine also
   looks at a session's folder right before a message is handed over to it and at each turn's start and end

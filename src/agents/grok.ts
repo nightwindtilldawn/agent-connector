@@ -45,8 +45,8 @@ export const grok: Agent = {
   id: "grok",
   name: "Grok CLI",
 
-  discover() {
-    return findFiles(join(config.grokHome, "sessions"), (name) => name === "updates.jsonl", 4);
+  discover(sessions) {
+    return findFiles(join(config.grokHome, "sessions"), (name) => name === "updates.jsonl", 4, sessions);
   },
 
   parseLine(v, line, sink) {

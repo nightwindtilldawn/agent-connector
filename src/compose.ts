@@ -432,7 +432,8 @@ export function watchTurns({
       engine.discover();
       engine.poll();
     },
-    look: (sessions) => turnRecords.readNow(sessions),
+    // A log that began since, found by listing the folders in this very step, holds a session back as one that grew does.
+    look: (sessions) => turnRecords.readNow(engine.allFound(sessions)),
   };
   engine.on("change", () => workClaims.turnsChanged());
   return { turnChanges, reconcile };
