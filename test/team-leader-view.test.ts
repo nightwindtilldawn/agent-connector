@@ -220,14 +220,28 @@ test("the registries: leading a team run is a role of its own beside the earlier
   assert.deepEqual([team.actions, team.exclusive, team.team], [["offer", "oversee", "propose"], true, true]);
   assert.equal(
     team.summary,
-    "Can offer a Ready task to a session, propose a plan for a team run it leads, and see the work on that run's tasks. A project has at most one leader.",
+    "Can offer a Ready task to a session, propose a plan for a team run it leads, and see the work on that run's tasks. The whole project has at most one leader, and so does each workstream.",
   );
+  // The earlier role's words are what they were before Team.
+  assert.equal(roleTemplate(PLAIN_LEADER)?.summary, "Can offer a Ready task to a session. A project has at most one.");
   // The earlier role is as every ledger recorded it.
   assert.deepEqual(
     [roleTemplate(PLAIN_LEADER)?.actions, roleTemplate(PLAIN_LEADER)?.exclusive, roleTemplate(PLAIN_LEADER)?.team],
     [["offer"], true, undefined],
   );
   assert.notEqual(team.label, roleTemplate(PLAIN_LEADER)?.label);
+});
+
+test("a leader of the whole project and one of each workstream lead at the same time, as the role's words say", async () => {
+  const s = setup({ scope: () => "root+common-1" });
+  s.open();
+  const { grant } = scopes(s);
+  const leaders = [await s.designate("lead", TEAM_LEADER), await grant("one-lead", "one"), await grant("two-lead", "two")];
+  const live = () => (s.db.prepare("SELECT id FROM work_designations WHERE state = 'live'").all() as Array<{ id: string }>).map((d) => d.id).sort();
+  assert.deepEqual(live(), [...leaders].sort());
+  // Another of the same part of the project takes the place of the one there, and of no other.
+  const next = await grant("one-next", "one");
+  assert.deepEqual(live(), [leaders[0], next, leaders[2]].sort());
 });
 
 test("a ledger that designated the earlier role still starts, that designation still offers, and designating the new one replaces it", async () => {

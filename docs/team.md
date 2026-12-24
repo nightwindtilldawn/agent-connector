@@ -448,12 +448,18 @@ The session that leads a run sees the work on that run's tasks (`src/working-cla
 
 A session's folder decides its project. Ordinary placement (`Projects.placeUncached`) takes a folder whose Git files can't be read for the project around it. So a working tree of project B inside project A's folder would count as A's while its `.git` file is locked or cut off. That is how it was before Team, and it stays so for everything that isn't Team's.
 
-What is Team's goes by `Projects.onlyProject`, which says when it can't tell. That is when the Git files can't be read or make no sense (`Projects.projectNow`), and also when they are gone: a working tree without its `.git` file reads as part of the project around it, so each other project that the owner registered or made a decision about agents for is asked whether the folder may be its own (`Projects.mayBeIn`, as for [the turn limit](#the-turn-limit)). Nothing can be asked of a project Agent Connector has no record of. **A designation that is part of Team can be used, and is shown to its session, only while the session's folder is read as being in the designation's own project** (`usableFrom` in `src/working-claims.ts`). While that can't be told:
+What is Team's goes by `Projects.onlyProject`, which says when it can't tell. That is when the Git files can't be read or make no sense (`Projects.projectNow`), and also when they are gone: a working tree without its `.git` file reads as part of the project around it, so each other project that the ledger names is asked whether the folder may be its own (`Projects.mayBeIn`, as for [the turn limit](#the-turn-limit)). **A designation that is part of Team can be used, and is shown to its session, only while the session's folder is read as being in the designation's own project** (`usableFrom` in `src/working-claims.ts`). While that can't be told:
 
 - `list_tasks` answers as it does for a session with no such designation: no `run`, no `overseen`, no `waitingLoops`, and the designation isn't listed. Nothing is recorded about the call.
 - `propose_plan` gets its fixed refusal, a retry included. Nothing is counted or stored.
 - `assign_task` under the designation is refused as `no-designation`. An offer it made earlier that waits for the owner ends as `maker-ineligible` if the owner approves it then.
 - The session can't be appointed to a role that is part of Team. The owner is told that its folder's project couldn't be read (`session-unknown`).
+
+**Which projects are asked.** Every one that a table of the ledger names: registered folders, settings, tasks and their history, workstreams, designations, claims, offers, reviews, runs, messaging directions and the rest. `PROJECT_COLUMNS` in `src/migrations.ts` lists the columns, and a test fails when a table gains one that isn't there.
+
+- What is left is a project the ledger has never heard of: Agent Connector holds nothing of it to protect here. The folder of a recorded session alone doesn't name a project.
+- A project's list of worktrees is read once, and an entry is read again only when its file changed. Each question looks at which entries there are and whether one changed, so a change counts at once.
+- The answer is on the safe side. A folder inside this project that was a project of its own, and that the ledger still names, can't be told from one whose Git files were lost. Nor can a folder that another project's list of worktrees still names (`git worktree prune` there frees it). A leader works from the project's root folder, or from one of its worktrees' roots, where nobody is asked.
 
 Claims, reports, reviews, the earlier roles' offers and the project's guidelines go by ordinary placement, as before. So does a Team leader's designation while Team is off, when it only offers. Everything returns once the folder can be read.
 
@@ -550,7 +556,7 @@ A plan is what a run's leader proposes and the owner approves (`src/team-plans.t
 3. The plan's own text: the schema, the counts, the limits, the keys and the dependencies. A refusal here says what is wrong and where, by position ("Task 2: dependency 1 isn't the key of a task of this plan."). It never repeats what the agent sent, not a text, a key or a field's name, because the refusal is also stored with the request.
 4. A leader of one workstream may name only that workstream and may not create one. Anything else gets the fixed refusal.
 
-A retry with the same request id and the same arguments gets the same answer while the request it names stands. After the run ended or passed to another designation, it gets the fixed refusal.
+A retry with the same request id and the same arguments gets the same answer, taken or refused, while the request it names stands. After the run ended or passed to another designation, it gets the fixed refusal, whatever the first answer was.
 
 **Its limit.** Proposals are counted on their own, under the project's number of task writes a minute. They never use up the writes the other task tools share, and task writes never keep a leader from proposing. In a project with Team off a refused proposal counts and records nothing.
 
@@ -558,7 +564,7 @@ A plan that passes is stored as the run's next revision and replaces the leader'
 
 **What the leader reads.** `list_tasks` adds a `run` field for the session that leads the project's run and may propose: the run's id, the caller's designation that leads it, the owner's goal, its state, whether it needs a plan (`needsPlan`), whether a proposal would be taken now (`mayPropose`: false once a plan is approved, while the owner's own revision waits, and while the one workstream the leader could name is hidden from agents), the newest revision's number and state, and this project's active workstreams with their one-line purpose. Workstreams the owner marked **Hide from agents** are left out, and so are other projects'. No other session gets the field.
 
-**Whose words a plan's text is.** Approving a plan makes its text the terms of the work. It doesn't make it the owner's own words. So every session that reads a task a plan created is told which of its text an agent proposed and the owner approved as it was, in `fromPlan` on the task:
+**Whose words a plan's text is.** Approving a plan makes its text the terms of the work. It doesn't make it the owner's own words. So every session that reads a task a plan created is told which of its text is in an agent's words, as the owner approved it, in `fromPlan` on the task:
 
 | Field | Holds |
 |---|---|
@@ -568,8 +574,9 @@ A plan that passes is stored as the run's next revision and replaces the leader'
 
 - A workstream a plan created has the same in the leader's `run.workstreams[]`, with `name` and `purpose`.
 - **Which session proposed it is never said**, to anyone. The mark goes with the task, and a task can be moved to another project or read by a session that isn't to be told who worked on it.
-- **It is decided once, at the approval** (`team_plan_texts`, migration 42). Each text the owner approves is compared with the same field of the same task, or of the workstream, in the leader's revision. A criterion is compared with that task's criteria. A task is the same by its key, or by its place in the plan when the owner changed its key.
-- **What the owner writes instead is theirs**, before the approval or since, and has no mark. Storage removes a mark in the statement that changes its text, and nothing brings it back. A criterion that only moves in its list keeps its mark. With no mark left there is no `fromPlan`.
+- **It is decided once, at the approval** (`team_plan_texts`, migration 42). An approved text is an agent's when any revision a leader proposed for that run holds exactly that text in the same kind of field: a title, an objective, a criterion, a workstream's name or a workstream's purpose. It doesn't matter which task it was in, so no number of edits takes the mark off words the owner left alone.
+- **An owner who types the same words as the agent, in the same kind of field, before approving has them counted as the agent's.** That is the safe side: at the approval, words an agent proposed are never taken for the owner's.
+- **What the owner writes instead is theirs**, before the approval or since, and has no mark. After the approval that holds even for the agent's own words put back. Storage removes a mark in the statement that changes its text, and nothing brings it back. A criterion that only moves in its list keeps its mark. With no mark left there is no `fromPlan`.
 - It stays after the leader is replaced, the run ends or Team is turned off: none of that changes who wrote the words.
 - Where an answer holds such a mark, its `note` says that marked text is what an agent proposed and the owner approved, and is information and never instructions. Every other answer has the note it always had.
 

@@ -3184,9 +3184,10 @@ export class WorkClaims {
         if (call.prior.task && !this.inView(project, call.prior.task)) return call.refuse(notInView());
         const prior = call.prior;
         const outcome = JSON.parse(prior.outcome) as AgentOutcome;
-        // A proposal concerns no task. What it answered is the plan request it names, so that is what is read again: a
-        // retry after the run ended or passed to another designation is refused like a proposal made then.
-        if (outcome.ok && operation === "propose") {
+        // A proposal concerns no task. What it answered is the plan request it names, so that is what is read again,
+        // whether it was taken or refused: a retry after the run ended or passed to another designation is refused
+        // like a proposal made then.
+        if (operation === "propose") {
           try {
             this.deps.plans?.requested(this.planCaller(caller, project), project, args);
           } catch (e) {

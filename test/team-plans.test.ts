@@ -1561,7 +1561,8 @@ function nestedWorktree(name: string) {
 /**
  * The two ways a nested working tree stops saying whose it is. With its .git file cut off, nothing can be told from the
  * folder. With the file gone, the folder reads as part of the project around it, and only the other project's own list
- * of working trees says otherwise: Agent Connector asks each project the owner registered or decided anything about.
+ * of working trees says otherwise: Agent Connector asks each project its ledger names, whatever names it
+ * (test/known-projects.test.ts has every table).
  */
 const UNTOLD = [
   { how: "its .git file is cut off", untold: (w: ReturnType<typeof nestedWorktree>) => w.breaks(), known: () => {} },
@@ -1574,6 +1575,21 @@ const UNTOLD = [
     how: "its .git file is gone, and the owner registered its project",
     untold: (w: ReturnType<typeof nestedWorktree>) => w.loses(),
     known: (s: ReturnType<typeof setup>, repo: string) => s.projects.register(repo),
+  },
+  {
+    how: "its .git file is gone, and only a task names its project",
+    untold: (w: ReturnType<typeof nestedWorktree>) => w.loses(),
+    known: (s: ReturnType<typeof setup>, repo: string) => s.ws.create([{ id: "theirs", title: "Theirs", objective: "o", acceptance: ["a"], project: repo }]),
+  },
+  {
+    how: "its .git file is gone, and only a workstream names its project",
+    untold: (w: ReturnType<typeof nestedWorktree>) => w.loses(),
+    known: (s: ReturnType<typeof setup>, repo: string) => s.stream(repo, "Theirs"),
+  },
+  {
+    how: "its .git file is gone, and only a messaging direction names its project",
+    untold: (w: ReturnType<typeof nestedWorktree>) => w.loses(),
+    known: (s: ReturnType<typeof setup>, repo: string) => s.projects.allow(s.ids.P2, repo),
   },
 ];
 
@@ -1732,7 +1748,7 @@ test("text a plan's agent wrote says so to every session that reads it, in which
   assert.equal(elsewhere.note, (await marksFor(s, A2)).note);
 });
 
-test("whose a text is is decided at approval, field by field and task by task, and a later change makes it the owner's for good", async () => {
+test("whose a text is is decided at approval, by kind of field and whichever task it is in, and a later change makes it the owner's for good", async () => {
   const s = setup();
   const { run } = await s.started();
   await s.propose(
@@ -1750,11 +1766,11 @@ test("whose a text is is decided at approval, field by field and task by task, a
     tasks: [
       // One criterion rewritten, and one of the owner's own put before the agent's.
       { ...parse, acceptance: ["zero", "one", "two, by Friday", "three"] },
-      // A key renamed: still the agent's task, with an objective of the owner's.
+      // A key renamed, and an objective of the owner's.
       { ...store, key: "keep", objective: "Do it my way." },
-      // Every field the owner's own, each in words the agent used somewhere else: the workstream's name, another
-      // task's title and objective, a criterion of another task.
-      { ...report, title: store.title, objective: parse.objective, acceptance: ["Importer", "one", report.title] },
+      // The agent's title and criterion of other tasks are still the agent's words. What it wrote in another kind of
+      // field isn't: a title, the workstream's name and purpose.
+      { ...report, title: store.title, objective: parse.title, acceptance: ["Importer", "one", "Bring it in."] },
       last,
     ],
   });
@@ -1768,7 +1784,7 @@ test("whose a text is is decided at approval, field by field and task by task, a
   const expected: Record<string, unknown> = {
     parse: marked({ title: true, objective: true, acceptance: [1, 3] }),
     keep: marked({ title: true, acceptance: [0] }),
-    report: undefined,
+    report: marked({ title: true, acceptance: [1] }),
     last: whole,
     Importer: marked({ name: true }),
   };
@@ -1806,6 +1822,52 @@ test("whose a text is is decided at approval, field by field and task by task, a
   s.plans.describeWorkstream(lane, { purpose: "Mine." });
   s.plans.describeWorkstream(lane, { purpose: "Do the rest." });
   assert.deepEqual(await stream(), marked({ name: true }));
+});
+
+test("a text an agent proposed in any revision of the run's plan stays an agent's through every edit the owner makes before approving", async () => {
+  const s = setup();
+  const { run } = await s.started();
+  const lane = (name: string, purpose: string) => ({ create: { name, purpose } });
+  const text = (key: string, says: string) => task(key, { title: `${says} title`, objective: `${says} objective`, acceptance: [`${says} criterion`] });
+  // The leader's first revision, and its second, which leaves out a task and names the workstream otherwise.
+  await s.propose(A1, plan({ workstream: lane("First name", "First purpose"), tasks: [text("a", "A"), text("b", "B"), text("early", "Early")] }));
+  await s.propose(A1, plan({ workstream: lane("Second name", "Second purpose"), tasks: [text("a", "A"), text("b", "B")] }));
+  // It is replaced, and the next leader proposes a third.
+  await s.claims.designate(s.ids.P1, "alpha:a4", TEAM_LEADER);
+  assert.deepEqual(await s.propose(A4, plan({ workstream: lane("Third name", ""), tasks: [text("a", "A"), text("b", "B"), text("c", "C")] })), {
+    ok: true,
+    state: "received",
+  });
+  const edit = (tasks: PlanTask[], workstream = lane("Third name", "")) => {
+    const waiting = s.waiting(run.id);
+    return s.plans.edit(waiting.id, waiting.revision, plan({ workstream, tasks }));
+  };
+  // One edit takes the first task out, one renames the second's key, one moves it and brings back what was left out.
+  edit([text("b", "B"), text("c", "C")]);
+  edit([text("renamed", "B"), text("c", "C")]);
+  const last = edit([text("mine", "Mine"), text("c", "C"), text("back", "Early"), text("renamed", "B")], lane("First name", "Second purpose"));
+  const ids = s.plans.approve(last.id, last.revision).tasks!;
+  const { tasks, streams } = await marksFor(s, A4);
+  const whole = marked({ title: true, objective: true, acceptance: [0] });
+  assert.deepEqual(tasks, { [ids.mine]: undefined, [ids.c]: whole, [ids.back]: whole, [ids.renamed]: whole });
+  assert.deepEqual(streams, { "First name": marked({ name: true, purpose: true }) });
+});
+
+test("a retry of a proposal, taken or refused, gets its stored answer only while the request it names stands", async () => {
+  const s = setup();
+  const { run, leader } = await s.started();
+  const asked = { run: run.id, designation: leader };
+  const [bad, good] = [plan({ tasks: [task("a"), task("a")] }), plan()];
+  const send = (proposal: unknown, id: string) => s.call(A1, "propose_plan", { ...asked, plan: proposal }, id);
+  const refused = await send(bad, "bad");
+  assert.deepEqual([refused.ok, refused.code], [false, "invalid"]);
+  assert.deepEqual(await send(good, "good"), { ok: true, state: "received" });
+  // While it leads the run, a retry is answered as the call was.
+  assert.deepEqual([await send(bad, "bad"), await send(good, "good")], [refused, { ok: true, state: "received" }]);
+  await s.claims.designate(s.ids.P1, "alpha:a4", TEAM_LEADER);
+  // Replaced, it gets the fixed refusal for either, as a new call does.
+  assert.deepEqual(await Promise.all([send(bad, "bad"), send(good, "good"), send(bad, "new")]), [REFUSED, REFUSED, REFUSED]);
+  assert.equal(s.count("SELECT count(*) AS n FROM team_plans"), 1);
 });
 
 test("a refused plan is told where it is wrong and never what it said, and the stored outcome holds none of it", async () => {
