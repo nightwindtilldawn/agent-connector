@@ -234,6 +234,37 @@ for (const reason of WAKE_REASONS) {
       await s.close();
     }
   });
+
+  test(`${reason}: not sent when it stops standing while the delivery is proved, and its turn comes back`, async () => {
+    const s = await engine();
+    try {
+      const c = await before(s);
+      await s.quiet();
+      const from = s.dispatched.length;
+      await happens(s, c);
+      /** The wake-up that is on its way with it, between the reservation of its turn and the handoff. */
+      const going = () => s.teamWakes.list().find((w) => w.state === "sending" && w.causes.some((x) => x.reason === reason));
+      let stopped: string | undefined;
+      s.during.proof = async () => {
+        if (stopped !== undefined || !going()) return;
+        stopped = going()!.id;
+        await undone(s, c);
+        await s.workClaims.teamSettled();
+      };
+      await s.tick();
+      if (stopped === undefined) {
+        for (const { to: other } of s.dispatched.slice(from)) await s.read(other);
+        await s.tick();
+      }
+      assert.ok(stopped, "it was on its way");
+      const { state, messageId } = s.teamWakes.wake(stopped)!;
+      assert.deepEqual([state, s.messenger.journal.get(messageId!)!.state], ["refused", "failed"]);
+      assert.deepEqual({ ...s.db.prepare("SELECT state FROM team_turns WHERE message = ?").get(messageId) }, { state: "returned" });
+      assert.equal(s.dispatched.filter((d) => d.text.includes(wakeText(stopped!))).length, 0);
+    } finally {
+      await s.close();
+    }
+  });
 }
 
 test("the engine decides every reason, and whether a read showed it", async () => {

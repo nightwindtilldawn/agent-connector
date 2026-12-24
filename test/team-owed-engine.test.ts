@@ -92,7 +92,7 @@ const accepted = async (s: Setup, run: string, turns: Record<string, Turn>) => {
   for (const t of s.workClaims.runTasks(run)) {
     if (!t.needsOwner.length) continue;
     assert.deepEqual([t.needsOwner, t.reviews.at(-1)?.verdict], [["unassessed"], "approved"]);
-    s.workClaims.clearMark(t.task, t.mark);
+    s.workClaims.clearMark(t.task, t.mark, "unassessed");
   }
   await s.play(turns);
 };
@@ -328,7 +328,7 @@ test("a proposal sent back is unfinished work of its worker, under that reason",
     assert.deepEqual(listed(s, run), [["one", "stalled", "changes-requested"]]);
   }));
 
-test("a claim reported blocked is the leader's to hear of, and its worker isn't asked to go on", () =>
+test("a claim reported blocked is the leader's to hear of, its worker isn't asked to go on, and the owner is shown what the leader leaves", () =>
   within({}, async (s) => {
     const { run } = await s.planned([task("one")]);
     const roles = rolesOf(s);
@@ -341,7 +341,7 @@ test("a claim reported blocked is the leader's to hear of, and its worker isn't 
       },
     });
     assert.equal(turnsOf(ran, WORKER), 1);
-    assert.deepEqual([s.causes("work-open"), s.causes("task-stalled"), listed(s, run)], [[], [], [["one", null, null]]]);
+    assert.deepEqual([s.causes("work-open"), s.causes("task-stalled"), listed(s, run)], [[], [], [["one", "worker-blocked", "unanswered"]]]);
   }));
 
 for (const what of ["the run", "everything"] as const)
@@ -379,7 +379,7 @@ test("nothing is raised for a task whose next step is the owner's or that isn't 
     assert.deepEqual(await s.play({}), []);
     assert.deepEqual([s.causes("work-open"), s.causes("task-stalled")], [[], []]);
     // The owner clears the mark: the claim is work the session still owes.
-    s.workClaims.clearMark(ids.one, s.workClaims.runTasks(run)[0]!.mark);
+    s.workClaims.clearMark(ids.one, s.workClaims.runTasks(run)[0]!.mark, "disagreement");
     await s.timers();
     assert.deepEqual(
       s.causes("work-open").map((c) => [c.task, c.recipient]),

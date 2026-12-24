@@ -11,40 +11,86 @@
 // whoever changed it: nobody can tell afterwards, and the owner decides. With no look from before the turn there is
 // nothing to compare with, and the turn is never said to have changed nothing.
 //
-// The looks are kept in memory: after a restart a folder has none until the next. The ledger holds what each
-// comparison found (team_turn_checks), and only the files that need the owner. No file's content is read or stored
-// here, and no hash of one. With Team off in a folder's project nothing is looked at and nothing is stored.
+// And a turn is not all there is. A turn whose log tells no time has no record; a script goes on after its turn; a
+// person edits a file. So the looks at a folder are a chain, and each is compared with the one before it (follow).
+// While a task is offered or held, every sensitive change and every deletion in a folder of its sessions goes to the
+// owner, whoever made it, unless it was made in a turn that is assessed for the task itself, or for another task of
+// the run. What isn't sensitive asks nothing, as in a turn. The folder is looked at right before an offer too, so
+// that what was changed before isn't taken for the task's, and in the step that decides a completion.
+//
+// The last look at each folder is in the ledger, so a restart loses neither the chain nor what the next turn is
+// compared with. An earlier engine's look is before a turn only where the logs show it, not a clock: with the look
+// goes the length of each log of the folder's sessions, and where the engine had read past that, all that the next
+// engine reads there was written after the look. Where that can't be shown the turn has nothing before it. The ledger
+// also holds what each comparison found (team_turn_checks, team_task_strays), and only the files that need the owner.
+// No file's content is stored here, and no hash of one: a watched file the snapshots leave out is a size and a time.
+// With Team off in a folder's project nothing is looked at and nothing is stored.
+import { existsSync, statSync } from "node:fs";
 import { lstat, readdir } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve, sep } from "node:path";
 import type { TeamFinding } from "./api-types.ts";
 import type { Db } from "./db.ts";
 import type { TurnEvent } from "./engine.ts";
+import { isArchive } from "./files.ts";
 import { sensitiveConcern } from "./team-sensitive.ts";
+import type { FoldersLooked, TeamFolders } from "./team-work.ts";
 import type { MarkTaken, TurnMeasurer } from "./turn-records.ts";
-import { SKIPPED_FOLDERS, type WorkspaceSnapshots } from "./workspace-snapshots.ts";
+import { SKIPPED_FOLDERS, untrackable, type WorkspaceSnapshots } from "./workspace-snapshots.ts";
 
 type File = TeamFinding["files"][number];
+/**
+ * `early`: from between the look before the turn and its start, so it isn't shown to be the turn's. `soon`: from right
+ * before the turn, with no other in the folder: around that turn. `anyone`: somebody else may have been at work there.
+ */
+type Checked = File & { early?: "soon" | "anyone" };
 
 /** One finished look at a folder. `left`: the watched files its snapshot may have left out, each with its size and time. */
 interface Look {
+  /** Its place among this engine's looks, and how many had been begun when it was finished. Both 0 for an earlier engine's. */
+  n: number;
+  end: number;
   tree: string;
   left: ReadonlyMap<string, string>;
   finished: number;
+  /** An earlier engine's look: the logs of which all that this engine reads was written after it. */
+  readTo?: ReadonlySet<string>;
 }
 
 interface Open {
   session: string;
   folder: string;
+  key: string;
+  record: number;
+  /** How many looks had been begun when the turn was noticed: every later one was begun while it went on. */
+  noticed: number;
+  /** A look begun after it ended: what changes after that one isn't this turn's. */
+  over: boolean;
   /** The looks it is compared from: the one before it, and the one at its start. */
   from: Look[];
   /** The look at the turn's start and what differs from the one before the turn. Null: there was none before it. */
-  start: Promise<{ look: Look; files: File[] } | null> | null;
+  start: Promise<{ look: Look; files: Checked[] } | null> | null;
+}
+
+/** A claim or an offer of a run's task whose session worked in a folder, until the folder was looked at after it ended. */
+interface HoldIn {
+  hold: string;
+  folder: string;
+  /** The folder whose looks show it, by key and as the ledger names it. */
+  key: string;
+  seenAt: string;
+  task: string;
+  run: string;
+  ended: number;
 }
 
 export interface TeamBaselinesOptions {
   snapshots: WorkspaceSnapshots;
-  /** Whether Team is on in the project this folder belongs to. */
-  teamOn: (folder: string) => boolean;
+  /** The project a folder is in now: null for none, undefined when that can't be told, also because another may have a say (Projects.onlyProject). */
+  projectNow: (folder: string) => string | null | undefined;
+  /** Whether Team is on in a project now, or in any at all with none named: the settings as the ledger has them. */
+  teamOn: (project?: string) => boolean;
+  /** The folder a session works in now, where it is known. */
+  folderOf?: (session: string) => string | null | undefined;
   /** A turn's check ended: what waited for it can go on. */
   onChange?: () => void;
   now?: () => number;
@@ -70,12 +116,26 @@ export const HANDOFF_WAIT_MS = 5_000;
 
 /** Looks kept for each folder: a turn is often noticed after a later one was finished, and needs the one before it. */
 const LOOKS_KEPT = 8;
+/** Folders whose last look is in the ledger, those looked at last. One that isn't is a folder nobody knows the state of. */
+const FOLDERS_KEPT = 100;
+/** Sessions of a folder whose logs' lengths go with a look at it, those that wrote last. Looked for among 40 times as many. */
+const LOGS_KEPT = 50;
+/** A turn that began this soon after a look, with no other in the folder, is the one the changes in between are said to be around. */
+const SOON_MS = 10_000;
 /** Files named for one turn. One is enough to need the owner. */
 const FILES_KEPT = 50;
 /** The clock is kept right in small steps all the time. One back by more than this is a clock that was set back. */
 const SET_BACK_MS = 50;
 
 const folderKey = (folder: string) => resolve(folder).toLowerCase();
+/** Whether a path is a folder or in it. Both by key. */
+const inside = (path: string, folder: string) => path === folder || path.startsWith(folder.endsWith(sep) ? folder : folder + sep);
+/** Whether looks at `outer` show what is in `folder`: it is in there, and in no repository of its own, which a snapshot passes by. */
+function shownIn(folder: string, outer: string): boolean {
+  if (!inside(folder, outer)) return false;
+  for (let at = folder; at.length > outer.length; at = dirname(at)) if (existsSync(join(at, ".git"))) return false;
+  return true;
+}
 
 const skipped = new Set([".git", ...SKIPPED_FOLDERS.filter((f) => f.indexOf("/") === f.length - 1).map((f) => f.slice(0, -1))]);
 const skippedPaths = SKIPPED_FOLDERS.filter((f) => f.indexOf("/") !== f.length - 1).map((f) => f.slice(0, -1));
@@ -117,7 +177,7 @@ export async function watchedFiles(root: string, limits: ScanLimits = SCAN_LIMIT
   return found;
 }
 
-export class TeamBaselines implements TurnMeasurer {
+export class TeamBaselines implements TurnMeasurer, TeamFolders {
   private readonly db: Db;
   private readonly deps: TeamBaselinesOptions;
   private readonly now: () => number;
@@ -128,8 +188,16 @@ export class TeamBaselines implements TurnMeasurer {
   private read: { at: number; steady: number };
   /** The clock was set back from here: a time up to this one may be from before that or from after it. */
   private unclear = Number.NEGATIVE_INFINITY;
-  /** Per folder, oldest first. */
+  /** Per folder, oldest first: the last one by the engine before this one, and this one's. */
   private readonly looks = new Map<string, Look[]>();
+  /** Per folder: the project it was in when that could last be read. Null: in none. */
+  private readonly places = new Map<string, string | null>();
+  /** Looks begun so far. */
+  private begun = 0;
+  /** Per folder: how many had been begun when a turn there last ended. */
+  private readonly lastEnded = new Map<string, number>();
+  /** Per folder: one look at a time, so each is of a later state than the one before it. `next` hasn't begun yet. */
+  private readonly lines = new Map<string, { tail: Promise<unknown>; next: Promise<Look> | null }>();
   /** Trees of looks still being taken. */
   private readonly taking = new Map<object, { key: string; tree: string }>();
   /** Turns that haven't ended, by their record. */
@@ -146,6 +214,34 @@ export class TeamBaselines implements TurnMeasurer {
     this.steady = deps.steady ?? (() => performance.now());
     this.since = this.now();
     this.read = { at: this.since, steady: this.steady() };
+    this.takeUp();
+  }
+
+  /**
+   * The looks the engine before this one left, taken up before this one reads any log: how far each log had been read
+   * is what the order rests on (Look.readTo). Their states stay in the snapshot store from here on.
+   */
+  private takeUp() {
+    try {
+      const rows = this.db.prepare("SELECT folder, tree, left_out, logs, at FROM team_folder_looks").all() as Array<{
+        folder: string;
+        tree: string;
+        left_out: string;
+        logs: string;
+        at: number;
+      }>;
+      const read = this.db.prepare("SELECT offset FROM files WHERE path = ?");
+      for (const row of rows) {
+        const lengths = Object.entries(JSON.parse(row.logs) as Record<string, number>);
+        const past = lengths.filter(([path, length]) => Number((read.get(path) as { offset: number } | undefined)?.offset ?? -1) >= length);
+        const left = new Map(Object.entries(JSON.parse(row.left_out) as Record<string, string>));
+        const look = { n: 0, end: 0, tree: row.tree, left, finished: Number(row.at), readTo: new Set(past.map(([path]) => path)) };
+        this.looks.set(row.folder, [look]);
+        this.deps.snapshots.keep(row.folder, [row.tree]);
+      }
+    } catch (error) {
+      this.say("", "couldn't take up the last looks", error);
+    }
   }
 
   /**
@@ -158,7 +254,7 @@ export class TeamBaselines implements TurnMeasurer {
   async baselineFor(session: string, folder: string): Promise<boolean> {
     let late: NodeJS.Timeout | undefined;
     try {
-      if (!this.deps.teamOn(folder)) return false;
+      if (!this.teamOn(folder)) return false;
       const look = this.look(folder);
       // Left to itself if it takes too long: finished only then, it is later than the turn and serves the next one.
       look.catch(() => {});
@@ -176,21 +272,95 @@ export class TeamBaselines implements TurnMeasurer {
   }
 
   /**
+   * Whether Team is on in a folder's project now. Where the folder can't be placed at this moment, it is in the project
+   * it was in before: the setting is still the one that project has now. Undefined for a folder never placed.
+   */
+  private teamIn(folder: string): boolean | undefined {
+    // With Team off everywhere, no folder is even placed.
+    if (!this.deps.teamOn()) return false;
+    const now = this.deps.projectNow(folder);
+    const key = folderKey(folder);
+    if (now !== undefined) this.places.set(key, now);
+    const project = this.places.get(key);
+    return project === undefined ? undefined : project !== null && this.deps.teamOn(project);
+  }
+
+  private teamOn(folder: string): boolean {
+    return this.teamIn(folder) === true;
+  }
+
+  /**
+   * Everything written here about a folder, in one transaction that reads first whether Team is on there: it can be
+   * turned off while the folder is looked at. False, and nothing is written, where it isn't on.
+   */
+  private write(folder: string, what: () => void): boolean {
+    this.db.exec("SAVEPOINT team_look");
+    try {
+      const on = this.teamOn(folder);
+      if (on) what();
+      this.db.exec("RELEASE team_look");
+      return on;
+    } catch (error) {
+      this.db.exec("ROLLBACK TO team_look; RELEASE team_look");
+      throw error;
+    }
+  }
+
+  /**
    * What a message to a session waits for right before it is handed over: a look at its folder. Undefined, at once and
    * with nothing to wait for, where Team is off or the folder isn't known.
    */
-  beforeHandoff(session: string, folder: string | null | undefined): Promise<unknown> | undefined {
+  beforeHandoff(session: string): Promise<unknown> | undefined {
     try {
-      return folder && this.deps.teamOn(folder) ? this.baselineFor(session, folder) : undefined;
+      const folder = this.deps.folderOf?.(session);
+      return folder && this.teamOn(folder) ? this.baselineFor(session, folder) : undefined;
     } catch {
       return undefined;
     }
+  }
+
+  // ---- what a completion and an offer ask of the folders (TeamFolders) ----
+
+  /** Looks now at every folder the sessions of a task worked in, for the step that decides whether it is completed. */
+  async lookAt(task: string): Promise<FoldersLooked> {
+    const holds = this.holds(task);
+    const came = new Map<string, "seen" | "never" | "failed">();
+    await Promise.all(
+      [...new Map(holds.map((h) => [h.key, h.seenAt]))].map(async ([key, folder]) => {
+        try {
+          if (this.deps.projectNow(folder) === undefined) throw new Error("which project it is in couldn't be read");
+          const never = !this.teamOn(folder) || untrackable(folder) !== undefined;
+          if (!never) await this.look(folder);
+          came.set(key, never ? "never" : "seen");
+        } catch (error) {
+          came.set(key, "failed");
+          this.say("", "couldn't look at a folder before a decision", error);
+        }
+      }),
+    );
+    // By the names the ledger has for them, which can be the same for two claims and be shown by different looks.
+    const all = (what: "seen" | "never", some: boolean) => {
+      const is = (folder: string) => {
+        const each = holds.filter((h) => h.folder === folder).map((h) => came.get(h.key) === what);
+        return some ? each.some(Boolean) : each.every(Boolean);
+      };
+      return new Set(holds.map((h) => h.folder).filter(is));
+    };
+    return { seen: all("seen", false), never: all("never", true) };
+  }
+
+  /** Looks at the folders of sessions a task may be offered to next: what changed there before that isn't about the task. */
+  async beforeOffer(sessions: readonly string[]): Promise<void> {
+    await Promise.all(sessions.map(async (session) => this.beforeHandoff(session)));
   }
 
   // ---- the turns, as src/turn-records.ts tells them (TurnMeasurer) ----
 
   onTurn(e: TurnEvent, taken?: MarkTaken) {
     const session = `${e.agent}:${e.sessionId}`;
+    const begins = taken?.moves?.some((m) => m.endedAt === null);
+    // A mark the records couldn't decide, or a start that only ended the turn before it: a turn with no record.
+    if (!taken?.moves || (e.phase === "start" && taken.moves.length && !begins)) this.untold(session);
     for (const move of taken?.moves ?? []) {
       if (move.record === undefined) continue; // no record yet, so no check of it either: it will be unassessed
       if (move.endedAt !== null) this.finish(move.record);
@@ -216,8 +386,7 @@ export class TeamBaselines implements TurnMeasurer {
       const left = this.db
         .prepare(
           `SELECT k.turn FROM team_turn_checks k WHERE k.state = 'under-way' AND EXISTS (
-             SELECT 1 FROM team_hold_turns v JOIN team_run_tasks rt ON rt.task = v.task JOIN team_runs r ON r.id = rt.run AND r.state <> 'ended'
-             WHERE v.turn = k.turn)`,
+             SELECT 1 FROM team_hold_turns v JOIN team_ruled_tasks rt ON rt.task = v.task WHERE v.turn = k.turn)`,
         )
         .all() as Array<{ turn: number }>;
       const lost = left.map((k) => Number(k.turn)).filter((turn) => !this.open.has(turn) && !this.checking.has(turn));
@@ -237,23 +406,56 @@ export class TeamBaselines implements TurnMeasurer {
 
   // ---- one turn ----
 
+  /** A session's log told of a turn that has no record: noted for each task it is offered or holds. */
+  private untold(session: string) {
+    try {
+      this.db
+        .prepare(
+          `INSERT INTO team_task_strays(task, kind, session, at) SELECT DISTINCT h.task, 'mark', h.session, ? FROM team_holds h
+             JOIN team_ruled_tasks rt ON rt.task = h.task WHERE h.session = ? AND h.ended IS NULL`,
+        )
+        .run(this.now(), session);
+    } catch (error) {
+      this.say(session, "couldn't note a turn that has no record", error);
+    }
+  }
+
+  /** The folder a turn runs in is one its session worked in for every task the turn is about, wherever the ledger puts it. */
+  private worksIn(record: number, folder: string) {
+    this.db
+      .prepare(
+        `INSERT OR IGNORE INTO team_hold_folders(hold, folder) SELECT v.hold, ? FROM team_hold_turns v
+           JOIN team_ruled_tasks rt ON rt.task = v.task WHERE v.turn = ?`,
+      )
+      .run(folder, record);
+  }
+
   private begin(session: string, record: number, startedAt: number, cwd: string | null | undefined) {
     if (this.open.has(record) || startedAt < this.since) return;
     try {
       const folder =
         cwd === undefined ? (this.db.prepare("SELECT cwd FROM sessions WHERE key = ?").get(session) as { cwd: string | null } | undefined)?.cwd : cwd;
-      if (!folder || !this.deps.teamOn(folder)) return;
-      const before = this.before(folder, startedAt);
+      if (!folder || !this.teamOn(folder)) return;
+      const before = this.before(session, folder, startedAt);
       // With nothing to compare it with, no row says so. Its end is still looked at: that is the next turn's baseline.
-      const turn: Open = { session, folder, from: before ? [before] : [], start: null };
+      const key = folderKey(folder);
+      const alone = ![...this.open.values(), ...this.closing].some((t) => inside(t.key, key) || inside(key, t.key));
+      const on = this.write(folder, () => {
+        this.worksIn(record, folder);
+        if (!before) return;
+        this.db.prepare("DELETE FROM team_turn_checks WHERE turn NOT IN (SELECT id FROM turn_records)").run();
+        this.db.prepare("INSERT INTO team_turn_checks(turn, state) VALUES (?, 'under-way') ON CONFLICT DO NOTHING").run(record);
+      });
+      if (!on) return;
+      const turn: Open = { session, folder, key, record, noticed: this.begun, over: false, from: before ? [before] : [], start: null };
       this.open.set(record, turn);
       if (!before) return;
-      this.db.prepare("DELETE FROM team_turn_checks WHERE turn NOT IN (SELECT id FROM turn_records)").run();
-      this.db.prepare("INSERT INTO team_turn_checks(turn, state) VALUES (?, 'under-way') ON CONFLICT DO NOTHING").run(record);
       turn.start = this.look(folder)
         .then(async (look) => {
           turn.from.push(look);
-          return { look, files: await this.between(folder, before, look) };
+          const files = await this.between(folder, before, look);
+          const early = alone && startedAt - before.finished <= SOON_MS ? ("soon" as const) : ("anyone" as const);
+          return { look, files: files.map((f) => ({ ...f, early })) };
         })
         .catch((error) => {
           this.say(session, "couldn't look at the folder at a turn's start", error);
@@ -269,18 +471,18 @@ export class TeamBaselines implements TurnMeasurer {
     if (!turn) return;
     this.open.delete(record);
     this.closing.add(turn);
+    this.lastEnded.set(turn.key, this.begun);
     const check = async () => {
       const start = await turn.start;
-      let files: File[] | null = null;
+      let files: Checked[] | null = null;
       try {
-        if (!this.deps.teamOn(turn.folder)) return;
+        if (!this.write(turn.folder, () => this.worksIn(record, turn.folder))) return;
         const end = await this.look(turn.folder);
         if (start) files = [...start.files, ...(await this.between(turn.folder, start.look, end))];
       } catch (error) {
         this.say(turn.session, "couldn't look at the folder at a turn's end", error);
       }
-      if (turn.start === null || !this.deps.teamOn(turn.folder)) return;
-      this.store(record, files);
+      if (turn.start !== null) this.write(turn.folder, () => this.store(record, files));
     };
     this.checking.set(
       record,
@@ -295,7 +497,7 @@ export class TeamBaselines implements TurnMeasurer {
   }
 
   /** What a turn's check came to, once. Null: it couldn't be made. */
-  private store(record: number, files: File[] | null) {
+  private store(record: number, files: Checked[] | null) {
     const once = files && [...new Map(files.map((f) => [`${f.path}\0${f.status}`, f])).values()].slice(0, FILES_KEPT);
     this.db
       .prepare("UPDATE team_turn_checks SET state = ?, files = ? WHERE turn = ? AND state = 'under-way'")
@@ -317,14 +519,60 @@ export class TeamBaselines implements TurnMeasurer {
    * The latest look at a folder that was finished before a turn's start mark. None when the clock was set back and the
    * mark's time could be from either side of that: a look made after the turn began could then seem earlier than it.
    */
-  private before(folder: string, startedAt: number): Look | undefined {
+  private before(session: string, folder: string, startedAt: number): Look | undefined {
     if (startedAt > this.clock() || startedAt <= this.unclear) return undefined;
-    return this.looks.get(folderKey(folder))?.findLast((l) => l.finished < startedAt);
+    const log = (this.db.prepare("SELECT file FROM sessions WHERE key = ?").get(session) as { file: string | null } | undefined)?.file;
+    // The engine before this one read the clock for itself: of its look, the session's own log has to show the order.
+    const known = (l: Look) => !l.readTo || (!!log && l.readTo.has(log));
+    return this.looks.get(folderKey(folder))?.findLast((l) => l.finished < startedAt && known(l));
   }
 
-  /** Looks at a folder now. It fails rather than leave anything out unsaid. */
-  private async look(folder: string): Promise<Look> {
+  /** How long each log of a folder's sessions is now. One that can't be told is left out. */
+  private logsOf(key: string): Record<string, number> {
+    const rows = this.db
+      .prepare("SELECT cwd, file FROM sessions WHERE cwd IS NOT NULL AND file IS NOT NULL ORDER BY updated_at DESC LIMIT ?")
+      .all(LOGS_KEPT * 40) as Array<{ cwd: string; file: string }>;
+    const logs: Record<string, number> = {};
+    let n = 0;
+    for (const { cwd, file } of rows) {
+      if (folderKey(cwd) !== key) continue;
+      try {
+        // A compressed log is read as its text, so its size says nothing of how far that goes.
+        if (!isArchive(file)) logs[file] = statSync(file).size;
+      } catch {
+        // Gone, or not to be read just now.
+      }
+      if (++n === LOGS_KEPT) break;
+    }
+    return logs;
+  }
+
+  /**
+   * Looks at a folder, from now or later but never from before: one look at a time, and whoever asks while one is
+   * under way shares the one after it. It fails rather than leave anything out unsaid.
+   */
+  private look(folder: string): Promise<Look> {
     const key = folderKey(folder);
+    const line = this.lines.get(key) ?? { tail: Promise.resolve(), next: null };
+    this.lines.set(key, line);
+    if (line.next) return line.next;
+    const mine = line.tail.then(() => {
+      line.next = null;
+      return this.take(folder, key);
+    });
+    line.next = mine;
+    line.tail = mine.then(
+      () => {},
+      () => {},
+    );
+    return mine;
+  }
+
+  private async take(folder: string, key: string): Promise<Look> {
+    const n = ++this.begun;
+    // What had ended by now changed nothing after this look.
+    const ended = this.holds().filter((h) => h.key === key && h.ended);
+    const finished = [...this.closing].filter((t) => t.key === key);
     const tree = await this.deps.snapshots.snapshot(folder, { whole: true });
     // Held from here on: the store may be tidied while the rest of the folder is looked through.
     const taking = {};
@@ -333,7 +581,11 @@ export class TeamBaselines implements TurnMeasurer {
       this.keep(folder);
       const left = await watchedFiles(folder, this.deps.limits);
       if (!left) throw new Error("the folder couldn't be looked through for the files its snapshots leave out");
-      const look = { tree, left, finished: this.clock() };
+      // The logs after the clock: what is beyond these lengths was written after both.
+      const look = { n, end: this.begun, tree, left, finished: this.clock() };
+      const logs = this.logsOf(key);
+      await this.follow(folder, key, look, ended, logs);
+      for (const turn of finished) turn.over = true;
       this.looks.set(key, [...(this.looks.get(key) ?? []), look].slice(-LOOKS_KEPT));
       return look;
     } finally {
@@ -342,13 +594,94 @@ export class TeamBaselines implements TurnMeasurer {
     }
   }
 
+  /**
+   * The folders of runs' tasks that weren't looked at since the claim or the offer ended (also when the task's
+   * completion was the run's end, team_watched_tasks), each with the folder whose
+   * looks show it: itself, or the outermost one of the same claim or offer it is inside. An agent changes folders
+   * within its project as it works, and nobody has looked at the inner one alone.
+   */
+  private holds(task: string | null = null): HoldIn[] {
+    const rows = this.db
+      .prepare(
+        `SELECT f.hold, f.folder, f.closed, h.task, rt.run, h.ended IS NOT NULL AS ended FROM team_hold_folders f JOIN team_holds h ON h.hold = f.hold
+           JOIN team_watched_tasks rt ON rt.task = h.task
+          WHERE f.hold IN (SELECT hold FROM team_hold_folders WHERE closed = 0) AND (?1 IS NULL OR h.task = ?1)`,
+      )
+      .all(task) as unknown as Array<Omit<HoldIn, "key" | "seenAt"> & { closed: number }>;
+    const names = new Map<string, string[]>();
+    for (const r of [...rows].sort((x, y) => folderKey(x.folder).length - folderKey(y.folder).length))
+      names.set(r.hold, [...(names.get(r.hold) ?? []), r.folder]);
+    return rows.flatMap((r) => {
+      const seenAt = names.get(r.hold)?.find((outer) => shownIn(folderKey(r.folder), folderKey(outer))) ?? r.folder;
+      return r.closed ? [] : [{ ...r, key: folderKey(seenAt), seenAt }];
+    });
+  }
+
+  /**
+   * What changed in a folder since the last look at it, for each task that was offered or held there meanwhile: noted,
+   * unless a turn accounts for it. That is a turn assessed for the task itself, compared from no later than the last
+   * look; or one that went on all the while and is assessed for another task of the run. A turn accounts for what is
+   * in its own folder. With no look before this one nobody can tell what changed, and that is noted too. This look
+   * then takes the last one's place, in one write with the notes.
+   */
+  private async follow(folder: string, key: string, look: Look, ended: readonly HoldIn[], logs: Record<string, number>) {
+    const last = this.looks.get(key)?.at(-1);
+    const around = [...this.open.values(), ...this.closing].filter((t) => !t.over && (inside(t.key, key) || inside(key, t.key)));
+    const throughout = around.filter((t) => last !== undefined && t.noticed < last.n);
+    // Its own check begins no later than the last look and goes on at least to this one.
+    const compared = (t: Open) => {
+      const from = t.from.at(0);
+      if (!from) return false;
+      return last !== undefined && (from === last || from.end < last.n) && (t.key === key || this.open.has(t.record));
+    };
+    const its = this.db.prepare("SELECT 1 FROM team_hold_turns WHERE turn = ? AND task = ?");
+    const anothers = this.db.prepare(
+      "SELECT 1 FROM team_hold_turns v JOIN team_run_tasks rt ON rt.task = v.task WHERE v.turn = ? AND v.task <> ? AND rt.run = ? LIMIT 1",
+    );
+    const left = [...new Map(this.holds().flatMap((h) => (h.key === key ? [[h.task, h.run] as const] : [])))].flatMap(([task, run]) => {
+      const own = around.filter((t) => its.get(t.record, task) !== undefined);
+      // No look before this one, and none before its own turn: that turn's finding says so already.
+      if (!last && own.some((t) => !t.from.length)) return [];
+      const covered = [...own, ...throughout.filter((t) => anothers.get(t.record, task, run) !== undefined)].filter(compared).map((t) => t.key);
+      return covered.some((k) => inside(key, k)) ? [] : [{ task, covered }];
+    });
+    let files: File[] | null = [];
+    if (left.length)
+      files = last
+        ? await this.between(folder, last, look).catch((error) => {
+            this.say("", "couldn't compare two looks at a folder", error);
+            return null;
+          })
+        : null;
+    // Whose it was can be said only of a turn that went on all the while, with no other beside it.
+    const beside = [...this.lastEnded].some(([k, n]) => k !== key && n >= (last?.n ?? 0) && (inside(k, key) || inside(key, k)));
+    const whose = files && around.length === 1 && throughout.length === 1 && !beside ? around[0].session : null;
+    const on = this.write(folder, () => {
+      for (const { task, covered } of left) {
+        const strayed = files?.filter((f) => !covered.some((k) => inside(folderKey(join(key, f.path)), k))) ?? null;
+        if (strayed?.length === 0) continue;
+        this.db
+          .prepare("INSERT INTO team_task_strays(task, kind, session, files, at) VALUES (?, 'folder', ?, ?, ?)")
+          .run(task, whose, strayed && JSON.stringify(strayed.slice(0, FILES_KEPT)), look.finished);
+      }
+      for (const h of ended) this.db.prepare("UPDATE team_hold_folders SET closed = 1 WHERE hold = ? AND folder = ?").run(h.hold, h.folder);
+      this.db
+        .prepare(
+          `INSERT INTO team_folder_looks(folder, tree, left_out, logs, at) VALUES (?, ?, ?, ?, ?)
+           ON CONFLICT(folder) DO UPDATE SET tree = excluded.tree, left_out = excluded.left_out, logs = excluded.logs, at = excluded.at`,
+        )
+        .run(key, look.tree, JSON.stringify(Object.fromEntries(look.left)), JSON.stringify(logs), look.finished);
+      this.db
+        .prepare("DELETE FROM team_folder_looks WHERE folder NOT IN (SELECT folder FROM team_folder_looks ORDER BY at DESC, folder = ? DESC LIMIT ?)")
+        .run(key, FOLDERS_KEPT);
+    });
+    if (!on) throw new Error("Team isn't on there any more");
+  }
+
   /** Has the store hold every state of a folder that something may still be compared with. */
   private keep(folder: string) {
     const key = folderKey(folder);
-    const looks = [
-      ...(this.looks.get(key) ?? []),
-      ...[...this.open.values(), ...this.closing].filter((t) => folderKey(t.folder) === key).flatMap((t) => t.from),
-    ];
+    const looks = [...(this.looks.get(key) ?? []), ...[...this.open.values(), ...this.closing].filter((t) => t.key === key).flatMap((t) => t.from)];
     const taking = [...this.taking.values()].filter((t) => t.key === key).map((t) => t.tree);
     this.deps.snapshots.keep(folder, [...looks.map((l) => l.tree), ...taking]);
   }

@@ -16,7 +16,7 @@ import { ledgerOwners } from "../src/session-hierarchy.ts";
 import { roleTemplates } from "../src/working-roles.ts";
 
 export const TEAM_LEADER = roleTemplates().find((r) => r.actions.includes("propose"))!.id;
-const REVIEWS = roleTemplates().find((r) => r.actions.includes("review"))!.id;
+export const REVIEWS = roleTemplates().find((r) => r.actions.includes("review"))!.id;
 export const [LEAD, WORKER, WORKER2, REVIEWER, REVIEWER2, OTHER] = ["lead", "worker", "worker2", "reviewer", "reviewer2", "other"].map((id) => `test:${id}`);
 export const SESSIONS = [LEAD, WORKER, WORKER2, REVIEWER, REVIEWER2, OTHER];
 const idOf = (session: string) => session.slice("test:".length);
@@ -61,7 +61,7 @@ export async function engine(opts: EngineOptions = {}) {
     discover: () => (existsSync(logs) ? readdirSync(logs).map((f) => join(logs, f)) : []),
     parseLine(value: any, line, sink: Sink) {
       if (value.phase) sink.turn?.({ sessionId: value.session, phase: value.phase, at: value.at });
-      else sink.session({ sessionId: value.session, file: line.path, cwd: folder, at: value.at, parent: "none" });
+      else sink.session({ sessionId: value.session, file: line.path, cwd: value.cwd ?? folder, at: value.at, parent: "none" });
     },
     items: () => [],
   };
@@ -72,6 +72,10 @@ export async function engine(opts: EngineOptions = {}) {
   const inTurn = new Set<string>();
   /** Sessions whose process ended. */
   const closed = new Set<string>();
+  /** The folder each session's client has it in, where that isn't the project's. */
+  const folders = new Map<string, string>();
+  /** What a test does while a delivery is proved, before the last look, and what it sees at the handoff itself. */
+  const during: { proof?: () => unknown; handoff?: (session: string) => void } = {};
   const compose = () => {
     const parts = composeEngine({
       ledger: join(dataDir, "ledger.db"),
@@ -80,17 +84,23 @@ export async function engine(opts: EngineOptions = {}) {
       freeMemoryMb: opts.freeMemoryMb ?? (() => 100_000),
       integrations: (db) => {
         const all = new Integrations({ billing: new Billing(db), ownerOf: ledgerOwners(db, [agent]) });
-        const info = (id: string) => ({ agent: "test", sessionId: id, title: id, workspace: folder });
+        const at = (id: string) => folders.get(`test:${id}`) ?? folder;
+        const info = (id: string) => ({ agent: "test", sessionId: id, title: id, workspace: at(id) });
         all.register({
           id: "test",
           name: "Test",
           tools: ["list_tasks", "claim_task", "report_progress", "release_task", "review_task", "propose_plan"],
           // The calls below go to the tools themselves. The dispatcher lets an agent call only if it can be identified.
           identity: { resolve: async () => ({ ok: false, reason: "Not asked here." }), stillMatches: () => false, grantContextKey: () => "none" },
-          billing: { verify: () => ({ source: "subscription", paidFallback: false }) },
+          billing: {
+            verify: async () => {
+              await during.proof?.();
+              return { source: "subscription", paidFallback: false };
+            },
+          },
           sessions: {
             eligibility: async (id: string) => ({ ok: true as const, session: info(id) }),
-            folderNow: () => folder,
+            folderNow: at,
             list: () => SESSIONS.map((s) => info(idOf(s))),
           },
           turnEvidence: (id: string) => (closed.has(`test:${id}`) ? "gone" : inTurn.has(`test:${id}`) ? "busy" : "idle"),
@@ -99,6 +109,7 @@ export async function engine(opts: EngineOptions = {}) {
             turnActive: async (id: string) => inTurn.has(`test:${id}`),
             observe: (_id: string, message: { id: string }) => (taken.has(message.id) ? "observed" : "pending"),
             dispatch: async (session: string, message: { id: string; text: string }) => {
+              during.handoff?.(`test:${session}`);
               dispatched.push({ to: `test:${session}`, text: message.text });
               waiting.push({ to: `test:${session}`, id: message.id });
               return { state: "queued" as const, receipt: message.id };
@@ -124,29 +135,47 @@ export async function engine(opts: EngineOptions = {}) {
     folder,
     dataDir,
     dispatched,
+    waiting,
+    during,
     /** How far a session's identity is trusted, where it isn't corroborated. */
     trust: new Map<string, AgentSessionPrincipal["trust"]>(),
+    /** The designation each reviewer reviews under. */
+    reviews,
     pass: (ms: number) => mock.timers.tick(ms),
-    /** One call of a session's own, through the tool the relay's dispatcher would run. */
-    async call(session: string, name: string, args: Record<string, unknown> = {}): Promise<any> {
+    principal: (session: string): AgentSessionPrincipal => ({
+      kind: "agent-session",
+      agent: "test",
+      sessionId: idOf(session),
+      workspace: folder,
+      evidence: [{ kind: "runtime-corroborated", source: "test" }],
+      trust: s.trust.get(session) ?? "corroborated",
+    }),
+    /** One call of a session's own, through the tool the relay's dispatcher would run, whatever it answers. */
+    async ask(session: string, name: string, args: Record<string, unknown> = {}): Promise<any> {
       assert.ok(running, "the engine is stopped");
       mock.timers.tick(1000);
-      const principal: AgentSessionPrincipal = {
-        kind: "agent-session",
-        agent: "test",
-        sessionId: idOf(session),
-        workspace: folder,
-        evidence: [{ kind: "runtime-corroborated", source: "test" }],
-        trust: s.trust.get(session) ?? "corroborated",
-      };
       const answer: any = await s.tools
         .get(name)!
-        .run({ principal, integration: "test", args, idempotencyKey: `c${++calls}`, meta: undefined, grantExpiresAt: 0 } as never);
-      assert.notEqual(answer.ok, false, `${name}: ${JSON.stringify(answer)}`);
+        .run({ principal: s.principal(session), integration: "test", args, idempotencyKey: `c${++calls}`, meta: undefined, grantExpiresAt: 0 } as never);
       await s.workClaims.teamSettled();
       return answer;
     },
+    /** The same, for a call that is let through. */
+    async call(session: string, name: string, args: Record<string, unknown> = {}): Promise<any> {
+      const answer = await s.ask(session, name, args);
+      assert.notEqual(answer.ok, false, `${name}: ${JSON.stringify(answer)}`);
+      return answer;
+    },
     read: (session: string) => s.call(session, "list_tasks"),
+    /** A message to a session, which begins a turn of it: from another one, in a pair the owner approved, or from the owner through the app. */
+    async say(from: string | "owner", to: string, text = "Go on.") {
+      if (from !== "owner") {
+        s.projects.approvePair(from, to);
+        return s.call(from, "send_message", { to, text });
+      }
+      mock.timers.tick(1000);
+      return s.messenger.send({ from: { kind: "user" }, presenter: "user", idempotencyKey: `u${++calls}`, to: { agent: "test", sessionId: idOf(to) }, text });
+    },
     /** The housekeeping pass, then a pass over the wake-ups once the leader's gathering time is over. */
     async tick() {
       s.workClaims.sweep();
@@ -255,6 +284,19 @@ export async function engine(opts: EngineOptions = {}) {
       await s.end(session);
     },
     reopen: (session: string) => closed.delete(session),
+    /** Its client is in a turn from now on, and its log doesn't say so yet. */
+    busy: (session: string) => inTurn.add(session),
+    /** Its client has it in another folder from now on, and its log doesn't say so yet. */
+    opens(session: string, cwd: string) {
+      mkdirSync(cwd, { recursive: true });
+      folders.set(session, cwd);
+    },
+    /** It works in another folder from now on, also by its own log's word, and also within its turn. */
+    async moves(session: string, cwd: string) {
+      s.opens(session, cwd);
+      line(session, { cwd });
+      await s.readLogs();
+    },
     /** What src/main.ts runs on its timers, once. */
     async timers() {
       await s.readLogs();
