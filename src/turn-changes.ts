@@ -72,6 +72,23 @@ const slash = (p: string) => p.replaceAll("\\", "/").toLowerCase();
  */
 export const sameFolder = (a: string, b: string) => slash(a) === slash(b);
 
+/** What a session's own tool calls said from the start of one of its turns to its end: what a file is looked for in (`callsName`). */
+export function ownCalls(db: Db, engine: Engine, key: string, turnAt: number, endAt: number): string {
+  const items = conversation(db, engine, key, 2000) ?? [];
+  return slash(
+    items
+      .filter((i) => i.tool && (i.at === undefined || (i.at >= turnAt - 1000 && i.at <= endAt + 2000)))
+      .map((i) => i.tool!.input ?? "")
+      .join("\n"),
+  );
+}
+
+/** Whether a turn's own tool calls named a file: in a folder others worked in too, only such a file is the turn's. */
+export function callsName(calls: string, f: { path: string; old?: string }): boolean {
+  const base = f.path.split("/").pop()!.toLowerCase();
+  return calls.includes(slash(f.path)) || (base.length > 3 && calls.includes(base)) || (!!f.old && calls.includes(slash(f.old)));
+}
+
 export class TurnChanges {
   private db: Db;
   private engine: Engine;
@@ -301,21 +318,8 @@ export class TurnChanges {
     const shared = others.length > 0 || othersOpen.length > 0;
 
     // What this turn's own tool calls named, for attribution when the folder was shared.
-    let named = "";
-    if (shared) {
-      const items = conversation(this.db, this.engine, key, 2000) ?? [];
-      named = slash(
-        items
-          .filter((i) => i.tool && (i.at === undefined || (i.at >= turn.turnAt - 1000 && i.at <= endAt + 2000)))
-          .map((i) => i.tool!.input ?? "")
-          .join("\n"),
-      );
-    }
-    const files: StoredFile[] = changed.map((f) => {
-      const base = f.path.split("/").pop()!.toLowerCase();
-      const attributed = !shared || named.includes(slash(f.path)) || (base.length > 3 && named.includes(base)) || (!!f.old && named.includes(slash(f.old)));
-      return { ...f, attributed };
-    });
+    const named = shared ? ownCalls(this.db, this.engine, key, turn.turnAt, endAt) : "";
+    const files: StoredFile[] = changed.map((f) => ({ ...f, attributed: !shared || callsName(named, f) }));
 
     const status: TurnStatus = early.n > 0 ? "partial" : shared ? "shared" : "complete";
     const note =

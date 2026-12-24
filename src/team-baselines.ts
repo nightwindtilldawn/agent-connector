@@ -47,6 +47,7 @@ import type { TurnEvent } from "./engine.ts";
 import { isArchive } from "./files.ts";
 import { canonicalPath, type FolderPlace } from "./messaging/projects.ts";
 import { changedFile, sensitiveConcern } from "./team-sensitive.ts";
+import { workedBeside } from "./team-beside.ts";
 import { type FoldersLooked, loggedFolder, noteFolders, type TeamFolders } from "./team-work.ts";
 import type { MarkTaken, TurnMeasurer } from "./turn-records.ts";
 import { SKIPPED_FOLDERS, type WorkspaceSnapshots } from "./workspace-snapshots.ts";
@@ -125,6 +126,8 @@ export interface TeamBaselinesOptions {
   teamOn: (project?: string) => boolean;
   /** The folder its client has a session in now, where that can be told. The one its log named last is in the ledger. */
   folderNow?: (session: string) => string | null | undefined;
+  /** A session's open turn that it is no longer at work in, and since when (`TeamWakes.left`). */
+  left?: (session: string) => { turn: number; at: number } | null;
   /** A turn's check ended: what waited for it can go on. */
   onChange?: () => void;
   now?: () => number;
@@ -410,6 +413,15 @@ export class TeamBaselines implements TurnMeasurer, TeamFolders {
     return folderKey(this.placeOf(folder)?.root ?? folder);
   }
 
+  /**
+   * What a session at work in one folder may have changed of what a turn in another shows: everything in the same
+   * checkout, and in one inside the other only what is in both.
+   */
+  reaches(from: string, folder: string): (path?: string) => boolean {
+    const [there, key] = [this.keyOf(from), this.keyOf(folder)];
+    return (path) => there === key || (path !== undefined && touch(there, key) && inside(this.fileKey(key, path), there));
+  }
+
   /** The folder that is looked at for one a session works in: the project's checkout around it. Its own, while that isn't known. */
   private rootOf(folder: string): string {
     return this.places.get(folderKey(folder))?.root ?? folder;
@@ -662,18 +674,14 @@ export class TeamBaselines implements TurnMeasurer, TeamFolders {
   }
 
   /**
-   * Notes whether another session was at work in the turn's own checkout during it, by the turns seen here and by the
-   * logs: then nobody can say which of them changed a file. One in a checkout inside this one, or around it, may only
-   * have changed what is in both.
+   * Notes whether another session was at work in the turn's own checkout during it, by the turns seen here and by what
+   * the records and the logs say (src/team-beside.ts): then nobody can say which of them changed a file. One in a
+   * checkout inside this one, or around it, may only have changed what is in both.
    */
   private besides(turn: Open) {
-    const others = this.db
-      .prepare(
-        `SELECT DISTINCT e.session FROM turn_records t JOIN events e ON e.at BETWEEN t.started_at AND t.ended_at AND e.session <> t.session
-           WHERE t.id = ?`,
-      )
-      .all(turn.record) as Array<{ session: string }>;
-    for (const { session } of others) for (const folder of this.foldersOf(session)) turn.beside.add(this.keyOf(folder));
+    const by = { left: this.deps.left, foldersOf: (session: string) => this.foldersOf(session) };
+    for (const { folders } of workedBeside(this.db, turn.record, by, "end"))
+      for (const key of folders?.map((folder) => this.keyOf(folder)) ?? [turn.key]) turn.beside.add(key);
     if (turn.beside.has(turn.key)) this.db.prepare("UPDATE team_turn_checks SET alone = 0 WHERE turn = ?").run(turn.record);
   }
 

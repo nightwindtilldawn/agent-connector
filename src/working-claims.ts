@@ -220,6 +220,8 @@ export interface ClaimDeps {
     logs?: () => TurnLogs | undefined;
     /** The folders of the sessions that hold runs' tasks (src/team-baselines.ts). Without it none is looked at, so a task held in a known folder never completes by the rule. */
     folders?: TeamFolders;
+    /** What a session's own tool calls said during one of its turns (`ownCalls`, src/turn-changes.ts). Without it none names a file, so in a shared folder no change is the turn's own. */
+    ownCalls?: (session: string, turnAt: number, endAt: number) => string;
     /** Whether an agent's sessions are given a tool, by the dispatcher's own check: a task isn't offered to one that couldn't accept. */
     offered?: (agent: string, tool: string) => unknown;
     /** What became of a reply the owner sent a session from the app, or undefined once its channel no longer knows. */
@@ -768,7 +770,7 @@ export class WorkClaims {
       projectNow: (workspace) => this.projectNow(workspace),
       ready: (task) => this.ready(task),
       covers: (task) => this.covers(task),
-      idle: (task) => !this.scopeWork(task).length,
+      delegable: (task) => this.delegableAgain(task),
       offers: this.offers,
       reviews: this.reviews,
       refuses: (asked) => this.refuses(asked),
@@ -779,6 +781,8 @@ export class WorkClaims {
       offered: deps.teamWork?.offered,
       sessionNow: deps.sessionNow,
       foldersOf: deps.teamWork?.folders && ((session) => deps.teamWork?.folders?.foldersOf(session) ?? []),
+      reaches: deps.teamWork?.folders?.reaches && ((from, folder) => deps.teamWork!.folders!.reaches!(from, folder)),
+      ownCalls: deps.teamWork?.ownCalls,
       causes: deps.teamWork?.causes,
     };
     this.teamHost = host;
@@ -2535,10 +2539,12 @@ export class WorkClaims {
       const cutoff = at - UNLINKED_RETENTION_MS;
       this.db.prepare("DELETE FROM team_sightings WHERE seen_at <= ?").run(cutoff);
       // A live designation is never removed. An ended one goes once it is past retention and no kept task's event
-      // refers to it, and its own events go with it: until then they are kept, whatever their age.
+      // refers to it, and its own events go with it: until then they are kept, whatever their age. One that led a run
+      // stays as long as the run's history names it: who led and until when is read from it (TeamRuns.record).
       this.db
         .prepare(
-          "DELETE FROM work_designations WHERE state = 'ended' AND ended_at <= ? AND id NOT IN (SELECT designation FROM work_events WHERE task IS NOT NULL AND designation IS NOT NULL)",
+          `DELETE FROM work_designations WHERE state = 'ended' AND ended_at <= ? AND id NOT IN (SELECT designation FROM work_events WHERE task IS NOT NULL AND designation IS NOT NULL)
+             AND NOT EXISTS (SELECT 1 FROM team_run_events e WHERE e.action IN ('start', 'set-leader') AND work_designations.id IN (json_extract(e.detail, '$.leader'), json_extract(e.detail, '$.to')))`,
         )
         .run(cutoff);
       this.db.prepare("DELETE FROM work_events WHERE task IS NULL AND designation IS NOT NULL AND designation NOT IN (SELECT id FROM work_designations)").run();
@@ -3017,6 +3023,13 @@ export class WorkClaims {
     if (!grant) return true;
     const d = this.row<DesignationRow>("SELECT * FROM work_designations WHERE id=? AND state='live'", grant);
     return !!d && d.scope === part.scope && (!part.scope || (d.scope_identity === part.identity && (!integration || d.integration === integration)));
+  }
+
+  /** Whether a delegation of a suspended task to the part it already has would be let through now: scopePreview's and changeScope's own checks. */
+  private delegableAgain(task: string): boolean {
+    const [t, d] = [this.state.task(task), this.delegation(task)];
+    if (!t?.project || !d?.suspended || this.scopeWork(task).length || !this.identity(t.project)) return false;
+    return !d.scope || !!this.row("SELECT 1 FROM workstreams WHERE id=? AND project=? AND state='active'", d.scope, t.project);
   }
 
   private requireCoverage(task: string, grant?: string, integration?: string) {

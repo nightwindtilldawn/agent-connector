@@ -9,7 +9,7 @@ import { sameGrokConversation } from "./grok-recovery.ts";
 import { Registry } from "./registry/registry.ts";
 import { recordedToolStartup, seedAgents, toolStartupFeed } from "./registry/feed.ts";
 import { followTurns, type TurnMeasurer, TurnRecords } from "./turn-records.ts";
-import { TurnChanges } from "./turn-changes.ts";
+import { ownCalls, TurnChanges } from "./turn-changes.ts";
 import { WorkspaceSnapshots } from "./workspace-snapshots.ts";
 import { isUnavailable, toolAllowed, type AgentIntegration, type Integrations } from "./messaging/integration.ts";
 import { listedTools, offeredTool } from "./messaging/agent-api.ts";
@@ -98,6 +98,7 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
       return integrations.get(session.slice(0, split))?.sessions?.folderNow?.(session.slice(split + 1));
     },
     placeNow: (folder) => projects.onlyPlace(folder),
+    left: (session) => teamWakes.left(session),
     teamOn: (project) =>
       project === undefined ? workClaims.teamAnywhere() : workClaims.settings(project).mode !== "off" && workClaims.settings(project).team !== "off",
     onChange: () => engine.emit("change"),
@@ -249,6 +250,7 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
       causes: teamWakes,
       logs: () => turnLogs.now,
       folders: teamBaselines,
+      ownCalls: (session, turnAt, endAt) => ownCalls(db, engine, session, turnAt, endAt),
       offered,
       reply: (agent, session, id) => integrations.get(agent)?.replies?.status(session, id)?.state,
       failed: (error) => logOnce("team:work", "[team] couldn't do a run's next step: tried again at the next housekeeping pass", error),

@@ -1557,3 +1557,18 @@ test("the runs route tells the owner's page what the run's leader lacks, and the
     await new Promise((done) => server.close(done));
   }
 });
+
+test("a session that takes a task in the project it was moved to isn't one of the run's, and its turns aren't either", async () => {
+  const s = setup({ place: (w) => (w?.startsWith("p/") ? P : w?.startsWith("q/") ? Q : null) });
+  s.open();
+  s.claims.setSettings(Q, { mode: "allow", team: "off" });
+  s.tasks("a", "b");
+  const run = s.run(await s.designate("lead", TEAM_LEADER), "a", "b");
+  s.amend("a", { project: Q });
+  assert.equal(runTaskOf(s.db, "a"), null);
+  s.inQ.add("q1");
+  s.claim("q1", "a");
+  s.turn("claude:q1", run.startedAt + 1, "error");
+  const { sessions, turns, unfinished } = s.runs.record(run.id);
+  assert.deepEqual([sessions, turns.map((t) => t.session), unfinished.turns.map((t) => t.session)], [{ now: ["claude:lead"], earlier: [] }, [], []]);
+});

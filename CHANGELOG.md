@@ -106,8 +106,8 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   The turns a forked DeepSeek session took over from its parent are never its own.
   A record holds no prompt or reply text, names every task claim the session held during the turn and the
   branch and commit where they are known, says where the turn's file-change record stands, and expires with it
-  after 30 days. For each session the ledger also notes when its log was last read to its end. Nothing shows
-  these records yet. The ledger moves to version 39. See [Team](docs/team.md).
+  after 30 days. For each session the ledger also notes when its log was last read to its end. Only Team shows
+  these records. The ledger moves to version 39. See [Team](docs/team.md).
   File-change records are measured as before, whatever the Team setting, but for the changes listed here.
   `test/turn-changes-base.test.ts` compares them, for every agent's log, with what the code before this change
   gave. `test/turn-rules.test.ts` holds the turn records and the file-change records to what really happened in
@@ -161,6 +161,16 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 - **Team: Messages offers no "Send Again" for a wake-up.** The engine refuses to send its own messages again on
   request, so the button only led to an error. A wake-up that failed or is uncertain now says where it is handled:
   under "Needs you" on the project's Team page. Messages from sessions and from the owner keep the button.
+- **Team: another session's changes are never taken for the worker's.** The project's rule could complete a task though
+  another session had worked in the same folder during the worker's turn: when that session had moved on since, made no
+  model call meanwhile, was in a turn from before an engine restart, or had its log read only later. One place now says
+  who was at work beside a turn, by the turn records (`src/team-beside.ts`), both for the files that count as the
+  worker's own and for the session a finding names. Only the files the worker's own calls named stay its own. What is
+  known only after the completion is listed as a late change. With Team off nothing changes, and the file changes shown for each
+  turn are the same.
+- **Team: a run's record is the run's alone, and stays whole.** A session that takes one of a run's tasks in another
+  project isn't shown as in the run, nor are its turns. The designations that led a run are kept with it, so after 90
+  days it no longer says that a leader who was removed still leads.
 - **Team: a run's review limit ends with the run.** After the owner names another reviewer, a proposal takes new verdicts
   beyond the project's limit. That went on after Team was switched off or the run had ended, so a late change request
   could stop the owner's confirmation. A proposal still open then is now judged as any other task's, by all the verdicts
@@ -169,6 +179,15 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   tasks, and which run began last, now go by their place in the ledger instead of their time. So a task's rubric keeps
   the last word on each criterion, the newest updates are the last ones sent, and the page shows the run started last.
   In the conversation, what the sessions sent stays in the order it was sent, and never comes before the plan.
+- **Team: what the owner is told about a task is true, and what they are offered works.** A task that comes after a
+  cancelled one, in its run or outside it, is now listed for the owner with what settles it: before, the run stood
+  still and the page said that nothing waited. A confirmation the engine would refuse, because the task has no room
+  for the evidence, is no longer offered. Delegating a task again is offered only when its part of the project was
+  suspended and can take it, and the page says so when that part has to be restored first. A released task whose
+  dependency was reopened is no longer listed as ready. A role isn't offered for a reviewer whose session is closed,
+  accepting a late change of a reopened task no longer says that the task stays done, and work that waits for a task
+  outside the run says so. The test that walks generated runs now also tries every action of the owner in each state:
+  what is named is let through and everything else is refused, except for a written list with reasons.
 - **Team: a session's silence never leaves a task stuck.** With the clock set back in a session's turn, that turn
   could seem to end before the session was told what to do. Its task was then neither asked for again nor shown to the
   owner. Now half an hour without a sign of the session counts as the end of its turn: it is asked once more, and

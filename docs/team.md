@@ -122,7 +122,7 @@ A turn that ran just before the engine started can still have a file-change row,
 
 A start with no time makes no record, so the row measured from it is no record's. Two Codex tasks that start in the same millisecond are two turns, but the first lasted no time: it says `none`, and the second is measured.
 
-**Reading.** `lastTurn` gives a session's most recent turn. `turnsBetween` gives every turn of a session that overlaps a time range: one still open, and one that began before the range and ended inside it, included. `readThrough` says when the session's log was last read to its end. All three read only the ledger. No agent tool and no page shows turn records yet.
+**Reading.** `lastTurn` gives a session's most recent turn. `turnsBetween` gives every turn of a session that overlaps a time range: one still open, and one that began before the range and ended inside it, included. `readThrough` says when the session's log was last read to its end. All three read only the ledger. The Team page shows the owner the turns of a run's sessions (`turns` and `unfinished`, below). `list_tasks` shows a run's leader the last turn of each task's holder (`lastTurn`).
 
 **Expiry.** Turn records are removed 30 days after they end, like file-change records. This happens after the first full read of the logs at startup, and daily. So an end that was written while the engine was down is read before anything is removed. A first read of old logs keeps a turn by the same rule: by its end, not its start. An open turn that began more than 30 days ago is dropped by the recorder itself, once its log is read to its end with no end for it and its session isn't seen alive. A mark goes when it is 30 days old and no turn that is kept can still need it. A mark that waits for its record never goes.
 
@@ -130,7 +130,7 @@ Two exceptions, only while a run hasn't ended. Turn and file-change records that
 
 ## Runs
 
-A run is the owner's goal for one project (`src/team-runs.ts`, migration 40). Only the owner starts or changes one. No agent tool reads or changes a run.
+A run is the owner's goal for one project (`src/team-runs.ts`, migration 40). Only the owner starts or changes one. No agent tool changes a run. `list_tasks` shows its leader the run it leads.
 
 - **Starting.** The owner gives a goal, the designation that leads the run and a turn limit (30 by default, at most 1,000). It needs the project's `team` setting and agent claims on, and that designation live in the project and granting `propose` (see [Two leader roles](#two-leader-roles)). A project has one run that hasn't ended.
 - **Ending.** The owner stops it, or the owner turns `team` or agent claims off for the project: storage ends the run in the statement that records that settings decision, and the run carries the decision. Ended is final. A run also ends as completed when it has tasks and every one is done as one of its tasks. Approving its plan is what gives a run tasks (see [Plans](#plans)).
@@ -151,11 +151,11 @@ A run is the owner's goal for one project (`src/team-runs.ts`, migration 40). On
 
   - So an edit stops the engine's own actions for the task, and lifts no reservation while it waits for the owner.
   - After an edit the owner approves the task as it stands, naming the revision they read. A revision that isn't the task's current one is refused, so an edit made since is never approved unseen.
-  - A task transferred to another project is no longer one of the run's tasks. It can't be approved back while it is there, and storage refuses the write too.
+  - A task transferred to another project is no longer one of the run's tasks. It can't be approved back while it is there, and storage refuses the write too. Whoever is offered it there, holds it or reviews it isn't in the run, and neither are their turns.
   - Completing a task inside the run is not an edit: the completing transaction calls `taskCompleted`, which records the revision it produced and ends the run when that was the last task.
   - **Named sessions.** A run's task can name the session to do it and the session to review it. The owner names another, or none, with `set-agent` and `set-reviewer`. Changing or clearing the reviewer writes a working-state event about the task (`work_events`) and records that event's number as the task's review cutoff, in the same transaction. The cutoff is a place in the ledger's sequence of events, never a time, and only moves forward. These end no claim, offer or review themselves: a later milestone's part runs inside the same transaction (`agentChanged`, `reviewerChanged`).
   - Both lookups answer the named sessions, the approved revision, the review cutoff and why the task needs the owner in one read.
-  - A task done any other way (the owner's own edit, or in another project) doesn't complete the run until the owner approves it as it stands.
+  - The owner's own edit that marks a task done completes it for the run too, when the task was at the approved revision and in the run's project. One edited before that and not approved since doesn't count until the owner approves it as it stands, and one done in another project counts once it is back and approved.
 
 ### The turn limit
 
@@ -241,7 +241,7 @@ Nothing here is stored a second time: the engine reads it from the run, its hist
 | Field | What it says |
 |---|---|
 | `leaderScope` | The workstream the run was started for, or null for the whole project. It never changes, and stays when the leader is gone. |
-| `leaders` | Everyone who led the run, oldest first: `designation`, `session`, `from` and `until`. A leader's time ends with the next one, with its designation, or with the run. `until` is null while it leads. `session` is null when its designation ended so long ago that it is no longer kept. |
+| `leaders` | Everyone who led the run, oldest first: `designation`, `session`, `from` and `until`. A leader's time ends with the next one, with its designation, or with the run. `until` is null while it leads. An ended designation that led a run is kept as long as the run's history, so this still says so after 90 days. |
 | `turns` | The last turn of each session in the run, when it is open or ended since the run began: the leader, the sessions named to do and to review its tasks, and those that hold one, are offered one or are reviewing one now. Empty for a run that has ended. |
 | `sessions` | Everyone in the run, named by its plan or not. `now` is the same sessions as for `turns`. `earlier` is everyone else that was in it at any time: a leader, a worker or a reviewer the owner replaced, and whoever was offered a task, held one or took a review. |
 | `unfinished` | Every turn during the run that neither finished nor was stopped: interrupted, ended in an error or at a usage limit, or with an ending that isn't known. It covers every session that was ever in the run, one the owner replaced included, and stays once the run has ended. `turns` holds the newest 20, newest first, and `more` counts the rest. |
@@ -541,7 +541,7 @@ The session that leads a run sees the work on that run's tasks (`src/working-cla
 | `leader` | Leader | `offer` | Every designation made before Team. Unchanged, because a recorded role never changes. |
 | `leader-2` | Team leader | `offer`, `oversee`, `propose` | Leading a team run. Part of Team. |
 
-- `oversee` needs corroborated identity, like `offer`. `propose` needs routing identity: it asks the owner for a decision and changes nothing itself. No tool uses `propose` until plans are built.
+- `oversee` needs corroborated identity, like `offer`. `propose` needs routing identity: it asks the owner for a decision and changes nothing itself. `propose_plan` is the tool that uses it.
 - `oversee` and `propose` are Team actions: the action registry marks them, and a role that grants a Team action is part of Team.
 - The role is defined in full from the first milestone that records it. An engine doesn't start on a ledger that recorded a role with other actions, so an action added later would need another role.
 - Both roles are exclusive and both grant `offer`, so designating either ends the other in the same project and scope. A project or workstream still has one leader.
@@ -815,21 +815,22 @@ The engine offers a task once. After that the task is the owner's to offer again
 | `stalled` | Ready, and nobody holds it, is offered it or is queued for it. Found at the housekeeping pass, once a minute, listed once and kept until something can be done with it. Or the session it waits for ended its turns without doing its part: `last` is then the reason it was woken for ("Unfinished work" above) |
 | `session-unread` | It would be offered, but for 10 minutes nothing has said whether its session is there, or which project its folder is in. It is offered, and listed no more, once that can be told |
 | `folder-unread` | It would be offered, but for 10 minutes no look at its session's folders could be made. It is offered, and listed no more, right after one is |
-| `late-change` | Completed by the rule. Then a turn that began before that was recorded, or the look right after it found a sensitive change or a deletion |
+| `late-change` | Completed by the rule. Then a turn that began before that was recorded, or the look right after it found a sensitive change or a deletion, or another session is known only now to have been at work beside one of its turns |
 
 Whatever else keeps a run open is listed as well, with what settles it in `can`. These are worked out when the list is read, not stored, so `listed.id` is null:
 
 | `listed.reason` | What keeps the run open |
 |---|---|
-| `task-edited` | The owner edited the task and hasn't approved it as it stands, also after it was done |
+| `task-edited` | The owner edited the task and hasn't approved it as it stands, also after it was done. Not said while its part of the project is unavailable (`scope-unavailable`), though `can` still names `approve-task` |
 | `task-cancelled`, `task-blocked`, `task-in_progress`, `task-moved` | The owner set the task aside or moved it out of the project |
 | `reviewer-cannot-review` | Its proposal waits for its named reviewer, which `review_task` would refuse. `listed.last` says why (next table) |
 | `worker-blocked` | Its worker waits for something and nobody but the owner will act on it ("A blocked worker" above). `listed.last` says why: `answered` (it is still blocked after its leader's answers), `unanswered` (its leader was told and ended its turn without one, or is no longer at work in a turn with no recorded end), `circular` (the task it waits for waits for it) or `no-leader` (the run has none, or the worker leads it). A message to the worker, a changed task or ending the claim settles it |
 | `waits-in-circle` | It isn't blocked itself, and depends on a task whose worker waits for it. A message to that worker settles it, or taking the dependency away (`edit-task`) |
+| `dependency-cancelled` | It depends on a task that was cancelled, in the run or outside it, so nobody will ever do that. Taking the dependency away (`edit-task`) and approving the task settles it, or reopening the cancelled one |
 | `worker-cannot-report` | Its session holds it and can't propose its completion, which `report_progress` would refuse. `listed.last` says why: `note-cap` (the claim has every note it may) or `no-tool`. Ending the claim settles it |
 | `advisory-review` | Its reviewer's verdict doesn't count under the project's review trust. Not said of a verdict from before another reviewer was named |
 | `no-reviewer` | Its proposal waits for a review, and it names no reviewer, so nobody is asked |
-| `scope-unavailable` | Its part of the project was suspended or can't be verified, so no call about it is let through. Delegating it again settles it (`delegate-task`), once its offer or claim has ended |
+| `scope-unavailable` | Its part of the project was suspended or can't be verified, so no call about it is let through. This is said before whatever else the task is listed for. When it was suspended, delegating it again settles it (`delegate-task`), once its offer or claim has ended. When it can't be verified, restoring the workstream or making the folder readable does |
 | `completion-waiting` | It is approved, and what its completion waits for has lasted as long as a review may stay open. `listed.last` says what, in the words of `waits` below |
 | `rule-cannot-complete` | It has an approved proposal that the rule can never complete as things stand. `listed.last` says why: `needs-report`, `criterion-not-met`, `reviewer-revoked`, `separation` or `evidence-full` |
 
@@ -850,7 +851,7 @@ An open run always has something an agent can do, something here for the owner, 
 
 | `waits` | For what |
 |---|---|
-| `dependency-not-done` | A task it depends on, also one that was done and was reopened |
+| `dependency-not-done` | A task it depends on, also one that was done and was reopened. For a cancelled one the task is listed as well (`dependency-cancelled`), since that wait never ends |
 | `room` | Its session holds as many tasks as it may |
 | `session-unread` | A word on whether its session is there |
 | `folder-unread` | A look at its session's folders, before it is offered. The last one tried failed |
@@ -858,7 +859,7 @@ An open run always has something an agent can do, something here for the owner, 
 | `history`, `folder` | A log to be read to its end, or a folder to be looked at |
 | `completion` | The attempt itself, which hasn't been made yet |
 
-A test walks generated sequences of what the owner and the agents can do, with roles taken away, parts of the project suspended, and logs and sessions that can't be read. After each step it makes the calls: the agent whose move it is, each act in `can`, and what would end a wait. Several housekeeping passes in a row may tell nobody anything twice, or take back what they said.
+A test walks generated sequences of what the owner and the agents can do, with roles taken away, parts of the project suspended, and logs and sessions that can't be read. After each step it makes the calls: the agent whose move it is, each act in `can`, and what would end a wait. Several housekeeping passes in a row may tell nobody anything twice, or take back what they said. In each kind of state it also tries every action the owner has: what `can` names is let through, and what it doesn't name is refused. The exceptions are written in the test, each with its reason (`UNNAMED`, `REFUSED`), and one that never comes up fails it.
 
 A task that names no session is listed as `stalled` at the first pass while it is Ready and free.
 
@@ -913,7 +914,19 @@ Its folder is the whole checkout around each folder a session worked in while it
 
 Each look at a checkout is compared with the one before it, and what no turn accounts for is stored with the task (`team_task_strays`). The first look is made right before the offer, whatever made the task Ready: the one it waited for was confirmed, by the owner or the rule, the owner took a dependency out, approved the task as it stands or named another session, or its session has room again. An offer waits until each of its session's folders was looked at right before, and is then made at once. A look that failed is no look: it is tried once more, then again at each pass and each decision about tasks, and after 10 minutes the task is listed as `folder-unread`. A folder where nothing can ever be looked at, because it is gone, holds more than 20,000 files or is in a project with Team off, holds no offer back: nothing there is compared, and the completion is the owner's (`folder-unread`). The last is the first one begun after the claim or the offer ended. For the claim that completed the task, that is the look right after the completion.
 
-A finding names the session when one turn alone covers the change. Another session at work anywhere in the same checkout means that none does, unless the turn's own tool calls named the file. Where a turn began within 10 seconds of the look before, with no other turn in the checkout, what changed in between names its session too, with `around`: it is said to be around that session's turn, never that the session changed it. Otherwise `session` is null: someone working in this checkout.
+A finding names the session when one turn alone covers the change. Another session at work anywhere in the same checkout means that none does, unless the turn's own tool calls named the file. What named a session says nobody once it is known that another was at work there too. Where a turn began within 10 seconds of the look before, with no other turn in the checkout, what changed in between names its session too, with `around`: it is said to be around that session's turn, never that the session changed it. Otherwise `session` is null: someone working in this checkout.
+
+**Another session beside a turn.** One place answers whether another session was at work during a turn, and where (`src/team-beside.ts`). Both the files that count as the turn's own and the session a finding names go by it. The turn's own measurement says `shared` only for what the engine knew when the turn ended. The turn records know more:
+- a turn that has ended or whose session has moved on since, in the folder it began in. While it goes on, the folder its session is in now counts too;
+- a turn with no model call in that time, such as one long command;
+- a turn from before an engine restart;
+- a turn whose log was read only after the other one was measured.
+
+A turn is work until the end its log tells. Where no log tells one, the record may be open or have been closed by something else. Then it is work for half an hour after its last sign of life, the same limit as for a wake-up, so a record nobody closes doesn't count for ever. A turn of which no folder is known counts as being there. So does a model call that no record holds, by a session that named no folder.
+
+In the folder the turn ran in, only the files its own tool calls named are its own. The rest is `unassessed` (`shared-folder`). The calls are read from the session's log. If that is gone, none of the files is its own. In another folder of the same checkout, the other session takes nothing from ordinary work, and only the name off a sensitive change.
+
+What becomes known only after the rule completed the task is a late change. For that only the other turn's own record counts, with the folder it began in, never where its session is by then.
 
 **Which turns lie in that time.** A turn does if its times say so, or if the order it was recorded in does (`team_hold_turns`, migration 43). Storage marks where each claim and offer begins and ends among the turn records, so a clock set back leaves out no turn that has a record. It also notes, in `team_hold_gaps`:
 - each turn record removed that lay in such a time, whatever removed it;
@@ -980,7 +993,7 @@ The engine raises a cause in the transaction that made it (`TeamCauses.arise`): 
 
 ### What the page reads and does
 
-`GET /api/v1/working-state/runs` gives each run a `work` list (`TeamTaskView`). For each task it has the approved revision and the one now, the sessions it is reserved for, `phase`, `queued`, `waits`, `listed`, the offer, the claim, the proposal, `needsOwner` with what was `found`, each criterion with the worker's report and the reviewer's findings (only those written for the criteria shown) and the last word on it in any report (`latest`, with the session it is from), how many verdicts sent it back (`sentBack`), who completed it, and `can`: what the owner can do now, each let through as things stand. `proposal.by` is the session that made the proposal, which may not be the one that holds the task now.
+`GET /api/v1/working-state/runs` gives each run a `work` list (`TeamTaskView`). For each task it has the approved revision and the one now, the sessions it is reserved for, `phase`, `queued`, `waits`, `listed`, the offer, the claim, the proposal, `needsOwner` with what was `found`, each criterion with the worker's report and the reviewer's findings (only those written for the criteria shown) and the last word on it in any report (`latest`, with the session it is from), how many verdicts sent it back (`sentBack`), who completed it, and `can`: what the owner can do now, each let through as things stand. One can still be refused: `give-role`, while the reviewer's session isn't open, which is asked of its app only when the role is given. The page doesn't offer it for a session it shows as closed. `proposal.confirmNeeds` says what the owner's confirmation still needs, with `evidence-full` for a proposal whose evidence the task has no room for. `proposal.by` is the session that made the proposal, which may not be the one that holds the task now.
 
 Each entry of `reviews` says which decision it counts for. `counts` is completion by the project's rule, which reads only the reviewer the task names now, from its naming on. `countsForOwner` is the owner's own confirmation where the project wants a review first, which reads the latest verdict of any reviewer the project trusts, also of one named before.
 
@@ -992,7 +1005,7 @@ Each entry of `reviews` says which decision it counts for. `counts` is completio
 | `confirm`, `decline` | `POST /api/v1/working-state/proposals`: `action`, `proposal`, and to confirm also `shown` |
 | `end-claim` | `POST /api/v1/working-state/claims`: `revoke` |
 | `give-role` | `POST /api/v1/working-state/designations`: for the whole project directly, for a workstream with `scope-preview` and then `scope-apply` |
-| `delegate-task` | `POST /api/v1/working-state/designations`: `scope-preview` with `kind: "delegate"`, and then `scope-apply` |
+| `delegate-task` | `POST /api/v1/working-state/designations`: `scope-preview` with `kind: "delegate"`, and then `scope-apply`. Named only for a suspended task with nothing open, while its workstream is active and the project's folder can be read |
 | `edit-task` | The task's own route: set it back to open or into the project, or change what it depends on |
 | `stop-run` | `POST /api/v1/working-state/runs`: `stop` |
 
@@ -1083,9 +1096,10 @@ A task is under "Needs you" when the engine does nothing more with it by itself.
 | For some time nothing has said whether its session is there (`session-unread`), or no look at that session's folders could be made (`folder-unread`) | It is offered by itself once that can be done, so "Offer it again" isn't shown. Or name another session |
 | Its worker is blocked | "Open its worker's conversation". While its leader is asked first, the card says so. Once nobody else will act (`worker-blocked`), it says why and also offers "End its claim" |
 | Its worker waits for a task that waits for it (`worker-blocked` with `circular`), or it depends on such a task (`waits-in-circle`) | Answer that worker in its conversation, or "Open in Plan" and change what the task comes after |
+| It comes after a task that was cancelled, in the run or outside it (`dependency-cancelled`) | "Open in Plan" and change what it comes after, then approve it as it stands. Or reopen the cancelled one |
 | Its session holds it and can't hand in its work (`worker-cannot-report`) | "End its claim", then offer it again or name another session |
-| Its part of the project was suspended, or can't be verified (`delegate-task`) | "Delegate it again", once nobody holds it. That makes another revision, so it stands before "Approve as it now stands": one approval after it is enough. A part that wasn't suspended still has the task: then its workstream is restored, or the project's folder made readable |
-| Its named reviewer hasn't the role to review in the task's part of the project (`give-role`) | "Give its reviewer the role", for the whole project or that one workstream. Or name another reviewer, or confirm the work |
+| Its part of the project was suspended, or can't be verified (`delegate-task`) | "Delegate it again", once nobody holds it. That makes another revision, so it stands before "Approve as it now stands": one approval after it is enough. A part that wasn't suspended still has the task: then its workstream is restored, or the project's folder made readable, and the page says that instead |
+| Its named reviewer hasn't the role to review in the task's part of the project (`give-role`) | "Give its reviewer the role", for the whole project or that one workstream. With that session closed, the page says to open it first and doesn't offer the control. Or name another reviewer, or confirm the work |
 | Its work needs the owner: the plan or the owner said so, a sensitive or unassessed change, a verdict that is advice only, no reviewer, a reviewer that can't take it, an approval that waited too long to complete (`completion-waiting`), or one the rule can never act on (`rule-cannot-complete`), each with why | "Confirm it's done" or "Decline it". Where a mark is the reason, each has its own control: "Accept the changed files", "Accept it unmeasured", "Drop the plan's mark" or "Drop your own mark" |
 | Two reviews in a row asked for changes | "Let them go on", after settling it with them |
 | Something about its work was found after it was completed | "Accept the change" |
@@ -1102,7 +1116,7 @@ A leader that was asked for a plan twice and wrote none (`runs[].planStalled`) i
 
 A sentence names up to 5 files. With more it says how many there are and of which kinds, such as "changed 21 files (20 billing, 1 migrations)", and a list under it, closed at first, has every one of them. Where ordinary files were left out, the list says how many.
 
-Each control that clears a mark names one reason, sends that one alone, and says beside it what is left: "you will still confirm it, because the plan marked it as yours", or that its review can then complete it. While work is sent back it is its worker's, and what it is marked with waits until it is proposed again.
+Each control that clears a mark names one reason, sends that one alone, and says beside it what is left: "you will still confirm it, because the plan marked it as yours", or that its review can then complete it. For a change found late it says that the task stays done, unless the task was reopened. Where the work can't be confirmed yet, the page says what comes first, also when that is a task outside the run or that the task has no room for the evidence. While work is sent back it is its worker's, and what it is marked with waits until it is proposed again.
 
 A run open since before plans, whose leader can't propose one (`planBlocked`, code `run-leader-role`), is asked about on the card that appoints the leader again, in the engine's words. Any other `planBlocked` has a card of its own with its message.
 
