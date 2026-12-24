@@ -401,9 +401,9 @@ function begin() {
   // in its workspace (snapshots before and after), measured as it always was. A turn whose process or thread is
   // gone, with no end in its log, is closed soon after (never on a timer's guess), and its files measured then.
   const turnRecords = new TurnRecords(db, {
-    evidence(session, turnAt) {
+    evidence(session, turnAt, readAt) {
       const split = session.indexOf(":");
-      return integrations.get(session.slice(0, split))?.turnEvidence?.(session.slice(split + 1), turnAt) ?? "unknown";
+      return integrations.get(session.slice(0, split))?.turnEvidence?.(session.slice(split + 1), turnAt, readAt) ?? "unknown";
     },
     report: (error) => logOnce("turns:record", "[turns] couldn't record a turn mark: kept, and tried again", error),
   });

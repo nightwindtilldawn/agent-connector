@@ -113,23 +113,21 @@ export interface FileRead {
 export class Listener {
   /** The turn marks of this read, in the log's order. */
   readonly marks: TurnEvent[] = [];
-  /** Where the line stands that the engine's parser is being given. */
-  line = 0;
   private read: FileRead;
   private noted: Noted;
   /** Set while the listener is somewhere else than the engine: the engine's marks are then not listened to. */
   private apart: boolean;
-  /**
-   * Each session named in this read: whether this file is its own log, and how far that was read before in another
-   * file, by its offset and the newest time it had given.
-   */
-  private named = new Map<string, { own: boolean; elsewhere?: { offset: number; at: number | null } }>();
+  /** The file is read, or listened to, from its beginning. */
+  private top: boolean;
+  /** Each session named in this read, and whether this file is its own log. */
+  private named = new Map<string, boolean>();
 
   constructor(read: FileRead) {
     this.read = read;
     this.noted = read.state[TURNS] ?? {};
     if (this.noted.heard && this.noted.heard.to > read.size) delete this.noted.heard; // the file was written again, shorter
     this.apart = this.noted.heard !== undefined;
+    this.top = (this.noted.heard?.to ?? read.offset) === 0;
     // The engine stands inside a line: before there was a listener it skipped the beginning of one longer than a chunk.
     // Nobody has read what that line said.
     if (!this.apart && !beginsLine(read.readAt, read.offset)) this.pass();
@@ -141,7 +139,7 @@ export class Listener {
   beside(sink: Sink): Sink {
     return {
       turn: (mark) => {
-        if (!this.apart) this.take(mark, this.line);
+        if (!this.apart) this.take(mark);
       },
       session: (u) => {
         this.meet(u.sessionId, u.file !== undefined);
@@ -154,34 +152,44 @@ export class Listener {
     };
   }
 
-  /** Before anything of this read is stored of the session. `own`: a line says that this file is its log. */
+  /** The file has a line of the session. `own`: the line says that this file is its log. */
   private meet(sessionId: string, own = false) {
     const key = this.key(sessionId);
-    let named = this.named.get(key);
-    if (!named) {
-      const others = this.read.db
-        .prepare("SELECT f.offset, f.state FROM session_files s JOIN files f ON f.path = s.path WHERE s.session = ? AND s.own = 1 AND s.path <> ?")
-        .all(key, this.read.path) as Array<{ offset: number; state: string | null }>;
-      named = { own: false };
-      if (others.length) {
-        const { at } = (this.read.db.prepare("SELECT updated_at AS at FROM sessions WHERE key = ?").get(key) ?? { at: null }) as { at: number | null };
-        named.elsewhere = { offset: Math.max(...others.map(heardTo)), at: newest([at, ...others.map((f) => notedIn(f.state).at)]) };
-      }
-      this.named.set(key, named);
-    }
-    named.own ||= own;
-    return named;
+    this.named.set(key, own || this.named.get(key) === true);
   }
 
-  /** A turn mark in the line at `offset`. `cwd`: the session's folder by then, where the ledger may not have it yet. */
-  private take(mark: TurnMark, offset: number, cwd?: string) {
-    const { db, agent } = this.read;
-    const { elsewhere } = this.meet(mark.sessionId);
+  /** A turn mark. `cwd`: the session's folder by then, where the ledger may not have it yet. */
+  private take(mark: TurnMark, cwd?: string) {
+    const { db, agent, path } = this.read;
+    this.meet(mark.sessionId);
     cwd ??= (db.prepare("SELECT cwd FROM sessions WHERE key = ?").get(this.key(mark.sessionId)) as { cwd: string | null } | undefined)?.cwd ?? undefined;
-    const again = elsewhere !== undefined && offset < elsewhere.offset && (mark.at === undefined || (elsewhere.at !== null && mark.at <= elsewhere.at));
     const { missed } = this.noted;
     delete this.noted.missed;
-    this.marks.push({ agent: agent.id, ...mark, cwd: cwd ?? null, ...(again && { again: true as const }), ...(missed && { missed }) });
+    this.marks.push({ agent: agent.id, ...mark, cwd: cwd ?? null, path, ...(missed && { missed }) });
+  }
+
+  /**
+   * Marks that stand in this file before the start of the session's last turn, which was read in another file already:
+   * they are from before that turn, whatever they are and whatever their times say. Those after it can be from before
+   * whatever was concluded about that turn in the meantime.
+   */
+  private past() {
+    const last = this.read.db.prepare(
+      `SELECT m.at, m.turn_id AS turn, (SELECT last_start FROM session_files WHERE session = ?1 AND path = ?2 AND start_read = 1) IS m.id AS here,
+         (SELECT last_start FROM session_files WHERE session = ?1 AND path = ?2) IS m.id AS known
+       FROM turn_marks m WHERE m.id = (SELECT MAX(last_start) FROM session_files WHERE session = ?1)`,
+    );
+    for (const sessionId of new Set(this.marks.map((m) => m.sessionId))) {
+      const start = last.get(this.key(sessionId), this.read.path) as
+        | { at: number | null; turn: string | number | null; here: number; known: number }
+        | undefined;
+      if (!start || (start.here && !this.top)) continue;
+      const until = this.marks.findIndex((m) => m.sessionId === sessionId && m.phase === "start" && m.at === start.at && (m.turn ?? null) === start.turn);
+      if (until < 0) continue;
+      for (const m of this.marks.slice(0, until)) if (m.sessionId === sessionId) m.past = true;
+      delete this.marks[until].missed; // that line, too, is from before it
+      if (!start.known) for (const m of this.marks.slice(until + 1)) if (m.sessionId === sessionId) m.late = true;
+    }
   }
 
   /** A line was passed over that nobody has read. */
@@ -223,13 +231,13 @@ export class Listener {
     }
     if (Object.keys(this.noted).length) state[TURNS] = this.noted;
     else delete state[TURNS];
+    this.past();
     this.file();
   }
 
   /** Goes on from where the listener is to the end of the log, for turn marks alone. */
   private listen(heard: Heard) {
     const { agent, path, size, readAt, chunk } = this.read;
-    let here = 0;
     const only: Sink = {
       session: (u) => {
         this.meet(u.sessionId, u.file !== undefined);
@@ -237,13 +245,12 @@ export class Listener {
         if (u.at !== undefined) this.noted.at = Math.max(this.noted.at ?? u.at, u.at);
       },
       event() {},
-      turn: (mark) => this.take(mark, here, heard.cwd[mark.sessionId]),
+      turn: (mark) => this.take(mark, heard.cwd[mark.sessionId]),
     };
     // One line's text, given to the agent's parser when it is a whole record. A broken line is skipped.
     const take = (text: string, at: number): boolean => {
       const value = wholeRecord(text);
       if (value === undefined) return false;
-      here = at;
       try {
         agent.parseLine(value, { path, offset: at, state: heard.state }, only);
       } catch {
@@ -303,7 +310,7 @@ export class Listener {
     const unknown = known.get("", path) !== undefined;
     // It was read before this was noted (migration 39): for most clients only the log's first lines say whose it is.
     const unsaid = db.prepare("SELECT 1 FROM session_files WHERE path = ? AND own IS NULL LIMIT 1").get(path) !== undefined;
-    for (const [key, { own }] of this.named) {
+    for (const [key, own] of this.named) {
       const row = known.get(key, path) as { own: number | null } | undefined;
       const its = own || (row?.own ?? (unsaid && this.headed(key) ? 1 : 0)) === 1;
       if (!row || row.own !== Number(its)) note.run(key, path, its ? 1 : 0, unknown ? 0 : null);

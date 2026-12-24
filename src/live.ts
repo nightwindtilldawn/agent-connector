@@ -395,55 +395,83 @@ const ELSEWHERE_MS = 60_000;
  * What is written down counts only for a turn that began while that process was known alive with the session open in
  * it: at or after its start, as Windows gave it, and no later than when it was last seen running. A session can run
  * on in a process nobody wrote down, so a process that was already gone when first looked at, or was last seen
- * before the turn began, says nothing about the turn. Nor does one that went after the computer's clock was set back
- * and before it was seen running again: times from before that can't be held against times from after it.
+ * before the turn began, says nothing about the turn.
+ *
+ * The computer's clock can be set, and times from before that can't be held against times from after it. So a turn whose
+ * start was read by this engine run is placed by a clock that nobody sets (`ticks`): the process was seen running after
+ * the start was read. Without that, a process that went after the clock was set back, and before it was seen running
+ * again, says nothing.
  */
 export class SessionProcesses {
-  private known = new Map<string, { pid: number; at: number; start?: number; until: number; unsure?: boolean }>();
+  /** `since` and `alive`: when it was first and last seen running, by `ticks`. `wrote`: what its log's last line was then. */
+  private known = new Map<
+    string,
+    { pid: number; at: number; start?: number; until: number; unsure?: boolean; set?: boolean; since?: number; alive?: number; wrote?: number | null }
+  >();
   private evidence: ProcessEvidence;
   private now: () => number;
+  private ticks: () => number;
   /** The clock against one that nobody sets, at the last look: it only falls when the clock is set back. */
   private set = Number.NEGATIVE_INFINITY;
 
-  constructor(evidence: ProcessEvidence = processEvidence, now: () => number = Date.now) {
+  constructor(evidence: ProcessEvidence = processEvidence, now: () => number = Date.now, ticks: () => number = () => performance.now()) {
     this.evidence = evidence;
     this.now = now;
+    this.ticks = ticks;
   }
 
   /**
    * `said`: the process the client names for the session, and a time at which it had the session open in it; `open`:
    * it says so now. Left out, it says nothing now, and the process it named last is asked about. `wroteAt`: the time
    * of the last line of the session's log. "gone" only of the process the turn that began at `turnAt` began in.
+   * `readAt`: when this engine run read that turn's start, by `ticks`, if it did.
    */
   async look(
     session: string,
     turnAt: number,
     said: { pid: number; at: number; open: boolean } | undefined,
     wroteAt: number | null,
+    readAt?: number,
   ): Promise<"running" | "gone" | "unknown"> {
-    const set = this.now() - performance.now();
-    if (set < this.set - 1000) for (const other of this.known.values()) other.unsure = true;
+    const set = this.now() - this.ticks();
+    if (set < this.set - 1000) for (const other of this.known.values()) other.unsure = other.set = true;
     this.set = set;
     let known = this.known.get(session);
     if (said && said.pid !== known?.pid) this.known.set(session, (known = { pid: said.pid, at: said.at, until: Number.NEGATIVE_INFINITY }));
     if (!known) return "unknown";
     if (said) known.at = Math.max(known.at, said.at);
+    const asked = this.ticks();
     const found = await processSince(this.evidence, known.pid, known.at);
     if (found === "unknown") return "unknown";
     if (found !== "gone") {
-      if (known.start !== undefined && Math.abs(found.start - known.start) > 1000) known.until = Number.NEGATIVE_INFINITY; // another process, with the same number
+      if (known.start !== undefined && Math.abs(found.start - known.start) > 1000) {
+        // Another process, with the same number.
+        known.until = Number.NEGATIVE_INFINITY;
+        known.since = known.alive = undefined;
+        known.set = false;
+      }
       known.start = found.start;
       if (said?.open) {
         known.until = this.now();
         known.unsure = false;
+        known.since ??= asked;
+        known.alive = asked;
+        known.wrote = wroteAt;
       }
       return "running";
     }
-    if (known.start === undefined || known.unsure) return "unknown"; // never seen alive, or not since the clock was set
+    if (known.start === undefined) return "unknown"; // never seen alive
+    const { since, alive } = known;
+    const ranIn = readAt !== undefined && since !== undefined && alive !== undefined && alive >= readAt;
+    if (known.unsure && !ranIn) return "unknown"; // not seen alive since the clock was set
     // Its last word can be later than the last look at it.
-    if (said) known.until = Math.max(known.until, said.at);
-    if (turnAt < known.start || turnAt > known.until) return "unknown";
-    return wroteAt !== null && wroteAt > known.until + ELSEWHERE_MS ? "unknown" : "gone";
+    if (said && !known.unsure) known.until = Math.max(known.until, said.at);
+    // It began before the process did, unless the clock was set back since, and the start was read later than that.
+    if (turnAt < known.start && !(ranIn && known.set && readAt > since)) return "unknown";
+    if (turnAt > known.until && !ranIn) return "unknown";
+    // The log went on after it: by the clock as it is now, too, if that was set forward since.
+    const until = Math.max(known.until, alive === undefined ? known.until : set + alive);
+    return wroteAt !== null && wroteAt !== known.wrote && wroteAt > until + ELSEWHERE_MS ? "unknown" : "gone";
   }
 }
 

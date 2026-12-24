@@ -22,8 +22,10 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   longer loses the turns that were open, and records how each one ended: finished, stopped, error, usage limit,
   interrupted or unknown. The agent's own log is read first, also after a restart. Claude Code, Codex, Grok and
   the DeepSeek Harness logs give the ending where they state it. A turn is marked interrupted only when its
-  session's process or thread is known to be gone, soon after that happens, and never on a timer. A process
-  counts only for a turn that began while it was seen running. An end that names its turn ends that turn, also
+  session's process or thread is known to be gone, soon after that happens, and never on a timer. Every file that
+  may hold more of the session must be read by then. If the log's own end is read later after all, the record says
+  what the log says. A process counts only for a turn that began while it was seen running. Setting the computer's
+  clock delays none of this. An end that names its turn ends that turn, also
   when it comes late, has no time, or has an earlier one because the computer's clock was set back. A record whose
   end isn't the log's own time says so. What can't be told is `unknown`. A turn mark whose record can't be written
   is kept and applied later, so a failed write never turns a finished turn into an interrupted one.
@@ -34,7 +36,7 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   File-change records are measured as before, whatever the Team setting, but for the changes listed here.
   `test/turn-changes-base.test.ts` compares them, for every agent's log, with what the code before this change
   gave. `test/turn-rules.test.ts` holds the turn records and the file-change records to what really happened in
-  870 generated histories. What messaging asks of a session, and the sessions and tokens read from the logs, are
+  900 generated histories. What messaging asks of a session, and the sessions and tokens read from the logs, are
   as before: this change reads turn marks beside them (`src/turn-marks.ts`) and touches neither. The differences in
   file-change records are these, and each is intended:
   - A Claude Code turn that was stopped or hit a failed request is measured when it stops, not at the next

@@ -181,11 +181,13 @@ export interface AgentIntegration {
    * What the session's runtime shows now, for a turn whose log never marked its end (src/turn-records.ts). "gone"
    * only when its process or thread is known to be no longer there: a turn is marked interrupted on that alone.
    * `turnAt`: when that turn began. What a client left behind of a process counts only for a turn that began in it.
+   * `readAt`: when this engine run read that turn's start, by performance.now(), if it did. The computer's clock can be
+   * set in between, and this one can't.
    * An integration without it has no turn closed on evidence. Every agent whose log the engine reads has it
    * (test/turn-records.test.ts holds that). The others need none: no turn marks of theirs are read, so they have no
    * turn records to close.
    */
-  turnEvidence?(sessionId: string, turnAt: number): TurnEvidence | Promise<TurnEvidence>;
+  turnEvidence?(sessionId: string, turnAt: number, readAt?: number): TurnEvidence | Promise<TurnEvidence>;
   /** The tools this integration may use, by name. Default-deny: omitted or empty enables none. */
   tools?: readonly string[];
 }
