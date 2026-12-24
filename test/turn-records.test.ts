@@ -3073,6 +3073,52 @@ test("the log is right about a turn that was closed because its process was gone
   }
 });
 
+test("a copy that turns up after the next turn began still says how the one before it ended, and nothing of the next", async () => {
+  const id = "0190cccc-0000-7ccc-8ddd-000000000035";
+  for (const l of copied(id))
+    for (const holdsNext of [true, false]) {
+      const key = `${l.agent.id}:${id}`;
+      const live = wiredFor([l.agent], join(root, `before-last-${l.agent.id}-${holdsNext}.db`), T, key);
+      const turns = () =>
+        rows(live.db)
+          .filter((r) => r.session === key)
+          .map((r) => [r.started_at - T, r.ended, r.ended_at && r.ended_at - T]);
+      const interrupt = async () => {
+        for (let n = 0; n < 2; n++) {
+          live.clock.t += 20_000;
+          await live.reconcile();
+        }
+      };
+      l.jsonl(l.home, [...l.head, l.start(T + 1000, 1)]);
+      live.read();
+      await interrupt();
+      l.copy(l.end(T + 9000, 1), ...(holdsNext ? [l.start(T + 50_000, 2)] : []));
+      renameSync(l.away, `${l.away}.later`);
+      l.jsonl(l.home, [l.start(T + 50_000, 2)]);
+      live.clock.t = T + 60_000;
+      live.read();
+      assert.deepEqual(turns(), [
+        [1000, "interrupted", 40_000],
+        [50_000, null, null],
+      ]);
+      renameSync(`${l.away}.later`, l.away);
+      live.read();
+      assert.deepEqual(
+        turns(),
+        [
+          [1000, "finished", 40_000],
+          [50_000, null, null],
+        ],
+        `${key}, ${holdsNext}`,
+      );
+      // The next one isn't in doubt by it.
+      await interrupt();
+      assert.deepEqual(turns()[1], [50_000, "interrupted", 100_000], `${key}, ${holdsNext}`);
+      l.gone();
+      live.db.close();
+    }
+});
+
 test("a turn called interrupted is unknown once a copy of its log turns up with a line that nobody can read, and what its log says once that is read", async () => {
   const id = "0190cccc-0000-7ccc-8ddd-000000000034";
   const key = `codex:${id}`;

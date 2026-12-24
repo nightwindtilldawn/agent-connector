@@ -477,13 +477,19 @@ export class TurnRecords {
     const now = this.now();
     const at = e.at ?? now;
     const session = `${e.agent}:${e.sessionId}`;
-    // It is from before the last turn. Only an end that names its turn can still say something.
-    if (e.past && !(e.phase === "end" && typeof e.turn === "string")) {
-      const { missed: _, ...old } = e;
-      this.keep(session, old, now, false);
-      return { at, moves: [] };
-    }
+    // It is from before the last turn, or stands in a file that hasn't got that one's start. An end with an id is known by
+    // that. Another is of the turn that began before it in its file, which may be over without the log having said so.
     const mark = this.placed(session, e);
+    const of = e.phase === "end" && typeof e.turn === "string" ? undefined : this.before(session, e);
+    if (of || (e.past && !(e.phase === "end" && typeof e.turn === "string"))) {
+      const { missed: _, ...old } = mark;
+      const said = this.atomic(() => {
+        const done = of && this.sayOf(of, e);
+        this.keep(session, old, now, false);
+        return done;
+      });
+      return { at, moves: [], ...(said && { said }) };
+    }
     // Marks that wait come first. While any of them still can't be written, this one waits behind them.
     if (this.drain(session)) {
       try {
@@ -544,6 +550,36 @@ export class TurnRecords {
     const { missed, ...mark } = e;
     if (this.isMark(last, session, e)) return mark;
     return { ...mark, ...(missed && !this.turnsOf(session).read(e) && { missed }), apart: true };
+  }
+
+  /**
+   * The turn that ran when this mark was written, by the file it stands in, if that isn't the session's last turn: for a
+   * mark that is from before that one, and for an end in a file that hasn't got that one's start.
+   */
+  private before(session: string, e: TurnEvent): { turn: Row; sure: boolean } | undefined {
+    if (!e.after || (!e.past && e.phase !== "end")) return;
+    const find = this.db.prepare("SELECT * FROM turn_records WHERE session = ? AND started_at IS ? AND turn_id IS ?");
+    let sure = !e.missed;
+    for (const [n, start] of e.after.entries()) {
+      const turn = find.get(session, start.at ?? null, start.turn ?? null) as Row | undefined;
+      if (turn) return turn.ended === null ? undefined : { turn, sure };
+      // It may be a later part of the prompt before it. Else it is of a turn that no record was made of.
+      const from = e.after[n + 1];
+      if (from?.at === undefined || start.at === undefined || start.turn !== from.turn || Math.abs(start.at - from.at) >= SAME_TURN_MS) return;
+      if (start.missed) sure = false;
+    }
+  }
+
+  /** What a mark in another file says of a turn that is over: how it ended, or that this isn't known after all. */
+  private sayOf({ turn, sure }: { turn: Row; sure: boolean }, e: TurnEvent): MarkTaken["said"] {
+    if (turn.closed_by === "log" || (e.at !== undefined && !e.missed && this.turnsOf(turn.session).read(e))) return;
+    // (With no time it can be the end of an earlier turn, written again. So can one from before the turn began.)
+    const its = e.phase === "end" && sure && e.at !== undefined && e.at >= turn.started_at && (e.turn === undefined || e.turn === turn.turn_id);
+    if (!its && turn.ended !== "interrupted") return;
+    const ended = its ? (e.ended ?? "unknown") : "unknown";
+    const by = its ? "log" : turn.closed_by;
+    this.db.prepare("UPDATE turn_records SET ended = ?, closed_by = ?, end_timed = 0 WHERE id = ?").run(ended, by, turn.id);
+    return { record: turn.id, ended };
   }
 
   /** Whether that stored mark is this very start. */

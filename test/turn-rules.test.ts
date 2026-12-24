@@ -267,8 +267,8 @@ interface Turn {
   /** The line that tells of its start to the engine that has turn records, if any does, and the one that tells of its end. */
   start?: Line;
   end?: Line;
-  /** How often the clock had been set when it began. */
-  sets: number;
+  /** When its process began, by the clock as it was then. */
+  opened: number;
   /** The next line was half written when its start was read. */
   cut?: true;
   /** The engine run that read its start, and whether it saw the turn's process running, and that after its first snapshot. */
@@ -453,6 +453,8 @@ function clients(db: ReturnType<typeof openDb>, format: Format, id: string, key:
   return {
     speak,
     alive: () => table.has(pid),
+    /** When its process began, as the clock showed it then: that is what Windows says of it from then on. */
+    opened: () => table.get(pid)! - T,
     /**
      * Its client names the process it runs in now. (Not one that began later than the Harness says it had the session open
      * in it, as the clock was set back in between: a number that went to a later process looks the same.)
@@ -1012,14 +1014,13 @@ async function live(db: ReturnType<typeof openDb>, name: string, r: Random, kind
     const near = turns.findLast((t) => t.start);
     const parts = log.filter((l) => l.phase === "start" && l.turn === near && (!named || l.name === turnName));
     while (parts.some((l) => Math.abs(world.shows() - l.stamp!) < 2100)) world.wait(700);
-    const turn: Turn = { name: turnName, cwd: format.folders ? r.pick(FOLDERS) : home, began: world.moment(), sets: world.sets };
+    const turn: Turn = { name: turnName, cwd: format.folders ? r.pick(FOLDERS) : home, began: world.moment(), opened: client.opened() };
     turns.push(turn);
     await say("start", turn, { unread: has("unreadable lines", 0.12) });
     if (turn.start && format.names !== "id" && r.chance(0.25)) {
       world.wait(r.int(1, 1400));
       await say("start", turn); // the prompt in several parts
     }
-    turn.sets = world.sets;
     const final = n === count - 1;
     // The next one begins at once, or within two seconds: only the names tell the two apart.
     if (named && !final && r.chance(0.12)) {
@@ -1105,7 +1106,8 @@ async function live(db: ReturnType<typeof openDb>, name: string, r: Random, kind
       t.how === "cut off" &&
       plainlyOpen(log, t, format.names, world.sets > 0 || copied || besideUnread, before()) &&
       !t.unlinked &&
-      (!format.leaves || (t.seen !== undefined && t.seen.run === t.run)) &&
+      // (One that began before its process did, by a clock set back in between, looks like an earlier process's.)
+      (!format.leaves || (t.seen !== undefined && t.seen.run === t.run && t.start!.stamp! >= t.opened)) &&
       !t.left;
     if (gone && n === those.length - 1) assert.equal(x.ended, "interrupted", `${which}: it was cut off, and that could be known`);
     if (lost) had.lost++;

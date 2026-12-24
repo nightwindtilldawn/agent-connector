@@ -171,7 +171,8 @@ export class Listener {
   /**
    * Marks that stand in this file before the start of the session's last turn, which was read in another file already:
    * they are from before that turn, whatever they are and whatever their times say. Those after it can be from before
-   * whatever was concluded about that turn in the meantime.
+   * whatever was concluded about that turn in the meantime. And in a file without that start, or before it, an end is of
+   * the turn that began last in this file.
    */
   private past() {
     const last = this.read.db.prepare(
@@ -185,8 +186,22 @@ export class Listener {
         | undefined;
       if (!start || (start.here && !this.top)) continue;
       const until = this.marks.findIndex((m) => m.sessionId === sessionId && m.phase === "start" && m.at === start.at && (m.turn ?? null) === start.turn);
+      if (until < 0 && start.known) continue;
+      // (Only from the top is it known which of its starts are written again there: those begin nothing.)
+      const starts: Array<NonNullable<TurnEvent["after"]>[number]> = [];
+      let after: NonNullable<TurnEvent["after"]> = [];
+      for (const m of this.marks.slice(0, until < 0 ? undefined : until)) {
+        if (m.sessionId !== sessionId) continue;
+        if (until >= 0) m.past = true;
+        if (this.top && after.length) m.after = after;
+        if (m.phase === "end") after = [];
+        else if (!starts.some((x) => x.at === m.at && x.turn === m.turn)) {
+          const start = { at: m.at, turn: m.turn, ...(m.missed && { missed: true as const }) };
+          starts.push(start);
+          after = [start, ...after];
+        }
+      }
       if (until < 0) continue;
-      for (const m of this.marks.slice(0, until)) if (m.sessionId === sessionId) m.past = true;
       delete this.marks[until].missed; // that line, too, is from before it
       if (!start.known) for (const m of this.marks.slice(until + 1)) if (m.sessionId === sessionId) m.late = true;
     }

@@ -24,6 +24,11 @@ export interface TurnEvent extends TurnMark {
   path?: string;
   /** The start of the session's last turn stands after it in this file, and was read before, in another: it is older. */
   past?: true;
+  /**
+   * In a file read from its beginning now, that wasn't known to be read as far as that start: the starts before this
+   * mark in it, the nearest first, back to an end. An end there is the end of one of those turns, whichever began last by what is known elsewhere.
+   */
+  after?: Array<Pick<TurnMark, "at" | "turn"> & { missed?: true }>;
   /** It stands after that start, in a file that wasn't known to be read as far as that before now. */
   late?: true;
   /** A line between the mark before and this one was passed over unread (passedOver): it may have been a mark. */
