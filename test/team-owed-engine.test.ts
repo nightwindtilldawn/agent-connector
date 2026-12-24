@@ -871,6 +871,9 @@ for (const [when, first] of [
       await pass(6);
       const before = s.teamWakes.list().filter((w) => w.recipient === LEAD && w.causes.some((c) => c.reason === "task-stalled")).length;
       assert.equal(before, 0, "its leader wasn't told yet");
+      const itself = s.teamWakes.list().filter((w) => w.recipient === WORKER && w.causes.some((c) => c.reason === "task-stalled"));
+      assert.deepEqual(itself, [], "the one that left it isn't told of it, though it leads the run now");
+      if (first) assert.deepEqual(s.causes("task-stalled"), []);
       await leads(LEAD);
       await pass(15);
       assert.deepEqual(listed(), [["stalled", "task-offered"]], "it is still listed for the owner");

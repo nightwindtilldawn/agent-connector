@@ -1291,26 +1291,31 @@ for (const told of [false, true])
       s.projects.approvePair(WORKER, LEAD);
       const asked: any = await s.call(WORKER, "send_message", { to: LEAD, text: "Which key?", reply_delivery: "pull" });
       await s.call(WORKER, "report_progress", { claim, progress: "blocked", blocker: KEY });
+      // The worker is in its turn, so its leader is woken only in another folder.
+      mkdirSync(join(s.folder, "lead"), { recursive: true });
+      await s.moves(LEAD, join(s.folder, "lead"));
       if (told) {
-        // The worker is in its turn, so its leader is woken only in another folder.
-        mkdirSync(join(s.folder, "lead"), { recursive: true });
-        await s.moves(LEAD, join(s.folder, "lead"));
         s.pass(61_000);
         await s.timers();
         assert.deepEqual(sent(s, LEAD).at(-1), ["task-blocked"]);
       }
       const heard = went(s, LEAD);
+      const cause = () => JSON.stringify(s.db.prepare("SELECT * FROM team_wake_causes WHERE reason = 'task-blocked'").all());
       await s.turn(LEAD, async (session) => {
         s.messenger.follow();
         const reply = await s.call(session, "send_message", { to: WORKER, text: "Go on without it.", reply_to: asked.id });
         assert.equal(reply.state, "retrievable", JSON.stringify(reply));
       });
       // The worker is still in its turn for two minutes more.
+      let rests = "";
       for (let i = 0; i < 8; i++) {
         s.pass(15_000);
         await s.timers();
         await s.messenger.followPulls();
         assert.deepEqual([listed(s, run)[0]![1], went(s, LEAD) - heard], [null, 0]);
+        // Nor is it raised and dropped again, pass after pass.
+        if (i === 0) rests = cause();
+        assert.equal(cause(), rests);
       }
       const replies = () => s.dispatched.filter((d) => d.to === WORKER && d.text.includes("Go on without it.")).length;
       const before = went(s, WORKER);

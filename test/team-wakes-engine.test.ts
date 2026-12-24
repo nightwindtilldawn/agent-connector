@@ -604,3 +604,47 @@ test("the leader is told of a blocker a minute after it was reported, also when 
     }
     assert.ok(minutes <= 35, `it was held for ${minutes} minutes`);
   }));
+
+// The same for the other times a wake-up waits by: they are over half an hour at most after the clock was found set back.
+const LATER: Record<string, (s: Setup) => Promise<() => boolean>> = {
+  // docs/team.md, "Unfinished work": "An item raised after a turn goes one minute after that turn ended".
+  "what a turn left undone is asked for again": async (s) => {
+    await s.turn(WORKER, s.read);
+    await s.timers();
+    assert.equal(waitingFor(s, WORKER)?.hold, "grouping");
+    const before = went(s, WORKER);
+    return () => went(s, WORKER) > before;
+  },
+  // "States and holds": "1 minute before the run's next try to that session".
+  "a wake-up that was refused is tried again": async (s) => {
+    s.shows.set(WORKER, { failed: "It was full." });
+    await s.timers();
+    assert.deepEqual([waitingFor(s, WORKER)?.hold, went(s, WORKER)], ["not-permitted", 1]);
+    s.shows.delete(WORKER);
+    return () => went(s, WORKER) > 1;
+  },
+  // "It didn't within 30 minutes".
+  "a wake-up nobody took is unanswered": async (s) => {
+    s.says.set(WORKER, "unknown");
+    return () => s.teamWakes.list().some((w) => w.recipient === WORKER && w.state === "unanswered");
+  },
+};
+for (const [what, before] of Object.entries(LATER))
+  test(`${what} within half an hour, also when the clock is set back by two hours`, () =>
+    within(async (s) => {
+      const run = s.start();
+      await s.propose(run, [task("one")]);
+      await s.quiet();
+      s.decide(run, "approve");
+      await s.workClaims.teamSettled();
+      await s.timers();
+      assert.equal(went(s, WORKER), 1);
+      const done = await before(s);
+      s.setBack(2 * 60 * 60_000);
+      let minutes = 0;
+      for (; !done() && minutes < 180; minutes++) {
+        s.pass(60_000);
+        await s.timers();
+      }
+      assert.ok(minutes <= 32, `it took ${minutes} minutes`);
+    }));
