@@ -3,7 +3,7 @@
 // paragraphs, - / * and 1. lists, fenced code with its language and a Copy
 // button, `inline code`, **bold**, and [label](url) links to http(s) only.
 // An unclosed fence shows the rest as code.
-import { useEffect, useState, type ReactNode } from "react";
+import { memo, useEffect, useState, type ReactNode } from "react";
 
 /** A button that copies `text`, saying "Copied" for 2 seconds. */
 export function CopyButton({ text, label = "Copy", className = "copy-button" }: { text: string; label?: string; className?: string }) {
@@ -159,7 +159,8 @@ function unreachable(b: never): null {
   return null;
 }
 
-export function Markdown({ text }: { text: string }) {
+/** Memoized: the page draws again on every engine change, and unchanged words needn't be parsed again. */
+export const Markdown = memo(function Markdown({ text }: { text: string }) {
   return (
     <>
       {blocks(text).map((b, i) => {
@@ -190,4 +191,4 @@ export function Markdown({ text }: { text: string }) {
       })}
     </>
   );
-}
+});

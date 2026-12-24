@@ -1,6 +1,7 @@
 // Tool readiness as the owner reads it (src/messaging/readiness.ts): one short state per session, and the six
 // answers behind it in words. Pure, so it is tested without a browser (test/readiness-view.test.ts).
 import type { ReadinessLevel, ReadinessView, SessionReadiness } from "../../src/api-types.ts";
+import { counted } from "./words.ts";
 
 type BadgeTone = "neutral" | "info" | "success" | "warning";
 type DotTone = "success" | "warning" | "off" | "neutral";
@@ -19,8 +20,6 @@ export function readinessSummary(tools: SessionReadiness): { tone: BadgeTone; la
   if (tools.advertised.state === false) return { tone: "info", label: "Connected" };
   return { tone: "neutral", label: "Tool list changed" };
 }
-
-const count = (n: number, one: string) => `${n} ${n === 1 ? one : `${one}s`}`;
 
 /** "just now", "4 min ago", "2 h ago": how old a piece of evidence is. */
 export function ago(at: number | undefined, now: number): string | null {
@@ -61,19 +60,19 @@ export function readinessRows(tools: SessionReadiness, now: number): ReadinessRo
   return [
     row("supported", "Agent offers tools", supported, []),
     row("connected", "Client connected", connected, [], true),
-    row("advertised", "Tools listed", advertised, [advertised.tools && count(advertised.tools.length, "tool")]),
+    row("advertised", "Tools listed", advertised, [advertised.tools && counted(advertised.tools.length, "tool")]),
     row("sessionVerified", "Session identified", sessionVerified, [
       sessionVerified.by === "handshake" ? "at startup" : sessionVerified.by === "call" ? "by a tool call" : null,
       sessionVerified.trust && TRUST[sessionVerified.trust],
     ]),
-    row("authorized", "Allowed now", authorized, [authorized.tools && count(authorized.tools.length, "tool")]),
+    row("authorized", "Allowed now", authorized, [authorized.tools && counted(authorized.tools.length, "tool")]),
     row("observedWorking", "Seen working", observedWorking, [observedWorking.tool]),
   ];
 }
 
 /** An agent's clients that serve several sessions and so are tied to none until one calls a tool: how many, in words. */
 export function unattributedNote(unattributed: number): string {
-  return `${count(unattributed, "connected client")} not tied to a session`;
+  return `${counted(unattributed, "connected client")} not tied to a session`;
 }
 
 const PHASE_WORDS = { listed: "Tools listed", initialized: "Connected, tools not listed", started: "Started, not connected" } as const;

@@ -11,7 +11,7 @@
 // Limits: one per agent, its fullest window (a product's share of a total
 // doesn't count), in the top bar's agent order. Agents with only a balance
 // (DeepSeek) or no reading are left out: they have no limit to run into.
-import { projectName, type QuotaReading, type Session } from "./api.ts";
+import { AGENTS, projectName, type QuotaReading, type Session } from "./api.ts";
 
 export interface WorkingRow {
   key: string;
@@ -35,6 +35,14 @@ export function workingRows(sessions: Session[], waitingKeys: Iterable<string>):
 
 /** Working rows shown at most; the rest are counted in the section's heading. */
 export const MAX_WORKING_ROWS = 3;
+
+/**
+ * What a quota is called where it isn't one program's: Grok's credits cover
+ * grok.com chat and Grok CLI alike, and Grok Bot has an allowance of its own.
+ * Every other quota has its agent's name.
+ */
+const QUOTA_NAMES: Record<string, string> = { grok: "SuperGrok", "grok-bot": "SuperGrok · Bot", antigravity: "Antigravity" };
+export const quotaName = (agent: string) => QUOTA_NAMES[agent] ?? AGENTS[agent]?.name ?? agent;
 
 export type LimitLevel = "low" | "mid" | "high";
 export const limitLevel = (p: number): LimitLevel => (p >= 90 ? "high" : p >= 70 ? "mid" : "low");
@@ -61,8 +69,10 @@ export interface LimitItem {
   resetAt: number | null;
 }
 
-const ORDER = ["claude", "codex", "grok", "grok-bot", "deepseek"];
+/** The order plan limits take, in the strip and in the top bar's rings; an agent not listed goes after, by name. */
+const ORDER = ["claude", "codex", "grok", "grok-bot", "deepseek", "antigravity"];
 const rank = (agent: string) => (ORDER.includes(agent) ? ORDER.indexOf(agent) : ORDER.length);
+export const byAgentOrder = (a: { agent: string }, b: { agent: string }) => rank(a.agent) - rank(b.agent) || a.agent.localeCompare(b.agent);
 
 export function limitItems(quotas: QuotaReading[]): LimitItem[] {
   const out: LimitItem[] = [];
@@ -72,7 +82,7 @@ export function limitItems(quotas: QuotaReading[]): LimitItem[] {
     const percent = Math.round(Math.min(100, Math.max(0, w.usedPercent)));
     out.push({ agent: q.agent, short: w.short, name: w.name, percent, level: limitLevel(percent), resetAt: w.resetAt });
   }
-  return out.sort((a, b) => rank(a.agent) - rank(b.agent) || (a.agent < b.agent ? -1 : 1));
+  return out.sort(byAgentOrder);
 }
 
 /** The strip's extra height for these sections (working, finished, limits), so the waiting list knows how much room it has left. */
