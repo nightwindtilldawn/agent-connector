@@ -42,6 +42,7 @@ import { checkouts } from "./workstream-checkouts.ts";
 import { logOnce } from "./log-once.ts";
 import { SessionView } from "./messaging/session-view.ts";
 import { exchangeBudget, sessionRate } from "./messaging/limiters.ts";
+import type { TeamLimits } from "./config.ts";
 import { Messenger } from "./messaging/messenger.ts";
 import { ensureAgentKey, rotateAgentKey } from "./messaging/agent-key.ts";
 import type { createWorkbenchClaudeReads } from "./knowledge/workbench-claude-reads.ts";
@@ -59,12 +60,14 @@ export interface ComposeOptions {
   reads?: () => ReturnType<typeof createWorkbenchClaudeReads> | undefined;
   /** Free memory now, in megabytes: under the limit, a team wake-up waits. Default: the operating system's own reading. */
   freeMemoryMb?: () => number;
+  /** The owner's limits for team wake-ups (src/config.ts). Default: TEAM_DEFAULTS. */
+  teamLimits?: TeamLimits;
 }
 
 export type EngineParts = ReturnType<typeof composeEngine>;
 
 /** Builds the parts on one ledger. The server takes what it needs of them: `startServer({ ...parts, ... })`. */
-export function composeEngine({ ledger, dataDir, agents, integrations: register, reads, freeMemoryMb }: ComposeOptions) {
+export function composeEngine({ ledger, dataDir, agents, integrations: register, reads, freeMemoryMb, teamLimits }: ComposeOptions) {
   const db = openDb(ledger);
   const engine = new Engine(db, agents);
   const integrations = register(db);
@@ -197,6 +200,7 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
     settings: (project) => workClaims.settings(project),
     readiness: (sessions) => readinessOf(readinessDeps, sessions),
     freeMemoryMb,
+    ...(teamLimits && { limits: () => teamLimits }),
     onChange: () => engine.emit("change"),
   });
   // Every reason a wake-up can have is decided by the module that raises it: whether it still stands, and whether a

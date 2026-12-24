@@ -246,6 +246,14 @@ Nothing here is stored a second time: the engine reads it from the run, its hist
 
 `wakeHold` says whether a wake-up should wait: while 4 sessions are working, or less than 2 GB of memory is free (both defaults). Wake-ups call it before each send.
 
+The owner can change these limits, and how long the leader's events gather, with environment variables. The engine reads them when it starts. A value that isn't a whole number in the range is logged, and the default is used.
+
+| Variable | Default | Range |
+|---|---|---|
+| `AGENT_CONNECTOR_TEAM_WORKING_SESSIONS` | 4 sessions | 1 to 100 |
+| `AGENT_CONNECTOR_TEAM_FREE_MEMORY_MB` | 2048 MB | 0 to 1048576; 0 never waits for memory |
+| `AGENT_CONNECTOR_TEAM_DIGEST_SECONDS` | 60 seconds | 0 to 3600; 0 gathers nothing |
+
 A session counts as working while its turn record is open. A session that was sent a wake-up counts too, until it begins a turn or the wake-up settles, for at most 30 minutes. So several wake-ups decided in one pass stay within the limit together.
 
 ## Wake-ups
