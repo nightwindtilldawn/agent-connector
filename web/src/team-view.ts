@@ -485,9 +485,20 @@ export const NEEDS_OWNER: Record<NeedsOwnerReason, string> = {
     "Its session couldn't be offered it: it isn't listed in this project, or can't take tasks. Open that session and offer it again, or name another.",
   "late-change": "Something about its work was found only after it was completed. Look at what was found, then accept it.",
 };
-/** The marks that still ask something of the owner. Once its run has ended, no rule waits for one: only a change found late and a disagreement are left to settle. */
-export const marksOf = (data: Pick<TeamPageData, "run">, task: Pick<TeamTask, "needsOwner">): NeedsOwnerReason[] =>
-  runOpen(data) ? task.needsOwner : task.needsOwner.filter((r) => r === "late-change" || r === "disagreement");
+/** The same for a mark that keeps the completion for the owner, while the work can't be confirmed: it isn't proposed, or needs something first. */
+const MARK_ALONE: Partial<Record<string, string>> = {
+  plan: "The plan marked it as yours to confirm. You can drop the mark and leave it to its review.",
+  owner: "You marked it as yours to confirm. You can drop the mark and leave it to its review.",
+  "sensitive-change":
+    "A turn changed migrations, billing, authorization or a release, or deleted a file. Look at what changed. You can accept the change and leave it to its review.",
+  unassessed: "What a turn changed isn't known in full. Look at the work yourself. You can accept it as it is and leave it to its review.",
+};
+/**
+ * The marks that still ask something of the owner. Once its run has ended, no rule waits for one: only a change found
+ * late and a disagreement are left to settle. Once the task is finished, only the late change.
+ */
+export const marksOf = (data: Pick<TeamPageData, "run">, task: Pick<TeamTask, "needsOwner" | "column">): NeedsOwnerReason[] =>
+  task.needsOwner.filter((r) => r === "late-change" || (task.column !== "done" && task.column !== "cancelled" && (r === "disagreement" || runOpen(data))));
 /** The marks that keep a task's completion for the owner, each as the reason they confirm it. */
 const KEEPS: Partial<Record<string, string>> = {
   plan: "the plan marked it as yours",
@@ -496,6 +507,13 @@ const KEEPS: Partial<Record<string, string>> = {
   unassessed: "what a turn changed isn't known in full",
 };
 export const needsOwner = (reason: string): string => (NEEDS_OWNER as Record<string, string>)[reason] ?? "Agent Connector marked it as yours to decide.";
+
+/** Whether the owner can confirm a task's proposed work now: by the engine's word, or as the board has it where the engine says nothing of its tasks. */
+const canConfirm = (data: Pick<TeamPageData, "taskStates">, task: TeamTask): boolean =>
+  workOf(data, task)?.can.includes("confirm") ?? !!task.proposal?.confirmable;
+/** Why a task is marked, with what the owner can do about it now. */
+export const markSaid = (data: Pick<TeamPageData, "taskStates">, task: TeamTask, reason: string): string =>
+  (canConfirm(data, task) ? undefined : MARK_ALONE[reason]) ?? needsOwner(reason);
 
 /** Why a task that isn't marked is listed for the owner, by the engine's code for it: the state in short, and the sentence. */
 const LISTED: Record<string, { label: string; says: string }> = {
@@ -771,7 +789,13 @@ export function stoppedAs(data: RunData, task: TeamTask): Stopped | null {
     return { label: "Can't be taken", says: cannotClaim(sessionName(data, workOf(data, task)?.offer?.to ?? task.agent), listed.last), settles: [], talk: null };
   if (listed.reason !== "stalled") return { ...listedAs(listed.reason), settles: NOT_BY_OFFERING.has(listed.reason) ? [] : ["offer-again"], talk: null };
   const by = STALLED[listed.last ?? ""];
-  if (by) return { label: by.label, says: by.says, settles: by.settles, talk: by.reviews ? task.reviewer : (task.holder ?? task.agent) };
+  if (by) {
+    const says =
+      by.reviews && !canConfirm(data, task)
+        ? "Its reviewer ended its turns without a verdict. Ask it in its own conversation, or name another reviewer."
+        : by.says;
+    return { label: by.label, says, settles: by.settles, talk: by.reviews ? task.reviewer : (task.holder ?? task.agent) };
+  }
   // Nobody ever had it.
   return {
     label: "Nobody is acting on it",
@@ -787,25 +811,29 @@ export function stoppedAs(data: RunData, task: TeamTask): Stopped | null {
  * counts for nothing here, nobody who could review it, and an approval the rule can never act on. Where no rule runs,
  * every proposal the owner could confirm now is theirs.
  */
-export function whyYours(data: RunData, task: TeamTask): string[] {
+export function whyYours(data: RunData & Pick<TeamPageData, "tasks">, task: TeamTask): string[] {
   const p = task.proposal;
   if (!p) return [];
   // The run is over, and its rules with it: the task is one of the project's own again. Work sent back is its session's.
   if (data.run?.state === "ended") {
     const full = workOf(data, task)?.proposal?.confirmNeeds === "evidence-full";
     if (p.verdict === "changes-requested" || !(p.confirmable || full || task.needsOwner.length)) return [];
-    return [
-      `Its run has ended, so nothing completes it by itself. ${full ? "The task has no room for all of its evidence, so decline it in Plan." : "Confirm it or decline it in Plan."}`,
-    ];
+    const decide = full
+      ? "The task has no room for all of its evidence, so decline it in Plan."
+      : confirmWaits(data, task)
+        ? "Decide on it in Plan."
+        : "Confirm it or decline it in Plan.";
+    return [`Its run has ended, so nothing completes it by itself. ${decide}`];
   }
   // Sent back, it is its worker's again. What it is marked with waits until it is proposed anew.
   if (p.verdict === "changes-requested") return [];
-  const out = task.needsOwner.filter((r) => r in KEEPS).map(needsOwner);
+  const out = task.needsOwner.filter((r) => r in KEEPS).map((r) => markSaid(data, task, r));
   const work = workOf(data, task);
   if (!work?.applies) return out.length || !p.confirmable ? out : ["Nothing completes it by itself. Confirm it, or decline it."];
   const last = work.listed?.last ?? null;
-  // Not said where the engine's confirmation needs something first, such as a review that counts: confirmWaits says what.
-  const confirm = !work.proposal?.confirmNeeds;
+  // Not said where the engine's confirmation needs something first, such as a review that counts or a task it comes
+  // after: confirmWaits says what.
+  const confirm = canConfirm(data, task);
   const why: Record<string, () => string> = {
     "advisory-review": () =>
       `${LISTED["advisory-review"].says} ${confirm ? "Confirm it yourself, or name another reviewer." : "Name a reviewer whose verdict counts here."}`,
@@ -814,9 +842,7 @@ export function whyYours(data: RunData, task: TeamTask): string[] {
     "no-reviewer": () => `Nobody is named to review it. ${confirm ? "Confirm it yourself, or name a reviewer." : "Name a reviewer."}`,
     "completion-waiting": () =>
       `A review approved it, and it has waited long to complete by itself: ${COMPLETES[last ?? ""]?.not ?? "what it waits for hasn't come"}. ${
-        work.can.includes("confirm")
-          ? "Look at the work and confirm it. Or leave it: it completes once that has changed."
-          : "It completes once that has changed."
+        confirm ? "Look at the work and confirm it. Or leave it: it completes once that has changed." : "It completes once that has changed."
       }`,
   };
   const says = why[work.listed?.reason ?? ""];
@@ -876,7 +902,11 @@ function leftBy(data: TeamPageData, task: TeamTask, marks: readonly NeedsOwnerRe
   if (kept.length) return `you will still confirm it, because ${list(kept)}.`;
   // What isn't a mark can keep it as well, and is said with the task.
   const unmarked = task.proposal && task.proposal.verdict !== "changes-requested" && whyYours(data, { ...task, needsOwner: [] }).length;
-  return unmarked ? "you will still confirm it, for what else is said here." : "its review can then complete it.";
+  if (unmarked) return "you will still confirm it, for what else is said here.";
+  // Nobody is asked to review it then, so its work would come back to the owner.
+  return task.reviewer || task.proposal?.verdict === "approved"
+    ? "its review can then complete it."
+    : "a review can then complete it, once you name a reviewer.";
 }
 
 /** What stopping a run means, asked before it. */
@@ -949,7 +979,7 @@ export function taskActs(data: TeamPageData, task: TeamTask): TaskAct[] {
       subject: `${work.reservedFor}:${work.listed.id}`,
     });
   if (work?.mark && can.includes("clear-mark")) {
-    const marks = marksOf(data, work);
+    const marks = marksOf(data, { needsOwner: work.needsOwner, column: task.column });
     for (const reason of marks)
       if (reason in CLEARS)
         out.push({
@@ -1058,8 +1088,8 @@ function foundLine(f: TeamFinding, name: (session: string) => string, others = f
   return { line: others ? `${said} It had this task before, or was offered it.` : said, files: allOf(files, f.more) };
 }
 
-/** What the board says beside the confirmation of a task whose run has ended with a mark the owner never settled: why, and each thing found. */
-export function foundByRun({ needsOwner, found }: NonNullable<ProposalView["runFound"]>): { why: string; found: FoundLine[] } {
+/** What the board says beside the confirmation of a run's task with a mark the owner never settled: why, and each thing found. */
+export function foundByRun({ ended, needsOwner, found, late }: NonNullable<ProposalView["runFound"]>): { why: string; found: FoundLine[] } {
   const words: typeof KEEPS = {
     ...KEEPS,
     disagreement: "two reviews in a row asked for changes",
@@ -1067,8 +1097,8 @@ export function foundByRun({ needsOwner, found }: NonNullable<ProposalView["runF
   };
   const why = needsOwner.flatMap((r) => words[r] ?? []);
   return {
-    why: `Its run has ended. Before that it left this to you${why.length ? `, because ${list(why)}` : ""}. Look at that before you confirm it.`,
-    found: found.map((f) => foundLine(f, (session) => session)),
+    why: `${ended ? "Its run has ended. Before that it" : "Its run"} left this to you${why.length ? `, because ${list(why)}` : ""}. Look at that before you confirm it.`,
+    found: [...found.map((f) => foundLine(f, (session) => session)), ...(late ?? []).map((l) => lateLine(l, (session) => session))],
   };
 }
 
@@ -1083,20 +1113,21 @@ export function foundOn(data: TeamPageData, task: TeamTask): FoundLine[] {
     const others = f.why !== "changes-twice" && f.session !== null && f.session !== work?.proposal?.by && f.session !== work?.claim?.session;
     return foundLine(f, (session) => sessionName(data, session), others);
   });
-  if (work?.needsOwner.includes("late-change"))
-    for (const l of work.late ?? []) {
-      const files = l.files && distinct(l.files);
-      out.push({ line: lateSaid(data, { ...l, files }), files: allOf(files ?? []) });
-    }
+  if (work?.needsOwner.includes("late-change")) for (const l of work.late ?? []) out.push(lateLine(l, (session) => sessionName(data, session)));
   // The offer of a task and the claim that followed can each hold the same thing.
   return [...new Map(out.map((f) => [JSON.stringify(f), f])).values()];
 }
 /** The sentences alone. */
 export const foundLines = (data: TeamPageData, task: TeamTask): string[] => foundOn(data, task).map((f) => f.line);
 
+type LateChange = NonNullable<TeamTaskView["late"]>[number];
+function lateLine(l: LateChange, name: (session: string) => string): FoundLine {
+  const files = l.files && distinct(l.files);
+  return { line: lateSaid({ ...l, files }, name), files: allOf(files ?? []) };
+}
 /** What a turn recorded after its task's completion changed, as far as that is known by now. */
-function lateSaid(data: TeamPageData, l: NonNullable<TeamTaskView["late"]>[number]): string {
-  const turn = `${sessionName(data, l.session)}'s turn from ${moment(l.startedAt)}`;
+function lateSaid(l: LateChange, name: (session: string) => string): string {
+  const turn = `${name(l.session)}'s turn from ${moment(l.startedAt)}`;
   if (l.files === null) return `${turn} changed files that weren't measured.`;
   // Both by number, or neither.
   const many = l.files.length > FILES_NAMED;
@@ -1313,7 +1344,7 @@ export const changedText = (data: TeamPageData, task: TeamTask): string =>
   }`;
 
 /** The kinds of what one task waits for, of its run as `data` has it. */
-export function taskNeeds(data: RunData, t: TeamTask): TaskNeed[] {
+export function taskNeeds(data: RunData & Pick<TeamPageData, "tasks">, t: TeamTask): TaskNeed[] {
   const live = runOpen(data);
   if (live && asideAs(data, t)) return ["aside"];
   if (t.moved) return [];
@@ -1463,11 +1494,17 @@ const WORKER: Record<CriterionClaim, string> = {
 };
 const FOUND: Record<CriterionFinding, string> = { approved: "approved the work", "not-met": "not met" };
 
-/** One criterion's two claims in words, and the tone of the reviewer's: never colour alone. */
-export function criterionClaims(c: Omit<TeamCriterion, "by">): { worker: string; reviewer: string; tone: Tone } {
+/** What is said for a criterion the reviewer's verdict doesn't name, or without a verdict that counts. */
+export function reviewSilent(data: TeamPageData, task: TeamTask): string {
+  if (task.proposal?.verdict === "changes-requested") return "nothing said of it";
+  return !task.proposal?.verdict && advised(data, task).length ? "no verdict that counts" : "no verdict yet";
+}
+
+/** One criterion's two claims in words, and the tone of the reviewer's: never colour alone. `silent`: for one its reviewer said nothing of. */
+export function criterionClaims(c: Omit<TeamCriterion, "by">, silent = "no verdict yet"): { worker: string; reviewer: string; tone: Tone } {
   return {
     worker: c.worker ? WORKER[c.worker] : "nothing reported",
-    reviewer: c.reviewer ? FOUND[c.reviewer] : "no verdict yet",
+    reviewer: c.reviewer ? FOUND[c.reviewer] : silent,
     tone: c.reviewer === "approved" ? "success" : c.reviewer === "not-met" ? "warning" : "neutral",
   };
 }

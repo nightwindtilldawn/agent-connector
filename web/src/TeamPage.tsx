@@ -51,6 +51,7 @@ import {
   leaderMode,
   leaderState,
   loopLines,
+  markSaid,
   marksOf,
   messagingOff,
   missingText,
@@ -66,6 +67,7 @@ import {
   planBy,
   planTarget,
   runEvent,
+  reviewSilent,
   runMeter,
   runOpen,
   sessionChoices,
@@ -854,10 +856,11 @@ function TaskRow({
   const earlier = earlierVerdicts(data, task);
   const waits = waitsAs(data, task);
   const adrift = adriftAs(data, task);
+  const silent = reviewSilent(data, task);
   // Where its latest work isn't from the session that has it now.
   const author = workOf(data, task)?.proposal?.by;
   // Its marks as they stand, then what else makes its proposed work the owner's.
-  const marks = marksOf(data, task).map(needsOwner);
+  const marks = marksOf(data, task).map((r) => markSaid(data, task, r));
   const reasons = [
     ...marks,
     ...whyYours(data, task).filter((why) => !marks.includes(why)),
@@ -918,7 +921,7 @@ function TaskRow({
       {task.criteria.length ? (
         <ol className="team-rubric">
           {task.criteria.map((c, i) => {
-            const claims = criterionClaims(c);
+            const claims = criterionClaims(c, silent);
             return (
               // biome-ignore lint/suspicious/noArrayIndexKey: a criterion is its position in the task's revision, and two may read the same
               <li key={i}>

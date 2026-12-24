@@ -29,6 +29,7 @@ import {
   type NeedsOwnerReason,
   type PlanProposal,
   type ProjectWorkSettings,
+  type ProposalView,
   type TaskEvidence,
   type TaskRecord,
   type TeamFinding,
@@ -1279,22 +1280,24 @@ export class TeamWork {
   }
 
   /**
-   * A name for what the owner confirms a proposal by, as the page shows it: the proposal, everything its task is marked
-   * with, and each verdict there is on it. Null for a task of no run.
+   * A name for what the owner confirms a proposal by, as the Team page shows it (`shown:`): the proposal, everything
+   * its task is marked with, and each verdict there is on it. Null for a task of no run. The project's plan and board
+   * show the same, or say that something was found which the Team page shows: then they have it by another name (`part:`).
    */
-  private shown(p: Pick<ProposalRow, "id" | "task">): string | null {
+  shown(p: Pick<ProposalRow, "id" | "task">, on: "team" | "board" = "team"): string | null {
     const row = this.db.prepare("SELECT task, run, needs_owner FROM team_run_tasks WHERE task = ?").get(p.task) as
       | { task: string; run: string; needs_owner: string }
       | undefined;
     if (!row) return null;
     const verdicts = this.host.reviews.verdicts(p.id).map((v) => [v.id, v.state]);
-    return `shown:${nameOf([p.id, this.markId(row, reasonsOf(row.needs_owner)), verdicts])}`;
+    const all = on === "team" || !this.onTeamPage(p.task);
+    return `${all ? "shown" : "part"}:${nameOf([p.id, this.markId(row, reasonsOf(row.needs_owner)), verdicts])}`;
   }
 
   /** Whether something was found about a run's task that only the Team page shows: the owner confirms it there. */
   onTeamPage(task: string): boolean {
     const t = teamTask(this.db, task);
-    return !!t?.needsOwner.length && parsed<Finding[]>(this.work(t).found, []).length > 0;
+    return !!t?.needsOwner.length && (t.needsOwner.includes("late-change") || parsed<Finding[]>(this.work(t).found, []).length > 0);
   }
 
   /** Whether the last look at a proposal's folders, as far as it knows, left one that couldn't be looked at. */
@@ -1309,13 +1312,18 @@ export class TeamWork {
     return t && !this.waitedLong(p, t, this.host.clock()) ? { session: turn.who, ended: turn.wait === "changes-pending" } : null;
   }
 
-  /** What a run that has ended found about a task, with its reasons, where the owner never settled it: none of it keeps them from confirming the task now. Null where there is none. */
-  runFound(task: string): { needsOwner: NeedsOwnerReason[]; found: TeamFinding[] } | null {
+  /**
+   * What the board shows of a run's mark on a task: its reasons, and all that was found, wherever that isn't the Team
+   * page's to show (`onTeamPage`). None of it keeps the owner from confirming the task. Null where nothing stands.
+   */
+  runFound(task: string): NonNullable<ProposalView["runFound"]> | null {
     const row = this.db
-      .prepare("SELECT rt.task, rt.run, rt.needs_owner FROM team_run_tasks rt JOIN team_runs r ON r.id = rt.run AND r.state = 'ended' WHERE rt.task = ?")
-      .get(task) as { task: string; run: string; needs_owner: string } | undefined;
+      .prepare("SELECT rt.task, rt.run, rt.needs_owner, r.state FROM team_run_tasks rt JOIN team_runs r ON r.id = rt.run WHERE rt.task = ?")
+      .get(task) as { task: string; run: string; needs_owner: string; state: string } | undefined;
     const needsOwner = row ? reasonsOf(row.needs_owner).filter((r) => r !== "unassignable") : [];
-    return row && needsOwner.length ? { needsOwner, found: this.foundAs(row) } : null;
+    if (!row || !needsOwner.length || this.onTeamPage(task)) return null;
+    const late = needsOwner.includes("late-change") ? this.lateOf(this.work(row)) : null;
+    return { ended: row.state === "ended", needsOwner, found: this.foundAs(row), ...(late?.length && { late }) };
   }
 
   /** What was found about a task, as the owner is shown it. */
@@ -1334,18 +1342,19 @@ export class TeamWork {
    * Why the owner's confirmation of a proposal isn't applied though nothing else stands in its way, or null. What
    * changed up to now is assessed first, as for a completion by the rule (`looked`, null where the rules don't hold),
    * whatever the rule says of the proposal. `shown` names what they were shown: with anything else there by now, they
-   * decide again. One that names nothing comes from a place that doesn't show what a run found, and is applied only
-   * where nothing was. While a turn may still change files, or is being measured, none is applied (`changes-unread`,
-   * with what it `waits` for): after as long as a review may stay open that is a finding itself, and the owner decides
-   * with it. A log that can't be read, or a folder that can't be looked at, is one at once: the owner is there, and
-   * waiting tells nobody more.
+   * decide again. One that names nothing is never applied (`not-shown`), nor one from a place that only said that
+   * something was found (`team-findings`). So it is for as long as the task is a run's, also once that run has ended or
+   * Team is off. For a task of no run nothing is asked, whatever is sent. While a turn may still change files, or is
+   * being measured, none is applied (`changes-unread`, with what it `waits` for): after as long as a review may stay
+   * open that is a finding itself, and the owner decides with it. A log that can't be read, or a folder that can't be
+   * looked at, is one at once: the owner is there, and waiting tells nobody more.
    */
   unseen(
     p: Pick<ProposalRow, "id" | "claim" | "task" | "at">,
     shown: unknown,
     looked: Looked | null,
     at: number,
-  ): { reason: "changed-since-shown" | "team-findings" | "changes-unread"; waits?: string } | null {
+  ): { reason: "not-shown" | "changed-since-shown" | "team-findings" | "changes-unread"; waits?: string } | null {
     const t = looked && teamTask(this.db, p.task);
     let waits: string | null = null;
     if (t) {
@@ -1353,9 +1362,10 @@ export class TeamWork {
       waits = this.waitedLong(p, t, at) ? null : (openIn(found.waits)?.wait ?? null);
       if (!waits) this.unassessed(t, found.waits, at);
     }
-    if (shown !== undefined && shown !== null) {
-      if (shown !== this.shown(p)) return { reason: "changed-since-shown" };
-    } else if (this.onTeamPage(p.task)) return { reason: "team-findings" };
+    const now = this.shown(p);
+    if (now === null) return null;
+    if (shown === undefined || shown === null) return { reason: "not-shown" };
+    if (shown !== now) return { reason: shown === this.shown(p, "board") ? "team-findings" : "changed-since-shown" };
     return waits ? { reason: "changes-unread", waits } : null;
   }
 

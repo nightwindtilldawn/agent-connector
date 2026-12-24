@@ -929,7 +929,11 @@ export function startServer({
                 return json(res, 200, { ok: true, added: added.map((t) => t.id) });
               }
               if (body?.action === "update") {
-                const task = workingState.update(withCanonicalProject(body.task), body.expectedRevision);
+                const edited = withCanonicalProject(body.task);
+                // Setting a run's task to Done over a proposal that waits is for what the owner was shown of it.
+                const task = workClaims
+                  ? await workClaims.editTask(edited, body.expectedRevision, body.shown)
+                  : workingState.update(edited, body.expectedRevision);
                 notify();
                 return json(res, 200, { ok: true, task });
               }

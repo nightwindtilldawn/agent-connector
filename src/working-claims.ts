@@ -93,7 +93,7 @@ import { type OfferContact, type OfferRow, type ReservationReading, reserved, Wo
 import { storedReview, WorkReviews, type ReviewRow } from "./working-reviews.ts";
 import { actionTrust, exclusivityConflict, ROLE_SCHEMA, roleTemplate, roleTemplates, teamAction } from "./working-roles.ts";
 import { agentText, completionReport, progressReport, REPORT_LIMITS, ReportError, storedCompletionReport, storedProgressReport } from "./working-reports.ts";
-import { evidenceWith, TASK_LIMITS, type WorkingState } from "./working-state.ts";
+import { evidenceWith, TASK_LIMITS, TaskError, taskInput, type WorkingState } from "./working-state.ts";
 
 export { OVERSEE_LIMITS };
 
@@ -588,6 +588,12 @@ interface ChangesRead {
   rested?: boolean;
 }
 const NO_FOLDERS: ChangesRead = { logs: true, folders: { seen: new Set(), never: new Set() } };
+/** Why the owner's own edit doesn't set a run's task to Done over a proposal that waits (editTask), in words: this route answers with those. */
+const EDIT_UNSEEN = {
+  "changed-since-shown": "What there is to know about this task changed since the page showed it. Look again, then save it.",
+  "not-shown":
+    "An agent proposed this task as done, and nothing says what you were shown of that. Look at it as the Workbench shows it now, then save it. If this comes again, reload the page.",
+};
 const UNREADABLE_GRANT = "This designation can't be used as it is recorded. Ask the owner to designate this session again.";
 
 /** A report's check, with its refusal as this module's: recorded and charged like any other refused write. */
@@ -2021,11 +2027,11 @@ export class WorkClaims {
 
   /**
    * Confirms or declines a completion proposal under the project's acceptance policy (rule 11). Confirmation is one
-   * transaction: after settling what is due, the proposal pending, its claim active, the task at the bound revision
-   * and every dependency done. Then the evidence is recorded, the task becomes done, and the claim completes.
-   * Otherwise only the attempt is recorded. `shown`: for a run's task, the name of what the Team page showed with it
-   * (TeamTaskView.proposal), which a confirmation is for; without it, one with something found about it isn't confirmed.
-   * Nor is a run's task whose changes can't be told yet: `read` is what was read for this confirmation (confirmProposal).
+   * transaction: after settling what is due, the proposal pending, its claim active, the task at the bound revision and
+   * every dependency done. Then the evidence is recorded, the task becomes done, and the claim completes. Otherwise
+   * only the attempt is recorded. `shown`: for a run's task, the name of what the page showed with it
+   * (TeamTaskView.proposal, ProposalView.shown), which a confirmation is for: without it nothing is confirmed. Nor is a
+   * run's task whose changes can't be told yet: `read` is what was read for this confirmation (confirmProposal).
    */
   decideProposal(
     proposalId: unknown,
@@ -2086,10 +2092,45 @@ export class WorkClaims {
       await this.readWaiting([], proposal);
       return this.decideProposal(proposal, true, shown);
     }
+    return this.decideProposal(proposal, true, shown, await this.readWhole(task));
+  }
+
+  /** What changed for a task, read for the owner who is there now: again a few times, while a log isn't read to its end. */
+  private async readWhole(task: string): Promise<ChangesRead> {
     let read = await this.readChanges(task);
     const whole = () => this.team.covered(task).every((session) => this.lookedAt(task, read).read.has(session));
     for (let tries = 1; tries < COMPLETION_TRIES && !whole(); tries++) read = await this.readChanges(task);
-    return this.decideProposal(proposal, true, shown, read);
+    return read;
+  }
+
+  /**
+   * The owner's own edit of a task, as their page sends it (WorkingState.update). Setting a run's task to Done while a
+   * proposal of it waits settles that proposal too, so this is for what was shown (`shown`), as a confirmation is, and
+   * makes the same look. It needs nothing else a confirmation does. Where the page said that something was found which
+   * the Team page shows, that is what was shown.
+   */
+  async editTask(raw: unknown, expectedRevision: unknown, shown?: unknown): Promise<TaskRecord> {
+    const { id, status } = (raw ?? {}) as { id?: unknown; status?: unknown };
+    const waiting = () => {
+      const p = this.row<ProposalRow>("SELECT * FROM work_proposals WHERE task = ? AND state = 'pending'", String(id));
+      return status === "done" && p && this.team.shown(p) !== null && this.state.task(p.task)?.revision === expectedRevision ? p : null;
+    };
+    const first = waiting();
+    if (!first) return this.state.update(raw, expectedRevision);
+    const input = taskInput(raw);
+    const read = this.team.looksFirst(first.id) === null ? NO_FOLDERS : await this.readWhole(first.task);
+    const at = this.clock();
+    const looked = this.team.looksFirst(first.id) === null ? null : this.lookedAt(first.task, read);
+    const done = this.tx((): { task: TaskRecord } | { refused: string } => {
+      this.settleDue(at);
+      const p = waiting();
+      const reason = p && this.team.unseen(p, shown, p.id === first.id ? looked : null, at)?.reason;
+      if (reason === "not-shown" || reason === "changed-since-shown") return { refused: EDIT_UNSEEN[reason] };
+      return { task: this.state.updateWithin(input, expectedRevision as number, at) };
+    });
+    // What the look found stays, though the edit isn't made: the page shows it next.
+    if ("refused" in done) throw new TaskError(done.refused);
+    return done.task;
   }
 
   /**
@@ -4060,6 +4101,7 @@ export class WorkClaims {
     const openTurn = this.team.openTurn(p);
     const confirmationNeeds = this.reviews.confirmationNeeds(p, settings) ?? (openTurn && "changes-unread");
     const runFound = this.team.runFound(p.task);
+    const shown = this.team.shown(p, "board");
     return {
       id: p.id,
       claim: p.claim,
@@ -4072,6 +4114,7 @@ export class WorkClaims {
       ...(confirmationNeeds === "changes-unread" && openTurn && { openTurn }),
       ...(this.team.onTeamPage(p.task) && { onTeamPage: true }),
       ...(runFound && { runFound }),
+      ...(shown && { shown }),
     };
   }
 
