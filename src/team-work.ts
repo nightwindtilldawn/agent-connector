@@ -161,12 +161,18 @@ export interface FoldersLooked {
   never: ReadonlySet<string>;
   /** Where each folder is, by its path from the repository's root: that of a turn nothing was noted of is taken from here. */
   places?: ReadonlyMap<string, string>;
+  /** Of the folders an offer may follow in that were to be looked at in the same moment (TeamFolders.lookAt), those that were. */
+  next?: ReadonlySet<string>;
 }
 
 /** The folders of sessions that tasks are offered to and held by (src/team-baselines.ts). */
 export interface TeamFolders {
-  /** Looks now at every folder the sessions of a task worked in, and notes what changed since the last look that no turn accounts for. */
-  lookAt(task: string): Promise<FoldersLooked>;
+  /**
+   * Looks now at every folder the sessions of a task worked in, and notes what changed since the last look that no turn
+   * accounts for. `next`: folders of the sessions that what the task's completion sets free is offered to, looked at in
+   * the same moment as beforeOffer does, and answered in `next`: the completing transaction offers on that look.
+   */
+  lookAt(task: string, next?: readonly string[]): Promise<FoldersLooked>;
   /** The folders a session may be at work in now: the one its log named last, and the one its client has it in, which can be ahead of the log. */
   foldersOf(session: string): string[];
   /**
@@ -907,14 +913,16 @@ export class TeamWork {
 
   /**
    * The sessions a task would be offered to right now, if it were known that they are there; with `after`, also those
-   * whose tasks wait for that one to be done. Their folders are looked at first.
+   * whose tasks wait for that one to be done, and the one that holds it, whose other tasks wait for room that its
+   * completion makes. Their folders are looked at first.
    */
   offeredNext(after?: unknown): string[] {
     if (!this.active()) return [];
+    const holder = typeof after === "string" ? this.activeClaim(after)?.session : undefined;
     const next = teamTasks(this.db).filter((t) => {
       const task = this.host.task(t.task);
       if (task?.status !== "open" || !t.agent || !t.approved || this.work(t).phase !== "waiting") return false;
-      return (typeof after === "string" && task.dependencies.includes(after)) || this.place(t, task) === "offer";
+      return (typeof after === "string" && task.dependencies.includes(after)) || t.agent === holder || this.place(t, task) === "offer";
     });
     return [...new Set(next.map((t) => t.agent as string))];
   }

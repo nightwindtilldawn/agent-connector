@@ -40,6 +40,7 @@ import { TeamBaselines, trackedFiles, watchedFiles } from "../src/team-baselines
 import { sensitiveConcern } from "../src/team-sensitive.ts";
 import { roleTemplates } from "../src/working-roles.ts";
 import { WorkspaceSnapshots } from "../src/workspace-snapshots.ts";
+import { atCommits } from "./team-commits.ts";
 
 const TEAM_LEADER = roleTemplates().find((r) => r.actions.includes("propose"))!.id;
 const REVIEWS = roleTemplates().find((r) => r.actions.includes("review"))!.id;
@@ -78,9 +79,12 @@ async function setup(
     where = {},
     tree = false,
     client,
+    also = [],
   }: {
     team?: boolean;
     second?: boolean | "after";
+    /** More tasks after those, each for a session and after the tasks with these keys. */
+    also?: ReadonlyArray<{ key: string; agent: string; after: readonly string[] }>;
     files?: Record<string, string>;
     moment?: () => void;
     at?: string;
@@ -309,6 +313,15 @@ async function setup(
               },
             ]
           : []),
+        ...also.map(({ key, agent, after }) => ({
+          key,
+          title: key,
+          objective: `Do ${key}.`,
+          acceptance: ["done"],
+          dependencies: after,
+          agent,
+          reviewer: REVIEWER,
+        })),
       ],
     },
   });
@@ -1788,7 +1801,14 @@ function beginLooks(t: TestContext, begins: (key: string) => Promise<unknown>) {
 }
 
 /** A session takes the task it is offered, writes one file in a turn, and it is approved: how the task stands then, and what was found about it. */
-async function does(s: Awaited<ReturnType<typeof setup>>, n: number, file: string) {
+async function does(s: Awaited<ReturnType<typeof setup>>, n: number, file: string, first: () => void = () => {}) {
+  const claim = await turnOn(s, n, file);
+  first();
+  return [await s.finish(claim, () => s.view(n)), s.view(n).found];
+}
+
+/** A session takes the task it is offered and writes one file in a turn: its claim. */
+async function turnOn(s: Awaited<ReturnType<typeof setup>>, n: number, file: string): Promise<string> {
   const { to, id } = s.view(n).offer!;
   const { claim } = await s.call(to, "claim_task", { task: s.view(n).task, offer: id });
   await s.baseline(to);
@@ -1797,8 +1817,161 @@ async function does(s: Awaited<ReturnType<typeof setup>>, n: number, file: strin
   s.write(file, "done\n");
   s.log(to, "end");
   await s.poll();
-  return [await s.finish(claim, () => s.view(n)), s.view(n).found];
+  return claim;
 }
+
+/**
+ * How the run's tasks stood in the ledger right after each commit that changed it, from now on and with how they stand
+ * now first: each task's status and how many offers of it there are, in the plan's order, as `done:1 open:1`. What an
+ * engine that stopped right after a commit would leave is one of these, so two things are in one transaction only if
+ * no state here has one without the other.
+ */
+function afterCommits(s: Awaited<ReturnType<typeof setup>>): string[] {
+  const read = s.parts.db.prepare(
+    `SELECT json_extract(t.body, '$.status') AS status, (SELECT count(*) FROM work_offers o WHERE o.task = rt.task) AS offers
+       FROM team_run_tasks rt JOIN work_tasks t ON t.id = rt.task ORDER BY rt.position`,
+  );
+  const now = () => (read.all() as Array<{ status: string; offers: number }>).map((t) => `${t.status}:${t.offers}`).join(" ");
+  const states = [now()];
+  atCommits(s.parts.db, () => {
+    if (now() !== states.at(-1)) states.push(now());
+  });
+  return states;
+}
+
+// docs/adr/0007-team-coordination-loop.md, "Offers": "That transaction is the plan's approval, the completion of the
+// task's last unfinished dependency, or the end of another of that session's claims or offers." The look at the next
+// session's folders that an offer rests on is made with the look at the completed task's own, so the commit that sets
+// the task to Done holds the offer: an engine that stops right after it leaves both.
+for (const [name, options, after] of [
+  [
+    "one worker with two tasks that wait for the first",
+    { also: [2, 3].map((n) => ({ key: `task-${n}`, agent: WORKER, after: ["one"] })) },
+    ["open:1 open:0 open:0", "done:1 open:1 open:1"],
+  ],
+  ["two workers in one folder", { second: "after" }, ["open:1 open:0", "done:1 open:1"]],
+  ["two workers in two folders", { second: "after", tree: true, repository: "project", where: { [OTHER]: "../tree" } }, ["open:1 open:0", "done:1 open:1"]],
+] as const)
+  test(`the commit that completes a task holds the offer of what waited for it: ${name}`, async (t) => {
+    quickStore(t, () => {});
+    const s = await setup(folder(t, "ac-team-same-commit-"), options as Parameters<typeof setup>[1]);
+    const states = afterCommits(s);
+    // What is deleted where the next task's session works, before the completion, isn't about the next task: that
+    // folder is looked at before the offer all the same.
+    const elsewhere = "tree" in options;
+    assert.deepEqual(await does(s, 0, "one.txt", () => elsewhere && s.delete("../tree/old-1.txt")), ["done", []]);
+    assert.deepEqual(states, after);
+    assert.deepEqual(await does(s, 1, elsewhere ? "../tree/two.txt" : "two.txt"), ["done", []]);
+    await s.stop();
+  });
+
+test("the commit that ends a session's claim by completing its task holds the offer of its task that waited for room", async (t) => {
+  quickStore(t, () => {});
+  const s = await setup(folder(t, "ac-team-room-"), { also: [2, 3].map((n) => ({ key: `task-${n}`, agent: WORKER, after: ["one"] })) });
+  const project = s.parts.projects.contactPlacement(s.project)!.project!.id;
+  s.parts.workClaims.setSettings(project, { limits: { claimsPerSession: 1 } });
+  const states = afterCommits(s);
+  assert.deepEqual(await does(s, 0, "one.txt"), ["done", []]);
+  assert.deepEqual(states, ["open:1 open:0 open:0", "done:1 open:1 open:0"]);
+  // The third waited for nothing but room: the commit that completes the second makes it.
+  assert.deepEqual(await does(s, 1, "two.txt"), ["done", []]);
+  assert.deepEqual(states.slice(2), ["done:1 done:1 open:1"]);
+  await s.stop();
+});
+
+test("the owner's confirmation of a run's task, and their own edit of it to Done, offer what waited for it in the same commit", async (t) => {
+  quickStore(t, () => {});
+  for (const way of ["confirms", "edits"] as const) {
+    const s = await setup(folder(t, "ac-team-owner-commit-"), { second: "after", tree: true, repository: "project", where: { [OTHER]: "../tree" } });
+    const claim = await turnOn(s, 0, "one.txt");
+    const { revision } = s.view();
+    const report = { revision, criteria: [{ index: 0, status: "met", evidence: [0] }] };
+    const made = await s.call(WORKER, "report_progress", { claim, proposal: { revision, evidence: [{ label: "check", ref: "ran it" }], report } });
+    assert.equal(made.ok, true, JSON.stringify(made));
+    await s.settled();
+    const { schema, revision: _, createdAt, updatedAt, ...one } = s.parts.workingState.task(s.view().task)! as unknown as Record<string, unknown>;
+    const states = afterCommits(s);
+    // What the page shows is what is confirmed: a press that finds something new shows it first, and the next one confirms.
+    const press = async () => {
+      const { shown } = s.view().proposal!;
+      if (way === "confirms") return (await s.parts.workClaims.confirmProposal(made.proposal, shown)).state === "confirmed";
+      const edit = s.parts.workClaims.editTask({ ...one, status: "done", evidence: [{ label: "seen", ref: "mine" }] }, revision, shown);
+      return edit.then(
+        () => true,
+        (error) => {
+          if (!/shown|changed/i.test(String(error))) throw error;
+          return false;
+        },
+      );
+    };
+    if (!(await press())) assert.equal(await press(), true, way);
+    assert.deepEqual(states, ["open:1 open:0", "done:1 open:1"], way);
+    await s.settled();
+    assert.deepEqual(await does(s, 1, "../tree/two.txt"), ["done", []], way);
+    await s.stop();
+  }
+});
+
+test("where the completed task's own folder takes long to look at, the next session's folder is looked at once more after it, and the completing commit offers on that look", async (t) => {
+  quickStore(t, () => {});
+  let [slow, next, s] = [false, 0, undefined as Awaited<ReturnType<typeof setup>> | undefined];
+  beginLooks(t, async (key) => {
+    if (!slow) return;
+    if (key.endsWith("tree")) return void next++;
+    await wait(700);
+    // Once the look at the next session's folder, begun in the same moment, is long over.
+    if (next === 1) s!.delete("../tree/old-1.txt");
+    // Longer than a look is waited for, so that one counts as long over.
+    await wait(700);
+  });
+  s = await setup(folder(t, "ac-team-long-own-"), { second: "after", tree: true, repository: "project", where: { [OTHER]: "../tree" } });
+  const states = afterCommits(s);
+  const { deps } = s.parts.teamBaselines as unknown as { deps: { waitMs?: number } };
+  const first = () => {
+    [slow, deps.waitMs] = [true, 500];
+  };
+  assert.deepEqual(await does(s, 0, "one.txt", first), ["done", []]);
+  [slow, deps.waitMs] = [false, undefined];
+  assert.deepEqual([states, existsSync(join(s.project, "../tree/old-1.txt"))], [["open:1 open:0", "done:1 open:1"], false]);
+  assert.ok(next >= 2, `${next} looks at the next session's folder`);
+  // What was deleted there before that second look isn't about the next task.
+  assert.deepEqual(await does(s, 1, "../tree/two.txt"), ["done", []]);
+  await s.stop();
+});
+
+test("where the look at the next session's folder fails as a task is completed, its offer alone waits: made right after on a look of its own, or by the next pass after a stop", async (t) => {
+  quickStore(t, () => {});
+  const fails = { left: 0 };
+  const made = TeamBaselines.prototype as unknown as { take(folder: string, key: string): Promise<unknown> };
+  const { take } = made;
+  t.mock.method(made, "take", async function (this: typeof made, folder: string, key: string) {
+    if (!key.endsWith("tree") || fails.left <= 0) return take.call(this, folder, key);
+    fails.left--;
+    throw new Error("the folder's state couldn't be taken");
+  });
+  for (const stops of [false, true]) {
+    const s = await setup(folder(t, "ac-team-held-back-"), { second: "after", tree: true, repository: "project", where: { [OTHER]: "../tree" } });
+    const states = afterCommits(s);
+    // The look made with the completion fails there: once, or every time until the engine stops.
+    const first = () => {
+      fails.left = stops ? Number.POSITIVE_INFINITY : 1;
+    };
+    assert.deepEqual(await does(s, 0, "one.txt", first), ["done", []], `stops: ${stops}`);
+    if (stops) {
+      // The task is completed all the same, and nothing is offered on a look that wasn't made.
+      assert.deepEqual([states, s.view(1).offer, s.view(1).waits], [["open:1 open:0", "done:1 open:0"], null, "folder-unread"]);
+      await s.stop();
+      fails.left = 0;
+      s.start();
+      await s.settled();
+      s.parts.workClaims.sweep();
+      await s.settled();
+    } else assert.deepEqual(states, ["open:1 open:0", "done:1 open:0", "done:1 open:1"]);
+    assert.equal(s.view(1).offer?.state, "pending", `stops: ${stops}`);
+    assert.deepEqual(await does(s, 1, "../tree/two.txt"), ["done", []], `stops: ${stops}`);
+    await s.stop();
+  }
+});
 
 test("what is deleted where the next task's session is, while the finished task's own folder is looked at, isn't about the next task", async (t) => {
   let s: Awaited<ReturnType<typeof setup>> | undefined;

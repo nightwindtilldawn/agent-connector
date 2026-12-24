@@ -2083,8 +2083,9 @@ export class WorkClaims {
 
   /**
    * The owner's confirmation as their page sends it. For a run's task what changed is read first, as an attempt to
-   * complete it does: the logs, then the folders. What waits for that task is offered right after, on a look of its
-   * own (readWaiting). For any other, how the sessions that runs' tasks wait for are listed is read before.
+   * complete it does: the logs, then the folders, and with them those of the sessions that what waits for that task
+   * is offered to, so the confirmation offers it in its own transaction (readChanges). For any other, how the sessions
+   * that runs' tasks wait for are listed is read before, and their folders looked at (readWaiting).
    */
   async confirmProposal(proposal: unknown, shown?: unknown) {
     const task = this.team.looksFirst(proposal);
@@ -2727,8 +2728,8 @@ export class WorkClaims {
    * what changed there before the offer isn't taken for the task's: with `finishing`, a proposal the decision is about
    * to confirm, also those of the tasks that wait for its task. A caller needn't, and may leave out one it doesn't know
    * will be free: an offer held back for want of a reading or a look is made in a transaction of its own right after.
-   * What an attempt to complete a task sets free is always offered like that: the attempt looks last at that task's own
-   * folders, which would come between a look here and the offer.
+   * What a run's task sets free when it is completed needs none of this: the look at that task's own folders, which
+   * is the last thing its decision waits for, is one at these folders too (readChanges).
    * `patient`: a look that takes longer than a call can wait for is waited for to its end.
    */
   async readWaiting(also: readonly string[] = [], finishing?: unknown, patient = false): Promise<void> {
@@ -2775,10 +2776,11 @@ export class WorkClaims {
    * One attempt for each proposal of a run's task, to complete it by the project's rule where a review has approved it
    * (docs/adr/0007-team-coordination-loop.md, "Completing"), and to find what the owner is shown before they confirm
    * it, whatever the rule says. An attempt reads the log of every session that held the
-   * task to its end, waits for whatever else it needs, and looks last at the folders those sessions worked in. Then it
+   * task to its end, waits for whatever else it needs, and looks last at the folders those sessions worked in, and
+   * with them at the folders of the sessions that what it may set free is offered to (readChanges). Then it
    * ends in one step nothing else can run inside: it looks at each of those logs again, and decides with every
-   * condition read in that transaction. If a log changed since it was read, the attempt is abandoned and a new one
-   * starts, a few times; the next housekeeping pass tries again. What can't be read counts as unread and the step is
+   * condition read in that transaction, which offers what the completion set free. If a log changed since it was
+   * read, the attempt is abandoned and a new one starts, a few times; the next housekeeping pass tries again. What can't be read counts as unread and the step is
    * taken all the same, so the time a proposal may wait runs out whatever fails. And one proposal's failure stops no
    * other. A task it completed has its folders looked at once more, right after (lookAfter).
    */
@@ -2801,7 +2803,7 @@ export class WorkClaims {
     if (!rests) this.restingLooks.delete(task);
     const looks = !this.restingLooks.has(task) || since < 0 || since >= RESTING_LOOK_MS;
     if (looks && rests) this.restingLooks.set(task, this.clock());
-    const read = await this.readChanges(task, looks);
+    const read = await this.readChanges(task, looks, !rests);
     const at = this.clock();
     const looked = this.lookedAt(task, { ...read, rested: !looks });
     const attempt = this.tx(() => {
@@ -2816,8 +2818,14 @@ export class WorkClaims {
   /**
    * Reads what a task's sessions changed, for a decision made right after: their logs to the end, and last the folders
    * they worked in, with nothing waited for between that look and the decision, so what changed before it is known.
+   *
+   * `frees`: the decision may complete the task. What that sets free is offered in the same transaction (ADR 0007,
+   * "Offers"): the tasks that waited for it, and those of its holder that waited for room. An offer rests on a look at
+   * its session's folders made right before, so those are looked at in the same moment as the task's own, after how
+   * their sessions are listed was read. Where such a look fails or takes too long, or the listing is old by then, that
+   * offer alone is held back, and made right after on a look of its own (offerWaiting).
    */
-  private async readChanges(task: string, looks = true): Promise<ChangesRead> {
+  private async readChanges(task: string, looks = true, frees = true): Promise<ChangesRead> {
     const { folders, ...work } = this.deps.teamWork ?? {};
     const done = async (read: () => Promise<unknown> | undefined) => {
       try {
@@ -2832,7 +2840,15 @@ export class WorkClaims {
     let looked = NO_FOLDERS.folders;
     if (looks)
       await done(async () => {
-        looked = (await folders?.lookAt(task)) ?? looked;
+        const sessions = frees ? this.team.offeredNext(task) : [];
+        await this.team.observe(sessions, this.clock);
+        const next = [...new Set(sessions.flatMap((session) => this.team.whereabouts(session)))];
+        try {
+          looked = (await folders?.lookAt(task, next)) ?? looked;
+        } finally {
+          // One that wasn't looked at now leaves no earlier look to go by.
+          this.team.looked(next, looked.next ?? new Set(), this.clock());
+        }
       });
     return { logs, folders: looked };
   }

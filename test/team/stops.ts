@@ -31,6 +31,10 @@ class Commits {
   /** What wrote each commit: its first statement. */
   wrote: string[] = [];
   dead = false;
+  /** Says how the ledger stands as committed, for each commit: read by a connection of its own. */
+  probe: (() => string) | null = null;
+  /** What `probe` said right after each commit, by its number. */
+  readonly states: string[] = [];
   /** What of the old engine would still call by itself, such as a timer's: nobody hears it any more. */
   gone = () => {};
   private db: DatabaseSync | undefined;
@@ -129,6 +133,7 @@ class Commits {
     this.last = now;
     this.count++;
     this.wrote[this.count] = this.said;
+    if (this.probe) this.states[this.count] = this.probe();
     this.said = "";
     if (this.sent) this.sentBefore.add(this.count);
     this.sent = false;
@@ -184,6 +189,12 @@ export interface Told {
   where: string;
   /** What this stop may cost the owner by the record, as told by what was under way at that moment. */
   may: RegExp[];
+  /**
+   * How the tasks stood in the ledger right after each commit of the first engine, by the commit's number: each task's
+   * key, its status and how many offers of it there are, as `a:done:1 b:open:1`. The last one is what a stop left:
+   * the engine that starts after it isn't watched.
+   */
+  tasks: string[];
 }
 
 const GOAL = "Do a, then b, each in a file of its own.";
@@ -215,10 +226,25 @@ export async function withStop(stop?: Stop): Promise<Told> {
 }
 
 async function play(h: Harness, commits: Commits, stop?: Stop): Promise<Told> {
-  const told: Told = { owner: [], wrong: [], commits: 0, sentBefore: [], calls: 0, where: "", may: [] };
+  const told: Told = { owner: [], wrong: [], commits: 0, sentBefore: [], calls: 0, where: "", may: [], tasks: commits.states };
   const team = await setUpTeam(h, { firstContactApproval: false });
   const role = (session: string) => (session === team.leader ? "leader" : session === team.worker ? "worker" : "reviewer");
   const path = h.parts.db.location()!;
+  // Only what is committed: another connection sees nothing else.
+  commits.probe = () => {
+    const ledger = new DatabaseSync(path, { readOnly: true });
+    try {
+      const tasks = ledger
+        .prepare(
+          `SELECT rt.key, json_extract(t.body, '$.status') AS status, (SELECT count(*) FROM work_offers o WHERE o.task = rt.task) AS offers
+             FROM team_run_tasks rt JOIN work_tasks t ON t.id = rt.task ORDER BY rt.position`,
+        )
+        .all() as Array<{ key: string; status: string; offers: number }>;
+      return tasks.map((t) => `${t.key}:${t.status}:${t.offers}`).join(" ");
+    } finally {
+      ledger.close();
+    }
+  };
   let doing = "";
   /** Whose turn it is. */
   let inTurn: string | undefined;

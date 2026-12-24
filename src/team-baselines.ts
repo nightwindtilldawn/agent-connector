@@ -476,12 +476,18 @@ export class TeamBaselines implements TurnMeasurer, TeamFolders {
 
   // ---- what a completion and an offer ask of the folders (TeamFolders) ----
 
-  /** Looks now at every folder the sessions of a task worked in, for the step that decides whether it is completed. */
-  async lookAt(task: string): Promise<FoldersLooked> {
+  /**
+   * Looks now at every folder the sessions of a task worked in, for the step that decides whether it is completed.
+   * `next`: the folders of the sessions that what this decision sets free is offered to, looked at in the same moment
+   * (beforeOffer), so the transaction that completes the task can offer the next. A checkout that is both is looked
+   * at once. Those looks are waited for as long as the task's own take, and at least as long as a call can wait. One
+   * that was over well before the last is made once more, within that time, and nothing else is waited for.
+   */
+  async lookAt(task: string, next: readonly string[] = []): Promise<FoldersLooked> {
     noteFolders(this.db, (session) => this.foldersOf(session), { task });
     const holds = this.holds({ task });
     const came = new Map<string, "seen" | "never" | "failed">();
-    await Promise.all(
+    const own = Promise.all(
       [...new Map(holds.map((h) => [h.key, h.seenAt]))].map(async ([key, folder]) => {
         try {
           came.set(key, await this.lookNow(folder));
@@ -491,6 +497,16 @@ export class TeamBaselines implements TurnMeasurer, TeamFolders {
         }
       }),
     );
+    // Begun before anything is waited for: whoever asks for a look at a checkout in one moment shares it.
+    let over = false;
+    const beside = new Map<string, number>();
+    const others = this.lookAll(next, beside, (look) =>
+      this.within(look).catch((late) => (over ? Promise.reject(late) : Promise.race([look, own.then(() => Promise.reject(late))]))),
+    );
+    await own;
+    over = true;
+    await others;
+    await this.lookAll(this.early(beside), beside, (look) => this.within(look));
     // By the names the ledger has for them, which can be the same for two claims and be shown by different looks.
     const all = (what: "seen" | "never", some: boolean) => {
       const is = (folder: string) => {
@@ -499,7 +515,7 @@ export class TeamBaselines implements TurnMeasurer, TeamFolders {
       };
       return new Set(holds.map((h) => h.folder).filter(is));
     };
-    return { seen: all("seen", false), never: all("never", true), places: this.placesOf(task) };
+    return { seen: all("seen", false), never: all("never", true), places: this.placesOf(task), next: new Set(beside.keys()) };
   }
 
   /** The path from the repository's root to each folder the sessions of a task worked in, closed ones too, where it is known. */
@@ -520,23 +536,31 @@ export class TeamBaselines implements TurnMeasurer, TeamFolders {
    */
   async beforeOffer(folders: readonly string[], patient = false): Promise<ReadonlySet<string>> {
     const looked = new Map<string, number>();
-    const lookAt = (some: readonly string[]) =>
-      Promise.all(
-        some.map(async (folder) => {
-          looked.delete(folder);
-          try {
-            const look = this.lookNow(folder);
-            await (patient ? look : this.within(look));
-            looked.set(folder, this.steady());
-          } catch (error) {
-            this.say("", "no look at a folder before an offer", error);
-          }
-        }),
-      );
-    await lookAt(folders);
-    const old = this.steady() - (this.deps.waitMs ?? HANDOFF_WAIT_MS);
-    if (patient) await lookAt([...looked].flatMap(([folder, at]) => (at < old ? [folder] : [])));
+    const waited = (look: Promise<unknown>) => (patient ? look : this.within(look));
+    await this.lookAll(folders, looked, waited);
+    if (patient) await this.lookAll(this.early(looked), looked, waited);
     return new Set(looked.keys());
+  }
+
+  /** Looks at each of these folders before an offer. `looked`: when each look that was `waited` for to its end was over; one that failed, or wasn't, is taken out. */
+  private lookAll(folders: readonly string[], looked: Map<string, number>, waited: (look: Promise<unknown>) => Promise<unknown>): Promise<unknown> {
+    return Promise.all(
+      folders.map(async (folder) => {
+        looked.delete(folder);
+        try {
+          await waited(this.lookNow(folder));
+          looked.set(folder, this.steady());
+        } catch (error) {
+          this.say("", "no look at a folder before an offer", error);
+        }
+      }),
+    );
+  }
+
+  /** The folders whose look was over well before now, while another was waited for: something may have changed there since. */
+  private early(looked: ReadonlyMap<string, number>): string[] {
+    const old = this.steady() - (this.deps.waitMs ?? HANDOFF_WAIT_MS);
+    return [...looked].flatMap(([folder, at]) => (at < old ? [folder] : []));
   }
 
   // ---- the turns, as src/turn-records.ts tells them (TurnMeasurer) ----
