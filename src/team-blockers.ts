@@ -153,6 +153,13 @@ export const replySettled = (db: Db, ref: string, refused: boolean) =>
       "UPDATE team_blockers_facts SET follow = 0, state = CASE WHEN ? THEN 'failed' WHEN state = 'sent' THEN 'stands' ELSE state END WHERE ref = ? AND follow = 1 AND task IN (SELECT task FROM team_ruled_tasks)",
     )
     .run(refused ? 1 : 0, ref);
+/** Its channel no longer knows of it: one that was still on its way didn't arrive, and one that stands can't be refused any more. */
+export const replyGone = (db: Db, ref: string) =>
+  db
+    .prepare(
+      "UPDATE team_blockers_facts SET follow = 0, state = CASE WHEN state = 'sent' THEN 'failed' ELSE state END WHERE ref = ? AND follow = 1 AND task IN (SELECT task FROM team_ruled_tasks)",
+    )
+    .run(ref);
 /** Its delivery says that it arrived: it stands from here on, and its channel can still say that it was refused. */
 export const replyArrived = (db: Db, ref: string) =>
   db.prepare("UPDATE team_blockers_facts SET state = 'stands' WHERE ref = ? AND state = 'sent' AND task IN (SELECT task FROM team_ruled_tasks)").run(ref);

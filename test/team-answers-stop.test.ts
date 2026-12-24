@@ -224,10 +224,53 @@ test("the owner's reply on its way doesn't use the run's last turn, and a refuse
     await sent;
     for (let i = 0; i < 3; i++) await s.tick();
     assert.deepEqual([answers(s), counted(s, run)], [["o failed reply"], was]);
-    // One that arrives is what the last turn is for.
-    await s.say("owner", WORKER);
+    // One its channel has, and its client hasn't picked up, is still on its way: its id is no word that it arrived.
+    s.during.queued = true;
+    const refused = await s.say("owner", WORKER);
+    for (let i = 0; i < 3; i++) await s.tick();
+    assert.deepEqual([answers(s), counted(s, run)], [["o failed reply", "o sent reply"], was]);
+    s.replied.set(refused.id, "refused");
+    for (let i = 0; i < 3; i++) await s.tick();
+    assert.deepEqual([answers(s), counted(s, run)], [["o failed reply", "o failed reply"], was]);
+    // One that its client took is what the last turn is for.
+    const taken = await s.say("owner", WORKER);
+    for (let i = 0; i < 3; i++) await s.tick();
+    assert.deepEqual(counted(s, run), was);
+    s.replied.set(taken.id, "taken");
     for (let i = 0; i < 3; i++) await s.tick();
     assert.deepEqual(counted(s, run), [was[0]! + 1, was[1]! + 1, 0, 0]);
+  }));
+
+test("a reply its channel refused, which no pass has seen yet: a blocker reported again isn't the owner's, and the leader's answer unblocks the worker", () =>
+  within(async (s) => {
+    const { claim } = await blocked(s);
+    const now = () => [count(s, "team_blockers_facts WHERE kind = 'escalated'"), count(s, "team_blockers_owners"), count(s, "team_blockers_waiting")];
+    s.during.queued = true;
+    const { id } = await s.say("owner", WORKER);
+    s.replied.set(id, "refused");
+    await s.ask(WORKER, "report_progress", { claim, progress: "working" });
+    await s.ask(WORKER, "report_progress", { claim, progress: "blocked", blocker: "There is no key." });
+    assert.deepEqual(now(), [0, 0, 1]);
+    for (let i = 0; i < 3; i++) await s.tick();
+    assert.deepEqual([answers(s), now()], [["o failed reply"], [0, 0, 1]]);
+    await s.say(LEAD, WORKER);
+    assert.deepEqual(now(), [0, 0, 0]);
+  }));
+
+test("a reply its channel no longer knows of: one that was never taken didn't arrive, and one that was taken stands", () =>
+  within(async (s) => {
+    await blocked(s);
+    s.during.queued = true;
+    const waited = await s.say("owner", WORKER);
+    s.replied.delete(waited.id);
+    await s.tick();
+    assert.deepEqual(answers(s), ["o failed reply"]);
+    s.during.queued = false;
+    const taken = await s.say("owner", WORKER);
+    s.replied.delete(taken.id);
+    await s.tick();
+    assert.deepEqual(answers(s), ["o failed reply", "o stands reply"]);
+    assert.equal(count(s, "team_blockers_facts WHERE follow = 1"), 0);
   }));
 
 test("a blocker reported again while the owner's reply is on its way isn't the owner's for that, and a refused reply leaves it so", () =>

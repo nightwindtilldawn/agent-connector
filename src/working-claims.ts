@@ -70,7 +70,7 @@ import {
   type WaitingLoop,
 } from "./api-types.ts";
 import { type LeaderRunView, NO_PLAN_REQUEST, type PlanCaller, type PlanRequestArgs, type PlanReviewReadings, type PlanText } from "./team-plans.ts";
-import { ownerAnswered, replyArrived, replySettled, reportedBlocked, unsettledReplies } from "./team-blockers.ts";
+import { ownerAnswered, replyArrived, replyGone, replySettled, reportedBlocked, unsettledReplies } from "./team-blockers.ts";
 import { TeamOwed } from "./team-owed.ts";
 import { approvedRunTaskOf } from "./team-runs.ts";
 import { type Asked, type Owed, owes, type Stop } from "./team-owes.ts";
@@ -3000,8 +3000,8 @@ export class WorkClaims {
         replySettled(this.db, ref, true);
         this.replies.delete(ref);
       } else {
-        replyArrived(this.db, ref);
         this.replies.set(ref, id);
+        this.followReply(ref, true);
       }
       this.deps.onChange?.();
     };
@@ -3015,20 +3015,30 @@ export class WorkClaims {
    * so it stands, as a message does of which nobody can tell.
    */
   private followReplies() {
-    for (const ref of unsettledReplies(this.db)) {
-      const [, agent, ...rest] = ref.split(":");
-      const id = this.replies.get(ref);
-      if (id === undefined && this.replies.has(ref)) continue; // On its way: its own delivery says what became of it.
-      let state: string | undefined;
-      try {
-        state = id === undefined ? undefined : this.deps.teamWork?.reply?.(agent!, rest.slice(0, -1).join(":"), id);
-      } catch {
-        continue; // Unreadable now: asked again at the next pass.
-      }
-      if (state === "waiting" || state === "taken") continue;
-      replySettled(this.db, ref, state === "refused");
-      this.replies.delete(ref);
+    for (const ref of unsettledReplies(this.db)) this.followReply(ref);
+  }
+  /**
+   * That it arrived is its channel's own word that the client took it, never the id: one that waits to be picked up is
+   * still on its way. `handed`: right after the handoff, where a channel that keeps no status has no other word than the id.
+   */
+  private followReply(ref: string, handed = false) {
+    const [, agent, ...rest] = ref.split(":");
+    const id = this.replies.get(ref);
+    if (id === undefined && this.replies.has(ref)) return; // On its way: its own delivery says what became of it.
+    let state: string | undefined;
+    try {
+      state = id === undefined ? undefined : this.deps.teamWork?.reply?.(agent!, rest.slice(0, -1).join(":"), id);
+    } catch {
+      return; // Unreadable now: asked again at the next pass.
     }
+    if (state === "waiting") return;
+    const word = handed && state === undefined;
+    if (state === "taken" || state === "started" || word) replyArrived(this.db, ref);
+    if (state === "taken" || word) return; // It can still be refused.
+    // Its channel no longer knows of one it handed over: one it never said was taken didn't arrive.
+    if (state === undefined && id !== undefined) replyGone(this.db, ref);
+    else replySettled(this.db, ref, state === "refused");
+    this.replies.delete(ref);
   }
 
   /** Inside the transaction in which the owner named another reviewer for a run's task (TeamRunsDeps.reviewerChanged). */

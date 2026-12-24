@@ -107,7 +107,7 @@ export async function engine(opts: EngineOptions = {}) {
   /** Sessions of which no folder is known, neither by their client nor by their log. */
   const unplaced = new Set<string>();
   /** What a test does while a delivery is proved, before the last look, and what it sees at the handoff itself. */
-  const during: { proof?: () => unknown; handoff?: (session: string) => void; reply?: () => Promise<"taken" | "closed"> } = {};
+  const during: { proof?: () => unknown; handoff?: (session: string) => void; reply?: () => Promise<"taken" | "closed">; queued?: boolean } = {};
   /** What a session's client answers a delivery with, where it doesn't queue it, and what it shows of a message later. */
   const answers = new Map<string, "uncertain">();
   const shows = new Map<string, "unknown" | { failed: string }>();
@@ -171,7 +171,8 @@ export async function engine(opts: EngineOptions = {}) {
               const id = `r${++calls}`;
               dispatched.push({ to: `test:${session}`, text });
               waiting.push({ to: `test:${session}`, id });
-              replied.set(id, "waiting");
+              // Its client takes it at once, unless the test leaves it waiting to be picked up (`during.queued`).
+              replied.set(id, during.queued ? "waiting" : "taken");
               during.handoff?.(`test:${session}`);
               return { id };
             },
