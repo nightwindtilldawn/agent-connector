@@ -634,16 +634,10 @@ export class TeamWork {
     return teamTask(this.db, task)?.approved === true;
   }
 
-  /** What the reviews need of a run's task: its named reviewer. Null for any other task. */
-  named(task: string): { reviewer: string | null; byRule: boolean } | null {
+  /** What the reviews need of a run's task: its named reviewer, and where the owner last changed that. Null for any other task. */
+  named(task: string): { reviewer: string | null; byRule: boolean; cutoff: number | null } | null {
     const t = teamTask(this.db, task);
-    return t ? { reviewer: t.reviewer, byRule: t.approved } : null;
-  }
-
-  /** Where the owner last changed a task's reviewer in its run (TeamRunTask.reviewCutoff), whatever became of the run since. */
-  cutoff(task: string): number | null {
-    const row = this.db.prepare("SELECT review_cutoff AS cutoff FROM team_run_tasks WHERE task = ?").get(task) as { cutoff: number | null } | undefined;
-    return row?.cutoff == null ? null : Number(row.cutoff);
+    return t ? { reviewer: t.reviewer, byRule: t.approved, cutoff: t.cutoff } : null;
   }
 
   /** Every task of a project that is reserved for the session its plan names, with that session. */
@@ -1941,6 +1935,7 @@ export class TeamWork {
       revision: number;
       agent: string | null;
       reviewer: string | null;
+      review_cutoff: number | null;
       needs_owner: string;
     }>;
     const { project, state } = (this.db.prepare("SELECT project, state FROM team_runs WHERE id = ?").get(run) ?? {}) as { project?: string; state?: string };
@@ -1977,7 +1972,9 @@ export class TeamWork {
       );
       const evidence = proposal ? (JSON.parse(proposal.evidence) as TaskEvidence[]) : [];
       const verdicts = proposal ? this.host.reviews.verdicts(proposal.id) : [];
-      const standing = proposal ? new Set(this.host.reviews.standing(proposal.id).map((v) => v.id)) : new Set<string>();
+      // Which of them the run's rule read is its history, and stays so after the run (`standing` is what decides now).
+      const cutoff = row.review_cutoff === null ? null : Number(row.review_cutoff);
+      const standing = new Set(this.host.reviews.since(verdicts, cutoff).map((v) => v.id));
       const counts = (v: ReviewRow) => !!settings && this.host.reviews.counts(v.trust, settings) && standing.has(v.id);
       const needsOwner = reasonsOf(row.needs_owner);
       const live = claim?.state === "active";
