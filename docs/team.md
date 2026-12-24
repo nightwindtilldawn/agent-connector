@@ -165,7 +165,7 @@ A run is the owner's goal for one project (`src/team-runs.ts`, migration 40). On
   | Grok (managed): its usage check | Right before the prompt, and before the owner's one-time confirmation is spent |
   | Claude Code, DeepSeek Harness, Muse Code | They wait for nothing: the message leaves in the call itself |
 - **After the handoff** a pause doesn't recall a message. One that Codex has queued in a thread, or that waits for Claude Code to be idle, still runs there.
-- **Not re-checked at the last look:** the recipient's access. A recipient revoked between the decision and the handoff still receives that one message, as before Team.
+- **Not re-checked at the last look:** the recipient's access. A recipient revoked between the decision and the handoff still receives that one message, as before Team. A wake-up is checked in full there (see "The last look" under "Wake-ups").
 
 With no run and nothing paused, the engine reads two rows per delivery and writes nothing: every delivery is decided and journaled as before.
 
@@ -220,7 +220,7 @@ Each event a session should hear of is one cause: a reason, and the id of the re
 - **One recipient, reason and record is one cause.** `arise` refuses a repeat, whatever any other session did. An event that can happen twice to one task needs its own record id each time.
 - **Only what the recipient itself did renews a cause it was told of.** The owning module passes the id of that act to `arise` as `attempt`: the recipient's own refused attempt to take an offer, or its turn that ended with the work unfinished (see "Unfinished work"). Each act renews a cause once. Storage refuses any other renewal, with one exception: the owner's dismissal of the wake-up a cause went with.
 - **A cause that stopped standing before anyone was told of it** is dropped, and waits again if it arises again.
-- **Each cause is checked by itself before a send.** The owning module registers one predicate per reason in the `stands` registry. A cause that no longer stands is dropped and the rest are sent. A predicate that answers `null` says "not at this moment" or "can't be told": that cause keeps waiting and is asked about again. The wake-up is cancelled only when none remain. A reason with no predicate never sends.
+- **Each cause is checked by itself before a send.** The owning module registers one predicate per reason in the `stands` registry. A cause that no longer stands is dropped and the rest are sent, together or, where one goes away after the turn was reserved, in the next wake-up (see "The last look"). A predicate that answers `null` says "not at this moment" or "can't be told": that cause keeps waiting and is asked about again. The wake-up is cancelled only when none remain. A reason with no predicate never sends.
 - **A read settles a cause only if its answer showed it.** The owning module also registers one predicate per reason in the `shows` registry. It is given the whole `list_tasks` answer and says whether the cause's record is in it. A reason with no predicate counts as not shown, so its cause still gets its wake-up.
 
 Every reason is raised by the event itself (`src/team-work.ts`, and storage for a run's start). `teamStands` and `teamShows` there hold the two predicates of each, and `src/compose.ts` registers them. The first five ask a session for something. They stand while it is something the session owes the run and its tool would let it (next section):
@@ -237,7 +237,7 @@ Every reason is raised by the event itself (`src/team-work.ts`, and storage for 
 | `task-done` | A task is confirmed done, by the owner or the rule, and the run goes on | `<task>:<revision>` | The task is still done and the run's, whatever was edited in it since | The task with status `done` |
 | `plan-decided` | The owner approves or declines a plan | The plan | It is the run's newest revision | `run.plan` with that revision and decision |
 
-- A leader's cause also needs the run to have a leader. No cause is raised for a task that isn't at its approved revision, and after two change requests in a row only `task-done` is.
+- A leader's cause also needs the run to have a leader. No cause is raised for a task that isn't at its approved revision, and after two change requests in a row only `task-done` is. A `task-blocked` or `task-stalled` raised before those waits, and is sent only if it still stands once the owner has answered.
 - The leader's answer doesn't say that a completed task was listed for a late change, or that a holder or reviewer stalled. No read settles those causes, so the leader is always woken for them, once.
 
 ### What a session owes a run
@@ -301,16 +301,13 @@ An engine that stops while a wake-up is `sending` records it as `uncertain` when
 
 #### The last look
 
-Between the decision to send and the handoff, a delivery can wait: for billing, for the look at the session's folder, or for the client to start. After the last wait, everything that allowed the wake-up is read again:
+Between the decision to send and the handoff, a delivery can wait: for billing, for the look at the session's folder, or for the client to start. After the last wait the whole decision is made again, by the function that made it before the turn was reserved (`decide`, `src/team-wakes.ts`). It asks each cause whether it still stands and goes through every hold in the table below. What the wake-up itself has written by then, such as its own turn, doesn't count against it.
 
-- agent messaging is on, and every guard still allows the message, including the recipient's access
-- the run hasn't ended, and Team and agents are on in its project
-- the session still takes part and hasn't begun a turn, and the folder it works in now is in the run's project
-- no other session has its turn in that folder
-- each cause still stands, and a leader's cause is still for the designation that leads the run
-- the run and all runs aren't paused, and the run's turn still fits
+It is handed over only if the answer is the same: send it, for exactly the causes it was allowed for. If anything holds it now, or a single one of its causes no longer stands or can't be acted on at this moment, nothing is handed over. The wake-up is `refused`, never `uncertain`, and its turn comes back. What still stands waits for a later wake-up, each cause by its own time. So a gathered event isn't sent early because an urgent one went away.
 
-A cause that went away leaves the wake-up, and the rest are sent. One that can't be acted on at this moment leaves it too, and waits for the next. If anything else fails, or no cause is left, nothing is handed over: the wake-up is `refused`, never `uncertain`, and its turn comes back. A session that moved to another project is refused before the turn limit is asked, so a wake-up never uses another project's turn. The full look is for wake-ups. For an ordinary message only what "Pausing" lists is looked at again there.
+Whether the session is in a turn is its client's to say, and asking takes time. So a delivery that waits asks that as the last of its waits (`beforeLook` in `Delivery.dispatch`), and the look follows with nothing awaited in between. A client may have taken its session for the very message it is checking, as managed Grok does. It is told which message is asked about, and doesn't count that one as a turn.
+
+The messenger asks its own part right before: agent messaging is on, and every guard still allows the message, including the recipient's access. A session that moved to another project is refused before the turn limit is asked, so a wake-up never uses another project's turn. The full look is for wake-ups. For an ordinary message only what "Pausing" lists is looked at again there.
 
 A read before the last look doesn't answer the wake-up: the session didn't have the message yet.
 
@@ -324,11 +321,13 @@ While a wake-up is outstanding, each pass reads its message's state in the messa
 | `uncertain` | `uncertain` |
 | `queued` or `observed`, after `uncertain` | `sent`, with 30 minutes from then to be answered |
 
+This goes on after the last run has ended, for as long as a wake-up is outstanding.
+
 An `answered`, `unanswered` or dismissed wake-up doesn't change any more. If its message turns out `failed`, the causes no read has shown wait again.
 
 #### Before the decision
 
-Before the send is decided, the engine asks the session's client whether it is in a turn and whether it is there. That takes time, so everything read from the ledger is read again inside the deciding transaction: the run, what is outstanding, the pauses, the limit, the session's open turn record, the machine's readings and each cause. A wake-up is sent only if a turn of its own run was reserved for it.
+Before the send is decided, the engine asks the session's client whether it is in a turn and whether it is there. That takes time, so the decision is made in full again inside the deciding transaction, from the ledger and the machine's readings as they are then. A wake-up is sent only if a turn of its own run was reserved for it.
 
 The holds are checked in this order, and the first that applies is recorded. The owner's page can show each one:
 
@@ -344,9 +343,13 @@ The holds are checked in this order, and the first that applies is recorded. The
 | `sessions-working`, `low-memory` | See "Before a wake-up" |
 | `billing` | Billing would refuse the provider's deliveries now |
 | `not-permitted` | The session's access is revoked, it isn't placed in the run's project, its integration can't call `list_tasks`, agent messaging is off, the last try was refused and its delay isn't over, or nothing in it can be done or told at this moment (`stop.how` is `later` or `unknown`) |
-| `folder-busy` | Nothing else holds it, and another session has its turn in the recipient's folder or was just sent a wake-up there. `heldBy` names that session. |
+| `folder-busy` | Nothing else holds it, and another session has its turn in the recipient's folder (see below) or was just sent a wake-up there. `heldBy` names that session. |
 
-`folder-busy` keeps two sessions from writing in one folder at once: nobody could say which of them changed what, and the task would end up `unassessed`. Two folders are the same when the measurement of a turn's changes says so (`sameFolder`, `src/turn-changes.ts`). The hold ends 30 minutes after it first was all that held the wake-up, and doesn't come back for it.
+`folder-busy` keeps two sessions from writing in one folder at once: nobody could say which of them changed what, and the task would end up `unassessed`. Two folders are the same when the measurement of a turn's changes says so (`sameFolder`, `src/turn-changes.ts`).
+
+A session can move to another folder within its turn, and its changes are still measured in the folder the turn began in. So an open turn has both: the folder it began in, kept in `turn_records.folder` (migration 44), and the one its session is in now. Where it began isn't known for a turn that was open before that column was there, or that was read from an old log. Such a turn can't be told to be elsewhere, so it holds a wake-up in any folder. A session with no known folder at all holds none.
+
+The hold ends 30 minutes after it first was all that held the wake-up, and doesn't come back for it.
 
 #### Whether the session has the tools
 

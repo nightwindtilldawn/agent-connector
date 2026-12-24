@@ -1592,7 +1592,9 @@ test("upgrading a ledger keeps every offer and claim as it was, with each index 
   const schema = new Map(objects(db).map((o) => [`${o.type} ${o.name}`, o.sql]));
   for (const o of schemaBefore) {
     if (o.name === "work_offers" || o.name === "work_claims") continue;
-    assert.equal(schema.get(`${o.type} ${o.name}`), o.sql, `${o.name} is exactly as it was`);
+    // Milestone 6 adds the folder a turn began in, and nothing else to a table that was there.
+    const was = o.name === "turn_records" ? o.sql.replace("turn_id TEXT,", "turn_id TEXT, folder TEXT,") : o.sql;
+    assert.equal(schema.get(`${o.type} ${o.name}`), was, `${o.name} is exactly as it was`);
   }
   assert.match(schema.get("table work_offers")!, /maker IN \('owner', 'designated', 'plan'\)/);
   assert.match(schema.get("table work_claims")!, /'owner-approved', 'plan-offer'\)/);

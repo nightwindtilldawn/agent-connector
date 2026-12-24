@@ -228,6 +228,13 @@ function latestOf(db: Db, what: "claim" | "proposal", of: "task" | "claim", id: 
  */
 export const ownersStep = (t: Pick<TeamTask, "needsOwner">): boolean => t.needsOwner.includes("disagreement") || t.needsOwner.includes("unassignable");
 
+/**
+ * Whether the leader is told now that something is wrong with a task (blocked, stalled): asked when it happens and
+ * again before it is sent. After two counting change requests in a row the engine sends nothing more of the task, but
+ * that it is done.
+ */
+const tellsOf = (t: TeamTask): boolean => t.approved && !t.needsOwner.includes("disagreement");
+
 /** Something a session left undone turn after turn, as src/team-owed.ts recorded it. */
 export interface Stall {
   seq: number;
@@ -276,8 +283,13 @@ export function teamStands(db: Db, owes: TeamWorkHost["owes"]): Record<WakeReaso
     return o ? (o.stop ? null : true) : false;
   };
   const led = (run: string) => db.prepare("SELECT 1 FROM team_runs WHERE id = ? AND state <> 'ended' AND leader IS NOT NULL").get(run) !== undefined;
-  // A task the engine still acts for, in a run somebody leads.
-  const acted = (cause: WakeCause, run: { id: string }) => led(run.id) && cause.task !== null && teamTask(db, cause.task)?.approved === true;
+  // Something is wrong with a task, in a run somebody leads. While the task waits for the owner after two change
+  // requests, the leader is told nothing of it: not now, and what is still so once the owner has answered goes then.
+  const trouble = (cause: WakeCause, run: { id: string }, still: () => boolean) => {
+    const t = cause.task === null ? null : teamTask(db, cause.task);
+    if (!led(run.id) || !t?.approved || !still()) return false;
+    return tellsOf(t) ? true : null;
+  };
   return {
     "plan-requested": asks,
     "task-offered": asks,
@@ -285,13 +297,20 @@ export function teamStands(db: Db, owes: TeamWorkHost["owes"]): Record<WakeReaso
     "changes-requested": asks,
     "work-open": asks,
     "task-blocked": (cause, _recipient, run) =>
-      acted(cause, run) &&
-      db.prepare("SELECT 1 FROM work_claims WHERE id = ? AND state = 'active' AND progress = 'blocked'").get(recordOf(cause)) !== undefined,
+      trouble(
+        cause,
+        run,
+        () => db.prepare("SELECT 1 FROM work_claims WHERE id = ? AND state = 'active' AND progress = 'blocked'").get(recordOf(cause)) !== undefined,
+      ),
     // Listed for the owner by the engine's record of the task, or by this very stall while it lasts.
     "task-stalled": (cause, _recipient, run) =>
-      acted(cause, run) &&
-      (db.prepare("SELECT 1 FROM team_task_work WHERE task = ? AND listed IS NOT NULL").get(cause.task) !== undefined ||
-        openStalls(db, { task: cause.task as string }).some((s) => `held:${s.held}` === cause.subject && stallStands(owes, s))),
+      trouble(
+        cause,
+        run,
+        () =>
+          db.prepare("SELECT 1 FROM team_task_work WHERE task = ? AND listed IS NOT NULL").get(cause.task) !== undefined ||
+          openStalls(db, { task: cause.task as string }).some((s) => `held:${s.held}` === cause.subject && stallStands(owes, s)),
+      ),
     // It finished, whatever the owner edits in it since: only a task that is no longer done, or no longer the run's,
     // has nothing left to tell.
     "task-done": (cause, _recipient, run) =>
@@ -565,11 +584,10 @@ export class TeamWork {
 
   /**
    * Tells the run's leader something about one of its tasks. A wake-up is something the engine does by itself, so
-   * nothing is raised for a task that isn't at its approved revision. After two counting change requests in a row the
-   * engine sends nothing more for the task, but that it is done.
+   * nothing is raised for a task that isn't at its approved revision (and see tellsOf).
    */
   private tell(t: TeamTask, reason: "task-blocked" | "task-stalled" | "task-done", subject: string, at: number) {
-    if (!t.approved || (reason !== "task-done" && t.needsOwner.includes("disagreement"))) return;
+    if (reason === "task-done" ? !t.approved : !tellsOf(t)) return;
     this.host.causes?.arise({ reason, subject, task: t.task }, null, t.run, { now: at });
   }
 

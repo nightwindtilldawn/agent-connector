@@ -2685,7 +2685,7 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
           hold TEXT CHECK (hold IS NULL OR hold IN ('grouping', 'outstanding', 'paused', 'turn-limit', 'busy', 'closed', 'not-ready', 'sessions-working', 'low-memory', 'billing', 'not-permitted', 'folder-busy')),
           folder_since INTEGER, -- when another session's turn in the recipient's folder was first all that held it
           message TEXT,   -- the messaging journal's id, once a send was allowed
-          causes TEXT CHECK (causes IS NULL OR json_type(causes) = 'array'), -- what it was sent for, as it stood at the handoff
+          causes TEXT CHECK (causes IS NULL OR json_type(causes) = 'array'), -- what it was sent for
           created_at INTEGER NOT NULL, sending_at INTEGER, sent_at INTEGER,
           settled_at INTEGER,
           dismissed_at INTEGER, -- the owner dismissed an uncertain one
@@ -2724,10 +2724,9 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
           WHEN NEW.run IS NOT OLD.run AND (OLD.state <> 'waiting' OR NEW.state <> 'waiting'
             OR NOT EXISTS (SELECT 1 FROM team_runs WHERE id IS NEW.run AND state <> 'ended'))
           BEGIN SELECT RAISE(ABORT, 'A wake-up stays with its run once it is sent.'); END;
-        -- Its message and time never change. Its causes may only get fewer, and only until the handoff.
+        -- Its message, its causes and its time never change: a wake-up that would go for less isn't handed over.
         CREATE TRIGGER team_wakes_sent_once BEFORE UPDATE OF message, causes, sending_at ON team_wakes
-          WHEN OLD.message IS NOT NULL AND (NEW.message IS NOT OLD.message OR NEW.sending_at IS NOT OLD.sending_at
-            OR (NEW.causes IS NOT OLD.causes AND (OLD.state <> 'sending' OR json_array_length(NEW.causes) >= json_array_length(OLD.causes))))
+          WHEN OLD.message IS NOT NULL AND (NEW.message IS NOT OLD.message OR NEW.sending_at IS NOT OLD.sending_at OR NEW.causes IS NOT OLD.causes)
           BEGIN SELECT RAISE(ABORT, 'A wake-up is sent at most once.'); END;
         CREATE TRIGGER team_wakes_kept BEFORE DELETE ON team_wakes
           BEGIN SELECT RAISE(ABORT, 'A wake-up is kept.'); END;
@@ -2773,17 +2772,14 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
         CREATE TRIGGER team_wake_causes_new BEFORE INSERT ON team_wake_causes
           WHEN NEW.state IS NOT 'waiting' OR NEW.attempt IS NOT NULL OR NOT EXISTS (SELECT 1 FROM team_runs WHERE id IS NEW.run AND state <> 'ended')
           BEGIN SELECT RAISE(ABORT, 'A cause is waiting when it is recorded, for a run that hasn''t ended.'); END;
-        -- A cause that left waiting waits again in six cases only. The journal says its wake-up's message definitely
-        -- didn't arrive, whenever it learned that. The last look left it out of the wake-up that goes for the others,
-        -- since it couldn't be acted on at that moment. It was dropped because it no longer stood, which told nobody. What
+        -- A cause that left waiting waits again in five cases only. The journal says its wake-up's message definitely
+        -- didn't arrive, whenever it learned that. It was dropped because it no longer stood, which told nobody. What
         -- its recipient itself did renews it, once each: only for a named recipient's, or the plan the leader is asked
         -- for. The owner dismissed the uncertain wake-up it went with. Or, for a leader's cause, another designation
         -- leads the run now. Nothing any other session does renews one.
         CREATE TRIGGER team_wake_causes_renewed BEFORE UPDATE OF state ON team_wake_causes
           WHEN NEW.state = 'waiting' AND OLD.state <> 'waiting' AND NOT (
             (OLD.state = 'sent' AND EXISTS (SELECT 1 FROM team_wakes w JOIN agent_messages m ON m.id = w.message WHERE w.id = OLD.wake AND m.state = 'failed'))
-            OR (OLD.state = 'sent' AND EXISTS (SELECT 1 FROM team_wakes w WHERE w.id = OLD.wake AND w.state = 'sending'
-              AND json_array_length(w.causes) < (SELECT count(*) FROM team_wake_causes c WHERE c.wake = w.id AND c.state = 'sent')))
             OR (OLD.state = 'sent' AND EXISTS (SELECT 1 FROM team_wakes w WHERE w.id = OLD.wake AND w.dismissed_at IS NOT NULL))
             OR (OLD.state = 'dropped' AND OLD.why = 'gone')
             OR ((OLD.recipient IS NOT NULL OR OLD.reason = 'plan-requested') AND NEW.attempt IS NOT NULL AND NEW.raised = OLD.raised + 1
@@ -2808,6 +2804,12 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
           BEGIN SELECT RAISE(ABORT, 'A cause stays about the same record for the same recipient.'); END;
         CREATE TRIGGER team_wake_causes_kept BEFORE DELETE ON team_wake_causes
           BEGIN SELECT RAISE(ABORT, 'A cause is kept.'); END;
+
+        -- The folder a turn's session was in when its start was read, which is the one its changes are measured in: a
+        -- session may move on within its turn. NULL: it isn't known, as for a turn that was open before this column.
+        ALTER TABLE turn_records ADD COLUMN folder TEXT;
+        CREATE TRIGGER team_wakes_turn_folder BEFORE UPDATE OF folder ON turn_records
+          BEGIN SELECT RAISE(ABORT, 'Where a turn began never changes.'); END;
 
         -- What a session left undone, turn after turn (src/team-owed.ts): it was told, its turn ended without any work
         -- on the run, it was told once more, and that turn ended the same way. The engine tells it no more until it

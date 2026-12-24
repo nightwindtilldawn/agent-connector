@@ -61,7 +61,7 @@ export async function engine(opts: EngineOptions = {}) {
     discover: () => (existsSync(logs) ? readdirSync(logs).map((f) => join(logs, f)) : []),
     parseLine(value: any, line, sink: Sink) {
       if (value.phase) sink.turn?.({ sessionId: value.session, phase: value.phase, at: value.at });
-      else sink.session({ sessionId: value.session, file: line.path, cwd: folder, at: value.at, parent: "none" });
+      else sink.session({ sessionId: value.session, file: line.path, cwd: value.cwd ?? folder, at: value.at, parent: "none" });
     },
     items: () => [],
   };
@@ -73,7 +73,7 @@ export async function engine(opts: EngineOptions = {}) {
   /** Sessions whose process ended. */
   const closed = new Set<string>();
   /** What a test does while a delivery is proved, before the last look, and what it sees at the handoff itself. */
-  const during: { proof?: () => void; handoff?: (session: string) => void } = {};
+  const during: { proof?: () => unknown; handoff?: (session: string) => void } = {};
   const compose = () => {
     const parts = composeEngine({
       ledger: join(dataDir, "ledger.db"),
@@ -90,8 +90,8 @@ export async function engine(opts: EngineOptions = {}) {
           // The calls below go to the tools themselves. The dispatcher lets an agent call only if it can be identified.
           identity: { resolve: async () => ({ ok: false, reason: "Not asked here." }), stillMatches: () => false, grantContextKey: () => "none" },
           billing: {
-            verify: () => {
-              during.proof?.();
+            verify: async () => {
+              await during.proof?.();
               return { source: "subscription", paidFallback: false };
             },
           },
@@ -272,6 +272,14 @@ export async function engine(opts: EngineOptions = {}) {
       await s.end(session);
     },
     reopen: (session: string) => closed.delete(session),
+    /** Its client is in a turn from now on, and its log doesn't say so yet. */
+    busy: (session: string) => inTurn.add(session),
+    /** It works in another folder from now on, by its own log's word, also within its turn. */
+    async moves(session: string, cwd: string) {
+      mkdirSync(cwd, { recursive: true });
+      line(session, { cwd });
+      await s.readLogs();
+    },
     /** What src/main.ts runs on its timers, once. */
     async timers() {
       await s.readLogs();

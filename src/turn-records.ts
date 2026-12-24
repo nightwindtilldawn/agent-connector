@@ -460,8 +460,8 @@ export class TurnRecords {
     const live = fresh && this.live(at);
     const head = live ? this.head(session, e.cwd) : { branch: null, commit: null };
     const { lastInsertRowid } = this.db
-      .prepare("INSERT INTO turn_records (session, started_at, branch, commit_sha, turn_id) VALUES (?, ?, ?, ?, ?)")
-      .run(session, at, head.branch, head.commit, e.turn ?? null);
+      .prepare("INSERT INTO turn_records (session, started_at, branch, commit_sha, turn_id, folder) VALUES (?, ?, ?, ?, ?, ?)")
+      .run(session, at, head.branch, head.commit, e.turn ?? null, (fresh ? this.folder(session, e.cwd) : e.cwd) ?? null);
     if (live) began.push(nameOf({ session, started_at: at, turn_id: e.turn ?? null }));
     moves.push({ session, record: Number(lastInsertRowid), startedAt: at, endedAt: null });
     return moves;
@@ -476,10 +476,14 @@ export class TurnRecords {
     return at >= this.since;
   }
 
+  /** The folder a session was in when a mark was read, as the measurement of its turn takes it (src/turn-changes.ts). */
+  private folder(session: string, cwd?: string | null): string | null | undefined {
+    return cwd === undefined ? (this.db.prepare("SELECT cwd FROM sessions WHERE key = ?").get(session) as { cwd?: string } | undefined)?.cwd : cwd;
+  }
+
   /** The checkout of the folder a mark came with, or without one, of the folder the session is in now. */
   private head(session: string, cwd?: string | null) {
-    if (cwd === undefined) cwd = (this.db.prepare("SELECT cwd FROM sessions WHERE key = ?").get(session) as { cwd?: string } | undefined)?.cwd;
-    return checkoutHead(cwd);
+    return checkoutHead(this.folder(session, cwd));
   }
 
   /**

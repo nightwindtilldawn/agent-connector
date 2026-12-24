@@ -4,7 +4,7 @@
 // list says the same. First the cases a review found, then generated histories.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { engine, REVIEWER, REVIEWER2, type Setup, task, WORKER } from "./team-engine.ts";
+import { engine, LEAD, OTHER, REVIEWER, REVIEWER2, type Setup, task, WORKER } from "./team-engine.ts";
 
 async function within(run: (s: Setup) => Promise<void>, opts: Parameters<typeof engine>[0] = {}) {
   const s = await engine(opts);
@@ -144,6 +144,87 @@ test("changes asked for by a reviewer the owner has replaced since wake nobody: 
     assert.deepEqual(
       s.workClaims.owes(s.teamRuns.openRun(s.project)!.id).map((o) => [o.reason, o.session, o.stop]),
       [["review-ready", REVIEWER2, null]],
+    );
+  }));
+
+for (const when of ["before the pass", "while the delivery is proved"] as const)
+  test(`a leader is told nothing of a task that waits for the owner's word after two change requests, whatever it was to be told before: asked for ${when}`, () =>
+    within(async (s) => {
+      const { run, ids } = await s.planned([task("one")]);
+      await s.quiet();
+      const claim = await s.accept(ids.one!);
+      await s.askForChanges(await s.take(await s.complete(ids.one!, claim)));
+      const second = await s.take(await s.complete(ids.one!, claim));
+      await s.quiet();
+      const from = s.dispatched.length;
+      await s.call(WORKER, "report_progress", { claim, progress: "blocked", blocker: "Waiting for a key." });
+      assert.deepEqual(
+        s.causes("task-blocked").map((c) => c.state),
+        ["waiting"],
+      );
+      if (when === "before the pass") await s.askForChanges(second);
+      else {
+        const going = () => s.teamWakes.list().some((w) => w.state === "sending" && w.causes.some((c) => c.reason === "task-blocked"));
+        s.during.proof = async () => {
+          if (!going()) return;
+          s.during.proof = undefined;
+          await s.askForChanges(second);
+        };
+      }
+      await s.play({});
+      assert.deepEqual(s.workClaims.runTasks(run)[0]!.needsOwner, ["disagreement"]);
+      assert.deepEqual(s.dispatched.slice(from), [], "nobody is woken for it");
+      // The owner answers. The worker still says it is blocked, and that is the leader's to hear again.
+      const [view] = s.workClaims.runTasks(run);
+      s.workClaims.clearMark(ids.one!, view!.mark);
+      await s.tick();
+      assert.equal(sent(s, LEAD).at(-1)!.includes("task-blocked"), true);
+    }));
+
+test("a client that began a turn while the delivery was proved is sent nothing, before any log says so", () =>
+  within(async (s) => {
+    await s.planned([task("one")]);
+    // The leader has nothing to hear, so its own wake-up isn't in the folder first.
+    await s.read(LEAD);
+    // Only once its turn is reserved: before that, its client would simply have said so.
+    const going = () => s.teamWakes.list().find((w) => w.recipient === WORKER && w.state === "sending");
+    s.during.proof = () => going() && s.busy(WORKER);
+    await s.tick();
+    assert.deepEqual([s.dispatched.filter((d) => d.to === WORKER), s.causes("task-offered").map((c) => c.state)], [[], ["waiting"]]);
+    const wake = s.teamWakes.list().find((w) => w.recipient === WORKER && w.state === "refused")!;
+    assert.match(s.messenger.journal.get(wake.messageId!)!.reason!, /tried again/);
+  }));
+
+test("a turn holds the folder it began in, which is the one measured, and the one its session moved to; also after a restart", () =>
+  within(async (s) => {
+    const { run, ids } = await s.planned([task("one")]);
+    await s.quiet();
+    const claim = await s.accept(ids.one!);
+    const elsewhere = `${s.folder}-elsewhere`;
+    await s.begin(OTHER);
+    await s.moves(OTHER, elsewhere);
+    await s.complete(ids.one!, claim);
+    const from = s.dispatched.length;
+    const held = () =>
+      s.teamWakes
+        .list({ run })
+        .filter((w) => w.recipient === REVIEWER && w.state === "waiting")
+        .map((w) => [w.hold, w.heldBy]);
+    await s.tick();
+    assert.deepEqual([held(), s.dispatched.slice(from)], [[["folder-busy", OTHER]], []], "its turn began in the reviewer's folder");
+    await s.restart();
+    await s.tick();
+    assert.deepEqual([held(), s.dispatched.slice(from)], [[["folder-busy", OTHER]], []]);
+    // The reviewer goes to that other folder: the turn is changing files there as well by now.
+    await s.moves(REVIEWER, elsewhere);
+    await s.tick();
+    assert.deepEqual(held(), [["folder-busy", OTHER]]);
+    // Nobody has a turn in a third one.
+    await s.moves(REVIEWER, `${s.folder}-third`);
+    await s.tick();
+    assert.deepEqual(
+      s.dispatched.slice(from).map((d) => d.to),
+      [REVIEWER],
     );
   }));
 
