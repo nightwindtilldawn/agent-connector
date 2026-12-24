@@ -6,7 +6,6 @@ import { test, type TestContext } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { Billing } from "../src/billing.ts";
 import { config } from "../src/config.ts";
-import { openDb } from "../src/db.ts";
 import { Engine } from "../src/engine.ts";
 import { grokLaunchers } from "../src/grok-profiles.ts";
 import { operations, trialPrompt, trialConfig, releaseProfile, releaseQualified } from "../src/grok-native-policy.ts";
@@ -31,6 +30,7 @@ import { Registry } from "../src/registry/registry.ts";
 import { Requests } from "../src/requests.ts";
 import { startServer } from "../src/server.ts";
 import { prepareNativeGrokFixture } from "./fixtures/native-grok.ts";
+import { freshLedger } from "./ledger.ts";
 import { freePort, wb, WORKBENCH_INSTANCE, WORKBENCH_KEY } from "./workbench-client.ts";
 
 const launch = "/api/v1/workbench/launchers",
@@ -49,7 +49,7 @@ async function setup(t: TestContext, mode: string, previewOwner = false) {
   config.dataDir = dataDir;
   config.grokHome = join(root, "empty-monitor");
   mkdirSync(dataDir);
-  const db = openDb(join(dataDir, "ledger.db"));
+  const db = freshLedger(join(dataDir, "ledger.db"));
   let shutdown: (() => Promise<void>) | undefined;
   t.after(async () => {
     try {

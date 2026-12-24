@@ -4,17 +4,17 @@ import { test } from "node:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { openDb } from "../src/db.ts";
 import { Engine } from "../src/engine.ts";
 import { Requests } from "../src/requests.ts";
 import { startServer } from "../src/server.ts";
 import { Integrations } from "../src/messaging/integration.ts";
 import { TASK_LIMITS, TaskError, WorkingState, taskInput, type TaskInput } from "../src/working-state.ts";
+import { freshLedger } from "./ledger.ts";
 import { freePort, WORKBENCH_INSTANCE, WORKBENCH_KEY, wb } from "./workbench-client.ts";
 
 function store() {
   const dir = mkdtempSync(join(tmpdir(), "ac-ws-"));
-  const db = openDb(join(dir, "ledger.db"));
+  const db = freshLedger(join(dir, "ledger.db"));
   const done = () => {
     db.close();
     rmSync(dir, { recursive: true, force: true });
@@ -198,7 +198,7 @@ test("a row of an unknown schema is left out, never guessed at", () => {
 
 test("the workbench imports, updates and shows the board; a stale or malformed write is refused", async () => {
   const dir = mkdtempSync(join(tmpdir(), "ac-ws-http-"));
-  const db = openDb(join(dir, "ledger.db"));
+  const db = freshLedger(join(dir, "ledger.db"));
   const port = await freePort();
   const server = startServer({
     db,

@@ -15,6 +15,7 @@ import { ledgerOwners } from "../src/session-hierarchy.ts";
 import { TASK_LIMITS, WorkingState } from "../src/working-state.ts";
 import { sessionStanding, WORKSTREAM_LIMITS, WorkstreamError, Workstreams } from "../src/workstreams.ts";
 import { type Layout, placementKey, workspace } from "../web/src/workspace.ts";
+import { freshLedger } from "./ledger.ts";
 
 const home = mkdtempSync(join(tmpdir(), "ac-import-"));
 after(() => rmSync(home, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }));
@@ -52,7 +53,7 @@ const entriesOf = ({ import: made }: WorkstreamsChange) => made!.entries.map((e)
 
 function setup() {
   const file = join(mkdtempSync(join(home, "ledger-")), "ledger.db");
-  const db = openDb(file);
+  const db = freshLedger(file);
   let now = 1_000;
   let changes = 0;
   const deps = {

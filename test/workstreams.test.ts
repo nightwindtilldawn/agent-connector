@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import { after, test } from "node:test";
 import type { Db } from "../src/db.ts";
+import { freshLedger } from "./ledger.ts";
 import { APP_BEARER, freePort, WORKBENCH_INSTANCE, WORKBENCH_KEY } from "./workbench-client.ts";
 
 // The integrations look for agents' own folders: give them empty ones, never this machine's.
@@ -56,7 +57,7 @@ function everythingElse(db: Db): string {
 
 function setup() {
   const file = join(mkdtempSync(join(home, "ledger-")), "ledger.db");
-  const db = openDb(file);
+  const db = freshLedger(file);
   let now = 1_000;
   let changes = 0;
   /** Each runs once: when a change is announced, and after a request is checked on its own, before its transaction. */

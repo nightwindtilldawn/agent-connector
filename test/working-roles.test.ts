@@ -10,7 +10,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { DesignationView } from "../src/api-types.ts";
-import { openDb } from "../src/db.ts";
 import { Engine } from "../src/engine.ts";
 import { AgentAccess } from "../src/messaging/access.ts";
 import { Integrations } from "../src/messaging/integration.ts";
@@ -22,6 +21,7 @@ import { type AgentCaller, ClaimError, type ListedSession, type SessionNow, UNLI
 import { workingStateTools } from "../src/working-claims-tools.ts";
 import { actionTrust, exclusivityConflict, ROLE_SCHEMA, roleTemplate, roleTemplates } from "../src/working-roles.ts";
 import { type TaskInput, WorkingState } from "../src/working-state.ts";
+import { freshLedger } from "./ledger.ts";
 import { freePort, WORKBENCH_INSTANCE, WORKBENCH_KEY, wb } from "./workbench-client.ts";
 
 const P = "C:\\work\\project";
@@ -43,7 +43,7 @@ type Listing = "gone" | "unknown" | { workspace: string | null };
 
 function setup(options: { sessionNow?: boolean; sessionsListed?: boolean } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "ac-roles-"));
-  const db = openDb(join(dir, "ledger.db"));
+  const db = freshLedger(join(dir, "ledger.db"));
   const ws = new WorkingState(db);
   let now = 1_000_000;
   const access = new AgentAccess(db);
@@ -847,7 +847,7 @@ test("the engine records its role templates in the ledger when it starts, and do
   };
   const start = (role: Partial<typeof recorded> | null) => {
     const dir = mkdtempSync(join(tmpdir(), "ac-roles-catalogue-"));
-    const db = openDb(join(dir, "ledger.db"));
+    const db = freshLedger(join(dir, "ledger.db"));
     try {
       // The migration names no role: until an engine starts on it, the catalogue is empty.
       assert.equal((db.prepare("SELECT count(*) AS n FROM work_roles").get() as { n: number }).n, 0);
@@ -890,7 +890,7 @@ test("the engine records its role templates in the ledger when it starts, and do
 test("the engine doesn't start on a ledger whose recorded roles disagree with its templates about whether an action is exclusive", () => {
   const start = (id: string, actions: string, exclusive: number) => {
     const dir = mkdtempSync(join(tmpdir(), "ac-roles-agree-"));
-    const db = openDb(join(dir, "ledger.db"));
+    const db = freshLedger(join(dir, "ledger.db"));
     try {
       // A role an earlier engine recorded, which this one's registry no longer has.
       db.prepare("INSERT INTO work_roles(id, schema, label, actions, exclusive) VALUES (?, 'role/1', 'Earlier', ?, ?)").run(id, actions, exclusive);

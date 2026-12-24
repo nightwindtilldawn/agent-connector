@@ -53,6 +53,7 @@ import {
   servedLine,
 } from "../web/src/guidelines-view.ts";
 import { ApiReadError } from "../web/src/api.ts";
+import { freshLedger } from "./ledger.ts";
 import { freePort, WORKBENCH_INSTANCE, WORKBENCH_KEY, wb } from "./workbench-client.ts";
 
 const P = "C:\\work\\project";
@@ -103,7 +104,7 @@ interface StoredVersion {
 function setup() {
   const dir = mkdtempSync(join(tmpdir(), "ac-guidelines-"));
   const file = join(dir, "ledger.db");
-  const db = openDb(file);
+  const db = freshLedger(file);
   let now = 1_000_000;
   const access = new AgentAccess(db);
   const placement = new Map<string, string | null>();
@@ -744,7 +745,7 @@ test("the owner's text is returned as data, exactly as saved, and none of it rea
 
 test("reading guidelines is a read: charged to no rate budget, with no request record and no task event", async () => {
   const dir = mkdtempSync(join(tmpdir(), "ac-guidelines-read-"));
-  const db = openDb(join(dir, "ledger.db"));
+  const db = freshLedger(join(dir, "ledger.db"));
   try {
     const now = 1_000_000;
     const access = new AgentAccess(db);
@@ -790,7 +791,7 @@ test("a project set to Off still serves its guidelines: Off stops agents' writes
   // placement. The project's setting is not among its checks, as it isn't for list_tasks: under Off agents still list
   // their project's tasks, and only their writes stop (docs/working-state-claiming.md).
   const dir = mkdtempSync(join(tmpdir(), "ac-guidelines-off-"));
-  const db = openDb(join(dir, "ledger.db"));
+  const db = freshLedger(join(dir, "ledger.db"));
   try {
     const now = 1_000_000;
     const access = new AgentAccess(db);
@@ -1037,7 +1038,7 @@ test("the owner's list names every project that has guidelines, with its current
 
 test("list_tasks carries the current guidelines version of the caller's project, and it changes with each save", async () => {
   const dir = mkdtempSync(join(tmpdir(), "ac-guidelines-list-"));
-  const db = openDb(join(dir, "ledger.db"));
+  const db = freshLedger(join(dir, "ledger.db"));
   try {
     const access = new AgentAccess(db);
     const placement = new Map<string, string>([
@@ -1285,7 +1286,7 @@ function storedSince(fresh: Record<string, unknown[]>, db: Db) {
  */
 async function decisionsUnder(v: Variant) {
   const dir = mkdtempSync(join(tmpdir(), "ac-guidelines-matrix-"));
-  const db = openDb(join(dir, "ledger.db"));
+  const db = freshLedger(join(dir, "ledger.db"));
   try {
     const fresh = everythingElse(db);
     let now = 1_000_000;
@@ -2048,7 +2049,7 @@ test("every integration that lets its agents list tasks lets them read the guide
 
 test("the workbench reads and saves a project's guidelines; a stale, oversized or unnamed save is refused; no one else may", async () => {
   const dir = mkdtempSync(join(tmpdir(), "ac-guidelines-http-"));
-  const db = openDb(join(dir, "ledger.db"));
+  const db = freshLedger(join(dir, "ledger.db"));
   const port = await freePort();
   const access = new AgentAccess(db);
   const workGuidelines = new WorkGuidelines(db, { access, projectOf: (workspace) => (workspace ? P : null) });
@@ -2168,7 +2169,7 @@ test("a save tells open pages once, as the engine wires it; a refused save and a
   // stand still here, so only what the test does is counted.
   t.mock.timers.enable({ apis: ["setInterval"] });
   const dir = mkdtempSync(join(tmpdir(), "ac-guidelines-notify-"));
-  const db = openDb(join(dir, "ledger.db"));
+  const db = freshLedger(join(dir, "ledger.db"));
   const port = await freePort();
   const engine = new Engine(db, []);
   let engineChanges = 0;
@@ -2502,7 +2503,7 @@ test("unsaved text is kept for the page, each project's apart, until its owner s
 test("an engine without guidelines answers the list's route as not found, and saves nothing", async () => {
   // The older engine, as far as this route goes: a server that was given no guidelines store.
   const dir = mkdtempSync(join(tmpdir(), "ac-guidelines-older-"));
-  const db = openDb(join(dir, "ledger.db"));
+  const db = freshLedger(join(dir, "ledger.db"));
   const port = await freePort();
   const server = startServer({
     db,

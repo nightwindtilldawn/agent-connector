@@ -29,6 +29,7 @@ import { startServer } from "../src/server.ts";
 import { type AgentCaller, type AgentOutcome, ClaimError, DEFAULT_CLAIM_LIMITS, type SessionNow, WorkClaims } from "../src/working-claims.ts";
 import { workingStateTools } from "../src/working-claims-tools.ts";
 import { type TaskInput, WorkingState } from "../src/working-state.ts";
+import { freshLedger } from "./ledger.ts";
 import { freePort, WORKBENCH_INSTANCE, WORKBENCH_KEY, wb } from "./workbench-client.ts";
 
 const HOUR = 60 * 60_000;
@@ -58,7 +59,7 @@ type OfferRecord = {
 
 function setup(options: { contact?: boolean } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "ac-offers-"));
-  const db = openDb(join(dir, "ledger.db"));
+  const db = freshLedger(join(dir, "ledger.db"));
   const ws = new WorkingState(db);
   const access = new AgentAccess(db);
   const projects = new Projects(db);
