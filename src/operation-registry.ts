@@ -60,7 +60,7 @@ const PROBES = [
   "snapshot.authority.revoked",
 ];
 const PROBE = String.raw`(claude|codex)\.(${PROBES.map((p) => p.replaceAll(".", String.raw`\.`)).join("|")})`;
-const UUID = String.raw`[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`;
+const UUID = `[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`;
 /** context.deletion runs its receiver twice. */
 const probeMs = (probe: string) => (probe === "context.deletion" ? 40 : 20) * MINUTE;
 const NAMES: Record<string, string> = { claude: "Claude Code", codex: "Codex" };

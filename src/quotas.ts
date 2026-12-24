@@ -225,8 +225,7 @@ export function startJsonProcess(
   child.stdout.setEncoding("utf8");
   child.stdout.on("data", (chunk: string) => {
     buffer += chunk;
-    let i: number;
-    while ((i = buffer.indexOf("\n")) >= 0) {
+    for (let i = buffer.indexOf("\n"); i >= 0; i = buffer.indexOf("\n")) {
       const line = buffer.slice(0, i).trim();
       buffer = buffer.slice(i + 1);
       if (!line.startsWith("{")) continue;
