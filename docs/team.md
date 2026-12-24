@@ -217,7 +217,7 @@ A run is the owner's goal for one project (`src/team-runs.ts`, migration 40). On
   - A sending session whose folder can't be told then keeps the one the message was allowed from. A recipient whose folder can't be told gets no message from an agent.
 - **Without such a look nothing of that is asked again,** as before Team, also in a project with Team off. A recipient that was revoked between the decision and the handoff, or that moved to a project with no run where its sender may not write, still receives that one message. A wake-up is checked in full either way (see "The last look" under "Wake-ups").
 
-**Every way a turn begins.** What a pause, the limit, billing and a revoked access make of each, when they come before it and when they come right before its handoff (`test/team-permission.test.ts` holds this table on the whole engine):
+**Every way a turn begins.** What a pause, the limit, billing and a revoked access make of each, when they come before it and when they come right before its handoff (`test/team-turn-paths.test.ts` holds this table on the whole engine):
 
 | | A pause | The limit is used up | Billing refuses its agent | Its access is revoked |
 |---|---|---|---|---|

@@ -2,7 +2,7 @@
 // Team is on: for the tests of wake-ups (team-wakes-engine.test.ts, team-owed-engine.test.ts). No session is started
 // and no request leaves this computer. The clock is the test's.
 import assert from "node:assert/strict";
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { mock } from "node:test";
@@ -10,6 +10,7 @@ import type { Agent, Sink } from "../src/agents/types.ts";
 import { type PlanTask, PLAN_SCHEMA, type TEAM_DEFAULTS, type WakeReason } from "../src/api-types.ts";
 import { Billing } from "../src/billing.ts";
 import { composeEngine, watchTurns } from "../src/compose.ts";
+import { openDb } from "../src/db.ts";
 import { type CallContext, Integrations } from "../src/messaging/integration.ts";
 import type { AgentSessionPrincipal } from "../src/messaging/principal.ts";
 import { ledgerOwners } from "../src/session-hierarchy.ts";
@@ -20,7 +21,7 @@ export const TEAM_LEADER = roleTemplates().find((r) => r.actions.includes("propo
 export const REVIEWS = roleTemplates().find((r) => r.actions.includes("review"))!.id;
 export const [LEAD, WORKER, WORKER2, REVIEWER, REVIEWER2, OTHER] = ["lead", "worker", "worker2", "reviewer", "reviewer2", "other"].map((id) => `test:${id}`);
 export const SESSIONS = [LEAD, WORKER, WORKER2, REVIEWER, REVIEWER2, OTHER];
-const idOf = (session: string) => session.slice("test:".length);
+export const idOf = (session: string) => session.slice("test:".length);
 
 export const task = (key: string, more: Partial<PlanTask> = {}): PlanTask => ({
   key,
@@ -50,8 +51,21 @@ export interface EngineOptions {
   relayTools?: readonly string[];
   /** Its deliveries are its provider's to control, as Claude Code's and Codex's are: they go only while the owner's billing setting says so. */
   providerManaged?: true;
+  /** A look at a folder is waited for, and is over at once: git isn't asked, and nothing ever changed there. For tests that aren't about what a look sees. */
+  quickLooks?: true;
 }
 export const PEER = "peer:one";
+
+/** A new ledger as this version makes it, made once: bringing one up to date takes longer than most tests. */
+let ledger: Buffer | undefined;
+function newLedger(root: string): Buffer {
+  if (!ledger) {
+    const file = join(root, "new.db");
+    openDb(file).close();
+    ledger = readFileSync(file);
+  }
+  return ledger;
+}
 
 /**
  * The composed engine, with its leader and reviewers appointed. Turns are read from each session's own log, as the
@@ -66,6 +80,7 @@ export async function engine(opts: EngineOptions = {}) {
   // (src/team-baselines.ts), and the looks before it would count for nothing.
   let setBack = 0;
   const steady = mock.method(performance, "now", () => Date.now() + setBack);
+  writeFileSync(join(dataDir, "ledger.db"), newLedger(root));
   const agent: Agent = {
     id: "test",
     name: "Test",
@@ -186,6 +201,9 @@ export async function engine(opts: EngineOptions = {}) {
         return all;
       },
     });
+    // A test's ledger needn't outlive a power cut, and waiting for the disk at every write is most of what a test does.
+    parts.db.exec("PRAGMA synchronous = OFF");
+    if (opts.quickLooks) Object.assign(parts.snapshots, { snapshot: async () => "same", paths: async () => [], tidy: () => {} });
     return { ...parts, turns: watchTurns(parts) };
   };
   const line = (session: string, more: Record<string, unknown> = {}) =>
