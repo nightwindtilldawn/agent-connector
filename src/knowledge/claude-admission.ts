@@ -255,9 +255,15 @@ export class ClaudeMemoryAdmission {
     if (!b || b.reference.sessionId !== call.principal.sessionId) return denied();
     // Every call the bound unit makes counts, allowed or not; the relay's same-key retry is one logical call.
     let order = this.callOrder.get(b.unit);
-    if (!order) this.callOrder.set(b.unit, (order = new Map()));
+    if (!order) {
+      order = new Map();
+      this.callOrder.set(b.unit, order);
+    }
     let position = order.get(call.idempotencyKey);
-    if (position === undefined) order.set(call.idempotencyKey, (position = order.size));
+    if (position === undefined) {
+      position = order.size;
+      order.set(call.idempotencyKey, position);
+    }
     let active = true;
     const stillCurrent = () => active && !socket.destroyed && this.clock() < call.grantExpiresAt && !!call.transportCurrent?.() && this.current(b);
     try {

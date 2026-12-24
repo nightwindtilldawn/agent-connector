@@ -6,6 +6,7 @@ import { type AgentTool, PROJECT_MEMORY_TOOLS, type ToolCall } from "../messagin
 import { AuditLog } from "../messaging/audit.ts";
 import { sessionKey } from "../messaging/principal.ts";
 import { Projects } from "../messaging/projects.ts";
+import { writeTransaction } from "../transaction.ts";
 import { EnrollmentError, KnowledgeEnrollment } from "./enrollment.ts";
 import { SessionRecords } from "./session-records.ts";
 import { ProjectTrust } from "./project-trust.ts";
@@ -152,17 +153,6 @@ export class SessionMemory {
     }));
   }
 
-  private transaction<T>(effect: () => T): T {
-    this.db.exec("BEGIN IMMEDIATE");
-    try {
-      const value = effect();
-      this.db.exec("COMMIT");
-      return value;
-    } catch (error) {
-      this.db.exec("ROLLBACK");
-      throw error;
-    }
-  }
   private sweep() {
     const now = Date.now();
     const active = new Set(
@@ -232,7 +222,7 @@ export class SessionMemory {
     if (old?.source === "project" && old.profile === rule.profile && old.read === rule.read && old.contribute === rule.contribute)
       return { permission: old, manual: false };
     const permission: Permission = { ...c, source: "project", id: randomUUID(), profile: rule.profile, read: rule.read, contribute: rule.contribute };
-    this.transaction(() => {
+    writeTransaction(this.db, () => {
       this.scope(c);
       const live = this.trust.check(c.enrollment, c);
       ensure(live.revision === state.revision && live.rule?.profile === rule.profile);
@@ -283,7 +273,7 @@ export class SessionMemory {
       ensure(p);
       const write = name === "project_memory_contribute";
       ensure(write ? p.contribute : p.read);
-      const result = this.transaction(() => {
+      const result = writeTransaction(this.db, () => {
         const live = this.trust.check(c.enrollment, c);
         if (p.source === "project") {
           ensure(live.rule && p.profile === call.projectProfile && live.rule.profile === p.profile && this.supported(c.agent, p.profile));
@@ -348,13 +338,13 @@ export class SessionMemory {
     if (action === "policy") {
       ensure(input.rules.length === 0 || input.trustedRecipients);
       for (const r of input.rules) ensure(this.supported(r.agent, r.profile));
-      this.transaction(() => {
+      writeTransaction(this.db, () => {
         this.trust.save(enrollment, input.revision, input.mode, input.rules);
         this.audit.record(actor, "project-memory-policy", enrollment, "applied", input.mode);
       });
       this.forget(enrollment);
     } else if (action === "restore") {
-      this.transaction(() => {
+      writeTransaction(this.db, () => {
         this.trust.restore(enrollment, input.revision, input);
         this.audit.record(actor, "project-memory-restore", enrollment, "applied");
       });
@@ -362,7 +352,7 @@ export class SessionMemory {
       const grant = action === "revoke" ? [...this.permissions.values()].find((v) => v.enrollment === enrollment && v.id === input.id) : undefined;
       const who = action === "exclude" ? this.exclusion(input) : grant;
       ensure(who);
-      this.transaction(() => {
+      writeTransaction(this.db, () => {
         this.trust.exclude(enrollment, who);
         for (const p of this.permissions.values())
           if (p.enrollment === enrollment && sessionKey(p) === sessionKey(who)) {
@@ -384,7 +374,7 @@ export class SessionMemory {
       ensure(pair?.inspected && (input.read || input.contribute));
       const { code: _code, inspected: _inspected, until, id, ...channel } = pair;
       const permission: Permission = { ...channel, source: "manual", id, read: input.read, contribute: input.contribute };
-      this.transaction(() => {
+      writeTransaction(this.db, () => {
         this.scope(pair);
         ensure(![...this.permissions.values()].some((p) => sessionKey(p) === sessionKey(pair)));
         const policy = this.trust.check(enrollment, pair);
@@ -397,7 +387,7 @@ export class SessionMemory {
       for (const [binding, p] of this.pending) if (sessionKey(p) === sessionKey(pair)) this.pending.delete(binding);
       this.permissions.set(pair.binding, permission);
     } else if (action === "share" || action === "hide") {
-      this.transaction(() => {
+      writeTransaction(this.db, () => {
         if (action === "share") this.records.share(enrollment, input.revision, input.digest, input.actionId);
         else this.records.hide(enrollment, input.revision, input.digest, input.shareId);
         this.audit.record(actor, "project-memory-" + action, input.revision, "applied");
