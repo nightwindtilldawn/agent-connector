@@ -18,8 +18,8 @@ import { MIGRATIONS } from "../src/migrations.ts";
 import { planTaskId, TeamPlans } from "../src/team-plans.ts";
 import { TeamRuns } from "../src/team-runs.ts";
 import { sensitiveConcern } from "../src/team-sensitive.ts";
-import { offerStands, proposalReviewableBy, type TeamCauses, teamStands, type TurnLogs } from "../src/team-work.ts";
-import { TurnRecords } from "../src/turn-records.ts";
+import { type TeamCauses, teamStands, type TurnLogs } from "../src/team-work.ts";
+import { tidyTurns, TurnRecords } from "../src/turn-records.ts";
 import { type SessionNow, WorkClaims } from "../src/working-claims.ts";
 import { workingStateTools } from "../src/working-claims-tools.ts";
 import { ClaimError } from "../src/working-errors.ts";
@@ -85,9 +85,10 @@ let setups = 0;
 /**
  * One project with a leader, two workers, two reviewers and a session no plan names; and a second project. The turn
  * records are written by the tests, and `logs` stands in for the engine's log reads: every look says each log is
- * read to its end now, but for the sessions in `unread`.
+ * read to its end now, but for the sessions in `unread`. `told`: the causes also say what a session was told, so each
+ * pass raises what is owed by then (src/team-owed.ts).
  */
-function setup(opts: { db?: Db; team?: boolean } = {}) {
+function setup(opts: { db?: Db; team?: boolean; told?: boolean } = {}) {
   const db = opts.db ?? openDb(":memory:");
   const projects = new Projects(db);
   projects.register(P1);
@@ -112,15 +113,29 @@ function setup(opts: { db?: Db; team?: boolean } = {}) {
   const causes: TeamCauses = {
     arise(cause, recipient, run, opts = {}) {
       assert.ok(db.isTransaction, "a cause is raised inside the transaction that made it");
+      // As the wake-ups answer (TeamWakes.arise): one event is one cause, and only what its recipient did renews it.
+      const known = raised.some((r) => r.reason === cause.reason && r.subject === cause.subject && r.to === recipient && r.run === run);
+      if (known && !opts.attempt) return { arisen: false, why: "repeat" };
       raised.push({ ...cause, task: cause.task ?? null, to: recipient, run, ...(opts.attempt && { attempt: opts.attempt }) });
+      return { arisen: true, renewed: known };
     },
   };
+  if (opts.told)
+    // Nothing is sent here, so whatever was raised is still on its way (TeamWakes.told).
+    causes.told = ({ reason, record }, session, run) => {
+      const last = raised.findLast(
+        (r) => r.reason === reason && r.run === run && (r.to ?? session) === session && (!record || r.subject.split(":")[0] === record),
+      );
+      return last ? { subject: last.subject, state: "coming", at: now, turn: null } : null;
+    };
   const unread = new Set<string>();
   /** Sessions whose log can't be read: every try throws. */
   const broken = new Set<string>();
   const reads: string[][] = [];
   /** What the session hierarchy says of any two sessions. */
   const relation: { now: "none" | "related" | "unknown" } = { now: "none" };
+  /** What the project's folder is, as it is read; null while it can't be. */
+  const folder: { identity: string | null } = { identity: "root-identity" };
   /** Agents whose integration isn't given the tool that accepts an offer. */
   const without = new Set<string>();
   /** What happens while the logs are being read, once. */
@@ -156,7 +171,6 @@ function setup(opts: { db?: Db; team?: boolean } = {}) {
     runs,
     workstreams: streams,
     settings: (project) => claims.settings(project),
-    projectNow,
     access: (principal, integration) => access.check(principal, integration).ok,
     sessionNow,
     review: () => claims.planReview(),
@@ -170,7 +184,7 @@ function setup(opts: { db?: Db; team?: boolean } = {}) {
     projectOf,
     projectNow,
     sessionNow,
-    scopeIdentity: () => "root-identity",
+    scopeIdentity: () => folder.identity,
     scopeProject: projectOf,
     contact: { check: () => "allow", hierarchy: () => "ok" },
     related: () => relation.now,
@@ -228,6 +242,7 @@ function setup(opts: { db?: Db; team?: boolean } = {}) {
     reads,
     wired,
     relation,
+    folder,
     without,
     trust,
     failures,
@@ -393,6 +408,9 @@ function setup(opts: { db?: Db; team?: boolean } = {}) {
     marks: (id: string) => JSON.parse(rows("SELECT needs_owner FROM team_run_tasks WHERE task = ?", id)[0].needs_owner) as NeedsOwnerReason[],
     /** Whether a session could take a review of a task, as the wake-ups ask it. */
     may: (session: string, id: string) => claims.reviewerStop(session, id) === null,
+    /** Whether a run asks this session now for something its tool would let it do. */
+    owes: (run: string, id: string, reason: string, session: string) =>
+      claims.owes(run, id).some((o) => o.reason === reason && o.session === session && o.stop === null),
     causesFor: (reason: string, id?: string) => raised.filter((c) => c.reason === reason && (id === undefined || c.task === id)),
     /**
      * Every row of every Team table: what may not change while Team is off. Not the plan calls counted against the
@@ -1441,13 +1459,12 @@ test("a run whose plan was declined asks its leader for another, once; each caus
   assert.equal(s.raised.filter((c) => c.run === next).length, 2);
 
   const ids = await s.plan(next, [task("a", { agent: W1 }), task("b", { agent: W2 })]);
-  const stands = teamStands(s.db, s.may);
+  const stands = teamStands(s.db, (run, id) => s.claims.owes(run, id));
   const cause = (reason: string, id: string) => {
     const c = s.causesFor(reason, id).at(-1)!;
     return stands[c.reason as keyof typeof stands]!({ reason: c.reason as never, subject: c.subject, task: c.task, at: 0 } as never, c.to, { id: next });
   };
-  const offer = s.pendingOffer(ids.a).id;
-  assert.deepEqual([cause("task-offered", ids.a), offerStands(s.db, offer, W1), offerStands(s.db, offer, W2)], [true, true, false]);
+  assert.deepEqual([cause("task-offered", ids.a), s.owes(next, ids.a, "task-offered", W1), s.owes(next, ids.a, "task-offered", W2)], [true, true, false]);
   const claim = await s.accept(W1, ids.a);
   assert.equal(cause("task-offered", ids.a), false, "taken");
   await s.call(W1, "report_progress", { claim, progress: "blocked", blocker: "Waiting." });
@@ -1460,7 +1477,7 @@ test("a run whose plan was declined asks its leader for another, once; each caus
   assert.equal(cause("task-blocked", ids.a), false);
   s.unread.add(W1);
   const proposal = await s.propose(W1, ids.a, claim);
-  assert.deepEqual([cause("review-ready", ids.a), proposalReviewableBy(s.db, proposal, REV2, s.may)], [true, false]);
+  assert.deepEqual([cause("review-ready", ids.a), s.owes(next, ids.a, "review-ready", REV2)], [true, false]);
   await s.review(REV, proposal, "changes-requested");
   assert.deepEqual([cause("review-ready", ids.a), cause("changes-requested", ids.a)], [false, true]);
   await s.propose(W1, ids.a, claim);
@@ -1639,7 +1656,9 @@ test("upgrading a ledger keeps every offer and claim as it was, with each index 
   const schema = new Map(objects(db).map((o) => [`${o.type} ${o.name}`, o.sql]));
   for (const o of schemaBefore) {
     if (o.name === "work_offers" || o.name === "work_claims") continue;
-    assert.equal(schema.get(`${o.type} ${o.name}`), o.sql, `${o.name} is exactly as it was`);
+    // Milestone 6 adds the folder a turn began in, and nothing else to a table that was there.
+    const was = o.name === "turn_records" ? o.sql.replace("turn_id BLOB,", "turn_id BLOB, folder TEXT,") : o.sql;
+    assert.equal(schema.get(`${o.type} ${o.name}`), was, `${o.name} is exactly as it was`);
   }
   assert.match(schema.get("table work_offers")!, /maker IN \('owner', 'designated', 'plan'\)/);
   assert.match(schema.get("table work_claims")!, /'owner-approved', 'plan-offer'\)/);
@@ -1745,8 +1764,8 @@ test("a run's task in a project without Team is nothing of Team's: nothing that 
   const its = s.turn(OUT, s.clock(), s.clock(), ["src/x.ts"]);
   cwd(OUT, join(P1, "src"));
   still("its session goes elsewhere");
-  s.db.prepare("INSERT INTO turn_logs_read(session, at) VALUES (?, ?)").run(OUT, s.clock() + DAY);
-  s.db.prepare("INSERT INTO turn_logs_read(session, at) VALUES (?, ?) ON CONFLICT(session) DO UPDATE SET at = excluded.at").run(OUT, s.clock());
+  logRead(s.db, OUT, s.clock() + DAY);
+  logRead(s.db, OUT, s.clock());
   still("the clock goes back");
   s.db.prepare("DELETE FROM turn_records WHERE id IN (?, ?)").run(mine, its);
   still("records are removed");
@@ -1858,7 +1877,7 @@ test("a log read for an earlier attempt, however recent its time, never stands f
   const { ids } = await s.begin([task("a")]);
   const claim = await s.accept(W1, ids.a);
   // Noted as read at a time no attempt will reach. This attempt finds the log changed since it read it.
-  s.db.prepare("INSERT INTO turn_logs_read(session, at) VALUES (?, ?)").run(W1, s.clock() + DAY);
+  logRead(s.db, W1, s.clock() + DAY);
   s.unread.add(W1);
   await s.review(REV, await s.propose(W1, ids.a, claim));
   s.claims.sweep();
@@ -1901,25 +1920,31 @@ test("records of a claim on a run's unfinished task are kept past 30 days, so a 
   const second = s.turn(W2, s.clock(), s.clock(), ["src/b.ts"]);
   await s.review(REV, await s.propose(W2, ids.b, held));
   assert.equal(s.ws.task(ids.b)!.status, "done");
-  s.db.prepare("INSERT INTO turn_marks_kept(session, phase, at) VALUES (?, 'end', ?), (?, 'end', ?)").run(W1, s.clock(), OUT, s.clock());
+  // Of each, a mark that was applied and one that still waits for its record.
+  const mark = s.db.prepare("INSERT INTO turn_marks(session, phase, at, read_at, waiting) VALUES (?1, 'end', ?2, ?2, ?3)");
+  for (const session of [W1, OUT]) for (const waiting of [0, 1]) mark.run(session, s.clock(), waiting);
   await s.holding(W1, claim, 32);
-  tidyLedger(s.db, s.clock());
+  upkeep(s.db, s.clock());
   const kept = s.rows<{ id: number }>("SELECT id FROM turn_records ORDER BY id").map((r) => r.id);
   assert.deepEqual([kept.includes(billing), kept.includes(other), kept.includes(earlier), kept.includes(second)], [true, false, false, false]);
   assert.equal(s.rows("SELECT count(*) AS n FROM turn_changes WHERE session = ?", W1)[0].n, 1, "with what it changed");
   assert.deepEqual(
-    s.rows("SELECT session FROM turn_marks_kept").map((r) => r.session),
-    [W1],
-    "and a mark still waiting for its record",
+    s.rows("SELECT session, waiting FROM turn_marks ORDER BY id").map((r) => [r.session, r.waiting]),
+    [
+      [W1, 0],
+      [W1, 1],
+      [OUT, 1],
+    ],
+    "and its marks, as every mark that still waits for its record",
   );
-  s.db.prepare("DELETE FROM turn_marks_kept").run();
+  s.db.prepare("DELETE FROM turn_marks").run();
   await s.review(REV, await s.propose(W1, ids.a, claim, ["src/harmless.ts"]));
   assert.deepEqual([s.ws.task(ids.a)!.status, s.marks(ids.a)], ["open", ["sensitive-change"]]);
   assert.equal(s.view(run, ids.a).found[0].files[0].path, "src/billing.ts");
   // Once the task is finished its records expire like any other's.
   s.edit(ids.a, { status: "done", evidence: [{ label: "check", ref: "by hand" }] });
   s.pass(31 * DAY);
-  tidyLedger(s.db, s.clock());
+  upkeep(s.db, s.clock());
   assert.equal(s.rows("SELECT count(*) AS n FROM turn_records")[0].n, 0);
   s.db.close();
 });
@@ -1955,7 +1980,7 @@ test("a done task's records expire; reopened, what it was done with can't be ass
   await s.review(REV, await s.propose(W1, ids.a, await s.accept(W1, ids.a)));
   assert.equal(s.ws.task(ids.a)!.status, "done");
   s.pass(31 * DAY);
-  tidyLedger(s.db, s.clock());
+  upkeep(s.db, s.clock());
   s.edit(ids.a, { status: "open" });
   s.runs.approveTask(ids.a, s.ws.task(ids.a)!.revision);
   await s.claims.teamSettled();
@@ -2343,6 +2368,21 @@ test("with no logs read at all, or a read that fails, nothing completes: it wait
   f.db.close();
 });
 
+/** The ledger's upkeep, as src/main.ts runs it. */
+function upkeep(db: Db, now: number) {
+  tidyLedger(db, now);
+  tidyTurns(db, now);
+}
+
+/** Notes that the engine read the session's own log to its end at `at`. */
+const logRead = (db: Db, session: string, at: number) =>
+  db
+    .prepare(
+      `INSERT INTO session_files(session, path, own, read_at, through_at) VALUES (?1, 'log of ' || ?1, 1, ?2, ?2)
+       ON CONFLICT(session, path) DO UPDATE SET read_at = excluded.read_at, through_at = excluded.through_at`,
+    )
+    .run(session, at);
+
 /** The engine's own recorder on this ledger, reading a log of the session that has nothing left in it. */
 function recorderOf(s: ReturnType<typeof setup>, session: string) {
   const [agent, sessionId] = session.split(":");
@@ -2352,16 +2392,17 @@ function recorderOf(s: ReturnType<typeof setup>, session: string) {
   s.db
     .prepare("INSERT INTO sessions(key, agent, session_id, file) VALUES (?, ?, ?, ?) ON CONFLICT(key) DO UPDATE SET file = excluded.file")
     .run(session, agent, sessionId, file);
+  s.db.prepare("INSERT INTO session_files(session, path, own) VALUES (?, ?, 1)").run(session, file);
   const records = new TurnRecords(s.db, { since: 0, now: s.clock });
   return {
-    read: () => records.logsRead([session]),
+    read: () => records.filesRead([file]),
     /** One turn, as its log's marks tell it. Whether the recorder took it: a record of it, measured in full, with these files. */
     turn(ms: number, files: string[] = []) {
       const began = records.onTurn({ agent, sessionId, phase: "start", at: s.clock() });
-      records.logsRead([session]);
+      records.filesRead([file]);
       s.pass(ms);
       const [ended] = records.onTurn({ agent, sessionId, phase: "end", at: s.clock(), ended: "finished" });
-      records.logsRead([session]);
+      records.filesRead([file]);
       if (!began.length || !ended) return false;
       const list = JSON.stringify(files.map((path) => ({ path, status: "M", attributed: true })));
       const id = s.db
@@ -2374,8 +2415,8 @@ function recorderOf(s: ReturnType<typeof setup>, session: string) {
   };
 }
 
-test("a clock set back while a claim is live leaves it unassessed: a turn after that can go unrecorded", async () => {
-  // By less than the last turn took, and by more: either way the next turn is taken for something recorded before.
+test("a clock set back while a claim is live leaves it unassessed, also when the turn after that is recorded: another can go unrecorded", async () => {
+  // By less than the last turn took, and by more: either way the next turn begins before the last one ended.
   for (const back of [5 * 60_000, 20 * 60_000]) {
     const s = setup();
     const { run, ids } = await s.begin([task("a")]);
@@ -2383,11 +2424,21 @@ test("a clock set back while a claim is live leaves it unassessed: a turn after 
     const log = recorderOf(s, W1);
     assert.equal(log.turn(10 * 60_000), true);
     s.pass(-back);
-    assert.equal(log.turn(1000, ["src/billing.ts"]), false, "the turn that changed a sensitive file has no record");
+    assert.equal(log.turn(1000, ["src/billing.ts"]), true, "the log's order says which turn came first");
     s.pass(back + 60_000);
     log.read();
     await s.review(REV, await s.propose(W1, ids.a, claim));
-    assert.deepEqual([s.ws.task(ids.a)!.status, s.view(run, ids.a).found.map((f) => f.why)], ["open", ["clock-set-back"]], String(back));
+    assert.deepEqual(
+      [
+        s.ws.task(ids.a)!.status,
+        s
+          .view(run, ids.a)
+          .found.map((f) => f.why)
+          .sort(),
+      ],
+      ["open", ["clock-set-back", "files"]],
+      String(back),
+    );
     // The owner accepts that one, and it doesn't come back; the next one would.
     s.clear(run, ids.a);
     await s.claims.teamSettled();
@@ -2528,7 +2579,7 @@ test("a record removed from under a claim is noted, and housekeeping keeps one, 
   const claim = await s.accept(W1, ids.a);
   const odd = s.turn(W1, before, before + 1);
   s.pass(35 * 24 * HOUR);
-  tidyLedger(s.db, s.clock());
+  upkeep(s.db, s.clock());
   assert.equal(s.rows("SELECT count(*) AS n FROM turn_records WHERE id = ?", odd)[0].n, 1);
   assert.equal(s.rows("SELECT count(*) AS n FROM turn_changes")[0].n, 1);
   s.db.prepare("DELETE FROM turn_records WHERE id = ?").run(odd);
@@ -2719,7 +2770,7 @@ test("what a session changed while a task was offered to it is kept past 30 days
   const claim = await s.accept(W2, ids.a);
   s.turn(W2, s.clock(), s.clock());
   await s.holding(W2, claim, 32);
-  tidyLedger(s.db, s.clock());
+  upkeep(s.db, s.clock());
   assert.deepEqual(
     s.rows("SELECT id FROM turn_records WHERE session = ? ORDER BY id", W1).map((r) => r.id),
     [offered, removed],
@@ -2738,7 +2789,7 @@ test("what a session changed while a task was offered to it is kept past 30 days
 
   const c = setup();
   const back = await c.begin([task("a")]);
-  c.db.prepare("INSERT INTO turn_logs_read(session, at) VALUES (?, ?)").run(W1, c.clock() + 60_000);
+  logRead(c.db, W1, c.clock() + 60_000);
   await c.claims.readWaiting([W2]);
   c.runs.setAgent(back.ids.a, W2);
   await c.claims.teamSettled();
@@ -2780,12 +2831,30 @@ test("a named reviewer that can't take the review isn't woken for it: the owner 
   };
   assert.deepEqual(await state(), { listed: ["reviewer-cannot-review", "needs-role"], role: true, sees: false, may: false });
   assert.deepEqual([s.causesFor("review-ready"), s.view(run, id).can.includes("name-reviewer")], [[], true]);
-  assert.equal(proposalReviewableBy(s.db, proposal, REV, s.may), false);
+  assert.equal(s.owes(run, id, "review-ready", REV), false);
   const refused = await s.review(REV, proposal);
   assert.equal(refused.ok, false, "review_task says the same");
   await s.claims.designate(s.P, REV, REVIEWS, here);
   assert.deepEqual(await state(), { listed: null, role: false, sees: true, may: true });
-  assert.equal(proposalReviewableBy(s.db, proposal, REV, s.may), true, "a cause withheld before stands now");
+  assert.equal(s.owes(run, id, "review-ready", REV), true, "a cause withheld before stands now");
+
+  // The project's folder can't be read for a while. That is no word on anybody: what each owes waits, and isn't over.
+  const stands = teamStands(s.db, (of, on) => s.claims.owes(of, on));
+  const cause = { reason: "review-ready", subject: proposal, task: id, at: 0 } as const;
+  const stop = () => s.claims.owes(run).map((o) => [o.reason, o.session, o.stop]);
+  s.folder.identity = null;
+  const unread = { why: "scope-unavailable", how: "unknown" };
+  assert.deepEqual([stop(), stands["review-ready"](cause, REV, { id: run })], [[["review-ready", REV, unread]], null]);
+  assert.equal(s.view(run, id).listed?.reason, "scope-unavailable");
+  s.claims.sweep();
+  await s.claims.teamSettled();
+  s.folder.identity = "root-identity";
+  assert.deepEqual([stop(), stands["review-ready"](cause, REV, { id: run }), s.view(run, id).listed], [[["review-ready", REV, null]], true, null]);
+  s.claims.decideProposal(proposal, false);
+  assert.deepEqual(stop(), [["work-open", W1, null]]);
+  s.folder.identity = null;
+  assert.deepEqual([stop(), s.view(run, id).listed?.reason], [[["work-open", W1, unread]], "scope-unavailable"]);
+  s.folder.identity = "root-identity";
   s.db.close();
 
   // Not apart from who held the task: another reviewer settles it, no role does. A role taken away is the first case again.
@@ -2825,6 +2894,11 @@ test("what a session or the leader has to act on is raised once it stands, on th
     }
     return s.causesFor(reason, id).map((c) => [c.to, c.subject]);
   };
+  /** Whom a wake-up could go to now for a review: a cause raised while something can't be told waits until it can. */
+  const goes = (s: ReturnType<typeof setup>, id: string) => {
+    const stands = teamStands(s.db, (run, task) => s.claims.owes(run, task))["review-ready"];
+    return s.causesFor("review-ready", id).filter((c) => stands({ reason: "review-ready", subject: c.subject, task: id, at: 0 }, c.to, { id: c.run }) === true);
+  };
 
   // Whatever kept the named reviewer from the review when the proposal was made.
   const kept: Array<[string, (s: ReturnType<typeof setup>) => void, (s: ReturnType<typeof setup>) => unknown]> = [
@@ -2846,14 +2920,16 @@ test("what a session or the leader has to act on is raised once it stands, on th
     ],
   ];
   for (const [what, keep, free] of kept) {
-    const s = setup();
+    const s = setup({ told: true });
     const { ids } = await s.begin([task("a")]);
     const claim = await s.accept(W1, ids.a);
     keep(s);
     const proposal = await s.propose(W1, ids.a, claim);
-    assert.deepEqual(await passes(s, "review-ready", ids.a), [], what);
+    const waits = what === "not known to be apart" ? [[REV, proposal]] : [];
+    assert.deepEqual([await passes(s, "review-ready", ids.a), goes(s, ids.a)], [waits, []], what);
     await free(s);
     assert.deepEqual(await passes(s, "review-ready", ids.a), [[REV, proposal]], what);
+    assert.equal(goes(s, ids.a).length, 1, what);
     // Named again after another: another assignment.
     s.runs.setReviewer(ids.a, REV2);
     s.runs.setReviewer(ids.a, REV);
@@ -2862,25 +2938,29 @@ test("what a session or the leader has to act on is raised once it stands, on th
       [REV, REV2, REV],
       what,
     );
+    assert.deepEqual(goes(s, ids.a), s.causesFor("review-ready", ids.a).slice(-1), what);
     s.db.close();
   }
 
-  // What a mark kept back, once the owner has cleared it.
-  const s = setup();
-  const { run, ids } = await s.begin([task("a")]);
-  const claim = await s.accept(W1, ids.a);
-  const verdicts: string[] = [];
-  for (let i = 0; i < 2; i++) verdicts.push((await s.review(REV, await s.propose(W1, ids.a, claim), "changes-requested")).review);
-  assert.deepEqual(await passes(s, "changes-requested", ids.a), [[W1, verdicts[0]]]);
-  assert.equal((await s.call(W1, "report_progress", { claim, progress: "blocked", blocker: "Which way?" })).ok, true);
-  assert.deepEqual(await passes(s, "task-blocked", ids.a), []);
-  s.clear(run, ids.a);
-  assert.deepEqual(await passes(s, "changes-requested", ids.a), [
-    [W1, verdicts[0]],
-    [W1, verdicts[1]],
-  ]);
-  assert.equal((await passes(s, "task-blocked", ids.a)).length, 1);
-  s.db.close();
+  // What a mark kept back, once the owner has cleared it: the changes asked of the worker, or, when it said what it is
+  // blocked on, that, which is the leader's.
+  for (const blocked of [false, true]) {
+    const s = setup({ told: true });
+    const { run, ids } = await s.begin([task("a")]);
+    const claim = await s.accept(W1, ids.a);
+    const verdicts: string[] = [];
+    for (let i = 0; i < 2; i++) verdicts.push((await s.review(REV, await s.propose(W1, ids.a, claim), "changes-requested")).review);
+    assert.deepEqual(await passes(s, "changes-requested", ids.a), [[W1, verdicts[0]]]);
+    if (blocked) assert.equal((await s.call(W1, "report_progress", { claim, progress: "blocked", blocker: "Which way?" })).ok, true);
+    assert.deepEqual(await passes(s, "task-blocked", ids.a), []);
+    s.clear(run, ids.a);
+    assert.deepEqual(
+      (await passes(s, "changes-requested", ids.a)).map(([, review]) => review),
+      blocked ? verdicts.slice(0, 1) : verdicts,
+    );
+    assert.equal((await passes(s, "task-blocked", ids.a)).length, blocked ? 1 : 0);
+    s.db.close();
+  }
 });
 
 test("a proposal reserved for another reviewer answers a reviewer as an unknown one does, whatever part of the project it is in", async () => {
@@ -2915,6 +2995,8 @@ test("a task whose part of the project is suspended stays in the owner's list ov
     s.claims.suspendProject(s.P);
   });
   s.runs.approveTask(ids.a, s.ws.task(ids.a)!.revision);
+  const { can } = s.view(run, ids.a);
+  assert.deepEqual([can.includes("delegate-task"), can.includes("offer-again")], [true, false], "it can't be offered again before its part is there");
   s.runs.setAgent(ids.a, W2);
   for (let i = 0; i < 3; i++) {
     s.claims.sweep();
@@ -3231,7 +3313,7 @@ async function waitsFor(s: ReturnType<typeof setup>, run: string, v: TeamTaskVie
     if (v.reviews.filter((r) => r.counts).at(-1)?.verdict === "changes-requested" && (await proposes())) return "worker: changes";
     const roles = s.rows("SELECT id FROM work_designations WHERE session = ? AND state = 'live'", v.reviewer ?? "");
     // It is woken for the proposal, and its call is accepted.
-    if (v.reviewer && proposalReviewableBy(s.db, proposal.id, v.reviewer, s.may))
+    if (v.reviewer && s.owes(run, v.task, "review-ready", v.reviewer))
       for (const { id } of roles) if (await accepted(v.reviewer, "review_task", { designation: id, proposal: proposal.id })) return "reviewer: a proposal";
   }
   if ((v.needsOwner.length || v.approvedRevision !== v.revision) && (await owners())) return "owner";
@@ -3442,9 +3524,21 @@ test("an open run always has work an agent can do, something the owner is shown 
       for (const w of open) {
         // What the reviewer would be woken for is what its own list_tasks shows it to review, and nothing else.
         if (w.proposal?.state === "pending" && w.reviewer && w.approvedRevision === w.revision && w.applies && w.status === "open") {
-          const shown = (await s.sees(w.reviewer!, w.task))?.review;
-          const answered = proposalReviewableBy(s.db, w.proposal.id, w.reviewer, () => true) === false;
-          assert.equal(proposalReviewableBy(s.db, w.proposal.id, w.reviewer, s.may), !!shown && !answered, `${at}: ${w.key}, ${JSON.stringify(shown ?? null)}`);
+          const shown = (await s.sees(w.reviewer, w.task))?.review;
+          const [{ seq }] = s.rows(
+            `SELECT max(e.seq) AS seq FROM work_events e JOIN work_reviews v ON v.id = e.review
+              WHERE e.action = 'review-verdict' AND e.outcome <> 'refused' AND v.proposal = ? AND v.session = ?`,
+            w.proposal.id,
+            w.reviewer,
+          );
+          const [{ cutoff }] = s.rows("SELECT review_cutoff AS cutoff FROM team_run_tasks WHERE task = ?", w.task);
+          const answered = seq !== null && (cutoff === null || seq > cutoff);
+          const owners = w.needsOwner.includes("disagreement") || w.needsOwner.includes("unassignable");
+          assert.equal(
+            s.owes(run, w.task, "review-ready", w.reviewer),
+            !!shown && !answered && !owners,
+            `${at}: ${w.key}, ${JSON.stringify([shown ?? null, w.needsOwner])}`,
+          );
         }
         // Everything the owner is told they can do is let through. Tried once for each kind of state.
         const {

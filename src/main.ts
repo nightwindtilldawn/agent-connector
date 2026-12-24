@@ -28,6 +28,7 @@ import { channelDir } from "./plugin-install.ts";
 import { dshChannelDir } from "./dsh-plugin-install.ts";
 import { DeepSeekAsks } from "./deepseek-asks.ts";
 import { CodexQuestions } from "./agents/codex-questions.ts";
+import { tidyTurns } from "./turn-records.ts";
 import { Quotas, type QuotaReading } from "./quotas.ts";
 import { claudeQuota } from "./agents/claude-quota.ts";
 import { codexQuota } from "./agents/codex-quota.ts";
@@ -108,7 +109,7 @@ const parts = composeEngine({
     }),
   reads: () => reads,
 });
-const { db, engine, integrations, access, tools, messenger, workstreams, registry } = parts;
+const { db, engine, integrations, access, tools, messenger, workstreams, teamWakes, registry } = parts;
 const webDir = resolve(import.meta.dirname, "..", "dist", "web");
 const requests = new Requests();
 setInterval(() => {
@@ -209,6 +210,17 @@ function begin() {
   const found = engine.discover();
   const read = engine.poll();
   console.log(`[engine] ${found} new files, ${read} read in ${Date.now() - t0} ms`);
+  // The turn records' upkeep: only now, since a turn's end may have stood unread in its log until this reading.
+  const tidyRecords = () => {
+    try {
+      const gone = tidyTurns(db);
+      if (gone) console.log(`[turns] ${gone} old turn record(s) dropped`);
+    } catch (error: any) {
+      console.error(`[turns] couldn't tidy the turn records: ${error?.message ?? error}`);
+    }
+  };
+  tidyRecords();
+  setInterval(tidyRecords, 24 * 60 * 60 * 1000).unref();
   // Workstreams: sessions in a bound checkout are placed as their records are read, whether or not a page is open.
   // Every session once after the start, then exactly the sessions each pass stored records for, by the keys the
   // engine names: when their records were read, never the times the records carry. A look that fails is made again.
@@ -232,9 +244,12 @@ function begin() {
   // Pull replies (docs/pull-replies-design.md): a reply waiting for get_replies goes natively once its
   // requester's turn is over. One pass at a time; a failed pass is simply tried again.
   const followPulls = () => void messenger.followPulls().catch((error) => logOnce("messages:pull-fallback", "[messages] pull fallback pass failed", error));
+  // Team wake-ups: with no team run anywhere a pass is one read and nothing else.
+  const wake = () => void teamWakes.tick().catch((error) => logOnce("team:wakes", "[team] a wake-up pass failed", error));
   setInterval(() => {
     messenger.follow();
     followPulls();
+    wake();
   }, 3000).unref();
   // Antigravity's usage isn't in log lines: copied from its conversation files when they change.
   const antigravityRead = new Map<string, string>();

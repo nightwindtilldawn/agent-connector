@@ -157,12 +157,13 @@ export function codexDelivery(db: Db, deps: CodexDeps = {}): Delivery {
       if (!canSend()) return { ok: false, reason: "Codex isn't installed where Agent Connector can find it." };
       return { ok: true, needsWake: threadOpen(thread) !== true };
     },
-    async dispatch(thread, message, { lastLook }) {
+    async dispatch(thread, message, { beforeLook, lastLook }) {
       // Codex starts before it takes the message: the engine's last look is asked after that, by codexEnqueue.
       let stopped: string | undefined;
       const sent = await enqueue(thread, message.text, undefined, undefined, {
         messageId: clientIdOf(message.id),
         mayWake: false,
+        ...(beforeLook && { beforeLook }),
         ...(lastLook && { lastLook: () => (stopped = lastLook()) }),
       });
       if ("messageId" in sent) return { state: "queued", receipt: sent.messageId };
@@ -200,16 +201,14 @@ export function codexIntegration(db: Db, deps?: CodexDeps): AgentIntegration {
   return {
     id: "codex",
     name: "Codex",
-    // For turn records (src/turn-records.ts), the evidence turnActive reads: Codex holds a thread's lock while the
-    // thread is loaded, and a Codex that crashed or closed has released it. Held, the rollout says whether a turn is open.
+    // For turn records (src/turn-records.ts): Codex holds a thread's lock while the thread is loaded, and a Codex that
+    // crashed or closed has released it. Whether a turn is open the records know themselves, by its id: codexTurnOpen
+    // is turnActive's question, and says only what the last event is.
     turnEvidence(thread) {
       if (!UUID.test(thread)) return "unknown";
       const held = deps?.threadOpen ? deps.threadOpen(thread) : toOpen(codexThreadState(thread));
       if (held === "unknown") return "unknown";
-      if (!held) return "gone";
-      const file = threadFile(db, thread);
-      const open = file ? (deps?.turnOpen ?? codexTurnOpen)(file) : null;
-      return open === null ? "unknown" : open ? "busy" : "idle";
+      return held ? "running" : "gone";
     },
     projectTrust: {
       profile: "codex-local-thread-v1",

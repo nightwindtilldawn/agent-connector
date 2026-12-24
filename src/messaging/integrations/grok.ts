@@ -21,9 +21,9 @@ const mismatch = { ok: false as const, reason: "Grok session does not match the 
  * needn't be listed. When a row goes (Grok quits, or the next one tidies up after a crash), the process it named is
  * asked about.
  */
-export function grokTurnEvidence(home: string, log: SessionLog, evidence = processEvidence, now: () => number = Date.now) {
-  const processes = new SessionProcesses(evidence, now);
-  return async (id: string, turnAt: number): Promise<TurnEvidence> => {
+export function grokTurnEvidence(home: string, log: SessionLog, evidence = processEvidence, now: () => number = Date.now, ticks?: () => number) {
+  const processes = new SessionProcesses(evidence, now, ticks);
+  return async (id: string, turnAt: number, readAt?: number): Promise<TurnEvidence> => {
     if (!grokSessionId.test(id)) return "unknown";
     let row: { pid: number; opened: number } | undefined;
     try {
@@ -31,11 +31,8 @@ export function grokTurnEvidence(home: string, log: SessionLog, evidence = proce
     } catch {
       // The registry can't be read whole now. The process it named before can still be asked about.
     }
-    const { file, at } = log(id) ?? { file: null, at: null };
-    const found = await processes.look(id, turnAt, row && { pid: row.pid, at: row.opened, open: true }, at);
-    if (found !== "running") return found;
-    if (!row || !file) return "unknown";
-    return grokTurnOpen(file) ? "busy" : "idle";
+    const found = await processes.look(id, turnAt, row && { pid: row.pid, at: row.opened, open: true }, log(id)?.at ?? null, readAt);
+    return found === "running" && !row ? "unknown" : found;
   };
 }
 

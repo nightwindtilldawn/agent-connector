@@ -1332,8 +1332,8 @@ export interface Board {
    * setting isn't off. Agent-reported; it changes nothing. Left out while Team is off in every project.
    */
   waitingLoops?: WaitingLoop[];
-  /** Set when `waitingLoops` isn't complete: there are more than OVERSEE_LIMITS.loops, or one read stopped looking before the end. */
-  waitingLoopsMore?: true;
+  /** The projects of which `waitingLoops` doesn't list every loop: there are more than OVERSEE_LIMITS.loops, or one read stopped looking before the end. Left out when it lists them all. */
+  waitingLoopsMore?: string[];
 }
 
 /** An operation's request for the owner's authorization (docs/operation-authorization.md). */
@@ -1542,6 +1542,11 @@ export const TEAM_DEFAULTS = {
   freeMemoryMb: 2048,
   /** The leader's events are gathered for this long into one wake-up. */
   leaderDigestMs: 60_000,
+  /**
+   * What a session left unfinished is raised this long after its turn ended. Longer than the window its task writes
+   * are counted in, so a session that ended its turn because it had used them up isn't refused again.
+   */
+  askAgainMs: 60_000,
 } as const;
 
 export const TEAM_RUN_STATES = ["running", "paused", "ended"] as const;
@@ -1572,6 +1577,75 @@ export interface TeamRun {
   startedAt: number;
   pausedAt: number | null;
   endedAt: number | null;
+}
+
+/** One time a designation led a run, from the run's own history. */
+export interface TeamRunLeader {
+  designation: string;
+  /** Its session, as "<agent>:<session id>", or null when the designation ended so long ago that it is no longer kept. */
+  session: string | null;
+  from: number;
+  /** When it stopped leading, or null while it leads. Null too when nothing kept says when it stopped (`session` is null then). */
+  until: number | null;
+}
+
+/** What the owner's page reads of a run beside its present state (GET /api/v1/working-state/runs). */
+export interface TeamRunRecord {
+  /** The workstream the run was started for, or null for the whole project. It never changes, and stays when the leader is gone. */
+  leaderScope: string | null;
+  /** Everyone who led it, oldest first. A gap between two is a time nobody led it. */
+  leaders: TeamRunLeader[];
+  /**
+   * The last turn of each session in the run, when it is still open or ended since the run began: its leader, the
+   * sessions named to do and to review its tasks, and those that hold one now. Empty for a run that has ended.
+   */
+  turns: TurnRecord[];
+  /**
+   * The turns during the run that neither finished nor were stopped, of every session that was ever in it (one the
+   * owner replaced since too), also once the run has ended: the newest, newest first, and how many more there are.
+   */
+  unfinished: { turns: TurnRecord[]; more: number };
+  /**
+   * Everyone in the run, named by its plan or not. `now`: its leader, the sessions named to do and to review its
+   * tasks, and those that hold one, are offered one or are reviewing one; empty for a run that has ended. `earlier`:
+   * the rest of those that were in it at any time.
+   */
+  sessions: { now: string[]; earlier: string[] };
+}
+
+/** What a session last reported of one acceptance criterion. Agent-reported. */
+export interface CriterionWord {
+  status: (typeof PROGRESS_CRITERION_STATUSES)[number] | CompletionCriterion["status"];
+  session: string;
+  at: number;
+}
+
+/** One thing a session sent about one of a run's tasks. All of its words are agent-reported. */
+export interface TeamUpdate {
+  id: string;
+  at: number;
+  session: string;
+  task: string;
+  /** What it did, by Agent Connector's own record. */
+  did: "progress" | "blocked" | "proposed" | "approved" | "changes-requested";
+  /** The summary of its report or its review. */
+  summary: string | null;
+  /** The note, the blocker, the review's findings, or the links of a proposal without a report. */
+  text: string | null;
+  /** The report it came with, and the criteria of the revision that was written for: null when they are no longer kept. */
+  report:
+    | ({ revision: number; acceptance: string[] | null } & ({ progress: ProgressReport } | { completion: CompletionReport; evidence: TaskEvidence[] }))
+    | null;
+}
+
+/** How many of a run's updates one answer lists when the page doesn't say. */
+export const TEAM_UPDATES_SHOWN = 200;
+
+/** GET /api/v1/working-state/runs/updates: the newest updates of a run's tasks, oldest first, and how many came before them. */
+export interface TeamUpdates {
+  run: string;
+  updates: TeamUpdate[];
+  more: number;
 }
 
 /**
@@ -1704,11 +1778,14 @@ export interface TeamTaskView {
    * `claim-released`, ...), it couldn't be offered (`unassignable`), nobody is acting on it (`stalled`), its named
    * reviewer's verdict doesn't count in this project (`advisory-review`), its proposal waits for its named reviewer,
    * which can't take it (`reviewer-cannot-review`, with why in `last`: `access-revoked`, `needs-role`, `not-separate`,
-   * `separation-unknown` or `scope-unavailable`), it names no reviewer, so nobody is asked (`no-reviewer`), its part of
+   * `separation-unknown` or `no-tool`), it names no reviewer, so nobody is asked (`no-reviewer`), its session holds it
+   * and can't propose its completion (`worker-cannot-report`, with why in `last`), its worker is blocked and nobody else
+   * will act on it (`worker-blocked`, with why in `last`: `answered`, `unanswered`, `circular` or `no-leader`), it
+   * depends on a task whose worker waits for it (`waits-in-circle`), its part of
    * the project is suspended or can't be verified (`scope-unavailable`), whether its session is there can't be told
-   * (`session-unread`), that session's folders can't be looked at, so it isn't offered (`folder-unread`), its completion
-   * waits longer than a review may stay open (`completion-waiting`, with what for in `last`), its proposal is approved
-   * and the rule can never complete it (`rule-cannot-complete`, with why in `last`), or it was completed and a turn that began before
+   * (`session-unread`), that session's folders can't be looked at, so it isn't offered (`folder-unread`), its completion waits longer than a review may stay open (`completion-waiting`, with what for in
+   * `last`), its proposal is approved and the rule can never complete it (`rule-cannot-complete`, with why in `last`),
+   * or it was completed and a turn that began before
    * that was recorded afterwards (`late-change`). Or something the owner did keeps the run from going on or ending: an
    * edit they haven't approved (`task-edited`), or the task set aside (`task-moved`, `task-cancelled`, `task-blocked`,
    * `task-in_progress`). `last`: the last thing that happened to it, as a code. `id` names this listing: `offer-again`
@@ -1719,16 +1796,21 @@ export interface TeamTaskView {
   offer: { id: string; to: string; state: OfferState; reason: string | null; expiresAt: number | null } | null;
   /** The live claim, or else the latest one. */
   claim: { id: string; session: string; state: string; progress: string; basis: string } | null;
-  /** The pending proposal, or else the latest. `confirmNeeds`: what the owner's own confirmation still needs, or null. */
-  proposal: { id: string; state: string; revision: number; at: number; confirmNeeds: string | null } | null;
+  /**
+   * The pending proposal, or else the latest. `by`: the session that made it, which may not be the one that holds the
+   * task now. `confirmNeeds`: what the owner's own confirmation still needs, or null.
+   */
+  proposal: { id: string; by: string; state: string; revision: number; at: number; confirmNeeds: string | null } | null;
   /**
    * Each acceptance criterion with what the worker reported for it and what reviewers found. Both are empty when the
    * latest proposal was made for other criteria: a report says nothing about a revision it wasn't written for.
+   * `latest`: the last word on it in any report written for these criteria, whatever was sent since.
    */
   rubric: Array<{
     criterion: string;
+    latest: CriterionWord | null;
     reported: { status: "met"; evidence: TaskEvidence[]; note: string | null } | { status: "not-applicable"; reason: string; note: string | null } | null;
-    findings: Array<{ reviewer: string; verdict: string; counts: boolean; blocking: boolean; text: string }>;
+    findings: Array<{ review: string; reviewer: string; verdict: string; counts: boolean; blocking: boolean; text: string }>;
   }>;
   /**
    * The verdicts on its waiting proposal, and which decision each counts for. `counts`: completion by the project's
@@ -1736,6 +1818,8 @@ export interface TeamTaskView {
    * a review, which reads any reviewer's, also one named before.
    */
   reviews: Array<{ id: string; reviewer: string; verdict: string; counts: boolean; countsForOwner: boolean; at: number }>;
+  /** How many verdicts, over all its proposals, asked for changes at a trust that counts here. */
+  sentBack: number;
   /** Set once the task is done: by the project's rule, or by the owner. */
   completed: { by: "rule" | "owner"; at: number } | null;
   /** Turns recorded after a completion by the rule that began before it, with the files each changed when measured. */
@@ -1743,8 +1827,9 @@ export interface TeamTaskView {
   /**
    * What the owner can do now: `approve-task`, `confirm`, `decline`, `end-claim`, `name-worker`, `release`,
    * `offer-again`, `name-reviewer`, `give-role` (designate the named reviewer for the task's part of the project),
-   * `clear-mark` (one of CLEARABLE_REASONS that is in `needsOwner`), `delegate-task` (delegate it again to its part of the project), and for a task set aside `edit-task` (open it again, or put it back
-   * in the project) and `stop-run`.
+   * `clear-mark` (one of CLEARABLE_REASONS that is in `needsOwner`), `delegate-task` (delegate it again to its part of the project), for a
+   * task set aside `edit-task` (open it again, or put it back in the project) and `stop-run`, and for one that waits
+   * for a task that waits for it `edit-task` (change what it depends on).
    */
   can: string[];
 }
@@ -1867,15 +1952,18 @@ export interface TeamPlan {
 }
 
 /**
- * What a wake-up can be for. The first is for a run's leader when it needs a plan. The next three are for the worker
- * or the reviewer a task names. The last four are gathered for the leader. `task-stalled`: a Ready task of the run
- * that nobody is acting on, because its offer or claim ended or nothing was ever offered.
+ * What a wake-up can be for. The first is for a run's leader when it needs a plan. The next four are for the worker
+ * or the reviewer a task names. The last four are gathered for the leader. `work-open`: the session's turn ended with
+ * a claim it holds unfinished: not reported blocked, and nothing proposed that waits for a review. `task-stalled`: a
+ * task of the run that nobody is acting on, because its offer or claim ended, nothing was ever offered, or the
+ * session it waits for ended its turns without doing anything about it.
  */
 export const WAKE_REASONS = [
   "plan-requested",
   "task-offered",
   "review-ready",
   "changes-requested",
+  "work-open",
   "task-blocked",
   "task-stalled",
   "task-done",
@@ -1895,13 +1983,18 @@ export interface WakeCause {
 /**
  * `waiting`: not sent yet, with why in `hold` when something holds it. `sending`: the send was allowed and its turn
  * reserved; an engine that stops here leaves it `uncertain`. `sent`: the recipient's client took it. `answered`: the
- * recipient read its tasks afterwards. `unanswered`: it didn't, in time. `uncertain`: it may or may not have arrived,
- * and is never sent again by the engine. `refused`: it definitely did not arrive. `cancelled`: every one of its causes
+ * recipient read its tasks afterwards. `unanswered`: it didn't, in time or in the turn that took it. `uncertain`: it may or may not have arrived,
+ * and is never sent again by the engine: what it was for waits again if the owner dismisses it. `refused`: it definitely did not arrive. `cancelled`: every one of its causes
  * went away before it was sent.
  */
 export const WAKE_STATES = ["waiting", "sending", "sent", "answered", "unanswered", "uncertain", "refused", "cancelled"] as const;
 export type WakeState = (typeof WAKE_STATES)[number];
-/** Why a waiting wake-up hasn't been sent. `outstanding`: an earlier one to the same recipient hasn't settled. */
+/**
+ * Why a waiting wake-up hasn't been sent, in the order they are looked at. `grouping`: everything in it is gathered for
+ * a minute first, the leader's events, or what the session's last turn left unfinished. `outstanding`: an earlier one to the same
+ * recipient hasn't settled. `folder-busy`: nothing else holds it, and another session has its turn in the recipient's
+ * folder (TeamWake.heldBy).
+ */
 export const WAKE_HOLDS = [
   "grouping",
   "outstanding",
@@ -1909,10 +2002,12 @@ export const WAKE_HOLDS = [
   "turn-limit",
   "busy",
   "closed",
+  "not-ready",
   "sessions-working",
   "low-memory",
   "billing",
   "not-permitted",
+  "folder-busy",
 ] as const;
 export type WakeHold = (typeof WAKE_HOLDS)[number];
 
@@ -1929,6 +2024,8 @@ export interface TeamWake {
   causes: WakeCause[];
   state: WakeState;
   hold: WakeHold | null;
+  /** With `folder-busy`: the session whose turn it waits for, as "<agent>:<session id>". Null otherwise, and once that turn is over. */
+  heldBy: string | null;
   /** The messaging journal's id for it, once a send was allowed. */
   messageId: string | null;
   createdAt: number;

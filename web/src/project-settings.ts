@@ -1,8 +1,10 @@
 // What a change of a project's settings would do to the work under way, said before the owner makes it. The engine
 // decides what ends (src/working-claims.ts, setSettings); this counts what the board shows now, and changes nothing.
 // A board from an engine older than this page can leave out offers, roles and reviews: what is missing counts as none.
-import type { AgentWriteMode, Board } from "../../src/api-types.ts";
+import type { AgentWriteMode, Board, TeamMode, TeamRun } from "../../src/api-types.ts";
 import { counted } from "./taskForms.ts";
+import type { TeamRunsAnswer } from "./team-contract.ts";
+import { goalOf } from "./team-view.ts";
 
 /** Each choice of the setting, and what agents may do under it. */
 export const MODES: Record<AgentWriteMode, { label: string; says: string }> = {
@@ -10,6 +12,13 @@ export const MODES: Record<AgentWriteMode, { label: string; says: string }> = {
   ask: { label: "Ask", says: "Each claim waits for your approval." },
   allow: { label: "Allow", says: "A claim by a session with corroborated identity takes effect at once. Any other claim waits for your approval." },
 };
+
+/**
+ * What Ask doesn't ask about: a plan's offer is the engine's own, and accepting it claims the task with no card
+ * (src/working-claims.ts, claim). Said wherever Ask is explained for a project with Team on.
+ */
+export const CLAIMS_IN_A_RUN =
+  "In a team run, approving the plan is your approval: a session that accepts the task it is offered claims it at once, without asking you again.";
 
 /** The verb for a count of things: "1 role ends", "2 roles end". */
 const does = (n: number, verb: string) => (n === 1 ? verb + "s" : verb);
@@ -25,8 +34,26 @@ const ifMadeHere = (n: number, where: "in" | "outside") =>
     ? `1 claim request on a task ${where} this project is from before the task’s last edit. It closes only if the task was in this project then.`
     : `${n} claim requests on tasks ${where} this project are from before the task’s last edit. Each closes only if its task was in this project then.`;
 
-/** What changing a project to `next` ends or leaves, one line each. None when that is its setting already. */
-export function modeEffects(board: Board, project: string, next: AgentWriteMode): string[] {
+/** The project's team run that hasn't ended, or null for none; `unread` while the page doesn't know. The board has no runs. */
+export type OpenRun = Pick<TeamRun, "goal"> | null | "unread";
+
+export function openRunOf(answer: Pick<TeamRunsAnswer, "runs">): OpenRun {
+  const run = answer.runs.find((r) => r.state !== "ended");
+  return run ? { goal: run.goal } : null;
+}
+
+/** That a change ends the open run, or null where none is open. One that isn't known may be there, and that is said. */
+function runEnds(run: OpenRun): string | null {
+  if (run === null) return null;
+  const which = run === "unread" ? "A team run that is open here" : `The team run “${goalOf(run.goal)}”`;
+  return `${which} ends, and can't be started again. Its tasks stay as they are.`;
+}
+
+/**
+ * What changing a project to `next` ends or leaves, one line each. None when that is its setting already. `run`: its
+ * open team run, which Off ends with whatever else it does; null with Team off.
+ */
+export function modeEffects(board: Board, project: string, next: AgentWriteMode, run: OpenRun = null): string[] {
   const mode = board.projects.find((p) => p.project === project)?.mode ?? "off";
   if (next === mode) return [];
   const tasks = board.tasks.filter((t) => t.project === project);
@@ -44,6 +71,8 @@ export function modeEffects(board: Board, project: string, next: AgentWriteMode)
   };
   if (next === "off") {
     const offers = tasks.reduce((n, t) => n + (t.offers?.length ?? 0), 0);
+    const ends = runEnds(run);
+    if (ends) lines.push(ends);
     claims(claimed, "");
     const unsure = madeBeforeEdit(tasks);
     const elsewhere = madeBeforeEdit(board.tasks.filter((t) => t.project !== project));
@@ -77,4 +106,25 @@ export function offersEffect(board: Board, project: string): string | null {
   const open = board.tasks.filter((t) => t.project === project).flatMap((t) => (t.offers ?? []).filter((o) => o.from !== "owner")).length;
   const ending = open ? `the ${counted(open, "open offer")} such a session made.` : "the offers such a session has open. It has none now.";
   return "Returning offers to you alone ends " + ending;
+}
+
+/** Each choice of the Team setting (docs/team.md), and what it means. */
+export const TEAM_SETTING: Record<TeamMode, { label: string; says: string }> = {
+  off: { label: "Off", says: "No team runs here. Everything works as it does without Team." },
+  ask: { label: "Ask", says: "This project has a Team page. A leader proposes a plan there, and nothing in it is created before you approve it." },
+  auto: { label: "Auto", says: "Set by another version. This page can only change it to Off or Ask." },
+};
+/** What the owner can set it to: the engine refuses the third word until plans can start without an approval. */
+export const TEAM_CHOICES = ["off", "ask"] as const;
+
+/** What changing the Team setting to `next` does, one line each. The engine decides it. */
+export function teamEffects(next: TeamMode, mode: AgentWriteMode, run: OpenRun = "unread"): string[] {
+  if (next === "off")
+    return [runEnds(run) ?? "No team run is open here, so none ends.", "The Team page is no longer shown for this project. What it recorded is kept."];
+  return [
+    "This project's page gets a Team view beside Workstreams, where you choose a leader and start a run.",
+    "It starts nothing by itself, and gives no session a role.",
+    ...(mode === "off" ? ["Agent claims are Off here. A run also needs them on Ask or Allow."] : []),
+    ...(mode === "ask" ? [CLAIMS_IN_A_RUN] : []),
+  ];
 }

@@ -2117,18 +2117,35 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
   {
     version: 39,
     description:
-      "turn records (docs/adr/0007-team-coordination-loop.md): one row per turn of a session, saved at its start and closed with how it ended, so a restart no longer loses open turns, and the claims held during each. No prompt or reply text. Private columns: who closed it, whether its end's time is the log's, when the runtime was first seen idle, the client's own turn id. Also the turn marks kept because their record couldn't be written when they were read, and when each session's log was last read to its end",
+      "turn records (docs/adr/0007-team-coordination-loop.md): one row per turn of a session, saved at its start and closed with how it ended, so a restart no longer loses open turns, and the claims held during each. No prompt or reply text. Private columns: who closed it, whether its end's time is the log's, when the runtime was first seen idle, the client's own name for the turn, whether a mark that couldn't be told may have ended it. Also every turn mark read, so one read again is known, with those that wait because their record couldn't be written, and which files hold each session's lines, with how far each was read",
     up(db) {
-      // A session has at most one open turn, and an ended turn never changes. A turn is named by the client's
-      // own turn id where its log gives one (two such turns can begin at the same instant), otherwise by its
-      // session and start, the pair turn_changes has. `changes`
-      // says where the turn's turn_changes row stands; it alone is written after the end. A turn's claims are
-      // rows of their own, as many as there were, and go when the turn's record goes.
-      // `end_timed` is 0 when the mark that ended the turn had no time: `ended_at` is when it was read.
-      // turn_marks_kept: a mark read from a log whose record couldn't be written then, as the log gave it (phase,
-      // time, the client's turn id, the manner of an end), in the order read. `timed` is 0 when the log gave no
-      // time, and `at` is then when it was read. The same mark read again is one row.
-      // turn_logs_read: per session, when the engine last read its log to the log's true end with every mark recorded.
+      // A session has at most one open turn, and an ended turn never changes, but for one thing: a turn that its log
+      // hadn't ended when the next one began, or when its process was found gone, takes the ending its log gives it
+      // later, once. And one that was called interrupted is `unknown` once the log has a line that may have said otherwise.
+      // turn_id: the client's own name for the turn, where its log gives one, an id as text and a number as a
+      // number (so the column has no type of its own). A turn is that name and its start. Turns begin in the order
+      // of their ids: their times can go back with the computer's clock. `changes` says where the turn's
+      // turn_changes row stands, and is written after the end too. A turn's claims are rows of their own, as many as
+      // there were, and go when the turn's record goes.
+      // `end_timed` is 0 when `ended_at` is no time the log gives for it, but the latest it can have been.
+      // `end_unsure` is 1 when a mark was read that may have ended the turn, and can't be told to have.
+      // turn_marks: every turn mark read, as the log gave it (phase, time, the client's name for the turn, the manner
+      // of an end), in the order read. One known to be read again isn't written again. `read_at` is when it was read.
+      // `missed` is 1 when a line before it, after the mark before, was passed over unread.
+      // `waiting` is 1 while its record couldn't be written: it is applied later, before any mark after it.
+      // `apart` is not 0 when it was read in a file that wasn't known to be read as far as the last turn's start: 1 where
+      // it can't be told which of the two came first, 2 where the mark stands after that start in it.
+      // session_files: each file with lines of a session. `own`: it is the session's log, or a copy of it, and not a file
+      // beside it (a Claude Code sub-agent's). Null for one read before this was noted, until a line of it is read. If it
+      // can't be told whose lines such a file has, it stands here with no session. `before_at`: what the session's logs
+      // said of its turns up to this time isn't known. They were read before there were turn records, or longer ago than
+      // their marks are kept.
+      // `read_at`: when the session's log was last read to its true end with every mark recorded. `behind`: the file holds
+      // text that nobody has read. `through_at`: what `read_at` was when no file of the session last was behind. The three
+      // times are the session's, and the same in all its files that have them. (sessions.file isn't this: messaging reads
+      // it, and it names the log that was opened last.) `last_start`: the mark that began the session's last turn, once the
+      // file is known to have been read up to there: whatever is read of it from then on is from after that. `start_read`:
+      // that mark was read in this file itself, and not in another while this one was read to its end.
       db.exec(`
         CREATE TABLE turn_records (
           id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -2142,18 +2159,26 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
           changes_id INTEGER,
           closed_by TEXT CHECK (closed_by IS NULL OR closed_by IN ('log', 'next-start', 'evidence')),
           end_timed INTEGER NOT NULL DEFAULT 1 CHECK (end_timed IN (0, 1)),
+          end_unsure INTEGER NOT NULL DEFAULT 0 CHECK (end_unsure IN (0, 1)),
           idle_at INTEGER,
-          turn_id TEXT,
+          turn_id BLOB,
           CHECK ((ended IS NULL) = (ended_at IS NULL)),
           CHECK ((ended IS NULL) = (closed_by IS NULL)),
           CHECK ((changes = 'recorded') = (changes_id IS NOT NULL))
         );
         CREATE UNIQUE INDEX turn_records_turn ON turn_records(session, started_at) WHERE turn_id IS NULL;
         CREATE UNIQUE INDEX turn_records_open ON turn_records(session) WHERE ended IS NULL;
-        CREATE UNIQUE INDEX turn_records_client_turn ON turn_records(session, turn_id) WHERE turn_id IS NOT NULL;
+        CREATE UNIQUE INDEX turn_records_client_turn ON turn_records(session, turn_id, started_at) WHERE turn_id IS NOT NULL;
+        CREATE UNIQUE INDEX turn_records_client_id ON turn_records(session, turn_id) WHERE typeof(turn_id) = 'text';
         CREATE INDEX turn_records_ended ON turn_records(ended_at);
         CREATE TRIGGER turn_records_final
-          BEFORE UPDATE OF session, started_at, ended, ended_at, closed_by, end_timed, branch, commit_sha, idle_at, turn_id ON turn_records WHEN OLD.ended IS NOT NULL
+          BEFORE UPDATE OF session, started_at, ended, ended_at, closed_by, end_timed, end_unsure, branch, commit_sha, idle_at, turn_id ON turn_records
+          WHEN OLD.ended IS NOT NULL AND NOT (
+            OLD.closed_by IN ('next-start', 'evidence') AND NEW.end_timed = 0 AND NEW.ended <> 'interrupted'
+            AND (NEW.closed_by = 'log' OR (NEW.closed_by = 'evidence' AND OLD.ended = 'interrupted' AND NEW.ended = 'unknown'))
+            AND (NEW.session, NEW.started_at, NEW.ended_at, NEW.branch, NEW.commit_sha, NEW.idle_at, NEW.turn_id, NEW.end_unsure)
+              IS (OLD.session, OLD.started_at, OLD.ended_at, OLD.branch, OLD.commit_sha, OLD.idle_at, OLD.turn_id, OLD.end_unsure)
+          )
           BEGIN SELECT RAISE(ABORT, 'An ended turn never changes.'); END;
         CREATE TABLE turn_record_claims (
           turn INTEGER NOT NULL,
@@ -2163,21 +2188,35 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
         ) WITHOUT ROWID;
         CREATE TRIGGER turn_records_gone AFTER DELETE ON turn_records
           BEGIN DELETE FROM turn_record_claims WHERE turn = OLD.id; END;
-        CREATE TABLE turn_marks_kept (
+        CREATE TABLE turn_marks (
           id INTEGER PRIMARY KEY AUTOINCREMENT,
           session TEXT NOT NULL,
           phase TEXT NOT NULL CHECK (phase IN ('start', 'end')),
-          at INTEGER NOT NULL,
-          timed INTEGER NOT NULL DEFAULT 1 CHECK (timed IN (0, 1)),
-          turn_id TEXT,
-          ended TEXT CHECK (ended IS NULL OR (phase = 'end' AND ended IN ('finished', 'stopped', 'error', 'usage-limit')))
+          at INTEGER,
+          turn_id BLOB,
+          ended TEXT CHECK (ended IS NULL OR (phase = 'end' AND ended IN ('finished', 'stopped', 'error', 'usage-limit'))),
+          read_at INTEGER NOT NULL,
+          missed INTEGER NOT NULL DEFAULT 0 CHECK (missed IN (0, 1)),
+          waiting INTEGER NOT NULL DEFAULT 0 CHECK (waiting IN (0, 1)),
+          apart INTEGER NOT NULL DEFAULT 0 CHECK (apart IN (0, 1, 2))
         );
-        CREATE UNIQUE INDEX turn_marks_kept_mark ON turn_marks_kept(session, phase, at, COALESCE(turn_id, ''));
-        CREATE TABLE turn_logs_read (
-          session TEXT PRIMARY KEY,
-          at INTEGER NOT NULL
+        CREATE INDEX turn_marks_mark ON turn_marks(session, phase, at);
+        CREATE INDEX turn_marks_waiting ON turn_marks(session) WHERE waiting = 1;
+        CREATE TABLE session_files (
+          session TEXT NOT NULL,
+          path TEXT NOT NULL,
+          own INTEGER CHECK (own IN (0, 1)),
+          before_at INTEGER,
+          read_at INTEGER,
+          behind INTEGER NOT NULL DEFAULT 0 CHECK (behind IN (0, 1)),
+          through_at INTEGER,
+          last_start INTEGER,
+          start_read INTEGER NOT NULL DEFAULT 0 CHECK (start_read IN (0, 1)),
+          PRIMARY KEY (session, path)
         ) WITHOUT ROWID;
+        CREATE INDEX session_files_path ON session_files(path);
       `);
+      noteFilesRead(db);
     },
   },
   {
@@ -2287,6 +2326,19 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
         CREATE TRIGGER team_run_tasks_kept BEFORE DELETE ON team_run_tasks
           BEGIN SELECT RAISE(ABORT, 'A run''s task is kept with its run.'); END;
 
+        -- Folders the owner unregistered while a run was open there, and that were projects only by that
+        -- (src/messaging/projects.ts). It tells one that is no project any more, on purpose, from a repository whose
+        -- .git is missing, which its run still holds. Registering the folder again, or starting a run for it, makes it
+        -- a project again. With no run open there, nothing is written.
+        CREATE TABLE agent_projects_unregistered (root TEXT PRIMARY KEY, at INTEGER NOT NULL) WITHOUT ROWID;
+        CREATE TRIGGER agent_projects_removed AFTER DELETE ON agent_project_folders
+          WHEN EXISTS (SELECT 1 FROM team_runs WHERE project = OLD.root AND state <> 'ended')
+          BEGIN INSERT OR REPLACE INTO agent_projects_unregistered(root, at) VALUES (OLD.root, CAST(unixepoch('subsec') * 1000 AS INTEGER)); END;
+        CREATE TRIGGER agent_projects_registered AFTER INSERT ON agent_project_folders
+          BEGIN DELETE FROM agent_projects_unregistered WHERE root = NEW.root; END;
+        CREATE TRIGGER agent_projects_started AFTER INSERT ON team_runs
+          BEGIN DELETE FROM agent_projects_unregistered WHERE root = NEW.project; END;
+
         -- Pause all, for the whole app: one row, so it survives a restart.
         CREATE TABLE team_pause (
           id INTEGER PRIMARY KEY CHECK (id = 1), paused INTEGER NOT NULL CHECK (paused IN (0, 1)), at INTEGER NOT NULL
@@ -2303,7 +2355,7 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
         -- from reserved.
         CREATE TABLE team_turns (
           message TEXT NOT NULL, run TEXT NOT NULL,
-          folder TEXT, -- where the recipient worked when it was counted: its project was read then, and may not be readable later
+          folder TEXT, -- where the recipient worked when it was counted, by where its path led: its project was read then, and may not be readable later
           state TEXT NOT NULL CHECK (state IN ('reserved', 'used', 'uncertain', 'returned')),
           reserved_at INTEGER NOT NULL, settled_at INTEGER,
           PRIMARY KEY (message, run),
@@ -2462,7 +2514,7 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
           BEGIN SELECT RAISE(ABORT, 'A note is about a workstream that exists.'); END;
 
         -- The text an agent wrote in what an approved plan created: a row for each field of a task or a workstream (for
-        -- each criterion, in acceptance) that the owner approved as the agent proposed it. Written at the approval.
+        -- each criterion, in acceptance) that the owner approved in an agent's words. Written at the approval.
         -- A row goes in the statement that takes its text out of that field, and nothing brings it back: what the
         -- owner writes there afterwards is the owner's.
         CREATE TABLE team_plan_texts (
@@ -2603,12 +2655,6 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
         -- leader was asked for another: once for each.
         CREATE TABLE team_plan_asks (plan TEXT PRIMARY KEY, run TEXT NOT NULL, at INTEGER NOT NULL) WITHOUT ROWID;
 
-        -- What was raised already about a run's task, for whom ('' for its leader): what stands is asked for at every
-        -- pass, and each assignment is raised once.
-        CREATE TABLE team_raised (
-          task TEXT NOT NULL, reason TEXT NOT NULL, subject TEXT NOT NULL, recipient TEXT NOT NULL, PRIMARY KEY (task, reason, subject, recipient)
-        ) WITHOUT ROWID;
-
         -- What a turn's record and its measured files can't say (src/team-baselines.ts): what changed in its folder from
         -- the last look before the turn began, and which files the snapshots leave out changed that always need the
         -- owner. 'files': those that need the owner, each { path, status, concern }, and no file's content. 'none': there
@@ -2713,13 +2759,13 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
           AND EXISTS (SELECT 1 FROM team_ruled_tasks rt WHERE rt.task = NEW.task) BEGIN
           UPDATE team_hold_marks SET until = (SELECT coalesce(max(id), 0) FROM turn_records) WHERE hold = NEW.id;
           -- See team_clock_back_read, below.
-          INSERT OR IGNORE INTO team_hold_gaps(hold, turn) SELECT NEW.id, -l.at FROM turn_logs_read l WHERE l.session = NEW.session AND l.at > NEW.ended_at;
+          INSERT OR IGNORE INTO team_hold_gaps(hold, turn) SELECT NEW.id, -f.read_at FROM session_files f WHERE f.session = NEW.session AND f.read_at > NEW.ended_at;
         END;
         CREATE TRIGGER team_holds_offer_ended AFTER UPDATE OF state ON work_offers WHEN OLD.state = 'pending' AND NEW.state <> 'pending'
           AND EXISTS (SELECT 1 FROM team_ruled_tasks rt WHERE rt.task = NEW.task) BEGIN
           UPDATE team_hold_marks SET until = (SELECT coalesce(max(id), 0) FROM turn_records) WHERE hold = NEW.id;
           -- See team_clock_back_read, below.
-          INSERT OR IGNORE INTO team_hold_gaps(hold, turn) SELECT NEW.id, -l.at FROM turn_logs_read l WHERE l.session = NEW.session AND l.at > NEW.ended_at;
+          INSERT OR IGNORE INTO team_hold_gaps(hold, turn) SELECT NEW.id, -f.read_at FROM session_files f WHERE f.session = NEW.session AND f.read_at > NEW.ended_at;
         END;
         -- The turns of each: a turn is one of its own if either its times or the order of the records say so, on each
         -- side. Only a turn that both put outside is left out, so a clock set back leaves none out that was recorded,
@@ -2734,19 +2780,330 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
             SELECT v.hold, OLD.id FROM team_hold_turns v JOIN team_ruled_tasks rt ON rt.task = v.task
             WHERE v.turn = OLD.id;
         END;
-        -- The clock was set back while it lasted. A turn that begins before the session's last one is taken for a mark
-        -- read again and gets no record, so the records can't place what isn't in them. The ledger sees it where a
-        -- time that only ever grows would shrink: the session's log is read, or its claim or offer ends, earlier
-        -- than its log was read before. Noted under that later time, as a number no record has, so once each time.
-        CREATE TRIGGER team_clock_back_read BEFORE INSERT ON turn_logs_read
-          WHEN NEW.at < (SELECT l.at FROM turn_logs_read l WHERE l.session = NEW.session) BEGIN
+        -- The clock was set back while it lasted. What the log says from then on can have the time of something read
+        -- before, be taken for that and get no record, so the records can't place what isn't in them. The ledger sees
+        -- it where a time that only ever grows would shrink: the session's log is read, or its claim or offer ends,
+        -- earlier than its log was read before. Noted under that later time, as a number no record has, so once each time.
+        CREATE TRIGGER team_clock_back_read BEFORE UPDATE OF read_at ON session_files WHEN NEW.read_at < OLD.read_at BEGIN
           INSERT OR IGNORE INTO team_hold_gaps(hold, turn)
-            SELECT h.hold, -l.at FROM turn_logs_read l JOIN team_holds h ON h.session = l.session AND h.ended IS NULL
-              JOIN team_ruled_tasks rt ON rt.task = h.task
-            WHERE l.session = NEW.session;
+            SELECT h.hold, -OLD.read_at FROM team_holds h JOIN team_ruled_tasks rt ON rt.task = h.task
+            WHERE h.session = NEW.session AND h.ended IS NULL;
         END;
         CREATE TRIGGER team_hold_gaps_fixed BEFORE UPDATE ON team_hold_gaps BEGIN SELECT RAISE(ABORT, 'A record lost from under a claim or an offer stays noted.'); END;
         CREATE TRIGGER team_hold_gaps_kept BEFORE DELETE ON team_hold_gaps BEGIN SELECT RAISE(ABORT, 'A record lost from under a claim or an offer stays noted.'); END;
+      `);
+    },
+  },
+  {
+    version: 44,
+    description: "Team: wake-ups and the causes they stand for",
+    up(db) {
+      // docs/adr/0007-team-coordination-loop.md, "Wake-ups" (src/team-wakes.ts). Storage holds the rules whatever
+      // writes: a recipient has at most one wake-up waiting and at most one outstanding; a settled wake-up never
+      // changes; a cause is one row for one recipient, reason and record, however often it arises; a cause its
+      // recipient was sent or has seen is renewed only by what that recipient itself did, an attempt that was
+      // refused or a turn that ended, each once; and a run that ends cancels what waits for it in the statement that
+      // ends it.
+      /** A message its recipient has, can fetch, or may have. */
+      const REACHED = "('queued', 'observed', 'uncertain', 'retrievable', 'retrieved')";
+      db.exec(`
+        CREATE TABLE team_wakes (
+          id TEXT PRIMARY KEY, run TEXT NOT NULL,
+          recipient TEXT NOT NULL, -- "<agent>:<session id>"
+          state TEXT NOT NULL CHECK (state IN ('waiting', 'sending', 'sent', 'answered', 'unanswered', 'uncertain', 'refused', 'cancelled')),
+          hold TEXT CHECK (hold IS NULL OR hold IN ('grouping', 'outstanding', 'paused', 'turn-limit', 'busy', 'closed', 'not-ready', 'sessions-working', 'low-memory', 'billing', 'not-permitted', 'folder-busy')),
+          folder_since INTEGER, -- when another session's turn in the recipient's folder was first all that held it
+          message TEXT,   -- the messaging journal's id, once a send was allowed
+          causes TEXT CHECK (causes IS NULL OR json_type(causes) = 'array'), -- what it was sent for
+          created_at INTEGER NOT NULL, sending_at INTEGER, sent_at INTEGER,
+          settled_at INTEGER,
+          dismissed_at INTEGER, -- the owner dismissed an uncertain one
+          CHECK (hold IS NULL OR state = 'waiting'),
+          CHECK ((state IN ('waiting', 'cancelled')) = (message IS NULL)),
+          CHECK ((message IS NULL) = (causes IS NULL)),
+          CHECK ((message IS NULL) = (sending_at IS NULL)),
+          CHECK (dismissed_at IS NULL OR state = 'uncertain'),
+          CHECK ((settled_at IS NOT NULL) = (state IN ('answered', 'unanswered', 'refused', 'cancelled') OR dismissed_at IS NOT NULL))
+        ) WITHOUT ROWID;
+        CREATE UNIQUE INDEX team_wakes_one_waiting ON team_wakes(recipient) WHERE state = 'waiting';
+        CREATE UNIQUE INDEX team_wakes_one_outstanding ON team_wakes(recipient)
+          WHERE state IN ('sending', 'sent') OR (state = 'uncertain' AND dismissed_at IS NULL);
+        CREATE UNIQUE INDEX team_wakes_message ON team_wakes(message) WHERE message IS NOT NULL;
+        CREATE INDEX team_wakes_run ON team_wakes(run, created_at);
+        CREATE TRIGGER team_wakes_new BEFORE INSERT ON team_wakes
+          WHEN NEW.state IS NOT 'waiting' OR NOT EXISTS (SELECT 1 FROM team_runs WHERE id IS NEW.run AND state <> 'ended')
+          BEGIN SELECT RAISE(ABORT, 'A wake-up is waiting when it is recorded, for a run that hasn''t ended.'); END;
+        CREATE TRIGGER team_wakes_final BEFORE UPDATE ON team_wakes
+          WHEN OLD.state IN ('answered', 'unanswered', 'refused', 'cancelled') OR OLD.dismissed_at IS NOT NULL
+          BEGIN SELECT RAISE(ABORT, 'A settled wake-up never changes.'); END;
+        -- While it is outstanding it follows its message in the journal, which may still learn that the message was
+        -- refused, that nobody can tell, or that it arrived after all. It never waits or is sent again.
+        CREATE TRIGGER team_wakes_moves BEFORE UPDATE OF state ON team_wakes
+          WHEN NEW.state IS NOT OLD.state AND NOT (
+            (OLD.state = 'waiting' AND NEW.state IN ('sending', 'cancelled'))
+            OR (OLD.state = 'sending' AND NEW.state IN ('sent', 'refused', 'uncertain', 'answered'))
+            OR (OLD.state = 'sent' AND NEW.state IN ('answered', 'unanswered', 'uncertain', 'refused'))
+            OR (OLD.state = 'uncertain' AND NEW.state IN ('answered', 'sent', 'refused')))
+          BEGIN SELECT RAISE(ABORT, 'A wake-up moves only forward.'); END;
+        CREATE TRIGGER team_wakes_fixed BEFORE UPDATE OF id, recipient, created_at ON team_wakes
+          BEGIN SELECT RAISE(ABORT, 'A wake-up stays with its recipient.'); END;
+        -- A session has one waiting wake-up, and work in more than one run may want it. While it waits it may be given
+        -- to another run that hasn't ended, so a run it can't go for never keeps it from one it can.
+        CREATE TRIGGER team_wakes_run_fixed BEFORE UPDATE OF run ON team_wakes
+          WHEN NEW.run IS NOT OLD.run AND (OLD.state <> 'waiting' OR NEW.state <> 'waiting'
+            OR NOT EXISTS (SELECT 1 FROM team_runs WHERE id IS NEW.run AND state <> 'ended'))
+          BEGIN SELECT RAISE(ABORT, 'A wake-up stays with its run once it is sent.'); END;
+        -- Its message, its causes and its time never change: a wake-up that would go for less isn't handed over.
+        CREATE TRIGGER team_wakes_sent_once BEFORE UPDATE OF message, causes, sending_at ON team_wakes
+          WHEN OLD.message IS NOT NULL AND (NEW.message IS NOT OLD.message OR NEW.sending_at IS NOT OLD.sending_at OR NEW.causes IS NOT OLD.causes)
+          BEGIN SELECT RAISE(ABORT, 'A wake-up is sent at most once.'); END;
+        CREATE TRIGGER team_wakes_kept BEFORE DELETE ON team_wakes
+          BEGIN SELECT RAISE(ABORT, 'A wake-up is kept.'); END;
+
+        -- One row per recipient, reason and record, however often it arises. recipient NULL means whichever
+        -- designation leads the run when it is sent: the leader's own reasons, and only those. 'seen' means a
+        -- list_tasks answer to the recipient showed it. settled_at is when it last left waiting.
+        CREATE TABLE team_wake_causes (
+          seq INTEGER PRIMARY KEY, run TEXT NOT NULL, recipient TEXT,
+          reason TEXT NOT NULL CHECK (reason IN ('plan-requested', 'task-offered', 'review-ready', 'changes-requested', 'work-open', 'task-blocked', 'task-stalled', 'task-done', 'plan-decided')),
+          subject TEXT NOT NULL CHECK (length(subject) BETWEEN 1 AND 200),
+          task TEXT CHECK (task IS NULL OR length(task) BETWEEN 1 AND 200),
+          state TEXT NOT NULL CHECK (state IN ('waiting', 'sent', 'seen', 'dropped')),
+          why TEXT CHECK (why IS NULL OR why IN ('gone', 'run-ended')),
+          wake TEXT,    -- the wake-up it was last sent with
+          leader TEXT,  -- for a leader's cause: the designation it was sent to or seen by
+          attempt TEXT, -- what the recipient itself did that last renewed it after it was told: a refused attempt, or a turn that ended
+          armed INTEGER NOT NULL, -- its place among every arising, so a read settles only what arose before it
+          not_before INTEGER, -- a wake-up with nothing else to go for waits until then: a minute after the turn that raised it ended
+          raised INTEGER NOT NULL DEFAULT 1 CHECK (raised >= 1),
+          first_at INTEGER NOT NULL, at INTEGER NOT NULL, settled_at INTEGER,
+          CHECK ((recipient IS NULL) = (reason IN ('plan-requested', 'task-blocked', 'task-stalled', 'task-done', 'plan-decided'))),
+          CHECK ((state = 'dropped') = (why IS NOT NULL)),
+          CHECK ((state = 'waiting') = (settled_at IS NULL)),
+          CHECK (state <> 'sent' OR wake IS NOT NULL),
+          CHECK (state <> 'waiting' OR (wake IS NULL AND leader IS NULL))
+        );
+        CREATE UNIQUE INDEX team_wake_causes_one ON team_wake_causes(run, coalesce(recipient, ''), reason, subject);
+        CREATE INDEX team_wake_causes_state ON team_wake_causes(state, run);
+        CREATE INDEX team_wake_causes_wake ON team_wake_causes(wake) WHERE wake IS NOT NULL;
+        -- What the recipient itself did that raised a cause: its own refused attempts, by their ids, and its turns that
+        -- ended with the work unfinished, as 'turn:<session>:<turn record>'. Each raises it once, at one count of
+        -- 'raised'.
+        CREATE TABLE team_wake_attempts (
+          cause INTEGER NOT NULL, attempt TEXT NOT NULL CHECK (length(attempt) BETWEEN 1 AND 200),
+          raised INTEGER NOT NULL, at INTEGER NOT NULL,
+          PRIMARY KEY (cause, attempt), UNIQUE (cause, raised)
+        ) WITHOUT ROWID;
+        CREATE TRIGGER team_wake_attempts_fixed BEFORE UPDATE ON team_wake_attempts
+          BEGIN SELECT RAISE(ABORT, 'A recorded attempt never changes.'); END;
+        CREATE TRIGGER team_wake_attempts_kept BEFORE DELETE ON team_wake_attempts
+          BEGIN SELECT RAISE(ABORT, 'A recorded attempt is kept.'); END;
+        CREATE TRIGGER team_wake_causes_new BEFORE INSERT ON team_wake_causes
+          WHEN NEW.state IS NOT 'waiting' OR NEW.attempt IS NOT NULL OR NOT EXISTS (SELECT 1 FROM team_runs WHERE id IS NEW.run AND state <> 'ended')
+            OR (NEW.task IS NOT NULL AND NOT EXISTS (SELECT 1 FROM team_ruled_tasks WHERE task IS NEW.task AND run IS NEW.run))
+          BEGIN SELECT RAISE(ABORT, 'A cause is waiting when it is recorded, for a run that hasn''t ended and a task its rules hold for.'); END;
+        -- A cause that left waiting waits again in five cases only. The journal says its wake-up's message definitely
+        -- didn't arrive, whenever it learned that. It was dropped because it no longer stood, which told nobody. What
+        -- its recipient itself did renews it, once each: only for a named recipient's, or the plan the leader is asked
+        -- for. The owner dismissed the uncertain wake-up it went with. Or, for a leader's cause, another designation
+        -- leads the run now. Nothing any other session does renews one.
+        CREATE TRIGGER team_wake_causes_renewed BEFORE UPDATE OF state ON team_wake_causes
+          WHEN NEW.state = 'waiting' AND OLD.state <> 'waiting' AND NOT (
+            (OLD.state = 'sent' AND EXISTS (SELECT 1 FROM team_wakes w JOIN agent_messages m ON m.id = w.message WHERE w.id = OLD.wake AND m.state = 'failed'))
+            OR (OLD.state = 'sent' AND EXISTS (SELECT 1 FROM team_wakes w WHERE w.id = OLD.wake AND w.dismissed_at IS NOT NULL))
+            OR (OLD.state = 'dropped' AND OLD.why = 'gone')
+            OR ((OLD.recipient IS NOT NULL OR OLD.reason = 'plan-requested') AND NEW.attempt IS NOT NULL AND NEW.raised = OLD.raised + 1
+              AND EXISTS (SELECT 1 FROM team_wake_attempts a WHERE a.cause = OLD.seq AND a.attempt = NEW.attempt AND a.raised = NEW.raised))
+            OR (OLD.recipient IS NULL AND (SELECT leader FROM team_runs WHERE id = OLD.run) IS NOT NULL
+              AND (SELECT leader FROM team_runs WHERE id = OLD.run) IS NOT OLD.leader))
+          BEGIN SELECT RAISE(ABORT, 'A cause is renewed only by what its recipient itself did.'); END;
+        CREATE TRIGGER team_wake_causes_counted BEFORE UPDATE OF raised, attempt ON team_wake_causes
+          WHEN NEW.raised < OLD.raised OR (NEW.attempt IS NOT OLD.attempt AND NOT (NEW.state = 'waiting' AND OLD.state <> 'waiting'))
+          BEGIN SELECT RAISE(ABORT, 'An attempt is recorded on a cause only when it renews it.'); END;
+        CREATE TRIGGER team_wake_causes_ended BEFORE UPDATE ON team_wake_causes
+          WHEN OLD.why IS 'run-ended' OR (NEW.state = 'waiting' AND OLD.state <> 'waiting'
+            AND NOT EXISTS (SELECT 1 FROM team_runs WHERE id = OLD.run AND state <> 'ended'))
+          BEGIN SELECT RAISE(ABORT, 'Nothing arises for a run that has ended.'); END;
+        CREATE TRIGGER team_wake_causes_moves BEFORE UPDATE OF state ON team_wake_causes
+          WHEN NEW.state IS NOT OLD.state AND NOT (
+            (OLD.state = 'waiting' AND NEW.state IN ('sent', 'seen', 'dropped'))
+            OR (OLD.state = 'sent' AND NEW.state IN ('seen', 'waiting', 'dropped'))
+            OR (OLD.state IN ('seen', 'dropped') AND NEW.state = 'waiting'))
+          BEGIN SELECT RAISE(ABORT, 'A cause moves only as a wake-up does.'); END;
+        CREATE TRIGGER team_wake_causes_fixed BEFORE UPDATE OF seq, run, recipient, reason, subject, task, first_at ON team_wake_causes
+          BEGIN SELECT RAISE(ABORT, 'A cause stays about the same record for the same recipient.'); END;
+        CREATE TRIGGER team_wake_causes_kept BEFORE DELETE ON team_wake_causes
+          BEGIN SELECT RAISE(ABORT, 'A cause is kept.'); END;
+
+        -- The folder a turn's session was in when its start was read, which is the one its changes are measured in: a
+        -- session may move on within its turn. NULL: it isn't known, as for a turn that was open before this column.
+        ALTER TABLE turn_records ADD COLUMN folder TEXT;
+        CREATE TRIGGER team_wakes_turn_folder BEFORE UPDATE OF folder ON turn_records
+          BEGIN SELECT RAISE(ABORT, 'Where a turn began never changes.'); END;
+
+        -- What a session left undone, turn after turn (src/team-owed.ts): it was told, its turn ended without any work
+        -- on the run, it was told once more, and that turn ended the same way. The engine tells it no more until it
+        -- works on the run again or the item is no longer its to do, which ends the entry. 'subject' is the offer,
+        -- claim, review, proposal or run; 'held' the event that listed the task for the owner, which the leader's cause
+        -- names; 'turn' the last turn that did nothing.
+        CREATE TABLE team_stalls (
+          seq INTEGER PRIMARY KEY, run TEXT NOT NULL, session TEXT NOT NULL,
+          reason TEXT NOT NULL CHECK (reason IN ('plan-requested', 'task-offered', 'review-ready', 'changes-requested', 'work-open')),
+          subject TEXT NOT NULL, task TEXT, held INTEGER, turn INTEGER NOT NULL, at INTEGER NOT NULL, ended_at INTEGER,
+          CHECK ((task IS NULL) = (reason = 'plan-requested')),
+          CHECK ((task IS NULL) = (held IS NULL))
+        );
+        CREATE UNIQUE INDEX team_stalls_open ON team_stalls(run, session, reason, subject) WHERE ended_at IS NULL;
+        CREATE INDEX team_stalls_task ON team_stalls(task) WHERE ended_at IS NULL;
+        CREATE TRIGGER team_stalls_fixed BEFORE UPDATE ON team_stalls
+          WHEN OLD.ended_at IS NOT NULL OR NEW.ended_at IS NULL OR NEW.run IS NOT OLD.run OR NEW.session IS NOT OLD.session OR NEW.reason IS NOT OLD.reason
+            OR NEW.subject IS NOT OLD.subject OR NEW.task IS NOT OLD.task OR NEW.held IS NOT OLD.held OR NEW.turn IS NOT OLD.turn OR NEW.at IS NOT OLD.at
+          BEGIN SELECT RAISE(ABORT, 'A stall is recorded once, and ends once.'); END;
+        CREATE TRIGGER team_stalls_kept BEFORE DELETE ON team_stalls
+          BEGIN SELECT RAISE(ABORT, 'A stall is kept.'); END;
+
+        -- What the worker of a run's task said it is blocked on (src/team-blockers.ts): one row for each blocker of a
+        -- task at one revision, by what was said ('said', without case, spacing and punctuation) and the task it names.
+        -- 'current': the last the worker reported, and nothing ended it. A task has at most one. Whether its worker
+        -- waits, whether the leader was told and whose it is to settle is counted from team_blockers_facts.
+        CREATE TABLE team_blockers (
+          id INTEGER PRIMARY KEY, run TEXT NOT NULL, task TEXT NOT NULL, revision INTEGER NOT NULL,
+          said TEXT NOT NULL, waits_on TEXT,
+          state TEXT NOT NULL CHECK (state IN ('current', 'over')),
+          subject TEXT,  -- the leader's cause for it; none once what it waited for is done: it is told anew if it comes back
+          renamed INTEGER NOT NULL DEFAULT 0 CHECK (renamed IN (0, 1)), -- it was given another subject, since the first told nobody of it
+          -- The report that named it last: its claim, the claim's session, its note, its event and its time.
+          claim TEXT NOT NULL, session TEXT NOT NULL, note INTEGER NOT NULL, seq INTEGER NOT NULL, at INTEGER NOT NULL,
+          done_before INTEGER, -- the revision that had made the named task done by then, if it was
+          anew INTEGER NOT NULL DEFAULT 0, -- what was told and answered up to this report no longer counts against it: the named task was done since
+          news INTEGER NOT NULL DEFAULT 0 CHECK (news IN (0, 1)), first_at INTEGER NOT NULL, -- whether naming it the first time told the run something
+          CHECK (state <> 'current' OR subject IS NOT NULL)
+        );
+        CREATE UNIQUE INDEX team_blockers_one ON team_blockers(task, revision, said, coalesce(waits_on, ''));
+        CREATE UNIQUE INDEX team_blockers_current ON team_blockers(task) WHERE state = 'current';
+        CREATE INDEX team_blockers_claim ON team_blockers(claim);
+        CREATE INDEX team_blockers_session ON team_blockers(session);
+        CREATE INDEX team_blockers_subject ON team_blockers(subject);
+        CREATE TRIGGER team_blockers_new BEFORE INSERT ON team_blockers
+          WHEN NEW.state IS NOT 'current' OR NOT EXISTS (SELECT 1 FROM team_ruled_tasks WHERE task IS NEW.task AND run IS NEW.run)
+          BEGIN SELECT RAISE(ABORT, 'A blocker is current when it is recorded, on a task the Team rules hold for.'); END;
+        CREATE TRIGGER team_blockers_fixed BEFORE UPDATE OF id, run, task, revision, said, waits_on, first_at, news ON team_blockers
+          BEGIN SELECT RAISE(ABORT, 'A blocker stays about the same task and the same words.'); END;
+        CREATE TRIGGER team_blockers_kept BEFORE DELETE ON team_blockers
+          BEGIN SELECT RAISE(ABORT, 'A blocker is kept.'); END;
+
+        -- What happened to a task's blockers, one row each, in the order it happened. A telling and an answer have a
+        -- fate of their own: one that turns out never to have arrived has 'failed', and takes nothing else with it.
+        --   'told'      the leader was told of the blocker, by a wake-up that arrived or its own read
+        --   'answer'    a message to the worker, of whoever led the run at that moment ('m') or for the owner ('o'), or
+        --               the owner's word against what it proposed ('d'). For the owner's, 'blocker' may be null: it is
+        --               an answer to the task, and what was the owner's to settle no longer is
+        --   'act'       another approved revision ('r<revision>'), or the named task was done ('s')
+        --   'escalated' the task's blockers at this revision are the owner's from here on, until the owner answers
+        CREATE TABLE team_blockers_facts (
+          id INTEGER PRIMARY KEY, task TEXT NOT NULL, revision INTEGER NOT NULL, blocker INTEGER,
+          claim TEXT, report INTEGER, note INTEGER, -- the report it is about
+          kind TEXT NOT NULL CHECK (kind IN ('told', 'answer', 'act', 'escalated')),
+          how TEXT, -- as above
+          ref TEXT NOT NULL, -- the wake-up, the read, the message, the reply or the event that it is
+          state TEXT NOT NULL DEFAULT 'stands' CHECK (state IN ('stands', 'failed')),
+          follow INTEGER NOT NULL DEFAULT 0 CHECK (follow IN (0, 1)), -- a reply whose channel can still say that it was refused
+          at INTEGER NOT NULL,
+          CHECK (blocker IS NOT NULL OR (kind = 'answer' AND how IN ('o', 'd')) OR kind = 'escalated'),
+          CHECK ((how IS NULL) = (kind IN ('told', 'escalated')))
+        );
+        CREATE UNIQUE INDEX team_blockers_facts_one ON team_blockers_facts(ref, kind, task, revision, coalesce(blocker, 0));
+        CREATE INDEX team_blockers_facts_task ON team_blockers_facts(task, revision, kind);
+        CREATE INDEX team_blockers_facts_blocker ON team_blockers_facts(blocker, kind);
+        CREATE INDEX team_blockers_facts_claim ON team_blockers_facts(claim);
+        CREATE INDEX team_blockers_facts_follow ON team_blockers_facts(at) WHERE follow = 1;
+        CREATE TRIGGER team_blockers_facts_fixed BEFORE UPDATE OF id, task, revision, blocker, claim, report, note, kind, how, ref, at ON team_blockers_facts
+          BEGIN SELECT RAISE(ABORT, 'What happened to a blocker never changes.'); END;
+        CREATE TRIGGER team_blockers_facts_final BEFORE UPDATE OF state ON team_blockers_facts WHEN OLD.state = 'failed' AND NEW.state <> 'failed'
+          BEGIN SELECT RAISE(ABORT, 'What never arrived stays so.'); END;
+        CREATE TRIGGER team_blockers_facts_kept BEFORE DELETE ON team_blockers_facts
+          BEGIN SELECT RAISE(ABORT, 'What happened to a blocker is kept.'); END;
+        -- What a worker waits for now: its last report, and no answer to that report stands.
+        CREATE VIEW team_blockers_waiting AS SELECT b.* FROM team_blockers b WHERE b.state = 'current'
+          AND NOT EXISTS (SELECT 1 FROM team_blockers_facts f WHERE f.blocker = b.id AND f.kind IN ('answer', 'act') AND f.state = 'stands' AND f.report = b.seq);
+        -- The tasks, each at its revision, whose blockers are the owner's now: no answer of the owner's since stands.
+        CREATE VIEW team_blockers_owners AS SELECT DISTINCT e.task, e.revision FROM team_blockers_facts e WHERE e.kind = 'escalated'
+          AND NOT EXISTS (SELECT 1 FROM team_blockers_facts o WHERE o.task = e.task AND o.revision = e.revision AND o.kind = 'answer' AND o.how IN ('o', 'd') AND o.state = 'stands' AND o.id > e.id);
+
+        -- The leader is told of a blocker when a wake-up that went for it arrives while it is what the worker reported
+        -- last, or when the leader's own read showed it. Being on its way tells nobody, and nor does a wake-up whose
+        -- message definitely never arrived, whenever that is learned: in the statement that lets its causes wait again.
+        CREATE TRIGGER team_blockers_delivered AFTER UPDATE OF state ON team_wakes
+          WHEN OLD.state IN ('sending', 'uncertain') AND NEW.state IN ('sent', 'answered') AND NEW.sent_at IS NOT NULL BEGIN
+          INSERT OR IGNORE INTO team_blockers_facts(task, revision, blocker, claim, report, note, kind, ref, at)
+            SELECT task, revision, id, claim, seq, note, 'told', 'wake:' || NEW.id, NEW.sent_at FROM team_blockers
+             WHERE state = 'current' AND run = NEW.run
+               AND subject IN (SELECT subject FROM team_wake_causes WHERE wake = NEW.id AND state = 'sent' AND reason = 'task-blocked');
+        END;
+        CREATE TRIGGER team_blockers_undelivered AFTER UPDATE OF state ON team_wakes WHEN NEW.state = 'refused' AND OLD.state <> 'refused' BEGIN
+          UPDATE team_blockers_facts SET state = 'failed' WHERE ref = 'wake:' || NEW.id AND state = 'stands';
+        END;
+        CREATE TRIGGER team_blockers_shown AFTER UPDATE OF state ON team_wake_causes
+          WHEN NEW.reason = 'task-blocked' AND NEW.state = 'seen' AND OLD.state <> 'seen' BEGIN
+          INSERT OR IGNORE INTO team_blockers_facts(task, revision, blocker, claim, report, note, kind, ref, at)
+            SELECT task, revision, id, claim, seq, note, 'told', 'read:' || NEW.seq || ':' || NEW.armed, NEW.settled_at FROM team_blockers
+             WHERE run = NEW.run AND subject = NEW.subject;
+        END;
+        -- Another session's message answers what its recipient waits for once it reaches it, or once nobody can tell that
+        -- it didn't: one that is held for approval, or was only accepted for delivery, is no answer yet. It is written
+        -- in the statement that records the message, so it is an answer of the session that leads the run at that
+        -- moment, whoever leads it later, and only while the blocker is the leader's. What is sent for the owner has
+        -- more routes than the journal, and is recorded where all of them hand over (WorkClaims.handedOver).
+        ${["INSERT", "UPDATE OF state"]
+          .map(
+            (on, i) => `
+        CREATE TRIGGER team_blockers_answered_${i ? "later" : "at_once"} AFTER ${on} ON agent_messages
+          WHEN NEW.state IN ${REACHED} ${i ? `AND OLD.state NOT IN ${REACHED}` : ""} AND json_extract(NEW.from_principal, '$.kind') <> 'user'
+            AND EXISTS (SELECT 1 FROM team_blockers WHERE session = NEW.to_agent || ':' || NEW.to_session) BEGIN
+          INSERT OR IGNORE INTO team_blockers_facts(task, revision, blocker, claim, report, note, kind, how, ref, at)
+            SELECT b.task, b.revision, b.id, b.claim, b.seq, b.note, 'answer', 'm', 'message:' || NEW.id, NEW.updated_at FROM team_blockers b
+             WHERE b.state = 'current' AND b.session = NEW.to_agent || ':' || NEW.to_session AND b.at <= NEW.created_at
+               AND EXISTS (SELECT 1 FROM team_ruled_tasks rt WHERE rt.task = b.task)
+               AND NEW.from_agent || ':' || NEW.from_session IS NOT b.session
+               AND NEW.from_agent || ':' || NEW.from_session = (SELECT d.session FROM team_runs r JOIN work_designations d ON d.id = r.leader AND d.state = 'live' WHERE r.id = b.run)
+               AND NOT EXISTS (SELECT 1 FROM team_blockers_owners e WHERE e.task = b.task AND e.revision = b.revision);
+        END;`,
+          )
+          .join("")}
+        -- It never arrived after all. That takes away this answer, and no other.
+        CREATE TRIGGER team_blockers_unanswered AFTER UPDATE OF state ON agent_messages WHEN NEW.state IN ('failed', 'denied', 'expired') BEGIN
+          UPDATE team_blockers_facts SET state = 'failed' WHERE ref = 'message:' || NEW.id AND state = 'stands';
+        END;
+
+        -- A run that ends sends nothing more: what waits for it is cancelled in the statement that ends it.
+        CREATE TRIGGER team_wakes_run_ended AFTER UPDATE OF state ON team_runs WHEN NEW.state = 'ended' AND OLD.state <> 'ended' BEGIN
+          UPDATE team_wakes SET state = 'cancelled', hold = NULL, settled_at = coalesce(NEW.ended_at, CAST(unixepoch('subsec') * 1000 AS INTEGER))
+           WHERE run = NEW.id AND state = 'waiting';
+          UPDATE team_wake_causes SET state = 'dropped', why = 'run-ended', settled_at = coalesce(NEW.ended_at, CAST(unixepoch('subsec') * 1000 AS INTEGER))
+           WHERE run = NEW.id AND state IN ('waiting', 'sent');
+        END;
+        -- What the leader is asked for follows the run. A run asks its leader for a plan from the statement that
+        -- starts it; whether that still stands is read before anything is sent.
+        CREATE TRIGGER team_wakes_run_started AFTER INSERT ON team_runs BEGIN
+          INSERT INTO team_wake_causes(run, recipient, reason, subject, task, state, armed, first_at, at)
+            VALUES (NEW.id, NULL, 'plan-requested', NEW.id, NULL, 'waiting', (SELECT coalesce(MAX(armed), 0) + 1 FROM team_wake_causes), NEW.started_at, NEW.started_at);
+        END;
+        -- A change of leader, in the statement that makes it. A waiting leader's cause already follows the run. One
+        -- an earlier leader was sent or saw waits again for the new leader, which hasn't seen it, and is sent only
+        -- if it still stands then. One that had stopped standing stays dropped. An earlier leader's waiting
+        -- wake-up that held nothing else is cancelled; one that holds a cause of that session's
+        -- own (a review it was asked for) stays, and no other session's cause is touched.
+        CREATE TRIGGER team_wakes_leader_changed AFTER UPDATE OF leader ON team_runs
+          WHEN NEW.leader IS NOT OLD.leader AND NEW.state <> 'ended' BEGIN
+          UPDATE team_wake_causes
+             SET state = 'waiting', why = NULL, wake = NULL, leader = NULL, settled_at = NULL, not_before = NULL, raised = raised + 1,
+                 armed = (SELECT coalesce(MAX(armed), 0) + 1 FROM team_wake_causes)
+           WHERE NEW.leader IS NOT NULL AND run = NEW.id AND recipient IS NULL
+             AND state IN ('sent', 'seen') AND leader IS NOT NEW.leader;
+          UPDATE team_wakes SET state = 'cancelled', hold = NULL, settled_at = CAST(unixepoch('subsec') * 1000 AS INTEGER)
+           WHERE run = NEW.id AND state = 'waiting'
+             AND NOT EXISTS (SELECT 1 FROM team_wake_causes c WHERE c.run = NEW.id AND c.state = 'waiting' AND c.recipient = team_wakes.recipient);
+        END;
       `);
     },
   },
@@ -2782,6 +3139,65 @@ function redefine(db: Db, table: string, from: string, to: string) {
   }
   for (const r of rest) db.exec(r.sql);
   if (count() !== rows) throw new Error(`Rebuilding ${table} lost rows.`);
+}
+
+/**
+ * The columns of the ledger that hold a project's id, which is its canonical root folder; for a task's record, the key
+ * in its text. They answer one question, which projects the ledger names at all (Projects.onlyProject), and only the
+ * ids are read. A table that gains such a column is added here: test/known-projects.test.ts reads the schema and fails
+ * until it is, or is excused there with a reason (a digest, a checkout, a folder that was only registered once).
+ */
+export const PROJECT_COLUMNS: ReadonlyArray<readonly [table: string, column: string, key?: string]> = [
+  ["agent_contact_consents", "root"],
+  ["agent_project_directions", "from_project"],
+  ["agent_project_directions", "to_project"],
+  ["agent_project_folders", "root"],
+  ["initiative_incarnations", "root"],
+  ["knowledge_enrollments", "root"],
+  ["team_runs", "project"],
+  ["work_claim_requests", "project"],
+  ["work_claims", "project"],
+  ["work_delegations", "project"],
+  ["work_designations", "project"],
+  ["work_guidelines", "project"],
+  ["work_offers", "project"],
+  ["work_policy_decisions", "project"],
+  ["work_project_settings", "project"],
+  ["work_reviews", "project"],
+  ["work_task_history", "body", "$.project"],
+  ["work_tasks", "body", "$.project"],
+  ["workstream_batches", "project"],
+  ["workstream_bindings", "project"],
+  ["workstream_import_groups", "project"],
+  ["workstream_session_choices", "project"],
+  ["workstream_session_matches", "project"],
+  ["workstream_task_placements", "project"],
+  ["workstreams", "project"],
+];
+
+/**
+ * Migration 39's note of the files read before there were turn records, and whose they are: the log a session names,
+ * and any with its id in their path (a sub-agent's under the session's folder, or a copy of its log: which of the two
+ * isn't known until a line of it is read).
+ */
+export function noteFilesRead(db: Db) {
+  if (!db.prepare("SELECT 1 FROM files WHERE offset > 0 LIMIT 1").get()) return; // nothing was read yet
+  interface Known {
+    key: string;
+    file: string | null;
+    updated_at: number | null;
+  }
+  const sessions = new Map((db.prepare("SELECT key, file, updated_at FROM sessions").all() as unknown as Known[]).map((s) => [s.key, s]));
+  const byLog = new Map<string, Known[]>();
+  for (const s of sessions.values()) if (s.file) byLog.set(s.file, [...(byLog.get(s.file) ?? []), s]);
+  const note = db.prepare("INSERT INTO session_files (session, path, own, before_at) VALUES (?, ?, ?, ?)");
+  for (const { agent, path } of db.prepare("SELECT agent, path FROM files WHERE offset > 0").all() as Array<{ agent: string; path: string }>) {
+    // (Codex puts the id after the date.)
+    const names = path.split(/[\\/]/).flatMap((part) => [part.split(".")[0], part.split(".")[0].slice(-36)]);
+    const its = new Set([...(byLog.get(path) ?? []), ...names.flatMap((id) => sessions.get(`${agent}:${id}`) ?? [])]);
+    for (const s of its) note.run(s.key, path, s.file === path ? 1 : null, Math.min(s.updated_at ?? 0, Date.now()));
+    if (!its.size) note.run("", path, null, null);
+  }
 }
 
 /** The version this Agent Connector writes. */

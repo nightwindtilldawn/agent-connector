@@ -4,7 +4,7 @@
 // shown in one transaction or nothing, that a second approval, an earlier revision and a stale plan change nothing,
 // and that nothing an agent can read shows a workstream the owner hid, a name conflict or another project.
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
@@ -18,7 +18,7 @@ import { BindLimiter, Grants } from "../src/messaging/grants.ts";
 import { type AgentIntegration, Integrations } from "../src/messaging/integration.ts";
 import { peerTools } from "../src/messaging/integrations/grok-peer-frames.ts";
 import type { AgentSessionPrincipal, TrustLevel } from "../src/messaging/principal.ts";
-import { Projects } from "../src/messaging/projects.ts";
+import { Projects, type Whereabouts } from "../src/messaging/projects.ts";
 import { MIGRATIONS } from "../src/migrations.ts";
 import { Requests } from "../src/requests.ts";
 import { startServer } from "../src/server.ts";
@@ -141,6 +141,8 @@ function setup(opts: { db?: Db; team?: boolean; offers?: boolean; related?: (a: 
     identity: string | null;
     strict: (workspace: string | null) => string | null;
     asked?: (session: string) => Promise<void>;
+    /** Told of each change a store announces. */
+    told?: () => void;
     contact: "allow" | "hold";
   } = {
     identity: IDENTITY,
@@ -166,22 +168,24 @@ function setup(opts: { db?: Db; team?: boolean; offers?: boolean; related?: (a: 
   const grants = new Grants();
   let announced = 0;
   const runs: TeamRuns = new TeamRuns(db, { settings: (project) => claims.settings(project), clock });
-  const streams = new Workstreams(db, { projects, sessions: () => "top", clock });
+  // As the engine wires them: every store tells the same pages (src/compose.ts).
+  const onChange = () => {
+    announced++;
+    world.told?.();
+  };
+  const streams = new Workstreams(db, { projects, sessions: () => "top", onChange, clock });
   const plans: TeamPlans = new TeamPlans(db, {
     state: ws,
     runs,
     workstreams: streams,
     settings: (project) => claims.settings(project),
-    projectNow: (workspace) => projects.onlyProject(workspace),
     access: (principal, integration) => access.check(principal, integration).ok,
     sessionNow,
     review: () => claims.planReview(),
     offered: (agent, tool) => offeredTool(registry, integrations.get(agent), integrations.get(agent), tool),
     delegate: (id, scope, folder, at) => claims.delegateWithin(id, scope, folder, at),
     ...(opts.offers && { decided: (decision: { run: string; plan: string; at: number }) => claims.planDecided(decision) }),
-    onChange: () => {
-      announced++;
-    },
+    onChange,
     clock,
   });
   const claims: WorkClaims = new WorkClaims(db, ws, {
@@ -1551,7 +1555,8 @@ function nestedWorktree(name: string) {
   writeFileSync(pointer, `gitdir: ${own}\n`);
   return {
     nested,
-    repo: join(root, repo),
+    // A project is named by its id, its folder's resolved path: a temporary folder given by its short 8.3 name isn't one.
+    repo: realpathSync.native(join(root, repo)),
     breaks: () => writeFileSync(pointer, "gitdir: "),
     loses: () => rmSync(pointer),
     mends: () => writeFileSync(pointer, `gitdir: ${own}\n`),
@@ -1561,7 +1566,8 @@ function nestedWorktree(name: string) {
 /**
  * The two ways a nested working tree stops saying whose it is. With its .git file cut off, nothing can be told from the
  * folder. With the file gone, the folder reads as part of the project around it, and only the other project's own list
- * of working trees says otherwise: Agent Connector asks each project the owner registered or decided anything about.
+ * of working trees says otherwise: Agent Connector asks each project its ledger names, whatever names it
+ * (test/known-projects.test.ts has every table).
  */
 const UNTOLD = [
   { how: "its .git file is cut off", untold: (w: ReturnType<typeof nestedWorktree>) => w.breaks(), known: () => {} },
@@ -1574,6 +1580,21 @@ const UNTOLD = [
     how: "its .git file is gone, and the owner registered its project",
     untold: (w: ReturnType<typeof nestedWorktree>) => w.loses(),
     known: (s: ReturnType<typeof setup>, repo: string) => s.projects.register(repo),
+  },
+  {
+    how: "its .git file is gone, and only a task names its project",
+    untold: (w: ReturnType<typeof nestedWorktree>) => w.loses(),
+    known: (s: ReturnType<typeof setup>, repo: string) => s.ws.create([{ id: "theirs", title: "Theirs", objective: "o", acceptance: ["a"], project: repo }]),
+  },
+  {
+    how: "its .git file is gone, and only a workstream names its project",
+    untold: (w: ReturnType<typeof nestedWorktree>) => w.loses(),
+    known: (s: ReturnType<typeof setup>, repo: string) => s.stream(repo, "Theirs"),
+  },
+  {
+    how: "its .git file is gone, and only a messaging direction names its project",
+    untold: (w: ReturnType<typeof nestedWorktree>) => w.loses(),
+    known: (s: ReturnType<typeof setup>, repo: string) => s.projects.allow(s.ids.P2, repo),
   },
 ];
 
@@ -1612,7 +1633,7 @@ for (const { how, untold, known } of UNTOLD)
     known(s, w.repo);
     untold(w);
     assert.equal(s.projectOf(w.nested), s.ids.P1, "ordinary placement takes it for the project around it");
-    let before = [...records(), sighted()];
+    const before = [...records(), sighted()];
     assert.deepEqual(await ofTeam(there), { project: s.ids.P1, ...none });
     assert.deepEqual(await s.propose(there, plan(), asked), REFUSED);
     s.claims.dispatchRefused({ principal: there, integration: "alpha", request: "late" }, "propose", { ...asked, plan: plan() });
@@ -1732,7 +1753,7 @@ test("text a plan's agent wrote says so to every session that reads it, in which
   assert.equal(elsewhere.note, (await marksFor(s, A2)).note);
 });
 
-test("whose a text is is decided at approval, field by field and task by task, and a later change makes it the owner's for good", async () => {
+test("whose a text is is decided at approval, by kind of field and whichever task it is in, and a later change makes it the owner's for good", async () => {
   const s = setup();
   const { run } = await s.started();
   await s.propose(
@@ -1750,11 +1771,11 @@ test("whose a text is is decided at approval, field by field and task by task, a
     tasks: [
       // One criterion rewritten, and one of the owner's own put before the agent's.
       { ...parse, acceptance: ["zero", "one", "two, by Friday", "three"] },
-      // A key renamed: still the agent's task, with an objective of the owner's.
+      // A key renamed, and an objective of the owner's.
       { ...store, key: "keep", objective: "Do it my way." },
-      // Every field the owner's own, each in words the agent used somewhere else: the workstream's name, another
-      // task's title and objective, a criterion of another task.
-      { ...report, title: store.title, objective: parse.objective, acceptance: ["Importer", "one", report.title] },
+      // The agent's title and criterion of other tasks are still the agent's words. What it wrote in another kind of
+      // field isn't: a title, the workstream's name and purpose.
+      { ...report, title: store.title, objective: parse.title, acceptance: ["Importer", "one", "Bring it in."] },
       last,
     ],
   });
@@ -1768,7 +1789,7 @@ test("whose a text is is decided at approval, field by field and task by task, a
   const expected: Record<string, unknown> = {
     parse: marked({ title: true, objective: true, acceptance: [1, 3] }),
     keep: marked({ title: true, acceptance: [0] }),
-    report: undefined,
+    report: marked({ title: true, acceptance: [1] }),
     last: whole,
     Importer: marked({ name: true }),
   };
@@ -1806,6 +1827,52 @@ test("whose a text is is decided at approval, field by field and task by task, a
   s.plans.describeWorkstream(lane, { purpose: "Mine." });
   s.plans.describeWorkstream(lane, { purpose: "Do the rest." });
   assert.deepEqual(await stream(), marked({ name: true }));
+});
+
+test("a text an agent proposed in any revision of the run's plan stays an agent's through every edit the owner makes before approving", async () => {
+  const s = setup();
+  const { run } = await s.started();
+  const lane = (name: string, purpose: string) => ({ create: { name, purpose } });
+  const text = (key: string, says: string) => task(key, { title: `${says} title`, objective: `${says} objective`, acceptance: [`${says} criterion`] });
+  // The leader's first revision, and its second, which leaves out a task and names the workstream otherwise.
+  await s.propose(A1, plan({ workstream: lane("First name", "First purpose"), tasks: [text("a", "A"), text("b", "B"), text("early", "Early")] }));
+  await s.propose(A1, plan({ workstream: lane("Second name", "Second purpose"), tasks: [text("a", "A"), text("b", "B")] }));
+  // It is replaced, and the next leader proposes a third.
+  await s.claims.designate(s.ids.P1, "alpha:a4", TEAM_LEADER);
+  assert.deepEqual(await s.propose(A4, plan({ workstream: lane("Third name", ""), tasks: [text("a", "A"), text("b", "B"), text("c", "C")] })), {
+    ok: true,
+    state: "received",
+  });
+  const edit = (tasks: PlanTask[], workstream = lane("Third name", "")) => {
+    const waiting = s.waiting(run.id);
+    return s.plans.edit(waiting.id, waiting.revision, plan({ workstream, tasks }));
+  };
+  // One edit takes the first task out, one renames the second's key, one moves it and brings back what was left out.
+  edit([text("b", "B"), text("c", "C")]);
+  edit([text("renamed", "B"), text("c", "C")]);
+  const last = edit([text("mine", "Mine"), text("c", "C"), text("back", "Early"), text("renamed", "B")], lane("First name", "Second purpose"));
+  const ids = s.plans.approve(last.id, last.revision).tasks!;
+  const { tasks, streams } = await marksFor(s, A4);
+  const whole = marked({ title: true, objective: true, acceptance: [0] });
+  assert.deepEqual(tasks, { [ids.mine]: undefined, [ids.c]: whole, [ids.back]: whole, [ids.renamed]: whole });
+  assert.deepEqual(streams, { "First name": marked({ name: true, purpose: true }) });
+});
+
+test("a retry of a proposal, taken or refused, gets its stored answer only while the request it names stands", async () => {
+  const s = setup();
+  const { run, leader } = await s.started();
+  const asked = { run: run.id, designation: leader };
+  const [bad, good] = [plan({ tasks: [task("a"), task("a")] }), plan()];
+  const send = (proposal: unknown, id: string) => s.call(A1, "propose_plan", { ...asked, plan: proposal }, id);
+  const refused = await send(bad, "bad");
+  assert.deepEqual([refused.ok, refused.code], [false, "invalid"]);
+  assert.deepEqual(await send(good, "good"), { ok: true, state: "received" });
+  // While it leads the run, a retry is answered as the call was.
+  assert.deepEqual([await send(bad, "bad"), await send(good, "good")], [refused, { ok: true, state: "received" }]);
+  await s.claims.designate(s.ids.P1, "alpha:a4", TEAM_LEADER);
+  // Replaced, it gets the fixed refusal for either, as a new call does.
+  assert.deepEqual(await Promise.all([send(bad, "bad"), send(good, "good"), send(bad, "new")]), [REFUSED, REFUSED, REFUSED]);
+  assert.equal(s.count("SELECT count(*) AS n FROM team_plans"), 1);
 });
 
 test("a refused plan is told where it is wrong and never what it said, and the stored outcome holds none of it", async () => {
@@ -2328,16 +2395,38 @@ test("a named session whose project can't be read now: the card says it can't te
   assert.deepEqual([read.get("beta:b2")!.inProject, read.get("beta:b2")!.reviewRole], [true, "usable"]);
 });
 
+test("the card reads the project of each folder once: sessions that share a folder, and what each could do there, never contradict each other", async () => {
+  const s = setup();
+  const { run } = await s.started();
+  await s.claims.designate(s.ids.P1, "beta:b2", REVIEWER);
+  await s.propose(A1, plan({ tasks: [task("parse", { agent: "alpha:a2", reviewer: "beta:b2" }), task("store", { agent: "alpha:a4", reviewer: "beta:b2" })] }));
+  const waiting = s.waiting(run.id).id;
+  const onlyProject = s.projects.onlyProject.bind(s.projects);
+  // The folder can be read at one reading and not at the next, and the other way round.
+  for (const certain of [true, false]) {
+    let readings = 0;
+    s.projects.onlyProject = (folder) => (folder === P1 && readings++ % 2 === Number(certain) ? undefined : onlyProject(folder));
+    const { sessions } = await s.plans.card(waiting);
+    assert.deepEqual(
+      sessions.map((f) => [f.session, f.inProject]),
+      ["alpha:a2", "alpha:a4", "beta:b2"].map((session) => [session, certain ? true : null]),
+    );
+    assert.equal(sessions.at(-1)!.reviewRole, certain ? "usable" : "unknown");
+    assert.equal(readings, 1);
+  }
+});
+
 test("onlyProject is projectNow unless a project on record may be the folder's too, and asks nobody where the folder itself settles it", () => {
   const { projects } = setup();
   const at = `only-${++setups}`;
   /** A repository with one linked working tree: its folder, its own Git folder, the tree and the tree's entry. */
   const repository = (name: string) => {
-    const repo = folder(join(at, name));
+    // Both are compared with project ids, which are resolved paths.
+    const repo = realpathSync.native(folder(join(at, name)));
     for (const part of ["objects", "refs"]) folder(join(at, name, ".git", part));
     writeFileSync(join(repo, ".git", "HEAD"), "ref: refs/heads/main\n");
     const entry = folder(join(at, name, ".git", "worktrees", "tree"));
-    const tree = folder(join(at, `${name}-tree`));
+    const tree = realpathSync.native(folder(join(at, `${name}-tree`)));
     writeFileSync(join(entry, "commondir"), "../..\n");
     writeFileSync(join(entry, "gitdir"), `${join(tree, ".git")}\n`);
     writeFileSync(join(tree, ".git"), `gitdir: ${entry}\n`);
@@ -2346,8 +2435,11 @@ test("onlyProject is projectNow unless a project on record may be the folder's t
   const [one, two] = [repository("one"), repository("two")];
   for (const { repo } of [one, two]) projects.register(repo);
   const asked: string[] = [];
-  const mayBeIn = projects.mayBeIn.bind(projects);
-  projects.mayBeIn = (f, p) => (asked.push(p), mayBeIn(f, p));
+  const whereabouts = Reflect.get(projects, "whereabouts").bind(projects) as (folder: string, found: unknown) => Whereabouts;
+  Reflect.set(projects, "whereabouts", (f: string, found: unknown) => {
+    const at = whereabouts(f, found);
+    return { ...at, claimedBy: (p: string, counted?: boolean) => (asked.push(p), at.claimedBy(p, counted)) };
+  });
   const both = (f: string | null) => [projects.projectNow(f), projects.onlyProject(f)];
   assert.deepEqual(both(null), [null, null]);
   for (const f of [one.repo, one.tree]) assert.deepEqual(both(f), [one.repo, one.repo]);
@@ -2907,9 +2999,11 @@ test("upgrading a ledger from before plans keeps its runs and workstreams, and r
 /** The owner's routes over HTTP, read with the workbench key. */
 async function serve(s: ReturnType<typeof setup>) {
   const port = await freePort();
+  const engine = new Engine(s.db, []);
+  s.world.told = () => engine.emit("change");
   const server = startServer({
     db: s.db,
-    engine: new Engine(s.db, []),
+    engine,
     requests: new Requests(),
     webDir: join(root, "no-web"),
     dataDir: mkdtempSync(join(root, "http-")),
@@ -2927,9 +3021,51 @@ async function serve(s: ReturnType<typeof setup>) {
     read: async (path: "runs" | "plans", query: string) =>
       // biome-ignore lint/suspicious/noExplicitAny: each test reads the fields it names.
       (await (await fetch(`http://127.0.0.1:${port}/api/v1/working-state/${path}?${query}`, wb())).json()) as any,
+    /**
+     * The owner's act on a plan, and how many times an open page was told of a change by it: the server ends every page's
+     * stream when browsers are signed out, which tells them nothing, so all of it was read.
+     */
+    act: async (body: unknown) => {
+      const base = `http://127.0.0.1:${port}`;
+      const post = (path: string, sent: unknown) =>
+        fetch(`${base}${path}`, wb({ method: "POST", headers: { "content-type": "application/json", origin: base }, body: JSON.stringify(sent) }));
+      const stream = await fetch(`${base}/api/stream`, wb());
+      assert.equal(stream.status, 200);
+      const { status } = await post("/api/v1/working-state/plans", body);
+      assert.equal((await post("/api/v1/messaging/sign-out-browsers", { confirmed: true })).status, 200);
+      return { status, told: (await stream.text()).split("event: change").length - 1 };
+    },
     close: () => new Promise((done) => server.close(done)),
   };
 }
+
+test("each of the owner's acts on a plan tells an open page once, and a refused one tells it nothing", async () => {
+  const s = setup();
+  const { run } = await s.started();
+  await s.propose(A1);
+  const server = await serve(s);
+  try {
+    const first = s.waiting(run.id).id;
+    assert.deepEqual(await server.act({ action: "edit", plan: first, revision: 1, proposal: plan() }), { status: 200, told: 1 });
+    assert.deepEqual(await server.act({ action: "decline", plan: s.waiting(run.id).id, revision: 2 }), { status: 200, told: 1 });
+    await s.propose(A1);
+    const waiting = s.waiting(run.id).id;
+    assert.deepEqual(await server.act({ action: "approve", plan: waiting, revision: 1 }), { status: 409, told: 0 });
+    // It creates a workstream, its tasks and their places, and is one change.
+    assert.deepEqual(await server.act({ action: "approve", plan: waiting, revision: 3 }), { status: 200, told: 1 });
+    const { workstream } = s.plans.plan(waiting)!;
+    const hide = { action: "describe-workstream", workstream, hideFromAgents: true };
+    assert.deepEqual(
+      [await server.act(hide), await server.act(hide)],
+      [
+        { status: 200, told: 1 },
+        { status: 200, told: 0 },
+      ],
+    );
+  } finally {
+    await server.close();
+  }
+});
 
 test("the owner's answer for a run is one reading: a proposal replaced while its sessions are checked shows as it is after, in the list and on the card", async () => {
   const s = setup();

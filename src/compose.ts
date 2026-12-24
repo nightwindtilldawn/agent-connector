@@ -2,6 +2,7 @@
 // ones with test agents. What differs between the two is given in the options; everything else is here. It starts no
 // server, timer or process of its own.
 import type { Agent } from "./agents/types.ts";
+import { WAKE_REASONS } from "./api-types.ts";
 import { openDb, type Db } from "./db.ts";
 import { Engine } from "./engine.ts";
 import { sameGrokConversation } from "./grok-recovery.ts";
@@ -27,7 +28,8 @@ import { Contact } from "./messaging/contact.ts";
 import { TeamBaselines } from "./team-baselines.ts";
 import { TeamPlans } from "./team-plans.ts";
 import { TeamRuns } from "./team-runs.ts";
-import type { TurnLogs } from "./team-work.ts";
+import { TeamWakes } from "./team-wakes.ts";
+import { teamShows, teamStands, type TurnLogs } from "./team-work.ts";
 import { WorkClaims } from "./working-claims.ts";
 import { callerOf, workingStateTools } from "./working-claims-tools.ts";
 import { WorkGuidelines } from "./working-guidelines.ts";
@@ -55,12 +57,14 @@ export interface ComposeOptions {
   integrations: (db: Db) => Integrations;
   /** The owner's Claude reads, once the server has started them: a reset or a revocation reaches them too. */
   reads?: () => ReturnType<typeof createWorkbenchClaudeReads> | undefined;
+  /** Free memory now, in megabytes: under the limit, a team wake-up waits. Default: the operating system's own reading. */
+  freeMemoryMb?: () => number;
 }
 
 export type EngineParts = ReturnType<typeof composeEngine>;
 
 /** Builds the parts on one ledger. The server takes what it needs of them: `startServer({ ...parts, ... })`. */
-export function composeEngine({ ledger, dataDir, agents, integrations: register, reads }: ComposeOptions) {
+export function composeEngine({ ledger, dataDir, agents, integrations: register, reads, freeMemoryMb }: ComposeOptions) {
   const db = openDb(ledger);
   const engine = new Engine(db, agents);
   const integrations = register(db);
@@ -105,7 +109,8 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
   });
   // Tool readiness (src/messaging/readiness.ts): what relays report at startup, joined when asked with the declared
   // tools, the live grants and the access record. It is shown to the owner, to a session about itself and to a
-  // session the owner designated to offer work. Nothing reads it to allow or refuse a call.
+  // session the owner designated to offer work. Nothing reads it to allow or refuse a call. A team wake-up waits for a
+  // session whose client is known not to have listed the tools.
   const readiness = new Readiness();
   const readinessDeps: ReadinessDeps = {
     integrations,
@@ -167,7 +172,6 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
       createRefusal: (project, name) => workstreams.createRefusal(project, name),
     },
     settings: (project) => workClaims.settings(project),
-    projectNow: (workspace) => projects.onlyProject(workspace),
     access: (principal, integration) => access.check(principal, integration).ok,
     sessionNow,
     // What the card says of a named session comes from the checks its calls get: the claim's and the review's own rules,
@@ -176,11 +180,32 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
     offered,
     delegate: (task, scope, folder, at) => workClaims.delegateWithin(task, scope, folder, at),
     decided: (decision) => workClaims.planDecided(decision),
+    shown: (shown) => workClaims.workstreamShown(shown),
     onChange: () => engine.emit("change"),
   });
   // Reading the agents' logs to their end, for completion by a project's rule. Set by watchTurns: until the turns are
   // recorded no history is current, and nothing completes by the rule.
   const turnLogs: { now?: TurnLogs } = {};
+  // Team wake-ups (docs/team.md): Agent Connector's own short notices that tell a session to call list_tasks. The
+  // messenger's sender for them is taken here, once, and held by this module alone. main.ts runs their pass on a timer.
+  const teamWakes = new TeamWakes(db, {
+    runs: teamRuns,
+    integrations,
+    access,
+    projectNow: (folder) => projects.onlyProject(folder),
+    send: messenger.engineSender("team-wakes"),
+    settings: (project) => workClaims.settings(project),
+    readiness: (sessions) => readinessOf(readinessDeps, sessions),
+    freeMemoryMb,
+    onChange: () => engine.emit("change"),
+  });
+  // Every reason a wake-up can have is decided by the module that raises it: whether it still stands, and whether a
+  // list_tasks answer showed it.
+  const [stands, shows] = [teamStands(db, (run, task) => workClaims.owes(run, task)), teamShows(db)];
+  for (const reason of WAKE_REASONS) {
+    teamWakes.stands.register(reason, stands[reason]);
+    teamWakes.shows.register(reason, shows[reason]);
+  }
   const workClaims = new WorkClaims(db, workingState, {
     scopeIdentity: (project) => nativeRoot(projects, project),
     scopeProject: (folder) => (folder ? (projects.contactPlacement(folder)?.project?.id ?? null) : null),
@@ -216,15 +241,21 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
     plans: teamPlans,
     teamWork: {
       completed: (task, from, at) => teamRuns.taskCompleted(task, from, at),
+      causes: teamWakes,
       logs: () => turnLogs.now,
       folders: teamBaselines,
       offered,
+      reply: (agent, session, id) => integrations.get(agent)?.replies?.status(session, id)?.state,
       failed: (error) => logOnce("team:work", "[team] couldn't do a run's next step: tried again at the next housekeeping pass", error),
     },
     onChange: () => engine.emit("change"),
   });
+  // What is sent for the owner is an answer to what a blocked worker waits for, whichever way it went.
+  integrations.handedOver = (agent, sessionId, what) => workClaims.handedOver(`${agent}:${sessionId}`, what);
   // A turn reserved by an engine that stopped before its handoff was recorded is settled from the journal.
   teamRuns.reconcile();
+  // A wake-up an earlier engine left in the middle of its send is recorded as uncertain now, and is never sent again.
+  teamWakes.reconcile();
   // Guidelines: the owner's advice to the agents in a project (docs/working-state-teams.md §8). A store of its own:
   // the claims never read it, and list_tasks is given only a version number to show.
   const workGuidelines = new WorkGuidelines(db, { access, projectOf, onChange: () => engine.emit("change") });
@@ -232,7 +263,8 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
     workClaims.suspendProject(project);
     queueMicrotask(() => engine.emit("change"));
   };
-  for (const tool of workingStateTools(workClaims, workGuidelines)) tools.register(tool);
+  // The caller's own list_tasks read answers its wake-ups: only that tool is watched, and its answer is untouched.
+  for (const tool of workingStateTools(workClaims, workGuidelines)) tools.register(tool.name === "list_tasks" ? teamWakes.watching(tool) : tool);
   tools.register(guidelinesTool(workGuidelines));
   const sessionMemory = new SessionMemory(
     db,
@@ -321,6 +353,7 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
     workClaims,
     teamRuns,
     teamPlans,
+    teamWakes,
     turnLogs,
     snapshots,
     teamBaselines,
@@ -354,9 +387,9 @@ export function watchTurns({
   teamBaselines,
 }: Pick<EngineParts, "db" | "engine" | "integrations" | "turnLogs" | "workClaims" | "snapshots" | "teamBaselines">) {
   const turnRecords = new TurnRecords(db, {
-    evidence(session, turnAt) {
+    evidence(session, turnAt, readAt) {
       const split = session.indexOf(":");
-      return integrations.get(session.slice(0, split))?.turnEvidence?.(session.slice(split + 1), turnAt) ?? "unknown";
+      return integrations.get(session.slice(0, split))?.turnEvidence?.(session.slice(split + 1), turnAt, readAt) ?? "unknown";
     },
     report: (error) => logOnce("turns:record", "[turns] couldn't record a turn mark: kept, and tried again", error),
   });
@@ -367,9 +400,9 @@ export function watchTurns({
       turnChanges.onTurn(e, taken);
       teamBaselines.onTurn(e, taken);
     },
-    end(session, turnAt, endAt, record) {
-      turnChanges.end(session, turnAt, endAt, record);
-      teamBaselines.end(session, turnAt, endAt, record);
+    end(...ended) {
+      turnChanges.end(...ended);
+      teamBaselines.end(...ended);
     },
     settle() {
       turnChanges.settle();

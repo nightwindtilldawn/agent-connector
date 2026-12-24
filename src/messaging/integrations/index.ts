@@ -20,8 +20,8 @@ export function workbenchIntegrations(
   optional: { muse?: Pick<MuseHistory, "list" | "conversation"> } = {},
 ): Integrations {
   const workspace = db.prepare("SELECT cwd FROM sessions WHERE key = ? AND agent = 'grok' AND updated_at IS NOT NULL");
-  const session = db.prepare("SELECT file, updated_at AS at FROM sessions WHERE key = ?");
-  const logOf = (agent: string) => (id: string) => session.get(`${agent}:${id}`) as { file: string | null; at: number | null } | undefined;
+  const session = db.prepare("SELECT updated_at AS at FROM sessions WHERE key = ?");
+  const logOf = (agent: string) => (id: string) => session.get(`${agent}:${id}`) as { at: number | null } | undefined;
   // Claude Code, Codex, Grok and the DeepSeek Harness each give evidence for their open turns (turnEvidence). Grok
   // Bot, Antigravity and Muse Code don't: the engine reads no turn marks of theirs (TRANSCRIPT_AGENTS).
   // The engine's agents: for those whose logs say whether each session is subordinate, a session isn't

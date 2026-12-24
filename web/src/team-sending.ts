@@ -1,0 +1,45 @@
+// Sending the owner's changes from the Team page, one at a time. A press made while another change is under way isn't
+// sent, and says so: it was made over something that is about to change. Tested in test/team-pick.test.ts.
+import type { TeamAction } from "./team-contract.ts";
+import type { TeamResult } from "./team-source.ts";
+
+export interface Refused {
+  /** The control that was pressed. */
+  id: string;
+  action: TeamAction;
+  message: string;
+}
+
+export interface Sending {
+  /** The control whose change is under way. */
+  busy: string | null;
+  /** What wasn't done since the last change was begun, and why. */
+  refused: readonly Refused[];
+}
+
+export const IDLE: Sending = { busy: null, refused: [] };
+export const STILL_SENDING = "Another change was still being made, so this one wasn't sent. Look again, then press it again.";
+
+export function oneAtATime(send: (action: TeamAction) => Promise<TeamResult>, show: (now: Sending) => void) {
+  let now = IDLE;
+  const set = (next: Sending) => {
+    now = next;
+    show(next);
+  };
+  const without = (id: string) => now.refused.filter((r) => r.id !== id);
+  return {
+    /** Resolves true when the engine made the change. */
+    async press(id: string, action: TeamAction): Promise<boolean> {
+      if (now.busy !== null) {
+        set({ ...now, refused: [...without(id), { id, action, message: STILL_SENDING }] });
+        return false;
+      }
+      set({ busy: id, refused: [] });
+      const outcome = await send(action);
+      set({ busy: null, refused: outcome.ok ? now.refused : [...without(id), { id, action, message: outcome.message }] });
+      return outcome.ok;
+    },
+    /** The owner has read why. */
+    dismiss: (id: string) => set({ ...now, refused: without(id) }),
+  };
+}

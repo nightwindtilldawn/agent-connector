@@ -94,27 +94,25 @@ export function openDb(file: string, migrations?: Migration[]): Db {
 }
 
 /**
- * Claims on the tasks of runs that haven't ended, and offers of them (docs/team.md), as `h`, with their task as `t`.
- * Turning Team off ends a project's runs, so where it is off there are none.
+ * The turns of claims on the unfinished tasks of runs that haven't ended, and of offers of them (docs/team.md), by the
+ * one rule that says which turns are whose (team_hold_turns, migration 43). Turning Team off ends a project's runs, so
+ * where it is off there are none. What the ledger's upkeep drops leaves these out, however old (tidyLedger, tidyTurns).
  */
-const RUN_HOLDS = `team_holds h JOIN team_run_tasks rt ON rt.task = h.task JOIN team_runs r ON r.id = rt.run AND r.state <> 'ended'
-  JOIN work_tasks t ON t.id = rt.task`;
-/** The turns of those whose task isn't finished, by the one rule that says which turns are whose (team_hold_turns, migration 43). */
-const HELD_TURNS = `SELECT v.turn FROM ${RUN_HOLDS} JOIN team_hold_turns v ON v.hold = h.hold
-  WHERE json_extract(t.body, '$.status') NOT IN ('done', 'cancelled')`;
+export const HELD_TURNS = `SELECT v.turn FROM team_hold_turns v JOIN team_run_tasks rt ON rt.task = v.task
+  JOIN team_runs r ON r.id = rt.run AND r.state <> 'ended'
+  JOIN work_tasks t ON t.id = rt.task AND json_extract(t.body, '$.status') NOT IN ('done', 'cancelled')`;
 
 /**
  * The ledger's upkeep, at start and once a day: drops what turns changed
- * longer ago than TURN_CHANGES_KEEP_MS, and the turn records of that age (only
- * Agent Connector's own records: the conversation is the agent's, and the
- * tokens are kept), then writes the
+ * longer ago than TURN_CHANGES_KEEP_MS (only Agent Connector's own record: the
+ * conversation is the agent's, and the tokens are kept), then writes the
  * write-ahead log into the database and empties it. Freed pages are reused by
  * new rows; the file itself doesn't shrink.
  *
  * What a session changed while it held a task of a run, or was offered it, is kept until that task
  * is finished, however old: the task is completed by what those records say.
  */
-export function tidyLedger(db: Db, now = Date.now()): { removed: number; turns: number; logPages: number } {
+export function tidyLedger(db: Db, now = Date.now()): { removed: number; logPages: number } {
   const removed = Number(
     db
       .prepare(
@@ -122,17 +120,6 @@ export function tidyLedger(db: Db, now = Date.now()): { removed: number; turns: 
       )
       .run(now - TURN_CHANGES_KEEP_MS).changes,
   );
-  // Turn records go with them, by their end. One still open is left to src/turn-records.ts, which drops it only
-  // once its log is read to its end: at startup this runs before the logs are read, and an end may be waiting there.
-  const turns = Number(db.prepare(`DELETE FROM turn_records WHERE ended_at < ? AND id NOT IN (${HELD_TURNS})`).run(now - TURN_CHANGES_KEEP_MS).changes);
-  // Marks kept because their record couldn't be written go too, a session's together and only once its newest is
-  // that old: an older one may begin a turn that a newer one ends inside the time records are kept. Those of a session
-  // that held a task of a run that hasn't ended, or were offered it, stay: they are turns nobody has read yet, and dropping them would leave
-  // its log looking read to its end.
-  db.prepare(
-    `DELETE FROM turn_marks_kept WHERE session IN (SELECT session FROM turn_marks_kept GROUP BY session HAVING MAX(at) < ?)
-       AND session NOT IN (SELECT h.session FROM ${RUN_HOLDS})`,
-  ).run(now - TURN_CHANGES_KEEP_MS);
   const r = db.prepare("PRAGMA wal_checkpoint(TRUNCATE)").get() as { busy: number; log: number } | undefined;
-  return { removed, turns, logPages: r?.busy ? -1 : (r?.log ?? 0) };
+  return { removed, logPages: r?.busy ? -1 : (r?.log ?? 0) };
 }

@@ -230,6 +230,6 @@ export function SessionPicker({
   );
 }
 
-export const SESSION_KEY = /^[\w-]{1,40}:[\w-]{1,128}$/;
+export { SESSION_KEY } from "./roles-view.ts";
 
 export const shortDate = (at: number) => new Date(at).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });

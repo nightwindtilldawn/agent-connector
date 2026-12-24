@@ -28,7 +28,7 @@ import type { Db } from "../db.ts";
 import type { AgentAccess } from "./access.ts";
 import { AuditLog } from "./audit.ts";
 import { type Exchange, Exchanges } from "./exchanges.ts";
-import { frame } from "./framing.ts";
+import { frame, frameNotice } from "./framing.ts";
 import { type DispatchFacts, type Guard, type GuardDeps, identifiedSender, runGuards, STAGE7_GUARDS } from "./guards.ts";
 import {
   type DispatchResult,
@@ -53,7 +53,7 @@ import {
 } from "./limiters.ts";
 import { DEFAULT_POLICY, type MessagingPolicy, POLICY_BOUNDS } from "./policy.ts";
 import { type Principal, sessionKey, type TrustLevel } from "./principal.ts";
-import type { Projects } from "./projects.ts";
+import type { Projects, Whereabouts } from "./projects.ts";
 
 export { contentProblem } from "./guards.ts";
 
@@ -90,6 +90,56 @@ const SKIPPED_FOR_PULL = new Set(["recipient-available", "return-channel", "repl
 const SKIPPED_FOR_NATIVE = new Set(["return-channel", "reply-delivery"]);
 /** Asked again of a message already accepted: who may write to whom, not whether the text or the client is ready for it. */
 const SKIPPED_AFTER_WAIT = new Set([...SKIPPED_FOR_PULL, "content"]);
+/**
+ * For a notice the engine sends itself: who sends is settled by how the sender was obtained (engineSender), not by a
+ * request, so only the check of a requesting sender is left out. Every other guard runs, and every limiter.
+ */
+const SKIPPED_FOR_ENGINE = new Set(["identified-sender"]);
+const MESSAGING_OFF = "Agent messaging is turned off in Settings.";
+/** Thrown inside the limiters' savepoint when a notice's own sender takes it back: the savepoint undoes the rest. */
+const WITHDRAWN = new Error("The notice was taken back by its sender.");
+
+/** The engine's own modules that may send a notice as Agent Connector itself. */
+export const ENGINE_SENDERS = ["team-wakes"] as const;
+export type EngineSenderName = (typeof ENGINE_SENDERS)[number];
+
+/** The folder a recipient is in as its source gives it at one look: null for none, undefined when that can't be told now. Read once. */
+type FolderNow = () => string | null | undefined;
+
+export interface EngineNotice {
+  /** The module's own key for this notice: the same key never makes a second message. */
+  key: string;
+  to: Endpoint;
+  /** Fixed text of the module's own. Never an agent's words. */
+  text: string;
+  /**
+   * Inside the deciding transaction, before any guard: the module's own last look. A string holds the notice back
+   * (nothing is journaled); what it wrote itself is kept.
+   */
+  before?: () => string | null;
+  /**
+   * Inside the deciding transaction, once every guard and limiter allowed it and the journal holds the message. A
+   * string takes it back: the journal entry and what the limiters reserved are undone, and the notice is held back.
+   */
+  accepted?: (messageId: string) => string | undefined;
+  /**
+   * Right before the handoff, after everything the delivery waited for (the billing check): the module's own look at
+   * whether the notice may still go. A string stops it, and it is recorded as definitely not delivered. It must
+   * answer at once, from what stands now. It is asked after each wait, so more than once for some notices, and the
+   * message leaves for the client after the last time. `folderNow`: the folder the recipient is in at this look, the
+   * same reading the limiters then go by.
+   */
+  lastLook?: (at: { folderNow: FolderNow }) => string | undefined;
+  /**
+   * What that look goes by and can only be waited for, read again: awaited right before each `lastLook`. If it fails,
+   * the look isn't asked and the notice is stopped, as definitely not delivered.
+   */
+  beforeLook?: () => Promise<void>;
+}
+
+/** A notice that was journaled, with its state after the handoff; or one held back, with nothing journaled. */
+export type EngineSendResult = { id: string; state: MessageState; reason?: string } | { heldBack: string; reason: string };
+export type EngineSender = (notice: EngineNotice, now?: number) => Promise<EngineSendResult>;
 
 /** How long the follower keeps looking for evidence of an uncertain message. */
 export const UNCERTAIN_WATCH_MS = 24 * 60 * 60_000;
@@ -210,15 +260,21 @@ const folderOf = (f: { recipient: Eligibility | null }): string | null | undefin
 /**
  * What the transaction decided. `changed`: this call wrote the message's current state (only then is an event
  * emitted, and an accepted message dispatched, so an earlier request's message is never dispatched again).
- * `forNow`: refused without writing anything. `folder`: the recipient's folder as its source listed it for an
- * accepting decision; the last look places it again.
+ * `forNow`: refused without writing anything. `allowed`: for an accepting decision, what the last look compares with.
  */
-/** `sender`: its folder, where the decision went by another one than the message names. */
-interface Places {
-  folder: string | null | undefined;
-  sender?: string | null;
+type Decision = { message: JournalMessage; changed: boolean; capped?: Exchange; allowed?: Allowed } | { forNow: SendResult };
+
+/**
+ * What a decision allowed its message between: each session's folder as it was given for the decision (undefined: its
+ * source didn't list it), and the project the guards placed it in. No sender when it isn't an agent's session: the
+ * guards don't place that one. `granted`: the sender's folder as its source listed it, where a contact grant allowed
+ * the message by that one.
+ */
+interface Allowed {
+  to: { folder: string | null | undefined; project: string | null };
+  from?: { folder: string | null; project: string | null };
+  granted?: string | null;
 }
-type Decision = { message: JournalMessage; changed: boolean; capped?: Exchange; at?: Places } | { forNow: SendResult };
 
 /**
  * Requests (any outcome) one agent session may have journaled per minute. Denials and holds are journaled before
@@ -243,6 +299,8 @@ export class Messenger extends EventEmitter {
   private readonly polls = new Map<string, { calls: number[]; empty: number; listing: string }>();
   /** Whether a pull-fallback pass is running (one at a time). */
   private pulling = false;
+  /** The engine's senders already handed out: each is taken once. */
+  private readonly engineSenders = new Set<string>();
 
   constructor(db: Db, integrations: Integrations, deps: MessagingDeps) {
     super();
@@ -359,60 +417,69 @@ export class Messenger extends EventEmitter {
   }
 
   /**
-   * The recipient's project for the limiters of the decision these facts are for: `Projects.projectNow` of the folder
-   * the guards judged, and undefined too when there is no eligible recipient. Read inside that decision's
-   * transaction, only when a limiter asks, and once.
+   * Where the recipient is, for the limiters of the decision these facts are for: by the folder the guards judged, and
+   * not known when there is no eligible recipient. Read inside that decision's transaction, only when a limiter asks,
+   * and once.
    */
-  private projectIn(f: DispatchFacts): () => string | null | undefined {
-    let read: { project: string | null | undefined } | undefined;
-    const folder = folderOf(f);
-    return () => (read ??= { project: folder === undefined ? undefined : this.deps.projects.projectNow(folder) }).project;
-  }
-
-  /** The same decision's recipient, with what a limiter asks when its project can't be told. */
   private placeIn(f: DispatchFacts): RecipientPlace {
-    return { toProject: this.projectIn(f), ...this.placed(() => folderOf(f)) };
+    let read: Whereabouts | undefined;
+    const folder = folderOf(f);
+    return { where: () => (read ??= this.deps.projects.whereNow(folder)) };
   }
 
-  private placed(folder: () => string | null | undefined): Pick<RecipientPlace, "toFolder" | "mayBeIn"> {
-    return {
-      toFolder: folder,
-      mayBeIn: (project) => {
-        const at = folder();
-        return at === undefined || (at !== null && this.deps.projects.mayBeIn(at, project));
-      },
-    };
+  /** What these facts are allowed between, in the transaction that allows it: by the places the guards just used. */
+  private allowedBetween(f: DispatchFacts): Allowed {
+    const at = <F extends string | null | undefined>(folder: F) => ({ folder, project: this.deps.projects.place(folder)?.project?.id ?? null });
+    // The guards don't place the recipient of anyone else's message, so nothing is read for it here either.
+    if (f.from.kind !== "agent-session") return { to: { folder: folderOf(f), project: null } };
+    return { to: at(folderOf(f)), from: at(f.from.workspace) };
+  }
+
+  /** The folder a session works in now, by its source; `given` for a source whose sessions never change folder. */
+  private folderNow<F extends string | null | undefined>(s: Endpoint, given: F): F | string | null | undefined {
+    try {
+      const source = this.integrations.get(s.agent)?.sessions;
+      return source?.folderNow ? source.folderNow(s.sessionId) : given;
+    } catch {
+      return undefined;
+    }
   }
 
   /**
-   * Where the recipient is now, for the last look before a handoff, in placeIn's terms. Nothing the decision read is
-   * reused where it can be read again without waiting: the folder is the one the session's source gives now
-   * (`listed`, the decision's, only for a source whose sessions never change folder), and its project is read now.
-   * What can't be read now is undefined, never what was read before; a folder the source can't give now is then
-   * asked about as it was listed.
+   * Where both sessions are, for the last look before a handoff. Nothing the decision read is reused where it can be
+   * read again without waiting: the folders are the ones their sources give now, and their projects are read now, each
+   * once and only when asked. When its source can't give a folder now:
+   *   - The recipient isn't known to be where it was: the projects of the folder as it was listed only claim it.
+   *   - The sender keeps its place, as one that has ended does for a waiting reply.
    */
-  private placeAgain(to: Endpoint, listed: string | null | undefined): Omit<LastLookRequest, "messageId" | "from" | "to" | "now"> {
-    let read: { folder: string | null | undefined; project?: { id: string | null | undefined } } | undefined;
-    const now = () => {
-      if (read) return read;
-      try {
-        const source = this.integrations.get(to.agent)?.sessions;
-        read = { folder: source?.folderNow ? source.folderNow(to.sessionId) : listed };
-      } catch {
-        read = { folder: undefined };
-      }
-      return read;
+  private placeAgain(from: Principal, to: Endpoint, allowed: Allowed): Pick<LastLookRequest, "where" | "moved"> & { folderNow: FolderNow } {
+    let at: { folder: string | null | undefined } | undefined;
+    const folderNow = () => (at ??= { folder: this.folderNow(to, allowed.to.folder) }).folder;
+    let read: Whereabouts | undefined;
+    const where = () => (read ??= look());
+    const look = (): Whereabouts => {
+      const folder = folderNow();
+      if (folder !== undefined) return this.deps.projects.whereNow(folder);
+      const was = this.deps.projects.whereNow(allowed.to.folder);
+      return {
+        folder: was.folder,
+        project: undefined,
+        projects: [],
+        claimedBy: (project, counted) => was.projects.includes(project) || was.claimedBy(project, counted),
+        apart: was.apart,
+      };
     };
-    return {
-      projectNow: () => {
-        const at = now();
-        return (at.project ??= { id: at.folder === undefined ? undefined : this.deps.projects.projectNow(at.folder) }).id;
-      },
-      ...this.placed(() => {
-        const { folder } = now();
-        return folder === undefined ? listed : folder;
-      }),
+    const moved: LastLookRequest["moved"] = () => {
+      if (from.kind !== "agent-session" || !allowed.from) return undefined;
+      const away = (at: Whereabouts, project: string | null) =>
+        project !== null && at.projects.includes(project) ? undefined : at.project === undefined ? "unread" : "moved";
+      const recipient = away(where(), allowed.to.project);
+      if (recipient) return { who: "recipient", how: recipient };
+      const folder = this.folderNow(from, allowed.from.folder);
+      const sender = away(this.deps.projects.whereNow(folder === undefined ? allowed.from.folder : folder), allowed.from.project);
+      return sender && { who: "sender", how: sender };
     };
+    return { folderNow, where, moved };
   }
 
   /** Runs `body` as one immediate transaction. */
@@ -713,15 +780,131 @@ export class Messenger extends EventEmitter {
         this.audit.record(original ? { kind: "user" } : req.from, original ? "send-again" : "send", id, "accepted", facts.contact?.basis ?? null, now);
       });
       if (refused) return denied(refused.reason, refused.reason);
-      return {
-        message: accepted!,
-        changed: true,
-        capped: this.cappedAfter(exchangeId, before),
-        at: { folder: folderOf(judged), ...(facts.contact?.grant && { sender: listedWorkspace }) },
-      };
+      const allowed = { ...this.allowedBetween(judged), ...(facts.contact?.grant && { granted: listedWorkspace }) };
+      return { message: accepted!, changed: true, capped: this.cappedAfter(exchangeId, before), allowed };
     });
 
     return this.afterDecision(decided, { fromTitle: req.fromTitle ?? null, fromAgentName: req.fromAgentName });
+  }
+
+  /**
+   * The sender for one of the engine's own modules, handed out once, when the engine is composed (src/main.ts). No
+   * request can ask for one: send() refuses any sender but the user and an agent session, and nothing that serves
+   * a tool call or a relay holds what this returns. A second ask for the same module throws.
+   */
+  engineSender(component: EngineSenderName): EngineSender {
+    if (!(ENGINE_SENDERS as readonly string[]).includes(component)) throw new Error("Not one of the engine's own senders.");
+    if (this.engineSenders.has(component)) throw new Error(`The sender for ${component} was already taken.`);
+    this.engineSenders.add(component);
+    return (notice, now = Date.now()) => this.sendNotice(component, notice, now);
+  }
+
+  /**
+   * A notice from Agent Connector itself to one session. It is journaled, guarded, limited and handed over as any
+   * message is: the recipient's eligibility and place, every guard but the requesting sender's, every limiter (so a
+   * team run's turn is reserved and a pause refuses it), the last look before the handoff, and the integration's
+   * own delivery, which the billing gate wraps. Nothing is asked of the user and nothing is journaled for a notice
+   * that isn't allowed now: the module is told what held it back and decides when to try again. Never retried here.
+   */
+  private async sendNotice(component: EngineSenderName, notice: EngineNotice, now: number): Promise<EngineSendResult> {
+    const from = { kind: "system", component } as const;
+    const scope = `engine/${component}`;
+    const journaled = (m: JournalMessage): EngineSendResult => ({ id: m.id, state: m.state, ...(m.reason ? { reason: m.reason } : {}) });
+    if (typeof notice.key !== "string" || !notice.key || notice.key.length > MAX_KEY_LENGTH) throw new Error("A notice needs a key.");
+    const known = this.journal.byIdempotencyKey(scope, notice.key);
+    if (known) return journaled(known);
+    if (!isEndpoint(notice.to)) return { heldBack: "recipient-visible", reason: "The recipient isn't named as an agent and a session id." };
+    const to = { agent: notice.to.agent, sessionId: notice.to.sessionId };
+    const recipient = await this.eligibility(to);
+    if (recipient && isUnavailable(recipient)) return { heldBack: "unavailable", reason: recipient.reason };
+    const policy = this.currentPolicy();
+    const message = { from, to, text: notice.text, replyTo: null, requireReply: false, replyDelivery: null };
+    /** Its id once it was accepted. */
+    let messageId: string | undefined;
+    const judge = (policy: MessagingPolicy, now: number) => {
+      const facts = { ...this.facts(message, recipient as DispatchFacts["recipient"], { now, policy }), ...(messageId && { messageId }) };
+      const guards = this.guards.filter((g) => !SKIPPED_FOR_ENGINE.has(g.id));
+      return { facts, verdict: runGuards(guards, facts, this.deps) };
+    };
+    // Asked again right before the handoff: a notice starts a turn nobody at the keyboard asked for, so what allowed it
+    // must still hold then. The owner's switch, the recipient's place among the sessions that may take part, every
+    // guard (the recipient's access among them) and the module's own look, each from what stands now.
+    // A look that fails stops it: nothing was handed over yet, and that is certain.
+    let unread: Error | undefined;
+    const beforeLook = async () => {
+      unread = undefined;
+      try {
+        await notice.beforeLook?.();
+      } catch (error) {
+        unread = error as Error;
+      }
+    };
+    const lastLook = (folderNow: FolderNow): string | undefined => {
+      try {
+        if (unread) throw unread;
+        const policy = this.currentPolicy();
+        if (!policy.enabled) return MESSAGING_OFF;
+        const placed = this.placeNow(from, to);
+        if (placed) return placed.verdict.reason;
+        const { verdict } = judge(policy, Date.now());
+        return verdict.kind === "allow" ? notice.lastLook?.({ folderNow }) : verdict.reason;
+      } catch (error) {
+        return `Whether it may still be sent couldn't be checked: ${(error as Error).message}`;
+      }
+    };
+    const decided = this.transaction((): { message: JournalMessage; changed: boolean; allowed?: Allowed } | { heldBack: string; reason: string } => {
+      const earlier = this.journal.byIdempotencyKey(scope, notice.key);
+      if (earlier) return { message: earlier, changed: false };
+      // The owner's switch for agent messaging stops these too: a notice is a delivery nobody at the keyboard started.
+      // The guard of that name asks only about agent senders, so it is asked here.
+      if (!policy.enabled) return { heldBack: "enabled", reason: MESSAGING_OFF };
+      const held = notice.before?.();
+      if (held) return { heldBack: held, reason: "The sender held it back." };
+      const placed = this.placeNow(from, to, { recipient: !recipient?.ok });
+      if (placed) return { heldBack: isUnavailable(placed.verdict) ? "unavailable" : "recipient-visible", reason: placed.verdict.reason };
+      const { facts, verdict } = judge(policy, now);
+      if (verdict.kind !== "allow") return { heldBack: verdict.guard ?? "guard", reason: verdict.reason };
+      const id = newMessageId();
+      let accepted: JournalMessage | undefined;
+      let withdrawn: string | undefined;
+      let refused: LimitRefusal | null;
+      try {
+        refused = this.reserveAll({ messageId: id, from, to, ...this.placeIn(facts), exchangeId: id, policy, now, delivers: true }, () => {
+          accepted = this.journal.insert({
+            id,
+            exchangeId: id,
+            idempotencyKey: notice.key,
+            grantSession: scope,
+            originIntegration: null,
+            from,
+            to,
+            text: notice.text,
+            replyTo: null,
+            resendOf: null,
+            requireReply: false,
+            replyDelivery: null,
+            state: "accepted",
+            createdAt: now,
+          });
+          this.recordParticipants(id, from, to);
+          this.audit.record(from, "send", id, "accepted", null, now);
+          withdrawn = notice.accepted?.(id);
+          if (withdrawn) throw WITHDRAWN;
+        });
+      } catch (error) {
+        if (error !== WITHDRAWN || !withdrawn) throw error;
+        return { heldBack: withdrawn, reason: "The sender held it back." };
+      }
+      if (refused) return { heldBack: "limit", reason: refused.reason };
+      return { message: accepted!, changed: true, allowed: this.allowedBetween(facts) };
+    });
+    if ("heldBack" in decided) return decided;
+    if (decided.changed) {
+      this.emitState(decided.message);
+      messageId = decided.message.id;
+      await this.dispatch(decided.message, { fromTitle: null }, decided.allowed!, { own: { lastLook, ...(notice.beforeLook && { beforeLook }) } });
+    }
+    return journaled(this.journal.get(decided.message.id)!);
   }
 
   private recordParticipants(exchangeId: string, from: Principal, to: Endpoint) {
@@ -743,7 +926,7 @@ export class Messenger extends EventEmitter {
     const current = this.journal.get(d.message.id)!;
     if (current.text === null) {
       this.settleHandoff(current.id, "failed", "refused", { reason: "Content was cleared before dispatch.", from: ["accepted"] });
-    } else await this.dispatch(current, framing, d.at ?? { folder: undefined });
+    } else await this.dispatch(current, framing, d.allowed!);
     return resultOf(this.journal.get(d.message.id)!);
   }
 
@@ -809,7 +992,7 @@ export class Messenger extends EventEmitter {
     gathered: Pick<Gathered, "recipient" | "workspace">,
     path: "pull" | "native" | "waited",
     now: number,
-  ): { ok: true; place: RecipientPlace } | { ok: false; reason: string; detail: string } | { unavailable: Unavailable } {
+  ): { ok: true; facts: DispatchFacts } | { ok: false; reason: string; detail: string } | { unavailable: Unavailable } {
     const recipient = gathered.recipient;
     const m = row.from.kind === "agent-session" && gathered.workspace !== undefined ? { ...row, from: { ...row.from, workspace: gathered.workspace } } : row;
     const placed = this.placeNow(m.from, m.to, { recipient: !recipient?.ok });
@@ -823,7 +1006,7 @@ export class Messenger extends EventEmitter {
       facts,
       this.deps,
     );
-    if (v.kind === "allow") return { ok: true, place: this.placeIn(facts) };
+    if (v.kind === "allow") return { ok: true, facts };
     // A check that threw decides nothing about a waiting reply: it stays waiting and is checked again.
     if (v.failed) return { unavailable: { ok: false, unavailable: true, reason: v.reason, retryAfterMs: 3000 } };
     const detail = v.kind === "deny" ? (v.detail ?? v.reason) : v.reason;
@@ -838,6 +1021,8 @@ export class Messenger extends EventEmitter {
   /** The text as the recipient's runtime would have it natively: the same framing, so it reads the same. */
   private framed(message: JournalMessage, framing: { fromTitle: string | null; fromAgentName?: string }): string {
     const delivery = this.integrations.get(message.to.agent)?.delivery;
+    // The engine's own notice names no sender and offers no reply.
+    if (message.from.kind === "system") return frameNotice({ id: message.id, text: message.text ?? "" });
     const sender = message.from.kind === "agent-session" ? this.integrations.get(message.from.agent) : undefined;
     return frame({
       id: message.id,
@@ -906,7 +1091,7 @@ export class Messenger extends EventEmitter {
     const gathered = await this.gather(m);
     if (isUnavailable(gathered)) return false; // checked again next pass
     const system = { kind: "system", component: "messenger" } as const;
-    let claimed: JournalMessage | undefined;
+    let claimed: { message: JournalMessage; allowed: Allowed } | undefined;
     let heldBack = false;
     const changed = this.transaction(() => {
       const current = this.journal.get(id);
@@ -929,7 +1114,8 @@ export class Messenger extends EventEmitter {
       // held back, or that a run counts, is never sent: gathering may have crossed that time as well.
       const at = Math.max(now, Date.now());
       if (current.reason === HELD_BACK && this.expirePull(current, at)) return true;
-      const refused = this.claimAll({ messageId: id, from: current.from, to: current.to, ...v.place, textUntil: this.textUntil(current), now: at }, () => {
+      const request = { messageId: id, from: current.from, to: current.to, ...this.placeIn(v.facts), textUntil: this.textUntil(current), now: at };
+      const refused = this.claimAll(request, () => {
         this.journal.setState(id, "accepted", { clearReason: true, from: ["retrievable"] }, now);
         this.audit.record(system, "deliver", id, "accepted", `native fallback: ${why}`, now);
       });
@@ -940,12 +1126,12 @@ export class Messenger extends EventEmitter {
         return false;
       }
       heldBack = current.reason === HELD_BACK;
-      claimed = this.journal.get(id);
+      claimed = { message: this.journal.get(id)!, allowed: this.allowedBetween(v.facts) };
       return true;
     });
     if (!changed) return false;
     this.emitState(this.journal.get(id)!);
-    if (claimed) await this.dispatch(claimed, { fromTitle: gathered.title }, { folder: folderOf(gathered), sender: gathered.workspace }, { heldBack });
+    if (claimed) await this.dispatch(claimed.message, { fromTitle: gathered.title }, claimed.allowed, { waited: { heldBack } });
     return true;
   }
 
@@ -1105,16 +1291,20 @@ export class Messenger extends EventEmitter {
   }
 
   /**
-   * Step 6, outside the transaction. Whatever happens is journaled; nothing is retried. `folder` is the recipient's
-   * folder as its source listed it for the decision that accepted the message (undefined: it wasn't listed), `sender`
-   * the sender's, where that decision went by it.
-   * `waited`: it is a reply that waited for get_replies, and whether a limiter held it back meanwhile.
+   * Step 6, outside the transaction. Whatever happens is journaled; nothing is retried. `allowed` is what the decision
+   * that accepted the message allowed it between.
+   * `more.own`: a sender's own part of the last look (an engine notice), given the folder the recipient is in at that
+   * look and asked before the limiters, which may reserve; and what has to be waited for right before it.
+   * `more.waited`: it is a reply that waited for get_replies, and whether a limiter held it back meanwhile.
    */
   private async dispatch(
     message: JournalMessage,
     framing: { fromTitle: string | null; fromAgentName?: string },
-    { folder, sender }: Places,
-    waited?: { heldBack: boolean },
+    allowed: Allowed,
+    {
+      own,
+      waited,
+    }: { own?: { beforeLook?: () => Promise<void>; lastLook: (folderNow: FolderNow) => string | undefined }; waited?: { heldBack: boolean } } = {},
   ) {
     const delivery = this.integrations.get(message.to.agent)?.delivery;
     this.dispatching.add(message.id);
@@ -1124,7 +1314,7 @@ export class Messenger extends EventEmitter {
         return;
       }
       const framed = this.framed(message, framing);
-      // The last look: the limiters decide again by what stands now (a pause, the recipient's project, a run started
+      // The last look: the limiters decide again by what stands now (a pause, both sessions' projects, a run started
       // or replaced there, its limit), so what the owner changed since the transaction allowed this message is not
       // bypassed. It is asked here, and given to the delivery, because a delivery may wait before its handoff (the
       // billing check, a client's own start-up): one that does asks again after its last wait, so nothing is awaited
@@ -1142,14 +1332,16 @@ export class Messenger extends EventEmitter {
           late = true;
           return TEXT_EXPIRED;
         }
-        const place = this.placeAgain(message.to, folder);
+        const { folderNow, ...place } = this.placeAgain(message.from, message.to, allowed);
+        const reason = own?.lastLook(folderNow);
+        if (reason) return reason;
         for (const limiter of this.limiters) {
           const still = limiter.recheck?.({ messageId: message.id, from: message.from, to: message.to, ...place, textUntil, now });
           if (!still || still.ok) continue;
           late = past;
           return still.reason;
         }
-        const refused = beenLooked ? this.refusedNow(message, { folder, sender }, now) : undefined;
+        const refused = beenLooked ? this.refusedNow(message, allowed, now) : undefined;
         if (refused) late = past;
         return refused;
       };
@@ -1157,11 +1349,17 @@ export class Messenger extends EventEmitter {
         late
           ? this.settleHandoff(message.id, "expired", "refused", { reason: TEXT_EXPIRED, clearText: true, from: ["accepted"] })
           : this.settleHandoff(message.id, "failed", "refused", { reason, from: ["accepted"] });
+      const beforeLook = own?.beforeLook;
+      if (beforeLook) await beforeLook();
       const stopped = lastLook();
       if (stopped) return stop(stopped);
       let result: DispatchResult;
       try {
-        result = await delivery.dispatch(message.to.sessionId, { id: message.id, text: framed }, { mayWake: false, lastLook });
+        result = await delivery.dispatch(
+          message.to.sessionId,
+          { id: message.id, text: framed },
+          { mayWake: false, ...(beforeLook && { beforeLook }), lastLook },
+        );
       } catch (error) {
         result = { state: "uncertain" as const, reason: `Delivery failed partway: ${(error as Error).message}` };
       }
@@ -1177,7 +1375,7 @@ export class Messenger extends EventEmitter {
    * Why an accepted message may no longer go, by what stands now, read without waiting: the sender's and the
    * recipient's access, the owner's switch, the exchange, the direction between their projects and the pair's approval.
    */
-  private refusedNow(message: JournalMessage, { folder, sender }: Places, now: number): string | undefined {
+  private refusedNow(message: JournalMessage, allowed: Allowed, now: number): string | undefined {
     const no = (reason: string, detail: string) => {
       this.audit.record({ kind: "system", component: "messenger" }, "deliver", message.id, "denied", detail, now);
       return reason;
@@ -1190,8 +1388,8 @@ export class Messenger extends EventEmitter {
         if (!access.ok) return no(access.reason, `identified-sender: ${access.reason}`);
       }
       if (this.exchanges.get(message.exchangeId)?.state === "stopped") return no("The user stopped this exchange.", "exchange-open");
-      const recipient = { ok: true as const, session: { ...message.to, title: null, workspace: folder ?? null } };
-      const v = this.verdictNow(message, { recipient, workspace: sender }, "waited", now);
+      const recipient = { ok: true as const, session: { ...message.to, title: null, workspace: allowed.to.folder ?? null } };
+      const v = this.verdictNow(message, { recipient, workspace: allowed.granted ?? allowed.from?.folder }, "waited", now);
       if ("unavailable" in v) return no(v.unavailable.reason, v.unavailable.reason);
       return v.ok ? undefined : no(v.reason, v.detail);
     } catch (error) {
@@ -1345,7 +1543,7 @@ export class Messenger extends EventEmitter {
         message: this.journal.get(id)!,
         changed: true,
         capped: refused ? undefined : this.cappedAfter(m.exchangeId, before),
-        at: { folder: folderOf(judged), ...(sender?.ok && { sender: sender.session.workspace }) },
+        allowed: this.allowedBetween(judged),
       };
     });
     if ("forNow" in decided && decided.forNow.unavailable) this.emitState(this.journal.get(id)!);

@@ -123,8 +123,15 @@ export interface Delivery {
   nativeBlocked?: string;
   /** The longest message this client takes; checked before anything is journaled. */
   maxChars?: number;
-  /** Whether the session can take a message now, and whether that would need waking it. */
-  availability(sessionId: string, request?: { from: Principal; text?: unknown }): { ok: true; needsWake: boolean } | { ok: false; reason: string };
+  /**
+   * Whether the session can take a message now, and whether that would need waking it. `message`: the one asked about,
+   * by its journal id, once it has one. A delivery that has already taken the session for that message (it is checking
+   * usage for it, say) doesn't count that against it.
+   */
+  availability(
+    sessionId: string,
+    request?: { from: Principal; text?: unknown; message?: string },
+  ): { ok: true; needsWake: boolean } | { ok: false; reason: string };
   /** True when an active session can take a direct reply through the journal after this turn. */
   deferReply?(sessionId: string): boolean;
   /**
@@ -137,11 +144,14 @@ export interface Delivery {
    * handoff, and refuses with the reason given. One that hands over without waiting has nothing to ask again.
    * `looked`: said by the billing check when it also waited for a look at the session's folder (beforeHandoff). From
    * then on the last look asks who may write to whom again too.
+   *
+   * `beforeLook`, where it is given, reads what that check goes by and can only be waited for (whether the session is
+   * in a turn, by its client's own word). So it is the last of the waits: awaited right before each `lastLook`.
    */
   dispatch(
     sessionId: string,
     message: { id: string; text: string },
-    opts: { mayWake: false; billingId?: string; lastLook?: (looked?: boolean) => string | undefined },
+    opts: { mayWake: false; billingId?: string; beforeLook?: () => Promise<void>; lastLook?: (looked?: boolean) => string | undefined },
   ): Promise<DispatchResult>;
   /** Evidence from the recipient's runtime that the message reached its conversation (never text matching). */
   observe(sessionId: string, message: { id: string; receipt?: string; sentAt: number }): Observation;
@@ -152,9 +162,10 @@ export interface Delivery {
   /**
    * Whether the session is in the middle of a turn now, from its runtime's own state; "unknown" when that can't be
    * told. A delivery that implements it lets its agent ask for pull replies (docs/pull-replies-design.md): a reply
-   * then waits for get_replies while the turn runs, and goes natively once the turn is over.
+   * then waits for get_replies while the turn runs, and goes natively once the turn is over. `message`: as for
+   * `availability`, a message this delivery is itself handing over now, which is no turn yet.
    */
-  turnActive?(sessionId: string): boolean | "unknown" | Promise<boolean | "unknown">;
+  turnActive?(sessionId: string, message?: string): boolean | "unknown" | Promise<boolean | "unknown">;
 }
 
 /**
@@ -176,8 +187,8 @@ export interface StopStatus {
   note?: string;
 }
 
-/** What the ledger holds of a session's log: where it is, and the time of its last line. */
-export type SessionLog = (sessionId: string) => { file: string | null; at: number | null } | undefined;
+/** What the ledger holds of a session's log: the time of its last line. */
+export type SessionLog = (sessionId: string) => { at: number | null } | undefined;
 
 export interface AgentIntegration {
   billing?: BillingCapability;
@@ -202,14 +213,19 @@ export interface AgentIntegration {
    * What the session's runtime shows now, for a turn whose log never marked its end (src/turn-records.ts). "gone"
    * only when its process or thread is known to be no longer there: a turn is marked interrupted on that alone.
    * `turnAt`: when that turn began. What a client left behind of a process counts only for a turn that began in it.
+   * `readAt`: when this engine run read that turn's start, by performance.now(), if it did. The computer's clock can be
+   * set in between, and this one can't.
    * An integration without it has no turn closed on evidence. Every agent whose log the engine reads has it
    * (test/turn-records.test.ts holds that). The others need none: no turn marks of theirs are read, so they have no
    * turn records to close.
    */
-  turnEvidence?(sessionId: string, turnAt: number): TurnEvidence | Promise<TurnEvidence>;
+  turnEvidence?(sessionId: string, turnAt: number, readAt?: number): TurnEvidence | Promise<TurnEvidence>;
   /** The tools this integration may use, by name. Default-deny: omitted or empty enables none. */
   tools?: readonly string[];
 }
+
+/** What was handed over to a session, and by which route. `written`: when the owner sent the reply. */
+export type HandedOver = { route: "message"; id: string } | { route: "reply"; id: string; written: number };
 
 /** The authenticated user's raw replies. A check-in also counts as live presence; a wakeable queue doesn't. */
 export interface WorkbenchReplies {
@@ -271,6 +287,12 @@ export class Integrations {
    */
   beforeHandoff?: (agent: string, sessionId: string) => Promise<unknown> | undefined;
 
+  /**
+   * Told of everything that was handed over to a session, or may have been, right after it was: a message of the
+   * journal, and a reply the owner wrote in the app, which has no other record. Set by the engine's wiring for Team.
+   */
+  handedOver?: (agent: string, sessionId: string, what: HandedOver) => void;
+
   private readonly billing?: Billing;
   constructor(options: { ownerOf?: OwnerLookup; billing?: Billing } = {}) {
     this.billing = options.billing;
@@ -280,7 +302,14 @@ export class Integrations {
   register(integration: AgentIntegration): this {
     if (!validIntegrationId(integration.id)) throw new Error("Invalid integration id.");
     if (this.byId.has(integration.id)) throw new Error(`Integration ${integration.id} is registered twice.`);
-    this.byId.set(integration.id, this.billing?.guard(integration, (session) => this.beforeHandoff?.(integration.id, session)) ?? integration);
+    this.byId.set(
+      integration.id,
+      this.billing?.guard(
+        integration,
+        (session) => this.beforeHandoff?.(integration.id, session),
+        (session, what) => this.handedOver?.(integration.id, session, what),
+      ) ?? integration,
+    );
     return this;
   }
 

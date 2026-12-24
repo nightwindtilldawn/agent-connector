@@ -662,6 +662,14 @@ test("what a handoff waits for comes once, after the billing check and before th
     said.length = 0;
     assert.deepEqual(await registry.get(id)!.replies!.send("s", "x"), { id: "sent" });
     assert.deepEqual(said, [...billing, `wait ${id}:s`, "handed over"], `${id}: the owner's own message`);
+    // What the last look goes by, and has to be waited for, is the last of the waits.
+    said.length = 0;
+    const beforeLook = async () => {
+      await setImmediate();
+      said.push("read");
+    };
+    await registry.get(id)!.delivery!.dispatch("s", { id: "m", text: "x" }, { mayWake: false, beforeLook, lastLook: () => void said.push("last look") });
+    assert.deepEqual(said, [...billing, `wait ${id}:s`, "read", "last look", "handed over"], id);
     // A pause while it waits.
     waits = async () => {
       await setImmediate();

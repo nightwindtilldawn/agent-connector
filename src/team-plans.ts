@@ -354,6 +354,12 @@ export const PLAN_CARD_NOT_KNOWN =
  */
 export interface PlanReviewReadings {
   /**
+   * The project a folder is in now (Projects.onlyProject): null when it is in none, undefined when that can't be told.
+   * A call from such a folder could be taken for one from no project, or from the project around it, so the card says
+   * neither. It is the one reading of that folder: the other answers here go by it too.
+   */
+  placed(folder: string | null): string | null | undefined;
+  /**
    * What is known of the identity each session's next call would be decided at: the connections it holds now, each
    * with when it was last checked, and the latest call the ledger holds of it, if any within the records' retention.
    */
@@ -417,7 +423,7 @@ export interface PlanWorkstreams {
   ownerWithin(at: number): {
     create(project: string, name: string): string;
     place(workstream: string, tasks: Array<{ project: string; id: string; createdAt: number; expectedTaskRevision: number }>): void;
-    finish(): () => void;
+    finish(): void;
   };
 }
 
@@ -429,12 +435,6 @@ export interface TeamPlansDeps {
   /** The owner's workstream paths. Without them no plan can be approved. */
   workstreams?: PlanWorkstreams;
   settings: (project: string) => ProjectWorkSettings;
-  /**
-   * The project a folder is in now (Projects.onlyProject), for the card: null when it is in none, undefined when that
-   * can't be told. A call from such a folder could be taken for one from no project, or from the project around it, so
-   * the card says neither.
-   */
-  projectNow: (workspace: string | null) => string | null | undefined;
   /** Whether the session's access to Agent Connector holds now. */
   access: (principal: AgentSessionPrincipal, integration: string) => boolean;
   /** A session as its integration sees it now, for the card. Without it every named session reads as "couldn't be told". */
@@ -461,6 +461,11 @@ export interface TeamPlansDeps {
    * undoes the decision.
    */
   decided?: (decision: { run: string; plan: string; state: "approved" | "declined"; at: number }) => void;
+  /**
+   * Told inside the transaction in which the owner showed agents a workstream that was hidden: a run led for it alone
+   * can be asked for a plan again, though nothing about the run changed.
+   */
+  shown?: (shown: { workstream: string; at: number }) => void;
   /** Called after a committed change the owner's pages show. */
   onChange?: () => void;
   clock?: () => number;
@@ -611,32 +616,32 @@ export class TeamPlans {
   }
 
   /**
-   * Records, at the approval, each text the owner approved as the agent proposed it, compared with the same field of
-   * the same task or workstream alone. What the agent proposed is the approved revision, or, when the owner wrote
-   * that one, the leader's last before it. A task is the same by its key; one whose key the owner changed is the one
-   * that stood in its place.
+   * Records, at the approval, which of the approved text is an agent's: what any revision a leader proposed for this
+   * run holds, word for word, in the same kind of field (a title, an objective, a criterion, a workstream's name, its
+   * purpose), whichever task it stood in. So no edit of the owner's, however many, takes the mark off words they left
+   * alone. Words of the owner's own that a leader also wrote there count as the agent's: that is the safe side.
    */
   private recordAgentText(plan: PlanRow, ids: Record<string, string>, workstream: string) {
-    const from = this.one<PlanRow>(
-      "SELECT * FROM team_plans WHERE run = ? AND revision <= ? AND author = 'session' ORDER BY revision DESC LIMIT 1",
-      plan.run,
-      Number(plan.revision),
-    ) as PlanRow;
-    const [approved, proposed] = [plan, from].map((r) => JSON.parse(r.proposal) as PlanProposal);
-    const record = (item: string, field: string, text: string, agents: readonly string[]) => {
-      if (text && agents.includes(text)) this.run("INSERT OR IGNORE INTO team_plan_texts(item, field, text) VALUES (?, ?, ?)", item, field, text);
-    };
-    const kept = new Set(approved.tasks.map((t) => t.key));
-    for (const [i, t] of approved.tasks.entries()) {
-      const was = proposed.tasks.find((p) => p.key === t.key) ?? proposed.tasks.find((p, n) => n === i && !kept.has(p.key));
-      if (!was) continue;
-      record(ids[t.key], "title", t.title, [was.title]);
-      record(ids[t.key], "objective", t.objective, [was.objective]);
-      for (const c of t.acceptance) record(ids[t.key], "acceptance", c, was.acceptance);
-    }
-    if (!("create" in approved.workstream && "create" in proposed.workstream)) return;
-    record(workstream, "name", approved.workstream.create.name, [proposed.workstream.create.name]);
-    record(workstream, "purpose", approved.workstream.create.purpose, [proposed.workstream.create.purpose]);
+    const texts = (p: PlanProposal) => [
+      ...p.tasks.flatMap((t) => [
+        { item: ids[t.key], field: "title", text: t.title },
+        { item: ids[t.key], field: "objective", text: t.objective },
+        ...t.acceptance.map((text) => ({ item: ids[t.key], field: "acceptance", text })),
+      ]),
+      ...("create" in p.workstream
+        ? [
+            { item: workstream, field: "name", text: p.workstream.create.name },
+            { item: workstream, field: "purpose", text: p.workstream.create.purpose },
+          ]
+        : []),
+    ];
+    const read = (r: { proposal: string }) => texts(JSON.parse(r.proposal) as PlanProposal);
+    const kind = (t: { field: string; text: string }) => JSON.stringify([t.field, t.text]);
+    const agents = new Set(
+      this.all<{ proposal: string }>("SELECT proposal FROM team_plans WHERE run = ? AND author = 'session'", plan.run).flatMap(read).map(kind),
+    );
+    for (const t of read(plan))
+      if (t.text && agents.has(kind(t))) this.run("INSERT OR IGNORE INTO team_plan_texts(item, field, text) VALUES (?, ?, ?)", t.item, t.field, t.text);
   }
 
   // ---- the owner's decisions ----
@@ -682,8 +687,7 @@ export class TeamPlans {
    */
   approve(plan: unknown, revision: unknown): TeamPlan {
     const at = this.clock();
-    let announce: (() => void) | undefined;
-    const approved = this.tx(() => {
+    return this.tx(() => {
       const row = this.waiting(plan, revision);
       const run = this.openRun(row.run);
       // A leader's revision is approved only while the designation it was proposed under leads the run. Storage made
@@ -743,13 +747,11 @@ export class TeamPlans {
       );
       this.recordAgentText(row, ids, workstream);
       this.deps.runs.recordOwnerAct(row.run, "plan-approve", { plan: row.id, revision: Number(row.revision), workstream, tasks: created.length }, at);
-      announce = org.finish();
+      org.finish();
       this.deps.decided?.({ run: row.run, plan: row.id, state: "approved", at });
       this.changed = true;
       return this.must(row.id);
     });
-    announce?.();
-    return approved;
   }
 
   /** The owner writes what agents may read of a workstream to plan: its one-line purpose, and whether it is hidden from them. */
@@ -766,6 +768,7 @@ export class TeamPlans {
       if (next.purpose !== (w.purpose ?? "") || next.hidden !== !!w.hidden) {
         this.note(w.id, next.purpose, next.hidden, at);
         this.changed = true;
+        if (w.hidden && !next.hidden) this.deps.shown?.({ workstream: w.id, at });
       }
       return { id: w.id, name: w.name, purpose: next.purpose, hiddenFromAgents: next.hidden };
     });
@@ -921,7 +924,7 @@ export class TeamPlans {
       const listing: SessionListing = read === undefined ? { unavailable: true } : read;
       const listed = listing === null ? "no" : "unavailable" in listing ? "unknown" : "yes";
       const workspace = listing && "workspace" in listing ? listing.workspace : null;
-      const placed = this.deps.projectNow(workspace);
+      const placed = review.placed(workspace);
       const inProject = listed === "yes" && placed !== undefined ? placed === run.project : null;
       const unplaced = listed === "unknown" || placed === undefined;
       const accessRevoked = !this.deps.access(principal, principal.agent);

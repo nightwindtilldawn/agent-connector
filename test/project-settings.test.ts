@@ -8,7 +8,8 @@ import { openDb } from "../src/db.ts";
 import { AgentAccess } from "../src/messaging/access.ts";
 import { WorkClaims } from "../src/working-claims.ts";
 import { WorkingState } from "../src/working-state.ts";
-import { modeEffects, offersEffect } from "../web/src/project-settings.ts";
+import { modeEffects, offersEffect, openRunOf, teamEffects } from "../web/src/project-settings.ts";
+import type { TeamRunsAnswer } from "../web/src/team-contract.ts";
 import { workspace } from "../web/src/workspace.ts";
 
 const P = "C:\\synthetic\\alpha";
@@ -42,6 +43,24 @@ test("turning agents Off names everything that ends in that project, and that ro
     "Turning agents on again doesn’t bring roles back.",
   ]);
   assert.deepEqual(modeEffects(board("ask", [task("idle")]), P, "off"), ["No claim, request, offer or role is open here now, so nothing ends."]);
+});
+
+test("turning agents or Team off names the team run it ends, and never says that nothing ends while one is open or can't be read", () => {
+  const idle = board("ask", [task("idle")]);
+  const ends = "The team run “Make signing in simpler.” ends, and can't be started again. Its tasks stay as they are.";
+  assert.deepEqual(modeEffects(idle, P, "off", { goal: "Make signing\n in simpler." }), [ends]);
+  assert.deepEqual(modeEffects(idle, P, "off", "unread"), ["A team run that is open here ends, and can't be started again. Its tasks stay as they are."]);
+  assert.deepEqual(modeEffects(idle, P, "off", null), ["No claim, request, offer or role is open here now, so nothing ends."]);
+  // Only Off ends a run.
+  assert.ok(![...modeEffects(idle, P, "allow", { goal: "Any." }), ...teamEffects("ask", "ask")].some((l) => /team run “/.test(l)));
+  assert.equal(teamEffects("off", "ask", { goal: "Make signing in simpler." })[0], ends);
+  assert.equal(teamEffects("off", "ask", null)[0], "No team run is open here, so none ends.");
+  // A goal can be long: enough of it to know the run by.
+  assert.ok(modeEffects(idle, P, "off", { goal: "x".repeat(500) })[0].length < 180);
+  // Which run that is comes from the engine's own answer: the one that hasn't ended.
+  const run = (goal: string, state: string) => ({ goal, state }) as unknown as TeamRunsAnswer["runs"][number];
+  assert.equal(openRunOf({ runs: [run("Second.", "ended"), run("First.", "ended")] }), null);
+  assert.deepEqual(openRunOf({ runs: [run("Third.", "paused"), run("Second.", "ended")] }), { goal: "Third." });
 });
 
 test("a request whose task moved since is the project's it was made in: Off says so in both projects, and closes it only there", () => {

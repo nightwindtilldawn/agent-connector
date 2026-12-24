@@ -588,8 +588,7 @@ export class WorkReviews {
     // Its own review of this proposal, asked for again: the one it has, unchanged.
     if (active?.session === me.session && active.integration === me.integration)
       return { ok: true, review: active.id, proposal: p.id, task: task.id, revision: p.revision, lapsesAt: iso(active.lapses_at), existing: true };
-    if (active) throw underReview();
-    if (!this.room(p.id, caller.principal.trust, settings)) throw reviewLimit();
+    this.requireFree(p.id, me, [caller.principal.trust], settings);
     const id = randomUUID();
     const lapsesAt = at + settings.limits.reviewLapsesAfterMs;
     this.db
@@ -730,6 +729,16 @@ export class WorkReviews {
     const counting = this.counts(trust, settings);
     const held = this.standing(proposal).filter((v) => this.counts(v.trust, settings) === counting).length;
     return held < settings.limits.verdictsPerClass;
+  }
+
+  /**
+   * Refuses while another session has the proposal in review, or once no verdict of a session identified at any of
+   * these levels would have room on it.
+   */
+  requireFree(proposal: string, reviewer: Reviewer, trust: readonly TrustLevel[], settings: ProjectWorkSettings) {
+    const active = this.activeOn(proposal);
+    if (active && (active.session !== reviewer.session || active.integration !== reviewer.integration)) throw underReview();
+    if (!trust.some((t) => this.room(proposal, t, settings))) throw reviewLimit();
   }
 
   private requireSeparate(reviewer: Reviewer, task: string, required: ReviewSeparation) {

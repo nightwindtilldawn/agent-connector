@@ -1,0 +1,1107 @@
+// A worker that says it is blocked waits for somebody else (docs/adr/0007-team-coordination-loop.md, "A blocked worker
+// waits for somebody else"; src/team-blockers.ts), on the engine as it is composed: nobody asks it for anything until
+// somebody acted, its leader is told of a blocker once, and what an answer didn't settle is the owner's. Then
+// generated runs, in which blocked reports and answers that change nothing use a small number of turns.
+import assert from "node:assert/strict";
+import { mock, test } from "node:test";
+import { WorkspaceSnapshots } from "../src/workspace-snapshots.ts";
+import { engine, LEAD, OTHER, REVIEWER, REVIEWER2, type Setup, task, TEAM_LEADER, type Turn, WORKER, WORKER2 } from "./team-engine.ts";
+
+// Nobody writes a file here, so git isn't asked about the empty folder (see test/team-owes-histories.test.ts).
+mock.method(WorkspaceSnapshots.prototype, "snapshot", async () => "4b825dc642cb6eb9a060e54bf8d69288fbee4904");
+for (const reads of ["changed", "paths", "diff"] as const) mock.method(WorkspaceSnapshots.prototype, reads, async () => []);
+for (const writes of ["keep", "tidy"] as const) mock.method(WorkspaceSnapshots.prototype, writes, () => {});
+
+async function within(run: (s: Setup) => Promise<void>, opts: Parameters<typeof engine>[0] = {}) {
+  const s = await engine(opts);
+  try {
+    await run(s);
+  } finally {
+    await s.close();
+  }
+}
+const KEY = "Waiting for a key only the owner has.";
+const turnsOf = (ran: string[], session: string) => ran.filter((r) => r === session).length;
+const listed = (s: Setup, run: string) => s.workClaims.runTasks(run).map((t) => [t.key, t.listed?.reason ?? null, t.listed?.last ?? null]);
+const blocked = (s: Setup, claim: string, blocker = KEY, more: { blockedOn?: string } = {}, session = WORKER) =>
+  s.call(session, "report_progress", { claim, progress: "blocked", blocker, ...more });
+/** What each wake-up of a session was for, in the order they went. */
+const sent = (s: Setup, session: string) =>
+  s.teamWakes
+    .list()
+    .filter((w) => w.recipient === session && w.messageId)
+    .reverse()
+    .map((w) => w.causes.map((c) => c.reason).sort());
+/** The first task's claim, held by its worker, after its reviewer asked for changes or not. Whatever that raised is over. */
+async function held(s: Setup, sentBack: boolean, plan = [task("one")]) {
+  const { run, ids } = await s.planned(plan);
+  await s.quiet();
+  const claim = await s.accept(ids.one!);
+  if (sentBack) await s.askForChanges(await s.take(await s.complete(ids.one!, claim)));
+  await s.quiet();
+  return { run, ids, claim };
+}
+/** What of the run the worker is asked for now. */
+const asked = (s: Setup, run: string, session = WORKER) =>
+  s.workClaims
+    .owes(run)
+    .filter((o) => o.session === session)
+    .map((o) => o.reason);
+
+test("after a change request, a worker that waits for something only the owner has: its leader answers, nothing changes, and the owner is asked", () =>
+  within(async (s) => {
+    const { run, claim } = await held(s, true);
+    const from = s.teamRuns.run(run)!.turnsUsed;
+    await blocked(s, claim);
+    const ran = await s.play({
+      async [WORKER](session) {
+        await s.read(session);
+        await blocked(s, claim);
+      },
+      async [LEAD](session) {
+        await s.read(session);
+        await s.say(session, WORKER, "Go on without it.");
+      },
+    });
+    // The leader hears of it once and answers; the worker says the same again; then it is the owner's.
+    assert.deepEqual(ran, [LEAD, WORKER]);
+    assert.equal(s.teamRuns.run(run)!.turnsUsed - from, 2);
+    assert.deepEqual(listed(s, run), [["one", "worker-blocked", "answered"]]);
+    assert.deepEqual([asked(s, run), s.causes("task-blocked").length], [[], 1]);
+  }));
+
+for (const sentBack of [false, true])
+  test(`a blocked worker is asked for nothing until somebody acts, and then once more: ${sentBack ? "changes were asked for" : "nothing is proposed yet"}`, async (t) => {
+    const reason = sentBack ? "changes-requested" : "work-open";
+    const plan = [task("one"), task("two", { agent: WORKER2 })];
+    const acts: Record<string, { act: (s: Setup, ids: Record<string, string>) => unknown; on?: boolean; message?: boolean }> = {
+      "its leader answers": { act: (s) => s.say(LEAD, WORKER), message: true },
+      "the owner answers through the app": { act: (s) => s.say("owner", WORKER), message: true },
+      "the owner changes the task": {
+        act: (s, ids) => {
+          const { schema: _s, revision, createdAt: _c, updatedAt: _u, ...input } = s.workingState.task(ids.one!)!;
+          s.workingState.update({ ...input, objective: "Do it without the key." }, revision);
+          s.teamRuns.approveTask(ids.one!, s.workingState.task(ids.one!)!.revision);
+        },
+      },
+      "the task it named is done": {
+        on: true,
+        act: async (s, ids) => {
+          const proposal = await s.complete(ids.two!, await s.accept(ids.two!, WORKER2), WORKER2);
+          s.workClaims.decideProposal(proposal, true);
+        },
+      },
+    };
+    for (const [what, { act, on, message }] of Object.entries(acts))
+      await t.test(what, () =>
+        within(async (s) => {
+          const { run, ids, claim } = await held(s, sentBack, plan);
+          // A task's new revision ends a proposal for the one before: what is left is the work.
+          const owed = what === "the owner changes the task" ? "work-open" : reason;
+          await blocked(s, claim, KEY, on ? { blockedOn: ids.two! } : {});
+          await s.quiet();
+          const before = s.dispatched.length;
+          for (let i = 0; i < 3; i++) await s.timers();
+          assert.deepEqual([asked(s, run), s.dispatched.slice(before).filter((d) => d.to === WORKER)], [[], []], "it waits");
+
+          await act(s, ids);
+          assert.deepEqual(asked(s, run), [owed]);
+          const asks = sent(s, WORKER).length;
+          // It reads its tasks and does nothing: it is told, and asked once more. A message begins the first of those turns itself.
+          const ran = await s.play({});
+          assert.deepEqual(sent(s, WORKER).slice(asks), message ? [[owed]] : [[owed], [owed]]);
+          assert.equal(turnsOf(ran, WORKER), 2);
+          assert.deepEqual(listed(s, run)[0], ["one", "stalled", owed]);
+        }),
+      );
+  });
+
+test("a task that was done already when it was named settles nothing", () =>
+  within(async (s) => {
+    const { run, ids, claim } = await held(s, false, [task("one"), task("two", { agent: WORKER2 })]);
+    s.workClaims.decideProposal(await s.complete(ids.two!, await s.accept(ids.two!, WORKER2), WORKER2), true);
+    await blocked(s, claim, "It doesn't work here.", { blockedOn: ids.two! });
+    assert.deepEqual(asked(s, run), []);
+  }));
+
+test("a proposal the owner declines leaves the worker its claim to finish, whatever it had said of being blocked", () =>
+  within(async (s) => {
+    const { run, ids, claim } = await held(s, false);
+    const proposal = await s.complete(ids.one!, claim);
+    await blocked(s, claim);
+    s.workClaims.decideProposal(proposal, false);
+    assert.deepEqual(asked(s, run), ["work-open"]);
+  }));
+
+test("the leader hears of each blocker once, however often and however it is said again, and of no third one", () =>
+  within(async (s) => {
+    const { run, claim } = await held(s, false);
+    const told = () => s.causes("task-blocked").map((c) => [c.subject, c.state]);
+    await blocked(s, claim);
+    await blocked(s, claim, " waiting for a KEY, only the owner has!");
+    await s.call(WORKER, "report_progress", { claim, progress: "in_progress" });
+    assert.deepEqual(asked(s, run), ["work-open"], "it says it goes on by itself");
+    await blocked(s, claim);
+    assert.deepEqual(told(), [[`${claim}:1`, "waiting"]]);
+    await s.tick();
+    assert.deepEqual(sent(s, LEAD).at(-1), ["task-blocked"]);
+    await s.read(LEAD);
+    // Another blocker is news. The one before it isn't what the worker waits for any more.
+    await blocked(s, claim, "The test server is down.");
+    assert.deepEqual(told(), [
+      [`${claim}:1`, "seen"],
+      [`${claim}:5`, "waiting"],
+    ]);
+    await s.quiet();
+    // A third one is the owner's, and so is whatever comes after it.
+    await blocked(s, claim, "The disk is full.");
+    assert.deepEqual([told().length, listed(s, run)], [2, [["one", "worker-blocked", "answered"]]]);
+    await blocked(s, claim);
+    await s.say(LEAD, WORKER);
+    assert.deepEqual([told().length, asked(s, run), listed(s, run)], [2, [], [["one", "worker-blocked", "answered"]]]);
+    // The owner's word counts: the worker is asked again. And a task that was changed begins anew.
+    await s.say("owner", WORKER);
+    assert.deepEqual([asked(s, run), listed(s, run)], [["work-open"], [["one", null, null]]]);
+  }));
+
+test("a blocker told to nobody before the worker named another is told when it comes back", () =>
+  within(async (s) => {
+    const { claim } = await held(s, false);
+    await blocked(s, claim);
+    await blocked(s, claim, "The test server is down.");
+    await s.tick();
+    assert.deepEqual(
+      s.causes("task-blocked").map((c) => [c.subject, c.state]),
+      [
+        [`${claim}:1`, "dropped"],
+        [`${claim}:2`, "sent"],
+      ],
+    );
+    await s.read(LEAD);
+    await blocked(s, claim);
+    await s.tick();
+    assert.deepEqual(
+      s.causes("task-blocked").map((c) => [c.subject, c.state]),
+      [
+        [`${claim}:1`, "sent"],
+        [`${claim}:2`, "seen"],
+      ],
+    );
+  }));
+
+test("a blocker the leader leaves unanswered is the owner's to see once its turn is over, unless the task it waits for is still on its way", () =>
+  within(async (s) => {
+    const plan = [task("one"), task("two", { agent: WORKER2 })];
+    const { run, ids, claim } = await held(s, false, plan);
+    await blocked(s, claim, "It needs what two makes.", { blockedOn: ids.two! });
+    let other = "";
+    await s.turn(WORKER2, async (session) => {
+      other = await s.accept(ids.two!, session);
+    });
+    const ran = await s.play({ [WORKER2]: (session) => s.call(session, "report_progress", { claim: other, note: "Half of it." }) }, 4).catch((error) => error);
+    assert.match(String(ran), /more than 4 turns/, "the other one goes on for as long as its worker does");
+    assert.deepEqual([sent(s, LEAD).at(-1), listed(s, run)[0]], [["task-blocked"], ["one", null, null]]);
+    // The other one waits as well: for this one, so neither is on its way, and the owner is shown both at once. Or for
+    // something else, which is its own to be shown for.
+    await blocked(s, other, "It needs what one makes.", { blockedOn: ids.one! }, WORKER2);
+    const both = [
+      ["one", "worker-blocked", "circular"],
+      ["two", "worker-blocked", "circular"],
+    ];
+    assert.deepEqual(listed(s, run), both);
+    assert.equal(turnsOf(await s.play({}), LEAD), 0, "its leader isn't woken for either");
+    assert.deepEqual(listed(s, run), both);
+    await blocked(s, other, KEY, {}, WORKER2);
+    await s.play({});
+    assert.deepEqual(listed(s, run), [
+      ["one", null, null],
+      ["two", "worker-blocked", "unanswered"],
+    ]);
+  }));
+
+test("a leader blocked on a task of its own is told nothing it said itself: that is the owner's at once, and so is a blocker in a run nobody leads", () =>
+  within(async (s) => {
+    const { run, ids } = await s.planned([task("one", { agent: LEAD }), task("two")]);
+    await s.quiet();
+    await blocked(s, await s.accept(ids.one!, LEAD), KEY, {}, LEAD);
+    assert.deepEqual([listed(s, run)[0], s.causes("task-blocked")], [["one", "worker-blocked", "no-leader"], []]);
+    s.workClaims.removeDesignation(s.leader);
+    const claim = await s.accept(ids.two!);
+    await blocked(s, claim);
+    await s.play({});
+    assert.deepEqual(listed(s, run)[1], ["two", "worker-blocked", "no-leader"]);
+    // Whoever leads it next is told.
+    const { designation } = await s.workClaims.designate(s.project, REVIEWER, TEAM_LEADER);
+    s.teamRuns.setLeader(run, designation);
+    await s.play({}, 4);
+    assert.equal(
+      sent(s, REVIEWER).some((reasons) => reasons.includes("task-blocked")),
+      true,
+    );
+  }));
+
+/** The leader's causes for blockers, in the order they were first raised: the note that named each, and what became of it. */
+const told = (s: Setup) => s.causes("task-blocked").map((c) => [Number(c.subject.split(":")[1]), c.state]);
+/** Another session leads the run from now on. */
+async function leads(s: Setup, run: string, session: string) {
+  s.leader = (await s.workClaims.designate(s.project, session, TEAM_LEADER)).designation;
+  s.teamRuns.setLeader(run, s.leader);
+}
+/** The owner edits a task and, unless told otherwise, approves it as it then stands. */
+function revise(s: Setup, id: string, objective: string, approve = true) {
+  const { schema: _s, revision, createdAt: _c, updatedAt: _u, ...input } = s.workingState.task(id)!;
+  s.workingState.update({ ...input, objective }, revision);
+  if (approve) s.teamRuns.approveTask(id, s.workingState.task(id)!.revision);
+}
+const [A, B, C, D, E] = ["No key.", "The test server is down.", "The disk is full.", "No access.", "It can't be reached."] as const;
+
+test("a leader that read another blocker of the task hasn't been told of this one: it is, when it comes back", () =>
+  within(async (s) => {
+    const { run, claim } = await held(s, false);
+    await blocked(s, claim, A);
+    await blocked(s, claim, B);
+    await s.turn(LEAD, s.read);
+    assert.deepEqual(told(s), [
+      [1, "waiting"],
+      [2, "seen"],
+    ]);
+    await blocked(s, claim, A);
+    const from = s.dispatched.length;
+    await s.tick();
+    assert.deepEqual([s.dispatched.slice(from).map((d) => d.to), told(s)[0]], [[LEAD], [1, "sent"]]);
+    await s.play({});
+    assert.deepEqual(listed(s, run), [["one", "worker-blocked", "unanswered"]]);
+  }));
+
+test("a wake-up that went for one blocker and was answered by a read of another told the leader nothing of the first, which it hears of once more", () =>
+  within(async (s) => {
+    const { run, claim } = await held(s, false);
+    const leads = () => sent(s, LEAD).filter((reasons) => reasons.includes("task-blocked")).length;
+    for (let i = 1; i <= 3; i++) {
+      await blocked(s, claim, A);
+      await s.tick();
+      // Meanwhile the worker names another, and that is what the leader reads.
+      await blocked(s, claim, B);
+      await s.turn(LEAD, s.read);
+      await s.timers();
+      assert.equal(leads(), Math.min(i, 2), "however often this happens");
+    }
+    await blocked(s, claim, A);
+    await s.play({});
+    assert.deepEqual([leads(), listed(s, run)], [2, [["one", "worker-blocked", "unanswered"]]]);
+  }));
+
+test("what became the owner's stays the owner's, whoever leads the run", () =>
+  within(async (s) => {
+    const { run, claim } = await held(s, false);
+    await blocked(s, claim, A);
+    await s.quiet();
+    await s.say(LEAD, WORKER);
+    assert.deepEqual(asked(s, run), ["work-open"]);
+    await blocked(s, claim, A);
+    const owners = [["one", "worker-blocked", "answered"]];
+    assert.deepEqual(listed(s, run), owners);
+    await leads(s, run, OTHER);
+    await s.play({});
+    assert.deepEqual([listed(s, run), sent(s, OTHER).flat().includes("task-blocked")], [owners, false], "the next leader hears nothing of it");
+    await s.say(OTHER, WORKER);
+    assert.deepEqual([listed(s, run), asked(s, run)], [owners, []], "and its message settles nothing");
+    // Nor does another worker: it is the task at this revision that is the owner's.
+    s.workClaims.revokeClaim(claim);
+    await s.workClaims.offerAgain(s.idsOf(run).one!, s.workClaims.runTasks(run)[0]!.listed!.id);
+    await s.workClaims.teamSettled();
+    await blocked(s, await s.accept(s.idsOf(run).one!), D);
+    assert.deepEqual(listed(s, run), owners);
+    await s.say("owner", WORKER);
+    assert.deepEqual([listed(s, run), asked(s, run)], [[["one", null, null]], ["work-open"]]);
+  }));
+
+test("an answer is one of the session that led the run when it came, whoever leads it later", () =>
+  within(async (s) => {
+    const { run, claim } = await held(s, false);
+    await blocked(s, claim, A);
+    await s.quiet();
+    await s.say(LEAD, WORKER);
+    await leads(s, run, OTHER);
+    assert.deepEqual(asked(s, run), ["work-open"], "it was answered");
+    await blocked(s, claim, A);
+    assert.deepEqual(listed(s, run), [["one", "worker-blocked", "answered"]]);
+    // And one of a session that no longer leads it, or doesn't yet, is none.
+    revise(s, s.idsOf(run).one!, "Do it without the key.");
+    await blocked(s, claim, A);
+    await s.say(LEAD, WORKER);
+    assert.deepEqual(asked(s, run), []);
+    await leads(s, run, LEAD);
+    assert.deepEqual(asked(s, run), []);
+  }));
+
+for (const [what, plan, waits] of [
+  ["depends on it", [task("one"), task("two", { agent: WORKER2, dependencies: ["one"] })], ["two"]],
+  [
+    "depends on it through another",
+    [task("one"), task("two", { agent: WORKER2, dependencies: ["one"] }), task("three", { agent: WORKER2, dependencies: ["two"] })],
+    ["three", "two"],
+  ],
+] as const)
+  test(`a worker that waits for a task that ${what} is the owner's at once, and so is every task between them`, () =>
+    within(async (s) => {
+      const { run, ids, claim } = await held(s, false, [...plan]);
+      await blocked(s, claim, A, { blockedOn: ids[waits[0]]! });
+      const all = plan.map((t) => [t.key, ...(t.key === "one" ? ["worker-blocked", "circular"] : ["waits-in-circle", null])]);
+      assert.deepEqual(listed(s, run), all);
+      assert.deepEqual(await s.play({}), [], "nobody is woken for it");
+      await leads(s, run, OTHER);
+      await s.play({});
+      assert.deepEqual([listed(s, run), sent(s, OTHER).flat().includes("task-blocked")], [all, false], "whoever leads the run");
+      for (const t of s.workClaims.runTasks(run)) assert.equal(t.can.includes("edit-task"), true, "the owner can take the dependency away");
+      // Once the worker waits for something else, the other tasks only wait for it.
+      await blocked(s, claim, B);
+      assert.deepEqual(
+        listed(s, run),
+        plan.map((t) => [t.key, null, null]),
+      );
+      await s.tick();
+      assert.deepEqual(sent(s, OTHER).at(-1), ["task-blocked"]);
+    }));
+
+test("tasks whose workers wait for each other are the owner's from the report that closed the circle, and the leader's again once it is broken", () =>
+  within(async (s) => {
+    const { run, ids, claim } = await held(s, false, [task("one"), task("two", { agent: WORKER2 }), task("three", { agent: REVIEWER2 })]);
+    const [two, three] = [await s.accept(ids.two!, WORKER2), await s.accept(ids.three!, REVIEWER2)];
+    await blocked(s, claim, A, { blockedOn: ids.two! });
+    await blocked(s, two, B, { blockedOn: ids.three! }, WORKER2);
+    await s.quiet();
+    assert.deepEqual(listed(s, run), [
+      ["one", null, null],
+      ["two", null, null],
+      ["three", null, null],
+    ]);
+    await blocked(s, three, C, { blockedOn: ids.one! }, REVIEWER2);
+    const all = ["one", "two", "three"].map((key) => [key, "worker-blocked", "circular"]);
+    assert.deepEqual(listed(s, run), all);
+    await s.play({});
+    assert.deepEqual([listed(s, run), told(s).length], [all, 2], "the leader isn't told of the third");
+    await s.call(REVIEWER2, "report_progress", { claim: three, progress: "in_progress" });
+    assert.deepEqual(
+      listed(s, run).map((t) => t[1]),
+      [null, null, null],
+    );
+  }));
+
+test("blockers the leader never heard of use up nothing: it is told of the last, and of one more", () =>
+  within(async (s) => {
+    const { run, claim } = await held(s, false);
+    for (const blocker of [A, B, C]) await blocked(s, claim, blocker);
+    assert.deepEqual(listed(s, run), [["one", null, null]]);
+    await s.quiet();
+    assert.deepEqual(told(s), [
+      [1, "dropped"],
+      [2, "dropped"],
+      [3, "seen"],
+    ]);
+    await blocked(s, claim, D);
+    assert.deepEqual([listed(s, run), told(s).at(-1)], [[["one", null, null]], [4, "waiting"]]);
+    await s.quiet();
+    await blocked(s, claim, E);
+    assert.deepEqual([listed(s, run), told(s).length], [[["one", "worker-blocked", "answered"]], 4]);
+  }));
+
+test("another approved revision begins anew, also where nothing was open when it came", () =>
+  within(async (s) => {
+    const { run, ids, claim } = await held(s, false);
+    for (const blocker of [A, B, C]) {
+      await blocked(s, claim, blocker);
+      await s.quiet();
+    }
+    assert.deepEqual(listed(s, run), [["one", "worker-blocked", "answered"]]);
+    await s.call(WORKER, "report_progress", { claim, progress: "in_progress" });
+    revise(s, ids.one!, "Do it another way.");
+    await blocked(s, claim, D);
+    assert.deepEqual([listed(s, run), told(s).at(-1)![1]], [[["one", null, null]], "waiting"]);
+    // Reported while an edit waits for approval, it is a blocker of that revision: told once the owner approves it.
+    revise(s, ids.one!, "Do it a third way.", false);
+    await blocked(s, claim, A);
+    const before = told(s).length;
+    assert.deepEqual(listed(s, run)[0]![1], "task-edited");
+    s.teamRuns.approveTask(ids.one!, s.workingState.task(ids.one!)!.revision);
+    assert.deepEqual([listed(s, run), told(s).length], [[["one", null, null]], before + 1]);
+  }));
+
+test("the owner's answer ends what made the task's blockers the owner's: the leader is told of a new one, and not of what the owner answered", () =>
+  within(async (s) => {
+    const { run, claim } = await held(s, false);
+    for (const blocker of [A, B, C]) {
+      await blocked(s, claim, blocker);
+      await s.quiet();
+    }
+    await s.say("owner", WORKER);
+    await blocked(s, claim, D);
+    assert.deepEqual([listed(s, run), told(s).at(-1)![1]], [[["one", null, null]], "waiting"]);
+    await blocked(s, claim, C);
+    assert.deepEqual([listed(s, run), told(s).length], [[["one", "worker-blocked", "answered"]], 3]);
+  }));
+
+test("a message of the leader's that is held for the owner's approval is no answer yet, and is one once it is approved", () =>
+  within(async (s) => {
+    const { run, claim } = await held(s, false);
+    await blocked(s, claim, A);
+    await s.quiet();
+    await s.call(LEAD, "send_message", { to: WORKER, text: "Go on without it." });
+    const { id: message } = s.messenger.journal.held()[0]!;
+    assert.equal(s.messenger.journal.get(message)!.state, "held");
+    await s.timers();
+    assert.deepEqual(asked(s, run), []);
+    await s.messenger.approve(message);
+    await s.play({}, 4);
+    assert.equal(s.messenger.journal.get(message)!.state, "observed");
+    assert.deepEqual(asked(s, run), ["work-open"]);
+  }));
+
+test("an answer that turns out never to have arrived is none", () =>
+  within(async (s) => {
+    const { run, claim } = await held(s, false);
+    await blocked(s, claim, A);
+    await s.quiet();
+    await s.say(LEAD, WORKER);
+    assert.deepEqual(asked(s, run), ["work-open"]);
+    const { id } = s.messenger.journal.inFlight().find((m) => m.to.sessionId === WORKER.slice("test:".length))!;
+    s.messenger.journal.setState(id, "failed");
+    assert.deepEqual(asked(s, run), []);
+    // Nor did it settle anything: the leader's next answer is the first.
+    await s.say(LEAD, WORKER);
+    assert.deepEqual([asked(s, run), listed(s, run)], [["work-open"], [["one", null, null]]]);
+  }));
+
+/** The last message to the worker, as its client reports it afterwards. */
+const fate = (s: Setup, id: string, state: "failed" | "observed") => {
+  if (s.replied.has(id)) s.replied.set(id, state === "failed" ? "refused" : "started");
+  else s.messenger.journal.setState(id, state);
+  s.workClaims.sweep();
+};
+const lastTo = (s: Setup, session = WORKER) =>
+  (s.db.prepare("SELECT id FROM agent_messages WHERE to_session = ? ORDER BY rowid DESC LIMIT 1").get(session.slice("test:".length)) as { id: string }).id;
+
+for (const [route, send] of [
+  ["the app's reply box", async (s: Setup) => (await s.say("owner", WORKER)).id!],
+  ["messaging", async (s: Setup) => (await s.writes(WORKER)).id!],
+] as const)
+  test(`what the owner sends through ${route} is the owner's answer, and leaves the blocker the owner's if it never arrived`, () =>
+    within(async (s) => {
+      const { run, claim } = await held(s, false);
+      await blocked(s, claim, A);
+      await s.quiet();
+      await s.say(LEAD, WORKER);
+      await blocked(s, claim, A);
+      const owners = [["one", "worker-blocked", "answered"]];
+      assert.deepEqual(listed(s, run), owners);
+      const id = await send(s);
+      assert.deepEqual([asked(s, run), listed(s, run)], [["work-open"], [["one", null, null]]]);
+      fate(s, id, "failed");
+      assert.deepEqual([asked(s, run), listed(s, run)], [[], owners]);
+      await s.say(LEAD, WORKER);
+      assert.deepEqual([asked(s, run), listed(s, run)], [[], owners], "and no message of the leader's is an answer to it");
+      fate(s, await send(s), "observed");
+      assert.deepEqual([asked(s, run), listed(s, run)], [["work-open"], [["one", null, null]]]);
+    }));
+
+test("a blocker is answered while any answer to it stands, whichever of them fails, and in whatever order", () =>
+  within(async (s) => {
+    const { run, claim } = await held(s, false);
+    await blocked(s, claim, A);
+    await s.quiet();
+    const ids: string[] = [];
+    for (let i = 0; i < 2; i++) {
+      await s.say(LEAD, WORKER);
+      ids.push(lastTo(s));
+    }
+    fate(s, ids[1]!, "observed");
+    fate(s, ids[0]!, "failed");
+    assert.deepEqual([asked(s, run), listed(s, run)], [["work-open"], [["one", null, null]]]);
+    await blocked(s, claim, A);
+    assert.deepEqual(listed(s, run), [["one", "worker-blocked", "answered"]], "the one that stands settled nothing");
+    const both = [(await s.say("owner", WORKER)).id!, (await s.writes(WORKER)).id!];
+    fate(s, both[1]!, "failed");
+    assert.deepEqual(asked(s, run), ["work-open"]);
+    fate(s, both[0]!, "failed");
+    assert.deepEqual([asked(s, run), listed(s, run)], [[], [["one", "worker-blocked", "answered"]]], "none stands");
+  }));
+
+test("a wake-up that definitely failed told the leader nothing: it uses up none of what it is told", () =>
+  within(async (s) => {
+    const { run, claim } = await held(s, false);
+    for (const [i, words] of [A, B].entries()) {
+      await blocked(s, claim, words);
+      await s.tick();
+      const wake = s.teamWakes.list().find((w) => w.recipient === LEAD && w.state === "sent" && w.causes.some((c) => c.reason === "task-blocked"));
+      assert.ok(wake, `the wake-up for blocker ${i + 1}`);
+      s.messenger.journal.setState(wake.messageId!, "failed");
+      await s.teamWakes.tick();
+      assert.equal(told(s)[i]![1], "waiting");
+      mock.timers.tick(40 * 60_000);
+    }
+    await blocked(s, claim, C);
+    assert.deepEqual([listed(s, run), told(s).at(-1)![1]], [[["one", null, null]], "waiting"]);
+    // And an answer to what it was never told of settles nothing.
+    await s.say(LEAD, WORKER);
+    await blocked(s, claim, C);
+    assert.deepEqual(listed(s, run), [["one", null, null]]);
+  }));
+
+for (const [how, tell] of [
+  ["a wake-up that arrived, whether or not it read its tasks then", (s: Setup) => s.tick()],
+  ["its own read, before any wake-up went", (s: Setup) => s.read(LEAD)],
+] as const)
+  test(`the leader is told of a blocker by ${how}: what comes back after its answer is the owner's`, () =>
+    within(async (s) => {
+      const { run, claim } = await held(s, false);
+      await blocked(s, claim, A);
+      await tell(s);
+      await s.say(LEAD, WORKER);
+      assert.deepEqual(asked(s, run), ["work-open"]);
+      await blocked(s, claim, A);
+      assert.deepEqual(listed(s, run), [["one", "worker-blocked", "answered"]]);
+    }));
+
+test("a proposal the owner declines is the owner's answer: the leader is told of the next blocker", () =>
+  within(async (s) => {
+    const { run, ids, claim } = await held(s, false);
+    await blocked(s, claim, A);
+    await s.quiet();
+    await s.say(LEAD, WORKER);
+    await blocked(s, claim, A);
+    assert.deepEqual(listed(s, run), [["one", "worker-blocked", "answered"]]);
+    const proposal = await s.complete(ids.one!, claim);
+    await blocked(s, claim, A);
+    s.workClaims.decideProposal(proposal, false);
+    assert.deepEqual([asked(s, run), listed(s, run)], [["work-open"], [["one", null, null]]]);
+    await blocked(s, claim, B);
+    assert.deepEqual([listed(s, run), told(s).at(-1)![1]], [[["one", null, null]], "waiting"]);
+  }));
+
+test("a leader that answers before it was told of a blocker is told of it when it comes back", () =>
+  within(async (s) => {
+    const { run, claim } = await held(s, false);
+    await blocked(s, claim, A);
+    await s.say(LEAD, WORKER);
+    assert.deepEqual(asked(s, run), ["work-open"]);
+    await blocked(s, claim, A);
+    assert.deepEqual([asked(s, run), listed(s, run), told(s)], [[], [["one", null, null]], [[1, "waiting"]]]);
+    await s.quiet();
+    await s.say(LEAD, WORKER);
+    await blocked(s, claim, A);
+    assert.deepEqual(listed(s, run), [["one", "worker-blocked", "answered"]]);
+  }));
+
+test("a blocker that comes back though the task it named is done is something new: its leader is told of it again", () =>
+  within(async (s) => {
+    const { run, ids, claim } = await held(s, false, [task("one"), task("two", { agent: WORKER2 })]);
+    const other = await s.accept(ids.two!, WORKER2);
+    await blocked(s, claim, A, { blockedOn: ids.two! });
+    await s.quiet();
+    s.workClaims.decideProposal(await s.complete(ids.two!, other, WORKER2), true);
+    assert.deepEqual(asked(s, run), ["work-open"]);
+    await blocked(s, claim, A, { blockedOn: ids.two! });
+    assert.deepEqual(
+      told(s).map((c) => c[1]),
+      ["seen", "waiting"],
+    );
+  }));
+
+test("a task whose proposal is under review is on its way, whatever its worker says it waits for", () =>
+  within(async (s) => {
+    const { run, ids, claim } = await held(s, false, [task("one"), task("two", { agent: WORKER2 })]);
+    const other = await s.accept(ids.two!, WORKER2);
+    const proposal = await s.complete(ids.two!, other, WORKER2);
+    await blocked(s, other, B, { blockedOn: ids.one! }, WORKER2);
+    await blocked(s, claim, A, { blockedOn: ids.two! });
+    assert.deepEqual(listed(s, run), [
+      ["one", null, null],
+      ["two", null, null],
+    ]);
+    await s.askForChanges(await s.take(proposal));
+    assert.deepEqual(listed(s, run), [
+      ["one", "worker-blocked", "circular"],
+      ["two", "worker-blocked", "circular"],
+    ]);
+  }));
+
+test("what is recorded of a blocker keeps to its task and its words, and nothing takes it away", () =>
+  within(async (s) => {
+    const { run, ids, claim } = await held(s, false);
+    await blocked(s, claim, A);
+    await s.say("owner", WORKER);
+    for (const [sql, refusal] of [
+      ["DELETE FROM team_blockers", /is kept/],
+      ["DELETE FROM team_blockers_facts", /is kept/],
+      ["UPDATE team_blockers_facts SET kind = 'told', how = NULL", /never changes/],
+      ["UPDATE team_blockers SET said = 'another'", /the same words/],
+      ["UPDATE team_blockers SET task = 'another'", /the same task/],
+      [
+        `INSERT INTO team_blockers(run, task, revision, said, state, subject, claim, session, note, seq, at, first_at)
+         VALUES ('${run}', '${ids.one}', 1, 'x', 'current', 'x', 'x', 'x', 1, 1, 1, 1)`,
+        /UNIQUE/,
+      ],
+      [
+        `INSERT INTO team_blockers(run, task, revision, said, state, subject, claim, session, note, seq, at, first_at)
+         VALUES ('${run}', 'another', 1, 'x', 'current', 'x', 'x', 'x', 1, 1, 1, 1)`,
+        /the Team rules hold for/,
+      ],
+    ] as const)
+      assert.throws(() => s.db.exec(sql), refusal);
+  }));
+
+test("a report of blocked after blocked is no progress on anything else the session has", () =>
+  within(async (s) => {
+    const { run, ids } = await s.planned([task("one"), task("two")]);
+    let first = "";
+    const ran = await s.play({
+      // It takes both, and from then on only says of the first what it said before, in whatever way.
+      async [WORKER](session) {
+        await s.read(session);
+        if (!first) {
+          first = await s.accept(ids.one!);
+          await s.accept(ids.two!);
+        }
+        await blocked(s, first);
+        await s.call(session, "report_progress", { claim: first, progress: "in_progress", note: "Looked again." });
+        await blocked(s, first);
+      },
+    });
+    assert.equal(turnsOf(ran, WORKER), 2, "the turn that took them, the one that asks for the second, and none after what said nothing new");
+    assert.deepEqual(listed(s, run)[1], ["two", "stalled", "work-open"]);
+  }));
+
+test("only the first two blockers of a task are progress on anything else the session has, however many it thinks of", () =>
+  within(async (s) => {
+    const { run, ids } = await s.planned([task("one"), task("two")]);
+    let first = "";
+    let turn = 0;
+    const ran = await s.play({
+      async [WORKER](session) {
+        await s.read(session);
+        if (!first) {
+          first = await s.accept(ids.one!);
+          await s.accept(ids.two!);
+        }
+        await blocked(s, first, [A, B, C, D, E][turn++]);
+      },
+    });
+    assert.equal(turnsOf(ran, WORKER), 3);
+    assert.deepEqual(listed(s, run)[1], ["two", "stalled", "work-open"]);
+  }));
+
+// ---- generated runs ----
+
+/**
+ * The rules of docs/team.md, "A blocked worker", said a second time and in the simplest way: one entry for each task at
+ * the revision it was reported at, kept by the test from what it did itself and from what really reached the leader.
+ */
+interface Fact {
+  what: "told" | "answer" | "owner's";
+  /** The message, reply or wake-up it is, which can still fail: then this is as if it had never been, and nothing else. */
+  id: string;
+  stands: boolean;
+  key?: string;
+  report?: number;
+  owner?: boolean;
+}
+interface Entry {
+  facts: Fact[];
+  /** From which fact on a blocker counts as new: the task it named was done then. */
+  anew: Map<string, number>;
+}
+interface Waits {
+  key: string;
+  entry: Entry;
+  revision: number;
+  on: string | null;
+  /** Which of all the reports it was made by last. */
+  report: number;
+  doneBefore: boolean;
+}
+/** The owner's last answer that stands: what was the owner's before it no longer is, and the leader is told again. */
+const ownerAt = (e: Entry) => e.facts.findLastIndex((f) => f.what === "answer" && f.owner && f.stands);
+const isOwners = (e: Entry) => e.facts.some((f, i) => f.what === "owner's" && i > ownerAt(e));
+const toldSince = (e: Entry) => new Set(e.facts.filter((f, i) => f.what === "told" && f.stands && i > ownerAt(e)).map((f) => f.key));
+/** Whether an answer didn't settle it if it comes back: the owner's, or a leader's that had been told of it. */
+const settled = (e: Entry, key: string) => {
+  const mine = e.facts.slice(e.anew.get(key) ?? 0).filter((f) => f.key === key && f.stands);
+  return mine.some((f, i) => f.what === "answer" && (f.owner || mine.slice(0, i).some((t) => t.what === "told")));
+};
+
+test("in generated histories every open blocker is on its way to the leader, waits for the leader's answer, or is on the owner's list", async () => {
+  const seen = new Map<string, number>();
+  const saw = (what: string) => seen.set(what, (seen.get(what) ?? 0) + 1);
+  const words = [A, B, C, D];
+  for (let seed = 1; seed <= RUNS; seed++) {
+    const { next, pick } = seeded(seed + 1000);
+    const s = await engine();
+    const acted: string[] = [];
+    try {
+      const plan = [task("one"), task("two", { agent: WORKER2 }), task("three", { agent: REVIEWER2 }), task("last", { agent: OTHER, dependencies: ["one"] })];
+      const { run, ids } = await s.planned(plan);
+      await s.quiet();
+      const holders: Record<string, string> = { one: WORKER, two: WORKER2, three: REVIEWER2 };
+      const keys = Object.keys(holders);
+      const claims: Record<string, string> = {};
+      for (const key of keys) claims[key] = await s.accept(ids[key]!, holders[key]);
+      await s.quiet();
+      let leader: string = LEAD;
+      const entries = new Map<string, Entry>();
+      /** What each worker reported last, and what of that no answer stands for. */
+      const current = new Map<string, Waits>();
+      const open = {
+        get(key: string): Waits | undefined {
+          const w = current.get(key);
+          return w?.entry.facts.some((f) => f.what === "answer" && f.stands && f.key === w.key && f.report === w.report) ? undefined : w;
+        },
+      };
+      let reports = 0;
+      /** When each blocker was really told to a session that led the run then, and when each session's last turn ended. */
+      let told: Array<{ who: string; at: number; id: string }> = [];
+      /** What was sent to a worker or the leader and can still fail. */
+      const fates: string[] = [];
+      const over = new Map<string, number>();
+      const revisionOf = (key: string) => s.workingState.task(ids[key]!)!.revision;
+      const approved = (key: string) => s.workClaims.runTasks(run).find((t) => t.key === key)!.approvedRevision;
+      const done = (key: string) => s.workingState.task(ids[key]!)!.status === "done";
+      const tell = (key: string, w: Waits, id: string) => {
+        w.entry.facts.push({ what: "told", id, stands: true, key: w.key });
+        told.push({ who: `${leader} ${key} ${w.revision} ${w.key}`, at: Date.now(), id });
+      };
+      const fails = (id: string) => {
+        for (const e of entries.values()) for (const f of e.facts) if (f.id === id) f.stands = false;
+        told = told.filter((t) => t.id !== id);
+      };
+      // A wake-up that is handed over tells the leader of each open blocker it goes for.
+      s.during.handoff = (session) => {
+        const wake = s.teamWakes.list().find((w) => w.recipient === session && w.state === "sending");
+        if (session !== leader || !wake) return;
+        for (const c of wake.causes) {
+          const key = keys.find((k) => ids[k] === c.task);
+          const w = key && open.get(key);
+          if (c.reason !== "task-blocked") continue;
+          assert.ok(w, `seed ${seed}: the leader is woken for a blocker nobody waits on: ${acted.join(", ")}`);
+          assert.ok(!isOwners(w.entry), `seed ${seed}: the leader is woken for what is the owner's: ${acted.join(", ")}`);
+          tell(key, w, wake.id);
+          saw("the leader is told");
+        }
+      };
+      const reads = async () => {
+        const { tasks } = await s.read(leader);
+        for (const t of tasks) {
+          const key = keys.find((k) => ids[k] === t.id);
+          const w = key && open.get(key);
+          if (!w || t.overseen?.progress !== "blocked") continue;
+          assert.equal(JSON.stringify([t.overseen.agentReported.blocker.toLowerCase(), t.overseen.blockedOn ?? null]), w.key);
+          // Only what it is still to be told of can be told by a read: not what is the owner's.
+          if (!isOwners(w.entry) && approved(key) === w.revision && !circular(key, w)) tell(key, w, "read");
+        }
+      };
+      /** Whether the task its worker waits for waits, through others, for this one. */
+      const circular = (key: string, w = open.get(key)): boolean => {
+        const passed = new Set<string>();
+        const from = [w?.on ?? null];
+        for (let at = from.pop(); at !== undefined; at = from.pop()) {
+          if (at === null || passed.has(at) || done(at)) continue;
+          if (at === key) return true;
+          passed.add(at);
+          from.push(...(plan.find((t) => t.key === at)!.dependencies ?? []), open.get(at)?.on ?? null);
+        }
+        return false;
+      };
+      /** A message to a task's holder, by one of the routes there are. Null when it didn't go: a session may write to another only so often. */
+      const says = async (from: string, key: string): Promise<string | null> => {
+        if (from === "owner" && next() < 0.6) return (await s.say("owner", holders[key]!)).id!;
+        if (from === "owner") await s.writes(holders[key]!);
+        else await s.say(from, holders[key]!).catch(() => {});
+        const last = s.db
+          .prepare("SELECT id, state, created_at FROM agent_messages WHERE from_principal NOT LIKE '%system%' ORDER BY rowid DESC LIMIT 1")
+          .get() as { id: string; state: string; created_at: number } | undefined;
+        return last?.created_at === Date.now() && last.state === "queued" ? last.id : null;
+      };
+      const answers = (key: string, id: string | null, owner: boolean) => {
+        if (id === null) return;
+        const w = current.get(key);
+        fates.push(id);
+        if (owner) {
+          // It counts for the task as well, at each revision.
+          for (const [name, e] of entries)
+            if (name.startsWith(`${key}@`))
+              e.facts.push({ what: "answer", id, stands: true, owner, ...(w?.entry === e ? { key: w.key, report: w.report } : {}) });
+        } else if (w && !isOwners(w.entry)) w.entry.facts.push({ what: "answer", id, stands: true, owner, key: w.key, report: w.report });
+      };
+
+      for (let step = 0; step < 24 && s.teamRuns.run(run)!.state !== "ended"; step++) {
+        const key = pick(keys);
+        const acts: Record<string, () => unknown> = {
+          report: async () => {
+            if (done(key)) return;
+            const on = next() < 0.45 ? pick([...keys, "last"].filter((k) => k !== key)) : null;
+            const text = pick(words);
+            await blocked(s, claims[key]!, pick([text, text.toUpperCase()]), on ? { blockedOn: ids[on]! } : {}, holders[key]);
+            const revision = revisionOf(key);
+            const id = `${key}@${revision}`;
+            const entry: Entry = entries.get(id) ?? { facts: [], anew: new Map() };
+            entries.set(id, entry);
+            const name = JSON.stringify([text.toLowerCase(), on ? ids[on] : null]);
+            const w = open.get(key);
+            const back = settled(entry, name) && !(w?.entry === entry && w.key === name);
+            const heard = toldSince(entry);
+            if (!isOwners(entry) && (back || (!heard.has(name) && heard.size >= 2))) entry.facts.push({ what: "owner's", id: "", stands: true });
+            current.set(key, { key: name, entry, revision, on, report: ++reports, doneBefore: on !== null && done(on) });
+          },
+          "go on": async () => {
+            if (done(key)) return;
+            await s.call(holders[key]!, "report_progress", { claim: claims[key]!, progress: "in_progress" });
+            current.delete(key);
+          },
+          note: () => !done(key) && s.call(holders[key]!, "report_progress", { claim: claims[key]!, note: `Step ${step}.` }),
+          "refused report": () => !done(key) && s.ask(holders[key]!, "report_progress", { claim: claims[key]!, progress: "blocked" }),
+          "the leader reads": async () => {
+            await s.turn(leader, reads);
+            over.set(leader, Date.now());
+          },
+          "the leader answers": async () => {
+            answers(key, await says(leader, key), false);
+          },
+          "the owner answers": async () => {
+            answers(key, await says("owner", key), true);
+          },
+          "a fate is known": () => {
+            const id = fates.splice(Math.floor(next() * fates.length), 1)[0];
+            if (id === undefined) return;
+            const journal = s.messenger.journal.get(id)?.state;
+            if (journal !== undefined && journal !== "queued" && journal !== "uncertain") return;
+            const failed = next() < 0.6;
+            fate(s, id, failed ? "failed" : "observed");
+            if (failed) fails(id);
+            saw(failed ? "an answer that failed" : "an answer that arrived");
+          },
+          "a wake-up failed": async () => {
+            const wake = s.teamWakes
+              .list()
+              .find((w) => w.recipient === leader && w.state === "sent" && s.messenger.journal.get(w.messageId!)?.state === "queued");
+            if (!wake) return;
+            s.messenger.journal.setState(wake.messageId!, "failed");
+            fails(wake.id);
+            await s.teamWakes.tick();
+            saw("a wake-up that failed");
+          },
+          "another leader": async () => {
+            leader = leader === LEAD ? REVIEWER : LEAD;
+            await leads(s, run, leader);
+          },
+          "the owner edits": () => !done(key) && revise(s, ids[key]!, `Do it in ${step} steps.`, next() < 0.6),
+          "the owner approves": () => s.teamRuns.approveTask(ids[key]!, revisionOf(key)),
+          "it is done": () => {
+            if (key === "one" || done(key) || next() < 0.5) return;
+            const { schema: _s, revision, createdAt: _c, updatedAt: _u, ...input } = s.workingState.task(ids[key]!)!;
+            s.workingState.update({ ...input, status: "done", evidence: [{ label: "seen", ref: "by the owner" }] }, revision);
+            current.delete(key);
+          },
+          "a minute goes by": () => {},
+        };
+        const name = pick([
+          ...Object.keys(acts),
+          "report",
+          "report",
+          "report",
+          "report",
+          "the leader reads",
+          "the leader answers",
+          "the owner answers",
+          "a fate is known",
+          "a fate is known",
+          "a wake-up failed",
+          "a wake-up failed",
+          "a wake-up failed",
+          "a minute goes by",
+        ]);
+        acted.push(`${name} ${key}`);
+        await acts[name]!();
+        await s.workClaims.teamSettled();
+        // An approved revision ends what was reported at an earlier one.
+        for (const k of keys) {
+          const w = open.get(k);
+          if (!w) continue;
+          if (approved(k) === revisionOf(k) && w.revision !== approved(k)) current.delete(k);
+          else if (w.on !== null && done(w.on) && !w.doneBefore) {
+            // What it waited for is there. If the same comes back, it is told as something new.
+            w.entry.anew.set(w.key, w.entry.facts.length);
+            current.delete(k);
+          }
+        }
+        const long = next() < 0.5;
+        if (long) {
+          s.pass(61_000);
+          await s.timers();
+          // Most deliveries to the leader get their turn, which reads or doesn't.
+          for (const to of new Set(s.waiting.map((w) => w.to))) {
+            if (next() < 0.2) continue;
+            await s.turn(to, async () => {
+              if (to === leader && next() < 0.8) await reads();
+              else if (to !== leader) await s.read(to);
+            });
+            over.set(to, Date.now());
+          }
+          await s.timers();
+        } else {
+          s.workClaims.sweep();
+          await s.workClaims.teamSettled();
+        }
+        if (s.teamRuns.run(run)!.state === "ended") break;
+
+        const at = `seed ${seed}: ${acted.join(", ")}`;
+        const tasks = s.workClaims.runTasks(run);
+        const owed = s.workClaims.owes(run);
+        for (const key of keys) {
+          const t = tasks.find((v) => v.key === key)!;
+          if (t.revision !== t.approvedRevision || done(key)) continue;
+          const w = open.get(key);
+          const mine = owed.filter((o) => o.task === t.task && o.session === holders[key]);
+          if (!w) {
+            assert.equal(t.listed?.reason === "worker-blocked", false, `${at}: ${key} is listed as blocked, and isn't`);
+            assert.equal(mine.length, 1, `${at}: nobody asks ${key}'s worker to go on`);
+            continue;
+          }
+          assert.deepEqual(mine, [], `${at}: ${key}'s worker waits for somebody else`);
+          const last = t.listed?.reason === "worker-blocked" ? t.listed.last : null;
+          const coming = s.db
+            .prepare(
+              `SELECT 1 FROM team_blockers_waiting b JOIN team_wake_causes c ON c.subject = b.subject AND c.reason = 'task-blocked' LEFT JOIN team_wakes w ON w.id = c.wake
+                WHERE b.task = ? AND (c.state = 'waiting' OR (c.state = 'sent' AND w.state IN ('sending', 'sent', 'uncertain')))`,
+            )
+            .get(t.task);
+          const when = told.findLast((t) => t.who === `${leader} ${key} ${w.revision} ${w.key}`)?.at;
+          const where = `${at}: ${key} waits on ${w.key}`;
+          if (circular(key)) {
+            assert.equal(last, "circular", `${where}, which waits for it`);
+            saw("circular");
+          } else if (isOwners(w.entry)) {
+            assert.equal(last, "answered", `${where}: that is the owner's`);
+            saw("the owner's");
+          } else {
+            assert.ok(last === null || last === "unanswered", `${where}: it isn't the owner's yet (${last})`);
+            assert.ok(coming || when !== undefined || last, `${where}: the leader never heard of it, and nobody will`);
+            // Told, and its turns are over: only a task that goes on by itself is waited for.
+            const waited = w.on !== null && !done(w.on);
+            if (!coming && (over.get(leader) ?? 0) >= (when ?? 0) && !waited) assert.equal(last, "unanswered", `${where}: nobody will act on it`);
+            saw(coming ? "due to the leader" : last ? "unanswered" : "told, and waiting");
+          }
+        }
+        // A task that depends on one that waits for it is shown as well.
+        const waits = tasks.find((t) => t.key === "last")!;
+        const one = open.get("one");
+        const around = !!one && approved("one") === revisionOf("one") && circular("one") && reaches(open, "one", "last");
+        if (revisionOf("one") === approved("one")) assert.equal(waits.listed?.reason === "waits-in-circle", around, `${at}: the task that depends on it`);
+        if (around) saw("a dependency in the circle");
+      }
+    } finally {
+      await s.close();
+    }
+  }
+  if (process.env.TEAM_HISTORIES) console.log(Object.fromEntries([...seen].sort()));
+  if (RUNS >= 12)
+    for (const kind of [
+      "circular",
+      "the owner's",
+      "due to the leader",
+      "unanswered",
+      "told, and waiting",
+      "the leader is told",
+      "a dependency in the circle",
+      "an answer that failed",
+      "an answer that arrived",
+      "a wake-up that failed",
+    ])
+      assert.ok(seen.has(kind), `the histories reach: ${kind} (${[...seen.keys()].join("; ")})`);
+});
+/** Whether a task waits, by what the workers named, for another. */
+function reaches(open: { get(key: string): Waits | undefined }, from: string, to: string): boolean {
+  const passed = new Set<string>();
+  for (let at = open.get(from)?.on ?? null; at !== null && !passed.has(at); at = open.get(at)?.on ?? null) {
+    if (at === to) return true;
+    passed.add(at);
+  }
+  return false;
+}
+
+function seeded(seed: number) {
+  let x = seed * 2654435761 + 1;
+  const next = () => {
+    x = (Math.imul(x ^ (x >>> 15), 2246822519) + 0x6d2b79f5) | 0;
+    return ((x ^ (x >>> 13)) >>> 0) / 4294967296;
+  };
+  return { next, pick: <T>(list: readonly T[]): T => list[Math.floor(next() * list.length)]! };
+}
+/** How many generated runs one run of this test makes. More are made by hand. */
+const RUNS = Number(process.env.TEAM_HISTORIES ?? 12);
+/**
+ * The most turns such a run may use, whatever its limit: the task taken, proposed and sent back (at most 5), then for
+ * each of two blockers its leader's turn, the turn its answer begins and the worker's own wake-ups, and the leader's
+ * turns for what stalled.
+ */
+const MOST = 16;
+
+test("in generated runs, with any mix of blocked reports and answers that change nothing, a run uses a small number of turns, whatever its limit", async () => {
+  const used: number[] = [];
+  for (let seed = 1; seed <= RUNS; seed++) {
+    const { next, pick } = seeded(seed);
+    const s = await engine();
+    try {
+      const run = s.start();
+      s.teamRuns.setLimit(run, 100);
+      await s.propose(run, [task("one")]);
+      s.decide(run, "approve");
+      await s.workClaims.teamSettled();
+      const id = s.idsOf(run).one!;
+      const early = next() < 0.5;
+      const did: string[] = [];
+      const words = [KEY, KEY.toUpperCase(), "The test server is down.", "No access.", `Another reason ${seed}.`];
+      /** One turn of the worker: it never gets anywhere, and says so in any number of ways. */
+      const worker: Turn = async (session) => {
+        await s.read(session);
+        const claim = s.workClaims.runTasks(run)[0]!.claim;
+        const live = claim?.state === "active" ? claim.id : s.offerOf(id) ? await s.accept(id) : null;
+        if (!live) return;
+        if (!early && !s.workClaims.runTasks(run)[0]!.proposal) return void (await s.complete(id, live));
+        for (let i = 1 + Math.floor(next() * 4); i > 0; i--) {
+          const kind = pick(["blocked", "blocked", "blocked", "note", "in_progress", "refused", "again"]);
+          did.push(kind);
+          if (kind === "note") await s.ask(session, "report_progress", { claim: live, note: `Looked ${did.length}.` });
+          else if (kind === "in_progress") await s.ask(session, "report_progress", { claim: live, progress: "in_progress" });
+          else if (kind === "refused") await s.ask(session, "report_progress", { claim: live, progress: "blocked" });
+          else await s.ask(session, "report_progress", { claim: live, progress: "blocked", blocker: kind === "again" ? KEY : pick(words) });
+        }
+        // It ends each turn blocked, or as if it went on.
+        if (next() < 0.8) await s.ask(session, "report_progress", { claim: live, progress: "blocked", blocker: pick(words) });
+        else
+          await s
+            .ask(session, "report_progress", { claim: live, progress: "blocked", blocker: KEY })
+            .then(() => s.ask(session, "report_progress", { claim: live, progress: "in_progress" }));
+      };
+      const leader: Turn = async (session) => {
+        await s.read(session);
+        for (let i = Math.floor(next() * 3); i > 0; i--) {
+          did.push("answer");
+          await s.say(session, WORKER, pick(["Go on.", "Try again.", "Do it without."])).catch(() => {});
+        }
+      };
+      const reviewer: Turn = async (session) => {
+        const { tasks } = await s.read(session);
+        const open = tasks.find((t: any) => t.review && !t.review.myVerdict);
+        if (open) await s.askForChanges(open.review.mine?.id ?? (await s.take(open.review.proposal.id)));
+      };
+      await s.play({ [WORKER]: worker, [LEAD]: leader, [REVIEWER]: reviewer }, 101);
+      const { turnsUsed } = s.teamRuns.run(run)!;
+      used.push(turnsUsed);
+      assert.ok(turnsUsed <= MOST, `seed ${seed}: ${turnsUsed} turns: ${did.join(", ")}`);
+      const [t] = s.workClaims.runTasks(run);
+      assert.ok(t!.listed, `seed ${seed}: nothing goes on, and the owner isn't shown it: ${did.join(", ")}`);
+    } finally {
+      await s.close();
+    }
+  }
+  if (process.env.TEAM_HISTORIES) console.log(used.sort((a, b) => a - b).join(" "));
+});
