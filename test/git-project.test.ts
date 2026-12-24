@@ -1,13 +1,15 @@
-// Projects.projectNow, the Team rules' question of which project a folder is in (docs/team.md, "The turn limit").
-// Three answers: a project, none, or undefined for "can't be told". Real repositories, made with git in a temporary
-// folder. Whole, each is in the project the rest of the app places it in. Then its files are broken in every way a file
-// can be: the answer is its true project, or that project's own side still says the folder may be its own
-// (Projects.mayBeIn), so a run there is never passed.
+// Projects.whereNow, the Team rules' question of which projects a folder may belong to (docs/team.md, "The turn
+// limit"), and its strict lookup, projectNow: a project, none, or undefined for "can't be told". Real repositories, made
+// with git in a temporary folder. Whole, each is in the project the rest of the app places it in, and no other claims it.
+// Then its files are broken in every way a file can be: its true project is one it may belong to, or still claims it,
+// so a run there is never passed.
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import {
   closeSync,
   cpSync,
+  existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   openSync,
@@ -20,7 +22,7 @@ import {
   writeSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, resolve, sep } from "node:path";
 import { after, test } from "node:test";
 import { Worker } from "node:worker_threads";
 import { openDb } from "../src/db.ts";
@@ -163,6 +165,12 @@ function layouts() {
   return made;
 }
 
+/** Whether a run in this project has a say in what reaches a session in the folder: it may belong to it, or it claims it. */
+function may(folder: string, project: string) {
+  const where = layouts().projects.whereNow(folder);
+  return where.projects.includes(project) || where.claimedBy(project);
+}
+
 /** Runs `check` with a file holding something else, or missing, or being a folder, and puts it back. */
 function holding(file: string, content: string | null | "folder", check: () => void) {
   const before = readFileSync(file);
@@ -180,12 +188,13 @@ function holding(file: string, content: string | null | "folder", check: () => v
 test("every layout git works in is in the project the rest of the app places it in, and no other project's side claims it", real, () => {
   const { projects, plain, layouts: all, others, around, at } = layouts();
   const every: Whole[] = [plain, ...all, ...others];
-  const ids = [...new Set([around, at.source!, at.super!, ...every.map((l) => l.project)])];
+  const ids = [...new Set([around, at.source!, at.super!, at.kept!, ...every.map((l) => l.project)])];
   const only = (f: string, project: string, said: string) => {
     assert.equal(projects.projectNow(f), project, `${said}: ${f}`);
     assert.equal(projects.placeUncached(f)?.project?.id, project, `${said}: ${f}`);
+    assert.deepEqual(projects.whereNow(f).projects, [project], `${said}: ${f}`);
     assert.deepEqual(
-      [...new Set([...ids, project])].filter((id) => projects.mayBeIn(f, id)),
+      [...new Set([...ids, project])].filter((id) => may(f, id)),
       [project],
       `${said}: ${f}`,
     );
@@ -210,8 +219,6 @@ test("every layout git works in is in the project the rest of the app places it 
   only(join(at.subGit!, "refs"), at.super!, "a submodule's Git folder");
   only(join(at.dotBare!, "refs"), dirname(at.dotBare!), "a bare repository inside the folder that names it");
   assert.equal(projects.projectNow(folder("nowhere", "deep")), null, "no repository and no registered folder");
-  // A checkout whose .git names a run's own repository directly may be in it: they share it, whatever else is true.
-  assert.equal(projects.mayBeIn(at.named!, at.kept!), true);
 });
 
 test("what the .git file, commondir and gitdir can hold: the true project, or that project may still have it", real, () => {
@@ -223,10 +230,11 @@ test("what the .git file, commondir and gitdir can hold: the true project, or th
         const said = `${l.name}: ${file} ${what}`;
         assert.equal(projects.projectNow(l.folder), expected, said);
         if (what.startsWith("naming ")) return;
-        // With one file damaged, the project it is truly in still says that it may be its own; one it was never in doesn't.
-        assert.equal(projects.mayBeIn(l.folder, l.project), true, said);
+        // With one file damaged, the project it is truly in still has a say; one it was never in doesn't. A checkout that
+        // is a project by itself is gone with its .git file.
+        assert.equal(may(l.folder, l.project), !(what === "missing" && file === dot && !common), said);
         for (const other of [at.source!, at.bare!, at.separateGit!].filter((o) => o !== l.project))
-          assert.equal(projects.mayBeIn(l.folder, other), false, `${said}: ${other}`);
+          assert.equal(may(l.folder, other), false, `${said}: ${other}`);
       });
     const whole = new Map(l.files.map((f) => [f, readFileSync(f, "utf8")]));
     const target = whole.get(dot)!.slice("gitdir: ".length, -1);
@@ -249,12 +257,13 @@ test("what the .git file, commondir and gitdir can hold: the true project, or th
       says(file, "outside any repository", `${prefix}${folder("nowhere")}\n`, unsure);
       says(file, "an ordinary folder", `${prefix}${join(at.repo!, "src")}\n`, unsure);
       for (const other of [at.source!, join(at.source!, ".git"), join(at.repo!, ".git"), at.bare!, at.subGit!, at.separateGit!]) {
-        // A genuine repository named by the .git file settles it, as git itself and the rest of the app go by it: a
-        // checkout of its own, or, cut off there, a worktree of the repository whose list has it. commondir is tied
-        // to the folder it is in, so only its own repository will do.
-        const its = resolve(l.folder, target) === other || (common && resolve(dirname(common), whole.get(common)!.trim()) === other);
-        const expected = file === back || its ? l.project : file === dot && other !== at.source ? l.folder : undefined;
+        // A genuine repository named by the .git file makes it a checkout of its own, as git itself and the rest of the
+        // app go by it. Cut off at the repository whose list has it, that one still claims it. commondir is tied to the
+        // folder it is in, so only its own repository will do.
+        const its = common && resolve(dirname(common), whole.get(common)!.trim()) === other;
+        const expected = file === back || (file === common && its) ? l.project : file === dot && other !== at.source ? l.folder : undefined;
         says(file, `naming ${other}`, `${prefix}${other}\n`, expected);
+        if (file === dot && its) holding(dot, `gitdir: ${other}\n`, () => assert.equal(may(l.folder, l.project), true, `${l.name}: cut off at ${other}`));
       }
     }
     for (const wrong of ["", "gitdir:", "gitdir=", "gitdir ", "Gitdir: ", " gitdir: ", "worktree: ", "ref: "])
@@ -275,7 +284,7 @@ test("what the .git file, commondir and gitdir can hold: the true project, or th
   holding(one.files[0]!, `gitdir: ${dirname(two.files[1]!)}\n`, () => assert.equal(projects.projectNow(one.folder), one.project));
   holding(one.files[0]!, `gitdir: ${dirname(bare.files[1]!)}\n`, () => {
     assert.equal(projects.projectNow(one.folder), bare.project);
-    assert.deepEqual([projects.mayBeIn(one.folder, one.project), projects.mayBeIn(one.folder, at.source!)], [true, false]);
+    assert.deepEqual([may(one.folder, one.project), may(one.folder, at.source!)], [true, false]);
   });
 });
 
@@ -292,8 +301,9 @@ test("cut off anywhere, with or without a newline after the cut, each file gives
         for (let n = 0; n < text.length - 1; n += n === 12 ? above - 11 : 1)
           for (const end of ["", "\n"]) {
             writeFileSync(file, text.slice(0, n) + end);
-            const answer = projects.projectNow(l.folder);
-            if (answer !== l.project && !projects.mayBeIn(l.folder, l.project)) wrong.push(`${JSON.stringify(text.slice(0, n) + end)} -> ${answer}`);
+            const where = projects.whereNow(l.folder);
+            if (!where.projects.includes(l.project) && !where.claimedBy(l.project))
+              wrong.push(`${JSON.stringify(text.slice(0, n) + end)} -> ${where.projects}`);
           }
       });
       assert.deepEqual(wrong, [], `${l.name}: ${file}`);
@@ -301,11 +311,12 @@ test("cut off anywhere, with or without a newline after the cut, each file gives
     }
 });
 
-test("a repository's own .git gone, or missing what git needs: its checkout and its worktrees may still be in it, and nothing else", real, () => {
+test("a repository missing what git needs still has its checkout and its worktrees; one that is gone has none", real, () => {
   const { projects, plain, layouts: all, around, at } = layouts();
   const linked = all.filter((l) => l.project === plain.project);
   const strangers = [at.separate!, at.innerSeparate!, at.innerRepo!, join(at.repo!, "inner-linked"), folder("around", "ordinary"), at.bare!];
   const inside = join(plain.folder, "src");
+  const its = [inside, plain.folder, ...linked.map((l) => l.folder)];
   for (const part of ["", "HEAD", "objects", "refs"]) {
     const here = join(plain.folder, ".git", part);
     const away = join(root, "away");
@@ -314,40 +325,122 @@ test("a repository's own .git gone, or missing what git needs: its checkout and 
       // Without a .git at all the checkout is part of the folder around it, as for the rest of the app.
       assert.equal(projects.projectNow(inside), part ? undefined : around, part);
       for (const l of linked) assert.equal(projects.projectNow(l.folder), undefined, `${l.name} ${part}`);
-      for (const f of [inside, plain.folder, ...linked.map((l) => l.folder)]) assert.equal(projects.mayBeIn(f, plain.project), true, `${part}: ${f}`);
-      for (const f of strangers) assert.equal(projects.mayBeIn(f, plain.project), false, `${part}: ${f}`);
+      for (const f of its) assert.equal(may(f, plain.project), part !== "", `${part}: ${f}`);
+      for (const f of strangers) assert.equal(may(f, plain.project), false, `${part}: ${f}`);
     } finally {
       renameSync(away, here);
     }
   }
+  // Its folder gone from a drive that is there, or on a drive that isn't.
+  const away = `${plain.folder}-away`;
+  const one = linked[0]!;
+  renameSync(plain.folder, away);
+  try {
+    assert.deepEqual([projects.projectNow(one.folder), may(one.folder, plain.project)], [undefined, false]);
+  } finally {
+    renameSync(away, plain.folder);
+  }
+  assert.equal(may(one.folder, plain.project), true);
+  const drive = [..."QRSTUVWXYZ"].map((d) => `${d}:\\`).find((d) => !existsSync(d));
+  if (drive) assert.equal(may(join(drive, "repo", "src"), join(drive, "repo")), true, "a drive that isn't there");
 });
 
-test("a .git that is a folder or a link", real, () => {
-  const { projects, linked, at } = layouts();
+test("a registered folder is a project only while it is registered: unregistered, it claims nothing", real, () => {
+  const { projects, plain, linked, around } = layouts();
+  for (const parent of [around, plain.folder, linked.folder]) {
+    const project = parent === linked.folder ? linked.project : parent;
+    const inner = join(parent, "for-a-while");
+    mkdirSync(join(inner, "src"), { recursive: true });
+    const says = () =>
+      [inner, join(inner, "src")].map((f) => [projects.projectNow(f), may(f, inner), projects.whereNow(f).claimedBy(inner, true), may(f, project)]);
+    const without = [project, false, false, true];
+    assert.deepEqual(says(), [without, without]);
+    assert.ok(projects.register(inner).ok);
+    assert.deepEqual(says(), [
+      [inner, true, true, false],
+      [inner, true, true, false],
+    ]);
+    projects.unregister(inner);
+    assert.deepEqual(says(), [without, without]);
+  }
+});
+
+test("a .git that is a folder where the file was", real, () => {
+  const { projects, linked } = layouts();
   const dot = linked.files[0]!;
   const text = readFileSync(dot);
-  const instead = (make: () => void, expected: string | undefined, may: boolean, said: string) => {
+  const instead = (make: () => void, expected: string | undefined, say: boolean, said: string) => {
     rmSync(dot);
     make();
     try {
-      assert.deepEqual([projects.projectNow(linked.folder), projects.mayBeIn(linked.folder, linked.project)], [expected, may], said);
+      assert.deepEqual([projects.projectNow(linked.folder), may(linked.folder, linked.project)], [expected, say], said);
     } finally {
       rmSync(dot, { recursive: true, force: true });
       writeFileSync(dot, text);
     }
   };
-  // A folder where the file was: empty, or a copy of the administrative folder.
   instead(() => mkdirSync(dot), undefined, true, "an empty folder");
   instead(() => cpSync(dirname(linked.files[1]!), dot, { recursive: true }), undefined, true, "the administrative folder itself");
-  // A link is what it leads to: its repository, its administrative folder, another repository, an ordinary folder, nothing.
-  instead(() => symlinkSync(join(at.repo!, ".git"), dot, "junction"), linked.project, true, "a link to its repository");
-  instead(() => symlinkSync(dirname(linked.files[1]!), dot, "junction"), linked.project, true, "a link to its administrative folder");
-  instead(() => symlinkSync(at.separateGit!, dot, "junction"), linked.folder, false, "a link to another repository");
-  instead(() => symlinkSync(folder("nowhere"), dot, "junction"), undefined, true, "a link to an ordinary folder");
-  instead(() => symlinkSync(join(root, "gone"), dot, "junction"), undefined, true, "a link to nothing");
   // A repository really made there is the folder's own, though the list still names it.
   instead(() => git(linked.folder, "init", "-q"), linked.folder, false, "a repository of its own");
   assert.equal(projects.projectNow(linked.folder), linked.project);
+});
+
+test("a link in each place: the folder's own project always has a say, so has the one the ordinary placement names, and no other", real, () => {
+  const { projects, layouts: all, at } = layouts();
+  const others = [at.source!, at.super!, at.innerRepo!, folder("around", "ordinary")];
+  let checked = 0;
+  /** `make` puts a link where `path` was, which leads to it, or to what it says. */
+  const linkedAt = (l: Whole, path: string, said: string, make: (moved: string) => string | null, folderNow = l.folder, own = l.project) => {
+    const moved = join(root, "moved-for-a-link");
+    renameSync(path, moved);
+    try {
+      const target = make(moved);
+      const kind = target && lstatSync(target, { throwIfNoEntry: false })?.isFile() ? "file" : "junction";
+      try {
+        if (target) symlinkSync(target, path, kind);
+      } catch (error) {
+        // A link to a file needs a right that not every Windows account has.
+        if ((error as NodeJS.ErrnoException).code === "EPERM" && kind === "file") return;
+        throw error;
+      }
+      const works = spawnSync("git", ["-c", "safe.directory=*", "status", "--short"], { cwd: folderNow }).status === 0;
+      const ordinary = projects.placeUncached(folderNow)?.project?.id;
+      const where = projects.whereNow(folderNow);
+      const what = `${l.name}: ${said} (git ${works ? "works" : "doesn't work"} there): ${JSON.stringify(where)}`;
+      assert.equal(may(folderNow, own), true, what);
+      if (ordinary) assert.ok(where.projects.includes(ordinary), what);
+      for (const other of others.filter((o) => o !== own && o !== ordinary && !l.folder.startsWith(o + sep)))
+        assert.equal(may(folderNow, other), false, `${what}: ${other}`);
+      checked++;
+    } finally {
+      if (lstatSync(path, { throwIfNoEntry: false })) rmSync(path);
+      renameSync(moved, path);
+    }
+  };
+  for (const l of all) {
+    const [dot, common, back] = l.files as [string, string?, string?];
+    linkedAt(l, dot, "its .git file", (moved) => moved);
+    linkedAt(l, dot, "its .git, to nothing", () => join(root, "gone"));
+    linkedAt(l, dot, "its .git, to an ordinary folder", () => folder("nowhere"));
+    // The checkout itself, reached by a link, and by the path that was there before.
+    linkedAt(l, l.folder, "the checkout", (moved) => moved, l.folder, common ? l.project : join(root, "moved-for-a-link"));
+    if (!common || !back) continue;
+    const admin = dirname(common);
+    const repository = dirname(dirname(admin));
+    linkedAt(l, dot, "its .git, to its administrative folder", () => admin);
+    linkedAt(l, dot, "its .git, to its repository", () => repository);
+    linkedAt(l, common, "commondir", (moved) => moved);
+    linkedAt(l, back, "gitdir", (moved) => moved);
+    linkedAt(l, admin, "its administrative folder", (moved) => moved);
+    linkedAt(l, dirname(admin), "the list of worktrees", (moved) => moved);
+    for (const part of ["objects", "refs"]) linkedAt(l, join(repository, part), part, (moved) => moved);
+    // git worktree add writes the first; with the second, the .git can be a link and git works.
+    for (const text of ["../..\n", `${repository}\n`])
+      holding(common, text, () => linkedAt(l, dot, `its .git, to its administrative folder, with commondir ${JSON.stringify(text)}`, () => admin));
+    assert.equal(projects.projectNow(l.folder), l.project);
+  }
+  assert.ok(checked > 60, String(checked));
 });
 
 test("a Git folder kept elsewhere is its checkout's own, whatever its config says", real, () => {
@@ -368,7 +461,6 @@ test("a Git folder kept elsewhere is its checkout's own, whatever its config say
 test("whether a folder may be in a project, asked from the project's side: what names it there, and nothing that only looks like it", real, () => {
   const { projects, linked, around, at } = layouts();
   const [dot, common, back] = linked.files as [string, string, string];
-  const may = (folder: string, project: string) => projects.mayBeIn(folder, project);
   // Inside the project, inside a checkout its list names, and folders beside them. One that can be told is in one project only.
   assert.deepEqual([may(join(linked.folder, "src"), at.repo!), may(join(at.repo!, "src"), at.repo!), may(linked.folder, around)], [true, true, false]);
   holding(dot, "", () => assert.deepEqual([may(linked.folder, at.repo!), may(linked.folder, around)], [true, true]));

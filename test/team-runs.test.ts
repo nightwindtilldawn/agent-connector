@@ -16,6 +16,7 @@ import {
   realpathSync,
   renameSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -1153,8 +1154,9 @@ test("a recipient whose project can't be told is refused for now while any run h
   const s = setup();
   const policy: MessagingPolicy = { ...DEFAULT_POLICY, enabled: true };
   let asked = 0;
-  const ask = (toProject: string | null | undefined) => {
-    const request = { messageId: "msg-unplaced", from: A3, to: toB1, toProject: () => (asked++, toProject), now: 5 };
+  const at = (folder: string | null | undefined) => ({ toFolder: () => folder, where: () => (asked++, s.projects.whereNow(folder)) });
+  const ask = (folder: string | null | undefined) => {
+    const request = { messageId: "msg-unplaced", from: A3, to: toB1, ...at(folder), now: 5 };
     return [s.runs.limiter.reserve({ ...request, exchangeId: "x", policy, delivers: true }), s.runs.limiter.claim!(request)];
   };
   const fine = { ok: true };
@@ -1165,11 +1167,11 @@ test("a recipient whose project can't be told is refused for now while any run h
   assert.deepEqual(ask(undefined), [unplaced, unplaced]);
   // Known to be in no project, or in a project without a run: not this run's delivery.
   assert.deepEqual(ask(null), [fine, fine]);
-  assert.deepEqual(ask(s.ids.P2), [fine, fine]);
+  assert.deepEqual(ask(P2), [fine, fine]);
   s.runs.pause(run.id);
   assert.deepEqual(ask(undefined), [unplaced, unplaced]);
   // The owner's own message is never held.
-  assert.deepEqual(s.runs.limiter.claim!({ messageId: "msg-owner", from: { kind: "user" }, to: toB1, toProject: () => undefined, now: 5 }), fine);
+  assert.deepEqual(s.runs.limiter.claim!({ messageId: "msg-owner", from: { kind: "user" }, to: toB1, ...at(undefined), now: 5 }), fine);
   s.runs.stop(run.id);
   assert.deepEqual(ask(undefined), [fine, fine]);
   assert.equal(s.count("SELECT COUNT(*) AS n FROM team_turns"), 0);
@@ -1532,7 +1534,7 @@ test("the last look places the recipient again: a project unregistered during th
 
 test("the last look reads the folder the recipient works in now: a session that moved during the billing wait is held by the run where it is", async () => {
   const included = { source: "subscription", paidFallback: false } as const;
-  for (const moved of ["paused run", "no run", "unknown"] as const) {
+  for (const moved of ["paused run", "no run", "unknown", "unknown, and the run is new"] as const) {
     let wait: Promise<void> | null = null;
     const s = setup({
       betaProof: async () => {
@@ -1545,7 +1547,9 @@ test("the last look reads the folder the recipient works in now: a session that 
     // A source that can say without waiting where a session works now (Claude Code's registry, Codex's ledger row).
     let gone = false;
     s.beta.integration.sessions!.folderNow = (id) => (gone ? undefined : (s.beta.sessions[id] ?? null));
-    const { run } = await s.started(5);
+    const { run, leader } = await s.started(5);
+    // Then nothing was ever counted for its folder: only the folder as it was listed says where it may be.
+    if (moved === "unknown, and the run is new") s.runs.stop(run.id);
     const g = gate();
     wait = g.promise;
     if (moved === "paused run") {
@@ -1565,6 +1569,10 @@ test("the last look reads the folder the recipient works in now: a session that 
         s.beta.sessions.b2 = P2;
         s.runs.pause(run.id); // the run it left: no longer this delivery's
       } else gone = true;
+      if (moved === "unknown, and the run is new") {
+        assert.equal(s.count("SELECT COUNT(*) AS n FROM team_turns"), 0);
+        s.runs.start(s.ids.P1, { goal: "Started while it waits.", leader, turnLimit: 5 });
+      }
       g.open();
       const result = await sending;
       if (moved === "no run") assert.deepEqual([result.state, s.beta.dispatched.length], ["queued", 1]);
@@ -1816,11 +1824,9 @@ test("nor past it, or past a used-up limit, by a worktree whose git files can be
     ["commondir", "blank", () => " \n"],
     ["commondir", "cut off", () => ".."],
     ["pointer", "empty", () => ""],
-    // It still names the repository, whose list has this worktree: the run's own project.
     ["pointer", "cut off at the repository", (text: string) => `${text.slice(0, text.indexOf("worktrees") - 1)}\n`],
   ] as const;
   for (const [which, said, content] of broken) {
-    const told = said === "cut off at the repository";
     const s = linkedRepo();
     const run = await s.startedHere(1);
     const file = s.w1[which];
@@ -1836,7 +1842,7 @@ test("nor past it, or past a used-up limit, by a worktree whose git files can be
     g.open();
     const stopped = await sending;
     const held = [stopped.state, stopped.reason, s.beta.dispatched.length];
-    assert.deepEqual(held, ["failed", told ? TEAM_REFUSALS.runPaused : TEAM_REFUSALS.unplaced, 0], `${which} ${said}`);
+    assert.deepEqual(held, ["failed", TEAM_REFUSALS.unplaced, 0], `${which} ${said}`);
     assert.deepEqual([s.runs.run(run.id)!.turnsUsed, Object.values(s.turns())], [0, ["returned"]], `${which} ${said}`);
     // The limit used up: the owner's page names the repository's run, and nothing passes it as another project's.
     s.beta.state.preparing = null;
@@ -1847,7 +1853,7 @@ test("nor past it, or past a used-up limit, by a worktree whose git files can be
     assert.deepEqual([full.state, full.reason], ["denied", TEAM_REFUSALS.turnLimit], said);
     writeFileSync(file, content(text));
     const past = await s.send(s.R1, s.toW1, "no turn left, and the files make no sense");
-    assert.deepEqual([past.state, past.reason], ["denied", told ? TEAM_REFUSALS.turnLimit : TEAM_REFUSALS.unplaced], `${which} ${said}`);
+    assert.deepEqual([past.state, past.reason], ["denied", TEAM_REFUSALS.unplaced], `${which} ${said}`);
     assert.deepEqual([s.beta.dispatched.length, s.runs.run(run.id)!.turnsUsed], [1, 1], `${which} ${said}`);
     writeFileSync(file, text);
   }
@@ -1919,7 +1925,7 @@ const DAMAGED: Array<["pointer" | "commondir" | "gitdir", string, (text: string)
 ];
 
 /** The damage that leaves the worktree's project as plain as before: gitdir says nothing of it, and the rest still names its repository. */
-const told = (file: string, said: string) => file === "gitdir" || said === "cut off at the repository";
+const told = (file: string) => file === "gitdir";
 
 /** Damages a file until the returned function puts it back. */
 function damage(file: string, content: (text: string) => string | null): () => void {
@@ -2050,7 +2056,7 @@ test("the run's own project: a worktree with any one damaged file is still held 
     let mend = damage(s.tree[file], content);
     g.open();
     const stopped = await sending;
-    const reason = told(file, said) ? TEAM_REFUSALS.runPaused : TEAM_REFUSALS.unplaced;
+    const reason = told(file) ? TEAM_REFUSALS.runPaused : TEAM_REFUSALS.unplaced;
     assert.deepEqual([stopped.state, stopped.reason, s.beta.dispatched.length], ["failed", reason, 0], `${file} ${said}`);
     mend();
     s.beta.state.preparing = null;
@@ -2065,7 +2071,7 @@ test("the run's own project: a worktree with any one damaged file is still held 
     assert.equal(fresh.projects.place(s.tree.folder)?.project?.id, s.busy, "messaging remembers it");
     mend = damage(s.tree[file], content);
     const first = await fresh.send(s.Z1, s.toZ2, "never counted here before");
-    if (told(file, said)) {
+    if (told(file)) {
       assert.deepEqual([first.state, fresh.count("SELECT SUM(turns_used) AS n FROM team_runs")], ["queued", 1], `${file} ${said}: counted`);
       assert.equal((await fresh.send(s.Z1, s.toZ2, "one too many")).reason, TEAM_REFUSALS.turnLimit, `${file} ${said}: counted`);
     } else assert.deepEqual([first.state, first.reason], ["denied", TEAM_REFUSALS.unplaced], `${file} ${said}: nothing recorded`);
@@ -2084,7 +2090,7 @@ test("a worktree that nothing on disk ties to the run's project any more is held
     if (content === null) rmSync(s.tree.pointer);
     else writeFileSync(s.tree.pointer, content);
     assert.equal(s.projects.projectNow(s.tree.folder), content === null ? null : undefined);
-    assert.equal(s.projects.mayBeIn(s.tree.folder, s.busy), false);
+    assert.equal(s.projects.whereNow(s.tree.folder).claimedBy(s.busy), false);
     assert.equal(s.projects.place(s.tree.folder)?.project?.id, s.busy, "messaging still remembers it");
     const held = await s.send(s.Z1, s.toZ2, "past the pause?");
     assert.deepEqual([held.state, held.reason], ["denied", TEAM_REFUSALS.unplaced]);
@@ -2250,21 +2256,211 @@ test("a worktree whose .git file is gone is still held by its repository's run, 
   }
 });
 
-test("a repository whose .git folder is gone is still held by its run, in its checkout and in its worktrees", async () => {
-  const s = besideARun();
-  const deep = folder(join(`busy-${linkedRepos}`, "repo", "src"));
-  s.beta.sessions.z3 = deep;
-  const run = await s.startedThere(5);
-  s.runs.pause(run.id);
-  for (const f of [s.busy, deep, s.tree.folder]) assert.equal(s.projects.place(f)?.project?.id, s.busy, "messaging remembers it");
-  renameSync(join(s.busy, ".git"), join(s.busy, ".git-away"));
-  assert.deepEqual([s.projects.projectNow(deep), s.projects.projectNow(s.tree.folder)], [null, undefined]);
-  for (const to of ["z2", "z3"]) {
-    const held = await s.send(s.Z1, { agent: "beta", sessionId: to }, `past the pause? ${to}`);
-    assert.deepEqual([held.state, held.reason], ["denied", TEAM_REFUSALS.unplaced], to);
+// ---- the review of 23 December (round 9): both lookups count, and a project that is gone claims nothing ----
+
+test("a checkout the two lookups place apart is held by the run of either, and by both when both have one", async () => {
+  /** A worktree whose .git is a junction to its administrative folder, with a whole path in its commondir: git works in it. */
+  const apart = () => {
+    const s = besideARun();
+    const at = `busy-${linkedRepos}`;
+    rmSync(s.tree.pointer);
+    symlinkSync(dirname(s.tree.commondir), s.tree.pointer, "junction");
+    writeFileSync(s.tree.commondir, `${join(s.busy, ".git")}\n`);
+    const checkout = realpathSync.native(join(root, at, "tree"));
+    assert.deepEqual([s.projects.placeUncached(checkout)?.project?.id, s.projects.projectNow(checkout)], [checkout, s.busy]);
+    s.alpha.sessions.t1 = checkout;
+    s.beta.sessions.t2 = checkout;
+    const send = (text: string) => s.send(who("alpha", "t1", checkout), { agent: "beta", sessionId: "t2" }, text);
+    const there = async (turnLimit: number) => {
+      s.claims.setSettings(checkout, { mode: "ask", team: "ask" });
+      const leader = (await s.claims.designate(checkout, "alpha:t1", "leader")).designation;
+      return s.runs.start(checkout, { goal: "In the checkout.", leader, turnLimit });
+    };
+    return { ...s, checkout, sendThere: send, there };
+  };
+  for (const which of ["the checkout's", "the repository's"] as const) {
+    const s = apart();
+    const run = which === "the checkout's" ? await s.there(1) : await s.startedThere(1);
+    s.runs.pause(run.id);
+    const paused = await s.sendThere("paused");
+    assert.deepEqual([paused.state, paused.reason], ["denied", TEAM_REFUSALS.runPaused], which);
+    s.runs.resume(run.id);
+    assert.equal((await s.sendThere("the only turn")).state, "queued", which);
+    const full = await s.sendThere("one too many");
+    assert.deepEqual([full.state, full.reason, s.runs.run(run.id)!.turnsUsed], ["denied", TEAM_REFUSALS.turnLimit, 1], which);
+    // Paused while it waits for its client.
+    s.runs.setLimit(run.id, 2);
+    const g = gate();
+    s.beta.state.preparing = g.promise;
+    const sending = s.sendThere("waiting");
+    await new Promise((r) => setTimeout(r, 20));
+    s.runs.pause(run.id);
+    g.open();
+    const stopped = await sending;
+    assert.deepEqual([stopped.state, stopped.reason, s.runs.run(run.id)!.turnsUsed], ["failed", TEAM_REFUSALS.runPaused, 1], which);
   }
-  renameSync(join(s.busy, ".git-away"), join(s.busy, ".git"));
-  assert.equal((await s.send(s.Z1, { agent: "beta", sessionId: "z3" }, "there again")).reason, TEAM_REFUSALS.runPaused);
+  // A run in each: a delivery takes a turn of both, or of neither.
+  const s = apart();
+  const [own, repository] = [await s.there(2), await s.startedThere(1)];
+  const used = () => [s.runs.run(own.id)!.turnsUsed, s.runs.run(repository.id)!.turnsUsed];
+  for (const run of [own, repository]) {
+    s.runs.pause(run.id);
+    assert.equal((await s.sendThere("either pause holds")).reason, TEAM_REFUSALS.runPaused);
+    s.runs.resume(run.id);
+  }
+  assert.deepEqual(used(), [0, 0]);
+  s.beta.state.next = "refused";
+  assert.equal((await s.sendThere("refused by its client")).state, "failed");
+  assert.deepEqual(used(), [0, 0], "given back to both");
+  s.beta.state.next = "queued";
+  assert.equal((await s.sendThere("counted by both")).state, "queued");
+  assert.deepEqual(used(), [1, 1]);
+  // Either one's limit holds, and the other isn't charged.
+  assert.equal((await s.sendThere("the repository's has none left")).reason, TEAM_REFUSALS.turnLimit);
+  assert.deepEqual(used(), [1, 1]);
+  s.runs.setLimit(repository.id, 5);
+  s.runs.setLimit(own.id, 1);
+  assert.equal((await s.sendThere("the checkout's has none left")).reason, TEAM_REFUSALS.turnLimit);
+  assert.deepEqual(used(), [1, 1]);
+  s.runs.setLimit(own.id, 2);
+  // The same at the last look: the second run is started while the message waits, with no turn to spare.
+  s.runs.stop(repository.id);
+  const g = gate();
+  s.beta.state.preparing = g.promise;
+  const sending = s.sendThere("a run starts while it waits");
+  await new Promise((r) => setTimeout(r, 20));
+  assert.deepEqual(used(), [2, 1]);
+  const next = s.runs.start(s.busy, { goal: "Another.", leader: s.runs.run(repository.id)!.leader!, turnLimit: 1 });
+  g.open();
+  assert.equal((await sending).state, "queued");
+  assert.deepEqual([...used(), s.runs.run(next.id)!.turnsUsed], [2, 1, 1]);
+});
+
+test("a recipient whose source can't say where it works now is held by whichever run claims the folder it was listed in", async () => {
+  for (const which of ["pointer", "commondir"] as const) {
+    const s = linkedRepo();
+    let known = true;
+    s.beta.integration.sessions!.folderNow = (id) => (known ? (s.beta.sessions[id] ?? null) : undefined);
+    const run = await s.startedHere();
+    const g = gate();
+    s.beta.state.preparing = g.promise;
+    const sending = s.send(s.R1, s.toW1, "allowed while it could");
+    await new Promise((r) => setTimeout(r, 20));
+    known = false;
+    const mend = damage(s.w1[which], () => null);
+    s.runs.pause(run.id);
+    g.open();
+    const stopped = await sending;
+    assert.deepEqual([stopped.state, stopped.reason, s.runs.run(run.id)!.turnsUsed], ["failed", TEAM_REFUSALS.unplaced, 0], which);
+    mend();
+  }
+});
+
+test("a run whose project the owner unregistered claims nothing: its folder is decided as part of the project around it, with Team off there", async () => {
+  // The project around it is a registered folder, or a repository.
+  for (const kind of ["registered", "repository"] as const) {
+    const s = setup({ policy: { sendsPerMinute: 60 } });
+    const at = `parent-${kind}`;
+    const parent = folder(at);
+    if (kind === "registered") assert.ok(s.projects.register(parent).ok);
+    else worktree(at, `${at}-tree`, "tree");
+    const nested = folder(join(at, "nested"));
+    assert.ok(s.projects.register(nested).ok);
+    Object.assign(s.alpha.sessions, { p1: parent, n1: nested });
+    Object.assign(s.beta.sessions, { n2: nested });
+    const [P, N] = [who("alpha", "p1", parent), who("alpha", "n1", nested)];
+    const toN2 = { agent: "beta", sessionId: "n2" };
+    s.claims.setSettings(nested, { mode: "ask", team: "ask" });
+    const leader = (await s.claims.designate(nested, "alpha:n1", "leader")).designation;
+    const run = s.runs.start(nested, { goal: "In the nested folder.", leader, turnLimit: 2 });
+    assert.equal((await s.send(N, toN2, "counted there")).state, "queued", kind);
+    s.runs.pause(run.id);
+    assert.equal((await s.send(N, toN2, "held there")).reason, TEAM_REFUSALS.runPaused, kind);
+    // Unregistered while a message waits for its client, and the run still open.
+    s.runs.resume(run.id);
+    const g = gate();
+    s.beta.state.preparing = g.promise;
+    const sending = s.send(N, toN2, "waiting");
+    await new Promise((r) => setTimeout(r, 20));
+    s.runs.pause(run.id);
+    s.projects.unregister(nested);
+    assert.deepEqual([s.projects.placeUncached(nested)?.project?.id, s.projects.projectNow(nested)], [parent, parent], kind);
+    g.open();
+    assert.equal((await sending).state, "queued", `${kind}: waiting`);
+    s.beta.state.preparing = null;
+    const goes = async (when: string) => {
+      for (const from of [P, N]) assert.equal((await s.send(from, toN2, when)).state, "queued", `${kind}: ${when}`);
+    };
+    await goes("paused");
+    s.runs.resume(run.id);
+    await goes("at its limit");
+    assert.equal(s.runs.run(run.id)!.turnsUsed, 2, kind);
+    // Registered again, it is that project again, and the same run holds it.
+    s.projects.register(nested);
+    assert.equal((await s.send(N, toN2, "registered again")).reason, TEAM_REFUSALS.turnLimit, kind);
+    s.runs.pause(run.id);
+    assert.equal((await s.send(N, toN2, "registered again, paused")).reason, TEAM_REFUSALS.runPaused, kind);
+  }
+});
+
+test("from the side of the project around it: its run holds a nested folder only while that folder is part of it", async () => {
+  const s = setup({ policy: { sendsPerMinute: 60 } });
+  const parent = folder("around-nested");
+  const nested = folder(join("around-nested", "nested"));
+  assert.ok(s.projects.register(parent).ok);
+  Object.assign(s.alpha.sessions, { p1: parent, n1: nested });
+  Object.assign(s.beta.sessions, { p2: parent, n2: nested });
+  const [P, N] = [who("alpha", "p1", parent), who("alpha", "n1", nested)];
+  const [toP2, toN2] = ["p2", "n2"].map((sessionId) => ({ agent: "beta", sessionId })) as [typeof toA1, typeof toA1];
+  s.claims.setSettings(parent, { mode: "ask", team: "ask" });
+  const leader = (await s.claims.designate(parent, "alpha:p1", "leader")).designation;
+  const run = s.runs.start(parent, { goal: "In the folder around it.", leader, turnLimit: 5 });
+  const used = () => s.runs.run(run.id)!.turnsUsed;
+  assert.equal((await s.send(N, toN2, "part of it")).state, "queued");
+  assert.equal(used(), 1);
+  // Its own project from now on: neither held nor counted, though the last turn for this folder was counted by the run.
+  s.projects.register(nested);
+  s.runs.pause(run.id);
+  assert.equal((await s.send(N, toN2, "a project of its own")).state, "queued");
+  s.projects.unregister(nested);
+  assert.equal((await s.send(N, toN2, "part of it again")).reason, TEAM_REFUSALS.runPaused);
+  s.projects.register(nested);
+  // The run's own project unregistered, as a message in it waits: it is in no project, and the run holds none.
+  s.runs.resume(run.id);
+  const g = gate();
+  s.beta.state.preparing = g.promise;
+  const sending = s.send(P, toP2, "waiting");
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(used(), 2);
+  s.runs.pause(run.id);
+  s.projects.unregister(parent);
+  assert.equal(s.projects.projectNow(parent), null);
+  g.open();
+  assert.equal((await sending).state, "queued");
+  s.beta.state.preparing = null;
+  assert.equal((await s.send(N, toN2, "the nested project goes on")).state, "queued");
+  // As on main, a session in no project has no peers.
+  const alone = await s.send(P, toP2, "in no project");
+  assert.deepEqual([alone.state, Object.values(TEAM_REFUSALS).includes(alone.reason as never)], ["denied", false]);
+});
+
+test("a repository that is gone claims nothing either; one that only can't be read does", async () => {
+  for (const gone of ["its .git", "its folder"] as const) {
+    const s = besideARun();
+    const run = await s.startedThere(5);
+    assert.equal((await s.send(s.Z1, s.toZ2, "counted")).state, "queued", gone);
+    s.runs.pause(run.id);
+    const what = gone === "its .git" ? join(s.busy, ".git") : s.busy;
+    assert.equal(s.projects.place(s.tree.folder)?.project?.id, s.busy, "messaging remembers it");
+    const release = locked(s.tree.pointer);
+    assert.equal((await s.send(s.Z1, s.toZ2, "locked")).reason, TEAM_REFUSALS.unplaced, gone);
+    release();
+    renameSync(what, `${what}-away`);
+    assert.equal(s.projects.projectNow(s.tree.folder), undefined);
+    assert.equal((await s.send(s.Z1, s.toZ2, "gone")).state, "queued", gone);
+    renameSync(`${what}-away`, what);
+    assert.equal((await s.send(s.Z1, s.toZ2, "there again")).reason, TEAM_REFUSALS.runPaused, gone);
+  }
 });
 
 // ---- the review of 23 December (round 7): a held reply's text is deleted on time ----
@@ -2464,8 +2660,8 @@ test("with Team off, or on and no run, a project that can't be read is decided e
       else s.claims.setSettings(s.project, { team: "off" });
     }
     let asked = 0;
-    const reading = s.projects.projectNow.bind(s.projects);
-    s.projects.projectNow = (f) => (asked++, reading(f));
+    const reading = s.projects.whereNow.bind(s.projects);
+    s.projects.whereNow = (f) => (asked++, reading(f));
     const out: unknown[] = [];
     const note = (what: string, r: { state: string; reason?: string }) => out.push([what, r.state, r.reason ?? null]);
     note("read", await s.send(s.R1, s.toW1, "1"));

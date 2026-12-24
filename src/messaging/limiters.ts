@@ -7,46 +7,34 @@ import type { Db } from "../db.ts";
 import type { Exchanges } from "./exchanges.ts";
 import type { MessagingPolicy } from "./policy.ts";
 import type { Principal } from "./principal.ts";
+import type { Whereabouts } from "./projects.ts";
 
-/** The delivery a decision would allow: which message, to which session, and which project that session is in. */
-export interface DeliveryRequest {
+/** Where a delivery's recipient is, as it is when a limiter asks. */
+export interface RecipientPlace {
+  /**
+   * The projects its session may belong to, and the others that claim it (`Projects.whereNow`). Read when a limiter
+   * first asks, and once per decision or look, so a limiter that doesn't need it costs nothing. It is stricter than
+   * what messaging's guards go by: they may still remember a folder that doesn't answer now, or take an unreadable
+   * worktree for part of the folder around it.
+   */
+  where(): Whereabouts;
+  /** The folder it works in, as its source gives it: null for none, undefined when that can't be told. */
+  toFolder(): string | null | undefined;
+}
+
+/**
+ * The delivery a decision would allow: which message, to which session, and where that session is. At the last look
+ * before the handoff, the same, read again: the delivery may have waited since, and the owner may have registered or
+ * unregistered a project meanwhile.
+ */
+export interface DeliveryRequest extends RecipientPlace {
   /** The messaging journal's id for the message. */
   messageId: string;
   from: Principal;
   to: { agent: string; sessionId: string };
-  /**
-   * The recipient's project, by id: null when its session has no folder or the folder is in no project, undefined
-   * when that couldn't be read (`Projects.projectNow`). Read when a limiter first asks and once per decision, so a
-   * limiter that doesn't need it costs nothing. It is stricter than what messaging's guards go by: they may still
-   * remember a folder that doesn't answer now, or take an unreadable worktree for part of the folder around it.
-   */
-  toProject(): string | null | undefined;
-  /** The folder the recipient works in, as its source gives it: null for none, undefined when that can't be told. */
-  toFolder?(): string | null | undefined;
-  /**
-   * Whether the recipient may be in this project whatever `toProject` says (`Projects.mayBeIn`): its project can't be
-   * told, or what would have named this one is gone. Without this, or without a folder to ask about, it may when
-   * `toProject` is undefined.
-   */
-  mayBeIn?(project: string): boolean;
   /** For a reply that waited for get_replies: when its text is due to be deleted. From then on it isn't sent. */
   textUntil?: number;
   now: number;
-}
-
-/** Where a delivery's recipient is, in a DeliveryRequest's terms. */
-export type RecipientPlace = Required<Pick<DeliveryRequest, "toProject" | "toFolder" | "mayBeIn">>;
-
-/**
- * The delivery at the last look before its handoff. What the decision read about the recipient isn't carried here:
- * the delivery may have waited since, and the owner may have registered or unregistered a project meanwhile.
- */
-export interface LastLookRequest extends Omit<DeliveryRequest, "toProject"> {
-  /**
-   * The recipient's project as it is at this look, in the terms of `toProject`. Read when a limiter first asks and
-   * once per look.
-   */
-  projectNow(): string | null | undefined;
 }
 
 export interface LimitRequest extends DeliveryRequest {
@@ -81,7 +69,7 @@ export interface Limiter {
    * what the delivery now needs (in a transaction of its own) or refuse. A refusal means the message is not handed
    * over: it is recorded as failed, as a delivery its client refused, and `settled` is told.
    */
-  recheck?(request: LastLookRequest): { ok: true } | { ok: false; reason: string };
+  recheck?(request: DeliveryRequest): { ok: true } | { ok: false; reason: string };
   /**
    * Inside the transaction that records how an allowed handoff went: `refused` only when the recipient's client
    * definitely did not run the message. That can come after `queued`: a client that took the message can still

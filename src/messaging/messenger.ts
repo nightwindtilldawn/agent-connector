@@ -41,19 +41,10 @@ import {
   type Unavailable,
 } from "./integration.ts";
 import { Journal, type JournalMessage, type MessageState, newMessageId } from "./journal.ts";
-import {
-  type DeliveryRequest,
-  exchangeBudget,
-  type LastLookRequest,
-  type Limiter,
-  type LimitRefusal,
-  type LimitRequest,
-  type RecipientPlace,
-  sessionRate,
-} from "./limiters.ts";
+import { type DeliveryRequest, exchangeBudget, type Limiter, type LimitRefusal, type LimitRequest, type RecipientPlace, sessionRate } from "./limiters.ts";
 import { DEFAULT_POLICY, type MessagingPolicy, POLICY_BOUNDS } from "./policy.ts";
 import { type Principal, sessionKey, type TrustLevel } from "./principal.ts";
-import type { Projects } from "./projects.ts";
+import type { Projects, Whereabouts } from "./projects.ts";
 
 export { contentProblem } from "./guards.ts";
 
@@ -352,40 +343,24 @@ export class Messenger extends EventEmitter {
   }
 
   /**
-   * The recipient's project for the limiters of the decision these facts are for: `Projects.projectNow` of the folder
-   * the guards judged, and undefined too when there is no eligible recipient. Read inside that decision's
-   * transaction, only when a limiter asks, and once.
+   * Where the recipient is, for the limiters of the decision these facts are for: by the folder the guards judged, and
+   * not known when there is no eligible recipient. Read inside that decision's transaction, only when a limiter asks,
+   * and once.
    */
-  private projectIn(f: DispatchFacts): () => string | null | undefined {
-    let read: { project: string | null | undefined } | undefined;
-    const folder = folderOf(f);
-    return () => (read ??= { project: folder === undefined ? undefined : this.deps.projects.projectNow(folder) }).project;
-  }
-
-  /** The same decision's recipient, with what a limiter asks when its project can't be told. */
   private placeIn(f: DispatchFacts): RecipientPlace {
-    return { toProject: this.projectIn(f), ...this.placed(() => folderOf(f)) };
-  }
-
-  private placed(folder: () => string | null | undefined): Pick<RecipientPlace, "toFolder" | "mayBeIn"> {
-    return {
-      toFolder: folder,
-      mayBeIn: (project) => {
-        const at = folder();
-        return at === undefined || (at !== null && this.deps.projects.mayBeIn(at, project));
-      },
-    };
+    let read: Whereabouts | undefined;
+    const folder = folderOf(f);
+    return { toFolder: () => folder, where: () => (read ??= this.deps.projects.whereNow(folder)) };
   }
 
   /**
-   * Where the recipient is now, for the last look before a handoff, in placeIn's terms. Nothing the decision read is
-   * reused where it can be read again without waiting: the folder is the one the session's source gives now
-   * (`listed`, the decision's, only for a source whose sessions never change folder), and its project is read now.
-   * What can't be read now is undefined, never what was read before; a folder the source can't give now is then
-   * asked about as it was listed.
+   * The same for the last look before a handoff. Nothing the decision read is reused where it can be read again
+   * without waiting: the folder is the one the session's source gives now (`listed`, the decision's, only for a source
+   * whose sessions never change folder), and its projects are read now. When the source can't give a folder now, the
+   * recipient isn't known to be where it was: the projects of the folder as it was listed only claim it.
    */
-  private placeAgain(to: Endpoint, listed: string | null | undefined): Omit<LastLookRequest, "messageId" | "from" | "to" | "now"> {
-    let read: { folder: string | null | undefined; project?: { id: string | null | undefined } } | undefined;
+  private placeAgain(to: Endpoint, listed: string | null | undefined): RecipientPlace {
+    let read: { folder: string | null | undefined; where?: Whereabouts } | undefined;
     const now = () => {
       if (read) return read;
       try {
@@ -397,14 +372,21 @@ export class Messenger extends EventEmitter {
       return read;
     };
     return {
-      projectNow: () => {
-        const at = now();
-        return (at.project ??= { id: at.folder === undefined ? undefined : this.deps.projects.projectNow(at.folder) }).id;
-      },
-      ...this.placed(() => {
+      toFolder: () => {
         const { folder } = now();
         return folder === undefined ? listed : folder;
-      }),
+      },
+      where: () => {
+        const at = now();
+        if (at.where) return at.where;
+        if (at.folder !== undefined) return (at.where = this.deps.projects.whereNow(at.folder));
+        const was = this.deps.projects.whereNow(listed);
+        return (at.where = {
+          project: undefined,
+          projects: [],
+          claimedBy: (project, counted) => was.projects.includes(project) || was.claimedBy(project, counted),
+        });
+      },
     };
   }
 

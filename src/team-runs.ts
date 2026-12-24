@@ -203,10 +203,10 @@ export class TeamRuns {
       id: "team",
       // A direct reply that waits for get_replies starts no turn: its requester's own running turn reads it. If it
       // goes natively later, `claim` reserves then.
-      reserve: (request) => (request.delivers ? this.admit(request, request.toProject) : { ok: true }),
-      claim: (request) => this.admit(request, request.toProject),
+      reserve: (request) => (request.delivers ? this.admit(request) : { ok: true }),
+      claim: (request) => this.admit(request),
       // The last look runs outside the messenger's transaction: its read and its reservation are one of its own.
-      recheck: (request) => this.tx(() => this.admit(request, request.projectNow)),
+      recheck: (request) => this.tx(() => this.admit(request)),
       settled: (message, outcome, now) => this.settleTurn(message, outcome, now),
     };
   }
@@ -572,33 +572,32 @@ export class TeamRuns {
    * one, or is refused. The owner's own messages are never counted or held. With nothing paused and no run that
    * hasn't ended, nothing is read past two rows, nothing is placed and nothing is written, wherever the recipient is.
    *
-   * `projectOf` reads the recipient's project for this decision or this look. Undefined means it couldn't be read,
-   * which is never "no project" by itself, and a worktree whose .git file is gone reads as no project, or as part of
-   * the one around it. A run holds only its own project's sessions, so every other open run's project is asked whether
-   * the recipient may be in it: by its own folders and worktrees, and, when no project was found, by the folder of the
-   * last turn counted for it. If it may, the delivery can't be counted and is refused for now. If nothing ties it to
-   * another run's project, the one that was read decides.
+   * One rule says which runs have a say (Projects.whereNow). The projects the recipient may belong to are the ordinary
+   * placement's and the strict lookup's: a run in either holds the delivery and counts it, and so do both when both
+   * have one. Any other run's project may still claim it, by its list of worktrees or, when the strict lookup found no
+   * project, by the last turn counted for its folder. Then the delivery can't be counted, and is refused for now. A
+   * project that was unregistered or is gone claims nothing. Otherwise no run has a say.
    */
-  private admit(request: Omit<DeliveryRequest, "to" | "toProject">, projectOf: () => string | null | undefined): { ok: true } | LimitRefusal {
+  private admit(request: Omit<DeliveryRequest, "to">): { ok: true } | LimitRefusal {
+    const refused = (reason: string): LimitRefusal => ({ ok: false, forNow: true, reason });
     if (request.from.kind === "user") return { ok: true };
-    if (this.pausedAll().paused) return { ok: false, forNow: true, reason: TEAM_REFUSALS.pausedAll };
+    if (this.pausedAll().paused) return refused(TEAM_REFUSALS.pausedAll);
     const open = this.db.prepare("SELECT * FROM team_runs WHERE state <> 'ended'").all() as unknown as RunRow[];
     if (!open.length) return { ok: true };
-    const project = projectOf();
-    const counted = typeof project === "string" ? undefined : this.lastCountedIn(request.toFolder?.());
-    if (open.some((r) => r.project !== project && (r.project === counted || (request.mayBeIn?.(r.project) ?? project === undefined))))
-      return { ok: false, forNow: true, reason: TEAM_REFUSALS.unplaced };
-    const run = open.find((r) => r.project === project);
-    if (!run) return { ok: true };
-    if (run.state === "paused") return { ok: false, forNow: true, reason: TEAM_REFUSALS.runPaused };
-    if (request.textUntil !== undefined && request.textUntil <= request.now) return { ok: false, forNow: true, reason: TEAM_REFUSALS.textExpired };
-    // It already holds a turn of this run (reserved by its decision, or by an earlier look): counted once.
-    if (this.db.prepare("SELECT 1 FROM team_turns WHERE message = ? AND run = ?").get(request.messageId, run.id)) return { ok: true };
-    if (Number(run.turns_used) >= Number(run.turn_limit)) return { ok: false, forNow: true, reason: TEAM_REFUSALS.turnLimit };
+    const where = request.where();
+    const counted = typeof where.project === "string" ? undefined : this.lastCountedIn(request.toFolder());
+    const its = open.filter((r) => where.projects.includes(r.project));
+    if (open.some((r) => !its.includes(r) && where.claimedBy(r.project, r.project === counted))) return refused(TEAM_REFUSALS.unplaced);
+    if (its.some((r) => r.state === "paused")) return refused(TEAM_REFUSALS.runPaused);
+    if (its.length && request.textUntil !== undefined && request.textUntil <= request.now) return refused(TEAM_REFUSALS.textExpired);
+    // One that already holds a turn of a run (reserved by its decision, or by an earlier look) is counted there once.
+    const owed = its.filter((r) => !this.db.prepare("SELECT 1 FROM team_turns WHERE message = ? AND run = ?").get(request.messageId, r.id));
+    if (owed.some((r) => Number(r.turns_used) >= Number(r.turn_limit))) return refused(TEAM_REFUSALS.turnLimit);
     // Storage counts it on the run in this statement, and refuses it past the limit.
-    this.db
-      .prepare("INSERT INTO team_turns(message, run, folder, state, reserved_at) VALUES (?, ?, ?, 'reserved', ?)")
-      .run(request.messageId, run.id, request.toFolder?.() ?? null, request.now);
+    for (const r of owed)
+      this.db
+        .prepare("INSERT INTO team_turns(message, run, folder, state, reserved_at) VALUES (?, ?, ?, 'reserved', ?)")
+        .run(request.messageId, r.id, request.toFolder() ?? null, request.now);
     return { ok: true };
   }
 
