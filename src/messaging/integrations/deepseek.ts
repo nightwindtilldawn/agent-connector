@@ -16,14 +16,14 @@ import type { AgentIntegration, SessionLog } from "../integration.ts";
  * running on. It doesn't name the process then, so the one it named before is asked about. Without the plugin
  * nothing can be known, and its silence means nothing: "unknown".
  */
-export function deepseekTurnEvidence(channel: ClaudeChannel, log: SessionLog, evidence = processEvidence, now: () => number = Date.now) {
-  const processes = new SessionProcesses(evidence, now);
-  return async (id: string, turnAt: number): Promise<TurnEvidence> => {
+export function deepseekTurnEvidence(channel: ClaudeChannel, log: SessionLog, evidence = processEvidence, now: () => number = Date.now, ticks?: () => number) {
+  const processes = new SessionProcesses(evidence, now, ticks);
+  return async (id: string, turnAt: number, readAt?: number): Promise<TurnEvidence> => {
     const said = channel.lastCheckIn(id);
     if (!said) return "unknown";
     // (An older plugin names no process.)
     const named = "at" in said && said.pid !== undefined ? { pid: said.pid, at: said.at, open: now() - said.at < CHECK_IN_LIFETIME_MS } : undefined;
-    const found = await processes.look(id, turnAt, named, log(id)?.at ?? null);
+    const found = await processes.look(id, turnAt, named, log(id)?.at ?? null, readAt);
     return found === "running" && !named?.open ? "unknown" : found;
   };
 }

@@ -384,9 +384,9 @@ export function watchTurns({
   teamBaselines,
 }: Pick<EngineParts, "db" | "engine" | "integrations" | "turnLogs" | "workClaims" | "snapshots" | "teamBaselines">) {
   const turnRecords = new TurnRecords(db, {
-    evidence(session, turnAt) {
+    evidence(session, turnAt, readAt) {
       const split = session.indexOf(":");
-      return integrations.get(session.slice(0, split))?.turnEvidence?.(session.slice(split + 1), turnAt) ?? "unknown";
+      return integrations.get(session.slice(0, split))?.turnEvidence?.(session.slice(split + 1), turnAt, readAt) ?? "unknown";
     },
     report: (error) => logOnce("turns:record", "[turns] couldn't record a turn mark: kept, and tried again", error),
   });

@@ -3,6 +3,7 @@
 // asks for would let the session do right then, only work that was let through counts as progress, and the owner's
 // list says the same. First the cases a review found, then generated histories.
 import assert from "node:assert/strict";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import type { WakeReason } from "../src/api-types.ts";
@@ -469,3 +470,40 @@ test("a session that has used up its writes for the minute is asked once they ar
     s.pass(61_000);
     assert.deepEqual(stop(), [["work-open", null]]);
   }));
+
+// The record of an `interrupted` turn takes the ending its log gives after all. The task is judged by the record as it
+// is at the attempt to complete it, and where the log leaves open whose end that was, by the owner.
+for (const [name, more, after] of [
+  ["says how it ended", {}, { by: "log", status: "done", found: [] }],
+  ["has an end that may be another turn's", { at: undefined }, { by: "evidence", status: "open", found: [["unassessed", "no-record"]] }],
+] as const)
+  test(`a worker's turn was found interrupted, and its log ${name}`, () =>
+    within(async (s) => {
+      const { run, ids } = await s.planned([task("one")]);
+      await s.quiet();
+      await s.begin(WORKER);
+      const claim = await s.accept(ids.one!);
+      writeFileSync(join(s.folder, "work.txt"), "half\n");
+      // Seen at work after its first snapshot, so its files are measured when its process is found gone.
+      for (let i = 0; i < 2; i++) {
+        s.pass(20_000);
+        await s.timers();
+      }
+      await s.end(WORKER, "gone");
+      for (let i = 0; i < 3; i++) {
+        s.pass(20_000);
+        await s.timers();
+      }
+      const record = () => ({ ...s.db.prepare("SELECT ended, closed_by, changes FROM turn_records WHERE session = ? ORDER BY id LIMIT 1").get(WORKER) });
+      assert.deepEqual(record(), { ended: "interrupted", closed_by: "evidence", changes: "recorded" });
+      s.reopen(WORKER);
+      await s.end(WORKER, "ended", more);
+      assert.deepEqual(record(), { ended: "unknown", closed_by: after.by, changes: "recorded" });
+      // Its next turn finishes the task, and the reviewer approves it.
+      let proposal = "";
+      await s.turn(WORKER, async () => (proposal = await s.complete(ids.one!, claim)));
+      await s.turn(REVIEWER, async () => s.approve(await s.take(proposal)));
+      for (let i = 0; i < 2; i++) await s.timers();
+      const [view] = s.workClaims.runTasks(run);
+      assert.deepEqual([view!.status, view!.found.map((f) => [f.reason, f.why])], [after.status, after.found]);
+    }));

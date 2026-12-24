@@ -295,12 +295,12 @@ export async function engine(opts: EngineOptions = {}) {
       line(session, { phase: "start" });
       if (running) await s.readLogs();
     },
-    /** It ends, by its own log's word; or its process is gone, and its log never says so. */
-    async end(session: string, how: "ended" | "gone" = "ended") {
+    /** It ends, by its own log's word; or its process is gone, and its log doesn't say so. `more`: what else its end mark has. */
+    async end(session: string, how: "ended" | "gone" = "ended", more: { at?: number } = {}) {
       mock.timers.tick(1000);
       inTurn.delete(session);
       if (how === "gone") closed.add(session);
-      else line(session, { phase: "end" });
+      else line(session, { phase: "end", ...more });
       if (running) await s.readLogs();
     },
     async turn(session: string, does: Turn) {
