@@ -8,6 +8,28 @@ import { PassThrough } from "node:stream";
 export const FINGERPRINT = "sha256:" + "a".repeat(64);
 type Json = Record<string, any>;
 
+/**
+ * An editing call as the host reports it: the tool's name and the model's arguments, verbatim. The reference
+ * names neither for edits, so both are this project's invention and Connector may not depend on them.
+ */
+export const editCall = (edit: object, extra: object = {}) => ({ tool: "edit_file", args: JSON.stringify(edit), status: "inProgress", ...extra });
+export const MENU = [
+  { choiceId: "once", label: "Allow", decision: "approved", scope: "once" },
+  { choiceId: "always", label: "Allow for this session", decision: "approvedForSession", scope: "session" },
+  { choiceId: "no", label: "Reject", decision: "denied", scope: "once" },
+];
+/** The approval request for such a call. The path is the host's own, relative to the workspace. */
+export const editApproval = (edit: object, path: string, approvalId = "approval-1") => ({
+  approvalId,
+  currentRequirementId: { approvalId, sourceIndex: 0 },
+  toolName: "edit_file",
+  rawArgs: JSON.stringify(edit),
+  subject: { kind: "fileAccess", access: "write", path, toolName: "edit_file" },
+  availableChoices: MENU,
+  judgeEscalated: false,
+  protectedWrite: false,
+});
+
 export function musePeer() {
   // The client writes requests to `input` and reads the host from `output`.
   const input = new PassThrough(),

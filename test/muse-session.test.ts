@@ -26,7 +26,7 @@ import { Registry } from "../src/registry/registry.ts";
 import { Requests } from "../src/requests.ts";
 import { startServer } from "../src/server.ts";
 import { LaunchSlot } from "../src/session-launcher.ts";
-import { musePeer, type MusePeer } from "./fixtures/muse-peer.ts";
+import { editApproval, editCall, musePeer, type MusePeer } from "./fixtures/muse-peer.ts";
 import { freePort, WORKBENCH_INSTANCE, WORKBENCH_KEY, wb } from "./workbench-client.ts";
 
 const optional = { collaboration: false, gracefulRecovery: false, crashRecovery: false };
@@ -151,7 +151,7 @@ test("a scripted owner session is created, takes owner text, streams a correlate
   const peer = f.peer();
   assert.deepEqual(peer.methods, ["initialize", "initialized", "account/read", "session/start"]);
   const opened = peer.calls[3].params;
-  assert.deepEqual(Object.keys(opened).sort(), ["commandId", "modelId", "sessionId", "workspaceRoot"]);
+  assert.deepEqual(Object.keys(opened).sort(), ["approvalMode", "commandId", "modelId", "sessionId", "workspaceRoot"]);
   assert.match(opened.sessionId, v7);
   assert.match(opened.commandId, v7);
   assert.notEqual(opened.sessionId, opened.commandId);
@@ -643,9 +643,8 @@ test("an identity switch or a withdrawal during the handshake prevents the sessi
 type Running = { peer: MusePeer; answer: string };
 const surprises: Record<string, (r: Running) => void> = {
   "a shell tool item": ({ peer }) => peer.startItem("shell", { command: "dir" }),
-  "a file change item": ({ peer }) => peer.startItem("fileChange", { path: "C:\\x", oldText: "a", newText: "b", status: "pending" }),
-  "an approval request": ({ peer }) =>
-    peer.approval({ approvalId: "a", requirementId: { approvalId: "a", sourceIndex: 0 }, choices: [{ choiceId: "y", kind: "allowOnce" }] }),
+  "a file change item": ({ peer }) => peer.startItem("toolCall", editCall({ path: "C:\\x" })),
+  "an approval request": ({ peer }) => peer.approval(editApproval({}, "x")),
   "a user input request": ({ peer }) => peer.request("userInput/request", { sessionId: peer.sessionId() }),
   "a notification for another session": ({ peer }) => peer.notify("item/delta", { sessionId: "other", itemId: "i", delta: "x" }),
   "a notification without a session": ({ peer }) => peer.notify("item/delta", { itemId: "i", delta: "x" }),
@@ -1004,12 +1003,8 @@ for (const layout of ["before the session/start result", "in one write with the 
     const ask = (sessionId: string) =>
       f.peer().approval({
         sessionId,
-        approvalId: "a",
-        requirementId: { approvalId: "a", sourceIndex: 0 },
-        choices: [
-          { choiceId: "y", kind: "allowOnce" },
-          { choiceId: "n", kind: "deny" },
-        ],
+        ...editApproval({}, "x"),
+        itemId: "a",
       });
     if (layout.startsWith("before"))
       f.host.onMethod = (method, params) => {

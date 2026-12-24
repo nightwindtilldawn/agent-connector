@@ -30,7 +30,8 @@ export function visible(text: string) {
   return text.replace(/\r\n/g, "\n").replace(/[^\P{C}\n\t]/gu, (c) => "\\u{" + c.codePointAt(0)!.toString(16) + "}");
 }
 
-function described(raw: unknown): string {
+/** Named fields as lines, for a card. */
+export function described(raw: unknown): string {
   const fields = object(raw);
   if (!fields) return raw === undefined ? "" : typeof raw === "string" ? raw : JSON.stringify(raw, null, 2);
   return Object.entries(fields)
