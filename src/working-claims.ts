@@ -2873,6 +2873,12 @@ export class WorkClaims {
     return Array.isArray(criteria) ? criteria : null;
   }
 
+  /** Why the plan a run needs can't be asked of its leader, for as long as nobody puts that right, or null (TeamRuns.planBlocked). */
+  planRefused(run: string): string | null {
+    const stop = this.owes(run, null).find((o) => o.reason === "plan-requested")?.stop;
+    return stop && stop.how !== "later" ? stop.why : null;
+  }
+
   /** For the owner's page: the leader's session when it was asked for the run's plan twice and ended its turns without one. */
   planStalled(run: string): { session: string; at: number } | null {
     return this.owed.planStalled(run);

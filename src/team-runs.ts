@@ -48,6 +48,8 @@ const UNFINISHED_SHOWN = 20;
  * designation's own recorded actions, never from a role's name.
  */
 const LEADING_ACTION = "propose";
+/** The tool a leader proposes its run's plan with. */
+const PLAN_TOOL = "propose_plan";
 /** A session as the working state names it: "<agent>:<session id>". */
 const SESSION_NAME = /^[\w-]{1,40}:[\w-]{1,128}$/;
 
@@ -88,6 +90,18 @@ export interface TeamRunsDeps {
   acted?: (run: string) => void;
   /** Inside the owner's approval of a task as it now stands, before `acted`: what stood on it unsaid is said. */
   approved?: (task: string) => void;
+  /**
+   * The tool a call of an agent's sessions would be let through to, or null: the dispatcher's own reading of what the
+   * agent's client is given (src/messaging/agent-api.ts). Left out, nobody is held to it: propose_plan itself decides.
+   */
+  offered?: (agent: string, tool: string) => unknown;
+  /** Every agent the engine knows, by id, for the page to say beforehand whose sessions can't plan. */
+  agents?: () => string[];
+  /**
+   * Why the plan a run needs can't be asked of its leader now, by the one answer the wake-ups read (`WorkClaims.owes`),
+   * or null: it can, it needs none now, or what refuses it passes by itself.
+   */
+  planRefused?: (run: string) => string | null;
   /** Called after a committed change the owner's pages show. */
   onChange?: () => void;
   clock?: () => number;
@@ -288,6 +302,7 @@ export class TeamRuns {
       if (settings.mode === "off") throw new ClaimError("project-off", "Agents are Off in this project. Set it to Ask or Allow before you start a run.");
       if (settings.team === "off") throw new ClaimError("team-off", "Team is off in this project. Turn it on before you start a run.");
       const leader = this.leading(input?.leader, project);
+      this.canPlan(leader);
       const hidden = hiddenScope(this.db, leader.scope);
       if (hidden !== null)
         throw new ClaimError(
@@ -364,6 +379,8 @@ export class TeamRuns {
       const r = this.open(run);
       const leader = this.leading(designation, r.project);
       if (leader.scope !== r.leader_scope) throw new ClaimError("run-leader", "Choose a leader of the same part of the project this run was started for.");
+      // A plan the owner hasn't approved goes with the leader who proposed it, so the new one has to write its own.
+      if (leader.id !== r.leader && !this.planApproved(r.id)) this.canPlan(leader);
       const hidden = leader.id !== r.leader ? hiddenScope(this.db, leader.scope) : null;
       if (hidden !== null)
         throw new ClaimError(
@@ -515,6 +532,8 @@ export class TeamRuns {
       for (const run of led) {
         const r = this.db.prepare("SELECT * FROM team_runs WHERE id = ?").get(run.id) as unknown as RunRow;
         if (!next || !leads(next) || r.state === "ended" || r.leader !== null || next.project !== r.project || next.scope !== r.leader_scope) continue;
+        // One that could never give the run its plan isn't given the run: the owner is asked who leads it.
+        if (!this.planApproved(r.id) && this.planless(next.session)) continue;
         this.db.prepare("UPDATE team_runs SET leader = ? WHERE id = ?").run(next.id, r.id);
         this.event(r.id, "set-leader", "owner", { from: run.leader, to: next.id, replaced: true }, at);
       }
@@ -733,22 +752,64 @@ export class TeamRuns {
     return rows.flatMap((x) => x.session ?? []);
   }
 
+  /** Whether the owner approved a plan of this run: from then on it needs no other, whoever leads it. */
+  private planApproved(run: string): boolean {
+    return !!this.db.prepare("SELECT 1 FROM team_plans WHERE run = ? AND state = 'approved'").get(run);
+  }
+
+  /** Whether a session's client isn't given the tool that proposes a plan, so no plan ever comes from it. */
+  private planless(session: string): boolean {
+    return !!this.deps.offered && !this.deps.offered(session.split(":")[0], PLAN_TOOL);
+  }
+
+  /** Refuses a leader that a run without an approved plan would wait for in vain, before it leads one. */
+  private canPlan(leader: DesignationRow) {
+    if (this.planless(leader.session))
+      throw new ClaimError(
+        "run-leader-tool",
+        "That session's client isn't given the tool that proposes a plan, so a run it leads would never have one. Choose another leader.",
+      );
+  }
+
+  /** The agents whose sessions can't lead a run that needs a plan, by id: their client isn't given the tool that proposes one. */
+  planlessAgents(): string[] {
+    return (this.deps.agents?.() ?? []).filter((agent) => this.planless(agent));
+  }
+
   /**
    * Why no plan can be asked of a run's leader, for the owner's page, or null: the run is led for one workstream and
-   * the owner hid that workstream from agents since, or its leader was appointed before Team and can't propose
-   * (mayPlan). Null once a plan is approved, since the run needs no other, and for a run that has ended or that
-   * nobody leads, which the run itself says.
+   * the owner hid that workstream from agents since, its leader was appointed before Team and can't propose
+   * (mayPlan), or a plan is needed and propose_plan would refuse it (planRefused): its leader's client isn't given
+   * the tool any more, or the part it leads can't be verified. Whatever keeps the engine from asking is said here, so
+   * no run waits for a plan nobody is asked for. Null once a plan is approved, since the run needs no other, and for
+   * a run that has ended or that nobody leads, which the run itself says.
    */
-  planBlocked(run: string): { code: "workstream-hidden" | "run-leader-role"; message: string } | null {
+  planBlocked(run: string): { code: "workstream-hidden" | "run-leader-role" | "run-leader-tool" | "run-leader-refused"; message: string } | null {
     const r = this.db.prepare("SELECT * FROM team_runs WHERE id = ?").get(run) as RunRow | undefined;
-    if (!r || r.state === "ended" || this.db.prepare("SELECT 1 FROM team_plans WHERE run = ? AND state = 'approved'").get(run)) return null;
+    if (!r || r.state === "ended" || this.planApproved(run)) return null;
     const hidden = hiddenScope(this.db, r.leader_scope);
     if (hidden === null) {
-      if (!r.leader || mayPlan(this.db, r.leader)) return null;
+      if (!r.leader) return null;
+      if (!mayPlan(this.db, r.leader))
+        return {
+          code: "run-leader-role",
+          message:
+            "This run needs a Team leader. The session that leads it was appointed as leader before Team, so it can't propose a plan. Appoint it again as Team leader, and it goes on leading this run.",
+        };
+      const refused = this.deps.planRefused?.(run) ?? null;
+      if (refused === null) return null;
+      if (refused === "no-tool")
+        return {
+          code: "run-leader-tool",
+          message: "This run needs a plan, and its leader's client isn't given the tool that proposes one now, so none is asked of it. Choose another leader.",
+        };
       return {
-        code: "run-leader-role",
-        message:
-          "This run needs a Team leader. The session that leads it was appointed as leader before Team, so it can't propose a plan. Appoint it again as Team leader, and it goes on leading this run.",
+        code: "run-leader-refused",
+        message: `This run needs a plan, and its leader's would be refused now, so none is asked of it. ${
+          r.leader_scope
+            ? "The workstream it leads can't be verified. If it is archived, restore it. If the project's folder can't be read, put that right. Or stop this run and start one with another leader."
+            : "Choose another leader."
+        }`,
       };
     }
     return {

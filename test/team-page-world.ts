@@ -162,9 +162,15 @@ export function teamWorld(dir: string, server: { port: number; webDir: string; w
     agentChanged: (change) => claims.agentChanged(change),
     acted: () => claims.runActed(),
     approved: (task) => claims.taskApproved(task),
+    offered: (agent, tool) => offered(agent, tool),
+    agents: () => integrations.all().map((i) => i.id),
+    planRefused: (run) => claims.planRefused(run),
     onChange: changed,
   });
-  const offered = (agent: string, tool: string) => offeredTool(registry, integrations.get(agent), integrations.get(agent), tool);
+  /** Tools an agent's client isn't given now, by agent: as when an update takes one away. */
+  const lacks = new Map<string, string[]>();
+  const offered = (agent: string, tool: string) =>
+    lacks.get(agent)?.includes(tool) ? null : offeredTool(registry, integrations.get(agent), integrations.get(agent), tool);
   const plans: TeamPlans = new TeamPlans(db, {
     state,
     runs,
@@ -343,6 +349,11 @@ export function teamWorld(dir: string, server: { port: number; webDir: string; w
     refuses(agent: string, reason: string | null) {
       if (reason === null) refused.delete(agent);
       else refused.set(agent, reason);
+      changed();
+    },
+    /** An agent's client isn't given these tools now. */
+    lacks(agent: string, ...without: string[]) {
+      lacks.set(agent, without);
       changed();
     },
     ready: () => (http.listening ? Promise.resolve() : new Promise<void>((done) => http.once("listening", () => done()))),

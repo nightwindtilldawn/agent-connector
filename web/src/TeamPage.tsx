@@ -38,6 +38,7 @@ import {
   fromRun,
   heldAdrift,
   heldFirst,
+  heldFor,
   inEarlier,
   lastTurn,
   leaderChange,
@@ -495,7 +496,7 @@ export function Leader({
             disabled={control("choose-leader").busy}
           />
           <PressButton
-            variant={leader.state === "reappoint" || leader.state === "none" ? "primary" : "secondary"}
+            variant={["reappoint", "none", "planless"].includes(leader.state) ? "primary" : "secondary"}
             {...control("choose-leader")}
             disabled={control("choose-leader").disabled || !change || change.label === null}
             subject={JSON.stringify(change)}
@@ -537,7 +538,7 @@ export function Leader({
         <FieldMessage tone="info">Agent Connector checks this session when you make it leader: {CHECKED_WHEN_NAMED}</FieldMessage>
       )}
       {outcome("choose-leader")}
-      {leader.state === "closed" && current && openSession && (
+      {(leader.state === "closed" || leader.state === "held") && current && openSession && (
         <Actions>
           <PressButton size="sm" subject={current.session} onPress={() => openSession(current.session)}>
             Open its conversation
@@ -1059,9 +1060,10 @@ export function NeedCard({
       </Card>
     );
   if (need.kind === "hidden") {
-    const hidden = need.workstream;
+    // Another reason, and one a later engine adds, is said in the engine's words alone.
+    const hidden = data.planBlocked?.code === "workstream-hidden" ? need.workstream : null;
     return (
-      <Card title="The leader can't propose a plan" status={<Badge tone="warning">Hidden</Badge>}>
+      <Card title="The leader can't propose a plan" status={<Badge tone="warning">{hidden === null ? "No plan" : "Hidden"}</Badge>}>
         <CardHelp>{data.planBlocked?.message}</CardHelp>
         {hidden !== null && (
           <Actions>
@@ -1098,12 +1100,16 @@ export function NeedCard({
       </Card>
     );
   if (need.kind === "leading") {
-    const again = data.leader && leaderChange(data, data.leader.session);
+    const { code, message } = data.planBlocked ?? {};
+    // Appointing it again would change nothing: its client isn't given the tool.
+    const other = code === "run-leader-tool";
+    const again = data.leader && !other ? leaderChange(data, data.leader.session) : null;
+    const title = !data.leader ? "Choose who leads this run" : other ? "Choose another leader" : "Appoint the leader again";
     return (
-      <Card title={data.leader ? "Appoint the leader again" : "Choose who leads this run"} status={<Badge tone="warning">{leaderState(data).label}</Badge>}>
+      <Card title={title} status={<Badge tone="warning">{other ? "Can't plan" : leaderState(data).label}</Badge>}>
         <CardHelp>
           {data.leader && `${sessionName(data, data.leader.session)}. `}
-          {data.planBlocked?.code === "run-leader-role" ? data.planBlocked.message : leaderState(data).note}
+          {other || code === "run-leader-role" ? message : leaderState(data).note}
         </CardHelp>
         {again && again.label === null && <CardHelp>{again.why}</CardHelp>}
         <Actions>
@@ -1113,7 +1119,7 @@ export function NeedCard({
             </PressButton>
           )}
           {leaderChoices(data).length + leaderOthers(data).length > 0 && (
-            <PressButton size="sm" subject="choose-leader" onPress={seeLeader}>
+            <PressButton size="sm" variant={other ? "primary" : "secondary"} subject="choose-leader" onPress={seeLeader}>
               {data.leader ? "Choose another leader" : "Choose a leader"}
             </PressButton>
           )}
@@ -1162,6 +1168,37 @@ export function NeedCard({
       </Card>
     );
   }
+  if (need.kind === "session") {
+    const w = (data.wakes ?? []).find((x) => x.id === need.wake);
+    if (!w) return null;
+    const { title, badge, says } = heldFor(data, w);
+    const task = w.causes.find((c) => data.tasks.some((t) => t.id === c.task))?.task;
+    return (
+      <Card title={title} status={<Badge tone="warning">{badge}</Badge>}>
+        <CardHelp>
+          {where} · {says}
+        </CardHelp>
+        <Actions>
+          {openSession && (
+            <PressButton size="sm" variant="primary" subject={w.recipient} onPress={() => openSession(w.recipient)}>
+              Open its conversation
+            </PressButton>
+          )}
+          {w.recipient === data.leader?.session ? (
+            <PressButton size="sm" subject="choose-leader" onPress={seeLeader}>
+              Choose another leader
+            </PressButton>
+          ) : (
+            task && (
+              <PressButton size="sm" subject={task} onPress={() => seeTask(task)}>
+                View task and rubric
+              </PressButton>
+            )
+          )}
+        </Actions>
+      </Card>
+    );
+  }
   if (need.kind === "loop") {
     const loop = data.loops.find((l) => l.id === need.loop);
     if (!loop) return null;
@@ -1169,11 +1206,30 @@ export function NeedCard({
       <Card title="Sessions wait on each other" status={<Badge tone="warning">Loop</Badge>}>
         <CardHelp>{where} · None of them can go on until you settle one of these.</CardHelp>
         <ul className="team-reasons">
-          {loopLines(data, loop).map((l) => (
-            <li key={l}>{l}</li>
-          ))}
+          {loopLines(data, loop).map((l, i) => {
+            const session = loop.steps[i]?.session;
+            return (
+              <li key={l}>
+                {l}
+                {session && openSession && (
+                  <PressButton
+                    size="sm"
+                    variant="quiet"
+                    subject={session}
+                    aria-label={`Open its conversation: ${sessionName(data, session)}`}
+                    onPress={() => openSession(session)}
+                  >
+                    Open its conversation
+                  </PressButton>
+                )}
+              </li>
+            );
+          })}
         </ul>
-        <CardHelp>This is what the sessions reported. Agent Connector changes nothing because of it.</CardHelp>
+        <CardHelp>
+          This is what the sessions reported. Agent Connector changes nothing because of it. Tell one of them in its own conversation how to go on without the
+          others.
+        </CardHelp>
       </Card>
     );
   }
@@ -1465,7 +1521,7 @@ export function RunStatus({ openMessaging, ...shared }: Shared & { openMessaging
 
 function StartRun({ data, send, control, outcome, openMessaging }: Shared & { openMessaging: () => void }) {
   const off = messagingOff(data);
-  const { leaders, why } = startLeaders(data);
+  const { leaders, why, without } = startLeaders(data);
   const [goal = "", setGoal, savedGoal] = useUnsaved<string>(`goal:${data.project}`);
   const [limit, setLimit] = useState(String(TEAM_DEFAULTS.turnLimit));
   const keys = [...new Set(leaders.map(leaderKey))];
@@ -1526,6 +1582,7 @@ function StartRun({ data, send, control, outcome, openMessaging }: Shared & { op
         </PressButton>
       </div>
       {why && <FieldMessage tone="info">{why}</FieldMessage>}
+      {without && <FieldMessage tone="info">{without}</FieldMessage>}
       {!why && closed && (
         <FieldMessage tone="info">This leader's session isn't open. Agent Connector doesn't open it: the run waits until you do.</FieldMessage>
       )}

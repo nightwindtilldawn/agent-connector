@@ -1788,13 +1788,14 @@ export interface TeamTaskView {
    * reviewer's verdict doesn't count in this project (`advisory-review`), its proposal waits for its named reviewer,
    * which can't take it (`reviewer-cannot-review`, with why in `last`: `access-revoked`, `needs-role`, `not-separate`,
    * `separation-unknown` or `no-tool`), it names no reviewer, so nobody is asked (`no-reviewer`), its session holds it
-   * and can't propose its completion (`worker-cannot-report`, with why in `last`), its worker is blocked and nobody else
+   * and can't propose its completion (`worker-cannot-report`, with why in `last`), it was offered to its session, which
+   * can't accept it now (`worker-cannot-claim`, with why in `last`), its worker is blocked and nobody else
    * will act on it (`worker-blocked`, with why in `last`: `answered`, `unanswered`, `circular` or `no-leader`), it
    * depends on a task whose worker waits for it (`waits-in-circle`), it depends on a task that was cancelled, in the run
    * or outside it, so nobody will ever do that (`dependency-cancelled`), its part of
    * the project is suspended or can't be verified (`scope-unavailable`), whether its session is there can't be told
-   * (`session-unread`), that session's folders can't be looked at, so it isn't offered (`folder-unread`), its completion waits longer than a review may stay open (`completion-waiting`, with what for in
-   * `last`), its proposal is approved and the rule can never complete it (`rule-cannot-complete`, with why in `last`),
+   * (`session-unread`), that session's folders can't be looked at, so it isn't offered (`folder-unread`), its completion
+   * waits longer than a review may stay open (`completion-waiting`, with what for in `last`), its proposal is approved and the rule can never complete it (`rule-cannot-complete`, with why in `last`),
    * or it was completed and a turn that began before
    * that was recorded afterwards (`late-change`). Or something the owner did keeps the run from going on or ending: an
    * edit they haven't approved (`task-edited`), or the task set aside (`task-moved`, `task-cancelled`, `task-blocked`,

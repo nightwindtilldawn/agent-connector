@@ -3,11 +3,12 @@
 // asks for would let the session do right then, only work that was let through counts as progress, and the owner's
 // list says the same. First the cases a review found, then generated histories.
 import assert from "node:assert/strict";
-import { writeFileSync } from "node:fs";
+import { renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import type { WakeReason } from "../src/api-types.ts";
 import { peerTools } from "../src/messaging/integrations/grok-peer-frames.ts";
+import { ClaimError } from "../src/working-errors.ts";
 import { engine, LEAD, OTHER, PEER, REVIEWER, REVIEWER2, REVIEWS, type Setup, task, TEAM_LEADER, WORKER, WORKER2 } from "./team-engine.ts";
 
 async function within(run: (s: Setup) => Promise<void>, opts: Parameters<typeof engine>[0] = {}) {
@@ -551,3 +552,114 @@ for (const [name, more, after] of [
       const [view] = s.workClaims.runTasks(run);
       assert.deepEqual([view!.status, view!.found.map((f) => [f.reason, f.why])], [after.status, after.found]);
     }));
+
+/** The code a refused act is refused with, or null: it was let through. */
+const refusal = async (act: () => unknown) => {
+  try {
+    await act();
+  } catch (error) {
+    if (error instanceof ClaimError) return error.code;
+    throw error;
+  }
+  return null;
+};
+
+test("a session whose client isn't given propose_plan leads no run that needs a plan: not at the start, not named later, not in place of its leader", () =>
+  within(
+    async (s) => {
+      // A Grok Build session with Connector's five messaging tools is one.
+      assert.deepEqual(s.teamRuns.planlessAgents(), ["peer"]);
+      const by = s.leader;
+      const run = s.start();
+      const before = () => [s.teamRuns.run(run)!.leaderSession, s.workClaims.board(true).designations.find((d) => d.session === PEER)?.state ?? null];
+      // Named for the run as it is appointed: neither happens, and the reason says what to do.
+      await assert.rejects(s.workClaims.designate(s.project, PEER, TEAM_LEADER, undefined, { id: run }), (error: ClaimError) => {
+        assert.deepEqual([error.code, /isn't given the tool that proposes a plan.* Choose another leader\.$/.test(error.message)], ["run-leader-tool", true]);
+        return true;
+      });
+      assert.deepEqual(before(), [LEAD, null]);
+      // Appointed in place of the run's leader, for the project alone: the run isn't handed to it, and has no leader.
+      const { designation } = await s.workClaims.designate(s.project, PEER, TEAM_LEADER);
+      assert.deepEqual([s.teamRuns.run(run)!.leader, s.teamRuns.planBlocked(run)], [null, null]);
+      assert.equal(await refusal(() => s.teamRuns.setLeader(run, designation)), "run-leader-tool");
+      // A plan that still waits for the owner doesn't change that: it goes with the leader who proposed it.
+      const back = (await s.workClaims.designate(s.project, LEAD, TEAM_LEADER, undefined, { id: run })).designation;
+      assert.notEqual(back, by);
+      s.leader = back;
+      await s.propose(run);
+      assert.equal(await refusal(() => s.workClaims.designate(s.project, PEER, TEAM_LEADER, undefined, { id: run })), "run-leader-tool");
+      assert.deepEqual([s.teamRuns.run(run)!.leader, s.teamPlans.waitingFor(run)?.state], [back, "proposed"]);
+      // Once a plan is approved the run needs no other, so it may be led by it.
+      s.decide(run, "approve");
+      const next = (await s.workClaims.designate(s.project, PEER, TEAM_LEADER, undefined, { id: run })).designation;
+      assert.deepEqual([s.teamRuns.run(run)!.leader, s.teamRuns.planBlocked(run)], [next, null]);
+      // The next goal has no plan yet.
+      s.teamRuns.stop(run);
+      assert.equal(await refusal(() => s.teamRuns.start(s.project, { goal: "The next thing.", leader: next })), "run-leader-tool");
+      assert.equal(s.teamRuns.openRun(s.project), null);
+      await s.workClaims.teamSettled();
+    },
+    { peer: [...peerTools] },
+  ));
+
+test("a leader whose client is no longer given propose_plan is asked for no plan, and the owner is told at once, for as long as that is so", () => {
+  // Such as when an update of its client, or of its setup, leaves the tool out while the run is open.
+  const tools: string[] = [...peerTools, "list_tasks", "propose_plan"];
+  return within(
+    async (s) => {
+      const { designation } = await s.workClaims.designate(s.project, PEER, TEAM_LEADER);
+      const run = s.teamRuns.start(s.project, { goal: "Ship it.", leader: designation }).id;
+      assert.deepEqual([s.teamRuns.planlessAgents(), s.teamRuns.planBlocked(run)], [[], null]);
+      tools.splice(tools.indexOf("propose_plan"), 1);
+      // Said by the very next read, before any pass, and by every one after it.
+      const said = () => {
+        const { code, message } = s.teamRuns.planBlocked(run) ?? {};
+        assert.deepEqual(
+          [code, /isn't given the tool that proposes one now, so none is asked of it\. Choose another leader\.$/.test(message ?? "")],
+          ["run-leader-tool", true],
+        );
+        assert.deepEqual(
+          s.workClaims.owes(run, null).map((o) => [o.reason, o.stop]),
+          [["plan-requested", { why: "no-tool", how: "no" }]],
+        );
+      };
+      said();
+      await s.play({}, 4);
+      said();
+      assert.deepEqual([s.teamPlans.needsPlan(run), s.dispatched.filter((d) => d.to === PEER)], [true, []], "nobody asks it");
+      // Its client has the tool again: the run goes on by itself.
+      tools.push("propose_plan");
+      assert.equal(s.teamRuns.planBlocked(run), null);
+      await s.play({}, 4);
+      assert.equal(s.dispatched.filter((d) => d.to === PEER).length, 1);
+    },
+    { peer: tools },
+  );
+});
+
+test("whatever else keeps the engine from asking a run's leader for the plan is said to the owner, and nothing is while it is asked", () =>
+  within(
+    async (s) => {
+      const run = s.start();
+      assert.equal(s.teamRuns.planBlocked(run), null);
+      // The project's folder can't be verified, so nothing a leader of one workstream does there is let through.
+      const real = s.workClaims.owes(run, null);
+      assert.deepEqual([real.length, real[0].stop], [1, null]);
+      renameSync(s.project, `${s.project}-away`);
+      const stop = s.workClaims.owes(run, null)[0].stop;
+      assert.ok(stop && stop.how !== "later", JSON.stringify(stop));
+      const { code, message } = s.teamRuns.planBlocked(run) ?? {};
+      assert.deepEqual(
+        [code, /The workstream it leads can't be verified\..* If the project's folder can't be read, put that right\./.test(message ?? "")],
+        ["run-leader-refused", true],
+      );
+      renameSync(`${s.project}-away`, s.project);
+      assert.equal(s.teamRuns.planBlocked(run), null);
+      // Its turns' writes used up for this minute pass by themselves: nobody is told of that.
+      s.workClaims.setSettings(s.project, { limits: { writesPerMinute: 1 } });
+      await s.ask(LEAD, "propose_plan", { run, designation: "another", plan: {} });
+      assert.equal(s.workClaims.owes(run, null)[0].stop?.how, "later");
+      assert.equal(s.teamRuns.planBlocked(run), null);
+    },
+    { scope: "Payroll" },
+  ));
