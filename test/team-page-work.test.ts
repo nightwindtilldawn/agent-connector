@@ -1976,6 +1976,11 @@ test("a task whose part of the project was suspended is delegated to it again fr
     const unread = { ...rest, suspended: false };
     assert.ok(!taskActs(data, unread).some((a) => a.act === "delegate-task"));
     assert.match(adriftAs(data, unread)!, /^Login fixes can't be verified now, .* If the workstream is archived, restore it\./);
+    // Suspended, and archived since: there is nothing to delegate it to until it is restored, and that is what is said.
+    held.world.db.prepare("UPDATE workstreams SET state = 'archived', archived_at = 1 WHERE id = ?").run(held.lane);
+    data = await held.page();
+    assert.ok(!taskActs(data, held.task(data)).some((a) => a.act === "delegate-task"));
+    assert.match(adriftAs(data, held.task(data))!, /^Login fixes can't be verified now, .* If the workstream is archived, restore it\./);
   } finally {
     await held.world.stop();
   }
@@ -2088,6 +2093,7 @@ test("everything the engine lists a task for has the page's own words, and a con
       "session-unread",
       "folder-unread",
       "waits-in-circle",
+      "dependency-cancelled",
       "offer-declined",
       "offer-expired",
       "claim-released",
@@ -2164,7 +2170,7 @@ test("what was found in a folder names a session only where its turn covers it, 
   }
 });
 
-// ---- audit of f9048d2d: each of these fails there, and names the sentence it holds the page to ----
+// ---- what the page says of a task, held to what docs/team.md says of it ----
 
 /** The owner's own edit of a run's task, approved as it then stands. */
 function edited(s: Awaited<ReturnType<typeof started>>, key: string, change: Record<string, unknown>) {
@@ -2172,7 +2178,7 @@ function edited(s: Awaited<ReturnType<typeof started>>, key: string, change: Rec
   s.world.runs.approveTask(s.id(key), s.world.state.update({ ...input, ...change }, revision).revision);
 }
 
-test("AUDIT 1, page: a run that can't go on for a cancelled task outside it isn't said to have nothing for the owner", async () => {
+test('a task that comes after a cancelled one outside the run is under "Needs you", with what settles it', async () => {
   // docs/team.md: "An open run always has something an agent can do, something here for the owner, or a wait that needs nobody".
   const s = await started("audit-outside", (key) => [
     planTask("reset", "Fix the reset email", { agent: key("auth"), reviewer: key("docs") }),
@@ -2189,15 +2195,20 @@ test("AUDIT 1, page: a run that can't go on for a cancelled task outside it isn'
     s.world.state.update({ ...input, status: "cancelled" }, revision);
     for (let i = 0; i < 3; i++) await s.world.housekeeping();
     const data = await s.page();
-    assert.deepEqual([data.run?.state, s.label(data, "stay")], ["running", "Waiting on another task"]);
+    assert.deepEqual([data.run?.state, s.label(data, "stay"), s.needsOf(data, "stay")], ["running", "Comes after a cancelled task", ["stopped"]]);
     assert.notEqual(pageState(data), "nothing", JSON.stringify(notices(data).map((n) => n.text)));
     assert.equal(needs(data, null).length, 1);
+    // The engine names its record as what settles it, and the owner set nothing aside there.
+    assert.equal(asideAs(data, s.task(data, "stay")), null);
+    const card = (await drawn(data)).needs;
+    assert.match(card, /It comes after a task that was cancelled, so it can't be finished as it is\. Open this task in Plan and change what it comes after/);
+    assert.ok(card.includes("Open in Plan") && !card.includes("Offer it again"), card);
   } finally {
     await s.world.stop();
   }
 });
 
-test("AUDIT 4: accepting a late change of a task that was reopened says that its review can then complete it, not that it stays done", async () => {
+test("accepting a late change of a task that was reopened says that its review can then complete it, not that it stays done", async () => {
   // docs/team.md: "Each control that clears a mark ... says beside it what is left: "you will still confirm it, ...", or that its review can then complete it."
   const s = await started("audit-late", (key) => [
     planTask("reset", "Fix the reset email", { agent: key("auth"), reviewer: key("docs") }),
@@ -2231,7 +2242,7 @@ test("AUDIT 4: accepting a late change of a task that was reopened says that its
   }
 });
 
-test("AUDIT 6: a role for a reviewer whose session is closed isn't offered, as the engine refuses it", async () => {
+test("a role for a reviewer whose session is closed isn't offered, as the engine refuses it, and what comes first is said", async () => {
   // docs/team.md: "`can`: what the owner can do now, each let through as things stand".
   const s = await started("audit-role", one(), { reviewer: false });
   try {
@@ -2241,13 +2252,21 @@ test("AUDIT 6: a role for a reviewer whose session is closed isn't offered, as t
     s.world.close("docs");
     const data = await s.page();
     const give = taskActs(data, s.task(data, "reset")).find((a) => a.act === "give-role");
-    assert.deepEqual(give ? await act(give.action, "") : { ok: true }, { ok: true });
+    assert.equal(give, undefined);
+    assert.match(
+      whyYours(data, s.task(data, "reset")).join(" "),
+      /hasn't the role to review here, .* Open its session to give it that role, name another reviewer/,
+    );
+    // Whether it is open can't be told: it is offered, and the engine says so where it isn't.
+    const unknown = { ...data, sessions: data.sessions.map((x) => (x.session === s.world.keyOf("docs") ? { ...x, open: null } : x)) };
+    const asked = taskActs(unknown, s.task(unknown, "reset")).find((a) => a.act === "give-role")!;
+    assert.equal((await act(asked.action, "")).ok, false);
   } finally {
     await s.world.stop();
   }
 });
 
-test("AUDIT 8: work that is the owner's to confirm, and can't be before a reopened task outside the run is done, says so", async () => {
+test("work that is the owner's to confirm, and can't be before a reopened task outside the run is done, says so", async () => {
   // docs/team.md, "What the owner is asked": work with no reviewer is settled by "Confirm it's done" or "Decline it". Where
   // it can't be confirmed yet the page says what comes first, but only for a task of the run.
   const s = await started("audit-reopened", (key) => [planTask("reset", "Fix the reset email", { agent: key("auth"), reviewer: null })]);
@@ -2269,8 +2288,18 @@ test("AUDIT 8: work that is the owner's to confirm, and can't be before a reopen
     const task = s.task(data, "reset");
     assert.deepEqual(s.needsOf(data, "reset"), ["confirm"]);
     assert.match(whyYours(data, task).join(" "), /Confirm it yourself, or name a reviewer\./);
-    const can = taskActs(data, task).some((a) => a.act === "confirm");
-    assert.ok(can || confirmWaits(data, task), "it is told to confirm it, has no control for that, and isn't told why");
+    assert.ok(!taskActs(data, task).some((a) => a.act === "confirm"));
+    assert.equal(confirmWaits(data, task), "It can't be confirmed before a task outside this run that it comes after is done. You can still decline.");
+    // With no room for its evidence there is no confirming it either, and that is said where nothing else says it.
+    const full = told(s, data, "reset", { proposal: { ...data.taskStates![s.id("reset")].proposal!, confirmNeeds: "evidence-full" } });
+    assert.match(confirmWaits(full, task)!, /^Confirming needs room on the task for all of its evidence, and it has none: decline it, /);
+    const ruled = told(s, full, "reset", { listed: { id: null, reason: "rule-cannot-complete", at: 1, last: "evidence-full" } });
+    assert.equal(confirmWaits(ruled, task), null);
+    const over = { ...full, run: { ...full.run!, state: "ended" as const } };
+    assert.match(
+      whyYours(over, { ...task, proposal: { ...task.proposal!, confirmable: false } })[0],
+      /no room for all of its evidence, so decline it in Plan\.$/,
+    );
   } finally {
     await s.world.stop();
   }

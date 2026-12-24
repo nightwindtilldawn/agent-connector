@@ -3533,10 +3533,56 @@ const ownerActs = (s: ReturnType<typeof setup>, run: string, v: TeamTaskView): R
         v.needsOwner.find((r) => r !== "unassignable"),
       ),
     "delegate-task": () => scoped({ kind: "delegate", task: v.task }),
-    "edit-task": () => s.edit(v.task, { status: "open", blocker: null, project: s.P }),
+    // Open, in the project, and after nothing that nobody will ever do.
+    "edit-task": () =>
+      s.edit(v.task, {
+        status: "open",
+        blocker: null,
+        project: s.P,
+        dependencies: s.ws.task(v.task)!.dependencies.filter((d) => s.ws.task(d)?.status !== "cancelled"),
+      }),
     "stop-run": () => s.runs.stop(run),
   };
 };
+
+/** Set aside by the owner's own edit, or out of the run's project. */
+const setAside = (v: TeamTaskView) => !v.applies || (v.status !== "open" && v.status !== "done");
+const ASIDE_WHY = "The owner set it aside: nothing of it goes on until it is open in the project again, and what can be done with it is named then.";
+const DONE_WHY = "It is done: nobody is asked to do or to review it.";
+
+/**
+ * What the engine lets the owner do that `can` doesn't name, each with when and why it isn't named: everything else it
+ * lets through has to be named. `idle`: it changes nothing then, which is looked into too.
+ */
+const UNNAMED: Array<{ act: string; when: (v: TeamTaskView) => boolean; why: string; idle?: true }> = [
+  { act: "edit-task", when: () => true, why: "A task's own record is always the owner's to edit. It is named where that is what settles it." },
+  { act: "stop-run", when: () => true, why: "The run has its own control for it. It is named for a task that keeps the run from ending." },
+  { act: "approve-task", when: (v) => v.approvedRevision === v.revision, why: "It is approved as it stands.", idle: true },
+  { act: "confirm", when: (v) => v.proposal?.state === "confirmed", why: "It was confirmed: the same answer again.", idle: true },
+  { act: "decline", when: (v) => v.proposal?.state === "declined", why: "It was declined: the same answer again.", idle: true },
+  { act: "end-claim", when: (v) => v.claim?.state !== "active", why: "That claim has ended.", idle: true },
+  { act: "release", when: (v) => v.reservedFor === null, why: "It is reserved for nobody.", idle: true },
+  { act: "offer-again", when: (v) => v.listed?.reason === "scope-unavailable", why: "Nobody could accept it before its part of the project is there again." },
+  {
+    act: "give-role",
+    when: (v) => v.proposal?.state !== "pending" || v.approvedRevision !== v.revision,
+    why: "No review waits for the role. It can be given in the project's settings at any time.",
+  },
+  ...["approve-task", "decline", "end-claim", "delegate-task", "name-worker", "release", "name-reviewer"].map((act) => ({
+    act,
+    when: setAside,
+    why: ASIDE_WHY,
+  })),
+  ...["name-worker", "release", "name-reviewer"].map((act) => ({ act, when: (v: TeamTaskView) => v.status === "done", why: DONE_WHY })),
+];
+/** What `can` names and the engine refuses, each with when and why. */
+const REFUSED: Array<{ act: string; when: (s: ReturnType<typeof setup>, v: TeamTaskView) => boolean; why: string }> = [
+  {
+    act: "give-role",
+    when: (s, v) => s.listing.get(v.reviewer!) === null,
+    why: "Whether a session is open is asked of its app, never while an answer is put together. The page doesn't offer it for one it shows as closed.",
+  },
+];
 
 /**
  * Who a task that keeps its run open waits for, or null: nobody. Found by doing it, not by asking the engine: the
@@ -3590,7 +3636,9 @@ async function waitsFor(s: ReturnType<typeof setup>, run: string, v: TeamTaskVie
     return !!later.listed || later.needsOwner.length > 0;
   };
   const task = s.ws.task(v.task)!;
-  if (v.waits === "dependency-not-done") return task.dependencies.some((d) => s.ws.task(d)?.status !== "done") ? "wait: a dependency" : null;
+  // One that was cancelled is never done: waiting for it is no wait that ends.
+  const comesAfter = task.dependencies.map((d) => s.ws.task(d)?.status ?? "cancelled");
+  if (v.waits === "dependency-not-done") return comesAfter.some((x) => x !== "done") && !comesAfter.includes("cancelled") ? "wait: a dependency" : null;
   if (v.waits === "room") {
     const [claims, offers] = [
       s.rows("SELECT id FROM work_claims WHERE session = ? AND state = 'active'", v.reservedFor!),
@@ -3620,17 +3668,21 @@ async function waitsFor(s: ReturnType<typeof setup>, run: string, v: TeamTaskVie
 
 test("an open run always has work an agent can do, something the owner is shown or a stated wait, whatever anyone did", async () => {
   const seen = new Set<string>();
+  const full = Array.from({ length: 20 }, (_, i) => ({ label: `earlier ${i}`, ref: `ref ${i}` }));
   const doable = new Set<string>();
-  // Four kinds of sequences: anyone's acts, what keeps a reviewer away, what can't be read or was suspended, and a
-  // completion the plan leaves to the owner, who clears every other reason and never that one.
-  const seeds = [1, 41, 61, 81].flatMap((from) => Array.from({ length: 12 }, (_, i) => from + i));
+  const excepted = new Set<string>();
+  // Five kinds of sequences: anyone's acts, what keeps a reviewer away, what can't be read or was suspended, a
+  // completion the plan leaves to the owner, who clears every other reason and never that one, and what is outside the
+  // run: a task it depends on, a workstream, the project's folder, a closed session.
+  const seeds = [1, 41, 61, 81, 101].flatMap((from) => Array.from({ length: 12 }, (_, i) => from + i));
   for (const seed of seeds) {
     const { next, pick } = seeded(seed);
     const s = setup();
     // The last ones start with something that can't be read: whether a session is there, or a log.
     const unread = seed > 60 && seed <= 80 ? (seed % 2 ? "session" : "log") : null;
     if (unread === "session") s.listing.set(W1, { unavailable: true });
-    const kept = seed > 80 || next() < 0.3;
+    const outer = seed > 100;
+    const kept = (seed > 80 && !outer) || next() < 0.3;
     const { run, ids } = await s.begin(
       [
         task("a", kept ? { ownerOnly: true } : {}),
@@ -3656,6 +3708,22 @@ test("an open run always has work an agent can do, something the owner is shown 
     if (unread === "log") {
       (seed % 4 ? s.unread : s.broken).add(W1);
       await attempt("approve a with its log unread", async () => s.review(REV, await s.propose(W1, ids.a, await s.accept(W1, ids.a))));
+    }
+    if (outer) {
+      s.ws.create([{ id: "outside", title: "Outside", objective: "Do it.", acceptance: ["works"], project: s.P }]);
+      s.edit("outside", { status: "done", evidence: [{ label: "check", ref: "by hand" }] });
+      const evidence = seed % 4 === 1 ? full : [];
+      await attempt("a comes after one outside", () => s.runs.approveTask(ids.a, s.edit(ids.a, { dependencies: ["outside"], evidence }).revision));
+      await attempt("offer again a", () => s.offerAgain(run, ids.a));
+      if (evidence.length && s.pendingOffer(ids.a))
+        await attempt("propose a with no room for its evidence", async () => s.propose(W1, ids.a, await s.accept(W1, ids.a)));
+      if (seed % 2 === 0 && s.pendingOffer(ids.a)) {
+        await attempt("propose a, its reviewer's role taken away and its session closed", async () => {
+          await s.propose(W1, ids.a, await s.accept(W1, ids.a));
+          s.claims.removeDesignation(s.rows("SELECT id FROM work_designations WHERE session = ? AND state = 'live'", REV)[0].id);
+          s.listing.set(REV, null);
+        });
+      }
     }
     let known = "";
     for (let step = 0; step < 25; step++) {
@@ -3690,8 +3758,8 @@ test("an open run always has work an agent can do, something the owner is shown 
         "offer again": () => s.offerAgain(run, id),
         "clear one reason": () => {
           const others = v.needsOwner.filter((r) => r !== "plan");
-          if (seed > 80 && !others.length) return;
-          const reason = seed > 80 ? pick(others) : v.needsOwner.length ? pick(v.needsOwner) : "plan";
+          if (seed > 80 && !outer && !others.length) return;
+          const reason = seed > 80 && !outer ? pick(others) : v.needsOwner.length ? pick(v.needsOwner) : "plan";
           s.claims.clearMark(id, v.mark, reason);
           if (reserved.has(id) && reason !== "plan") seen.add("reserved: another reason cleared");
           if (reason === "plan") reserved.delete(id);
@@ -3741,9 +3809,27 @@ test("an open run always has work an agent can do, something the owner is shown 
         const trouble = pick(Object.keys(troubles));
         await attempt(`${trouble} ${key}`, troubles[trouble]);
       }
+      const around: Record<string, () => unknown> = {
+        "the task outside": () => s.edit("outside", pick([{ status: "cancelled" }, { status: "open" }, { status: "done" }])),
+        "no room for evidence": () => s.runs.approveTask(id, s.edit(id, { evidence: full }).revision),
+        "the project's folder": () => (s.folder.identity = s.folder.identity ? null : "root-identity"),
+        "the workstream": () =>
+          s.db
+            .prepare(
+              "UPDATE workstreams SET (state, archived_at) = (SELECT iif(state = 'active', 'archived', 'active'), iif(state = 'active', 1, NULL)) WHERE id = ?",
+            )
+            .run(stream),
+        "a reviewer's session": () => (s.listing.has(REV) ? s.listing.delete(REV) : s.listing.set(REV, null)),
+        "take a role away": reviewer["take a role away"],
+        "suspended and approved as it stands": troubles["suspended and approved as it stands"],
+      };
+      if (outer && next() < 0.4) {
+        const trouble = pick(Object.keys(around));
+        await attempt(`${trouble} ${key}`, around[trouble]);
+      }
       // Half of them carry the work on, so the sequences get somewhere.
-      const onward = ["accept", "propose", "approve", "ask for changes", ...(seed > 80 ? ["clear one reason"] : [])];
-      const name = next() < (seed > 80 ? 0.9 : 0.5) ? pick(onward) : pick(Object.keys(acts));
+      const onward = ["accept", "propose", "approve", "ask for changes", ...(seed > 80 && !outer ? ["clear one reason"] : [])];
+      const name = next() < (seed > 80 && !outer ? 0.9 : 0.5) ? pick(onward) : pick(Object.keys(acts));
       await attempt(`${name} ${key}`, acts[name]);
       // The housekeeping pass comes once a minute: what nobody acts on is found by then. The next ones find nothing
       // new, tell nobody again and take nothing back.
@@ -3769,6 +3855,9 @@ test("an open run always has work an agent can do, something the owner is shown 
         [...s.trust],
         s.rows("SELECT id FROM work_designations WHERE state = 'live'"),
         s.rows("SELECT * FROM work_task_scopes"),
+        s.rows("SELECT state FROM workstreams"),
+        s.folder.identity,
+        s.ws.task("outside")?.status,
       ]);
       if (world === known) continue;
       known = world;
@@ -3794,7 +3883,8 @@ test("an open run always has work an agent can do, something the owner is shown 
             `${at}: ${w.key}, ${JSON.stringify([shown ?? null, w.needsOwner])}`,
           );
         }
-        // Everything the owner is told they can do is let through. Tried once for each kind of state.
+        // Everything the owner is told they can do is let through, and what they aren't told of is refused, but for what
+        // is written down above. Tried once for each kind of state.
         const {
           offer,
           claim,
@@ -3823,20 +3913,49 @@ test("an open run always has work an agent can do, something the owner is shown 
           listed?.last,
           found.length,
           revision === approvedRevision,
+          // And what that rests on, from where it is kept: an answer that leaves one of these out is found by it.
+          s.ws.task(w.task)!.evidence.length > 15,
+          s.ws.task(w.task)!.dependencies.map((d) => s.ws.task(d)?.status),
+          s.rows("SELECT scope <> '' AS part, suspended FROM work_task_scopes WHERE task = ?", w.task),
+          s.rows("SELECT state FROM workstreams"),
+          s.folder.identity,
+          s.listing.get(w.reviewer ?? "") === null,
+          s.rows("SELECT scope <> '' AS part FROM work_designations WHERE session = ? AND state = 'live' ORDER BY id", w.reviewer ?? ""),
         ]);
         if (!doable.has(state)) {
           doable.add(state);
           const acts = ownerActs(s, run, w);
-          for (const act of w.can)
-            await s
-              .pretend(async () => acts[act]())
-              .catch((error) =>
-                assert.fail(`${at}: the owner is told they can ${act} for ${w.key}: ${error.message} ${JSON.stringify({ ...w, rubric: undefined })}`),
+          for (const act of Object.keys(acts)) {
+            const before = JSON.stringify(s.claims.runTasks(run));
+            let changed = false;
+            const refused = await s
+              .pretend(async () => {
+                await acts[act]();
+                changed = JSON.stringify(s.claims.runTasks(run)) !== before;
+              })
+              .then(
+                () => null,
+                (error: Error) => error.message,
               );
+            const told = () => `${w.key}, ${JSON.stringify({ ...w, rubric: undefined })}`;
+            if (w.can.includes(act)) {
+              const known = refused === null ? null : REFUSED.findIndex((x) => x.act === act && x.when(s, w));
+              assert.notEqual(known, -1, `${at}: the owner is told they can ${act}, and it is refused (${refused}): ${told()}`);
+              if (known !== null) excepted.add(`refused ${known}`);
+            } else if (refused === null) {
+              const known = UNNAMED.flatMap((x, i) => (x.act === act && x.when(w) ? [i] : []));
+              assert.ok(known.length, `${at}: the owner can ${act}, and isn't told so: ${told()}`);
+              for (const i of known) {
+                excepted.add(`unnamed ${i}`);
+                if (UNNAMED[i].idle) assert.ok(!changed, `${at}: ${act} changes something, though: ${UNNAMED[i].why} ${told()}`);
+              }
+            }
+          }
         }
         const who = await waitsFor(s, run, w);
         assert.ok(who, `${at}: nobody has ${w.key}: ${JSON.stringify({ ...w, rubric: undefined })}`);
         seen.add(who);
+        if (w.proposal?.confirmNeeds) seen.add(`confirm: ${w.proposal.confirmNeeds}`);
         if (w.listed) seen.add(`listed: ${w.listed.reason === "reviewer-cannot-review" ? w.listed.last : w.listed.reason}`);
       }
     }
@@ -3862,9 +3981,14 @@ test("an open run always has work an agent can do, something the owner is shown 
     "listed: not-separate",
     "listed: separation-unknown",
     "listed: access-revoked",
+    "listed: dependency-cancelled",
+    "confirm: evidence-full",
     "reserved: another reason cleared",
   ])
     assert.ok(seen.has(kind), `the sequences reach: ${kind} (${[...seen].join("; ")})`);
+  // An exception that never comes up is none.
+  for (const [i, x] of UNNAMED.entries()) assert.ok(excepted.has(`unnamed ${i}`), `it comes up that ${x.act} isn't named: ${x.why}`);
+  for (const [i, x] of REFUSED.entries()) assert.ok(excepted.has(`refused ${i}`), `it comes up that ${x.act} is refused: ${x.why}`);
 });
 
 // ---- a run's task once Team is off or the run has ended ----
@@ -4179,9 +4303,9 @@ test("from the moment Team is off or the run has ended, a run's task is answered
   s.db.close();
 });
 
-// ---- audit of f9048d2d: each of these fails there, and names the sentence it holds the engine to ----
+// ---- what the owner is told of a task, held to what docs/team.md says of it ----
 
-test("AUDIT 1: a run whose task depends on a cancelled task outside the run doesn't wait for ever without the owner being told", async () => {
+test("a task that comes after a cancelled one, in the run or outside it, is listed for the owner until that is put right", async () => {
   // docs/team.md: "An open run always has something an agent can do, something here for the owner, or a wait that needs nobody".
   const s = setup();
   const { run, ids } = await s.begin([task("a"), task("b", { dependencies: ["a"], agent: W2 })]);
@@ -4194,13 +4318,34 @@ test("AUDIT 1: a run whose task depends on a cancelled task outside the run does
     s.claims.sweep();
     await s.claims.teamSettled();
   }
-  const v = s.view(run, ids.b);
-  assert.deepEqual([s.runs.run(run)!.state, v.status, v.waits], ["running", "open", "dependency-not-done"]);
-  assert.ok(v.listed, "nobody will ever do the task it waits for, and the owner is told nothing");
+  const [listed, can] = [() => s.view(run, ids.b).listed?.reason ?? null, () => s.view(run, ids.b).can.includes("edit-task")];
+  assert.deepEqual([s.runs.run(run)!.state, s.view(run, ids.b).status, listed(), can()], ["running", "open", "dependency-cancelled", true]);
+  // Reopened, it can be done again: a wait like any other.
+  s.edit("outside", { status: "open" });
+  await s.claims.teamSettled();
+  assert.deepEqual([listed(), can(), s.view(run, ids.b).waits], [null, false, "dependency-not-done"]);
+  s.edit("outside", { status: "cancelled" });
+  assert.equal(listed(), "dependency-cancelled");
+  // Or the task comes after it no more: approved as it then stands, it is offered.
+  const { revision } = s.edit(ids.b, { dependencies: [ids.a] });
+  assert.equal(listed(), "task-edited");
+  s.runs.approveTask(ids.b, revision);
+  await s.claims.teamSettled();
+  assert.deepEqual([listed(), s.pendingOffer(ids.b)?.session], [null, W2]);
   s.db.close();
+
+  // Inside the run: both are listed, the cancelled one and the one after it. Also while a session holds that.
+  const t = setup();
+  const r = await t.begin([task("a"), task("b", { dependencies: ["a"], agent: W2 }), task("c", { dependencies: ["b"], agent: W2 })]);
+  await t.review(REV, await t.propose(W1, r.ids.a, await t.accept(W1, r.ids.a)));
+  await t.accept(W2, r.ids.b);
+  t.edit(r.ids.a, { status: "cancelled" });
+  const reasons = () => t.claims.runTasks(r.run).map((v) => v.listed?.reason ?? null);
+  assert.deepEqual(reasons(), ["task-cancelled", "dependency-cancelled", null], "the last one still waits for a task that can be done");
+  t.db.close();
 });
 
-test("AUDIT 2: a confirmation the engine refuses for want of room for the evidence isn't among what the owner can do", async () => {
+test("a confirmation the engine refuses for want of room for the evidence isn't among what the owner can do, and why is said", async () => {
   // docs/team.md: "`can`: what the owner can do now, each let through as things stand".
   const s = setup();
   const { run, ids } = await s.begin([task("a", { ownerOnly: true })]);
@@ -4212,11 +4357,11 @@ test("AUDIT 2: a confirmation the engine refuses for want of room for the eviden
   const proposal = await s.propose(W1, ids.a, await s.accept(W1, ids.a));
   const v = s.view(run, ids.a);
   assert.deepEqual(s.claims.decideProposal(proposal, true, v.proposal!.shown), { state: "pending", reason: "evidence-full" });
-  assert.ok(!v.can.includes("confirm"), `offered: ${v.can}`);
+  assert.deepEqual([v.can.includes("confirm"), v.can.includes("decline"), v.proposal!.confirmNeeds], [false, true, "evidence-full"]);
   s.db.close();
 });
 
-test("AUDIT 3: a released task that can't start any more, since what it depends on was reopened, isn't listed as ready with nobody on it", async () => {
+test("a released task that can't start any more, since what it depends on was reopened, isn't listed as ready with nobody on it", async () => {
   // docs/team.md: "`stalled` | Ready, and nobody holds it, is offered it or is queued for it".
   const s = setup();
   const { run, ids } = await s.begin([task("a"), task("b", { dependencies: ["a"], agent: null })]);
@@ -4234,18 +4379,28 @@ test("AUDIT 3: a released task that can't start any more, since what it depends 
   s.db.close();
 });
 
-test("AUDIT 5: the owner's own edit that marks the last task done doesn't complete the run until they approve the task as it stands", async () => {
-  // docs/team.md: "A task done any other way (the owner's own edit, ...) doesn't complete the run until the owner approves it as it stands."
-  // The ADR ("A run ends when every one of its tasks is done") says otherwise: if that holds, the sentence goes and this test turns round.
+test("the owner's own edit that marks the last task done completes the run, unless they edited it before and haven't approved that", async () => {
+  // docs/team.md, "Runs", and ADR 0007: "A run ends when every one of its tasks is done".
   const s = setup();
   const { run, ids } = await s.begin([task("a")]);
-  s.edit(ids.a, { status: "done", title: "Another title", acceptance: ["something else"], evidence: [{ label: "check", ref: "by hand" }] });
+  const done = { status: "done", evidence: [{ label: "check", ref: "by hand" }] };
+  s.edit(ids.a, { ...done, title: "Another title", acceptance: ["something else"] });
   await s.claims.teamSettled();
-  assert.deepEqual([s.runs.run(run)!.state, s.runs.run(run)!.reason], ["running", null]);
+  assert.deepEqual([s.runs.run(run)!.state, s.runs.run(run)!.reason], ["ended", "completed"]);
   s.db.close();
+
+  const t = setup();
+  const r = await t.begin([task("a")]);
+  t.edit(r.ids.a, { title: "Another title" });
+  const { revision } = t.edit(r.ids.a, done);
+  await t.claims.teamSettled();
+  assert.deepEqual([t.runs.run(r.run)!.state, t.view(r.run, r.ids.a).listed?.reason], ["running", "task-edited"]);
+  t.runs.approveTask(r.ids.a, revision);
+  assert.deepEqual([t.runs.run(r.run)!.state, t.runs.run(r.run)!.reason], ["ended", "completed"]);
+  t.db.close();
 });
 
-test("AUDIT 7: a task whose part can't be verified but wasn't suspended isn't said to be delegable, as the engine refuses that", async () => {
+test("a task whose part can't be verified but wasn't suspended isn't said to be delegable, as the engine refuses that", async () => {
   // docs/team.md: "`can`: what the owner can do now, each let through as things stand". The page hides this one by itself.
   const s = setup();
   s.claims.setSettings(s.P, { mode: "ask", team: "ask" });
@@ -4260,15 +4415,22 @@ test("AUDIT 7: a task whose part can't be verified but wasn't suspended isn't sa
   await s.claims.teamSettled();
   const id = planTaskId(run, "a");
   await s.call(W1, "release_task", { offer: (await s.sees(W1, id)).offer.id });
+  const refused = async () => {
+    const [v, out] = [s.view(run, id), [] as string[]];
+    for (const act of v.can) await s.pretend(async () => ownerActs(s, run, v)[act]()).catch((error: Error) => out.push(`${act}: ${error.message}`));
+    return [v.listed?.reason, v.can.includes("delegate-task"), out];
+  };
   s.folder.identity = null;
-  const v = s.view(run, id);
-  const refused: string[] = [];
-  for (const act of v.can)
-    try {
-      await s.pretend(async () => ownerActs(s, run, v)[act]());
-    } catch (error) {
-      refused.push(`${act}: ${(error as Error).message}`);
-    }
-  assert.deepEqual(refused, []);
+  assert.deepEqual(await refused(), ["scope-unavailable", false, []]);
+  // Suspended, it can be delegated there again, as long as that part is there to delegate to.
+  s.folder.identity = "root-identity";
+  s.ws.transaction(() => s.claims.suspendProject(s.P, "suspended"));
+  s.runs.approveTask(id, s.ws.task(id)!.revision);
+  assert.deepEqual(await refused(), ["scope-unavailable", true, []]);
+  s.folder.identity = null;
+  assert.deepEqual(await refused(), ["scope-unavailable", false, []]);
+  s.folder.identity = "root-identity";
+  s.db.prepare("UPDATE workstreams SET state = 'archived', archived_at = 1 WHERE id = ?").run(lane);
+  assert.deepEqual(await refused(), ["scope-unavailable", false, []]);
   s.db.close();
 });

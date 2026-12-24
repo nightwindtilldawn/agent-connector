@@ -448,7 +448,7 @@ export const NEEDS_OWNER: Record<NeedsOwnerReason, string> = {
   disagreement: "Two reviews in a row asked for changes, so Agent Connector tells its worker nothing more. Settle it with them, then let them go on.",
   unassignable:
     "Its session couldn't be offered it: it isn't listed in this project, or can't take tasks. Open that session and offer it again, or name another.",
-  "late-change": "Something about its work was found only after it was completed. The task stays done. Look at what was found, then accept it.",
+  "late-change": "Something about its work was found only after it was completed. Look at what was found, then accept it.",
 };
 /** The marks that still ask something of the owner. Once its run has ended, no rule waits for one: only a change found late and a disagreement are left to settle. */
 export const marksOf = (data: Pick<TeamPageData, "run">, task: Pick<TeamTask, "needsOwner">): NeedsOwnerReason[] =>
@@ -480,6 +480,10 @@ const LISTED: Record<string, { label: string; says: string }> = {
   "waits-in-circle": {
     label: "Tasks wait for each other",
     says: "It comes after a task whose worker waits for this one, so neither can go on. Answer that worker in its conversation, or open this task in Plan and change what it comes after.",
+  },
+  "dependency-cancelled": {
+    label: "Comes after a cancelled task",
+    says: "It comes after a task that was cancelled, so it can't be finished as it is. Open this task in Plan and change what it comes after, then approve it as it stands. Or reopen the cancelled one.",
   },
   "advisory-review": {
     label: "Yours to confirm",
@@ -608,15 +612,16 @@ export function adriftAs(data: RunData, task: TeamTask): string | null {
   const work = workOf(data, task);
   if (!work?.applies || !runOpen(data) || work.status !== "open") return null;
   const [part, nobody] = [task.part === null ? "This project" : partName(data, task.part), "so no session can do anything with this one."];
-  if (task.suspended) {
-    const first = work.can.includes("delegate-task")
-      ? "Delegate"
-      : heldAdrift(data, task)
-        ? "End its claim, then delegate"
-        : "Once its offer has ended, delegate";
-    return `${part} was suspended for its tasks, ${nobody} ${first} it there again and approve it as it then stands.`;
-  }
-  if (work.listed?.reason !== "scope-unavailable" && !work.can.includes("delegate-task")) return null;
+  // Suspended, with nothing of it open, and it still can't be delegated there: the part itself isn't there to delegate to.
+  const first = work.can.includes("delegate-task")
+    ? "Delegate"
+    : heldAdrift(data, task)
+      ? "End its claim, then delegate"
+      : work.offer?.state === "pending" || task.asks
+        ? "Once its offer has ended, delegate"
+        : null;
+  if (task.suspended && first) return `${part} was suspended for its tasks, ${nobody} ${first} it there again and approve it as it then stands.`;
+  if (!task.suspended && work.listed?.reason !== "scope-unavailable") return null;
   return `${part} can't be verified now, ${nobody} If the workstream is archived, restore it. If the project's folder can't be read, put that right.`;
 }
 
@@ -635,9 +640,10 @@ function reviewerCannot(data: RunData, task: TeamTask, why: string | null): stri
     return `This task's part of the project can't be verified now, so ${who} can't take this review. Make the project's folder and workstream available again.`;
   if (why === "no-tool") return `${who} isn't given the tool to review with, so it can't take this review. Name another reviewer, or confirm it yourself.`;
   if (why !== "needs-role") return `${who} can't take this review now. Name another reviewer, or confirm it yourself.`;
+  const give = sessionOf(data, task.reviewer)?.open === false ? "Open its session to give it" : "Give it";
   return task.part === null
-    ? `${who} hasn't the role to review here, so it can't take this review. Give it that role, name another reviewer, or confirm it yourself.`
-    : `${who} hasn't the role to review in ${partName(data, task.part)}, so it can't take this review: a role for the whole project doesn't reach this task. Give it that role there, name another reviewer, or confirm it yourself.`;
+    ? `${who} hasn't the role to review here, so it can't take this review. ${give} that role, name another reviewer, or confirm it yourself.`
+    : `${who} hasn't the role to review in ${partName(data, task.part)}, so it can't take this review: a role for the whole project doesn't reach this task. ${give} that role there, name another reviewer, or confirm it yourself.`;
 }
 /** Listed for something this page says elsewhere: a mark, proposed work that is the owner's to decide, or an edit. */
 const SAID_ELSEWHERE = new Set([
@@ -653,9 +659,9 @@ const SAID_ELSEWHERE = new Set([
 ]);
 /**
  * What offering a task again doesn't change. The engine still tries the first two by itself, and lists them no more once
- * that works. The last is settled in the tasks' own records, or by an answer to the worker that waits.
+ * that works. The others are settled in the tasks' own records, the third also by an answer to the worker that waits.
  */
-const NOT_BY_OFFERING = new Set(["session-unread", "folder-unread", "waits-in-circle"]);
+const NOT_BY_OFFERING = new Set(["session-unread", "folder-unread", "waits-in-circle", "dependency-cancelled"]);
 /** The same for a code without words of its own: an offer or a claim that ended some other way, or one a later engine adds. */
 function listedAs(reason: string): { label: string; says: string } {
   if (LISTED[reason]) return LISTED[reason];
@@ -725,10 +731,13 @@ export function whyYours(data: RunData, task: TeamTask): string[] {
   const p = task.proposal;
   if (!p) return [];
   // The run is over, and its rules with it: the task is one of the project's own again. Work sent back is its session's.
-  if (data.run?.state === "ended")
-    return p.verdict !== "changes-requested" && (p.confirmable || task.needsOwner.length)
-      ? ["Its run has ended, so nothing completes it by itself. Confirm it or decline it in Plan."]
-      : [];
+  if (data.run?.state === "ended") {
+    const full = workOf(data, task)?.proposal?.confirmNeeds === "evidence-full";
+    if (p.verdict === "changes-requested" || !(p.confirmable || full || task.needsOwner.length)) return [];
+    return [
+      `Its run has ended, so nothing completes it by itself. ${full ? "The task has no room for all of its evidence, so decline it in Plan." : "Confirm it or decline it in Plan."}`,
+    ];
+  }
   // Sent back, it is its worker's again. What it is marked with waits until it is proposed anew.
   if (p.verdict === "changes-requested") return [];
   const out = task.needsOwner.filter((r) => r in KEEPS).map(needsOwner);
@@ -752,12 +761,18 @@ export function whyYours(data: RunData, task: TeamTask): string[] {
 }
 
 /** What the owner's own confirmation of proposed work still waits for, or null: it can be made now, or a card of its own says why not. */
-export function confirmWaits(data: Pick<TeamPageData, "taskStates" | "tasks">, task: TeamTask): string | null {
+export function confirmWaits(data: RunData & Pick<TeamPageData, "tasks">, task: TeamTask): string | null {
   const work = workOf(data, task);
   if (work?.proposal?.state !== "pending" || work.can.includes("confirm")) return null;
+  if (work.listed?.reason === "rule-cannot-complete" && work.listed.last === "evidence-full") return null;
   if (work.proposal.confirmNeeds) return `Confirming needs ${confirmationNeed(work.proposal.confirmNeeds)}. You can still decline.`;
   const before = data.tasks.filter((t) => task.dependencies.includes(t.id) && t.column !== "done");
-  return before.length ? `It can't be confirmed before ${list(before.map((t) => `“${t.title}”`))} is done. You can still decline.` : null;
+  if (before.length) return `It can't be confirmed before ${list(before.map((t) => `“${t.title}”`))} is done. You can still decline.`;
+  // Nothing else keeps it that has no card of its own, so it is one of those this page has no title for.
+  const outside = task.dependencies.some((d) => !data.tasks.some((t) => t.id === d));
+  return outside && !adriftAs(data, task) && !changedAfterApproval(task)
+    ? "It can't be confirmed before a task outside this run that it comes after is done. You can still decline."
+    : null;
 }
 
 // ---- what the owner can do with a task ----
@@ -791,7 +806,7 @@ const CLEARS: Record<Exclude<NeedsOwnerReason, "unassignable">, string> = {
 function leftBy(data: TeamPageData, task: TeamTask, marks: readonly NeedsOwnerReason[], cleared: NeedsOwnerReason): string {
   const left = marks.filter((r) => r !== cleared);
   if (left.includes("disagreement")) return "it still waits for you, because two reviews in a row asked for changes.";
-  if (cleared === "late-change") return "the task stays done.";
+  if (cleared === "late-change" && task.column === "done") return "the task stays done.";
   if (!runOpen(data)) return "its run has ended, so you confirm its work in Plan.";
   const kept = left.flatMap((r) => KEEPS[r] ?? []);
   if (kept.length) return `you will still confirm it, because ${list(kept)}.`;
@@ -836,7 +851,8 @@ export function taskActs(data: TeamPageData, task: TeamTask): TaskAct[] {
       subject: String(task.revision),
     });
   const reviews = data.roles.review;
-  if (can.includes("give-role") && task.reviewer && reviews)
+  // A session that isn't open is given no role. Whether it is can't always be told: then the engine says so when asked.
+  if (can.includes("give-role") && task.reviewer && reviews && sessionOf(data, task.reviewer)?.open !== false)
     out.push({
       act: "give-role",
       label: "Give its reviewer the role",

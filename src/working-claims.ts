@@ -768,7 +768,7 @@ export class WorkClaims {
       projectNow: (workspace) => this.projectNow(workspace),
       ready: (task) => this.ready(task),
       covers: (task) => this.covers(task),
-      idle: (task) => !this.scopeWork(task).length,
+      delegable: (task) => this.delegableAgain(task),
       offers: this.offers,
       reviews: this.reviews,
       refuses: (asked) => this.refuses(asked),
@@ -3017,6 +3017,13 @@ export class WorkClaims {
     if (!grant) return true;
     const d = this.row<DesignationRow>("SELECT * FROM work_designations WHERE id=? AND state='live'", grant);
     return !!d && d.scope === part.scope && (!part.scope || (d.scope_identity === part.identity && (!integration || d.integration === integration)));
+  }
+
+  /** Whether a delegation of a suspended task to the part it already has would be let through now: scopePreview's and changeScope's own checks. */
+  private delegableAgain(task: string): boolean {
+    const [t, d] = [this.state.task(task), this.delegation(task)];
+    if (!t?.project || !d?.suspended || this.scopeWork(task).length || !this.identity(t.project)) return false;
+    return !d.scope || !!this.row("SELECT 1 FROM workstreams WHERE id=? AND project=? AND state='active'", d.scope, t.project);
   }
 
   private requireCoverage(task: string, grant?: string, integration?: string) {

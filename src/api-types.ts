@@ -1790,7 +1790,8 @@ export interface TeamTaskView {
    * `separation-unknown` or `no-tool`), it names no reviewer, so nobody is asked (`no-reviewer`), its session holds it
    * and can't propose its completion (`worker-cannot-report`, with why in `last`), its worker is blocked and nobody else
    * will act on it (`worker-blocked`, with why in `last`: `answered`, `unanswered`, `circular` or `no-leader`), it
-   * depends on a task whose worker waits for it (`waits-in-circle`), its part of
+   * depends on a task whose worker waits for it (`waits-in-circle`), it depends on a task that was cancelled, in the run
+   * or outside it, so nobody will ever do that (`dependency-cancelled`), its part of
    * the project is suspended or can't be verified (`scope-unavailable`), whether its session is there can't be told
    * (`session-unread`), that session's folders can't be looked at, so it isn't offered (`folder-unread`), its completion waits longer than a review may stay open (`completion-waiting`, with what for in
    * `last`), its proposal is approved and the rule can never complete it (`rule-cannot-complete`, with why in `last`),
@@ -1807,7 +1808,8 @@ export interface TeamTaskView {
   claim: { id: string; session: string; state: string; progress: string; basis: string } | null;
   /**
    * The pending proposal, or else the latest. `by`: the session that made it, which may not be the one that holds the
-   * task now. `confirmNeeds`: what the owner's own confirmation still needs, or null. `shown` names what they confirm it
+   * task now. `confirmNeeds`: what the owner's own confirmation still needs, or null (`evidence-full`: the task has no
+   * room for the proposal's evidence, so it can only be declined). `shown` names what they confirm it
    * by: the proposal, everything the task is marked with (`mark`), and the verdicts on it. The confirmation sends it
    * back, and isn't applied once any of that has changed.
    */
@@ -1848,9 +1850,11 @@ export interface TeamTaskView {
   /**
    * What the owner can do now: `approve-task`, `confirm`, `decline`, `end-claim`, `name-worker`, `release`,
    * `offer-again`, `name-reviewer`, `give-role` (designate the named reviewer for the task's part of the project),
-   * `clear-mark` (one of CLEARABLE_REASONS that is in `needsOwner`), `delegate-task` (delegate it again to its part of the project), for a
-   * task set aside `edit-task` (open it again, or put it back in the project) and `stop-run`, and for one that waits
-   * for a task that waits for it `edit-task` (change what it depends on).
+   * `clear-mark` (one of CLEARABLE_REASONS that is in `needsOwner`), `delegate-task` (delegate it again to its part of the project, which
+   * was suspended and is there now), for a task set aside `edit-task` (open it again, or put it back in the project) and
+   * `stop-run`, and for one that waits for a task that waits for it, or for a cancelled one, `edit-task` (change what it
+   * depends on). Each is let through as things stand, but for one that nothing read here can tell: `give-role` is
+   * refused while the reviewer's session isn't open.
    */
   can: string[];
 }
