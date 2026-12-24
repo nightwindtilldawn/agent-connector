@@ -1048,8 +1048,11 @@ test("Team rehearsal: two sessions blocking each other are shown to the leader a
     await h.tick();
     // The leader writes to the sessions of a loop only when its own view shows one: look at the board just before.
     let board: any;
+    const forOwner = async () => (await shown(h, team)).run.work.map((t) => [t.key, t.listed?.reason, t.listed?.last]);
+    let listed: unknown;
     const wrote = once(h, { session: team.leader, tool: "send_message" }, async () => {
       board = await h.owner.board();
+      listed = await forOwner();
     });
     const { card } = await goalToPlan(h, team);
     const [x, y] = [card.taskIds.x, card.taskIds.y];
@@ -1065,7 +1068,12 @@ test("Team rehearsal: two sessions blocking each other are shown to the leader a
         ],
       },
     ]);
-    // The loop changed nothing by itself: both claims stood, and nothing went to the owner.
+    // Neither task goes on until somebody breaks the loop, so both are the owner's at once.
+    assert.deepEqual(listed, [
+      ["x", "worker-blocked", "circular"],
+      ["y", "worker-blocked", "circular"],
+    ]);
+    // The loop changed nothing by itself: both claims stood.
     assert.deepEqual(
       (board.tasks as any[]).map((t) => [t.id, t.claim?.progress]).sort(),
       [
@@ -1073,9 +1081,14 @@ test("Team rehearsal: two sessions blocking each other are shown to the leader a
         [y, "blocked"],
       ].sort(),
     );
-    assert.ok((await wakes(h, team, team.leader)).some((w) => w.includes("task-blocked")));
-    // Its two messages got both going, and were counted like any delivery.
+    // No wake-up went to the leader for it: it read its tasks because the plan was decided, and its view showed the loop.
+    assert.deepEqual(await wakes(h, team, team.leader), ["plan-requested answered", "plan-decided answered"]);
+    // Its two messages got both going, and were counted like any delivery. Nothing is left for the owner.
     assert.deepEqual((await h.owner.board()).waitingLoops ?? [], []);
+    assert.deepEqual(await forOwner(), [
+      ["x", undefined, undefined],
+      ["y", undefined, undefined],
+    ]);
     const end = await finish(h, team.project);
     assert.deepEqual(problems(end), []);
   }));
