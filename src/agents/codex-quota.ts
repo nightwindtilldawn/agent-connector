@@ -12,7 +12,7 @@ import { closeSync, openSync, readSync, statSync } from "node:fs";
 import { basename, join } from "node:path";
 import { config } from "../config.ts";
 import { findFiles } from "../files.ts";
-import { codexExecutable } from "./codex-hook-review.ts";
+import { CODEX_CLIENT, codexExecutable } from "./codex-hook-review.ts";
 import { clampPercent, startJsonProcess, type QuotaReader, type QuotaReading, type QuotaWindow } from "../quotas.ts";
 
 function period(minutes: unknown): { short: string; name: string } | null {
@@ -149,7 +149,7 @@ export async function codexFromAppServer(command: string[]): Promise<QuotaReadin
   const server = startJsonProcess(command, ["app-server", "--listen", "stdio://"], { env: { CODEX_HOME: config.codexHome } });
   try {
     const deadline = Date.now() + 30_000;
-    server.send({ id: 1, method: "initialize", params: { clientInfo: { name: "agent_connector", title: "Agent Connector", version: "0.1.0" } } });
+    server.send({ id: 1, method: "initialize", params: { clientInfo: CODEX_CLIENT } });
     const init = await server.next((m) => m?.id === 1, deadline);
     if (!init) throw new Error(`Codex app-server didn't start${server.stderr() ? `: ${server.stderr().slice(0, 200)}` : ""}`);
     if (init.error) throw new Error(`Codex: ${init.error.message ?? "app-server error"}`);

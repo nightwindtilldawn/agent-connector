@@ -605,6 +605,8 @@ test("Codex and Claude Code list their own models with control requests only", a
     codex.sent.map((m) => m.method),
     ["initialize", "initialized", "model/list", "model/list"],
   );
+  // The name Codex records as a new thread's originator, which later recognizes the thread.
+  assert.deepEqual(codex.sent[0].params, { clientInfo: { name: "agent_connector", title: "Agent Connector", version: "0.1.0" } });
   const reply = (models: unknown) =>
     scripted((m) => ({ type: "control_response", response: { subtype: "success", request_id: m.request_id, response: { models } } }));
   const claude = reply([
