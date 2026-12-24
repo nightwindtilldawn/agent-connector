@@ -2181,7 +2181,8 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
             AND (NEW.session, NEW.started_at, NEW.ended_at, NEW.branch, NEW.commit_sha, NEW.idle_at, NEW.turn_id, NEW.end_unsure, NEW.late)
               IS (OLD.session, OLD.started_at, OLD.ended_at, OLD.branch, OLD.commit_sha, OLD.idle_at, OLD.turn_id, OLD.end_unsure, OLD.late)
           ) AND NOT (
-            OLD.late = 1 AND OLD.closed_by = 'next-start' AND NEW.ended <> 'interrupted' AND NEW.closed_by IN ('log', 'next-start')
+            OLD.late = 1 AND OLD.closed_by = 'next-start' AND NEW.ended IS NOT NULL AND NEW.ended <> 'interrupted'
+            AND NEW.closed_by IS NOT NULL AND NEW.closed_by IN ('log', 'next-start')
             AND (NEW.session, NEW.started_at, NEW.branch, NEW.commit_sha, NEW.idle_at, NEW.turn_id, NEW.end_unsure, NEW.late)
               IS (OLD.session, OLD.started_at, OLD.branch, OLD.commit_sha, OLD.idle_at, OLD.turn_id, OLD.end_unsure, OLD.late)
           )

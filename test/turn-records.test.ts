@@ -160,6 +160,14 @@ test("a version-38 ledger upgrades: what it held stays, and the new table holds 
     "turn_id = 'x'",
   ])
     assert.throws(() => db.prepare(`UPDATE turn_records SET ${change} WHERE session = 'claude:e4'`).run(), /An ended turn never changes/, change);
+  // The end of one that only a late copy told of can be put right, and nothing else of it. It never opens again.
+  db.exec("INSERT INTO turn_records (session, started_at, ended, ended_at, closed_by, late) VALUES ('claude:late', 5, 'unknown', 9, 'next-start', 1)");
+  const late = (change: string) => () => db.prepare(`UPDATE turn_records SET ${change} WHERE session = 'claude:late'`).run();
+  for (const change of ["ended = NULL, ended_at = NULL, closed_by = NULL", "ended = 'interrupted'", "closed_by = 'evidence'", "started_at = 1", "late = 0"])
+    assert.throws(late(change), /An ended turn never changes/, change);
+  late("ended_at = 8")();
+  late("ended = 'finished', ended_at = 7, closed_by = 'log'")();
+  assert.throws(late("ended_at = 6"), /An ended turn never changes/, "its log gave its end");
   // Where its file changes stand is the one thing written after a turn's end.
   db.prepare("UPDATE turn_records SET changes = 'pending' WHERE session = 'claude:e4'").run();
   db.prepare("UPDATE turn_records SET changes = 'recorded', changes_id = 3 WHERE session = 'claude:e4'").run();

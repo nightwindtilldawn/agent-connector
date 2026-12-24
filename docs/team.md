@@ -63,7 +63,7 @@ A process number that Windows gave to a later process counts as gone. A process 
 
 Codex can write the abort of one turn after the next turn began. An end is matched to its turn by id. So the next turn stays open, and is `interrupted` if its process goes. An end that names a turn nothing is known of, such as one from before the upgrade, ends nothing.
 
-A session that is still there, with a turn the log never closed, keeps its record open. An ended record never changes, but for the two cases above, once each, and a trigger holds the table to that. The ending and the turn's claims are one write.
+A session that is still there, with a turn the log never closed, keeps its record open. An ended record never changes, but for the two cases above, once each. The end of a turn that only a late copy told of can also be put right, until its own end is read. A trigger holds the table to that. The ending and the turn's claims are one write.
 
 **When a turn's file changes count as its own.** A record says `recorded` only when the first snapshot of the folder is known to have been taken while the turn was open. An end with its own time must be later than the moment that snapshot was done, by a clock nobody sets. Any other end needs the runtime to have been seen busy in this turn after the snapshot. Two marks that arrive in one read, right after the engine started for example, are measured too late: both snapshots are of what the turn left. The file-change record is written as before, and the turn's record says `none`. So does the record of a turn that only the next one's start ended, because nothing says when it was over.
 
