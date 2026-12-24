@@ -3,9 +3,11 @@
 // the real event raises it, once, for the session it concerns; it is sent; the recipient's own list_tasks settles it
 // when that answer shows it; and it is dropped when it no longer stands. Sessions are a test agent's: none is started.
 import assert from "node:assert/strict";
+import { join } from "node:path";
 import { test } from "node:test";
 import { WAKE_REASONS, type WakeReason } from "../src/api-types.ts";
 import { LEADER_REASONS, wakeText } from "../src/team-wakes.ts";
+import type { TurnEvidence } from "../src/turn-records.ts";
 import { teamShows } from "../src/team-work.ts";
 import { engine, LEAD, OTHER, REVIEWER, REVIEWER2, type Setup, WORKER } from "./team-engine.ts";
 
@@ -371,6 +373,146 @@ test("the free memory reading is the one the engine is composed with: under the 
     free = 100_000;
     await s.teamWakes.tick();
     assert.deepEqual([s.teamWakes.list()[0].state, s.dispatched.length], ["sent", 1]);
+  } finally {
+    await s.close();
+  }
+});
+
+// ---- a turn whose end was never recorded ----
+
+const MINUTE = 60_000;
+/** Four sessions in a folder of no run, each with a turn its log never ends. The limit is four sessions at work. */
+const ELSEWHERE = ["test:x1", "test:x2", "test:x3", "test:x4"];
+/** What src/main.ts runs every 20 seconds, for this long. */
+async function passes(s: Setup, ms: number) {
+  for (let over = 0; over < ms; over += 20_000) {
+    s.pass(20_000);
+    await s.readLogs();
+    await s.turns.reconcile();
+  }
+}
+async function unended(s: Setup) {
+  for (const session of ELSEWHERE) {
+    await s.moves(session, join(s.folder, "..", "elsewhere"));
+    await s.begin(session);
+  }
+}
+/** The leader's wake-up for a run's plan, after a pass: whether it went, and what holds it. */
+async function first(s: Setup) {
+  await s.teamWakes.tick();
+  const [wake] = s.teamWakes.list();
+  return [wake!.state, wake!.hold, s.dispatched.length];
+}
+const SENT = ["sent", null, 1];
+const HELD = ["waiting", "sessions-working", 0];
+
+test("four idle sessions of another project, whose turns have no recorded end, hold no wake-up", async () => {
+  const s = await engine();
+  try {
+    await unended(s);
+    s.start();
+    assert.deepEqual(await first(s), HELD, "while their clients are in their turns");
+    for (const session of ELSEWHERE) s.leaves(session);
+    await passes(s, MINUTE);
+    assert.equal(Number((s.db.prepare("SELECT COUNT(*) AS n FROM turn_records WHERE ended IS NULL").get() as { n: number }).n), 4, "the records stay open");
+    // What an idle session's log gains is no work either.
+    for (const session of ELSEWHERE) s.writesLog(session);
+    await s.readLogs();
+    assert.deepEqual(await first(s), SENT);
+  } finally {
+    await s.close();
+  }
+});
+
+test("where a client says nothing of an open turn, the turn counts for 30 minutes after the last sign of life in its log or record", async () => {
+  const s = await engine();
+  try {
+    for (const session of ELSEWHERE) s.says.set(session, "unknown");
+    await unended(s);
+    s.start();
+    await passes(s, 20 * MINUTE);
+    assert.deepEqual(await first(s), HELD, "20 minutes after they began");
+    for (const session of ELSEWHERE) s.writesLog(session);
+    await passes(s, 29 * MINUTE);
+    assert.deepEqual(await first(s), HELD, "29 minutes after their logs last grew");
+    await passes(s, 2 * MINUTE);
+    assert.deepEqual(await first(s), SENT, "31 minutes after");
+  } finally {
+    await s.close();
+  }
+});
+
+for (const [says, what] of [
+  ["busy", "in the turn"],
+  ["running", "there, with the turn open in its log"],
+] as Array<[TurnEvidence, string]>)
+  test(`four sessions whose clients are ${what} hold a wake-up however long their logs are quiet, also after a restart, and until one is done`, async () => {
+    const s = await engine();
+    try {
+      for (const session of ELSEWHERE) s.says.set(session, says);
+      await unended(s);
+      s.start();
+      await passes(s, 95 * MINUTE);
+      assert.deepEqual(await first(s), HELD);
+      await s.restart();
+      assert.deepEqual(await first(s), HELD, "after a restart");
+      await s.end(ELSEWHERE[0]!);
+      assert.deepEqual(await first(s), SENT);
+    } finally {
+      await s.close();
+    }
+  });
+
+test("a client that is only there is no sign of work where the log may have ended the turn", async () => {
+  const s = await engine();
+  try {
+    for (const session of ELSEWHERE) s.says.set(session, "running");
+    await unended(s);
+    s.db.prepare("UPDATE turn_records SET end_unsure = 1 WHERE ended IS NULL").run();
+    s.start();
+    await passes(s, 29 * MINUTE);
+    assert.deepEqual(await first(s), HELD);
+    await passes(s, 2 * MINUTE);
+    assert.deepEqual(await first(s), SENT);
+  } finally {
+    await s.close();
+  }
+});
+
+test("a recipient with a turn that has no recorded end is woken once its client is idle, or once nothing is heard of the turn for 30 minutes", async () => {
+  for (const [says, minutes] of [
+    [undefined, 1],
+    ["unknown", 31],
+  ] as Array<[TurnEvidence | undefined, number]>) {
+    const s = await engine();
+    try {
+      if (says) s.says.set(LEAD, says);
+      await s.begin(LEAD);
+      s.start();
+      assert.deepEqual(await first(s), ["waiting", "busy", 0]);
+      s.leaves(LEAD);
+      await passes(s, minutes * MINUTE);
+      assert.deepEqual(await first(s), SENT, String(says));
+      // Woken, it is about to work: it counts, though its old turn is still open and doesn't.
+      assert.deepEqual([s.teamWakes.list()[0]!.recipient, s.teamWakes.list()[0]!.state], [LEAD, "sent"]);
+    } finally {
+      await s.close();
+    }
+  }
+});
+
+test("another session's turn that has no recorded end holds a wake-up in its folder while its client is at work, and not once it is idle", async () => {
+  const s = await engine();
+  try {
+    await s.begin(OTHER);
+    s.start();
+    await passes(s, 40 * MINUTE);
+    assert.deepEqual(await first(s), ["waiting", "folder-busy", 0], "at work, and quiet for 40 minutes");
+    assert.equal(s.teamWakes.list()[0]!.heldBy, OTHER);
+    s.leaves(OTHER);
+    await passes(s, MINUTE);
+    assert.equal(s.teamWakes.list()[0]!.heldBy, null);
+    assert.deepEqual(await first(s), SENT);
   } finally {
     await s.close();
   }

@@ -254,7 +254,18 @@ The owner can change these limits, and how long the leader's events gather, with
 | `AGENT_CONNECTOR_TEAM_FREE_MEMORY_MB` | 2048 MB | 0 to 1048576; 0 never waits for memory |
 | `AGENT_CONNECTOR_TEAM_DIGEST_SECONDS` | 60 seconds | 0 to 3600; 0 gathers nothing |
 
-A session counts as working while its turn record is open. A session that was sent a wake-up counts too, until it begins a turn or the wake-up settles, for at most 30 minutes. So several wake-ups decided in one pass stay within the limit together.
+The working-session limit is a brake on this computer's load, so it counts sessions at work, in any project. An open turn record isn't work by itself: where a log never says that its turn ended, the record stays open until the session's next turn, which may never come. A session with an open record counts like this (`TeamWakes.atWork`):
+
+| What is known of it | Counts |
+|---|---|
+| Its client was found idle twice in a row, with its log read and unchanged (`turn_records.idle_at`) | No, however new its record or its log is |
+| Its client says it is in the turn | Yes, however long its log is quiet |
+| Its client is known to be there, and its log has the turn open for certain | Yes, however long its log is quiet |
+| Nothing either way | For 30 minutes after the last sign of life: the turn's beginning, something new in its log or in a file beside it, or its client's last word that it is in the turn. After a restart, until its client was asked. |
+
+The same rule says whether a recipient is `busy` by its turn record, and whether another session's turn holds the folder (`folder-busy`).
+
+A session that was sent a wake-up counts too, until it begins a turn or the wake-up settles, for at most 30 minutes. So several wake-ups decided in one pass stay within the limit together.
 
 ## Wake-ups
 
@@ -434,7 +445,7 @@ The holds are checked in this order, and the first that applies is recorded. The
 | `outstanding` | An earlier wake-up to the session hasn't settled |
 | `paused` | The run is paused, or Pause all is on |
 | `turn-limit` | The run has used its turns |
-| `busy` | The session is in a turn. Its client says so, or its last turn record is open. |
+| `busy` | The session is in a turn. Its client says so, or its last turn record is open and it counts as at work (see "Before a wake-up"). |
 | `closed` | The session isn't there or isn't open. Agent Connector never opens or starts one. |
 | `not-ready` | The session's client is known not to have `list_tasks` (see below) |
 | `sessions-working`, `low-memory` | See "Before a wake-up" |
@@ -446,11 +457,11 @@ The holds are checked in this order, and the first that applies is recorded. The
 
 A session can move to another folder within its turn, and its changes are still measured in the folder the turn began in. So an open turn has both: the folder it began in, kept in `turn_records.folder` (migration 44), and the one its session is in now.
 
-Where a session is now has two sources. Its log names a folder, and its client can have it in another one before the log says so (`folderNow`, `src/messaging/integration.ts`). Every look reads both, for the recipient, for sessions with an open turn and for those that were just woken. While the two differ, either one being busy holds the wake-up.
+Where a session is now has two sources. Its log names a folder, and its client can have it in another one before the log says so (`folderNow`, `src/messaging/integration.ts`). Every look reads both, for the recipient, for sessions at work in a turn and for those that were just woken. While the two differ, either one being busy holds the wake-up.
 
 Where it began isn't known for a turn that was open before that column was there, or that was read from an old log. Such a turn can't be told to be elsewhere, so it holds a wake-up in any folder. A session with no known folder at all holds none.
 
-The hold ends 30 minutes after it first was all that held the wake-up, and doesn't come back for it.
+The hold ends 30 minutes after it first was all that held the wake-up, and doesn't come back for it. It ends at once when the other session's client is found idle, also if its log never says that the turn ended.
 
 #### Whether the session has the tools
 

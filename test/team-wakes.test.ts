@@ -36,13 +36,13 @@ import {
   FOLDER_BUSY_MS,
   LEADER_REASONS,
   REFUSED_RETRY_MS,
+  SIGN_OF_LIFE_MS,
   TeamWakes,
   type TeamWakesDeps,
   turnAct,
   UNANSWERED_MS,
   WAKE_TEXT,
   wakeText,
-  openTurns,
 } from "../src/team-wakes.ts";
 import { WorkClaims } from "../src/working-claims.ts";
 import { workingStateTools } from "../src/working-claims-tools.ts";
@@ -232,7 +232,7 @@ function setup(
   const broken = new Set<string>();
   /** Records a list_tasks answer wouldn't show its caller, by id. */
   const hidden = new Set<string>();
-  /** Sessions working is what a test says, or with null the engine's own count of open turn records. */
+  /** Sessions working is what a test says, or with null the engine's own count of those at work. */
   const readings: { workingSessions: number | null; freeMemoryMb: number } = { workingSessions: 0, freeMemoryMb: 100_000 };
   let changes = 0;
   const wakes = new TeamWakes(db, {
@@ -243,7 +243,7 @@ function setup(
     leadsTo: (folder) => projects.leadsTo(folder),
     send: opts.wakes === false ? async () => ({ heldBack: "test", reason: "off" }) : messenger.engineSender("team-wakes"),
     settings: (project) => claims.settings(project),
-    workingSessions: () => readings.workingSessions ?? openTurns(db),
+    workingSessions: () => readings.workingSessions,
     freeMemoryMb: () => readings.freeMemoryMb,
     ...(opts.readiness && { readiness: opts.readiness }),
     ...(opts.limits && { limits: opts.limits }),
@@ -1541,6 +1541,12 @@ test("a run that ends sends nothing more: what waited is cancelled in that state
 
 // ---- review round 1 ----
 
+/** The session's client says now that it is in its open turn, as it is asked every 20 seconds while the engine runs. */
+function saysBusy(s: ReturnType<typeof setup>, session: string) {
+  const { started_at } = s.db.prepare("SELECT started_at FROM turn_records WHERE session = ? AND ended IS NULL").get(session) as { started_at: number };
+  s.wakes.heard(session, started_at, "busy");
+}
+
 /** Runs `change` in the handoff, where the billing check waits: after the send was allowed, before the last look. */
 const duringHandoff = (agent: ReturnType<typeof fakeAgent>, change: () => void) => {
   agent.state.during = () => {
@@ -1550,7 +1556,13 @@ const duringHandoff = (agent: ReturnType<typeof fakeAgent>, change: () => void) 
 };
 
 test("a wake-up isn't handed over once what allowed it is withdrawn during the delivery's wait: the run stopped, Team switched off, the leader removed, access revoked, messaging switched off", async () => {
-  const cases: Array<{ name: string; change: (s: ReturnType<typeof setup>, run: string, leader: string) => void; after: "run-ended" | "waits" }> = [
+  const cases: Array<{
+    name: string;
+    change: (s: ReturnType<typeof setup>, run: string, leader: string) => void;
+    /** What goes on saying so, for as long as it stands. */
+    still?: (s: ReturnType<typeof setup>) => void;
+    after: "run-ended" | "waits";
+  }> = [
     { name: "the run is stopped", change: (s, run) => s.runs.stop(run), after: "run-ended" },
     { name: "Team is switched off", change: (s) => s.claims.setSettings(s.ids.P1, { team: "off" }), after: "run-ended" },
     { name: "agents are switched Off", change: (s) => s.claims.setSettings(s.ids.P1, { mode: "off" }), after: "run-ended" },
@@ -1561,6 +1573,7 @@ test("a wake-up isn't handed over once what allowed it is withdrawn during the d
     {
       name: "the session's own turn began",
       change: (s) => s.db.prepare("INSERT INTO turn_records(session, started_at) VALUES ('alpha:a1', ?)").run(s.time.now),
+      still: (s) => saysBusy(s, "alpha:a1"),
       after: "waits",
     },
   ];
@@ -1607,6 +1620,7 @@ test("a wake-up isn't handed over once what allowed it is withdrawn during the d
     assert.equal(s.count("SELECT COUNT(*) AS n FROM team_wakes WHERE state IN ('uncertain', 'sent', 'sending')"), 0, name);
     // And nothing goes afterwards, however often the pass runs, while that stands.
     s.time.now += REFUSED_RETRY_MS * 40;
+    each.still?.(s);
     for (let i = 0; i < 3; i++) await s.tick();
     assert.equal(s.alpha.dispatched.length, 0, name);
     if (each.after === "run-ended") {
@@ -2762,9 +2776,11 @@ test("another session's turn in the folder holds a wake-up for half an hour at m
   // The time it was busy itself doesn't count.
   s.time.now += FOLDER_BUSY_MS;
   s.beta.state.turn.b2 = false;
+  saysBusy(s, "alpha:a2");
   await s.tick();
   assert.equal(s.of("beta:b2")[0]![1], "folder-busy");
   s.time.now += FOLDER_BUSY_MS - 1000;
+  saysBusy(s, "alpha:a2");
   await s.tick();
   assert.deepEqual([s.of("beta:b2")[0]![1], s.beta.dispatched.length], ["folder-busy", 0]);
   s.time.now += 1000;
@@ -3180,4 +3196,70 @@ test("the workbench routes: the owner reads wake-ups with their causes, holds an
   } finally {
     await new Promise((done) => server.close(done));
   }
+});
+
+// ---- an open turn isn't work by itself ----
+
+test("a session counts as working while its own log or a file beside it grows, and a time that lies ahead is no sign for good", async () => {
+  const s = setup();
+  const { run } = await s.settled();
+  s.readings.workingSessions = null;
+  const names = ["codex:x1", "codex:x2", "codex:x3", "codex:x4"];
+  const wrote = (session: string, mtime: number) => {
+    s.db
+      .prepare("INSERT INTO files(path, agent, mtime) VALUES (?, 'codex', ?) ON CONFLICT(path) DO UPDATE SET mtime = excluded.mtime")
+      .run(`${session}-beside`, mtime);
+    s.db.prepare("INSERT OR IGNORE INTO session_files(session, path, own) VALUES (?, ?, 0)").run(session, `${session}-beside`);
+  };
+  for (const session of names) s.db.prepare("INSERT INTO turn_records(session, started_at) VALUES (?, ?)").run(session, s.time.now);
+  s.wakes.arise(offer("o1"), "beta:b2", run.id);
+  s.time.now += SIGN_OF_LIFE_MS * 3;
+  // Nobody asked their clients: what is known is what they write.
+  for (const session of names) wrote(session, s.time.now - SIGN_OF_LIFE_MS + 60_000);
+  await s.tick();
+  assert.deepEqual(s.of("beta:b2"), [["waiting", "sessions-working", "task-offered:o1"]]);
+  for (const session of names) wrote(session, s.time.now + SIGN_OF_LIFE_MS * 100);
+  await s.tick();
+  assert.deepEqual(s.of("beta:b2"), [["sent", null, "task-offered:o1"]]);
+});
+
+test("a session that was woken while an old turn of it has no recorded end counts as about to work", async () => {
+  const s = setup();
+  const { run } = await s.settled();
+  s.readings.workingSessions = null;
+  const names = ["b2", "b3", "b4", "b5", "b6"];
+  for (const name of names) {
+    s.beta.sessions[name] = own(name);
+    s.db.prepare("INSERT INTO turn_records(session, started_at, idle_at) VALUES (?, ?, ?)").run(`beta:${name}`, s.time.now - 60_000, s.time.now);
+    s.wakes.arise(offer(`for-${name}`), `beta:${name}`, run.id);
+  }
+  await s.tick();
+  assert.deepEqual(
+    names.map((name) => s.of(`beta:${name}`)[0]!.slice(0, 2)),
+    [...Array(4).fill(["sent", null]), ["waiting", "sessions-working"]],
+  );
+  // The one that begins its turn is counted once: still four.
+  s.db.prepare("UPDATE turn_records SET ended_at = started_at, ended = 'unknown', closed_by = 'next-start' WHERE session = 'beta:b2'").run();
+  s.db.prepare("INSERT INTO turn_records(session, started_at) VALUES ('beta:b2', ?)").run(++s.time.now);
+  await s.tick();
+  assert.equal(s.beta.dispatched.length, 4);
+});
+
+test("an engine that starts takes an open turn for work until it has asked its client", async () => {
+  const s = setup();
+  const { run } = await s.settled();
+  s.readings.workingSessions = null;
+  const names = ["codex:x1", "codex:x2", "codex:x3", "codex:x4"];
+  const began = s.time.now - SIGN_OF_LIFE_MS * 3;
+  for (const session of names) s.db.prepare("INSERT INTO turn_records(session, started_at) VALUES (?, ?)").run(session, began);
+  s.wakes.arise(offer("o1"), "beta:b2", run.id);
+  await s.tick();
+  assert.deepEqual(s.of("beta:b2"), [["waiting", "sessions-working", "task-offered:o1"]]);
+  // What it said of an earlier turn of the session isn't an answer about this one.
+  s.wakes.heard(names[0]!, began - 1, "unknown");
+  await s.tick();
+  assert.deepEqual(s.of("beta:b2"), [["waiting", "sessions-working", "task-offered:o1"]]);
+  s.wakes.heard(names[0]!, began, "unknown");
+  await s.tick();
+  assert.deepEqual(s.of("beta:b2"), [["sent", null, "task-offered:o1"]]);
 });
