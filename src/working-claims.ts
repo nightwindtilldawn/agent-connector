@@ -2122,18 +2122,19 @@ export class WorkClaims {
    * the Team page shows, that is what was shown.
    */
   async editTask(raw: unknown, expectedRevision: unknown, shown?: unknown): Promise<TaskRecord> {
-    const { id, status } = (raw ?? {}) as { id?: unknown; status?: unknown };
+    // Read once, as the update reads it: the proposal is looked up by the id the update will change.
+    const input = taskInput(raw);
+    const { id, status } = input;
     const waiting = () => {
-      const p = this.row<ProposalRow>("SELECT * FROM work_proposals WHERE task = ? AND state = 'pending'", String(id));
+      const p = this.row<ProposalRow>("SELECT * FROM work_proposals WHERE task = ? AND state = 'pending'", id);
       return status === "done" && p && this.team.shown(p) !== null && this.state.task(p.task)?.revision === expectedRevision ? p : null;
     };
     // An edit can end the task's claim or its offer (cancelled, moved, changed): what that may free is read first.
     // Set to Done with no proposal waiting, it also frees the tasks that wait for this one. Whether a proposal waits
     // is asked again after that reading, and only that answer decides: one can be made meanwhile.
-    if (!waiting()) await this.readFreed({ task: id, sessions: status === "done" && typeof id === "string" ? this.team.offeredNext(id) : [] });
+    if (!waiting()) await this.readFreed({ task: id, sessions: status === "done" ? this.team.offeredNext(id) : [] });
     const first = waiting();
-    if (!first) return this.state.update(raw, expectedRevision);
-    const input = taskInput(raw);
+    if (!first) return this.state.update(input, expectedRevision);
     const read = this.team.looksFirst(first.id) === null ? NO_FOLDERS : await this.readWhole(first.task);
     const at = this.clock();
     const looked = this.team.looksFirst(first.id) === null ? null : this.lookedAt(first.task, read);
