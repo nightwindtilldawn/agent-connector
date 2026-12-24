@@ -1,5 +1,6 @@
 // Team rehearsal (test/team/rehearsal.test.ts): what goes on between a run's sessions. Two that wait on each other, a
 // worker that is blocked for good, and a leader that is replaced.
+import "./homes.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Script } from "./agents.ts";

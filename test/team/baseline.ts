@@ -1,6 +1,7 @@
 // The rehearsal's "before": three dependent tasks done under today's rules, with Team off, by a test worker and a
 // test reviewer. The owner does every step those rules leave to the owner, and each one is counted. The Team
 // rehearsal (docs/adr/0007-team-coordination-loop.md) must reach the same end with two: the goal, and one approval.
+import "./homes.ts";
 import { type Harness, ROUTED, STEADY } from "./harness.ts";
 import { reviewer, worker } from "./scripts.ts";
 

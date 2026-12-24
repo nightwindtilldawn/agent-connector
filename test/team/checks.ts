@@ -1,3 +1,4 @@
+import "./homes.ts";
 import type { Script, TurnTrace } from "./agents.ts";
 import type { Harness } from "./harness.ts";
 import { onlooker } from "./scripts.ts";

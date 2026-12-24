@@ -1,5 +1,6 @@
 // Team rehearsal (test/team/rehearsal.test.ts): wake-ups that are lost, held back by a pause or by the turn limit, and
 // a worker whose process ends.
+import "./homes.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { TEAM_REFUSALS } from "../../src/team-runs.ts";

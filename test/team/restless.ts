@@ -6,6 +6,7 @@
 //
 // restarts.test.ts and restarts-in-turns.test.ts run it, side by side. The seeds are fixed: a failure names its seed and tells where the engine was stopped. AC_RESTART_SEEDS=1,2,3 runs
 // others in their place, for a longer look.
+import "./homes.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { type Harness, rehearse } from "./harness.ts";

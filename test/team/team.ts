@@ -1,6 +1,7 @@
 // The Team rehearsal (docs/adr/0007-team-coordination-loop.md): the owner gives one goal and approves one plan, and
 // a test leader, worker and reviewer do the rest through the engine. The test and the demo command run these same
 // steps. finish() reads how a run ended, and problems() says in words what keeps it from being the end Team promises.
+import "./homes.ts";
 import { PLAN_SCHEMA, type PlanProposal, type TeamPlan, type TeamRun, type TeamTaskView } from "../../src/api-types.ts";
 import { meetsTrust, type TrustLevel } from "../../src/messaging/principal.ts";
 import type { PlanCard } from "../../src/team-plans.ts";

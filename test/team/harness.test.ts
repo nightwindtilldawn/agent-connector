@@ -1,7 +1,10 @@
 // Team, milestone M8 (docs/adr/0007-team-coordination-loop.md): the test agents (test/team/agents.ts) and the harness
 // (test/team/harness.ts) themselves, and the baseline with Team off, which counts every step the owner has to take for
 // three dependent tasks.
+import "./homes.ts";
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -330,8 +333,14 @@ test("the demo command only ever fills a folder of its own", () => {
     // A folder with something in it that the demo didn't make is left alone.
     const used = join(root, "used");
     mkdirSync(used);
-    writeFileSync(join(used, "ledger.db"), "");
+    writeFileSync(join(used, "notes.txt"), "");
     assert.match(refusal(used)!, /didn't make/);
+    // So is a ledger without the mark of a finished demo, and it is said what to do.
+    writeFileSync(join(used, "ledger.db"), "");
+    for (const serve of [false, true]) {
+      const r = demoFolder(env(used), serve);
+      assert.match(r.ok ? "" : r.reason, /no finished demo\. Name an empty or new folder\. If it is a demo that was stopped .* remove that folder yourself/);
+    }
     // Its own earlier demo is not written over either.
     writeFileSync(join(used, "team-demo.json"), "{}");
     assert.match(refusal(used)!, /already holds a demo/);
@@ -345,6 +354,45 @@ test("the demo command only ever fills a folder of its own", () => {
     assert.deepEqual(demoFolder(env(fresh)), { ok: true, dir: fresh, filled: false });
   } finally {
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("two demos never fill one folder, and one that was stopped on the way is never taken for a finished one", async () => {
+  const root = mkdtempSync(join(tmpdir(), "ac-team-demo-two-"));
+  // Each is the command itself, in a process of its own. Its user's folders are this test's, which are nobody's.
+  const demo = (dir: string) => {
+    const child = spawn(process.execPath, [join(import.meta.dirname, "demo.ts"), "--waiting"], {
+      env: { ...process.env, AGENT_CONNECTOR_DATA: dir },
+      stdio: ["ignore", "ignore", "pipe"],
+    });
+    let said = "";
+    child.stderr.setEncoding("utf8").on("data", (text: string) => {
+      said += text;
+    });
+    return { child, ended: once(child, "close").then(([code]) => ({ code, said })) };
+  };
+  try {
+    const both = join(root, "both");
+    const ends = await Promise.all([demo(both), demo(both)].map((d) => d.ended));
+    assert.deepEqual(ends.map((e) => e.code).sort(), [0, 2]);
+    assert.match(ends.find((e) => e.code === 2)!.said, /Another demo or an engine is using/);
+    const env = { LOCALAPPDATA: join(root, "local"), AGENT_CONNECTOR_DATA: both };
+    assert.deepEqual(demoFolder(env, true), { ok: true, dir: both, filled: true });
+
+    const cut = join(root, "cut");
+    const { child, ended } = demo(cut);
+    for (let i = 0; !existsSync(join(cut, "ledger.db")); i++) {
+      assert.ok(i < 1200 && child.exitCode === null, "it gets to its ledger");
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    const during = demoFolder({ ...env, AGENT_CONNECTOR_DATA: cut }, true);
+    child.kill();
+    await ended;
+    assert.match(during.ok ? "" : during.reason, /Another demo or an engine is using/);
+    const after = demoFolder({ ...env, AGENT_CONNECTOR_DATA: cut }, true);
+    assert.match(after.ok ? "" : after.reason, /no finished demo/);
+  } finally {
+    rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });
 

@@ -1,7 +1,8 @@
 // What test/team/homes.test.ts runs in a process of its own, with every home of this computer's agents pointed at a
 // decoy: it notes each path that is asked of the file system. `rehearsal` opens a rehearsal and asks what the page
 // asks. `agents` has each agent the engine knows look for its sessions with nothing redirected, which shows that the
-// decoys are where they look. It prints one line of JSON.
+// decoys are where they look. `loads` loads one file of this folder, as Node would to run it, and says where the engine
+// then takes the homes to be. It prints one line of JSON.
 import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { resolve, sep } from "node:path";
@@ -47,6 +48,10 @@ if (process.argv[2] === "rehearsal") {
   const { HOMES_ROOT } = await import("./homes.ts");
   await h.close();
   out(`${JSON.stringify({ pages: JSON.stringify(pages), asked: inDecoy(), config, root: HOMES_ROOT })}\n`);
+} else if (process.argv[2] === "loads") {
+  await import(`./${process.argv[3]}`);
+  const { config } = await import("../../src/config.ts");
+  out(`${JSON.stringify({ config, asked: inDecoy() })}\n`);
 } else {
   const { TRANSCRIPT_AGENTS } = await import("../../src/agents/index.ts");
   const { claudeProcesses, openGrokSessions } = await import("../../src/live.ts");

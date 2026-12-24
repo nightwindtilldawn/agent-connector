@@ -1,6 +1,7 @@
 // The roles a test agent can play (test/team/agents.ts): leader, worker and reviewer, each a small script. A script
 // starts every turn by calling list_tasks and acts only on what its own view shows, as a real agent is told to. It
 // keeps nothing between turns: what it did before is read back from the view and from its own folder.
+import "./homes.ts";
 import type { PlanProposal, WaitingLoop } from "../../src/api-types.ts";
 import type { LeaderRunView } from "../../src/team-plans.ts";
 import type { AgentDesignation, AgentTask } from "../../src/working-claims.ts";

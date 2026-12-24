@@ -1,5 +1,6 @@
 // Team rehearsal (test/team/rehearsal.test.ts): turns that meet in one folder, that take one task of many, that are
 // refused for writing too often, and that end with their work not done.
+import "./homes.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Script } from "./agents.ts";
