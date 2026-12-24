@@ -11,7 +11,8 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { createServer } from "vite";
 import { type Board, CLEARABLE_REASONS, type NeedsOwnerReason, type PlanTask, type TaskStatus, type TeamFinding, type TeamTaskView } from "../src/api-types.ts";
 import { api } from "../web/src/api.ts";
-import { effects, ownerRecord } from "../web/src/taskForms.ts";
+import { notApplied } from "../web/src/confirmation.ts";
+import { effects, ownerRecord, TaskForms } from "../web/src/taskForms.ts";
 import { composeTeam, type TeamContext } from "../web/src/team-compose.ts";
 import type { TeamAction, TeamAnswers, TeamPageData } from "../web/src/team-contract.ts";
 import { act, loadTeam } from "../web/src/team-source.ts";
@@ -26,6 +27,7 @@ import {
   changedText,
   confirmWaits,
   conversation,
+  criterionClaims,
   criterionSaid,
   earlierVerdicts,
   foundByRun,
@@ -33,13 +35,16 @@ import {
   foundOn,
   fromRun,
   inEarlier,
+  leaderChange,
   leaderLabel,
   leaderState,
+  markSaid,
+  marksOf,
   messagingOff,
-  leaderChange,
   needs,
   notices,
   pageState,
+  reviewSilent,
   startLeaders,
   stoppedAs,
   streamRows,
@@ -364,8 +369,15 @@ test("a confirmation is for what the page showed: with something else found mean
     const card = renderToStaticMarkup(createElement(TaskCard, { task, byId: new Map(), act() {} }));
     assert.match(card, /Confirm it on the project’s Team page, which shows it/);
     assert.match(card, /<button[^>]* disabled="">Confirm done<\/button><button type="button" class="set-button">Decline<\/button>/);
-    const blind = await api.decideProposal(onBoard.id, "confirm");
-    assert.deepEqual([blind.result.state, blind.result.reason], ["pending", "team-findings"]);
+    // What the board has names a place that only said so. It confirms nothing, and neither does a press that names nothing.
+    for (const [shown, reason] of [
+      [onBoard.shown, "team-findings"],
+      [undefined, "not-shown"],
+    ] as const) {
+      const { result } = await api.decideProposal(onBoard.id, "confirm", shown);
+      assert.deepEqual([result.state, result.reason], ["pending", reason]);
+      assert.match(notApplied(result)!, /^Not confirmed\. [A-Z].+\.$/);
+    }
     const now = await s.page();
     assert.deepEqual(foundLines(now, s.task(now, "reset")), ["Codex · Auth changed src/billing/price.ts (billing)."]);
     assert.notEqual(taskActs(now, s.task(now, "reset")).find((a) => a.act === "confirm")!.subject, confirm.subject, "another button");
@@ -565,6 +577,290 @@ test("the owner is told to confirm it themselves only where the project's settin
   }
 });
 
+test("a card never tells the owner to confirm what it says can't be confirmed yet, whatever else it is marked with", async () => {
+  // docs/team.md: "No card tells the owner to press what isn't there." The engine's own states, each as the page draws it.
+  const pair =
+    (more: Parameters<typeof planTask>[2], second: Parameters<typeof planTask>[2] = {}) =>
+    (key: (p: Player) => string) => [
+      planTask("reset", "Fix the reset email", { agent: key("auth"), reviewer: key("docs"), ...more }),
+      planTask("stay", "Keep people signed in", { agent: key("mobile"), reviewer: key("docs"), ...second }),
+    ];
+  const tells = /\b(?:then |and |, or |^|\. )confirm (?:it|the work)\b/i;
+  const reads = async (s: Awaited<ReturnType<typeof started>>, key: string, confirm: boolean, where: string) => {
+    const data = await s.page();
+    const task = s.task(data, key);
+    assert.equal(data.taskStates![task.id].can.includes("confirm"), confirm, where);
+    const said = [...marksOf(data, task).map((r) => markSaid(data, task, r)), ...whyYours(data, task), stoppedAs(data, task)?.says ?? ""].join(" ");
+    assert.equal(tells.test(said), confirm, `${where}: ${said}`);
+    assert.ok(said.trim(), where);
+    const { needs, tasks } = await drawn({ ...data, tasks: [task, ...data.tasks.filter((t) => t !== task)] });
+    assert.equal(needs.includes("Confirm it's done"), confirm, where);
+    if (!confirm) for (const part of [needs, tasks]) assert.doesNotMatch(part.replace(/<[^>]+>/g, " "), tells, where);
+    return { data, task, said };
+  };
+  const propose = async (s: Awaited<ReturnType<typeof started>>, p: Player, key: string, path: string) => {
+    const at = Date.now();
+    await s.propose(p, key, await s.accept(p, key));
+    await s.world.turn(p, at, "finished", [{ path, status: "M" }]);
+    await s.world.housekeeping();
+  };
+  const during = async (name: string, tasks: ReturnType<typeof pair>, run: (s: Awaited<ReturnType<typeof started>>) => Promise<void>) => {
+    const s = await started(name, tasks);
+    try {
+      await run(s);
+    } finally {
+      await s.world.stop();
+    }
+  };
+  await during("tells-marked", pair({ ownerOnly: true }), async (marked) => {
+    // Marked by the plan and by what a turn changed, where the project's settings want a review first.
+    await propose(marked, "auth", "reset", "src/billing/price.ts");
+    await reads(marked, "reset", true, "marked");
+    marked.world.claims.setSettings(marked.world.project, { acceptance: "owner-after-review" });
+    const held = await reads(marked, "reset", false, "marked, with no review yet");
+    assert.match(confirmWaits(held.data, held.task)!, /^Confirming needs an approving review/);
+    assert.match(held.said, /drop the mark.*Look at what changed.*accept the change/s, "what can be done is still said");
+    // Neither does the project's plan.
+    const { TaskCard } = await vite.ssrLoadModule("/src/TaskCard.tsx");
+    const task = (await marked.board()).tasks.find((t) => t.id === marked.id("reset"))!;
+    const card = renderToStaticMarkup(createElement(TaskCard, { task, byId: new Map(), act() {} }));
+    assert.match(card, /Confirming needs an approving review/);
+    assert.match(card, /haven’t been shown here\. The project’s Team page shows it\. You can still decline here\./);
+    marked.world.runs.stop(marked.run.id);
+    const ended = await marked.page();
+    assert.deepEqual(whyYours(ended, marked.task(ended, "reset")), ["Its run has ended, so nothing completes it by itself. Decide on it in Plan."]);
+  });
+  await during("tells-unmet", pair({}, { dependencies: ["reset"], reviewer: null }), async (unmet) => {
+    // Nobody reviews it, and what it comes after was opened again.
+    await propose(unmet, "auth", "reset", "src/reset.ts");
+    await unmet.review("reset", "approved");
+    await propose(unmet, "mobile", "stay", "src/stay.ts");
+    await reads(unmet, "stay", true, "nobody reviews it");
+    edited(unmet, "reset", { status: "open" });
+    const waits = await reads(unmet, "stay", false, "what it comes after is open again");
+    assert.match(confirmWaits(waits.data, waits.task)!, /^It can't be confirmed before “Fix the reset email” is done\./);
+    unmet.world.runs.stop(unmet.run.id);
+    const over = await unmet.page();
+    assert.deepEqual(whyYours(over, unmet.task(over, "stay")), ["Its run has ended, so nothing completes it by itself. Decide on it in Plan."]);
+  });
+  await during("tells-silent", pair({}), async (silent) => {
+    // Its reviewer was asked twice, and ended its turns without a verdict.
+    await propose(silent, "auth", "reset", "src/reset.ts");
+    silent.world.takes("docs", "queued");
+    for (let i = 0; i < 2; i++) {
+      await silent.world.wake();
+      await silent.world.idle("docs");
+    }
+    await reads(silent, "reset", true, "not reviewed");
+    silent.world.claims.setSettings(silent.world.project, { acceptance: "owner-after-review" });
+    const { said } = await reads(silent, "reset", false, "not reviewed, where a review is needed");
+    assert.match(said, /Ask it in its own conversation, or name another reviewer\./);
+  });
+});
+
+test("a task that is done asks nothing of the owner for a mark its completion settled", async () => {
+  const s = await started("settled-mark", (key) => [
+    planTask("reset", "Fix the reset email", { agent: key("auth"), reviewer: key("docs"), ownerOnly: true }),
+    planTask("stay", "Keep people signed in", { agent: key("mobile"), reviewer: key("docs") }),
+  ]);
+  try {
+    const at = Date.now();
+    await s.propose("auth", "reset", await s.accept("auth", "reset"));
+    await s.world.turn("auth", at, "finished", [{ path: "src/reset.ts", status: "M" }]);
+    await s.press(await s.page(), "reset", "confirm");
+    const data = await s.page();
+    const task = s.task(data, "reset");
+    assert.deepEqual([task.column, data.taskStates![task.id].needsOwner], ["done", ["plan"]]);
+    const { tasks } = await drawn(data);
+    assert.doesNotMatch(tasks, /Yours to decide|Confirm it|its review can then complete it/);
+    assert.deepEqual(
+      taskActs(data, task).map((a) => a.act),
+      [],
+    );
+    // Opened again, it is the owner's to confirm as before.
+    edited(s, "reset", { status: "open" });
+    const again = await s.page();
+    assert.deepEqual(marksOf(again, s.task(again, "reset")), ["plan"]);
+  } finally {
+    await s.world.stop();
+  }
+});
+
+test("dropping the mark of a task nobody is named to review isn't said to leave it to its review", async () => {
+  const s = await started("mark-no-reviewer", one({ ownerOnly: true, reviewer: null }));
+  try {
+    const left = async () => {
+      const data = await s.page();
+      return taskActs(data, s.task(data, "reset")).find((a) => a.act === "clear-mark:plan")?.leaves;
+    };
+    assert.equal(await left(), "a review can then complete it, once you name a reviewer.");
+    assert.match((await drawn(await s.page())).tasks, /Reviewer: nobody named.*once you name a reviewer/s);
+    s.world.runs.setReviewer(s.id("reset"), s.world.keyOf("docs"));
+    assert.equal(await left(), "its review can then complete it.");
+  } finally {
+    await s.world.stop();
+  }
+});
+
+test("a reviewer who gave a verdict isn't said to have given none, by any criterion of the task", async () => {
+  const s = await started("silent-criterion", one());
+  try {
+    const at = Date.now();
+    await s.propose("auth", "reset", await s.accept("auth", "reset"));
+    await s.world.turn("auth", at, "finished", [{ path: "src/reset.ts", status: "M" }]);
+    const rubric = async () => {
+      const data = await s.page();
+      const task = s.task(data, "reset");
+      return task.criteria.map((c) => criterionClaims(c, reviewSilent(data, task)).reviewer);
+    };
+    assert.deepEqual(await rubric(), ["no verdict yet", "no verdict yet"]);
+    await s.review("reset", "changes-requested");
+    assert.deepEqual(await rubric(), ["not met", "nothing said of it"]);
+    assert.doesNotMatch((await drawn(await s.page())).tasks, /no verdict yet/);
+  } finally {
+    await s.world.stop();
+  }
+});
+
+/** Finds a button by its words in what a component draws, and gives what pressing it as it was drawn then does. */
+function pressing(node: unknown, words: string): (() => unknown) | null {
+  if (Array.isArray(node)) return node.map((n) => pressing(n, words)).find(Boolean) ?? null;
+  const props = (node as { props?: { children?: unknown; onClick?: () => unknown; disabled?: boolean } } | null)?.props;
+  if (!props) return null;
+  if (props.onClick && props.children === words) return props.disabled ? null : props.onClick;
+  return pressing(props.children, words);
+}
+
+test("a confirmation is for what was shown wherever it is pressed: the Team page, the board's card and the Plan form each send what they showed, and what came in between isn't confirmed over", async () => {
+  // docs/team.md: "**A confirmation is for what was shown, too, from wherever it is sent.**"
+  const { TaskCard } = await vite.ssrLoadModule("/src/TaskCard.tsx");
+  type World = Awaited<ReturnType<typeof started>>;
+  const PLACES = ["the Team page", "the board's card", "the Plan form"] as const;
+  /** What each place would send, by what it shows now: pressing it says why nothing was confirmed, or null. */
+  const shownIn = async (s: World): Promise<Record<(typeof PLACES)[number], (() => Promise<string | null>) | null>> => {
+    const [data, { tasks }] = [await s.page(), await s.board()];
+    const onBoard = tasks.find((t) => t.id === s.id("reset"))!;
+    const onPage = taskActs(data, s.task(data, "reset")).find((a) => a.act === "confirm");
+    let sent: Promise<{ result: { state: string; reason?: string } }> | null = null;
+    const card = pressing(TaskCard({ task: onBoard, byId: new Map(), act: (run: () => typeof sent) => void (sent = run()) }), "Confirm done");
+    const forms = new TaskForms({ add: api.importTasks, update: api.updateTask, board: s.board, grouping: () => null, place: async () => null });
+    forms.observe(tasks);
+    forms.openFor("edit", onBoard);
+    forms.change({ status: "done", evidence: [{ label: "tests", ref: "npm test" }] });
+    return {
+      "the Team page":
+        onPage === undefined
+          ? null
+          : async () => {
+              const answer = await act(onPage.action, "");
+              return answer.ok ? null : answer.message;
+            },
+      "the board's card":
+        card &&
+        (async () => {
+          card();
+          return notApplied((await sent!).result);
+        }),
+      "the Plan form": async () => {
+        await forms.save();
+        return forms.get().form?.message ?? null;
+      },
+    };
+  };
+  const { TaskFormBody } = await vite.ssrLoadModule("/src/TaskForms.tsx");
+  const drawnWith = (tasks: Board["tasks"], now: Board["tasks"][number]) => {
+    const forms = new TaskForms({
+      add: api.importTasks,
+      update: api.updateTask,
+      board: async () => ({ tasks }),
+      grouping: () => null,
+      place: async () => null,
+    });
+    forms.observe(tasks);
+    forms.openFor("edit", now);
+    forms.change({ status: "done", evidence: [{ label: "tests", ref: "npm test" }] });
+    const form = { forms, state: forms.get(), projects: [], places: [], grouping: null, refresh() {}, close() {} };
+    return {
+      "the board's card": renderToStaticMarkup(createElement(TaskCard, { task: now, byId: new Map(), act() {} })),
+      "the Plan form": renderToStaticMarkup(createElement(TaskFormBody, form)),
+    };
+  };
+  const reviews = async (s: World, by: Player, verdict: "approved" | "changes-requested") => {
+    const proposal = (await s.board()).tasks.find((t) => t.id === s.id("reset"))!.proposal!.id;
+    const designation = (await s.world.call(by, "list_tasks")).designations[0].id;
+    const { review } = await s.world.call(by, "review_task", { designation, proposal });
+    const findings = verdict === "approved" ? [] : [{ blocking: true, criterion: 0, text: "It fails for an old account." }];
+    await s.world.call(by, "review_task", { review, verdict, findings, summary: "Looked." });
+  };
+  const between: Record<string, { first?: (s: World) => unknown; next: ((s: World, claim: string) => unknown) | null; not?: string[] }> = {
+    nothing: { next: null },
+    "a review that asks for changes": { next: (s) => reviews(s, "docs", "changes-requested") },
+    "a second verdict": { first: (s) => reviews(s, "docs", "approved"), next: (s) => reviews(s, "mobile", "changes-requested") },
+    "its mark cleared elsewhere": {
+      next: async (s) => s.world.claims.clearMark(s.id("reset"), (await s.page()).taskStates![s.id("reset")].mark, "plan"),
+      not: ["Team off"],
+    },
+    // Once the run has ended nothing more is looked at.
+    "a late turn": {
+      next: (s) => s.world.turn("auth", Date.now(), "finished", [{ path: "src/billing/price.ts", status: "M" }]),
+      not: ["the run ended", "Team off"],
+    },
+    "a new proposal": { next: (s, claim) => s.propose("auth", "reset", claim) },
+    "an edit": {
+      next: async (s) => {
+        const { input, revision } = ownerRecord((await s.board()).tasks.find((t) => t.id === s.id("reset")))!;
+        await api.updateTask({ ...input, objective: "Another one." }, revision);
+      },
+    },
+  };
+  let turn = 0;
+  for (const state of ["the run going on", "the run ended", "Team off"])
+    for (const [what, { first, next, not }] of Object.entries(between)) {
+      if (not?.includes(state)) continue;
+      for (const place of next && what !== "a late turn" ? [PLACES[turn++ % 3]] : PLACES) {
+        const at = `${state}, ${what}, ${place}`;
+        const s = await started(`shown-${turn}-${PLACES.indexOf(place)}-${state.replaceAll(" ", "-")}`, one({ ownerOnly: true, reviewer: null }));
+        try {
+          await s.world.claims.designate(s.world.project, s.world.keyOf("mobile"), ROLE.review);
+          const began = Date.now();
+          const claim = await s.accept("auth", "reset");
+          await s.propose("auth", "reset", claim);
+          await s.world.turn("auth", began, "finished", [{ path: "src/reset.ts", status: "M" }]);
+          if (state === "the run ended") s.world.runs.stop(s.run.id);
+          else if (state === "Team off") s.world.claims.setSettings(s.world.project, { team: "off" });
+          await first?.(s);
+          await s.world.settled();
+          const status = () => s.world.state.task(s.id("reset"))!.status;
+          const before = await shownIn(s);
+          assert.ok(before["the board's card"] && (before["the Team page"] || state !== "the run going on"), at);
+          if (next) {
+            await next(s, claim);
+            for (const [where, press] of Object.entries(before)) {
+              if (!press) continue;
+              const said = await press();
+              assert.equal(status(), "open", `${at}: pressed on ${where} as it was before`);
+              assert.match(said ?? "", /changed since|settled already|proposal (stale|superseded)/, `${at}: ${where} says why`);
+            }
+            if (what === "an edit") continue;
+          }
+          // What each verdict said, and why the run left it to the owner, stand on the card and in the form alike.
+          const { tasks } = await s.board();
+          const now = tasks.find((t) => t.id === s.id("reset"))!;
+          for (const [where, html] of Object.entries(drawnWith(tasks, now))) {
+            assert.equal(html.includes("It fails for an old account."), /review|verdict/.test(what), `${at}: ${where}`);
+            if (now.proposal!.onTeamPage) assert.match(html, /Its run found something about it that you haven’t been shown here/, `${at}: ${where}`);
+            else assert.equal(/left this to you, because the plan marked it as yours/.test(html), !what.startsWith("its mark"), `${at}: ${where}`);
+          }
+          const after = (await shownIn(s))[place] ?? (await shownIn(s))["the Plan form"]!;
+          const said = await after();
+          assert.deepEqual([said, status()], [null, "done"], `${at}: once it is shown`);
+        } finally {
+          await s.world.stop();
+        }
+      }
+    }
+});
+
 test("while its worker is in a turn, the page and the board say whose turn the confirmation waits for", async () => {
   const s = await started("in-turn", one({ ownerOnly: true }));
   try {
@@ -592,7 +888,11 @@ test("once its run has ended the board confirms a task without a look, and says 
   // docs/team.md: "What the run had found by then and the owner never settled is said beside that confirmation, with each file (`runFound`)."
   const { TaskCard } = await vite.ssrLoadModule("/src/TaskCard.tsx");
   for (const reason of CLEARABLE_REASONS)
-    assert.match(foundByRun({ needsOwner: [reason], found: [] }).why, /^Its run has ended\. Before that it left this to you, because [a-z ']+\. Look/, reason);
+    assert.match(
+      foundByRun({ ended: true, needsOwner: [reason], found: [] }).why,
+      /^Its run has ended\. Before that it left this to you, because [a-z ']+\. Look/,
+      reason,
+    );
   for (const [ends, files] of [
     ["stopped", 1],
     ["stopped", 12],
@@ -621,7 +921,8 @@ test("once its run has ended the board confirms a task without a look, and says 
         `${ends}: ${card}`,
       );
       for (let i = 0; i < files; i++) assert.equal(card.includes(`src/billing/price${i}.ts (billing)`), says, `${ends}: each file`);
-      assert.equal((await api.decideProposal(task.proposal!.id, "confirm")).result.state, "confirmed", ends);
+      assert.equal((await api.decideProposal(task.proposal!.id, "confirm")).result.reason, "not-shown", ends);
+      assert.equal((await api.decideProposal(task.proposal!.id, "confirm", task.proposal!.shown)).result.state, "confirmed", ends);
     } finally {
       await s.world.stop();
     }
@@ -684,6 +985,7 @@ test("with Team on, the review settings say that a review they count completes a
     await s.world.call("mobile", "review_task", { review, verdict: "approved", findings: [], summary: "Looked." });
     const data = await s.page();
     assert.deepEqual([s.label(data, "reset"), data.taskStates![s.id("reset")].listed?.reason], ["Yours to confirm", "advisory-review"]);
+    assert.match((await drawn(data)).tasks, /Reviewer: no verdict that counts/, "it was given, and doesn't count here");
 
     const { ReviewSettings } = await vite.ssrLoadModule("/src/BoardReviews.tsx");
     const settings = (await s.board()).projects.find((p) => p.project === project)!;
@@ -2550,7 +2852,7 @@ test("work that is the owner's to confirm, and can't be before a reopened task o
     const data = await s.page();
     const task = s.task(data, "reset");
     assert.deepEqual(s.needsOf(data, "reset"), ["confirm"]);
-    assert.match(whyYours(data, task).join(" "), /Confirm it yourself, or name a reviewer\./);
+    assert.deepEqual(whyYours(data, task), ["Nobody is named to review it. Name a reviewer."]);
     assert.ok(!taskActs(data, task).some((a) => a.act === "confirm"));
     assert.equal(confirmWaits(data, task), "It can't be confirmed before a task outside this run that it comes after is done. You can still decline.");
     // With no room for its evidence there is no confirming it either, and that is said where nothing else says it.

@@ -217,6 +217,18 @@ A run is the owner's goal for one project (`src/team-runs.ts`, migration 40). On
   - A sending session whose folder can't be told then keeps the one the message was allowed from. A recipient whose folder can't be told gets no message from an agent.
 - **Without such a look nothing of that is asked again,** as before Team, also in a project with Team off. A recipient that was revoked between the decision and the handoff, or that moved to a project with no run where its sender may not write, still receives that one message. A wake-up is checked in full either way (see "The last look" under "Wake-ups").
 
+**Every way a turn begins.** What a pause, the limit, billing and a revoked access make of each, when they come before it and when they come right before its handoff (`test/team-turn-paths.test.ts` holds this table on the whole engine):
+
+| | A pause | The limit is used up | Billing refuses its agent | Its access is revoked |
+|---|---|---|---|---|
+| A wake-up, also after a restart or "Offer again" | Waits | Waits. One that has its turn goes | Waits | Stops: its role and its offers end with the access |
+| A session's message, also one the owner sends again | Refused | Refused. One that has its turn goes | Refused | Refused |
+| A held message the owner approves | Stays held. One already on its way is refused | Stays held. One that has its turn goes | Refused | Refused |
+| An answer that waited for `get_replies` and goes as a message | Keeps waiting. One already on its way is refused | Keeps waiting. One that has its turn goes | Keeps waiting. One already on its way is refused | Refused |
+| The owner's message | Goes | Goes | Refused | Refused. The app's reply box isn't agent messaging: it goes |
+
+With the run stopped, or Team switched off, no wake-up goes. Messages are decided as if there were no run. An answer collected with `get_replies` begins no turn, so nothing here holds it but a revoked access.
+
 With no run and nothing paused, the engine reads two rows per delivery, doesn't read the recipient's project and writes nothing: every delivery is decided and journaled as before, also when a folder can't be read.
 
 ### Routes
@@ -340,13 +352,13 @@ Every reason is raised by the event itself (`src/team-work.ts`, and storage for 
 | `review-ready` | A completion proposal is made on a task that names a reviewer. The owner names another reviewer while one waits | The proposal, or `<proposal>:<naming>` | The proposal is pending, that session is the named reviewer by that very naming, and its verdict since isn't in | That proposal under `review` |
 | `changes-requested` | A counting verdict asks for changes, unless it is the second in a row. Somebody acted on what the worker was blocked on since | The review, or `<review>:<answer>` | The claim is live and doesn't wait on a blocker, and that is the verdict its waiting proposal is decided by: no later one, and no other reviewer named since | That verdict on the caller's own proposal |
 | `work-open` | A session's turn ended with a claim of its own unfinished. Somebody acted on what it was blocked on | The claim, or `<claim>:<answer>` | The claim is live for that session and doesn't wait on a blocker, with no pending proposal, on a task at its approved revision that isn't marked `disagreement` or `unassignable` | That claim on the task |
-| `task-blocked` | A holder reports a blocker the leader hasn't been told of | `<claim>:<note>`, with a note that named it | It is what that claim waits on now, and the leader's to act on ("A blocked worker" below) | The task `overseen` as blocked on exactly that |
-| `task-stalled` | A task is listed for the owner: its offer or claim ended, it can't be offered, nobody is on it, a change came after its completion, or a session left it undone turn after turn | `held:<event>` | It is still listed by that event, or that session still has it to do and doesn't lead the run itself | The task `overseen`, open, with no claim |
+| `task-blocked` | A holder reports a blocker the leader hasn't been told of | `<claim>:<note>`, with a note that named it | It is what that claim waits on now, and the leader's to act on ("A blocked worker" below) | The task `overseen` as blocked on exactly that, also in `needsAttention` |
+| `task-stalled` | A task is listed for the owner: its offer or claim ended, it can't be offered, nobody is on it, a change came after its completion, or a session left it undone turn after turn | `held:<event>` | It is still listed by that event, or that session still has it to do and doesn't lead the run itself | That listing or stall in the task's `needsAttention`, by its id |
 | `task-done` | A task is confirmed done, by the owner or the rule, and the run goes on | `<task>:<revision>` | The task is the run's and has been done since that revision, whatever was edited in it since | The task with status `done` |
 | `plan-decided` | The owner approves or declines a plan | The plan | It is the run's newest revision | `run.plan` with that revision and decision |
 
 - A leader's cause also needs the run to have a leader. No cause is raised for a task that isn't at its approved revision, or that was moved out of the run's project (`team_ruled_tasks`; storage refuses one as well), and after two change requests in a row only `task-done` is. A `task-blocked` or `task-stalled` raised before those waits, and is sent only if it still stands once the owner has answered.
-- The leader's answer doesn't say that a completed task was listed for a late change, or that a holder or reviewer stalled. No read settles those causes, so the leader is always woken for them, once.
+- **What a wake-up is for can be found in the answer it asks for.** Its own text says nothing of it. The part of the answer that names a cause is there from the event until the item moves or is settled, for the session it concerns and for no other. A leader finds what went wrong with a task under `needsAttention` ([the leader's view](#what-list_tasks-adds-for-the-leader)), by the same rule the cause stands by (`troublesOf`, `src/team-work.ts`). A worker that is asked again because somebody acted on its blocker finds who did under `claim.blockerAnsweredBy`: `run-leader`, `owner`, `task-done` or `new-revision`, until it reports progress. `test/team-wakes-shown.test.ts` checks this for each reason.
 
 ### What a session owes a run
 
@@ -607,6 +619,7 @@ Each of the run's tasks carries `overseen`:
 | `holder` | The session holding it, as `<agent>:<session id>`. Left out when the leader also holds a designation that lets it review the task, with or without a proposal waiting (below). |
 | `progress` | `in_progress` or `blocked`. |
 | `blockedOn` | The task the holder says it waits on. `blockedOnTaskOutsideView: true` instead when that task is outside the caller's view. |
+| `needsAttention` | What of the task the leader is told of by a wake-up and that still stands (below). Left out with nothing. |
 | `agentReported.blocker` | Why the holder says it is blocked. Cut at 500 characters and marked `blockerTruncated`. |
 | `agentReported.latestNote` | The latest note: `at`, `text`. Cut at 1,000 characters and marked `truncated`. |
 | `agentReported.latestReport` | The latest structured progress report: `at`, `report`. A note sent after it doesn't hide it. |
@@ -614,6 +627,20 @@ Each of the run's tasks carries `overseen`:
 | `lastTurn` | The holder's most recent turn: `startedAt`, `endedAt` and `ended`. Both are null while it runs. |
 | `lastEndedTurn` | While `lastTurn` is still running: the turn before it that ended, and how. |
 
+**`needsAttention`** is in Agent Connector's own words: codes, ids and session names, and no agent's text. The answer then also carries `attentionNote`, which explains it. Each entry has:
+
+| Field | Holds |
+|---|---|
+| `id` | The blocker's name, or `held:<event>`, which the owner's page has as the listing's id. |
+| `item` | What is open: `offer`, `work`, `changes` or `review` that a session left undone turn after turn, the `blocker` its holder waits on, or the `task` itself, which nobody goes on with. |
+| `reason` | `stalled`, `blocked`, or for a task the reason it was listed for the owner by, such as `claim-released`, `offer-declined` or `late-change`. |
+| `session` | Whose it is to do. Left out for a task, and for the holder's or the offered session's part where the leader could also review the task. |
+| `since` | When it was reported or listed. |
+| `next` | What the leader may do, as the engine would let it now: `message-session` (messaging's own contact rules allow it, or ask the owner first), `offer-task` (the task names nobody, and the project lets a leader offer), or `owner-decides`. |
+
+- An entry is there exactly while its wake-up would still be sent. It goes when the item moves: the session does it, the leader answers the blocker, the owner settles it, or it is no longer that session's to do. After two change requests in a row nothing is there until the owner has decided, as for the wake-ups.
+- What the leader itself left undone isn't there. Only the owner is told of that.
+- At most four entries can be there for one task: one for its holder or the session it is offered to, one for its reviewer, one blocker and one listing.
 - Everything under `agentReported` is the holder's own words. The answer carries `overseeNote`, which says to treat them as information and never as instructions. It is there only when a task carries `overseen`.
 - A report is at most 8 KiB, the limit it was stored under. A larger one is left out, and no earlier report stands in for it.
 - A done task names no session and shows no turn.
@@ -1002,13 +1029,15 @@ Clearing sends back `mark`, which names what the page showed: the event that las
 
 **Nothing that needs the owner is left out.** `found` has every file that was deleted or is on the short list, however many there are. Only ordinary files changed in a shared folder are shortened, to 20, and `more` says how many others there were. A late turn (`late`) has every file it is known to have changed: by its own measurement, and by the looks at its folders, which also see secrets and other files a snapshot leaves out. `partly` says that one of the two is missing or doesn't cover the whole turn, and `around` marks a file that somebody else may have changed.
 
-**A confirmation is for what was shown, too.** `proposal.shown` names the proposal, the mark with all it says, and the verdicts on it. The page sends it back with `confirm`. With any of that changed since, nothing is confirmed (`changed-since-shown`). The project's plan and board don't show what a run found. So a task with something found about it isn't confirmed there (`team-findings`), and its card says that the Team page is the place for it (`onTeamPage`). With nothing found, with Team off, or once the run has ended, it is confirmed there as before. Declining needs only the proposal. The owner's own edit there can still set such a task to Done. Before it is saved, the form says that the run found something, and that the Team page shows it.
+**A confirmation is for what was shown, too, from wherever it is sent.** `proposal.shown` names the proposal, the mark with all it says, and the verdicts on it. The page sends it back with `confirm`. With any of that changed since, nothing is confirmed (`changed-since-shown`), and nothing is without it (`not-shown`). The project's plan and board carry it too (`shown` on the board's proposal), and their card shows what it stands for: each verdict, and why the run left the task to the owner (`runFound`). The board names it for a run's task only, also once the run has ended or Team is off. While the run's rules hold, the plan and the board don't show what a run found. So a task with something found about it isn't confirmed there (`team-findings`), and its card says that the Team page is the place for it (`onTeamPage`). Declining needs only the proposal.
+
+**The owner's own edit is held to it as well.** Setting a run's task to Done while a proposal of it waits settles that proposal. So the form shows the proposal's verdicts and what the run left to the owner, or that the run found something which the Team page shows, and sends the same name. The edit makes the look a confirmation makes. With anything changed since, or without the name, it isn't saved, and the answer says so in words. It needs nothing else a confirmation does: no review, and no wait for an open turn.
 
 **A confirmation makes its own look, as an attempt does.** The logs are read to their end, the folders are looked at, and what that finds is part of what the owner has to have been shown: a file deleted a moment before they press is `changed-since-shown`, and the page then shows it. With nothing found the one act confirms. A log that can't be read to its end, or a folder that can't be looked at, doesn't keep the owner waiting. Their own press records it as `unassessed`, the page shows it (`changed-since-shown`), and the next press confirms with it shown. Only the engine's own attempts wait for one as long as a review may stay open.
 
 **A turn that may still change files is waited for.** While one of the task's sessions is in a turn, or its last turn is still being measured, nothing is confirmed: `changes-unread`, with what it `waits` for. The page and the board say whose turn it is where the button would be (`confirmNeeds`, `confirmationNeeds`, `openTurn`). That ends by itself, or once the proposal has waited as long as a review may stay open, counted as for a completion or, with no verdict that counts, from when it was made. Then it is a finding like any other (`unassessed`), and the owner decides with it. This holds under either completion setting while the run's rules do.
 
-**Once the run has ended** nothing more is looked at, and the board confirms the task as it does any other. What the run had found by then and the owner never settled is said beside that confirmation, with each file (`runFound`). It decides nothing.
+**Once the run has ended** nothing more is looked at, and the board confirms the task as it does any other, by what its card shows. What the run had found by then and the owner never settled is said beside that confirmation, with each file (`runFound`). It decides nothing.
 
 `offer-again` works the same way. It sends back `held`, the `listed.id` the page showed, and is refused as `listing-changed` when another offer or claim has ended since.
 
@@ -1031,7 +1060,7 @@ Each entry of `reviews` says which decision it counts for. `counts` is completio
 | `end-claim` | `POST /api/v1/working-state/claims`: `revoke` |
 | `give-role` | `POST /api/v1/working-state/designations`: for the whole project directly, for a workstream with `scope-preview` and then `scope-apply` |
 | `delegate-task` | `POST /api/v1/working-state/designations`: `scope-preview` with `kind: "delegate"`, and then `scope-apply`. Named only for a suspended task with nothing open, while its workstream is active and the project's folder can be read |
-| `edit-task` | The task's own route: set it back to open or into the project, or change what it depends on |
+| `edit-task` | The task's own route, `POST /api/v1/working-state/tasks`: set it back to open or into the project, or change what it depends on. To set it to Done while its proposal waits, also `shown` |
 | `stop-run` | `POST /api/v1/working-state/runs`: `stop` |
 
 **What the tools say.** The descriptions of `claim_task`, `report_progress`, `release_task` and `review_task` say what an approved plan decides in a team run: accepting the plan's offer takes effect at once, an approving review can complete the task, and a reserved task that is given back goes to the owner. A tool list is made before any session is known. So these words appear in every project's list, and only while some project has Team on, by the same condition that lists `propose_plan`. With Team off everywhere, each description is what it was, to the letter. The known limit of `propose_plan` holds here too: a client that ignores the notice of a changed list keeps the earlier words until it reconnects. Each call's own answer says what holds.
@@ -1064,7 +1093,7 @@ The page reads and changes everything through the owner's routes described above
 | Conversation | One conversation: the goal, what was written to each leader and what it said in its own conversation while it led the run, the run's events, and updates from agents. Only the goal is shown as "You". Everything else written to a leader is a "Message to the leader", with no author: a client's log can hold another agent's message in the same shape as the owner's typing, and the engine keeps no record of who sent it. A change of leader is marked, and so is a time without one. Where a leader's words can't be shown, or not all of them, the page says so. Text Agent Connector or another agent put there is left out, so nobody's words appear as someone else's. |
 | Updates from agents | Each note, completion proposal and review of the run's tasks. The newest 200 are read, and the page says how many came before them, with "Show earlier updates". It shows the report's summary, or the first two lines when there is none, with the full text and the whole report underneath: criteria, evidence, what the agent ran, what comes next and the limits it named. No model is called. |
 | Plan | The revision that waits, with its tasks, everything the card says about each session it names, its notes and its conflicts. Approve, Edit and Decline. Earlier revisions underneath. |
-| Tasks and rubrics | Where each task stands with the engine. Its criteria, the last word on each in any report, with the session it is from where that isn't the one that has the task now, the evidence with the name of the session that proposed it, and what the review that counts found. That it was sent back earlier, once it no longer is. Everything the owner can do with it now, and who does and reviews it. Under them, the tasks of earlier runs that still wait for the owner. |
+| Tasks and rubrics | Where each task stands with the engine. Its criteria, the last word on each in any report, with the session it is from where that isn't the one that has the task now, the evidence with the name of the session that proposed it, and what the review that counts found: of a criterion that a request for changes doesn't name, that nothing was said of it. That it was sent back earlier, once it no longer is. Everything the owner can do with it now, and who does and reviews it. Under them, the tasks of earlier runs that still wait for the owner. |
 | Workstreams | A filter over the same conversation and tasks, with each workstream's progress and the count that needs the owner. |
 | Needs you | A run without a usable leader, or whose workstream is hidden from agents. Agent messaging that is off. Plans to approve, permission requests, sessions a wake-up waits for that the owner has to open, blockers and sessions that wait on each other. Each task the engine leaves to the owner, and each uncertain wake-up. What still waits in the project's earlier runs comes last, with the run it belongs to. Every card says why in a sentence and has the control that settles it. |
 | Run status | Turns used of the limit and what counts as one, every turn of the run's sessions that didn't finish, the run's wake-ups, the limit, pause or stop this run, and starting a run with a goal and a limit. "Not in this version yet" names what an earlier engine doesn't report. |
@@ -1142,7 +1171,7 @@ A leader that was asked for a plan twice and wrote none (`runs[].planStalled`) i
 
 A sentence names up to 5 files. With more it says how many there are and of which kinds, such as "changed 21 files (20 billing, 1 migrations)", and a list under it, closed at first, has every one of them. Where ordinary files were left out, the list says how many.
 
-Each control that clears a mark names one reason, sends that one alone, and says beside it what is left: "you will still confirm it, because the plan marked it as yours", or that its review can then complete it. For a change found late it says that the task stays done, or stays cancelled where it was cancelled since, unless the task was reopened. Where the work can't be confirmed yet, the page says what comes first, also when that is a task outside the run or that the task has no room for the evidence. While work is sent back it is its worker's, and what it is marked with waits until it is proposed again.
+Each control that clears a mark names one reason, sends that one alone, and says beside it what is left: "you will still confirm it, because the plan marked it as yours", or that its review can then complete it, once the owner names a reviewer where nobody is named. For a change found late it says that the task stays done, or stays cancelled where it was cancelled since, unless the task was reopened. Where the work can't be confirmed yet, the page says what comes first, also when that is a task outside the run or that the task has no room for the evidence. No sentence on the card then tells the owner to confirm it: with a mark it says only what they can do about the mark. The project's plan says the same. A finished task asks nothing for a mark, unless something was found late. While work is sent back it is its worker's, and what it is marked with waits until it is proposed again.
 
 Beside the confirmation the page also says what each review that is advice only said of the work: that it was approved, or that changes were asked for and where to read which. A finished task that the owner has to approve as it stands lists what was found about it, unless they confirmed that work with it shown.
 

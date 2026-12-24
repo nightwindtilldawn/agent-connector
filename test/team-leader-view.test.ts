@@ -150,6 +150,8 @@ function setup(
     claims,
     runs,
     access,
+    /** The owner confirms a proposal as the board shows it now. */
+    confirm: (proposal: string) => claims.decideProposal(proposal, true, claims.board().tasks.find((t) => t.proposal?.id === proposal)?.proposal?.shown),
     inQ,
     caller,
     tasks,
@@ -617,7 +619,7 @@ test("a task completed in the run stays one of its tasks, and the leader keeps i
   s.report("w1", { claim: a, note: "Done soon." });
   s.turn("claude:w1", 2_000_000, "finished");
   const proposal = s.propose("w1", a, "a");
-  assert.equal(s.claims.decideProposal(proposal, true).state, "confirmed");
+  assert.equal(s.confirm(proposal).state, "confirmed");
   // Milestone 5 makes this step unnecessary: every completed task goes through a hook there that calls
   // `TeamRuns.taskCompleted`, which records the revision the completion produced as the run's. On this milestone
   // nothing calls it, so the owner's approval of the task as it stands does that here.
@@ -893,7 +895,7 @@ test("an answer never names a holder in one place and hides it in another, at wh
   const leader = await grant("lead", "one");
   await grant("lead", "one", "reviewer");
   // Task a was completed once by the session that holds it again: its evidence would name that session.
-  s.claims.decideProposal(s.propose("w1", s.claim("w1", "a"), "a"), true);
+  s.confirm(s.propose("w1", s.claim("w1", "a"), "a"));
   s.amend("a", { status: "open" });
   s.claims.setSettings(P, { acceptance: "owner-after-review" });
   s.run(leader, "a", "b", "c");
@@ -1033,7 +1035,7 @@ test("a stored completion proposal is bounded where the leader reads it, waiting
     store("w1", "a", links);
     assert.deepEqual(shown("a"), ["stored-a", "pending", links.slice(0, TASK_LIMITS.evidence), expected], `${bytes} bytes, waiting`);
     store("w2", "b", EVIDENCE);
-    assert.equal(s.claims.decideProposal("stored-b", true).state, "confirmed");
+    assert.equal(s.confirm("stored-b").state, "confirmed");
     s.runs.approveTask("b", s.ws.task("b")!.revision);
     assert.deepEqual(shown("b"), ["stored-b", "confirmed", EVIDENCE, expected], `${bytes} bytes, confirmed`);
   }
@@ -1340,7 +1342,7 @@ test("the leader is shown a completion only when it completed the task in the ru
   const approve = (task: string) => s.runs.approveTask(task, s.ws.task(task)!.revision);
   const complete = (session: string, task: string) => {
     const proposal = s.propose(session, s.claim(session, task), task);
-    assert.equal(s.claims.decideProposal(proposal, true).state, "confirmed");
+    assert.equal(s.confirm(proposal).state, "confirmed");
     assert.equal(s.ws.task(task)?.status, "done");
     return proposal;
   };
@@ -1391,7 +1393,7 @@ test("the leader is shown a completion only when it completed the task in the ru
   s.db
     .prepare("INSERT INTO work_proposals(id, claim, task, revision, evidence, state, at) VALUES ('from-q', 'from-q', 'other', 1, ?, 'pending', 1)")
     .run(JSON.stringify(EVIDENCE));
-  assert.equal(s.claims.decideProposal("from-q", true).state, "confirmed");
+  assert.equal(s.confirm("from-q").state, "confirmed");
   approve("other");
   assert.deepEqual([seen("other").status, seen("other").overseen], ["done", { run: run.id }]);
 
@@ -1412,7 +1414,7 @@ test("whether a completion is the run's follows the order things were recorded i
   const run = s.run(await s.designate("lead", TEAM_LEADER), "keep");
   const complete = (task: string) => {
     const proposal = s.propose("w1", s.claim("w1", task), task);
-    assert.equal(s.claims.decideProposal(proposal, true).state, "confirmed");
+    assert.equal(s.confirm(proposal).state, "confirmed");
     return proposal;
   };
   const join = (task: string) => s.runs.recordTask(run.id, { task, key: task, revision: s.ws.task(task)!.revision });
@@ -1465,7 +1467,9 @@ test("a ledger from before a run's task recorded its place keeps its runs: what 
   s.open();
   s.tasks("early", "late", "keep");
   const run = s.run(await s.designate("lead", TEAM_LEADER), "early", "late", "keep");
-  s.claims.decideProposal(s.propose("w1", s.claim("w1", "early"), "early"), true);
+  // The board can't be read from a ledger as old as this one is: what it would name is asked for itself.
+  const early = s.propose("w1", s.claim("w1", "early"), "early");
+  assert.equal(s.claims.decideProposal(early, true, s.claims["team"].shown({ id: early, task: "early" }, "board")).state, "confirmed");
   s.runs.approveTask("early", s.ws.task("early")!.revision);
   old.close();
 
@@ -1473,7 +1477,7 @@ test("a ledger from before a run's task recorded its place keeps its runs: what 
   assert.equal(t.runs.openRun(P)?.id, run.id);
   assert.deepEqual([t.listed(t.caller("lead"), "early").status, t.listed(t.caller("lead"), "early").overseen], ["done", { run: run.id }]);
   const proposal = t.propose("w1", t.claim("w1", "late"), "late");
-  t.claims.decideProposal(proposal, true);
+  t.confirm(proposal);
   t.runs.approveTask("late", t.ws.task("late")!.revision);
   assert.equal(t.listed(t.caller("lead"), "late").overseen?.agentReported?.completion?.proposal, proposal);
   t.db.close();

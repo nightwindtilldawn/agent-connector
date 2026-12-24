@@ -344,6 +344,10 @@ function setup(opts: { db?: Db; team?: boolean; told?: boolean } = {}) {
       const view = await s.call(session, "list_tasks");
       return view.tasks.find((t: { id: string }) => t.id === id);
     },
+    /** What the project's plan and board name as shown there of a proposal: what a confirmation from there sends. */
+    onBoard: (proposal: unknown) => claims.board().tasks.find((t) => t.proposal?.id === proposal)?.proposal?.shown,
+    /** The owner confirms it there, as it is shown now. */
+    confirm: (proposal: unknown) => claims.decideProposal(proposal, true, s.onBoard(proposal)),
     pendingOffer: (id: string) => rows("SELECT * FROM work_offers WHERE task = ? AND state = 'pending'", id)[0],
     /** The named worker accepts the plan's offer it sees. */
     async accept(session: string, id: string) {
@@ -1316,7 +1320,7 @@ test("after the owner confirms the first of a run's two tasks, the run goes on a
   const { run, ids } = await s.begin([task("one"), task("two", { dependencies: ["one"] })]);
   const proposal = await s.propose(W1, ids.one, await s.accept(W1, ids.one));
   await s.claims.readWaiting();
-  s.claims.decideProposal(proposal, true);
+  s.confirm(proposal);
   await s.claims.teamSettled();
   const recorded = s.runs.tasks(run).find((t) => t.task === ids.one)!;
   assert.equal(recorded.revision, s.ws.task(ids.one)!.revision, "the run records the revision the completion made");
@@ -1360,7 +1364,7 @@ test("the owner's own confirmation completes a run's task as before, names the o
   const { run, ids } = await s.begin();
   const proposal = await s.propose(W1, ids.parse, await s.accept(W1, ids.parse));
   await s.claims.readWaiting();
-  assert.equal(s.claims.decideProposal(proposal, true).state, "confirmed");
+  assert.equal(s.confirm(proposal).state, "confirmed");
   assert.equal(s.pendingOffer(ids.store)?.session, W1, "in that same transaction");
   assert.equal(s.view(run, ids.parse).completed?.by, "owner");
   assert.deepEqual(
@@ -1458,6 +1462,11 @@ test("a turn recorded after a completion that began before it leaves the task do
     [[W1, [{ path: "src/late.ts", status: "M" }]]],
   );
   assert.equal(s.causesFor("task-stalled").length, before + 1, "one cause for the leader");
+  // Which its own list_tasks names, on the task that is done.
+  const { subject } = s.causesFor("task-stalled").at(-1)!;
+  const told = (await s.call(LEAD, "list_tasks", {})).tasks.find((t: { id: string }) => t.id === ids.a);
+  const [{ since: _since, ...named }] = told.overseen.needsAttention;
+  assert.deepEqual([told.status, named], ["done", { id: subject, item: "task", reason: "late-change", next: "owner-decides" }]);
   // The run ends, and another turn like it is recorded: it is still listed, and the owner can still clear it.
   s.runs.stop(run);
   s.turn(W1, done - 2, s.clock(), ["src/later.ts"]);
@@ -1652,8 +1661,9 @@ test("the owner's confirmation says what the page showed: one made for less than
   const now = s.view(run, ids.a);
   assert.deepEqual([now.needsOwner, now.can.includes("confirm")], [["plan", "sensitive-change"], true]);
   assert.deepEqual(s.claims.decideProposal(next, true, before), { state: "pending", reason: "changed-since-shown" });
-  // From a place that doesn't show what was found, nothing is confirmed.
-  assert.deepEqual(s.claims.decideProposal(next, true), { state: "pending", reason: "team-findings" });
+  // From a place that doesn't show what was found, nothing is confirmed, nor by a request that names nothing.
+  assert.deepEqual(s.confirm(next), { state: "pending", reason: "team-findings" });
+  for (const none of [undefined, null]) assert.deepEqual(s.claims.decideProposal(next, true, none), { state: "pending", reason: "not-shown" });
   assert.deepEqual(s.claims.decideProposal(next, true, 7), { state: "pending", reason: "changed-since-shown" });
   assert.equal(s.ws.task(ids.a)!.status, "open");
   const board = () => s.claims.board().tasks.find((t) => t.id === ids.a)!.proposal!;
@@ -1665,7 +1675,7 @@ test("the owner's confirmation says what the page showed: one made for less than
   // One with nothing found is confirmed from the board as ever.
   const other = await s.propose(W2, ids.b, await s.accept(W2, ids.b));
   assert.equal(s.claims.board().tasks.find((t) => t.id === ids.b)!.proposal!.onTeamPage, undefined);
-  assert.equal(s.claims.decideProposal(other, true).state, "confirmed");
+  assert.equal(s.confirm(other).state, "confirmed");
   s.db.close();
 
   // With Team off its marks are nobody's, and the board confirms.
@@ -1673,10 +1683,87 @@ test("the owner's confirmation says what the page showed: one made for less than
   const second = await off.begin([task("a")]);
   const last = await off.propose(W1, second.ids.a, await off.accept(W1, second.ids.a), ["src/billing.ts"]);
   await off.review(REV, last);
-  assert.deepEqual(off.claims.decideProposal(last, true), { state: "pending", reason: "team-findings" });
+  assert.deepEqual(off.confirm(last), { state: "pending", reason: "team-findings" });
   off.claims.setSettings(off.P, { team: "off" });
-  assert.equal(off.claims.decideProposal(last, true).state, "confirmed");
+  assert.deepEqual(off.claims.decideProposal(last, true), { state: "pending", reason: "not-shown" }, "it is a run's all the same");
+  assert.equal(off.confirm(last).state, "confirmed");
   off.db.close();
+});
+
+test("a run's task is confirmed, or set to Done by the owner's own edit over its proposal, only by what they were shown, also once the run has ended or Team is off; any other task is as before", async () => {
+  for (const state of ["on", "ended", "off"] as const) {
+    const s = setup();
+    const { run, ids } = await s.begin([task("a", { ownerOnly: true }), task("b", { agent: W2, ownerOnly: true })]);
+    const [a, b] = [await s.propose(W1, ids.a, await s.accept(W1, ids.a)), await s.propose(W2, ids.b, await s.accept(W2, ids.b))];
+    if (state === "ended") s.runs.stop(run);
+    if (state === "off") s.claims.setSettings(s.P, { team: "off" });
+    const edited = (id: string, shown?: unknown) => {
+      const { schema: _s, revision, createdAt: _c, updatedAt: _u, ...input } = s.ws.task(id)!;
+      return s.claims.editTask({ ...input, status: "done", evidence: [{ label: "check", ref: "by hand" }] }, revision, shown).then(
+        (t) => t.status as string,
+        (error: Error) => error.message,
+      );
+    };
+    const before = [s.onBoard(a), s.onBoard(b)];
+    await s.review(REV, a, "changes-requested");
+    await s.review(REV, b, "changes-requested");
+    for (const [shown, reason, says] of [
+      [undefined, "not-shown", /nothing says what you were shown/],
+      ["shown:", "changed-since-shown", /changed since the page showed it/],
+      [before, "changed-since-shown", /changed since the page showed it/],
+    ] as const) {
+      const [forA, forB] = Array.isArray(shown) ? shown : [shown, shown];
+      assert.deepEqual(await s.claims.confirmProposal(a, forA), { state: "pending", reason }, state);
+      assert.match(await edited(ids.b, forB), says, state);
+    }
+    assert.deepEqual([s.ws.task(ids.a)!.status, s.ws.task(ids.b)!.status, s.ws.task(ids.b)!.revision], ["open", "open", 1], state);
+    // An edit that settles nothing of the proposal's needs nothing.
+    assert.equal((await s.claims.confirmProposal(a, s.onBoard(a))).state, "confirmed", state);
+    assert.equal(await edited(ids.b, s.onBoard(b)), "done", state);
+    s.db.close();
+  }
+
+  // The edit makes the same look: a file deleted since is found by it, and what was found stays. An open turn doesn't hold it.
+  const s = setup();
+  const { run, ids } = await s.begin([task("a"), task("z")]);
+  const proposal = await s.propose(W1, ids.a, await s.accept(W1, ids.a));
+  const shown = s.onBoard(proposal);
+  s.turn(W1, s.clock(), s.clock(), [{ path: "src/old.ts", status: "D" }]);
+  s.turn(W1, s.clock(), null);
+  const { schema: _s, revision, createdAt: _c, updatedAt: _u, ...input } = s.ws.task(ids.a)!;
+  const done = { ...input, status: "done", evidence: [{ label: "check", ref: "by hand" }] };
+  await assert.rejects(s.claims.editTask(done, revision, shown), /changed since the page showed it/);
+  assert.deepEqual(
+    [s.marks(ids.a), s.view(run, ids.a).found.map((f) => f.files[0].path), s.ws.task(ids.a)!.status],
+    [["sensitive-change"], ["src/old.ts"], "open"],
+  );
+  assert.match(s.onBoard(proposal)!, /^part:/, "the board says only that something was found");
+  assert.equal(
+    (await s.claims.editTask({ ...input, title: "Another name" }, revision)).revision,
+    revision + 1,
+    "an edit that doesn't complete it is as before",
+  );
+  const next = await s.propose(W1, ids.a, s.rows("SELECT id FROM work_claims WHERE task = ? AND state = 'active'", ids.a)[0].id, [], false);
+  assert.equal((await s.claims.confirmProposal(next, s.view(run, ids.a).proposal!.shown)).reason, "changes-unread", "a confirmation waits for that turn");
+  assert.equal((await s.claims.editTask({ ...done, title: "Another name" }, revision + 1, s.onBoard(next))).status, "done");
+  s.db.close();
+
+  // A task of no run names nothing, is asked for nothing, and is confirmed whatever is sent.
+  const plain = setup();
+  await plain.begin([task("a")]);
+  plain.claims.setSettings(plain.P, { mode: "allow" });
+  for (const [id, sent] of [
+    ["one", undefined],
+    ["two", "shown:something"],
+  ] as const) {
+    plain.ws.create([{ id, title: id, objective: "Do it.", acceptance: ["It works"], project: plain.P }]);
+    await plain.claims.offer(id, 1, W2);
+    const held = await plain.accept(W2, id);
+    const own = await plain.propose(W2, id, held);
+    assert.equal("shown" in plain.claims.board().tasks.find((t) => t.id === id)!.proposal!, false);
+    assert.equal((await plain.claims.confirmProposal(own, sent)).state, "confirmed", id);
+  }
+  plain.db.close();
 });
 
 /** The worker's proposal with this report, or with none, after a measured turn that changed these files. */
@@ -1790,13 +1877,15 @@ for (const [way, how] of Object.entries(NOT_BY_RULE))
           await s.claims.teamSettled();
           assert.deepEqual(shown(), all, `${at}: shown all the same`);
         } else if (mark) {
-          assert.deepEqual(await s.claims.confirmProposal(proposal), { state: "pending", reason: "team-findings" }, `${at}: from a place that doesn't show it`);
+          // From the board: it changed since where only this look found it, and then the board says it is shown elsewhere.
+          for (const reason of late ? ["changed-since-shown", "team-findings"] : ["team-findings"])
+            assert.deepEqual(await s.claims.confirmProposal(proposal, s.onBoard(proposal)), { state: "pending", reason }, `${at}: from the board`);
           if (late) assert.deepEqual(await s.claims.confirmProposal(proposal, page), { state: "pending", reason: "changed-since-shown" }, at);
           assert.deepEqual(shown(), all, at);
           assert.equal(s.ws.task(ids.a)!.status, "open", at);
           assert.equal(view().can.includes("confirm"), true, at);
           assert.equal((await s.claims.confirmProposal(proposal, view().proposal!.shown)).state, "confirmed", `${at}: once they were shown it`);
-        } else assert.equal((await s.claims.confirmProposal(proposal, late ? page : undefined)).state, "confirmed", `${at}: in one act`);
+        } else assert.equal((await s.claims.confirmProposal(proposal, late ? page : s.onBoard(proposal))).state, "confirmed", `${at}: in one act`);
         s.db.close();
       }
   });
@@ -1858,7 +1947,7 @@ test("a log that can't be read or a folder that can't be looked at doesn't keep 
       assert.deepEqual([view().proposal!.confirmNeeds, view().can.includes("confirm")], [null, true], at);
       assert.deepEqual(await s.claims.confirmProposal(proposal, view().proposal!.shown), { state: "pending", reason: "changed-since-shown" }, at);
       assert.deepEqual([s.marks(ids.a), view().found.map((f) => [f.why, f.session])], [["unassessed"], [[why, session]]], at);
-      assert.equal((await s.claims.confirmProposal(proposal)).reason, "team-findings", at);
+      assert.equal((await s.claims.confirmProposal(proposal, s.onBoard(proposal))).reason, "team-findings", at);
       assert.equal((await s.claims.confirmProposal(proposal, view().proposal!.shown)).state, "confirmed", `${at}: the next press`);
       s.db.close();
     }
@@ -1905,7 +1994,7 @@ test("while a turn that may still change files is open or being measured, the ow
       const onBoard = s.claims.board().tasks.find((t) => t.id === ids.a)!.proposal!;
       const openTurn = { session: W1, ended: wait === "changes-pending" };
       assert.deepEqual([onBoard.confirmationNeeds, onBoard.openTurn, view().proposal!.openTurn], ["changes-unread", openTurn, openTurn], at);
-      for (const shown of [undefined, view().proposal!.shown])
+      for (const shown of [s.onBoard(proposal), view().proposal!.shown])
         assert.deepEqual(await s.claims.confirmProposal(proposal, shown), { state: "pending", reason: "changes-unread", waits: wait }, at);
       assert.deepEqual(s.marks(ids.a), [], at);
       if (ends === "declined") assert.equal(s.claims.decideProposal(proposal, false).state, "declined", at);
@@ -1925,7 +2014,7 @@ test("while a turn that may still change files is open or being measured, the ow
             [["unassessed", why, W1]],
             at,
           );
-          assert.equal((await s.claims.confirmProposal(proposal)).reason, "team-findings", at);
+          assert.equal((await s.claims.confirmProposal(proposal, s.onBoard(proposal))).reason, "team-findings", at);
           assert.equal((await s.claims.confirmProposal(proposal, view().proposal!.shown)).state, "confirmed", at);
         }
       }
@@ -2059,7 +2148,7 @@ async function ordinary(s: ReturnType<typeof setup>) {
   await s.claims.sweepOffers();
   await s.claims.teamSettled();
   say("status after an approving review", s.ws.task("a")!.status);
-  say("confirmed", s.claims.decideProposal(proposal, true).state);
+  say("confirmed", s.confirm(proposal).state);
   s.claims.sweep();
   await s.claims.teamSettled();
   say("after", (await s.call(W1, "list_tasks")).tasks);
@@ -2137,7 +2226,7 @@ test("a task of the project that no plan created is decided as before while a ru
     s.raised.some((c) => c.task === "side"),
     false,
   );
-  assert.equal(s.claims.decideProposal(proposal, true).state, "confirmed");
+  assert.equal(s.confirm(proposal).state, "confirmed");
   s.db.close();
 });
 
@@ -2712,7 +2801,7 @@ test("the history, the board, a task's evidence and list_tasks name the rule as 
   const { ids } = await s.begin([task("a"), task("b", { agent: W2, ownerOnly: true })]);
   await s.review(REV, await s.propose(W1, ids.a, await s.accept(W1, ids.a)));
   const own = await s.propose(W2, ids.b, await s.accept(W2, ids.b));
-  s.claims.decideProposal(own, true);
+  s.confirm(own);
   assert.deepEqual([s.ws.task(ids.a)!.status, s.ws.task(ids.b)!.status], ["done", "done"]);
   const board = s.claims.board(true);
   const card = (id: string) => board.tasks.find((t) => t.id === id)!;
@@ -3782,7 +3871,7 @@ test("each review says which decision it counts for: after another reviewer is n
   await s.claims.teamSettled();
   const v = s.view(run, ids.a);
   assert.deepEqual([said(), v.listed, v.can.includes("confirm"), v.proposal!.confirmNeeds], [[[REV, false, true]], null, true, null]);
-  s.claims.decideProposal(proposal, true);
+  s.confirm(proposal);
   assert.equal(s.ws.task(ids.a)!.status, "done", "as the page said");
   s.db.close();
 
@@ -4458,6 +4547,11 @@ const ON_RECORD: Array<{ says: RegExp; ordinary: string; line: string }> = [
     ordinary: '"state":"withdrawn","reason":"offer-withdrawn"',
     line: "So are a run's tasks once the run ends or the setting returns to `off`.",
   },
+  {
+    says: /,"shown":"shown:[^"]*"/g,
+    ordinary: "",
+    line: "The board names it for a run's task only, also once the run has ended or Team is off.",
+  },
   { says: /,"confirmedBy":"team-rule"/g, ordinary: "", line: "The history names the project's rule as the decider, never the owner." },
   { says: /"reason":"team-rule"/g, ordinary: '"reason":"owner-confirmed"', line: "The history names the project's rule as the decider, never the owner." },
   {
@@ -4564,7 +4658,7 @@ test("from the moment Team is off or the run has ended, a run's task is answered
           await s.claims.teamSettled();
           s.unread.add(W1);
         } else {
-          assert.equal(s.claims.decideProposal(last("work_proposals", x.id).id, true).state, "confirmed");
+          assert.equal(s.confirm(last("work_proposals", x.id).id).state, "confirmed");
           await s.claims.offer(x.next, s.ws.task(x.next)!.revision, W1);
         }
         assert.equal(s.ws.task(x.id)!.status, "done");
@@ -4602,7 +4696,7 @@ test("from the moment Team is off or the run has ended, a run's task is answered
     // A plan's offer is accepted with no request. The other task's was, and is closed: only one that waits is asked of.
     const card = made("work_claim_requests", x.id).find((r) => r.state === "pending")?.id ?? "none";
     const revision = s.ws.task(x.id)!.revision;
-    const confirm = () => s.claims.decideProposal(last("work_proposals", x.id)?.id, true);
+    const confirm = () => s.confirm(last("work_proposals", x.id)?.id);
     const all: Record<string, () => unknown> = {
       "the owner confirms": confirm,
       "the owner declines": () => s.claims.decideProposal(proposed, false),

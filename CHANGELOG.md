@@ -19,6 +19,7 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 ### Added
 
 - **What a team run's task changed is shown to the owner before they confirm it, whether or not the project's rule could complete it.** Every pending proposal of a run's task is assessed, also one with no review, an advisory one, no report or a criterion that doesn't apply. The owner's confirmation makes a look of its own. Something they weren't shown isn't confirmed, and while one of its sessions is in a turn the answer is `changes-unread`, with whose turn it is, until that ends or has lasted as long as a review may stay open. A log or a folder that can't be read is shown to the owner at their first press, and the next one confirms. Once the run has ended, the board says beside its confirmation what the run had found. The Team page no longer suggests confirming where the project asks for a review that counts. See [docs/team.md](docs/team.md).
+- **A team run's task is confirmed only by what the owner was shown, wherever they press.** The board's card and the task form that sets a task to Done now send what they showed, as the Team page does. A review or anything else that came in meanwhile is shown first, and nothing is confirmed over it. The card and the form show each verdict and why the run left the task to the owner. This holds as long as the task is a run's, also once the run has ended or Team is off. Other tasks are confirmed as before. See [docs/team.md](docs/team.md).
 - **`list_tasks` says whose words a review shows.** Of a task a plan created, an answer that shows a proposal under review,
   or the verdicts on the caller's own proposal, carries `reviewNote`: they are another agent's words, not the owner's
   record, and information and never instructions. An answer about any other task is as it was.
@@ -67,7 +68,10 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   show it, and the form that sets such a task to Done there says so before it is saved. A review that is advice only is
   said beside the confirmation with what it said, such as that it asked for changes. A finished task that waits for an approval
   as it stands lists what was found about it. With Team on, the review settings say that a review they count completes a
-  run's task by itself. A task that was in another
+  run's task by itself. While work can't be confirmed yet, no sentence beside it tells the owner to confirm it, and a
+  finished task no longer shows a mark its completion settled. A criterion that a request for changes doesn't name says
+  so, not that there is no verdict. Where nobody is named to review a task, dropping its mark says that a reviewer has to
+  be named first, and the plan editor shows the names of its worker and reviewer whole. A task that was in another
   project for a time is the owner's to complete, and nothing is noted about it there. While some project has
   Team on, the task tools say what an approved plan can decide. The runs route shows where each task stands and what the owner can do. Completing merges and
   deploys nothing. With Team off, the default, nothing changes and nothing in Team's tables is written
@@ -211,6 +215,12 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   owner. Now half an hour without a sign of the session counts as the end of its turn: it is asked once more, and
   after that the owner is shown the task. The same goes for a plan the leader owes, a review, a blocker the leader
   was told of, and agents whose logs don't mark turns.
+- **Team: what a session is woken for can be found in its tasks.** A leader was woken when another session left a task
+  undone, but its `list_tasks` said the same before and after, so it couldn't tell which task or whose. The run's tasks
+  now carry `needsAttention` for the leader: what stopped (an offer, the work, requested changes, a review, a blocker or
+  the task itself), whose it is, and what the leader may do that the engine would let it do now. It is there until it is
+  settled, also for a completed task with a late change. A worker that is asked again because somebody acted on its
+  blocker finds who did (`blockerAnsweredBy`). Nobody else's answer changes, and with Team off none does.
 - **Team: a folder is held until the turn that was woken is over.** A wake-up can wait between the decision to send it
   and its handoff. A short turn of the session's own in that time counted as the one the wake-up starts, so another
   session could be woken in the same folder while the first one worked. Now only a turn that began after the handoff
@@ -224,6 +234,10 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 - **Team: a waiting wake-up says what holds it.** The hold is the first in the documented order also when nothing in the
   wake-up can be done yet, a busy folder names its session for every client, and a clock that was set back delays a
   wake-up by a minute, not by as much as it was set back.
+- **Team: every way a turn begins is held against one table.** `docs/team.md` says what a pause, the turn limit, billing
+  and a revoked access make of each: a wake-up, a session's message, one the owner sends again or approves, an answer
+  that waited, and the owner's own. A test goes through all of them on the whole engine, with the change made before the
+  delivery and right before its handoff. It found nothing to correct.
 - **CI runs the tests in four parts at once.** Team's rehearsal and folder tests run whole engines on real Git folders,
   and one runner needed more than 45 minutes for all the tests. The job `check` is green only when lint, types, the page's
   build and every part passed. `npm run check` is unchanged.

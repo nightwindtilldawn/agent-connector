@@ -303,8 +303,8 @@ export function composeTeam(answers: TeamAnswers, context: TeamContext, now = Da
   // The page shows one run. What the owner has to settle in another is theirs all the same, and nothing else says so.
   const others = answers.runs.runs.filter((r) => {
     if (r === run) return false;
-    const of = { run: r, taskStates: statesOf(r), sessions: [], workstreams: [] };
-    return tasksOf(r).some((t) => taskNeeds(of, t).length > 0);
+    const of = { run: r, tasks: tasksOf(r), taskStates: statesOf(r), sessions: [], workstreams: [] };
+    return of.tasks.some((t) => taskNeeds(of, t).length > 0);
   });
   const earlier = others.map((r): EarlierRun => ({ run: r, tasks: tasksOf(r), states: statesOf(r) }));
 

@@ -23,10 +23,12 @@ import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import {
   CLEARABLE_REASONS,
+  type LeaderItem,
   NEEDS_OWNER_REASONS,
   type NeedsOwnerReason,
   type PlanProposal,
   type ProjectWorkSettings,
+  type ProposalView,
   type TaskEvidence,
   type TaskRecord,
   type TeamFinding,
@@ -37,7 +39,7 @@ import {
 import { type BesideKnows, type BesideWhen, type Judged, judgedBeside, type Others, othersBeside } from "./team-beside.ts";
 import { type Db, TURN_CHANGES_KEEP_MS } from "./db.ts";
 import type { AgentSessionPrincipal } from "./messaging/principal.ts";
-import { answerWaits, type Blocker, blockerOf, circleOf, followBlockers, followCircle, sameBlocker } from "./team-blockers.ts";
+import { answeredBy, answerWaits, type Blocker, blockerOf, circleOf, followBlockers, followCircle, sameBlocker } from "./team-blockers.ts";
 import type { Asked, Owed, Stop } from "./team-owes.ts";
 import type { LeaderRunView } from "./team-plans.ts";
 import { runTaskOf } from "./team-runs.ts";
@@ -387,6 +389,56 @@ export const stallStands = (owes: TeamWorkHost["owes"], s: Stall): boolean => st
  */
 type StandsNow = (cause: WakeCause, recipient: string | null, run: { id: string }) => boolean | null;
 
+/** One thing wrong with a run's task that its leader is told of, by the reason and the subject of its cause. */
+interface Trouble extends Pick<LeaderItem, "item" | "reason"> {
+  cause: "task-blocked" | "task-stalled";
+  subject: string;
+  session: string | null;
+  at: number;
+}
+
+/**
+ * What is wrong with a run's task now that whoever leads the run is told of. The one place that says so: a wake-up for
+ * it stands while it is here (teamStands), and list_tasks names it to the leader by the same subject (needsAttention),
+ * which is how a read settles it (teamShows).
+ */
+function troublesOf(db: Db, owes: TeamWorkHost["owes"], t: TeamTask): Trouble[] {
+  const found: Trouble[] = [];
+  // What the worker waits for now, as long as that is the leader's to act on.
+  const blocker = blockerOf(db, t);
+  if (blocker?.to === "run-leader" && !answerWaits(db, t.task)) {
+    const holder = db.prepare("SELECT session FROM work_claims WHERE task = ? AND state = 'active'").get(t.task) as { session: string } | undefined;
+    found.push({ cause: "task-blocked", subject: blocker.subject, item: "blocker", reason: "blocked", session: holder?.session ?? null, at: blocker.at });
+  }
+  // What a session left undone, while it is still that session's to do. What the session that leads by now left undone
+  // itself is no news to it: that is only the owner's to hear.
+  const leader = db.prepare("SELECT session FROM work_designations WHERE id = ?").get(t.leader) as { session: string } | undefined;
+  const items = { "task-offered": "offer", "work-open": "work", "changes-requested": "changes", "review-ready": "review", "plan-requested": "task" } as const;
+  const stalls = openStalls(db, { task: t.task }).filter((s) => s.held !== null);
+  const own = stalls.filter((s) => s.session === leader?.session);
+  const standing = stalls.filter((s) => !own.includes(s) && stallStands(owes, s));
+  for (const s of standing)
+    found.push({ cause: "task-stalled", subject: `held:${Number(s.held)}`, item: items[s.reason], reason: "stalled", session: s.session, at: Number(s.at) });
+  // Listed for the owner by the engine's record of the task, the last time it was. One that nobody was on isn't any
+  // more once somebody offered it to a session: it is that session's, or the owner's, to answer.
+  const listing = db
+    .prepare(
+      "SELECT max(e.seq) AS seq, w.listed, w.listed_at FROM team_task_work w JOIN work_events e ON e.task = w.task AND e.action = 'team-held' AND e.reason = w.listed WHERE w.task = ?",
+    )
+    .get(t.task) as { seq: number | null; listed: string; listed_at: number };
+  const offered = () => db.prepare("SELECT 1 FROM work_offers WHERE task = ? AND state IN ('held', 'pending')").get(t.task) !== undefined;
+  if (listing.seq !== null && ![...own, ...standing].some((s) => Number(s.held) === Number(listing.seq)) && !(listing.listed === "stalled" && offered()))
+    found.push({
+      cause: "task-stalled",
+      subject: `held:${Number(listing.seq)}`,
+      item: "task",
+      reason: listing.listed,
+      session: null,
+      at: Number(listing.listed_at),
+    });
+  return found;
+}
+
 /**
  * Whether each reason's cause still stands, one predicate per reason, for the `stands` registry of the wake-ups
  * (src/team-wakes.ts). Each reads the ledger as it is when it is asked. A cause that asks a session for something
@@ -402,9 +454,9 @@ export function teamStands(db: Db, owes: TeamWorkHost["owes"]): Record<WakeReaso
   const led = (run: string) => db.prepare("SELECT 1 FROM team_runs WHERE id = ? AND state <> 'ended' AND leader IS NOT NULL").get(run) !== undefined;
   // Something is wrong with a task, in a run somebody leads. While the task waits for the owner after two change
   // requests, the leader is told nothing of it: not now, and what is still so once the owner has answered goes then.
-  const trouble = (cause: WakeCause, run: { id: string }, still: (t: TeamTask) => boolean) => {
+  const trouble: StandsNow = (cause, _recipient, run) => {
     const t = cause.task === null ? null : teamTask(db, cause.task);
-    if (!led(run.id) || !t?.approved || !still(t)) return false;
+    if (!led(run.id) || !t?.approved || !troublesOf(db, owes, t).some((x) => x.cause === cause.reason && x.subject === cause.subject)) return false;
     return tellsOf(t) ? true : null;
   };
   return {
@@ -413,25 +465,8 @@ export function teamStands(db: Db, owes: TeamWorkHost["owes"]): Record<WakeReaso
     "review-ready": asks,
     "changes-requested": asks,
     "work-open": asks,
-    // What the worker waits for now, as long as that is the leader's to act on.
-    "task-blocked": (cause, _recipient, run) =>
-      trouble(cause, run, (t) => {
-        const blocker = blockerOf(db, t);
-        return blocker?.to === "run-leader" && blocker.subject === cause.subject && !answerWaits(db, t.task);
-      }),
-    // Listed for the owner by the engine's record of the task, the last time it was, or by this very stall while it lasts.
-    "task-stalled": (cause, _recipient, run) =>
-      trouble(cause, run, (t) => {
-        const last = db
-          .prepare(
-            "SELECT max(e.seq) AS seq FROM team_task_work w JOIN work_events e ON e.task = w.task AND e.action = 'team-held' AND e.reason = w.listed WHERE w.task = ?",
-          )
-          .get(t.task) as { seq: number | null };
-        // What the session that leads by now left undone itself is no news to it: that is only the owner's to hear.
-        const stall = openStalls(db, t).find((s) => `held:${s.held}` === cause.subject);
-        if (stall && db.prepare("SELECT 1 FROM work_designations WHERE id = ? AND session = ?").get(t.leader, stall.session)) return false;
-        return `held:${last.seq}` === cause.subject || (stall !== undefined && stallStands(owes, stall));
-      }),
+    "task-blocked": trouble,
+    "task-stalled": trouble,
     // It finished, whatever the owner edits in it since: only a task that is no longer done, was opened again since,
     // or is no longer the run's, has nothing left to tell of that time.
     "task-done": (cause, _recipient, run) =>
@@ -461,7 +496,7 @@ type ShowsIt = (cause: WakeCause, recipient: string, run: { id: string; leader: 
 /**
  * Whether a `list_tasks` answer showed its caller what a cause is about, one predicate per reason, for the `shows`
  * registry of the wake-ups. The offer itself, the proposal itself, the verdict on the caller's own proposal, the
- * run's plan as it was decided, the task as blocked, held by nobody or done. A cause the answer didn't show hasn't
+ * run's plan as it was decided, the task as blocked, stopped or done. A cause the answer didn't show hasn't
  * been seen, whatever else the caller read, and keeps its wake-up.
  */
 export function teamShows(db: Db): Record<WakeReason, ShowsIt> {
@@ -501,12 +536,8 @@ export function teamShows(db: Db): Record<WakeReason, ShowsIt> {
       const on = seen.blockedOnTaskOutsideView ? undefined : (seen.blockedOn ?? null);
       return sameBlocker(db, cause.subject, { blocker, cut: seen.agentReported?.blockerTruncated === true, on });
     },
-    // Open, and nobody holds it. A completed task listed for a change made late, or one whose holder or reviewer
-    // stalled, isn't shown as that anywhere in the answer, so no read settles it.
-    "task-stalled": (cause, _recipient, _run, answer) => {
-      const t = taskOf(cause, answer);
-      return t?.overseen !== undefined && t.status === "open" && t.claim === null;
-    },
+    // This very listing or stall, by its name: the task alone doesn't say what stopped on it.
+    "task-stalled": (cause, _recipient, _run, answer) => taskOf(cause, answer)?.overseen?.needsAttention?.some((x) => x.id === cause.subject) === true,
     "task-done": (cause, _recipient, _run, answer) => taskOf(cause, answer)?.status === "done",
   };
 }
@@ -690,6 +721,39 @@ export class TeamWork {
   /** The session a task is reserved for (the restriction, at any revision), or null. */
   reservedFor(task: string): string | null {
     return teamTask(this.db, task)?.agent ?? null;
+  }
+
+  /**
+   * What of a run's task its leader is told of now, for its list_tasks: nothing more than a wake-up would be sent for.
+   * `hideHolder`: the caller isn't told who works on the task, so it can't write to that session either. `may`: what
+   * the engine would let the caller do now. Nothing it would refuse is named as the next step.
+   */
+  needsAttention(task: string, hideHolder: boolean, may: { message(session: string): boolean; offer: boolean }): LeaderItem[] {
+    const t = this.host.automatic ? teamTask(this.db, task) : null;
+    if (!t || !tellsOf(t)) return [];
+    return troublesOf(this.db, this.host.owes, t).map(({ subject, item, reason, session, at }) => {
+      const named = session !== null && (item === "review" || !hideHolder);
+      return {
+        id: subject,
+        item,
+        reason,
+        ...(named && { session }),
+        since: new Date(at).toISOString(),
+        // A task its plan names a session for is offered only by the plan (WorkOffers, `reservedByPlan`).
+        next:
+          named && may.message(session)
+            ? "message-session"
+            : item === "task" && reason === "stalled" && t.agent === null && may.offer
+              ? "offer-task"
+              : "owner-decides",
+      };
+    });
+  }
+
+  /** Who acted on what the holder of a run's task reported itself blocked on, for the holder's own list_tasks, or null. */
+  blockerAnsweredBy(claim: Pick<ClaimRow, "id" | "task" | "progress">): ReturnType<typeof answeredBy> {
+    const t = this.host.automatic && claim.progress === "blocked" ? teamTask(this.db, claim.task) : null;
+    return t?.approved ? answeredBy(this.db, t, claim.id) : null;
   }
 
   /** Whether the engine acts for a task by itself now, so that a counting review may complete it. */
@@ -1224,22 +1288,24 @@ export class TeamWork {
   }
 
   /**
-   * A name for what the owner confirms a proposal by, as the page shows it: the proposal, everything its task is marked
-   * with, and each verdict there is on it. Null for a task of no run.
+   * A name for what the owner confirms a proposal by, as the Team page shows it (`shown:`): the proposal, everything
+   * its task is marked with, and each verdict there is on it. Null for a task of no run. The project's plan and board
+   * show the same, or say that something was found which the Team page shows: then they have it by another name (`part:`).
    */
-  private shown(p: Pick<ProposalRow, "id" | "task">): string | null {
+  shown(p: Pick<ProposalRow, "id" | "task">, on: "team" | "board" = "team"): string | null {
     const row = this.db.prepare("SELECT task, run, needs_owner FROM team_run_tasks WHERE task = ?").get(p.task) as
       | { task: string; run: string; needs_owner: string }
       | undefined;
     if (!row) return null;
     const verdicts = this.host.reviews.verdicts(p.id).map((v) => [v.id, v.state]);
-    return `shown:${nameOf([p.id, this.markId(row, reasonsOf(row.needs_owner)), verdicts])}`;
+    const all = on === "team" || !this.onTeamPage(p.task);
+    return `${all ? "shown" : "part"}:${nameOf([p.id, this.markId(row, reasonsOf(row.needs_owner)), verdicts])}`;
   }
 
   /** Whether something was found about a run's task that only the Team page shows: the owner confirms it there. */
   onTeamPage(task: string): boolean {
     const t = teamTask(this.db, task);
-    return !!t?.needsOwner.length && parsed<Finding[]>(this.work(t).found, []).length > 0;
+    return !!t?.needsOwner.length && (t.needsOwner.includes("late-change") || parsed<Finding[]>(this.work(t).found, []).length > 0);
   }
 
   /** Whether the last look at a proposal's folders, as far as it knows, left one that couldn't be looked at. */
@@ -1254,13 +1320,18 @@ export class TeamWork {
     return t && !this.waitedLong(p, t, this.host.clock()) ? { session: turn.who, ended: turn.wait === "changes-pending" } : null;
   }
 
-  /** What a run that has ended found about a task, with its reasons, where the owner never settled it: none of it keeps them from confirming the task now. Null where there is none. */
-  runFound(task: string): { needsOwner: NeedsOwnerReason[]; found: TeamFinding[] } | null {
+  /**
+   * What the board shows of a run's mark on a task: its reasons, and all that was found, wherever that isn't the Team
+   * page's to show (`onTeamPage`). None of it keeps the owner from confirming the task. Null where nothing stands.
+   */
+  runFound(task: string): NonNullable<ProposalView["runFound"]> | null {
     const row = this.db
-      .prepare("SELECT rt.task, rt.run, rt.needs_owner FROM team_run_tasks rt JOIN team_runs r ON r.id = rt.run AND r.state = 'ended' WHERE rt.task = ?")
-      .get(task) as { task: string; run: string; needs_owner: string } | undefined;
+      .prepare("SELECT rt.task, rt.run, rt.needs_owner, r.state FROM team_run_tasks rt JOIN team_runs r ON r.id = rt.run WHERE rt.task = ?")
+      .get(task) as { task: string; run: string; needs_owner: string; state: string } | undefined;
     const needsOwner = row ? reasonsOf(row.needs_owner).filter((r) => r !== "unassignable") : [];
-    return row && needsOwner.length ? { needsOwner, found: this.foundAs(row) } : null;
+    if (!row || !needsOwner.length || this.onTeamPage(task)) return null;
+    const late = needsOwner.includes("late-change") ? this.lateOf(this.work(row)) : null;
+    return { ended: row.state === "ended", needsOwner, found: this.foundAs(row), ...(late?.length && { late }) };
   }
 
   /** What was found about a task, as the owner is shown it. */
@@ -1279,18 +1350,19 @@ export class TeamWork {
    * Why the owner's confirmation of a proposal isn't applied though nothing else stands in its way, or null. What
    * changed up to now is assessed first, as for a completion by the rule (`looked`, null where the rules don't hold),
    * whatever the rule says of the proposal. `shown` names what they were shown: with anything else there by now, they
-   * decide again. One that names nothing comes from a place that doesn't show what a run found, and is applied only
-   * where nothing was. While a turn may still change files, or is being measured, none is applied (`changes-unread`,
-   * with what it `waits` for): after as long as a review may stay open that is a finding itself, and the owner decides
-   * with it. A log that can't be read, or a folder that can't be looked at, is one at once: the owner is there, and
-   * waiting tells nobody more.
+   * decide again. One that names nothing is never applied (`not-shown`), nor one from a place that only said that
+   * something was found (`team-findings`). So it is for as long as the task is a run's, also once that run has ended or
+   * Team is off. For a task of no run nothing is asked, whatever is sent. While a turn may still change files, or is
+   * being measured, none is applied (`changes-unread`, with what it `waits` for): after as long as a review may stay
+   * open that is a finding itself, and the owner decides with it. A log that can't be read, or a folder that can't be
+   * looked at, is one at once: the owner is there, and waiting tells nobody more.
    */
   unseen(
     p: Pick<ProposalRow, "id" | "claim" | "task" | "at">,
     shown: unknown,
     looked: Looked | null,
     at: number,
-  ): { reason: "changed-since-shown" | "team-findings" | "changes-unread"; waits?: string } | null {
+  ): { reason: "not-shown" | "changed-since-shown" | "team-findings" | "changes-unread"; waits?: string } | null {
     const t = looked && teamTask(this.db, p.task);
     let waits: string | null = null;
     if (t) {
@@ -1298,9 +1370,10 @@ export class TeamWork {
       waits = this.waitedLong(p, t, at) ? null : (openIn(found.waits)?.wait ?? null);
       if (!waits) this.unassessed(t, found.waits, at);
     }
-    if (shown !== undefined && shown !== null) {
-      if (shown !== this.shown(p)) return { reason: "changed-since-shown" };
-    } else if (this.onTeamPage(p.task)) return { reason: "team-findings" };
+    const now = this.shown(p);
+    if (now === null) return null;
+    if (shown === undefined || shown === null) return { reason: "not-shown" };
+    if (shown !== now) return { reason: shown === this.shown(p, "board") ? "team-findings" : "changed-since-shown" };
     return waits ? { reason: "changes-unread", waits } : null;
   }
 

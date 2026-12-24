@@ -7,10 +7,10 @@ import "./team/homes.ts";
 import assert from "node:assert/strict";
 import { join } from "node:path";
 import { test } from "node:test";
-import type { AgentSessionPrincipal } from "../src/messaging/principal.ts";
 import type { SendResult } from "../src/messaging/messenger.ts";
 import { TEAM_REFUSALS } from "../src/team-runs.ts";
-import { engine, LEAD, OTHER, type Setup, TEAM_LEADER, WORKER, WORKER2 } from "./team-engine.ts";
+import { engine, idOf, LEAD, OTHER, type Setup, TEAM_LEADER, WORKER, WORKER2 } from "./team-engine.ts";
+import { duringLook, revoke, send, sentTo } from "./team-handoff.ts";
 
 const UNREACHABLE = /^That session isn't one this session can reach\.$/;
 const UNCHECKED = /^That session couldn't be checked now\. Try again shortly\.$/;
@@ -122,9 +122,7 @@ const CHANGES: Record<string, { change: (c: Case) => unknown; session: Answer; o
   },
 };
 
-const idOf = (session: string) => session.slice("test:".length);
 const subordinate = (s: Setup, session: string) => s.db.prepare("UPDATE sessions SET parent = 'test:another' WHERE key = ?").run(session);
-const revoke = (s: Setup, session: string) => s.access.revoke({ kind: "session", agent: "test", sessionId: idOf(session) });
 
 /** The stage with its other projects, a run in the recipient's project, and OTHER in its own, in a pair the owner approved. */
 async function stage(to: string): Promise<Case> {
@@ -160,40 +158,6 @@ async function stage(to: string): Promise<Case> {
   s.projects.approvePair(OTHER, to);
   s.start();
   return { s, to, own, plain, run, allowedPlain, allowedRun, writer, nowhere: place("nowhere") };
-}
-
-/** From now on `change` happens once: when the engine has looked at the recipient's folder, before it goes on. Says whether it has. */
-function duringLook({ s, to }: Pick<Case, "s" | "to">, change: () => unknown) {
-  const look = s.integrations.beforeHandoff!;
-  let changed = false;
-  s.integrations.beforeHandoff = (agent, session) => {
-    const made = look(agent, session);
-    if (`${agent}:${session}` !== to || changed) return made;
-    return made?.then(async (seen) => {
-      assert.deepEqual(seen, [true], "the engine's own look was made");
-      assert.equal(sentTo(s, to), 0);
-      changed = true;
-      await change();
-      return seen;
-    });
-  };
-  return () => changed;
-}
-const sentTo = (s: Setup, session: string) => s.dispatched.filter((d) => d.to === session).length;
-
-let keys = 0;
-/** A session's message, from the folder it is in now, or the owner's. */
-function send(s: Setup, from: string | "owner", to: string, requireReply = false): Promise<SendResult> {
-  const session = s.integrations.get("test")!.sessions!;
-  const principal: AgentSessionPrincipal | null = from === "owner" ? null : { ...s.principal(from), workspace: session.folderNow!(idOf(from)) ?? null };
-  return s.messenger.send({
-    from: principal ?? { kind: "user" },
-    presenter: from === "owner" ? "user" : from,
-    idempotencyKey: `p${++keys}`,
-    to: { agent: "test", sessionId: idOf(to) },
-    text: "Go on.",
-    requireReply,
-  });
 }
 
 const answered = (r: SendResult): string => (r.state === "queued" ? "goes" : r.state === "held" ? "asks" : r.reason!);
