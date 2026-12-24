@@ -660,7 +660,9 @@ test("each agent's log, read by the engine as main.ts runs it, gives the file-ch
         await mine.tracker.settled();
       }
       assert.deepEqual(mine.spans(key), expected, `${log.agent.name}, ${way}`);
-      assert.ok(linksAreExact(mine.db) >= 2, `${log.agent.name}, ${way}: the records name their rows`);
+      // (A turn read whole was over before its folder was looked at: its row is main's, and its record says none.)
+      const linked = linksAreExact(mine.db);
+      assert.ok(way === "all at once" ? linked === 0 : linked >= 2, `${log.agent.name}, ${way}: ${linked} records name their rows`);
     }
   }
 });

@@ -11,7 +11,7 @@ import { readFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { config } from "../config.ts";
 import { findFiles, statOrNull } from "../files.ts";
-import { lastTurnOpen, num, titleFrom, type Agent, type ConversationItem } from "./types.ts";
+import { num, titleFrom, type Agent, type ConversationItem } from "./types.ts";
 
 const UPDATE_METHODS = new Set(["session/update", "_x.ai/session/update"]);
 
@@ -65,8 +65,7 @@ export const grok: Agent = {
       sink.session({ sessionId, file: line.path, cwd: sum.cwd ?? cwdFromPath(line.path), client: "Grok CLI" });
       if (sum.title) sink.session({ sessionId, title: { text: sum.title, rank: 1 } });
     }
-    // Each line of the session this folder is for names the file, so the session's log is the one being written.
-    if (at !== undefined) sink.session({ sessionId, ...(basename(dirname(line.path)) === sessionId && { file: line.path }), at });
+    if (at !== undefined) sink.session({ sessionId, at });
     const model = u._meta?.modelId ?? p._meta?.modelId;
     if (typeof model === "string") s.model = model;
 
@@ -184,9 +183,8 @@ export function grokOpenSessions(home = config.grokHome): Set<string> {
 
 /**
  * Whether a session's last turn is still going: a user message with no
- * turn_completed after it, in the log and by its time (Grok's user messages
- * don't name their turn). Read from the end of updates.jsonl, again only when
- * its size or time changed.
+ * turn_completed after it. Read from the end of updates.jsonl, again only
+ * when its size or time changed.
  */
 const turns = new Map<string, { stamp: string; open: boolean }>();
 export function grokTurnOpen(file: string): boolean {
@@ -198,9 +196,9 @@ export function grokTurnOpen(file: string): boolean {
   let open = false;
   try {
     const text = readFileSync(file, "utf8");
-    open = lastTurnOpen(text, '"sessionUpdate":"user_message_chunk"', '"sessionUpdate":"turn_completed"', (v) => ({
-      at: typeof v.params?._meta?.agentTimestampMs === "number" ? v.params._meta.agentTimestampMs : undefined,
-    }));
+    const started = text.lastIndexOf('"sessionUpdate":"user_message_chunk"');
+    const ended = text.lastIndexOf('"sessionUpdate":"turn_completed"');
+    open = started > ended;
   } catch {} // unreadable for now: not open
   turns.set(file, { stamp, open });
   return open;

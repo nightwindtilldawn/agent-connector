@@ -400,6 +400,7 @@ export class TeamBaselines implements TurnMeasurer, TeamFolders {
   // ---- the turns, as src/turn-records.ts tells them (TurnMeasurer) ----
 
   onTurn(e: TurnEvent, taken?: MarkTaken) {
+    if (taken?.old) return; // a line of long ago, written again: no turn of now
     const session = `${e.agent}:${e.sessionId}`;
     const begins = taken?.moves?.some((m) => m.endedAt === null);
     // A mark the records couldn't decide, or a start that only ended the turn before it: a turn with no record.
@@ -411,7 +412,7 @@ export class TeamBaselines implements TurnMeasurer, TeamFolders {
     }
   }
 
-  end(_session: string, _turnAt: number, _endAt: number, record?: number) {
+  end(...[, , , record]: Parameters<TurnMeasurer["end"]>) {
     if (record !== undefined) this.finish(record);
   }
 

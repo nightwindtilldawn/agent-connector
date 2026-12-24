@@ -79,16 +79,19 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   the DeepSeek Harness logs give the ending where they state it. A turn is marked interrupted only when its
   session's process or thread is known to be gone, soon after that happens, and never on a timer. A process
   counts only for a turn that began while it was seen running. An end that names its turn ends that turn, also
-  when it comes late or has no time, and a record whose end has no time says so. A turn mark whose record can't
-  be written is kept and applied later, so a failed write never turns a finished turn into an interrupted one.
+  when it comes late, has no time, or has an earlier one because the computer's clock was set back. A record whose
+  end isn't the log's own time says so. What can't be told is `unknown`. A turn mark whose record can't be written
+  is kept and applied later, so a failed write never turns a finished turn into an interrupted one.
   A record holds no prompt or reply text, names every task claim the session held during the turn and the
   branch and commit where they are known, says where the turn's file-change record stands, and expires with it
   after 30 days. For each session the ledger also notes when its log was last read to its end. Nothing shows
   these records yet. The ledger moves to version 39. See [Team](docs/team.md).
   File-change records are measured as before, whatever the Team setting, but for the changes listed here.
   `test/turn-changes-base.test.ts` compares them, for every agent's log, with what the code before this change
-  gave. `test/turn-rules.test.ts` holds the turn records and the file-change records to one set of rules over
-  generated histories. These changes to file-change records are intended:
+  gave. `test/turn-rules.test.ts` holds the turn records and the file-change records to what really happened in
+  870 generated histories. What messaging asks of a session, and the sessions and tokens read from the logs, are
+  as before: this change reads turn marks beside them (`src/turn-marks.ts`) and touches neither. The differences in
+  file-change records are these, and each is intended:
   - A Claude Code turn that was stopped or hit a failed request is measured when it stops, not at the next
     prompt. The log marks that end, and it is now read.
   - A background task's result that Claude Code marks as metadata starts a measured turn. Claude Code starts
@@ -100,8 +103,21 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
     Grok and the DeepSeek Harness each give what they can know of that.
   - Two turns that the client itself names are measured as two, even when they start less than two seconds apart.
     Codex and the DeepSeek Harness name theirs. Before, they were one, and it ended with the first end.
+  - An end that names an earlier turn doesn't end the measurement of the turn that runs now, also when that turn
+    began before the upgrade.
+  - The start or end of a turn is also seen where the engine's own reading leaves some of a log: in a line longer
+    than 4 MiB, behind one, or in a whole last line that has no newline yet.
+  - Codex's turn marks are read also when the computer's clock was set back to before the session began.
+  - A Harness turn's end that has no time ends the measurement when it is read. Before, that end was passed over.
   - Turn marks that are read again measure nothing. Before, a log read again from its start could give a second
-    file-change record of the same turn.
+    file-change record of the same turn. That holds also for lines from before the upgrade, or from longer ago than
+    30 days.
+  - When the computer's clock was set back during a turn, the turn's end or the next turn's start still ends its
+    measurement, however far back it was set. Before, marks dated more than 30 seconds before the engine started
+    were taken for old history, and the measurement ran on until the engine stopped. An end that far back is still
+    passed over when the log can't say whose it is, or when. It then has no name, or a Harness turn number that an
+    earlier turn had too. The next start ends that measurement. A turn that begins more than two seconds before
+    the last one, by such a clock, is measured as its own. Before, it was taken for a part of the last one's prompt.
 - **Team, milestone 0: the decision record, the record shapes and the setting.** [ADR 0007](docs/adr/0007-team-coordination-loop.md), status Proposed, describes a coordination loop the owner starts with one goal and one approved plan, and the five decisions of 12 December 2026 it changes for a project that has Team on. `src/api-types.ts` gains the shapes of a run, a plan, a wake-up and a turn record. Each project gains a `team` setting (`off`, `ask` or `auto`; migration 38), off by default and changed only by the owner's settings decision, which records the old and new value. `auto` is refused until it is built. Nothing acts on the setting yet, so a project set to `ask` is decided exactly as one left off (`test/team-setting.test.ts`). [What is built so far](docs/team.md).
 - **Everyday Grok Build setup.** `experiments/grok-acp/grok-setup.mjs` prepares Grok Build sessions for the owner's own Windows account: a sign-in folder and workspace apart from the ordinary Grok CLI's, the private sign-in, the model list, and a review in which the owner types a decision for each session type. It selects no release, trusts nothing and changes no billing setting. Each operation is recorded with the offline check it rests on and the words "Live run not checked in this review"; the supervised exchange is cited as history only. Offline checks now press Stop during a coding turn, at a waiting edit and at a waiting peer reply. `test/grok-setup.test.ts` rehearses it with an invented sign-in. The client is named once by its full path, which is the path checked, measured and started; a start that fails still clears the command's temporary folder. A rehearsal keeps its own unfinished-import marker and cannot remove the owner's. See [after the first exchange](experiments/grok-acp/after-first-exchange.md#everyday-setup-on-the-owners-account).
 - A review helper for the first supervised Grok trial, `experiments/grok-acp/review-trial.mjs`, and the
@@ -718,17 +734,6 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 
 ### Fixed
 
-- The engine now reads a log's last line when it is whole but has no newline yet, and reads a line longer than
-  4 MiB with its long texts cut short. Before, such a line was skipped, and an agent that stopped before the
-  newline, or wrote nothing after such a line, left the rest of its log unread for good: its last tokens were
-  not counted and its turn's end was not seen. A line still being written is left for the next pass, as before.
-- A Codex chat that is archived and then restored shows again. Its log's place was read only from the log's
-  first line, so Agent Connector went on looking for it in the archive and kept the chat hidden. The same is
-  fixed for any agent's log that moves away and comes back.
-- When a session's log had a second copy that was read and then removed, the session went on pointing at the
-  removed file. It now takes its other log again.
-- Codex can write the abort of an earlier turn after the next one began. The session then showed as idle while it
-  worked. An end is now matched to its turn by id.
 - A turn's file changes are measured only once the read of the log that found the turn is stored. Before, a read
   that failed part way and was made again left one more file-change record of the same turn each time.
 - Opening Claude Code from New session could time out on a computer with many PowerShell modules. The launcher

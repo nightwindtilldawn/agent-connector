@@ -399,9 +399,9 @@ export function watchTurns({
       turnChanges.onTurn(e, taken);
       teamBaselines.onTurn(e, taken);
     },
-    end(session, turnAt, endAt, record) {
-      turnChanges.end(session, turnAt, endAt, record);
-      teamBaselines.end(session, turnAt, endAt, record);
+    end(...ended) {
+      turnChanges.end(...ended);
+      teamBaselines.end(...ended);
     },
     settle() {
       turnChanges.settle();

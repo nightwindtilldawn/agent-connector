@@ -2596,7 +2596,7 @@ test("milestone 6's own migration only adds: its tables, three triggers on a run
   const added = now.filter((o) => !had.some((h) => h.type === o.type && h.name === o.name));
   const kept = now.filter((o) => !added.includes(o));
   assert.deepEqual(
-    kept.map((o) => (o.name === "turn_records" ? { ...o, sql: String(o.sql).replace("turn_id TEXT, folder TEXT,", "turn_id TEXT,") } : o)),
+    kept.map((o) => (o.name === "turn_records" ? { ...o, sql: String(o.sql).replace("turn_id BLOB, folder TEXT,", "turn_id BLOB,") } : o)),
     had,
   );
   assert.notDeepEqual(kept, had, "the one column on a table of an earlier version");

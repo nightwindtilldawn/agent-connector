@@ -2117,18 +2117,30 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
   {
     version: 39,
     description:
-      "turn records (docs/adr/0007-team-coordination-loop.md): one row per turn of a session, saved at its start and closed with how it ended, so a restart no longer loses open turns, and the claims held during each. No prompt or reply text. Private columns: who closed it, whether its end's time is the log's, when the runtime was first seen idle, the client's own turn id. Also the turn marks kept because their record couldn't be written when they were read, and when each session's log was last read to its end",
+      "turn records (docs/adr/0007-team-coordination-loop.md): one row per turn of a session, saved at its start and closed with how it ended, so a restart no longer loses open turns, and the claims held during each. No prompt or reply text. Private columns: who closed it, whether its end's time is the log's, when the runtime was first seen idle, the client's own name for the turn, whether a mark that couldn't be told may have ended it. Also every turn mark read, so one read again is known, with those that wait because their record couldn't be written, and which files hold each session's lines, with how far each was read",
     up(db) {
-      // A session has at most one open turn, and an ended turn never changes. A turn is named by the client's
-      // own turn id where its log gives one (two such turns can begin at the same instant), otherwise by its
-      // session and start, the pair turn_changes has. `changes`
-      // says where the turn's turn_changes row stands; it alone is written after the end. A turn's claims are
-      // rows of their own, as many as there were, and go when the turn's record goes.
-      // `end_timed` is 0 when the mark that ended the turn had no time: `ended_at` is when it was read.
-      // turn_marks_kept: a mark read from a log whose record couldn't be written then, as the log gave it (phase,
-      // time, the client's turn id, the manner of an end), in the order read. `timed` is 0 when the log gave no
-      // time, and `at` is then when it was read. The same mark read again is one row.
-      // turn_logs_read: per session, when the engine last read its log to the log's true end with every mark recorded.
+      // A session has at most one open turn, and an ended turn never changes, but for one thing: a turn that its log
+      // hadn't ended when the next one began takes the ending its log gives it later, once.
+      // turn_id: the client's own name for the turn, where its log gives one, an id as text and a number as a
+      // number (so the column has no type of its own). A turn is that name and its start. Turns begin in the order
+      // of their ids: their times can go back with the computer's clock. `changes` says where the turn's
+      // turn_changes row stands, and is written after the end too. A turn's claims are rows of their own, as many as
+      // there were, and go when the turn's record goes.
+      // `end_timed` is 0 when `ended_at` is no time the log gives for it, but the latest it can have been.
+      // `end_unsure` is 1 when a mark was read that may have ended the turn, and can't be told to have.
+      // turn_marks: every turn mark read, as the log gave it (phase, time, the client's name for the turn, the manner
+      // of an end), in the order read. One known to be read again isn't written again. `read_at` is when it was read.
+      // `missed` is 1 when a line before it, after the mark before, was passed over unread.
+      // `waiting` is 1 while its record couldn't be written: it is applied later, before any mark after it.
+      // session_files: each file with lines of a session. `own`: it is the session's log, or a copy of it, and not a file
+      // beside it (a Claude Code sub-agent's). Null for one read before this was noted, until a line of it is read. If it
+      // can't be told whose lines such a file has, it stands here with no session. `before_at`: what the session's logs
+      // said of its turns up to this time isn't known. They were read before there were turn records, or longer ago than
+      // their marks are kept.
+      // `read_at`: when the session's log was last read to its true end with every mark recorded. `behind`: the file holds
+      // text that nobody has read. `through_at`: what `read_at` was when no file of the session last was behind. The three
+      // times are the session's, and the same in all its files that have them. (sessions.file isn't this: messaging reads
+      // it, and it names the log that was opened last.)
       db.exec(`
         CREATE TABLE turn_records (
           id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -2142,18 +2154,25 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
           changes_id INTEGER,
           closed_by TEXT CHECK (closed_by IS NULL OR closed_by IN ('log', 'next-start', 'evidence')),
           end_timed INTEGER NOT NULL DEFAULT 1 CHECK (end_timed IN (0, 1)),
+          end_unsure INTEGER NOT NULL DEFAULT 0 CHECK (end_unsure IN (0, 1)),
           idle_at INTEGER,
-          turn_id TEXT,
+          turn_id BLOB,
           CHECK ((ended IS NULL) = (ended_at IS NULL)),
           CHECK ((ended IS NULL) = (closed_by IS NULL)),
           CHECK ((changes = 'recorded') = (changes_id IS NOT NULL))
         );
         CREATE UNIQUE INDEX turn_records_turn ON turn_records(session, started_at) WHERE turn_id IS NULL;
         CREATE UNIQUE INDEX turn_records_open ON turn_records(session) WHERE ended IS NULL;
-        CREATE UNIQUE INDEX turn_records_client_turn ON turn_records(session, turn_id) WHERE turn_id IS NOT NULL;
+        CREATE UNIQUE INDEX turn_records_client_turn ON turn_records(session, turn_id, started_at) WHERE turn_id IS NOT NULL;
+        CREATE UNIQUE INDEX turn_records_client_id ON turn_records(session, turn_id) WHERE typeof(turn_id) = 'text';
         CREATE INDEX turn_records_ended ON turn_records(ended_at);
         CREATE TRIGGER turn_records_final
-          BEFORE UPDATE OF session, started_at, ended, ended_at, closed_by, end_timed, branch, commit_sha, idle_at, turn_id ON turn_records WHEN OLD.ended IS NOT NULL
+          BEFORE UPDATE OF session, started_at, ended, ended_at, closed_by, end_timed, end_unsure, branch, commit_sha, idle_at, turn_id ON turn_records
+          WHEN OLD.ended IS NOT NULL AND NOT (
+            OLD.closed_by = 'next-start' AND NEW.closed_by = 'log' AND NEW.end_timed = 0 AND NEW.ended <> 'interrupted'
+            AND (NEW.session, NEW.started_at, NEW.ended_at, NEW.branch, NEW.commit_sha, NEW.idle_at, NEW.turn_id, NEW.end_unsure)
+              IS (OLD.session, OLD.started_at, OLD.ended_at, OLD.branch, OLD.commit_sha, OLD.idle_at, OLD.turn_id, OLD.end_unsure)
+          )
           BEGIN SELECT RAISE(ABORT, 'An ended turn never changes.'); END;
         CREATE TABLE turn_record_claims (
           turn INTEGER NOT NULL,
@@ -2163,21 +2182,32 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
         ) WITHOUT ROWID;
         CREATE TRIGGER turn_records_gone AFTER DELETE ON turn_records
           BEGIN DELETE FROM turn_record_claims WHERE turn = OLD.id; END;
-        CREATE TABLE turn_marks_kept (
+        CREATE TABLE turn_marks (
           id INTEGER PRIMARY KEY AUTOINCREMENT,
           session TEXT NOT NULL,
           phase TEXT NOT NULL CHECK (phase IN ('start', 'end')),
-          at INTEGER NOT NULL,
-          timed INTEGER NOT NULL DEFAULT 1 CHECK (timed IN (0, 1)),
-          turn_id TEXT,
-          ended TEXT CHECK (ended IS NULL OR (phase = 'end' AND ended IN ('finished', 'stopped', 'error', 'usage-limit')))
+          at INTEGER,
+          turn_id BLOB,
+          ended TEXT CHECK (ended IS NULL OR (phase = 'end' AND ended IN ('finished', 'stopped', 'error', 'usage-limit'))),
+          read_at INTEGER NOT NULL,
+          missed INTEGER NOT NULL DEFAULT 0 CHECK (missed IN (0, 1)),
+          waiting INTEGER NOT NULL DEFAULT 0 CHECK (waiting IN (0, 1))
         );
-        CREATE UNIQUE INDEX turn_marks_kept_mark ON turn_marks_kept(session, phase, at, COALESCE(turn_id, ''));
-        CREATE TABLE turn_logs_read (
-          session TEXT PRIMARY KEY,
-          at INTEGER NOT NULL
+        CREATE INDEX turn_marks_mark ON turn_marks(session, phase, at);
+        CREATE INDEX turn_marks_waiting ON turn_marks(session) WHERE waiting = 1;
+        CREATE TABLE session_files (
+          session TEXT NOT NULL,
+          path TEXT NOT NULL,
+          own INTEGER CHECK (own IN (0, 1)),
+          before_at INTEGER,
+          read_at INTEGER,
+          behind INTEGER NOT NULL DEFAULT 0 CHECK (behind IN (0, 1)),
+          through_at INTEGER,
+          PRIMARY KEY (session, path)
         ) WITHOUT ROWID;
+        CREATE INDEX session_files_path ON session_files(path);
       `);
+      noteFilesRead(db);
     },
   },
   {
@@ -2720,13 +2750,13 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
           AND EXISTS (SELECT 1 FROM team_ruled_tasks rt WHERE rt.task = NEW.task) BEGIN
           UPDATE team_hold_marks SET until = (SELECT coalesce(max(id), 0) FROM turn_records) WHERE hold = NEW.id;
           -- See team_clock_back_read, below.
-          INSERT OR IGNORE INTO team_hold_gaps(hold, turn) SELECT NEW.id, -l.at FROM turn_logs_read l WHERE l.session = NEW.session AND l.at > NEW.ended_at;
+          INSERT OR IGNORE INTO team_hold_gaps(hold, turn) SELECT NEW.id, -f.read_at FROM session_files f WHERE f.session = NEW.session AND f.read_at > NEW.ended_at;
         END;
         CREATE TRIGGER team_holds_offer_ended AFTER UPDATE OF state ON work_offers WHEN OLD.state = 'pending' AND NEW.state <> 'pending'
           AND EXISTS (SELECT 1 FROM team_ruled_tasks rt WHERE rt.task = NEW.task) BEGIN
           UPDATE team_hold_marks SET until = (SELECT coalesce(max(id), 0) FROM turn_records) WHERE hold = NEW.id;
           -- See team_clock_back_read, below.
-          INSERT OR IGNORE INTO team_hold_gaps(hold, turn) SELECT NEW.id, -l.at FROM turn_logs_read l WHERE l.session = NEW.session AND l.at > NEW.ended_at;
+          INSERT OR IGNORE INTO team_hold_gaps(hold, turn) SELECT NEW.id, -f.read_at FROM session_files f WHERE f.session = NEW.session AND f.read_at > NEW.ended_at;
         END;
         -- The turns of each: a turn is one of its own if either its times or the order of the records say so, on each
         -- side. Only a turn that both put outside is left out, so a clock set back leaves none out that was recorded,
@@ -2741,16 +2771,14 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
             SELECT v.hold, OLD.id FROM team_hold_turns v JOIN team_ruled_tasks rt ON rt.task = v.task
             WHERE v.turn = OLD.id;
         END;
-        -- The clock was set back while it lasted. A turn that begins before the session's last one is taken for a mark
-        -- read again and gets no record, so the records can't place what isn't in them. The ledger sees it where a
-        -- time that only ever grows would shrink: the session's log is read, or its claim or offer ends, earlier
-        -- than its log was read before. Noted under that later time, as a number no record has, so once each time.
-        CREATE TRIGGER team_clock_back_read BEFORE INSERT ON turn_logs_read
-          WHEN NEW.at < (SELECT l.at FROM turn_logs_read l WHERE l.session = NEW.session) BEGIN
+        -- The clock was set back while it lasted. What the log says from then on can have the time of something read
+        -- before, be taken for that and get no record, so the records can't place what isn't in them. The ledger sees
+        -- it where a time that only ever grows would shrink: the session's log is read, or its claim or offer ends,
+        -- earlier than its log was read before. Noted under that later time, as a number no record has, so once each time.
+        CREATE TRIGGER team_clock_back_read BEFORE UPDATE OF read_at ON session_files WHEN NEW.read_at < OLD.read_at BEGIN
           INSERT OR IGNORE INTO team_hold_gaps(hold, turn)
-            SELECT h.hold, -l.at FROM turn_logs_read l JOIN team_holds h ON h.session = l.session AND h.ended IS NULL
-              JOIN team_ruled_tasks rt ON rt.task = h.task
-            WHERE l.session = NEW.session;
+            SELECT h.hold, -OLD.read_at FROM team_holds h JOIN team_ruled_tasks rt ON rt.task = h.task
+            WHERE h.session = NEW.session AND h.ended IS NULL;
         END;
         CREATE TRIGGER team_hold_gaps_fixed BEFORE UPDATE ON team_hold_gaps BEGIN SELECT RAISE(ABORT, 'A record lost from under a claim or an offer stays noted.'); END;
         CREATE TRIGGER team_hold_gaps_kept BEFORE DELETE ON team_hold_gaps BEGIN SELECT RAISE(ABORT, 'A record lost from under a claim or an offer stays noted.'); END;
@@ -3022,6 +3050,31 @@ export const PROJECT_COLUMNS: ReadonlyArray<readonly [table: string, column: str
   ["workstream_task_placements", "project"],
   ["workstreams", "project"],
 ];
+
+/**
+ * Migration 39's note of the files read before there were turn records, and whose they are: the log a session names,
+ * and any with its id in their path (a sub-agent's under the session's folder, or a copy of its log: which of the two
+ * isn't known until a line of it is read).
+ */
+export function noteFilesRead(db: Db) {
+  if (!db.prepare("SELECT 1 FROM files WHERE offset > 0 LIMIT 1").get()) return; // nothing was read yet
+  interface Known {
+    key: string;
+    file: string | null;
+    updated_at: number | null;
+  }
+  const sessions = new Map((db.prepare("SELECT key, file, updated_at FROM sessions").all() as unknown as Known[]).map((s) => [s.key, s]));
+  const byLog = new Map<string, Known[]>();
+  for (const s of sessions.values()) if (s.file) byLog.set(s.file, [...(byLog.get(s.file) ?? []), s]);
+  const note = db.prepare("INSERT INTO session_files (session, path, own, before_at) VALUES (?, ?, ?, ?)");
+  for (const { agent, path } of db.prepare("SELECT agent, path FROM files WHERE offset > 0").all() as Array<{ agent: string; path: string }>) {
+    // (Codex puts the id after the date.)
+    const names = path.split(/[\\/]/).flatMap((part) => [part.split(".")[0], part.split(".")[0].slice(-36)]);
+    const its = new Set([...(byLog.get(path) ?? []), ...names.flatMap((id) => sessions.get(`${agent}:${id}`) ?? [])]);
+    for (const s of its) note.run(s.key, path, s.file === path ? 1 : null, Math.min(s.updated_at ?? 0, Date.now()));
+    if (!its.size) note.run("", path, null, null);
+  }
+}
 
 /** The version this Agent Connector writes. */
 export const SCHEMA_VERSION = Math.max(1, ...MIGRATIONS.map((m) => m.version));

@@ -31,11 +31,8 @@ export function grokTurnEvidence(home: string, log: SessionLog, evidence = proce
     } catch {
       // The registry can't be read whole now. The process it named before can still be asked about.
     }
-    const { file, at } = log(id) ?? { file: null, at: null };
-    const found = await processes.look(id, turnAt, row && { pid: row.pid, at: row.opened, open: true }, at);
-    if (found !== "running") return found;
-    if (!row || !file) return "unknown";
-    return grokTurnOpen(file) ? "busy" : "idle";
+    const found = await processes.look(id, turnAt, row && { pid: row.pid, at: row.opened, open: true }, log(id)?.at ?? null);
+    return found === "running" && !row ? "unknown" : found;
   };
 }
 

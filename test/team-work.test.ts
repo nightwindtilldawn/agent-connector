@@ -19,7 +19,7 @@ import { planTaskId, TeamPlans } from "../src/team-plans.ts";
 import { TeamRuns } from "../src/team-runs.ts";
 import { sensitiveConcern } from "../src/team-sensitive.ts";
 import { type TeamCauses, teamStands, type TurnLogs } from "../src/team-work.ts";
-import { TurnRecords } from "../src/turn-records.ts";
+import { tidyTurns, TurnRecords } from "../src/turn-records.ts";
 import { type SessionNow, WorkClaims } from "../src/working-claims.ts";
 import { workingStateTools } from "../src/working-claims-tools.ts";
 import { ClaimError } from "../src/working-errors.ts";
@@ -1657,7 +1657,7 @@ test("upgrading a ledger keeps every offer and claim as it was, with each index 
   for (const o of schemaBefore) {
     if (o.name === "work_offers" || o.name === "work_claims") continue;
     // Milestone 6 adds the folder a turn began in, and nothing else to a table that was there.
-    const was = o.name === "turn_records" ? o.sql.replace("turn_id TEXT,", "turn_id TEXT, folder TEXT,") : o.sql;
+    const was = o.name === "turn_records" ? o.sql.replace("turn_id BLOB,", "turn_id BLOB, folder TEXT,") : o.sql;
     assert.equal(schema.get(`${o.type} ${o.name}`), was, `${o.name} is exactly as it was`);
   }
   assert.match(schema.get("table work_offers")!, /maker IN \('owner', 'designated', 'plan'\)/);
@@ -1761,8 +1761,8 @@ test("a run's task in a project without Team is nothing of Team's: nothing that 
   const its = s.turn(OUT, s.clock(), s.clock(), ["src/x.ts"]);
   cwd(OUT, join(P1, "src"));
   still("its session goes elsewhere");
-  s.db.prepare("INSERT INTO turn_logs_read(session, at) VALUES (?, ?)").run(OUT, s.clock() + DAY);
-  s.db.prepare("INSERT INTO turn_logs_read(session, at) VALUES (?, ?) ON CONFLICT(session) DO UPDATE SET at = excluded.at").run(OUT, s.clock());
+  logRead(s.db, OUT, s.clock() + DAY);
+  logRead(s.db, OUT, s.clock());
   still("the clock goes back");
   s.db.prepare("DELETE FROM turn_records WHERE id IN (?, ?)").run(mine, its);
   still("records are removed");
@@ -1874,7 +1874,7 @@ test("a log read for an earlier attempt, however recent its time, never stands f
   const { ids } = await s.begin([task("a")]);
   const claim = await s.accept(W1, ids.a);
   // Noted as read at a time no attempt will reach. This attempt finds the log changed since it read it.
-  s.db.prepare("INSERT INTO turn_logs_read(session, at) VALUES (?, ?)").run(W1, s.clock() + DAY);
+  logRead(s.db, W1, s.clock() + DAY);
   s.unread.add(W1);
   await s.review(REV, await s.propose(W1, ids.a, claim));
   s.claims.sweep();
@@ -1917,25 +1917,31 @@ test("records of a claim on a run's unfinished task are kept past 30 days, so a 
   const second = s.turn(W2, s.clock(), s.clock(), ["src/b.ts"]);
   await s.review(REV, await s.propose(W2, ids.b, held));
   assert.equal(s.ws.task(ids.b)!.status, "done");
-  s.db.prepare("INSERT INTO turn_marks_kept(session, phase, at) VALUES (?, 'end', ?), (?, 'end', ?)").run(W1, s.clock(), OUT, s.clock());
+  // Of each, a mark that was applied and one that still waits for its record.
+  const mark = s.db.prepare("INSERT INTO turn_marks(session, phase, at, read_at, waiting) VALUES (?1, 'end', ?2, ?2, ?3)");
+  for (const session of [W1, OUT]) for (const waiting of [0, 1]) mark.run(session, s.clock(), waiting);
   await s.holding(W1, claim, 32);
-  tidyLedger(s.db, s.clock());
+  upkeep(s.db, s.clock());
   const kept = s.rows<{ id: number }>("SELECT id FROM turn_records ORDER BY id").map((r) => r.id);
   assert.deepEqual([kept.includes(billing), kept.includes(other), kept.includes(earlier), kept.includes(second)], [true, false, false, false]);
   assert.equal(s.rows("SELECT count(*) AS n FROM turn_changes WHERE session = ?", W1)[0].n, 1, "with what it changed");
   assert.deepEqual(
-    s.rows("SELECT session FROM turn_marks_kept").map((r) => r.session),
-    [W1],
-    "and a mark still waiting for its record",
+    s.rows("SELECT session, waiting FROM turn_marks ORDER BY id").map((r) => [r.session, r.waiting]),
+    [
+      [W1, 0],
+      [W1, 1],
+      [OUT, 1],
+    ],
+    "and its marks, as every mark that still waits for its record",
   );
-  s.db.prepare("DELETE FROM turn_marks_kept").run();
+  s.db.prepare("DELETE FROM turn_marks").run();
   await s.review(REV, await s.propose(W1, ids.a, claim, ["src/harmless.ts"]));
   assert.deepEqual([s.ws.task(ids.a)!.status, s.marks(ids.a)], ["open", ["sensitive-change"]]);
   assert.equal(s.view(run, ids.a).found[0].files[0].path, "src/billing.ts");
   // Once the task is finished its records expire like any other's.
   s.edit(ids.a, { status: "done", evidence: [{ label: "check", ref: "by hand" }] });
   s.pass(31 * DAY);
-  tidyLedger(s.db, s.clock());
+  upkeep(s.db, s.clock());
   assert.equal(s.rows("SELECT count(*) AS n FROM turn_records")[0].n, 0);
   s.db.close();
 });
@@ -1971,7 +1977,7 @@ test("a done task's records expire; reopened, what it was done with can't be ass
   await s.review(REV, await s.propose(W1, ids.a, await s.accept(W1, ids.a)));
   assert.equal(s.ws.task(ids.a)!.status, "done");
   s.pass(31 * DAY);
-  tidyLedger(s.db, s.clock());
+  upkeep(s.db, s.clock());
   s.edit(ids.a, { status: "open" });
   s.runs.approveTask(ids.a, s.ws.task(ids.a)!.revision);
   await s.claims.teamSettled();
@@ -2359,6 +2365,21 @@ test("with no logs read at all, or a read that fails, nothing completes: it wait
   f.db.close();
 });
 
+/** The ledger's upkeep, as src/main.ts runs it. */
+function upkeep(db: Db, now: number) {
+  tidyLedger(db, now);
+  tidyTurns(db, now);
+}
+
+/** Notes that the engine read the session's own log to its end at `at`. */
+const logRead = (db: Db, session: string, at: number) =>
+  db
+    .prepare(
+      `INSERT INTO session_files(session, path, own, read_at, through_at) VALUES (?1, 'log of ' || ?1, 1, ?2, ?2)
+       ON CONFLICT(session, path) DO UPDATE SET read_at = excluded.read_at, through_at = excluded.through_at`,
+    )
+    .run(session, at);
+
 /** The engine's own recorder on this ledger, reading a log of the session that has nothing left in it. */
 function recorderOf(s: ReturnType<typeof setup>, session: string) {
   const [agent, sessionId] = session.split(":");
@@ -2368,16 +2389,17 @@ function recorderOf(s: ReturnType<typeof setup>, session: string) {
   s.db
     .prepare("INSERT INTO sessions(key, agent, session_id, file) VALUES (?, ?, ?, ?) ON CONFLICT(key) DO UPDATE SET file = excluded.file")
     .run(session, agent, sessionId, file);
+  s.db.prepare("INSERT INTO session_files(session, path, own) VALUES (?, ?, 1)").run(session, file);
   const records = new TurnRecords(s.db, { since: 0, now: s.clock });
   return {
-    read: () => records.logsRead([session]),
+    read: () => records.filesRead([file]),
     /** One turn, as its log's marks tell it. Whether the recorder took it: a record of it, measured in full, with these files. */
     turn(ms: number, files: string[] = []) {
       const began = records.onTurn({ agent, sessionId, phase: "start", at: s.clock() });
-      records.logsRead([session]);
+      records.filesRead([file]);
       s.pass(ms);
       const [ended] = records.onTurn({ agent, sessionId, phase: "end", at: s.clock(), ended: "finished" });
-      records.logsRead([session]);
+      records.filesRead([file]);
       if (!began.length || !ended) return false;
       const list = JSON.stringify(files.map((path) => ({ path, status: "M", attributed: true })));
       const id = s.db
@@ -2390,8 +2412,8 @@ function recorderOf(s: ReturnType<typeof setup>, session: string) {
   };
 }
 
-test("a clock set back while a claim is live leaves it unassessed: a turn after that can go unrecorded", async () => {
-  // By less than the last turn took, and by more: either way the next turn is taken for something recorded before.
+test("a clock set back while a claim is live leaves it unassessed, also when the turn after that is recorded: another can go unrecorded", async () => {
+  // By less than the last turn took, and by more: either way the next turn begins before the last one ended.
   for (const back of [5 * 60_000, 20 * 60_000]) {
     const s = setup();
     const { run, ids } = await s.begin([task("a")]);
@@ -2399,11 +2421,21 @@ test("a clock set back while a claim is live leaves it unassessed: a turn after 
     const log = recorderOf(s, W1);
     assert.equal(log.turn(10 * 60_000), true);
     s.pass(-back);
-    assert.equal(log.turn(1000, ["src/billing.ts"]), false, "the turn that changed a sensitive file has no record");
+    assert.equal(log.turn(1000, ["src/billing.ts"]), true, "the log's order says which turn came first");
     s.pass(back + 60_000);
     log.read();
     await s.review(REV, await s.propose(W1, ids.a, claim));
-    assert.deepEqual([s.ws.task(ids.a)!.status, s.view(run, ids.a).found.map((f) => f.why)], ["open", ["clock-set-back"]], String(back));
+    assert.deepEqual(
+      [
+        s.ws.task(ids.a)!.status,
+        s
+          .view(run, ids.a)
+          .found.map((f) => f.why)
+          .sort(),
+      ],
+      ["open", ["clock-set-back", "files"]],
+      String(back),
+    );
     // The owner accepts that one, and it doesn't come back; the next one would.
     s.clear(run, ids.a);
     await s.claims.teamSettled();
@@ -2544,7 +2576,7 @@ test("a record removed from under a claim is noted, and housekeeping keeps one, 
   const claim = await s.accept(W1, ids.a);
   const odd = s.turn(W1, before, before + 1);
   s.pass(35 * 24 * HOUR);
-  tidyLedger(s.db, s.clock());
+  upkeep(s.db, s.clock());
   assert.equal(s.rows("SELECT count(*) AS n FROM turn_records WHERE id = ?", odd)[0].n, 1);
   assert.equal(s.rows("SELECT count(*) AS n FROM turn_changes")[0].n, 1);
   s.db.prepare("DELETE FROM turn_records WHERE id = ?").run(odd);
@@ -2735,7 +2767,7 @@ test("what a session changed while a task was offered to it is kept past 30 days
   const claim = await s.accept(W2, ids.a);
   s.turn(W2, s.clock(), s.clock());
   await s.holding(W2, claim, 32);
-  tidyLedger(s.db, s.clock());
+  upkeep(s.db, s.clock());
   assert.deepEqual(
     s.rows("SELECT id FROM turn_records WHERE session = ? ORDER BY id", W1).map((r) => r.id),
     [offered, removed],
@@ -2754,7 +2786,7 @@ test("what a session changed while a task was offered to it is kept past 30 days
 
   const c = setup();
   const back = await c.begin([task("a")]);
-  c.db.prepare("INSERT INTO turn_logs_read(session, at) VALUES (?, ?)").run(W1, c.clock() + 60_000);
+  logRead(c.db, W1, c.clock() + 60_000);
   await c.claims.readWaiting([W2]);
   c.runs.setAgent(back.ids.a, W2);
   await c.claims.teamSettled();

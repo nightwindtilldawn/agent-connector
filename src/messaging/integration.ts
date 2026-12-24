@@ -185,8 +185,8 @@ export interface StopStatus {
   note?: string;
 }
 
-/** What the ledger holds of a session's log: where it is, and the time of its last line. */
-export type SessionLog = (sessionId: string) => { file: string | null; at: number | null } | undefined;
+/** What the ledger holds of a session's log: the time of its last line. */
+export type SessionLog = (sessionId: string) => { at: number | null } | undefined;
 
 export interface AgentIntegration {
   billing?: BillingCapability;

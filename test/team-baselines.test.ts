@@ -1179,6 +1179,7 @@ test("a session that works in a folder of its project: each path is judged from 
       s.log(WORKER, "start");
       await s.poll();
       change(s);
+      await wait(2); // a turn is measured when it goes on past the moment its first snapshot was taken
       s.log(WORKER, "end");
       await s.poll();
       const named = place.at ? ["M billing/web/page.ts billing", "A billing/work.txt billing"] : needs;
@@ -1374,7 +1375,7 @@ test("whatever the order of offers, refusals, hand-overs, looks, marks, reads, c
       tree: true,
       where: Object.fromEntries([...at].map(([session, place]) => [session, join("..", place)])),
     });
-    // A third of them have no clock step, no stop and nothing sensitive: they show that the rule does complete.
+    // A third of them have no clock step, no stop, no turn over at once and nothing sensitive: they show that the rule does complete.
     const calm = seed % 3 === 0;
     const did: string[] = [];
     const inTurn = new Set<string>();
@@ -1416,11 +1417,13 @@ test("whatever the order of offers, refusals, hand-overs, looks, marks, reads, c
         s.log(session, "start");
         inTurn.add(session);
       } else if (act === "end" && inTurn.has(session)) {
+        if (calm) await wait(2);
         s.log(session, "end");
         inTurn.delete(session);
         await wait(2);
       } else if (act === "poll" && running) {
-        if (next() < 0.7) await s.poll();
+        // (A turn that is over before its first snapshot was taken isn't measured, and is the owner's.)
+        if (next() < 0.7 || calm) await s.poll();
         else s.parts.engine.poll();
       } else if (act === "claim" && running && look().offer?.state === "pending") await s.claim();
       else if (act === "refuse" && running && look().offer?.state === "pending") await s.call(whose.by, "release_task", { offer: s.view().offer!.id });
