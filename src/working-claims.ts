@@ -284,7 +284,7 @@ export interface DesignationGrant {
   actions: string[];
 }
 
-interface DesignationRow {
+export interface DesignationRow {
   scope: string;
   scope_identity: string | null;
   id: string;
@@ -446,9 +446,9 @@ function writtenActions(d: DesignationRow): string[] {
 /**
  * The actions a stored designation grants, or null when this engine can't read it as a grant: it was written under a
  * schema other than this engine's, or its actions aren't a list of non-empty strings. Such a designation is never
- * usable; nothing is guessed from it.
+ * usable; nothing is guessed from it. Team runs ask it too (src/team-runs.ts).
  */
-function grantedActions(d: DesignationRow): string[] | null {
+export function grantedActions(d: Pick<DesignationRow, "schema" | "actions">): string[] | null {
   if (d.schema !== ROLE_SCHEMA) return null;
   try {
     const actions: unknown = JSON.parse(d.actions);
