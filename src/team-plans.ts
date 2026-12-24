@@ -354,6 +354,12 @@ export const PLAN_CARD_NOT_KNOWN =
  */
 export interface PlanReviewReadings {
   /**
+   * The project a folder is in now (Projects.onlyProject): null when it is in none, undefined when that can't be told.
+   * A call from such a folder could be taken for one from no project, or from the project around it, so the card says
+   * neither. It is the one reading of that folder: the other answers here go by it too.
+   */
+  placed(folder: string | null): string | null | undefined;
+  /**
    * What is known of the identity each session's next call would be decided at: the connections it holds now, each
    * with when it was last checked, and the latest call the ledger holds of it, if any within the records' retention.
    */
@@ -417,7 +423,7 @@ export interface PlanWorkstreams {
   ownerWithin(at: number): {
     create(project: string, name: string): string;
     place(workstream: string, tasks: Array<{ project: string; id: string; createdAt: number; expectedTaskRevision: number }>): void;
-    finish(): () => void;
+    finish(): void;
   };
 }
 
@@ -429,12 +435,6 @@ export interface TeamPlansDeps {
   /** The owner's workstream paths. Without them no plan can be approved. */
   workstreams?: PlanWorkstreams;
   settings: (project: string) => ProjectWorkSettings;
-  /**
-   * The project a folder is in now (Projects.onlyProject), for the card: null when it is in none, undefined when that
-   * can't be told. A call from such a folder could be taken for one from no project, or from the project around it, so
-   * the card says neither.
-   */
-  projectNow: (workspace: string | null) => string | null | undefined;
   /** Whether the session's access to Agent Connector holds now. */
   access: (principal: AgentSessionPrincipal, integration: string) => boolean;
   /** A session as its integration sees it now, for the card. Without it every named session reads as "couldn't be told". */
@@ -687,8 +687,7 @@ export class TeamPlans {
    */
   approve(plan: unknown, revision: unknown): TeamPlan {
     const at = this.clock();
-    let announce: (() => void) | undefined;
-    const approved = this.tx(() => {
+    return this.tx(() => {
       const row = this.waiting(plan, revision);
       const run = this.openRun(row.run);
       // A leader's revision is approved only while the designation it was proposed under leads the run. Storage made
@@ -748,13 +747,11 @@ export class TeamPlans {
       );
       this.recordAgentText(row, ids, workstream);
       this.deps.runs.recordOwnerAct(row.run, "plan-approve", { plan: row.id, revision: Number(row.revision), workstream, tasks: created.length }, at);
-      announce = org.finish();
+      org.finish();
       this.deps.decided?.({ run: row.run, plan: row.id, state: "approved", at });
       this.changed = true;
       return this.must(row.id);
     });
-    announce?.();
-    return approved;
   }
 
   /** The owner writes what agents may read of a workstream to plan: its one-line purpose, and whether it is hidden from them. */
@@ -927,7 +924,7 @@ export class TeamPlans {
       const listing: SessionListing = read === undefined ? { unavailable: true } : read;
       const listed = listing === null ? "no" : "unavailable" in listing ? "unknown" : "yes";
       const workspace = listing && "workspace" in listing ? listing.workspace : null;
-      const placed = this.deps.projectNow(workspace);
+      const placed = review.placed(workspace);
       const inProject = listed === "yes" && placed !== undefined ? placed === run.project : null;
       const unplaced = listed === "unknown" || placed === undefined;
       const accessRevoked = !this.deps.access(principal, principal.agent);

@@ -162,7 +162,6 @@ function setup(opts: { db?: Db; team?: boolean } = {}) {
     runs,
     workstreams: streams,
     settings: (project) => claims.settings(project),
-    projectNow,
     access: (principal, integration) => access.check(principal, integration).ok,
     sessionNow,
     review: () => claims.planReview(),

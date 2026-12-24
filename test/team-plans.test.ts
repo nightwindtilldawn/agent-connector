@@ -141,6 +141,8 @@ function setup(opts: { db?: Db; team?: boolean; offers?: boolean; related?: (a: 
     identity: string | null;
     strict: (workspace: string | null) => string | null;
     asked?: (session: string) => Promise<void>;
+    /** Told of each change a store announces. */
+    told?: () => void;
     contact: "allow" | "hold";
   } = {
     identity: IDENTITY,
@@ -166,22 +168,24 @@ function setup(opts: { db?: Db; team?: boolean; offers?: boolean; related?: (a: 
   const grants = new Grants();
   let announced = 0;
   const runs: TeamRuns = new TeamRuns(db, { settings: (project) => claims.settings(project), clock });
-  const streams = new Workstreams(db, { projects, sessions: () => "top", clock });
+  // As the engine wires them: every store tells the same pages (src/compose.ts).
+  const onChange = () => {
+    announced++;
+    world.told?.();
+  };
+  const streams = new Workstreams(db, { projects, sessions: () => "top", onChange, clock });
   const plans: TeamPlans = new TeamPlans(db, {
     state: ws,
     runs,
     workstreams: streams,
     settings: (project) => claims.settings(project),
-    projectNow: (workspace) => projects.onlyProject(workspace),
     access: (principal, integration) => access.check(principal, integration).ok,
     sessionNow,
     review: () => claims.planReview(),
     offered: (agent, tool) => offeredTool(registry, integrations.get(agent), integrations.get(agent), tool),
     delegate: (id, scope, folder, at) => claims.delegateWithin(id, scope, folder, at),
     ...(opts.offers && { decided: (decision: { run: string; plan: string; at: number }) => claims.planDecided(decision) }),
-    onChange: () => {
-      announced++;
-    },
+    onChange,
     clock,
   });
   const claims: WorkClaims = new WorkClaims(db, ws, {
@@ -2390,6 +2394,27 @@ test("a named session whose project can't be read now: the card says it can't te
   assert.deepEqual([read.get("beta:b2")!.inProject, read.get("beta:b2")!.reviewRole], [true, "usable"]);
 });
 
+test("the card reads the project of each folder once: sessions that share a folder, and what each could do there, never contradict each other", async () => {
+  const s = setup();
+  const { run } = await s.started();
+  await s.claims.designate(s.ids.P1, "beta:b2", REVIEWER);
+  await s.propose(A1, plan({ tasks: [task("parse", { agent: "alpha:a2", reviewer: "beta:b2" }), task("store", { agent: "alpha:a4", reviewer: "beta:b2" })] }));
+  const waiting = s.waiting(run.id).id;
+  const onlyProject = s.projects.onlyProject.bind(s.projects);
+  // The folder can be read at one reading and not at the next, and the other way round.
+  for (const certain of [true, false]) {
+    let readings = 0;
+    s.projects.onlyProject = (folder) => (folder === P1 && readings++ % 2 === Number(certain) ? undefined : onlyProject(folder));
+    const { sessions } = await s.plans.card(waiting);
+    assert.deepEqual(
+      sessions.map((f) => [f.session, f.inProject]),
+      ["alpha:a2", "alpha:a4", "beta:b2"].map((session) => [session, certain ? true : null]),
+    );
+    assert.equal(sessions.at(-1)!.reviewRole, certain ? "usable" : "unknown");
+    assert.equal(readings, 1);
+  }
+});
+
 test("onlyProject is projectNow unless a project on record may be the folder's too, and asks nobody where the folder itself settles it", () => {
   const { projects } = setup();
   const at = `only-${++setups}`;
@@ -2969,9 +2994,11 @@ test("upgrading a ledger from before plans keeps its runs and workstreams, and r
 /** The owner's routes over HTTP, read with the workbench key. */
 async function serve(s: ReturnType<typeof setup>) {
   const port = await freePort();
+  const engine = new Engine(s.db, []);
+  s.world.told = () => engine.emit("change");
   const server = startServer({
     db: s.db,
-    engine: new Engine(s.db, []),
+    engine,
     requests: new Requests(),
     webDir: join(root, "no-web"),
     dataDir: mkdtempSync(join(root, "http-")),
@@ -2989,9 +3016,51 @@ async function serve(s: ReturnType<typeof setup>) {
     read: async (path: "runs" | "plans", query: string) =>
       // biome-ignore lint/suspicious/noExplicitAny: each test reads the fields it names.
       (await (await fetch(`http://127.0.0.1:${port}/api/v1/working-state/${path}?${query}`, wb())).json()) as any,
+    /**
+     * The owner's act on a plan, and how many times an open page was told of a change by it: the server ends every page's
+     * stream when browsers are signed out, which tells them nothing, so all of it was read.
+     */
+    act: async (body: unknown) => {
+      const base = `http://127.0.0.1:${port}`;
+      const post = (path: string, sent: unknown) =>
+        fetch(`${base}${path}`, wb({ method: "POST", headers: { "content-type": "application/json", origin: base }, body: JSON.stringify(sent) }));
+      const stream = await fetch(`${base}/api/stream`, wb());
+      assert.equal(stream.status, 200);
+      const { status } = await post("/api/v1/working-state/plans", body);
+      assert.equal((await post("/api/v1/messaging/sign-out-browsers", { confirmed: true })).status, 200);
+      return { status, told: (await stream.text()).split("event: change").length - 1 };
+    },
     close: () => new Promise((done) => server.close(done)),
   };
 }
+
+test("each of the owner's acts on a plan tells an open page once, and a refused one tells it nothing", async () => {
+  const s = setup();
+  const { run } = await s.started();
+  await s.propose(A1);
+  const server = await serve(s);
+  try {
+    const first = s.waiting(run.id).id;
+    assert.deepEqual(await server.act({ action: "edit", plan: first, revision: 1, proposal: plan() }), { status: 200, told: 1 });
+    assert.deepEqual(await server.act({ action: "decline", plan: s.waiting(run.id).id, revision: 2 }), { status: 200, told: 1 });
+    await s.propose(A1);
+    const waiting = s.waiting(run.id).id;
+    assert.deepEqual(await server.act({ action: "approve", plan: waiting, revision: 1 }), { status: 409, told: 0 });
+    // It creates a workstream, its tasks and their places, and is one change.
+    assert.deepEqual(await server.act({ action: "approve", plan: waiting, revision: 3 }), { status: 200, told: 1 });
+    const { workstream } = s.plans.plan(waiting)!;
+    const hide = { action: "describe-workstream", workstream, hideFromAgents: true };
+    assert.deepEqual(
+      [await server.act(hide), await server.act(hide)],
+      [
+        { status: 200, told: 1 },
+        { status: 200, told: 0 },
+      ],
+    );
+  } finally {
+    await server.close();
+  }
+});
 
 test("the owner's answer for a run is one reading: a proposal replaced while its sessions are checked shows as it is after, in the list and on the card", async () => {
   const s = setup();

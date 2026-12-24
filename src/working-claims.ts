@@ -1455,6 +1455,7 @@ export class WorkClaims {
       return (c: ClaimRow) => this.claimDue(c, at) !== null || this.trustDropped(c, trust);
     };
     return {
+      placed: (folder) => reading(() => this.projectNow(folder)),
       observed: (sessions) => {
         const records = this.lastObserved(sessions);
         return new Map(sessions.map((s) => [s, { connections: [...(this.deps.connections?.(s) ?? [])], record: records.get(s) ?? null }]));

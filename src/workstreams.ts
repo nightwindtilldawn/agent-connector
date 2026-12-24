@@ -1121,13 +1121,13 @@ export class Workstreams {
    * src/team-plans.ts): the same checks and records as the `create` and `place-tasks` actions, inside the caller's
    * write transaction, so the workstream, the tasks' places and everything else that approval writes commit together
    * or not at all. Every step takes the organization's next revision, read inside that transaction: the caller's
-   * own conditions are what the owner was looking at. `finish` records the revision if anything changed, and
-   * answers the announcement to make once the caller's transaction has committed.
+   * own conditions are what the owner was looking at. `finish` records the revision if anything changed. It tells
+   * nobody: the caller announces the one change that all of it is, once its transaction has committed.
    */
   ownerWithin(at: number): {
     create(project: string, name: string): string;
     place(workstream: string, tasks: Array<{ project: string; id: string; createdAt: number; expectedTaskRevision: number }>): void;
-    finish(): () => void;
+    finish(): void;
   } {
     if (!this.db.isTransaction) throw new Error("ownerWithin is called inside the caller's write transaction.");
     const revision = this.one<{ revision: number }>("SELECT revision FROM workstream_revision")!.revision;
@@ -1148,9 +1148,6 @@ export class Workstreams {
       },
       finish: () => {
         if (changed) this.run("UPDATE workstream_revision SET revision = ?", next);
-        return () => {
-          if (changed) this.deps.onChange?.();
-        };
       },
     };
   }

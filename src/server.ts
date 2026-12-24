@@ -804,7 +804,7 @@ export function startServer({
               else if (body?.action === "describe-workstream")
                 result = teamPlans.describeWorkstream(body.workstream, { purpose: body.purpose, hideFromAgents: body.hideFromAgents });
               else return json(res, 400, { error: "Unsupported plan action." });
-              notify();
+              // The store tells open pages of a committed change itself, once (its onChange, src/compose.ts): no notify() here.
               return json(res, 200, { ok: true, result });
             } catch (error) {
               if (error instanceof ClaimError) return json(res, error.code === "invalid" ? 400 : 409, { error: error.message, code: error.code });
