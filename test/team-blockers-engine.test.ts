@@ -220,6 +220,40 @@ test("a blocker the leader leaves unanswered is the owner's to see once its turn
     ]);
   }));
 
+for (const [says, what, minutes] of [
+  [undefined, "once its client is idle", 1],
+  ["unknown", "once nothing is heard of it for half an hour", 32],
+] as const)
+  test(`a blocker whose leader leaves it unanswered in a turn with no recorded end is the owner's to see ${what}`, () =>
+    within(async (s) => {
+      const { run, claim } = await held(s, false);
+      s.unended.add(LEAD);
+      if (says) s.says.set(LEAD, says);
+      await blocked(s, claim);
+      await s.tick();
+      assert.deepEqual(sent(s, LEAD).at(-1), ["task-blocked"]);
+      const shown: unknown[] = [];
+      await s.begin(LEAD);
+      await s.read(LEAD);
+      shown.push(listed(s, run));
+      s.leaves(LEAD);
+      for (let i = 0; i < minutes * 3; i++) {
+        s.pass(20_000);
+        await s.timers();
+      }
+      shown.push(listed(s, run));
+      assert.deepEqual(shown, [[["one", null, null]], [["one", "worker-blocked", "unanswered"]]]);
+      assert.equal(s.db.prepare("SELECT ended FROM turn_records WHERE session = ? ORDER BY id DESC LIMIT 1").get(LEAD)!.ended, null);
+      // The end is read later: it is shown as it was, and nobody hears of it again.
+      const causes = s.causes();
+      await s.end(LEAD);
+      await s.play({});
+      assert.deepEqual([listed(s, run), s.causes()], [[["one", "worker-blocked", "unanswered"]], causes]);
+      // Its leader answers after all: then it isn't the owner's any more.
+      await s.say(LEAD, WORKER, "Go on without it.");
+      assert.deepEqual(listed(s, run), [["one", null, null]]);
+    }));
+
 test("a leader blocked on a task of its own is told nothing it said itself: that is the owner's at once, and so is a blocker in a run nobody leads", () =>
   within(async (s) => {
     const { run, ids } = await s.planned([task("one", { agent: LEAD }), task("two")]);

@@ -114,7 +114,7 @@ export class TeamOwed {
       const notBefore = turn ? turn.ended + TEAM_DEFAULTS.askAgainMs : o.notBefore;
       const raised = causes?.arise({ reason: o.reason, subject: o.subject, task: o.task }, o.reason === "plan-requested" ? null : o.session, run.id, {
         now: at,
-        ...(turn && { attempt: turnAct(o.session, turn.last) }),
+        ...(turn && { attempt: turnAct(o.session, turn.last, turn.last === told?.turn ? turn.ended : undefined) }),
         ...(notBefore !== null && { notBefore }),
       }) as { arisen?: boolean } | undefined;
       if (raised?.arisen === false) return false;
@@ -130,7 +130,7 @@ export class TeamOwed {
     if ((again ? told.state === "withdrawn" : o.since === null) && arise()) return;
     // Not now: it is neither raised nor given up on until it can be done.
     if (o.stop) return;
-    const turns = this.turnsSince(o.session, told, o.since, stall);
+    const turns = this.turnsSince(o.session, told, o.since, stall, at);
     if (!turns) return;
     if (told === null || told.turn === null || this.worked(run.id, o.session, turns.from)) arise(turns);
     else if (!stall) this.stop(run, o, turns.last, at);
@@ -140,19 +140,29 @@ export class TeamOwed {
    * The session's turns that ended since it was last told of an item, and since it stalled on it: null with none, or
    * while it is in a turn. `from`: where the first of them began, so everything it did in them came after. `ended`:
    * when the last of them did.
+   *
+   * A turn with no recorded end that the session is no longer at work in is over (TeamCauses.left). It is counted
+   * once, by its record: when its end is read later, or its process goes, nothing comes of it again. Only if it went
+   * on after the session was told once more, by its log's own word or by what is seen of it, does what came after that
+   * count, from then.
    */
   private turnsSince(
     session: string,
     told: ToldCause | null,
     since: number | null,
     stall: Stall | undefined,
+    now: number,
   ): { from: number; last: number; ended: number } | null {
+    const left = this.host.causes?.left?.(session, now) ?? null;
     const turns = this.row<{ start: number | null; last: number | null; ended: number | null; open: number }>(
-      `SELECT min(CASE WHEN ended_at IS NOT NULL THEN started_at END) AS start, max(CASE WHEN ended_at IS NOT NULL THEN id END) AS last, max(ended_at) AS ended, sum(ended_at IS NULL) AS open
-         FROM turn_records WHERE session = ? AND (ended_at IS NULL OR (ended_at >= ? AND id > ?))`,
+      `SELECT min(CASE WHEN ended IS NOT NULL THEN iif(id > ?3, started_at, ?2) END) AS start, max(CASE WHEN ended IS NOT NULL THEN id END) AS last, max(ended) AS ended, sum(ended IS NULL) AS open
+         FROM (SELECT id, started_at, iif(id = ?4, ?5, ended_at) AS ended, id = ?4 OR (closed_by = 'log' AND end_timed = 1) AS sure FROM turn_records WHERE session = ?1)
+        WHERE ended IS NULL OR (ended >= ?2 AND id > ?3) OR (ended > ?2 AND id = ?3 AND sure)`,
       session,
       Math.max(told?.at ?? since ?? 0, Number(stall?.at ?? 0)),
       Math.max(told?.turn ?? 0, Number(stall?.turn ?? 0)),
+      left?.turn ?? -1,
+      left?.at ?? 0,
     );
     if (!turns || turns.open || turns.start === null || turns.last === null) return null;
     return { from: Number(turns.start), last: Number(turns.last), ended: Number(turns.ended) };

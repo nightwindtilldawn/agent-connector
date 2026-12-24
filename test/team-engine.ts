@@ -328,10 +328,13 @@ export async function engine(opts: EngineOptions = {}) {
       else line(session, { phase: "end", ...more });
       if (running) await s.readLogs();
     },
+    /** Sessions whose log never says that a turn of theirs ended: their client is in no turn any more, and that is all. */
+    unended: new Set<string>(),
     async turn(session: string, does: Turn) {
       await s.begin(session);
       await does(session);
-      await s.end(session);
+      if (s.unended.has(session)) s.leaves(session);
+      else await s.end(session);
     },
     reopen: (session: string) => closed.delete(session),
     says,

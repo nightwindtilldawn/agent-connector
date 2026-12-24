@@ -266,6 +266,115 @@ for (const { role, session, steps: count, last } of ROLES) {
     }));
 }
 
+// ---- a turn whose end was never recorded ----
+
+const HALF_AN_HOUR = 30 * 60_000;
+/** Long enough for a turn of which nothing is heard to count as over, and for whatever comes of that. */
+async function longPlay(s: Setup, does: Record<string, Turn>) {
+  const ran: string[] = [];
+  for (let i = 0; i < 4; i++) {
+    ran.push(...(await s.play(does)));
+    s.pass(HALF_AN_HOUR);
+  }
+  return ran;
+}
+/** Everything that was raised for a session or listed because of it. */
+const raisedFor = (s: Setup, session: string) => [
+  s.db.prepare("SELECT reason, subject, state, raised FROM team_wake_causes WHERE recipient = ? OR recipient IS NULL ORDER BY seq").all(session),
+  s.db.prepare("SELECT session, reason, subject, turn, ended_at FROM team_stalls ORDER BY seq").all(),
+  s.teamWakes.list().length,
+];
+
+for (const { role, session, last } of ROLES)
+  for (const [says, what, how] of [
+    [undefined, "its client is idle", "ended"],
+    ["unknown", "nothing is heard of it", "gone"],
+  ] as const)
+    test(`${role}: reads, and its log never says that its turn ended, while ${what}: two turns, then listed, and ${how === "gone" ? "its process going" : "an end read later"} raises and lists nothing again`, () =>
+      within({}, async (s) => {
+        const { run, roles } = await upTo(s, session);
+        const others = Object.fromEntries(Object.entries(allOf(roles)).filter(([who]) => who !== session));
+        s.unended.add(session);
+        if (says) s.says.set(session, says);
+        const ran = await longPlay(s, others);
+        const mine = reasons(s, session).filter((r) => r.includes(last));
+        assert.equal(mine.length, 2, ran.join(" "));
+        if (session === LEAD) assert.equal(s.workClaims.planStalled(run)?.session, LEAD);
+        else {
+          assert.deepEqual(listed(s, run), [["one", "stalled", last]]);
+          assert.equal(s.causes("task-stalled").length, 1);
+        }
+        const record = () =>
+          ({ ...s.db.prepare("SELECT ended, closed_by AS by FROM turn_records WHERE session = ? ORDER BY id DESC LIMIT 1").get(session) }) as Record<
+            string,
+            string | null
+          >;
+        assert.deepEqual(record(), { ended: null, by: null }, "the turn is given no ending it hasn't got");
+        const before = raisedFor(s, session);
+        // Something is written beside its log with no turn: that is no other turn of it.
+        s.writesLog(session);
+        assert.deepEqual(await longPlay(s, others), []);
+        assert.deepEqual(raisedFor(s, session), before);
+        s.says.delete(session);
+        await s.end(session, how);
+        assert.deepEqual(await longPlay(s, others), []);
+        assert.deepEqual(record(), how === "gone" ? { ended: "interrupted", by: "evidence" } : { ended: "unknown", by: "log" });
+        assert.deepEqual(raisedFor(s, session), before);
+        assert.equal(s.teamRuns.run(run)!.state, "running");
+      }));
+
+for (const how of ["ended", "gone"] as const)
+  test(`the end of a turn that already counted as over, read before what it left is sent (${how === "gone" ? "its process went" : "its log says so"}), raises nothing a second time`, () =>
+    within({}, async (s) => {
+      const { ids } = await s.planned([task("one")]);
+      await s.quiet();
+      await s.begin(WORKER);
+      await s.accept(ids.one!);
+      s.leaves(WORKER);
+      for (let i = 0; i < 4 && !s.causes("work-open").length; i++) {
+        s.pass(12_000);
+        await s.timers();
+      }
+      assert.deepEqual(
+        s.causes("work-open").map((c) => c.state),
+        ["waiting"],
+      );
+      await s.end(WORKER, how);
+      s.reopen(WORKER);
+      const ran = await s.play({});
+      assert.equal(turnsOf(ran, WORKER), 1, "asked once for what it left, and then it is listed, as after any turn");
+      assert.equal(reasons(s, WORKER).filter((r) => r.includes("work-open")).length, 1);
+      assert.equal(s.db.prepare("SELECT count(*) AS n FROM team_stalls").get()!.n, 1);
+    }));
+
+for (const worked of [false, true])
+  test(`a turn that counted as over and went on: ${worked ? "it moved the work on since it was asked, so it is asked again" : "it did nothing since it was asked again, so its task is listed"}, by its own end`, () =>
+    within({}, async (s) => {
+      const { run, ids } = await s.planned([task("one")]);
+      await s.quiet();
+      s.says.set(WORKER, "unknown");
+      await s.begin(WORKER);
+      const claim = await s.accept(ids.one!);
+      s.leaves(WORKER);
+      // A long call within the turn, of which nothing is written: it is asked while that runs.
+      for (let i = 0; i < 40; i++) {
+        s.pass(60_000);
+        await s.timers();
+      }
+      assert.equal(s.waiting.filter((w) => w.to === WORKER).length, 1);
+      // The message reaches it within the same turn, which goes on and then ends.
+      s.waiting.length = 0;
+      await s.read(WORKER);
+      if (worked) await s.call(WORKER, "report_progress", { claim, note: "Half of it." });
+      await s.end(WORKER);
+      assert.equal(s.db.prepare("SELECT count(*) AS n FROM turn_records WHERE session = ?").get(WORKER)!.n, 1);
+      const sentTo = () => reasons(s, WORKER).filter((r) => r.includes("work-open")).length;
+      await s.timers();
+      s.pass(61_000);
+      await s.timers();
+      assert.deepEqual([sentTo(), listed(s, run)], worked ? [2, [["one", null, null]]] : [1, [["one", "stalled", "work-open"]]]);
+    }));
+
 test("a turn that never read its tasks is over when its record is: what it was woken for is raised again at once, not after half an hour", () =>
   within({}, async (s) => {
     await s.planned([task("one")]);

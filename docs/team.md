@@ -254,7 +254,7 @@ The owner can change these limits, and how long the leader's events gather, with
 | `AGENT_CONNECTOR_TEAM_FREE_MEMORY_MB` | 2048 MB | 0 to 1048576; 0 never waits for memory |
 | `AGENT_CONNECTOR_TEAM_DIGEST_SECONDS` | 60 seconds | 0 to 3600; 0 gathers nothing |
 
-The working-session limit is a brake on this computer's load, so it counts sessions at work, in any project. An open turn record isn't work by itself: where a log never says that its turn ended, the record stays open until the session's next turn, which may never come. A session with an open record counts like this (`TeamWakes.atWork`):
+The working-session limit is a brake on this computer's load, so it counts sessions at work, in any project. An open turn record isn't work by itself: where a log never says that its turn ended, the record stays open until the session's next turn, which may never come. A session with an open record counts like this (`TeamWakes.openTurns`):
 
 | What is known of it | Counts |
 |---|---|
@@ -263,7 +263,9 @@ The working-session limit is a brake on this computer's load, so it counts sessi
 | Its client is known to be there, and its log has the turn open for certain | Yes, however long its log is quiet |
 | Nothing either way | For 30 minutes after the last sign of life: the turn's beginning, something new in its log or in a file beside it, or its client's last word that it is in the turn. After a restart, until its client was asked. |
 
-The same rule says whether a recipient is `busy` by its turn record, and whether another session's turn holds the folder (`folder-busy`).
+The same rule says whether a recipient is `busy` by its turn record, and whether another session's turn holds the folder (`folder-busy`). It also says whether a session's turns are over, for unfinished work and for a blocker its leader left unanswered (`TeamWakes.left`, both below). The record is given no ending because of it, and nothing is completed because of it.
+
+Codex can't say that a thread is idle, only that it is open. So a thread that was reopened after Codex died in the middle of a turn counts as at work until its next turn or until it is closed. A wake-up that waits for that shows why.
 
 A session that was sent a wake-up counts too, until it begins a turn or the wake-up settles, for at most 30 minutes. So several wake-ups decided in one pass stay within the limit together.
 
@@ -387,6 +389,7 @@ A stall ends when the session works on the run again, and then the item is raise
 - **What is left out.** Nothing is raised or listed here for a task that isn't at its approved revision or is marked `disagreement` or `unassignable` (`ownersStep`, `src/team-work.ts`), or while the run or everything is paused. An item that can't be done at this moment is neither raised nor listed as stalled until it can be. The pass keeps no place of its own in time, so it decides the same way when that is over, or after a restart.
 - **A task the owner will complete is not left out.** With any other mark its worker still owes the work and its reviewer the verdict. After that it waits for the owner, and nobody is asked.
 - **Only recorded turns count.** For an agent whose log marks no turns, nothing is raised again.
+- **A turn with no recorded end** is over once its session is no longer at work in it ("Before a wake-up" above): when its client was found idle, or 30 minutes after the last sign of life. The housekeeping pass finds it. It counts once, by its record. When its end is read later, or its process goes, nothing is raised or listed again. Only if its log shows that it went on after the session was asked once more does what it did after that count, from then.
 
 ### States and holds
 
@@ -788,7 +791,7 @@ Whatever else keeps a run open is listed as well, with what settles it in `can`.
 | `task-edited` | The owner edited the task and hasn't approved it as it stands, also after it was done |
 | `task-cancelled`, `task-blocked`, `task-in_progress`, `task-moved` | The owner set the task aside or moved it out of the project |
 | `reviewer-cannot-review` | Its proposal waits for its named reviewer, which `review_task` would refuse. `listed.last` says why (next table) |
-| `worker-blocked` | Its worker waits for something and nobody but the owner will act on it ("A blocked worker" above). `listed.last` says why: `answered` (it is still blocked after its leader's answers), `unanswered` (its leader was told and ended its turn without one), `circular` (the task it waits for waits for it) or `no-leader` (the run has none, or the worker leads it). A message to the worker, a changed task or ending the claim settles it |
+| `worker-blocked` | Its worker waits for something and nobody but the owner will act on it ("A blocked worker" above). `listed.last` says why: `answered` (it is still blocked after its leader's answers), `unanswered` (its leader was told and ended its turn without one, or is no longer at work in a turn with no recorded end), `circular` (the task it waits for waits for it) or `no-leader` (the run has none, or the worker leads it). A message to the worker, a changed task or ending the claim settles it |
 | `waits-in-circle` | It isn't blocked itself, and depends on a task whose worker waits for it. A message to that worker settles it, or taking the dependency away (`edit-task`) |
 | `worker-cannot-report` | Its session holds it and can't propose its completion, which `report_progress` would refuse. `listed.last` says why: `note-cap` (the claim has every note it may) or `no-tool`. Ending the claim settles it |
 | `advisory-review` | Its reviewer's verdict doesn't count under the project's review trust. Not said of a verdict from before another reviewer was named |

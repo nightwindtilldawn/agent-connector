@@ -68,6 +68,11 @@ export interface TeamCauses {
    * leaves unfinished is raised again (src/team-owed.ts).
    */
   told?(about: { reason: WakeReason; record: string | null }, session: string, run: string): ToldCause | null;
+  /**
+   * A session's open turn that it is no longer at work in, by its record, and since when, or null (`TeamWakes.left`):
+   * whether a session's turns are over has this one answer. Without it an open turn is one it is in.
+   */
+  left?(session: string, now?: number): { turn: number; at: number } | null;
 }
 
 /** What a session was last told of one record. */
@@ -1852,7 +1857,8 @@ export class TeamWork {
 
   /**
    * Whether a blocker waits for the owner though it is the leader's to act on: the leader was told of it and has ended
-   * its turns since without an answer, or never answered the wake-up. One that names an open task of the run waits for
+   * its turns since without an answer, or never answered the wake-up. A turn with no recorded end that it is no longer
+   * at work in is over (TeamCauses.left). One that names an open task of the run waits for
    * that: it goes on by itself, or is itself what the owner is shown.
    */
   private unanswered(t: TeamTask, blocker: Blocker): "unanswered" | null {
@@ -1860,10 +1866,12 @@ export class TeamWork {
     if (!leader || (blocker.on !== null && teamTask(this.db, blocker.on)?.run === t.run && this.host.task(blocker.on)?.status === "open")) return null;
     const told = this.host.causes?.told?.({ reason: "task-blocked", record: blocker.subject }, leader.session, t.run);
     if (told?.state !== "told") return null;
-    const turns = this.db.prepare("SELECT max(ended_at) AS ended, sum(ended_at IS NULL) AS open FROM turn_records WHERE session = ?").get(leader.session) as {
-      ended: number | null;
-      open: number | null;
-    };
+    const left = this.host.causes?.left?.(leader.session) ?? null;
+    const turns = this.db
+      .prepare(
+        "SELECT max(CASE WHEN id = ?2 THEN ?3 ELSE ended_at END) AS ended, sum(ended_at IS NULL AND id IS NOT ?2) AS open FROM turn_records WHERE session = ?1",
+      )
+      .get(leader.session, left?.turn ?? null, left?.at ?? null) as { ended: number | null; open: number | null };
     const ignored = this.db
       .prepare(
         "SELECT 1 FROM team_wake_causes c JOIN team_wakes w ON w.id = c.wake AND w.state = 'unanswered' WHERE c.run = ? AND c.reason = 'task-blocked' AND c.subject = ? AND c.state = 'sent'",

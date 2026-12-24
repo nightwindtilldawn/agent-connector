@@ -463,6 +463,22 @@ for (const [says, what] of [
     }
   });
 
+test("a client's last word that it is in its turn counts for 30 minutes, also when it can't be asked after that", async () => {
+  const s = await engine();
+  try {
+    await unended(s);
+    s.start();
+    await passes(s, 95 * MINUTE);
+    for (const session of ELSEWHERE) s.says.set(session, "unknown");
+    await passes(s, 29 * MINUTE);
+    assert.deepEqual(await first(s), HELD);
+    await passes(s, 2 * MINUTE);
+    assert.deepEqual(await first(s), SENT);
+  } finally {
+    await s.close();
+  }
+});
+
 test("a client that is only there is no sign of work where the log may have ended the turn", async () => {
   const s = await engine();
   try {

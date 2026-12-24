@@ -66,7 +66,7 @@ export const wakeText = (id: string) => WAKE_TEXT.replace("{id}", id);
 export const UNANSWERED_MS = 30 * 60_000;
 /** Another session's turn in the recipient's folder holds a wake-up no longer than this, from when nothing else did. */
 export const FOLDER_BUSY_MS = 30 * 60_000;
-/** An open turn of which nothing is seen or heard for this long isn't work any more (TeamWakes.atWork). */
+/** An open turn of which nothing is seen or heard for this long isn't work any more (TeamWakes.openTurns). */
 export const SIGN_OF_LIFE_MS = 30 * 60_000;
 /** After a definite refusal, the same causes aren't tried again before this, doubling each time up to the limit. */
 export const REFUSED_RETRY_MS = 60_000;
@@ -114,7 +114,7 @@ export interface TeamWakesDeps {
   send: EngineSender;
   /** The project's settings as they stand now (src/working-claims.ts): nothing goes where Team or agents are off. */
   settings: (project: string) => { mode: AgentWriteMode; team: TeamMode };
-  /** Sessions at work now. Without it, or with null, by the turn records and what clients say of them (atWork). */
+  /** Sessions at work now. Without it, or with null, by the turn records and what clients say of them (openTurns). */
   workingSessions?: () => number | null;
   /** Free memory now, in megabytes. Default: the operating system's own reading (src/team-runs.ts). */
   freeMemoryMb?: () => number;
@@ -218,8 +218,11 @@ const CHANGED = stopped("a part of what it was for no longer stands, or can't be
 const WITHDRAWN = "The team wake-up was withdrawn before it was handed over: what it was for no longer stands.";
 const isReason = (v: unknown): v is WakeReason => (WAKE_REASONS as readonly unknown[]).includes(v);
 const causeOf = (r: CauseRow): WakeCause => ({ reason: r.reason, subject: r.subject, task: r.task, at: Number(r.at) });
-/** The name of a session's own turn, as what it did that raises a cause: `turn` is the turn record's id. */
-export const turnAct = (session: string, turn: number | "") => `turn:${session}:${turn}`;
+/**
+ * The name of a session's own turn, as what it did that raises a cause: `turn` is the turn record's id. `again`: that
+ * turn raised it before, when it counted as over, and went on after the session was told. This is when it was over then.
+ */
+export const turnAct = (session: string, turn: number | "", again?: number) => `turn:${session}:${turn}${again === undefined ? "" : `+${again}`}`;
 const text = (v: unknown, max: number) => typeof v === "string" && v.length >= 1 && v.length <= max;
 
 /** "<agent>:<session id>", split at the first colon. */
@@ -240,8 +243,8 @@ export class TeamWakes {
    * recorded: an engine that stops can't tell the next one whether the message had left before the read.
    */
   private readonly inFlight = new Map<string, { read: number | null }>();
-  /** What each session's client last said of its open turn (heard), and when. */
-  private readonly said = new Map<string, { turnAt: number; found: TurnEvidence; at: number }>();
+  /** When each session's client last said that it is in its open turn, or that it is there (heard). Null: not yet. */
+  private readonly said = new Map<string, { turnAt: number; busy: number | null; running: number | null }>();
   /** When this engine run began to listen: until a client was asked about a turn, that is when it was last heard of. */
   private readonly began: number;
   /** Recipients a pass is deciding for now: a slow handoff to one session never holds up another's wake-up. */
@@ -397,7 +400,7 @@ export class TeamWakes {
       this.db.prepare("SELECT attempt FROM team_wake_attempts WHERE cause = ? AND substr(attempt, 1, length(?)) = ?").all(row.seq, act, act) as Array<{
         attempt: string;
       }>
-    ).map((a) => Number(a.attempt.slice(act.length)));
+    ).map((a) => Number.parseInt(a.attempt.slice(act.length), 10));
     const out = row.state === "sent" && row.wake !== null && !!this.db.prepare(`SELECT 1 FROM team_wakes WHERE id = ? AND ${OUTSTANDING}`).get(row.wake);
     return {
       subject: row.subject,
@@ -788,35 +791,64 @@ export class TeamWakes {
 
   /** What a session's client says of its open turn, each time the turn records ask it (src/compose.ts, watchTurns). */
   heard(session: string, turnAt: number, found: TurnEvidence): void {
-    this.said.set(session, { turnAt, found, at: this.clock() });
+    const before = this.said.get(session);
+    const word = before?.turnAt === turnAt ? before : { turnAt, busy: null, running: null };
+    if (found === "busy" || found === "running") word[found] = this.clock();
+    this.said.set(session, word);
   }
 
   /**
-   * The sessions at work now, with the folder each one's turn began in. An open turn record alone isn't work: where a
-   * log never says that its turn ended, the record stays open until the session's next turn, which may never come. So
-   * a turn whose client was found idle (`idle_at`, src/turn-records.ts) isn't counted, whatever its log gains. Any
-   * other counts for SIGN_OF_LIFE_MS after the last sign of life: its beginning, something new in its log or in a file
-   * beside it, or its client's own word that it is in the turn. A client asked every 20 seconds gives that word however
-   * long the turn is quiet. One that is known to be there, and no more, gives it only where its log has the turn open
-   * for certain. So nothing here counts for good on a record that nobody will close.
+   * Every open turn record, or `only` one session's, with the folder its turn began in, and since when its session is no longer at work in it:
+   * `over` is null while it is. An open record alone isn't work: where a log never says that its turn ended, the record
+   * stays open until the session's next turn, which may never come. So a turn whose client was found idle (`idle_at`,
+   * src/turn-records.ts) is over, whatever its log gains. Any other is work for SIGN_OF_LIFE_MS after the last sign of
+   * life: its beginning, something new in its log or in a file beside it, or its client's own word that it is in the
+   * turn. A client asked every 20 seconds gives that word however long the turn is quiet. One that is known to be
+   * there, and no more, gives it only where its log has the turn open for certain. So nothing here waits for good on a
+   * record that nobody will close. The record itself is given no ending: that is for src/turn-records.ts to say.
    */
-  private atWork(now: number): Array<{ session: string; folder: string | null }> {
+  private openTurns(now: number, only: string | null = null): Array<{ id: number; session: string; folder: string | null; over: number | null }> {
     const open = this.db
       .prepare(
-        `SELECT t.session, t.folder, t.started_at, t.end_unsure, s.updated_at,
+        `SELECT t.id, t.session, t.folder, t.started_at, t.end_unsure, t.idle_at, s.updated_at,
                 (SELECT max(f.mtime) FROM session_files o JOIN files f ON f.path = o.path WHERE o.session = t.session) AS written
            FROM turn_records t LEFT JOIN sessions s ON s.key = t.session
-          WHERE t.ended IS NULL AND t.idle_at IS NULL ORDER BY t.started_at, t.id`,
+          WHERE t.ended IS NULL AND (?1 IS NULL OR t.session = ?1) ORDER BY t.started_at, t.id`,
       )
-      .all() as Array<{ session: string; folder: string | null; started_at: number; end_unsure: number; updated_at: number | null; written: number | null }>;
-    return open.filter((t) => {
-      const said = this.said.get(t.session);
-      const asked = said?.turnAt === t.started_at;
-      const working = asked && (said.found === "busy" || (said.found === "running" && t.end_unsure === 0));
-      const signs = [t.started_at, t.updated_at, t.written, asked ? null : this.began, working ? said.at : null];
+      .all(only) as Array<{
+      id: number;
+      session: string;
+      folder: string | null;
+      started_at: number;
+      end_unsure: number;
+      idle_at: number | null;
+      updated_at: number | null;
+      written: number | null;
+    }>;
+    return open.map(({ id, session, folder, ...t }) => {
+      const word = this.said.get(session);
+      const said = word?.turnAt === t.started_at ? word : null;
+      const signs = [t.started_at, t.updated_at, t.written, said?.busy, t.end_unsure === 0 ? said?.running : null].filter((at) => typeof at === "number");
       // (A time that lies ahead, as after the clock was set back, is no sign for good either.)
-      return signs.some((at) => at !== null && Math.abs(now - at) < SIGN_OF_LIFE_MS);
+      const lives = [...signs, ...(said ? [] : [this.began])].some((at) => Math.abs(now - at) < SIGN_OF_LIFE_MS);
+      const last = Math.max(0, ...signs.filter((at) => at <= now));
+      const over = t.idle_at !== null ? Math.max(t.idle_at, last) : lives ? null : last ? last + SIGN_OF_LIFE_MS : now;
+      return { id, session, folder, over };
     });
+  }
+
+  /** The sessions at work now, by their open turns. */
+  private atWork(now: number): Array<{ session: string; folder: string | null }> {
+    return this.openTurns(now).filter((t) => t.over === null);
+  }
+
+  /**
+   * A session's open turn that it is no longer at work in, and since when, or null. For what asks whether a session's
+   * turns are over (src/team-owed.ts, src/team-work.ts): it asks here, so there is one answer.
+   */
+  left(session: string, now = this.clock()): { turn: number; at: number } | null {
+    const turn = this.openTurns(now, session)[0];
+    return turn && turn.over !== null ? { turn: turn.id, at: turn.over } : null;
   }
 
   /** Whether the session is in a turn, by its last turn record: open, and at work. */
