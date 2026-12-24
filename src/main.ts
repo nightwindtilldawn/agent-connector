@@ -325,9 +325,10 @@ const grokProfiles =
       )
     : undefined;
 const launchers = grokProfiles ? [grokProfiles.isolated, grokProfiles.local] : [];
+const nativeReleases = grokProfiles ? [grokProfiles.releases] : [];
 const server = startServer({
   launchers,
-  nativeReleases: grokProfiles?.releases,
+  nativeReleases,
   boundServer: endpoint,
   externalShutdown: true,
   startClaudeReads: deployment ? () => (reads = createWorkbenchClaudeReads({ db, dataDir: config.dataDir, tools, access, deployment })) : undefined,
@@ -363,7 +364,7 @@ installEngineShutdown(server, () =>
     () => stopDiagnostics?.(),
     () => reads?.shutdown(),
     async () => {
-      await Promise.all([...launchers.map((launcher) => launcher.shutdown()), grokProfiles?.releases.active()?.shutdown()]);
+      await Promise.all([...launchers.map((launcher) => launcher.shutdown()), ...nativeReleases.map((releases) => releases.active()?.shutdown())]);
     },
   ),
 );

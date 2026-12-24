@@ -263,7 +263,7 @@ const server = startServer({
   requests: new Requests(),
   webDir: resolve(args.web),
   launchers: [launcher, offline, ownerPreview, durationPreview],
-  nativeReleases,
+  nativeReleases: [nativeReleases],
   // Two synthetic integrations, so Project Trusted has providers to show. Nothing connects as either.
   sessionMemory: new SessionMemory(db, () => engine.emit("change"), () => [
     { agent: "codex", name: "Codex", profile: "codex-preview", recipient: "Synthetic Codex thread and local client" },

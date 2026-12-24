@@ -158,7 +158,8 @@ export interface ServerOptions {
   sessionMemory?: SessionMemory;
   /** The sessions the owner can open from Settings, by integration (src/session-launcher.ts). */
   launchers?: SessionLauncher[];
-  nativeReleases?: import("./native-releases.ts").NativeReleases;
+  /** One reviewed release list for each installed native client. */
+  nativeReleases?: readonly import("./native-releases.ts").NativeReleases[];
   /** The persistent read store takes ownership of its grants only after this engine binds its port. */
   startClaudeReads?: () => { billingBlocked?: boolean; claudeReadPilot: ClaudeReadPilot; memoryIntegration: NonNullable<AgentApiDeps["memoryIntegration"]> };
   db: Db;
@@ -205,7 +206,7 @@ export function startServer({
   sessionMemory,
   startClaudeReads,
   launchers = [],
-  nativeReleases,
+  nativeReleases = [],
   db,
   engine,
   requests,
@@ -272,9 +273,9 @@ export function startServer({
   let live: Map<string, ClaudeProcess> = claudeProcesses();
   const streams = new Set<ServerResponse>();
   const availableLaunchers = () => {
-    const active = nativeReleases?.active();
-    return active ? [...launchers, active] : launchers;
+    return [...launchers, ...nativeReleases.flatMap((r) => r.active() ?? [])];
   };
+  const releaseOf = (launcher: SessionLauncher) => nativeReleases.find((r) => r.active() === launcher);
   const notify = () => {
     for (const res of streams) res.write(`event: change\ndata: ${Date.now()}\n\n`);
   };
@@ -451,15 +452,21 @@ export function startServer({
           }
           if (method === "GET" && path === "/api/v1/workbench/launchers") {
             const views = launchers.filter((l) => desktopOwner || !l.profile).map((l) => l.view(desktopOwner));
-            const installed = desktopOwner && nativeReleases?.active();
-            if (installed) views.push({ ...installed.view(true), native: nativeReleases!.status() });
-            return json(res, 200, { launchers: views, ...(desktopOwner && nativeReleases && { releases: nativeReleases.view() }) });
+            for (const releases of desktopOwner ? nativeReleases : []) {
+              const installed = releases.active();
+              if (installed) views.push({ ...installed.view(true), native: releases.status() });
+            }
+            return json(res, 200, { launchers: views, ...(desktopOwner && nativeReleases.length > 0 && { releases: nativeReleases.map((r) => r.view()) }) });
           }
           if (method === "POST" && path === "/api/v1/workbench/launchers/release") {
             if (!desktopOwner) return json(res, 403, { error: "Select a native release in the desktop app." });
-            if (!nativeReleases) return json(res, 404, { error: "Native releases unavailable." });
+            if (!nativeReleases.length) return json(res, 404, { error: "Native releases unavailable." });
             try {
-              await nativeReleases.change(await readBody(req));
+              const input = await readBody(req);
+              // A revision is random and belongs to one list. An unknown one is stale.
+              const releases = nativeReleases.find((r) => r.view().revision === input?.revision);
+              if (!releases) throw Error();
+              await releases.change(input);
               return json(res, 200, { ok: true });
             } catch {
               return json(res, 409, { error: "Could not update the release. Refresh and check qualification or retry removal." });
@@ -472,7 +479,8 @@ export function startServer({
             const { id, decision } = (await readBody(req)) ?? {};
             const launcher = availableLaunchers().find((l) => l.info.id === id);
             if (!launcher?.profile) return json(res, 404, { error: "Unknown execution profile." });
-            if (launcher === nativeReleases?.active() && !(isObject(decision) && decision.accept === false) && !nativeReleases.status()?.current)
+            const releases = releaseOf(launcher);
+            if (releases && !(isObject(decision) && decision.accept === false) && !releases.status()?.current)
               return json(res, 409, { error: "The selected release is no longer qualified." });
             try {
               await launcher.decide(decision);
@@ -966,10 +974,11 @@ export function startServer({
           const { id, action, workspace, token, revision, confirmHostedStart } = (await readBody(req)) ?? {};
           const launcher = availableLaunchers().find((l) => l.info.id === id);
           if (!launcher) return json(res, 404, { error: "This engine can't open that kind of session." });
-          if (launcher === nativeReleases?.active()) {
+          const releases = releaseOf(launcher);
+          if (releases) {
             if (!desktopOwner) return json(res, 403, { error: "Desktop owner required." });
             if (action !== "close") {
-              const state = nativeReleases.status();
+              const state = releases.status();
               if (action !== "open" || confirmHostedStart !== true || !state?.current || !state.billingReady || workspace !== state.workspace)
                 return json(res, 409, { error: "Review the selected release, billing and workspace and confirm hosted startup." });
             }
