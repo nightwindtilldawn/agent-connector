@@ -302,8 +302,8 @@ Then the worker is asked again, for that answer. A message starts a turn of its 
 |---|---|
 | The worker reports it | The blocker is open, and any other of that task is over |
 | A wake-up for it arrives at the leader, or the leader's `list_tasks` answer shows it | The leader was told of it. A wake-up on its way, one whose message definitely failed, or a read that shows another blocker, tells nobody |
-| Somebody acts, as above | It is answered. A leader's message is recorded in the statement that records the message, so replacing the leader later changes nothing. What is sent for the owner is recorded where every route hands over to a session (`Integrations.handedOver`) |
-| A message, a reply or a wake-up turns out never to have arrived | That one row has failed. A blocker is answered while any other answer to it stands |
+| Somebody acts, as above | It is answered. A leader's message is recorded in the statement that records the message, so replacing the leader later changes nothing. What is sent for the owner is recorded where every route hands over to a session (`Integrations.handedOver`): a plain read first, and one row if the session reported a run's task blocked last. With Team off nothing is written |
+| A message, a reply or a wake-up turns out never to have arrived | That one answer or telling no longer counts, whatever became of it before that was learned. A blocker is answered while any other answer to it stands |
 | The worker reports `in_progress`, proposes the completion, or its claim ends | It is over |
 
 **The leader is told of a blocker once.** The same blocker reported again is no news. If the leader was woken for one and then read another, reported meanwhile, it hears of the first once more. A blocker becomes the owner's to settle instead when:
@@ -313,7 +313,7 @@ Then the worker is asked again, for that answer. A message starts a turn of its 
 
 From then on every blocker of the task at that revision is the owner's, whoever leads the run and whoever holds the task, and the leader's messages no longer count as an answer. Only the owner's answer or another approved revision ends that. So blocked reports, and answers that change nothing, use a small fixed number of turns, whatever words they are in.
 
-**Tasks that wait for each other are the owner's at once.** A task waits for each dependency that isn't done, and for the task its worker named, unless what that worker proposed is under review. When that leads back to the task itself, none of them can go on, so the leader isn't told: each task in the circle is listed for the owner. Once the circle is broken, what is still blocked is the leader's again.
+**Tasks that wait for each other are the owner's at once.** A task waits for each dependency that isn't done, and for the task its worker named, unless what that worker proposed is under review: pending, and no verdict that counts now is against it. When that leads back to the task itself, none of them can go on, so the leader isn't told: each task in the circle is listed for the owner. Until the circle is broken, a message of the leader's is no answer to such a blocker. Once the circle is broken, what is still blocked is the leader's again.
 
 So an open blocker is always on its way to the leader, waiting for the leader's answer, or on the owner's list. The owner's list shows it as `worker-blocked`, also when the leader was told and ended its turn without an answer, unless it waits for another open task of the run. A test makes generated histories of all this and checks it after every step (`test/team-blockers-engine.test.ts`).
 

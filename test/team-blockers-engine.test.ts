@@ -3,6 +3,7 @@
 // somebody acted, its leader is told of a blocker once, and what an answer didn't settle is the owner's. Then
 // generated runs, in which blocked reports and answers that change nothing use a small number of turns.
 import assert from "node:assert/strict";
+import { mkdirSync, renameSync } from "node:fs";
 import { mock, test } from "node:test";
 import { WorkspaceSnapshots } from "../src/workspace-snapshots.ts";
 import { engine, LEAD, OTHER, REVIEWER, REVIEWER2, type Setup, task, TEAM_LEADER, type Turn, WORKER, WORKER2 } from "./team-engine.ts";
@@ -625,6 +626,112 @@ test("a task whose proposal is under review is on its way, whatever its worker s
     ]);
   }));
 
+test("a verdict of a reviewer the owner replaced no longer counts: the task is on its way through the new review", () =>
+  within(async (s) => {
+    const { run, ids, claim } = await held(s, false, [task("one"), task("two", { agent: WORKER2 })]);
+    const other = await s.accept(ids.two!, WORKER2);
+    await s.askForChanges(await s.take(await s.complete(ids.two!, other, WORKER2)));
+    await blocked(s, other, B, { blockedOn: ids.one! }, WORKER2);
+    await blocked(s, claim, A, { blockedOn: ids.two! });
+    const circle = [
+      ["one", "worker-blocked", "circular"],
+      ["two", "worker-blocked", "circular"],
+    ];
+    assert.deepEqual(listed(s, run), circle);
+    s.teamRuns.setReviewer(ids.two!, REVIEWER2);
+    assert.deepEqual(listed(s, run), [
+      ["one", null, null],
+      ["two", null, null],
+    ]);
+    s.workClaims.sweep();
+    assert.deepEqual(
+      told(s).map((c) => c[1]),
+      ["waiting", "waiting"],
+      "and the leader is told of both",
+    );
+  }));
+
+test("a message of the leader's answers nothing that is the owner's because the tasks wait for each other", () =>
+  within(async (s) => {
+    const { run, ids, claim } = await held(s, false, [task("one"), task("two", { agent: WORKER2, dependencies: ["one"] })]);
+    await blocked(s, claim, A, { blockedOn: ids.two! });
+    const circle = [
+      ["one", "worker-blocked", "circular"],
+      ["two", "waits-in-circle", null],
+    ];
+    assert.deepEqual(listed(s, run), circle);
+    const from = s.dispatched.length;
+    await s.say(LEAD, WORKER);
+    await s.tick();
+    const after = s.dispatched.slice(from).filter((d) => d.to === WORKER).length;
+    assert.deepEqual([listed(s, run), asked(s, run), after], [circle, [], 1], "its message, and no wake-up after it");
+    await s.say("owner", WORKER);
+    assert.deepEqual(asked(s, run), ["work-open"]);
+  }));
+
+test("a wake-up that failed after nobody had answered it for long told the leader nothing either", () =>
+  within(async (s) => {
+    const { run, claim } = await held(s, false);
+    for (const [i, words] of [A, B].entries()) {
+      await blocked(s, claim, words);
+      await s.tick();
+      const wake = () => s.teamWakes.list().find((w) => w.recipient === LEAD && w.causes.some((c) => c.reason === "task-blocked"))!;
+      const { messageId } = wake();
+      mock.timers.tick(31 * 60_000);
+      await s.teamWakes.tick();
+      assert.equal(wake().state, "unanswered");
+      s.messenger.journal.setState(messageId!, "failed");
+      assert.equal(told(s)[i]![1], "sent", "and no pass has looked at it since");
+    }
+    await blocked(s, claim, C);
+    assert.deepEqual([listed(s, run), told(s).at(-1)![1]], [[["one", null, null]], "waiting"]);
+  }));
+
+test("with Team off, or for a session that isn't blocked, a reply of the owner's writes nothing more than it did without Team", async () => {
+  const s = await engine({ scope: "Payroll" });
+  try {
+    const rows = () => {
+      const tables = s.db.prepare("SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name").all() as Array<{
+        name: string;
+      }>;
+      return new Map(tables.map(({ name }) => [name, JSON.stringify(s.db.prepare(`SELECT * FROM "${name}"`).all())]));
+    };
+    const writes = () => Number((s.db.prepare("SELECT total_changes() AS n").get() as { n: number }).n);
+    /** The tables a reply changed, and how many rows it wrote. */
+    const reply = async () => {
+      const [before, from] = [rows(), writes()];
+      await s.say("owner", WORKER);
+      const after = rows();
+      return [[...after.keys()].filter((name) => after.get(name) !== before.get(name)), writes() - from];
+    };
+    const { handedOver } = s.integrations;
+    assert.ok(handedOver);
+    for (const team of ["ask", "off"] as const) {
+      s.workClaims.setSettings(s.project, { team });
+      s.integrations.handedOver = undefined;
+      const without = await reply();
+      s.integrations.handedOver = handedOver;
+      assert.deepEqual(await reply(), without, `Team ${team}`);
+    }
+    // Another folder took the project's place, which any claims transaction would answer by ending the scoped role.
+    renameSync(s.folder, `${s.folder}-before`);
+    mkdirSync(s.folder);
+    s.integrations.handedOver = undefined;
+    const without = await reply();
+    s.integrations.handedOver = handedOver;
+    assert.deepEqual(await reply(), without);
+    assert.deepEqual(
+      s.db
+        .prepare("SELECT state FROM work_designations WHERE id = ?")
+        .all(s.leader)
+        .map((d) => ({ ...d })),
+      [{ state: "live" }],
+    );
+  } finally {
+    await s.close();
+  }
+});
+
 test("what is recorded of a blocker keeps to its task and its words, and nothing takes it away", () =>
   within(async (s) => {
     const { run, ids, claim } = await held(s, false);
@@ -824,12 +931,9 @@ test("in generated histories every open blocker is on its way to the leader, wai
         if (id === null) return;
         const w = current.get(key);
         fates.push(id);
-        if (owner) {
-          // It counts for the task as well, at each revision.
-          for (const [name, e] of entries)
-            if (name.startsWith(`${key}@`))
-              e.facts.push({ what: "answer", id, stands: true, owner, ...(w?.entry === e ? { key: w.key, report: w.report } : {}) });
-        } else if (w && !isOwners(w.entry)) w.entry.facts.push({ what: "answer", id, stands: true, owner, key: w.key, report: w.report });
+        // The owner's counts for whatever its worker reported last, a leader's only for what isn't the owner's.
+        if (w && (owner || (!isOwners(w.entry) && !circular(key, w))))
+          w.entry.facts.push({ what: "answer", id, stands: true, owner, key: w.key, report: w.report });
       };
 
       for (let step = 0; step < 24 && s.teamRuns.run(run)!.state !== "ended"; step++) {
@@ -881,7 +985,13 @@ test("in generated histories every open blocker is on its way to the leader, wai
           "a wake-up failed": async () => {
             const wake = s.teamWakes
               .list()
-              .find((w) => w.recipient === leader && w.state === "sent" && s.messenger.journal.get(w.messageId!)?.state === "queued");
+              .find(
+                (w) =>
+                  w.recipient === leader &&
+                  ["sent", "answered", "unanswered"].includes(w.state) &&
+                  w.messageId &&
+                  s.messenger.journal.get(w.messageId!)?.state === "queued",
+              );
             if (!wake) return;
             s.messenger.journal.setState(wake.messageId!, "failed");
             fails(wake.id);
