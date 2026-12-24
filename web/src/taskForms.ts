@@ -14,6 +14,7 @@
 import {
   type Board,
   type BoardTask,
+  type ProposalView,
   TASK_SCHEMA,
   TASK_STATUSES,
   type TaskEvidence,
@@ -293,7 +294,8 @@ export interface TaskFormsState {
 }
 export interface TaskFormsApi {
   add(file: unknown): Promise<{ added: string[] }>;
-  update(task: TaskInput, expectedRevision: number): Promise<{ task: { id: string; revision: number } }>;
+  /** `shown`: what the board showed of the proposal that waits (ProposalView.shown), when the task is set to Done over it. */
+  update(task: TaskInput, expectedRevision: number, shown?: string): Promise<{ task: { id: string; revision: number } }>;
   board(): Promise<Pick<Board, "tasks">>;
   /** The shared grouping as the page shows it now, or null before it was read. */
   grouping(): Grouping | null;
@@ -353,6 +355,12 @@ export function unfinished({ kind, base, draft, step, unsure }: TaskForm): boole
   if (step !== "open" || unsure) return true;
   if (kind === "new") return !same({ ...draft, project: "" }, emptyDraft(""));
   return kind === "edit" && !!base && changedFields(base.input, inputFrom(draft, base.input)).length > 0;
+}
+
+/** A run's proposal that waits for the owner and that saving `next` as Done would settle: the form shows what they'd confirm. */
+export function settles(tasks: BoardTask[], next: TaskInput): ProposalView | null {
+  const proposal = next.status === "done" ? tasks.find((t) => t.id === next.id)?.proposal : null;
+  return proposal?.shown ? proposal : null;
 }
 
 /** The one task form of the page. It outlasts its dialog, the board failing to load, and a visit to another view. */
@@ -475,7 +483,7 @@ export class TaskForms {
     let revision = 1;
     try {
       if (form.base) {
-        const answer = await this.api.update(task, form.base.revision);
+        const answer = await this.api.update(task, form.base.revision, settles(tasks, task)?.shown);
         if (answer?.task?.id !== task.id) throw new Error("The engine's answer was cut short.");
         revision = answer.task.revision;
       } else {

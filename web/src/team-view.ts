@@ -1045,8 +1045,8 @@ function foundLine(f: TeamFinding, name: (session: string) => string, others = f
   return { line: others ? `${said} It had this task before, or was offered it.` : said, files: allOf(files, f.more) };
 }
 
-/** What the board says beside the confirmation of a task whose run has ended with a mark the owner never settled: why, and each thing found. */
-export function foundByRun({ needsOwner, found }: NonNullable<ProposalView["runFound"]>): { why: string; found: FoundLine[] } {
+/** What the board says beside the confirmation of a run's task with a mark the owner never settled: why, and each thing found. */
+export function foundByRun({ ended, needsOwner, found, late }: NonNullable<ProposalView["runFound"]>): { why: string; found: FoundLine[] } {
   const words: typeof KEEPS = {
     ...KEEPS,
     disagreement: "two reviews in a row asked for changes",
@@ -1054,8 +1054,8 @@ export function foundByRun({ needsOwner, found }: NonNullable<ProposalView["runF
   };
   const why = needsOwner.flatMap((r) => words[r] ?? []);
   return {
-    why: `Its run has ended. Before that it left this to you${why.length ? `, because ${list(why)}` : ""}. Look at that before you confirm it.`,
-    found: found.map((f) => foundLine(f, (session) => session)),
+    why: `${ended ? "Its run has ended. Before that it" : "Its run"} left this to you${why.length ? `, because ${list(why)}` : ""}. Look at that before you confirm it.`,
+    found: [...found.map((f) => foundLine(f, (session) => session)), ...(late ?? []).map((l) => lateLine(l, (session) => session))],
   };
 }
 
@@ -1070,20 +1070,21 @@ export function foundOn(data: TeamPageData, task: TeamTask): FoundLine[] {
     const others = f.why !== "changes-twice" && f.session !== null && f.session !== work?.proposal?.by && f.session !== work?.claim?.session;
     return foundLine(f, (session) => sessionName(data, session), others);
   });
-  if (work?.needsOwner.includes("late-change"))
-    for (const l of work.late ?? []) {
-      const files = l.files && distinct(l.files);
-      out.push({ line: lateSaid(data, { ...l, files }), files: allOf(files ?? []) });
-    }
+  if (work?.needsOwner.includes("late-change")) for (const l of work.late ?? []) out.push(lateLine(l, (session) => sessionName(data, session)));
   // The offer of a task and the claim that followed can each hold the same thing.
   return [...new Map(out.map((f) => [JSON.stringify(f), f])).values()];
 }
 /** The sentences alone. */
 export const foundLines = (data: TeamPageData, task: TeamTask): string[] => foundOn(data, task).map((f) => f.line);
 
+type LateChange = NonNullable<TeamTaskView["late"]>[number];
+function lateLine(l: LateChange, name: (session: string) => string): FoundLine {
+  const files = l.files && distinct(l.files);
+  return { line: lateSaid({ ...l, files }, name), files: allOf(files ?? []) };
+}
 /** What a turn recorded after its task's completion changed, as far as that is known by now. */
-function lateSaid(data: TeamPageData, l: NonNullable<TeamTaskView["late"]>[number]): string {
-  const turn = `${sessionName(data, l.session)}'s turn from ${moment(l.startedAt)}`;
+function lateSaid(l: LateChange, name: (session: string) => string): string {
+  const turn = `${name(l.session)}'s turn from ${moment(l.startedAt)}`;
   if (l.files === null) return `${turn} changed files that weren't measured.`;
   // Both by number, or neither.
   const many = l.files.length > FILES_NAMED;

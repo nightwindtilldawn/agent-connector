@@ -21,7 +21,7 @@ import { watchQuery } from "./watchQuery.ts";
 import { guidelineDrafts, useGuidelinesList } from "./BoardGuidelines.tsx";
 import { canOffer } from "./BoardOffers.tsx";
 import { SEPARATION } from "./BoardReviews.tsx";
-import { confirmationNeed, ON_TEAM_PAGE } from "./confirmation.ts";
+import { confirmationNeed, notApplied, ON_TEAM_PAGE } from "./confirmation.ts";
 import { TaskCard, TaskEvidenceList } from "./TaskCard.tsx";
 import { GroupingPreview, SUGGEST } from "./GroupingPreview.tsx";
 import { ProjectSettings } from "./ProjectSettings.tsx";
@@ -445,8 +445,8 @@ export function Workspace({
     notify("");
     try {
       const done = (await run()) as { result?: { state?: string; reason?: string } };
-      const result = done?.result;
-      if (result?.reason) notify("Not applied (" + result.state + ") · " + result.reason.replaceAll("-", " "));
+      const refusal = notApplied(done?.result ?? {});
+      if (refusal) notify(refusal);
       else {
         notify("Changes saved.");
         popup("");

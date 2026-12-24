@@ -1213,15 +1213,21 @@ export interface ProposalView {
   /** With `changes-unread`: whose turn is waited for, and whether it `ended` and what it changed is being measured. */
   openTurn?: { session: string; ended: boolean };
   /**
-   * What the task's run had marked it for and found about it, where that run has ended and the owner never settled it.
-   * It keeps nobody from confirming the proposal: it is shown beside that.
+   * What the task's run marked it for and found about it, where the owner never settled it and the Team page isn't the
+   * place for it (`onTeamPage`). It keeps nobody from confirming the proposal: it is shown beside that.
    */
-  runFound?: { needsOwner: NeedsOwnerReason[]; found: TeamFinding[] };
+  runFound?: { ended: boolean; needsOwner: NeedsOwnerReason[]; found: TeamFinding[]; late?: NonNullable<TeamTaskView["late"]> };
   /**
    * Set where the task's run found something about it that the owner has to see to confirm it, which this view doesn't
    * have: it is confirmed on the Team page, which shows it.
    */
   onTeamPage?: true;
+  /**
+   * For a run's task only, also once its run has ended or Team is off: names what this view shows of it, which are the
+   * proposal, its verdicts, and `runFound` or `onTeamPage`. The owner's confirmation sends it back, and so does their
+   * own edit that sets the task done: with anything of that changed since, or without it, neither is applied.
+   */
+  shown?: string;
 }
 
 // Designations (src/working-roles.ts, docs/working-state-teams.md §2): the owner's grant, to one session in one

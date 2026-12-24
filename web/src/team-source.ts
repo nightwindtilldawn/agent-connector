@@ -7,7 +7,7 @@
 //   only then), reads nothing and sends nothing. That switch is for screenshots of states no engine answers yet.
 import { TEAM_UPDATES_SHOWN } from "../../src/api-types.ts";
 import { api, ApiReadError, ApiWriteError, messaging } from "./api.ts";
-import { confirmationNeed } from "./confirmation.ts";
+import { confirmationNeed, NOT_SHOWN } from "./confirmation.ts";
 import type { LeaderTalk, ListedSession, TeamAction, TeamAnswers, TeamPageData } from "./team-contract.ts";
 
 export type TeamLoad =
@@ -136,9 +136,7 @@ const NOT_APPLIED: Record<string, string> = {
   "dependency-not-done": "A task it comes after isn't done.",
   "evidence-full": "The task holds as much evidence as it can.",
   "scope-unavailable": "Its workstream couldn't be read just now.",
-  "changed-since-shown": "What there is to know about this task changed since the page showed it. Look again.",
-  "changes-unread":
-    "A session that worked on this task is still in a turn and may be changing files, or its last turn is still being measured. The task says whose. Confirm it once that has ended, or decline it now.",
+  ...NOT_SHOWN,
 };
 
 async function send(a: TeamAction): Promise<TeamResult> {
