@@ -506,7 +506,9 @@ export async function claudeReviewRecipient(session: string, lookup = lookUpStar
  */
 export function claudeFolderNow(session: string): string | null | undefined {
   const folders = [...new Set(claudeRegistry().flatMap((v) => (v.sessionId === session ? [v.cwd ?? null] : [])))];
-  return folders.length === 1 ? folders[0] : undefined;
+  // Two names of one folder, as its short 8.3 name and its long one, are one.
+  const one = folders.length === 1 || new Set(folders.map((f) => canonicalPath(f) ?? f)).size === 1;
+  return one ? folders[0] : undefined;
 }
 
 const toProcess = (v: RegistryEntry): ClaudeProcess => ({

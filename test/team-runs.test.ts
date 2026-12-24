@@ -4,6 +4,7 @@
 // that the owner's own messages are never counted or held, and that with no run and nothing paused every delivery is
 // decided exactly as it was before.
 import assert from "node:assert/strict";
+import { execSync } from "node:child_process";
 import {
   closeSync,
   constants,
@@ -36,6 +37,7 @@ import { exchangeBudget, sessionRate } from "../src/messaging/limiters.ts";
 import { type MessageEvent, Messenger } from "../src/messaging/messenger.ts";
 import { DEFAULT_POLICY, type MessagingPolicy } from "../src/messaging/policy.ts";
 import type { AgentSessionPrincipal } from "../src/messaging/principal.ts";
+import { claims } from "../src/messaging/git-project.ts";
 import { Projects } from "../src/messaging/projects.ts";
 import { MIGRATIONS, migrate } from "../src/migrations.ts";
 import { Requests } from "../src/requests.ts";
@@ -2117,9 +2119,10 @@ test("a run in a separate checkout's own project counts it, and so does the repo
   s.beta.sessions.s2 = separate.checkout;
   const S1 = who("alpha", "s1", separate.checkout);
   const toS2 = { agent: "beta", sessionId: "s2" };
-  s.claims.setSettings(separate.checkout, { mode: "ask", team: "ask" });
-  const leader = (await s.claims.designate(separate.checkout, "alpha:s1", "leader")).designation;
-  const own = s.runs.start(separate.checkout, { goal: "In a separate checkout.", leader, turnLimit: 1 });
+  const its = realpathSync.native(separate.checkout);
+  s.claims.setSettings(its, { mode: "ask", team: "ask" });
+  const leader = (await s.claims.designate(its, "alpha:s1", "leader")).designation;
+  const own = s.runs.start(its, { goal: "In a separate checkout.", leader, turnLimit: 1 });
   assert.equal((await s.send(S1, toS2, "as git init leaves it")).state, "queued");
   assert.equal(s.runs.run(own.id)!.turnsUsed, 1);
   assert.equal((await s.send(S1, toS2, "one too many")).reason, TEAM_REFUSALS.turnLimit);
@@ -2368,9 +2371,10 @@ test("a run whose project the owner unregistered claims nothing: its folder is d
     Object.assign(s.beta.sessions, { n2: nested });
     const [P, N] = [who("alpha", "p1", parent), who("alpha", "n1", nested)];
     const toN2 = { agent: "beta", sessionId: "n2" };
-    s.claims.setSettings(nested, { mode: "ask", team: "ask" });
-    const leader = (await s.claims.designate(nested, "alpha:n1", "leader")).designation;
-    const run = s.runs.start(nested, { goal: "In the nested folder.", leader, turnLimit: 2 });
+    const [parentId, id] = [parent, nested].map((f) => realpathSync.native(f)) as [string, string];
+    s.claims.setSettings(id, { mode: "ask", team: "ask" });
+    const leader = (await s.claims.designate(id, "alpha:n1", "leader")).designation;
+    const run = s.runs.start(id, { goal: "In the nested folder.", leader, turnLimit: 2 });
     assert.equal((await s.send(N, toN2, "counted there")).state, "queued", kind);
     s.runs.pause(run.id);
     assert.equal((await s.send(N, toN2, "held there")).reason, TEAM_REFUSALS.runPaused, kind);
@@ -2382,7 +2386,7 @@ test("a run whose project the owner unregistered claims nothing: its folder is d
     await new Promise((r) => setTimeout(r, 20));
     s.runs.pause(run.id);
     s.projects.unregister(nested);
-    assert.deepEqual([s.projects.placeUncached(nested)?.project?.id, s.projects.projectNow(nested)], [parent, parent], kind);
+    assert.deepEqual([s.projects.placeUncached(nested)?.project?.id, s.projects.projectNow(nested)], [parentId, parentId], kind);
     g.open();
     assert.equal((await sending).state, "queued", `${kind}: waiting`);
     s.beta.state.preparing = null;
@@ -2401,8 +2405,8 @@ test("a run whose project the owner unregistered claims nothing: its folder is d
     // Also when its folder doesn't answer; unregistered then, it claims nothing.
     failing = true;
     assert.equal((await s.send(N, toN2, "registered, and it doesn't answer")).reason, TEAM_REFUSALS.unplaced, kind);
-    s.projects.unregister(nested);
-    assert.equal(s.projects.whereNow(nested).claimedBy(nested, true), false, kind);
+    s.projects.unregister(id);
+    assert.equal(s.projects.whereNow(nested).claimedBy(id, true), false, kind);
   }
 });
 
@@ -2415,9 +2419,10 @@ test("from the side of the project around it: its run holds a nested folder only
   Object.assign(s.beta.sessions, { p2: parent, n2: nested });
   const [P, N] = [who("alpha", "p1", parent), who("alpha", "n1", nested)];
   const [toP2, toN2] = ["p2", "n2"].map((sessionId) => ({ agent: "beta", sessionId })) as [typeof toA1, typeof toA1];
-  s.claims.setSettings(parent, { mode: "ask", team: "ask" });
-  const leader = (await s.claims.designate(parent, "alpha:p1", "leader")).designation;
-  const run = s.runs.start(parent, { goal: "In the folder around it.", leader, turnLimit: 5 });
+  const id = realpathSync.native(parent);
+  s.claims.setSettings(id, { mode: "ask", team: "ask" });
+  const leader = (await s.claims.designate(id, "alpha:p1", "leader")).designation;
+  const run = s.runs.start(id, { goal: "In the folder around it.", leader, turnLimit: 5 });
   const used = () => s.runs.run(run.id)!.turnsUsed;
   assert.equal((await s.send(N, toN2, "part of it")).state, "queued");
   assert.equal(used(), 1);
@@ -2467,7 +2472,7 @@ test("a repository whose .git is gone still holds: in its checkout, below it, an
     }
     const git = join(s.busy, ".git");
     const all = ["z2", "z3", "z4", "z5", "z6"].map((sessionId) => ({ agent: "beta", sessionId }));
-    for (const f of [s.busy, deep, s.tree.folder, uncounted.folder, inside.folder])
+    for (const f of [s.Z1.workspace, s.busy, deep, s.tree.folder, uncounted.folder, inside.folder])
       assert.equal(s.projects.place(f)?.project?.id, s.busy, "messaging remembers it");
     /** One message to each session, while the repository's .git is somewhere else. */
     const each = async (reason: string, when: string) => {
@@ -2511,7 +2516,7 @@ test("a repository that was also registered is one still after the owner unregis
   assert.equal(s.projects.unregister(s.busy), true);
   s.runs.pause(run.id);
   assert.equal((await s.send(s.Z1, toZ3, "still its repository")).reason, TEAM_REFUSALS.runPaused);
-  for (const f of [s.busy, s.tree.folder]) assert.equal(s.projects.place(f)?.project?.id, s.busy, "messaging remembers it");
+  for (const f of [s.Z1.workspace, s.busy, s.tree.folder]) assert.equal(s.projects.place(f)?.project?.id, s.busy, "messaging remembers it");
   renameSync(join(s.busy, ".git"), join(s.busy, ".git-away"));
   assert.equal((await s.send(s.Z1, toZ3, "without its .git")).reason, TEAM_REFUSALS.unplaced);
   assert.equal((await s.send(s.Z1, s.toZ2, "its worktree")).reason, TEAM_REFUSALS.unplaced);
@@ -2530,7 +2535,7 @@ test("a run started after its folder was unregistered holds without its .git: th
   const run = s.runs.start(s.busy, { goal: "Another.", leader: s.runs.run(first.id)!.leader!, turnLimit: 5 });
   s.beta.sessions.z3 = s.busy;
   s.runs.pause(run.id);
-  assert.equal(s.projects.place(s.busy)?.project?.id, s.busy, "messaging remembers it");
+  for (const f of [s.Z1.workspace, s.busy]) assert.equal(s.projects.place(f)?.project?.id, s.busy, "messaging remembers it");
   renameSync(git, `${git}-away`);
   assert.equal((await s.send(s.Z1, { agent: "beta", sessionId: "z3" }, "without its .git")).reason, TEAM_REFUSALS.unplaced);
 });
@@ -3706,4 +3711,113 @@ test("the workbench routes: the owner starts, pauses, resumes, limits and stops 
   } finally {
     await new Promise((done) => server.close(done));
   }
+});
+
+// ---- a folder's short 8.3 name is the same folder ----
+
+/** A folder's path by its short names, as TEMP is given on some computers, or null where the volume keeps none. */
+function shortName(path: string): string | null {
+  if (process.platform !== "win32") return null;
+  const short = execSync(`for %I in ("${path}") do @echo %~sI`, { encoding: "utf8" }).trim();
+  return short.toLowerCase() === realpathSync.native(path).toLowerCase() ? null : short;
+}
+
+test("a folder is the same by its short name: a session, a registered folder, a .git file and a list of worktrees, whole, damaged, missing or silent", async (t) => {
+  let silent = false;
+  const s = besideARun({ lookupsFail: () => silent });
+  const parts = ["repo", "tree", "a registered folder"].map((name) => folder(join(`busy-${linkedRepos}`, name)));
+  const [repo, tree, plain] = parts.map((f) => realpathSync.native(f)) as [string, string, string];
+  const names = parts.map(shortName);
+  if (names.some((n) => !n)) return t.skip("this volume keeps no short names");
+  const [shortRepo, shortTree, shortPlain] = names as [string, string, string];
+  assert.ok(s.projects.register(shortPlain).ok);
+  assert.ok(s.projects.registered().some((r) => r.root === plain));
+  const [elsewhere, shortElsewhere] = [realpathSync.native(P2), shortName(P2)!];
+  const runs = async (project: string, session: string) => {
+    s.alpha.sessions.n1 = session;
+    s.claims.setSettings(project, { mode: "ask", team: "ask" });
+    const run = s.runs.start(project, { goal: "g", leader: (await s.claims.designate(project, "alpha:n1", "leader")).designation, turnLimit: 5 });
+    s.runs.pause(run.id);
+  };
+  await runs(repo, shortRepo);
+  await runs(plain, shortPlain);
+  const { runPaused, unplaced } = TEAM_REFUSALS;
+  /** By either name of each folder, and of one inside it, the same answer. */
+  const each = (expected: [string, string, string, string], said: string) =>
+    assert.deepEqual(
+      [
+        [repo, shortRepo, join(repo, "src"), join(shortRepo, "src")],
+        [tree, shortTree, join(tree, "src"), join(shortTree, "src")],
+        [plain, shortPlain, join(plain, "src"), join(shortPlain, "src")],
+        [elsewhere, shortElsewhere, join(elsewhere, "src"), join(shortElsewhere, "src")],
+      ].map((folders) => [...new Set(folders.map((f) => asks(s, f)))]),
+      expected.map((e) => [e]),
+      said,
+    );
+  for (const f of [repo, tree, plain, elsewhere]) mkdirSync(join(f, "src"), { recursive: true });
+  const git = join(repo, ".git");
+  const own = dirname(s.tree.gitdir);
+  // The .git file and the list name each other by short names, by long ones, or one of each.
+  for (const [pointer, listed] of [
+    [own, join(tree, ".git")],
+    [join(shortRepo, ".git", "worktrees", "tree"), join(tree, ".git")],
+    [own, join(shortTree, ".git")],
+    [join(shortRepo, ".git", "worktrees", "tree"), join(shortTree, ".git")],
+  ] as const) {
+    const said = `${pointer} ${listed}`;
+    writeFileSync(s.tree.pointer, `gitdir: ${pointer}\n`);
+    writeFileSync(s.tree.gitdir, `${listed}\n`);
+    each([runPaused, runPaused, runPaused, "goes"], `whole: ${said}`);
+    const mend = damage(s.tree.pointer, () => null);
+    each([runPaused, unplaced, runPaused, "goes"], `the tree's .git is missing: ${said}`);
+    mend();
+    renameSync(git, `${git}-away`);
+    each([unplaced, unplaced, runPaused, "goes"], `the repository's .git is missing: ${said}`);
+    renameSync(`${git}-away`, git);
+    silent = true;
+    each([unplaced, unplaced, unplaced, "goes"], `nothing answers: ${said}`);
+    silent = false;
+  }
+  // A project on record by its short name is that project too.
+  const found = { project: undefined, root: undefined };
+  const canonical = (p: string) => (existsSync(p) ? realpathSync.native(p) : null);
+  for (const project of [repo, shortRepo])
+    assert.equal(
+      claims(project, join(repo, "src"), found, () => false, { canonical }),
+      true,
+      project,
+    );
+});
+
+test("a short name that never resolved here may be any project's folder: it is refused for now, and a long one is read as it is written", async (t) => {
+  let silent = false;
+  const s = setup({ lookupsFail: () => silent });
+  const { run } = await s.started();
+  s.runs.pause(run.id);
+  const [seen, unseen] = ["a folder seen before", "a folder never seen"].map((name) => folder(name)) as [string, string];
+  const [shortSeen, shortUnseen] = [shortName(seen), shortName(unseen)];
+  if (!shortSeen || !shortUnseen) return t.skip("this volume keeps no short names");
+  assert.equal(asks(s, shortSeen), "goes");
+  silent = true;
+  assert.deepEqual(
+    [shortSeen, realpathSync.native(unseen), shortUnseen].map((f) => asks(s, f)),
+    ["goes", "goes", TEAM_REFUSALS.unplaced],
+  );
+  silent = false;
+  assert.equal(asks(s, shortUnseen), "goes");
+  s.runs.stop(run.id);
+});
+
+test("a session named by its folder's short name at one look and its long one at the next hasn't moved", async (t) => {
+  const s = setup();
+  const { run } = await s.started();
+  const short = shortName(P1);
+  if (!short) return t.skip("this volume keeps no short names");
+  const g = gate();
+  s.beta.state.preparing = g.promise;
+  s.alpha.integration.sessions!.folderNow = () => short;
+  s.beta.integration.sessions!.folderNow = () => short;
+  const sending = s.send(who("alpha", "a2", realpathSync.native(P1)), toB2, "the same folder");
+  g.open();
+  assert.deepEqual([(await sending).state, s.runs.run(run.id)!.turnsUsed], ["queued", 1]);
 });

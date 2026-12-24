@@ -30,7 +30,7 @@ import { lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, parse, resolve, sep } from "node:path";
 import { randomUUID } from "node:crypto";
 import { AuditLog } from "./audit.ts";
-import { claims, type Found, gitProject, type GitReads, isRepository, leads, under } from "./git-project.ts";
+import { claims, follow, type Found, gitProject, type GitReads, isRepository, isShort, under } from "./git-project.ts";
 import { ProjectConsents, contactWrite } from "./project-consent.ts";
 import type { Db } from "../db.ts";
 
@@ -126,6 +126,8 @@ export function within(child: string, root: string): boolean {
   return child.startsWith(prefix);
 }
 
+const shortKey = (parent: string, name: string) => join(parent, name).toLowerCase();
+
 const depth = (p: string) => p.split(/[\\/]+/).filter(Boolean).length;
 
 /** The git boundary of a canonical folder: its working tree's root and its project's root; null outside git. */
@@ -167,6 +169,7 @@ function isGone(path: string): boolean {
 
 const RESOLVE_CACHE_MS = 10_000;
 const RESOLVE_CACHE_MAX = 500;
+const LONG_NAMES_MAX = 500;
 
 export class Projects {
   onUnregister?: (project: string) => void;
@@ -174,6 +177,8 @@ export class Projects {
   private readonly db: Db;
   private readonly deps: FsDeps;
   private readonly cache = new Map<string, { at: number; placement: Placement | null }>();
+  /** The long name each short 8.3 one was last seen to stand for, by the folder it is in and that name. */
+  private readonly longNames = new Map<string, string>();
 
   constructor(db: Db, deps: FsDeps = {}) {
     this.db = db;
@@ -182,7 +187,27 @@ export class Projects {
   }
 
   private canonical(p: unknown) {
-    return canonicalPath(p, this.deps.realpath ?? defaultRealpath);
+    const at = canonicalPath(p, this.deps.realpath ?? defaultRealpath);
+    if (at && (p as string).includes("~")) this.learn(p as string);
+    return at;
+  }
+
+  /**
+   * Remembers what the short 8.3 names in a path that resolves stand for, each time it does. Only the folder itself
+   * can say, so once it doesn't answer, or is gone, nothing else ties its short name to its long one.
+   */
+  private learn(path: string): void {
+    const canonical = (p: string) => canonicalPath(p, this.deps.realpath ?? defaultRealpath);
+    for (let at = resolve(path); dirname(at) !== at; at = dirname(at)) {
+      if (!isShort(basename(at))) continue;
+      const [own, parent] = [canonical(at), canonical(dirname(at))];
+      // A link leads elsewhere: that isn't its own long name.
+      if (!own || !parent || dirname(own) !== parent) continue;
+      const key = shortKey(parent, basename(at));
+      this.longNames.delete(key);
+      this.longNames.set(key, basename(own));
+      if (this.longNames.size > LONG_NAMES_MAX) this.longNames.delete(this.longNames.keys().next().value as string);
+    }
   }
 
   // --- registered folders ---
@@ -267,14 +292,15 @@ export class Projects {
 
   /**
    * Every project a folder may belong to now, and which others claim it. Read now, like `projectNow`, and once. A
-   * folder that isn't known at all (undefined) may be in any project that exists.
+   * folder that isn't known at all (undefined) may be in any project that exists. A folder's short 8.3 name and its
+   * long one are the same folder, also when it doesn't answer, as long as this engine once saw it do so.
    */
   whereNow(folder: string | null | undefined): Whereabouts {
     if (folder === undefined) return { folder: null, project: undefined, projects: [], claimedBy: (project) => this.stands(project), apart: () => false };
     if (!folder) return { folder: null, project: null, projects: [], claimedBy: () => false, apart: () => false };
     const found = this.findNow(folder);
-    const canonical = (p: string) => this.canonical(p);
-    const at = leads(resolve(folder), canonical);
+    const reads = this.reads();
+    const { path: at, told } = follow(resolve(folder), reads);
     let nearest: string | null | undefined;
     const apart = (around: string) => {
       if (nearest === undefined) nearest = this.nearest(at);
@@ -284,7 +310,8 @@ export class Projects {
       folder: at,
       project: found.project,
       projects: [...new Set([found.project, this.ordinary(folder)].filter((p) => typeof p === "string"))],
-      claimedBy: (project, counted = false) => this.stands(project) && (counted || claims(project, at, found, apart, canonical)),
+      // By a short name that doesn't resolve and was never seen to, it isn't known at all either.
+      claimedBy: (project, counted = false) => this.stands(project) && (counted || !told || claims(project, at, found, apart, reads)),
       apart,
     };
   }
@@ -349,7 +376,12 @@ export class Projects {
   }
 
   private reads(): GitReads {
-    return { canonical: (p) => this.canonical(p), isDir: this.deps.isDir, read: this.deps.read };
+    return {
+      canonical: (p) => this.canonical(p),
+      isDir: this.deps.isDir,
+      read: this.deps.read,
+      longName: (parent, short) => this.longNames.get(shortKey(parent, short)),
+    };
   }
 
   /** Common metadata for an ordinary repository or a submodule with a gitdir file. */
