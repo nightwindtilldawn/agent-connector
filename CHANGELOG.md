@@ -158,6 +158,11 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   tasks, and which run began last, now go by their place in the ledger instead of their time. So a task's rubric keeps
   the last word on each criterion, the newest updates are the last ones sent, and the page shows the run started last.
   In the conversation, what the sessions sent stays in the order it was sent, and never comes before the plan.
+- **Team: a session's silence never leaves a task stuck.** With the clock set back in a session's turn, that turn
+  could seem to end before the session was told what to do. Its task was then neither asked for again nor shown to the
+  owner. Now half an hour without a sign of the session counts as the end of its turn: it is asked once more, and
+  after that the owner is shown the task. The same goes for a plan the leader owes, a review, a blocker the leader
+  was told of, and agents whose logs don't mark turns.
 - **CI may take 45 minutes instead of 15.** Team's rehearsal and folder tests run whole engines on real Git folders,
   and the job took more than 15 minutes. About half an hour is expected. The rehearsal is split into files that run
   side by side.

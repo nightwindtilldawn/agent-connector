@@ -58,7 +58,8 @@ export async function engine(opts: EngineOptions = {}) {
   mock.timers.enable({ apis: ["Date"], now: 1_800_000_000_000 });
   // The clock nobody sets moves with the test's: beside a real one, a slow computer would look like a clock set back
   // (src/team-baselines.ts), and the looks before it would count for nothing.
-  const steady = mock.method(performance, "now", () => Date.now());
+  let setBack = 0;
+  const steady = mock.method(performance, "now", () => Date.now() + setBack);
   const agent: Agent = {
     id: "test",
     name: "Test",
@@ -184,6 +185,11 @@ export async function engine(opts: EngineOptions = {}) {
     /** The designation each reviewer reviews under. */
     reviews,
     pass: (ms: number) => mock.timers.tick(ms),
+    /** Somebody sets the computer's clock back. The one nobody sets goes on. */
+    setBack(ms: number) {
+      setBack += ms;
+      mock.timers.setTime(Date.now() - ms);
+    },
     principal: (session: string): AgentSessionPrincipal => ({
       kind: "agent-session",
       agent: "test",
@@ -340,8 +346,8 @@ export async function engine(opts: EngineOptions = {}) {
     says,
     /** Its client is in no turn any more, and its log never says that the turn ended. */
     leaves: (session: string) => inTurn.delete(session),
-    /** A line of its own in a session's log that is no turn mark. */
-    writesLog: (session: string) => line(session),
+    /** A line of its own in a session's log that is no turn mark, or one that is written late. */
+    writesLog: (session: string, late: { phase?: "start" | "end"; at?: number } = {}) => line(session, late),
     /** Its client is in a turn from now on, and its log doesn't say so yet. */
     busy: (session: string) => inTurn.add(session),
     /** Its client has it in another folder from now on, and its log doesn't say so yet. */

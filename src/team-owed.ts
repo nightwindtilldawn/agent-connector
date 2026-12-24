@@ -17,7 +17,7 @@
 import { TEAM_DEFAULTS } from "./api-types.ts";
 import { newsOf } from "./team-blockers.ts";
 import type { Owed } from "./team-owes.ts";
-import { openStalls, type Stall, stallStands, type TeamWorkHost, teamTasks, type ToldCause } from "./team-work.ts";
+import { openStalls, silentSince, type Stall, stallStands, type TeamWorkHost, teamTasks, type ToldCause } from "./team-work.ts";
 import { turnAct } from "./team-wakes.ts";
 import { lastTurn } from "./turn-records.ts";
 
@@ -145,6 +145,10 @@ export class TeamOwed {
    * once, by its record: when its end is read later, or its process goes, nothing comes of it again. Only if it went
    * on after the session was told once more, by its log's own word or by what is seen of it, does what came after that
    * count, from then.
+   *
+   * With none by the times recorded, though it is in no turn, its turn since then is over all the same after half an
+   * hour without a sign of it (silentSince): an item that a session was told of never waits in silence. That counts
+   * once too, by its last record, whatever is read of that later. One that stalled is listed already.
    */
   private turnsSince(
     session: string,
@@ -154,7 +158,7 @@ export class TeamOwed {
     now: number,
   ): { from: number; last: number; ended: number } | null {
     const left = this.host.causes?.left?.(session, now) ?? null;
-    const turns = this.row<{ start: number | null; last: number | null; ended: number | null; open: number }>(
+    const turns = this.row<{ start: number | null; last: number | null; ended: number | null; open: number | null }>(
       `SELECT min(CASE WHEN ended IS NOT NULL THEN iif(id > ?3, started_at, ?2) END) AS start, max(CASE WHEN ended IS NOT NULL THEN id END) AS last, max(ended) AS ended, sum(ended IS NULL) AS open
          FROM (SELECT id, started_at, iif(id = ?4, ?5, ended_at) AS ended, id = ?4 OR (closed_by = 'log' AND end_timed = 1) AS sure FROM turn_records WHERE session = ?1)
         WHERE ended IS NULL OR (ended >= ?2 AND id > ?3) OR (ended > ?2 AND id = ?3 AND sure)`,
@@ -164,8 +168,14 @@ export class TeamOwed {
       left?.turn ?? -1,
       left?.at ?? 0,
     );
-    if (!turns || turns.open || turns.start === null || turns.last === null) return null;
-    return { from: Number(turns.start), last: Number(turns.last), ended: Number(turns.ended) };
+    if (turns?.open) return null;
+    if (turns && turns.start !== null && turns.last !== null) return { from: Number(turns.start), last: Number(turns.last), ended: Number(turns.ended) };
+    const from = told?.at ?? since;
+    if (stall || from === null || told?.state === "coming") return null;
+    const quiet = silentSince(this.host.db, session, from, now);
+    if (quiet === null) return null;
+    const { last } = this.row<{ last: number | null }>("SELECT max(id) AS last FROM turn_records WHERE session = ?", session) ?? { last: null };
+    return { from, last: Math.max(Number(last ?? 0), told?.turn ?? 0), ended: quiet };
   }
 
   /**

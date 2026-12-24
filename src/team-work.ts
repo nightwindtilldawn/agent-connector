@@ -75,6 +75,33 @@ export interface TeamCauses {
   left?(session: string, now?: number): { turn: number; at: number } | null;
 }
 
+/** A session that is in no turn has this long, from when it was told of something, to show any sign of a turn. */
+export const SILENT_MS = 30 * 60_000;
+
+/**
+ * Since when nothing has come of a session that was told of something at `told`, once that is SILENT_MS; else null. For
+ * a session that is in no turn, and none of whose turns ended after it was told, by the times they are recorded with.
+ * Those times can be wrong for good: when the computer's clock was set back in the turn it was told in, that turn ended
+ * before it. So nothing waits for them longer than this: its turn since then is over, whatever is recorded of it.
+ *
+ * It goes by the stored time it was told, so a restart doesn't begin it again, and a clock that is set back adds only
+ * as much as that. The signs of life are its turns, its log and the files beside it (as in TeamWakes.openTurns). One
+ * that lies further ahead than this was dated before the clock was set back by more, and is none.
+ */
+export function silentSince(db: Db, session: string, told: number, now: number): number | null {
+  if (now - told < SILENT_MS) return null;
+  const last = db
+    .prepare(
+      `SELECT (SELECT max(max(started_at, coalesce(ended_at, 0))) FROM turn_records WHERE session = ?1) AS turn,
+              (SELECT updated_at FROM sessions WHERE key = ?1) AS log,
+              (SELECT max(f.mtime) FROM session_files o JOIN files f ON f.path = o.path WHERE o.session = ?1) AS beside`,
+    )
+    .get(session) as Record<"turn" | "log" | "beside", number | null>;
+  const signs = [last.turn, last.log, last.beside].filter((at) => at !== null).map(Number);
+  if (signs.some((at) => Math.abs(now - at) < SILENT_MS)) return null;
+  return Math.max(told, ...signs.filter((at) => at <= now));
+}
+
 /** What a session was last told of one record. */
 export interface ToldCause {
   /** The cause's own subject: the record, and the event where it names one. */
@@ -164,6 +191,8 @@ export interface TeamWorkHost {
   event(actor: Actor, e: WorkEvent, at: number): void;
   /** Something the owner's pages show changed, beside what `event` records. */
   touched(): void;
+  /** The engine's clock, for a read that is given no time. */
+  clock(): number;
   settings(project: string): ProjectWorkSettings;
   task(id: string): TaskRecord | null;
   /**
@@ -1858,15 +1887,16 @@ export class TeamWork {
   /**
    * Whether a blocker waits for the owner though it is the leader's to act on: the leader was told of it and has ended
    * its turns since without an answer, or never answered the wake-up. A turn with no recorded end that it is no longer
-   * at work in is over (TeamCauses.left). One that names an open task of the run waits for
-   * that: it goes on by itself, or is itself what the owner is shown.
+   * at work in is over (TeamCauses.left), and so is any after half an hour without a sign of it (silentSince). One that
+   * names an open task of the run waits for that: it goes on by itself, or is itself what the owner is shown.
    */
   private unanswered(t: TeamTask, blocker: Blocker): "unanswered" | null {
     const leader = this.db.prepare("SELECT session FROM work_designations WHERE id = ?").get(t.leader) as { session: string } | undefined;
     if (!leader || (blocker.on !== null && teamTask(this.db, blocker.on)?.run === t.run && this.host.task(blocker.on)?.status === "open")) return null;
     const told = this.host.causes?.told?.({ reason: "task-blocked", record: blocker.subject }, leader.session, t.run);
     if (told?.state !== "told") return null;
-    const left = this.host.causes?.left?.(leader.session) ?? null;
+    const now = this.host.clock();
+    const left = this.host.causes?.left?.(leader.session, now) ?? null;
     const turns = this.db
       .prepare(
         "SELECT max(CASE WHEN id = ?2 THEN ?3 ELSE ended_at END) AS ended, sum(ended_at IS NULL AND id IS NOT ?2) AS open FROM turn_records WHERE session = ?1",
@@ -1877,7 +1907,8 @@ export class TeamWork {
         "SELECT 1 FROM team_wake_causes c JOIN team_wakes w ON w.id = c.wake AND w.state = 'unanswered' WHERE c.run = ? AND c.reason = 'task-blocked' AND c.subject = ? AND c.state = 'sent'",
       )
       .get(t.run, blocker.subject);
-    return Number(turns.open) === 0 && (ignored || Number(turns.ended ?? 0) >= told.at) ? "unanswered" : null;
+    if (Number(turns.open) > 0) return null;
+    return ignored || Number(turns.ended ?? 0) >= told.at || silentSince(this.db, leader.session, told.at, now) !== null ? "unanswered" : null;
   }
 
   // ---- the owner's read ----

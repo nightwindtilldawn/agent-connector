@@ -757,6 +757,7 @@ export class WorkClaims {
       touched: () => {
         this.changed = true;
       },
+      clock: () => this.clock(),
       settings: (project) => this.settings(project),
       task: (id) => this.state.task(id),
       completion: (task) => {
