@@ -4,9 +4,10 @@
 // across restarts in quotas.json.
 import { EventEmitter } from "node:events";
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { BalanceBook } from "./balances.ts";
+import { writeJsonFile } from "./json-file.ts";
 
 export interface QuotaWindow {
   /** Stable within the agent: "session", "weekly", "weekly-opus", "codex:primary"… */
@@ -155,8 +156,7 @@ export class Quotas extends EventEmitter {
       return;
     }
     try {
-      mkdirSync(join(this.file, ".."), { recursive: true });
-      writeFileSync(this.file, JSON.stringify([...this.readings.values()]));
+      writeJsonFile(this.file, [...this.readings.values()]);
     } catch {} // only the copy for the next start is lost; readings stay in memory
     this.emit("change");
   }
