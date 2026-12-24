@@ -457,10 +457,16 @@ export class TeamWork {
     return teamTask(this.db, task)?.approved === true;
   }
 
-  /** What the reviews need of a run's task: its named reviewer and its review cutoff. Null for any other task. */
-  named(task: string): { reviewer: string | null; cutoff: number | null; byRule: boolean } | null {
+  /** What the reviews need of a run's task: its named reviewer. Null for any other task. */
+  named(task: string): { reviewer: string | null; byRule: boolean } | null {
     const t = teamTask(this.db, task);
-    return t ? { reviewer: t.reviewer, cutoff: t.cutoff, byRule: t.approved } : null;
+    return t ? { reviewer: t.reviewer, byRule: t.approved } : null;
+  }
+
+  /** Where the owner last changed a task's reviewer in its run (TeamRunTask.reviewCutoff), whatever became of the run since. */
+  cutoff(task: string): number | null {
+    const row = this.db.prepare("SELECT review_cutoff AS cutoff FROM team_run_tasks WHERE task = ?").get(task) as { cutoff: number | null } | undefined;
+    return row?.cutoff == null ? null : Number(row.cutoff);
   }
 
   /** Every task of a project that is reserved for the session its plan names, with that session. */

@@ -219,6 +219,7 @@ function setup(opts: { db?: Db; team?: boolean } = {}) {
     streams,
     plans,
     claims,
+    tools,
     call,
     raised,
     unread,
@@ -1775,6 +1776,62 @@ test("a run's task in a project without Team is nothing of Team's: nothing that 
   s.claims.sweep();
   await s.claims.teamSettled();
   assert.deepEqual([s.ws.task(ids.a)!.status, s.view(run, ids.a).completed?.by], ["done", "rule"], "accepted once, for that move");
+  s.db.close();
+});
+
+test("a verdict from before another reviewer was named counts no more in the history, also after the run has ended and Team is off", async () => {
+  const s = setup();
+  const { run, ids } = await s.begin([task("a")]);
+  const first = await s.propose(W1, ids.a, await s.accept(W1, ids.a));
+  // The first reviewer approves while something else keeps the task open, and is then replaced.
+  s.unread.add(W1);
+  assert.equal((await s.review(REV, first)).counts, true);
+  assert.equal(s.ws.task(ids.a)!.status, "open");
+  s.runs.setReviewer(ids.a, REV2);
+  const reviews = () => s.view(run, ids.a).reviews.map((r) => [r.reviewer, r.verdict, r.counts]);
+  assert.deepEqual(reviews(), [[REV, "approved", false]]);
+  s.unread.clear();
+  await s.review(REV2, first);
+  assert.deepEqual([s.ws.task(ids.a)!.status, s.runs.run(run)!.state], ["done", "ended"]);
+  const both = [
+    [REV, "approved", false],
+    [REV2, "approved", true],
+  ];
+  assert.deepEqual(reviews(), both, "the run has ended");
+  s.claims.setSettings(s.P, { team: "off" });
+  assert.deepEqual(reviews(), both, "Team is off");
+  s.db.close();
+});
+
+test("while some project has Team on the task tools say what an approved plan decides, and otherwise they say what they always said", () => {
+  const s = setup();
+  const said = () => Object.fromEntries([...s.tools].map(([name, tool]) => [name, tool.description]));
+  const words: Record<string, [always: string, withTeam: RegExp]> = {
+    claim_task: [
+      "an offer is not an approval, and the claim still follows the owner's setting.",
+      /accepting the offer made for that plan takes effect at once/,
+    ],
+    report_progress: ["Only the owner marks a task done. ", /the project's rule completes it after an approving review/],
+    release_task: ["so it returns to Ready for others. ", /goes to the owner/],
+    review_task: ["Only the owner confirms or declines the proposal. ", /approving review can complete the task by the project's rule/],
+  };
+  const off = said();
+  for (const [name, [always, withTeam]] of Object.entries(words)) {
+    assert.ok(off[name].includes(always), name);
+    assert.doesNotMatch(off[name], withTeam);
+    assert.doesNotMatch(off[name], /team run/i);
+  }
+  s.claims.setSettings(s.P, { mode: "ask", team: "ask" });
+  const on = said();
+  for (const [name, [always, withTeam]] of Object.entries(words)) {
+    assert.ok(!on[name].includes(always), name);
+    assert.match(on[name], withTeam);
+    assert.match(on[name], /in a team run/i);
+    assert.ok(on[name].length < 1024, `${name}: ${on[name].length}`);
+  }
+  for (const name of Object.keys(off)) if (!(name in words)) assert.equal(on[name], off[name], name);
+  s.claims.setSettings(s.P, { team: "off" });
+  assert.deepEqual(said(), off);
   s.db.close();
 });
 

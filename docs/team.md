@@ -641,7 +641,7 @@ Each entry of `reviews` says which decision it counts for. `counts` is completio
 | `edit-task` | The task's own route: set it back to open, or into the project |
 | `stop-run` | `POST /api/v1/working-state/runs`: `stop` |
 
-**Known limit.** The descriptions of `claim_task`, `report_progress` and `review_task` are one text for every project, and still say that a claim follows the owner's setting and that only the owner marks a task done. Changing them would change the tool list where Team is off. In a run, each call's own answer says what holds: the claim is active at once, and the proposal waits for an approving review or the owner.
+**What the tools say.** The descriptions of `claim_task`, `report_progress`, `release_task` and `review_task` say what an approved plan decides in a team run: accepting the plan's offer takes effect at once, an approving review can complete the task, and a reserved task that is given back goes to the owner. A tool list is made before any session is known. So these words appear in every project's list, and only while some project has Team on, by the same condition that lists `propose_plan`. With Team off everywhere, each description is what it was, to the letter. The known limit of `propose_plan` holds here too: a client that ignores the notice of a changed list keeps the earlier words until it reconnects. Each call's own answer says what holds.
 
 ## Built so far
 

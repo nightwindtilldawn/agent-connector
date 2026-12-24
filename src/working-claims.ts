@@ -702,6 +702,7 @@ export class WorkClaims {
       actorOf: (caller) => this.actorOf(caller),
       related: deps.related,
       named: (task) => this.team.named(task),
+      cutoff: (task) => this.team.cutoff(task),
     });
     this.team = new TeamWork({
       db,
