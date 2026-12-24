@@ -233,10 +233,10 @@ async function bindOnce(
   return { status: 200, body: { grant: issued.grant.token, contextKey, principal } };
 }
 
-/** Handles the agent API and milestone 1's workbench routes; false when the path isn't one of them. */
 /** POST /api/v1/messages/<id>/approve | decline: the user's decision on a held message. */
 export const HELD_DECISION = /^\/api\/v1\/messages\/(m-[0-9a-f]{12})\/(approve|decline)$/;
 
+/** Handles the agent API and milestone 1's workbench routes; false when the path isn't one of them. */
 export async function handleAgentApi(req: IncomingMessage, res: ServerResponse, path: string, method: string, deps: AgentApiDeps): Promise<boolean> {
   const { integrations, grants, tools, messenger, json } = deps;
   const privateMemory = deps.memoryIntegration;
