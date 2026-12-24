@@ -88,6 +88,8 @@ const STATE_NOTES: Partial<Record<MessageState, string>> = {
 
 const SKIPPED_FOR_PULL = new Set(["recipient-available", "return-channel", "reply-delivery", "native-billing"]);
 const SKIPPED_FOR_NATIVE = new Set(["return-channel", "reply-delivery"]);
+/** Asked again of a message already accepted: who may write to whom, not whether the text or the client is ready for it. */
+const SKIPPED_AFTER_WAIT = new Set([...SKIPPED_FOR_PULL, "content"]);
 /**
  * For a notice the engine sends itself: who sends is settled by how the sender was obtained (engineSender), not by a
  * request, so only the check of a requesting sender is left out. Every other guard runs, and every limiter.
@@ -265,11 +267,13 @@ type Decision = { message: JournalMessage; changed: boolean; capped?: Exchange; 
 /**
  * What a decision allowed its message between: each session's folder as it was given for the decision (undefined: its
  * source didn't list it), and the project the guards placed it in. No sender when it isn't an agent's session: the
- * guards don't place that one.
+ * guards don't place that one. `granted`: the sender's folder as its source listed it, where a contact grant allowed
+ * the message by that one.
  */
 interface Allowed {
   to: { folder: string | null | undefined; project: string | null };
   from?: { folder: string | null; project: string | null };
+  granted?: string | null;
 }
 
 /**
@@ -776,7 +780,8 @@ export class Messenger extends EventEmitter {
         this.audit.record(original ? { kind: "user" } : req.from, original ? "send-again" : "send", id, "accepted", facts.contact?.basis ?? null, now);
       });
       if (refused) return denied(refused.reason, refused.reason);
-      return { message: accepted!, changed: true, capped: this.cappedAfter(exchangeId, before), allowed: this.allowedBetween(judged) };
+      const allowed = { ...this.allowedBetween(judged), ...(facts.contact?.grant && { granted: listedWorkspace }) };
+      return { message: accepted!, changed: true, capped: this.cappedAfter(exchangeId, before), allowed };
     });
 
     return this.afterDecision(decided, { fromTitle: req.fromTitle ?? null, fromAgentName: req.fromAgentName });
@@ -985,7 +990,7 @@ export class Messenger extends EventEmitter {
   private verdictNow(
     row: JournalMessage,
     gathered: Pick<Gathered, "recipient" | "workspace">,
-    path: "pull" | "native",
+    path: "pull" | "native" | "waited",
     now: number,
   ): { ok: true; facts: DispatchFacts } | { ok: false; reason: string; detail: string } | { unavailable: Unavailable } {
     const recipient = gathered.recipient;
@@ -993,7 +998,7 @@ export class Messenger extends EventEmitter {
     const placed = this.placeNow(m.from, m.to, { recipient: !recipient?.ok });
     if (placed && isUnavailable(placed.verdict)) return { unavailable: placed.verdict };
     if (placed?.who === "sender") return { ok: false, reason: placed.verdict.reason, detail: `hierarchy: ${placed.verdict.reason}` };
-    const skipped = path === "pull" ? SKIPPED_FOR_PULL : SKIPPED_FOR_NATIVE;
+    const skipped = { pull: SKIPPED_FOR_PULL, native: SKIPPED_FOR_NATIVE, waited: SKIPPED_AFTER_WAIT }[path];
     const facts = this.facts(m, (placed ? placed.verdict : recipient) as DispatchFacts["recipient"], { now, policy: this.currentPolicy() });
     facts.contact = { purpose: "message", workspace: gathered.workspace, prior: row.contactGrant ?? null };
     const v = runGuards(
@@ -1314,8 +1319,12 @@ export class Messenger extends EventEmitter {
       // bypassed. It is asked here, and given to the delivery, because a delivery may wait before its handoff (the
       // billing check, a client's own start-up): one that does asks again after its last wait, so nothing is awaited
       // between the final look and the handoff. Once the handoff has begun, it is finished and counted.
+      // `looked`: a look at the recipient's folder came before it (Team), a wait there was none of before. Who may write
+      // to whom is then asked again too, here and at every later look; without one nothing here differs from before Team.
       let late = false;
-      const lastLook = () => {
+      let beenLooked = false;
+      const lastLook = (looked = false) => {
+        beenLooked ||= looked;
         const now = Date.now();
         const textUntil = waited && this.textUntil(message);
         const past = textUntil !== undefined && textUntil <= now;
@@ -1332,7 +1341,9 @@ export class Messenger extends EventEmitter {
           late = past;
           return still.reason;
         }
-        return undefined;
+        const refused = beenLooked ? this.refusedNow(message, allowed, now) : undefined;
+        if (refused) late = past;
+        return refused;
       };
       const stop = (reason: string) =>
         late
@@ -1357,6 +1368,32 @@ export class Messenger extends EventEmitter {
       else this.settleHandoff(message.id, "uncertain", "uncertain", { reason: result.reason, from: ["accepted"] });
     } finally {
       this.dispatching.delete(message.id);
+    }
+  }
+
+  /**
+   * Why an accepted message may no longer go, by what stands now, read without waiting: the sender's and the
+   * recipient's access, the owner's switch, the exchange, the direction between their projects and the pair's approval.
+   */
+  private refusedNow(message: JournalMessage, allowed: Allowed, now: number): string | undefined {
+    const no = (reason: string, detail: string) => {
+      this.audit.record({ kind: "system", component: "messenger" }, "deliver", message.id, "denied", detail, now);
+      return reason;
+    };
+    // The engine's own word to a session comes with a last look of its own.
+    if (message.from.kind === "system") return undefined;
+    try {
+      if (message.from.kind === "agent-session") {
+        const access = this.deps.access.check(message.from, message.originIntegration ?? message.from.agent);
+        if (!access.ok) return no(access.reason, `identified-sender: ${access.reason}`);
+      }
+      if (this.exchanges.get(message.exchangeId)?.state === "stopped") return no("The user stopped this exchange.", "exchange-open");
+      const recipient = { ok: true as const, session: { ...message.to, title: null, workspace: allowed.to.folder ?? null } };
+      const v = this.verdictNow(message, { recipient, workspace: allowed.granted ?? allowed.from?.folder }, "waited", now);
+      if ("unavailable" in v) return no(v.unavailable.reason, v.unavailable.reason);
+      return v.ok ? undefined : no(v.reason, v.detail);
+    } catch (error) {
+      return no("Whether it may still be sent couldn't be checked.", (error as Error).message);
     }
   }
 

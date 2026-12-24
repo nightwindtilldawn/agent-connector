@@ -625,7 +625,15 @@ test("what a handoff waits for comes once, after the billing check and before th
     }
   };
   const deliver = (id: string) =>
-    counted(() => registry.get(id)!.delivery!.dispatch("s", { id: "m", text: "x" }, { mayWake: false, lastLook: () => (said.push("last look"), stop) }));
+    counted(() =>
+      registry
+        .get(id)!
+        .delivery!.dispatch(
+          "s",
+          { id: "m", text: "x" },
+          { mayWake: false, lastLook: (looked) => (said.push(looked ? "last look, all of it" : "last look"), stop) },
+        ),
+    );
   const paths: Record<string, unknown> = {};
   for (const hook of ["none", "nothing to wait for"]) {
     registry.beforeHandoff = hook === "none" ? undefined : () => undefined;
@@ -650,7 +658,7 @@ test("what a handoff waits for comes once, after the billing check and before th
     waits = async () => void (await setImmediate());
     said.length = 0;
     assert.equal((await deliver(id)).state, "queued");
-    assert.deepEqual(said, [...billing, `wait ${id}:s`, "last look", "handed over"], id);
+    assert.deepEqual(said, [...billing, `wait ${id}:s`, "last look, all of it", "handed over"], id);
     said.length = 0;
     assert.deepEqual(await registry.get(id)!.replies!.send("s", "x"), { id: "sent" });
     assert.deepEqual(said, [...billing, `wait ${id}:s`, "handed over"], `${id}: the owner's own message`);
@@ -669,7 +677,7 @@ test("what a handoff waits for comes once, after the billing check and before th
     };
     said.length = 0;
     assert.deepEqual(await deliver(id), { state: "refused", reason: "Paused." });
-    assert.deepEqual(said, [...billing, `wait ${id}:s`, "last look"], id);
+    assert.deepEqual(said, [...billing, `wait ${id}:s`, "last look, all of it"], id);
     stop = undefined;
   }
 });

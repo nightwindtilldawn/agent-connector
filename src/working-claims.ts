@@ -3617,7 +3617,7 @@ export class WorkClaims {
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', 'in_progress', ?, ?, ?)`,
       )
       .run(id, task.id, task.project as string, session, integration, JSON.stringify(principal), principal.trust, basis, card, at, at, offer);
-    this.team.worksIn(id, [principal.workspace]);
+    this.team.worksIn(id, [principal.workspace], offer);
     return id;
   }
 

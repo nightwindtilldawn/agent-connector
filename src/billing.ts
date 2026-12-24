@@ -485,13 +485,14 @@ export class Billing {
     }
     // `last.lastLook` is the caller's final check. It is asked after everything this guard waits for and before the
     // guard reserves anything, with nothing awaited from there to `dispatch`: a refusal there leaves nothing reserved.
-    // What it goes by and has to be waited for (`last.beforeLook`) is the last of those waits.
+    // It is told whether `before` made it wait, since it then has more to ask again. What it goes by and has to be
+    // waited for (`last.beforeLook`) is the last of those waits.
     const run = async <T>(
       session: string,
       op: Operation,
       dispatch: (id?: string) => T | Promise<T>,
       deny: (reason: string) => T,
-      last: { beforeLook?: () => Promise<void>; lastLook?: () => string | undefined } = {},
+      last: { beforeLook?: () => Promise<void>; lastLook?: (looked?: boolean) => string | undefined } = {},
     ): Promise<T> => {
       const unavailable = "Billing ledger unavailable. No turn was dispatched.";
       if (!localOnly && i.billing?.providerManaged === true && (op === "delivery" || op === "reply") && this.providerReady(provider, i.billing)) {
@@ -500,7 +501,7 @@ export class Billing {
         if (first || last.beforeLook) {
           if (first) await first;
           if (last.beforeLook) await last.beforeLook();
-          const stopped = last.lastLook?.();
+          const stopped = last.lastLook?.(!!first);
           if (stopped) return deny(stopped);
         }
         let reason: string | undefined;
@@ -523,7 +524,7 @@ export class Billing {
         const first = before(session);
         if (first) await first;
         if (last.beforeLook) await last.beforeLook();
-        const stopped = last.lastLook?.();
+        const stopped = last.lastLook?.(!!first);
         if (stopped) return deny(stopped);
         let reason: string | undefined;
         try {
@@ -538,7 +539,7 @@ export class Billing {
       const first = before(session);
       if (first) await first;
       if (last.beforeLook) await last.beforeLook();
-      const stopped = last.lastLook?.();
+      const stopped = last.lastLook?.(!!first);
       if (stopped) return deny(stopped);
       let reason: string | undefined;
       try {

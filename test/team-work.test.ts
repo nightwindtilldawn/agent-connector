@@ -1693,8 +1693,11 @@ test("with Team off nothing in Team's tables changes: a task the rule completed 
   const before = s.teamRows();
   assert.equal(before.team_runs[0].state, "ended");
   assert.ok(before.team_task_work.length);
+  const completed = s.view(run, ids.a).completed;
+  assert.equal(completed!.at, s.ws.task(ids.a)!.updatedAt);
   s.edit(ids.a, { title: "Still done" });
-  assert.equal(s.view(run, ids.a).completed?.by, "rule", "an edit that leaves it done leaves it the rule's");
+  assert.deepEqual(s.view(run, ids.a).completed, completed, "an edit that leaves it done leaves it the rule's, and done when it was");
+  assert.notEqual(s.ws.task(ids.a)!.updatedAt, completed!.at);
   s.edit(ids.a, { status: "open" });
   assert.equal(s.view(run, ids.a).completed, null);
   s.edit(ids.a, { status: "done" });

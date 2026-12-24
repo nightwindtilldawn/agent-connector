@@ -200,7 +200,9 @@ A run is the owner's goal for one project (`src/team-runs.ts`, migration 40). On
   | Grok (managed): its usage check | Right before the prompt, and before the owner's one-time confirmation is spent |
   | Claude Code, DeepSeek Harness, Muse Code | They wait for nothing: the message leaves in the call itself |
 - **After the handoff** a pause doesn't recall a message. One that Codex has queued in a thread, or that waits for Claude Code to be idle, still runs there.
-- **Not re-checked at the last look:** the recipient's access, and with no run having a say, whether the two projects may still message each other. A recipient revoked, or moved to such a project, between the decision and the handoff still receives that one message, as before Team. A wake-up is checked in full there (see "The last look" under "Wake-ups").
+- **After a look at the recipient's folders, who may write to whom is asked again too.** That look is made before a handoff only with Team on ([below](#which-changes-are-assessed)), and can take seconds. So the last look, and every later one for that message, also asks for the sender's and the recipient's access, the messaging switch, the exchange, the direction between the projects the message was allowed for and the pair's approval, all without waiting. What is refused then isn't sent, and its turn is given back.
+- **Without such a look they aren't asked again.** A recipient revoked between the decision and the handoff still receives that one message, as before Team.
+- **Not re-checked at the last look, with no run having a say:** whether a recipient that moved to another project meanwhile may still be written to. It still receives that one message, as before Team. A wake-up is checked in full there (see "The last look" under "Wake-ups").
 
 With no run and nothing paused, the engine reads two rows per delivery, doesn't read the recipient's project and writes nothing: every delivery is decided and journaled as before, also when a folder can't be read.
 
@@ -220,7 +222,7 @@ All are the owner's, on the workbench, beside the other working-state routes.
 | | `action: approve-task`, `task`, `revision` | Approves a run's task at the revision the owner read. Refused when the task has changed since, or left the run's project |
 | | `action: set-reviewer`, `task`, `reviewer` (a session, or null) | Names the session that reviews a run's task, or none, and moves its review cutoff |
 | | `action: set-agent`, `task`, `agent` (a session, or null) | Names the session that does a run's task, or releases it |
-| | `action: offer-again`, `task` | Offers a reserved task to its session once more, after the engine's one offer or a claim ended |
+| | `action: offer-again`, `task`, `held` | Offers a reserved task to its session once more, after the engine's one offer or a claim ended. `held` is the listing the owner was shown (`listed.id`): refused as `listing-changed` when it isn't the one that stands |
 | | `action: clear-mark`, `task`, `mark`, `reason` | Clears one reason a task needs the owner, and no other. `mark` is what the page showed. Refused as `mark-changed` when more was found since, and as `invalid` with no `reason` |
 | | `action: pause-all` or `resume-all` | Pauses or resumes every delivery agents start |
 
@@ -628,7 +630,7 @@ A plan that passes is stored as the run's next revision and replaces the leader'
 
 | Decision | Does |
 |---|---|
-| Approve | In one transaction: creates the workstream if the plan proposes one, creates every task with its dependencies, places the tasks in the workstream, and records each as one of the run's tasks with its named agent, named reviewer and owner-only mark. Task ids are `r<first six characters of the run id>-<key>`. Approving designates nobody and offers nothing. |
+| Approve | In one transaction: creates the workstream if the plan proposes one, creates every task with its dependencies, places the tasks in the workstream, and records each as one of the run's tasks with its named agent, named reviewer and owner-only mark. Task ids are `r<first six characters of the run id>-<key>`. Approving designates nobody. The engine then offers each task that is Ready to the agent the plan names for it, and the others once they are. |
 | Edit | Stores what the owner wrote as the next revision, authored by the owner, in place of the one waiting. It approves nothing. |
 | Decline | Ends the revision. Nothing is created, and the run needs a plan again. |
 
@@ -844,7 +846,7 @@ The history names the engine as the decider, with the reason `team-rule`. The bo
 
 **Whoever made the change.** While a task is offered or held, every sensitive change or deletion in its folder goes to the owner, whoever made it, unless it was made in a turn already assessed for another task of the run. That covers turns of the reviewer, the leader and sessions outside the run, a turn whose log tells no time, a script that goes on after its turn, and the owner's own edits. An ordinary change outside those turns asks nothing.
 
-Its folder is the whole checkout around each folder a session worked in while it was offered or held the task (`team_hold_folders`, migration 43). Where a session works has two answers: the folder its log named last, and the one its client has it in now. They differ while a move isn't in the log yet, so both count, and both are looked at. They are read when the task is offered or claimed, when a turn of the session is noticed and when it ends, right before a message goes to it, before the task is completed, and in every decision about tasks. A session started in `project/web` can change `../billing` as easily as its own folder, so the look is at the root of the repository's checkout. A linked worktree is a checkout of its own. Where there is no repository, the look is at the project's folder, and where the project is a registered folder inside a repository, it is at that folder alone: the rest is another project's.
+Its folder is the whole checkout around each folder a session worked in while it was offered or held the task (`team_hold_folders`, migration 43). Where a session works has two answers: the folder its log named last, and the one its client has it in now. They differ while a move isn't in the log yet, so both count, and both are looked at. They are read when the task is offered or claimed, when a turn of the session is noticed and when it ends, right before a message goes to it, before the task is completed, and in every decision about tasks. A folder stays the task's from then on, wherever the session goes next: each later look for that session covers all of them, before a message, at a turn's start, at its end and before the completion. One that no look was made at before the session was seen there has nothing to be compared with, so the owner decides (`folder-gap`). A session started in `project/web` can change `../billing` as easily as its own folder, so the look is at the root of the repository's checkout. A linked worktree is a checkout of its own. Where there is no repository, the look is at the project's folder, and where the project is a registered folder inside a repository, it is at that folder alone: the rest is another project's.
 
 **Every path is judged from the repository's root**, wherever the session stood and whoever measured the change, and it is shown that way. `ledger.ts` changed by a session in `project/billing` is `billing/ledger.ts`, which needs the owner. Without a repository the path starts at the project's folder. Inside a registered folder it still starts at the repository's root, so in a project registered at `repo/billing` every change needs the owner. The folder each turn ran in is stored with the turn's check (`team_turn_checks.place`).
 
@@ -861,6 +863,8 @@ Either note makes the task `unassessed`.
 **From before the turn began.** The engine notices a turn up to two seconds after it starts, and a turn's own measurement begins there. So in a project with Team on, `src/team-baselines.ts` looks at folders itself:
 - right before anything is handed over to a session there, whoever sent it. This is one place, in the billing guard, after every other wait and before the last look for a pause. A message waits up to 5 seconds, then goes without it;
 - when a turn is noticed, and when it ends.
+
+Each time it looks at every folder the session was seen in since it was offered a task it still has, not only the one the turn runs in. If one of them can't be looked at when a turn starts or ends, the turn is `not-measured`: what was put back since would never be known. What is found in another checkout than the turn's own is stored with the task, not with the turn.
 
 A turn's check begins at the latest look finished before its own start mark and ends with the one at its end. It is what differs from each look to the next on the way, so what a look in the middle saw counts though it was put back before the turn ended: a deleted file, or a changed secret. What needs the owner in that is stored for the turn in `team_turn_checks`, whoever changed it. If two of those looks can't be compared, the turn is `not-measured`. With no look from before the turn the finding is `no-baseline`. A turn the owner starts in the agent's own window has no message before it, so it is compared from the last look at that folder, or not at all.
 

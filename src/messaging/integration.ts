@@ -142,6 +142,8 @@ export interface Delivery {
    * message leaves for the client (a client's own start-up or usage check, or a wrapper's billing check) asks again
    * after its last wait and before it reserves or spends anything of its own, with nothing awaited from there to the
    * handoff, and refuses with the reason given. One that hands over without waiting has nothing to ask again.
+   * `looked`: said by the billing check when it also waited for a look at the session's folder (beforeHandoff). From
+   * then on the last look asks who may write to whom again too.
    *
    * `beforeLook`, where it is given, reads what that check goes by and can only be waited for (whether the session is
    * in a turn, by its client's own word). So it is the last of the waits: awaited right before each `lastLook`.
@@ -149,7 +151,7 @@ export interface Delivery {
   dispatch(
     sessionId: string,
     message: { id: string; text: string },
-    opts: { mayWake: false; billingId?: string; beforeLook?: () => Promise<void>; lastLook?: () => string | undefined },
+    opts: { mayWake: false; billingId?: string; beforeLook?: () => Promise<void>; lastLook?: (looked?: boolean) => string | undefined },
   ): Promise<DispatchResult>;
   /** Evidence from the recipient's runtime that the message reached its conversation (never text matching). */
   observe(sessionId: string, message: { id: string; receipt?: string; sentAt: number }): Observation;
