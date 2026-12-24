@@ -11,6 +11,7 @@ import { DatabaseSync } from "node:sqlite";
 import { join, resolve } from "node:path";
 import { publishServerFile, readServerFile, removeServerFile, runningEngine, serverFilePath } from "../src/server-file.ts";
 import { engineEnvironment } from "./fixtures/engine-environment.ts";
+import { freePort } from "./workbench-client.ts";
 
 const root = mkdtempSync(join(tmpdir(), "agent-connector-start-"));
 const children = new Set<ChildProcess>();
@@ -57,14 +58,6 @@ test("a file naming a process that ended is no running engine", () => {
   publishServerFile(dir, { port: 1, hookKey: "t", pid: process.ppid, instance: "i" }); // alive, and not this process
   assert.equal(runningEngine(dir)?.pid, process.ppid);
 });
-
-async function freePort(): Promise<number> {
-  const s = createServer();
-  await new Promise<void>((r) => s.listen(0, "127.0.0.1", r));
-  const { port } = s.address() as AddressInfo;
-  await new Promise((r) => s.close(r));
-  return port;
-}
 
 const homes = join(root, "homes");
 const isolated = engineEnvironment(homes);
