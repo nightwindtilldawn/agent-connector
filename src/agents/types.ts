@@ -1,6 +1,7 @@
 // The shape every agent follows. An agent only describes its own files and
 // formats; the engine does the reading, storing and counting.
 
+import type { TurnEnding } from "../api-types.ts";
 import type { PlanAdapter } from "../run-plan.ts";
 
 export type AgentId = string;
@@ -61,6 +62,18 @@ export interface TurnMark {
   phase: "start" | "end";
   /** When the log says it happened. */
   at?: number;
+  /**
+   * The client's own name for the turn, where its log gives one. An id (a string) is one turn's for good. A number is
+   * given again when a session is taken back to an earlier turn, so there a turn is its number and its start. Two
+   * names are two turns, however close their marks. Which turn a mark is of is worked out in one place
+   * (src/turn-records.ts, decide).
+   */
+  turn?: string | number;
+  /**
+   * On an end mark, how the turn ended, only where the log itself says so. Left out, the log says no more than
+   * that the turn ended. That a turn was cut off by its process going is never a log's to say (src/turn-records.ts).
+   */
+  ended?: Exclude<TurnEnding, "interrupted" | "unknown">;
 }
 
 /** Where a parser writes what a line says. */

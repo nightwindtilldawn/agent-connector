@@ -18,8 +18,113 @@ Each project has a `team` setting beside its other working-state settings (`work
 - No agent tool reads or changes it.
 - `list_tasks` doesn't show it.
 
+## Turn records
+
+A turn record is one row for one turn of a session (`turn_records`, migration 39, `src/turn-records.ts`). It is not a Team rule. Turns are recorded whatever the setting says.
+
+**What a record holds:** the session, the start, the end, how it ended, the session's task claims, and the branch and commit of its folder. It holds no prompt and no reply.
+
+- **Claims.** Every claim the session held at any time during the turn, oldest first, however many. They are told by the claims' own times. An ended turn's claims are stored with it (`turn_record_claims`). An open turn's are read as they stand.
+- **Branch and commit.** Read from git's own files, never by running git. An open turn shows them as they were when it started. An ended turn shows them as the turn left them, and only when the engine saw the end as it happened: an end mark written while this engine run was reading, or a session this run saw alive and then gone. A mark written before the engine started, by however little, doesn't count. For any other end they are empty, because the folder may have moved on since, perhaps under another session.
+
+**A turn is saved when it starts.** The engine keeps it in the ledger, so a restart doesn't lose the turns that were open.
+
+**The rules.** The recorder and the file-change tracker keep one set of rules between them. They are written at the top of `src/turn-records.ts`: one record and one settled measurement per turn, in the folder the turn started in, and nothing unread is ever called read. `test/turn-rules.test.ts` holds both to them over 900 generated histories. Each is what really happened to a few turns, and what is recorded is compared with that, never with the recorder's own rules. Where the log can't tell, the only answers allowed are `unknown` and `none`. On the way marks are repeated and split between reads, ids are present, missing or used again, times are missing, a turn's end is written after the next turn began, the computer's clock is set back and forward, snapshots take a while, a process dies, nothing lists it, a second copy of the log appears, a session goes on in a copy that can't be read or found at first, a read is undone, a line is skipped, the ledger can't be written, the engine restarts or is down for a time, the upgrade comes in the middle of a turn, a sub-agent writes a log beside the session's, and weeks pass, to either side of the 30 days. Its seed is fixed.
+
+**Which turn a mark belongs to.** This is decided once, by the recorder, and the tracker is told. Codex names each turn in its log and the DeepSeek Harness numbers them, and that id is used: two ids are two turns, however close, even in the same millisecond, and an end belongs to the turn it names. A Harness number can be used again, so there a turn is its number and its start time: the same two are the same turn, and the number with another start is another turn. Its end is the end of the last turn that has the number. Claude Code's prompt id isn't used, because it names a prompt, not a turn: a later turn can carry the same one. Grok gives its id only after a turn has begun, so a start has none. Without names, an end is the open turn's, and a second start within two seconds of its start is the same prompt in parts.
+
+**The log's order says what came first, never the times.** The computer's clock can be set back while a turn runs, so its end can carry an earlier time than its start. It ends the turn all the same. The record then ends at the time the mark was read, or at the turn's start if that is later, and says that the time isn't the log's (`endTimed` is false). Times only tell a mark from the same mark read again, and one prompt's parts from the next prompt. Every mark read is stored for that (`turn_marks`, for 30 days). A start that is written again after its turn ended doesn't open the turn again.
+
+**What isn't known any more.** What a log said before there were turn records was never stored, and marks older than 30 days are removed. For each session the ledger notes up to what time that is so (`before_at` in `session_files`). A start dated by then is taken for an old line written again, and makes no record. An end that may belong to a turn from then is not guessed.
+
+**When it can't be told whose an end is**, it is not guessed. That is so for an end without a time or a name, for one dated before the open turn began while an earlier turn has no end in the log, and for one after a line that nobody could read. The open turn then stays open, or ends `unknown`, and is never called `interrupted`.
+
+**How a turn is closed, in this order:**
+
+1. **The agent's own log.** An end mark closes the record with the log's time. A mark read later, after a restart, counts the same. Where the log says how the turn ended, the record says it too.
+2. **A new turn in the same session.** If the last turn is still open, it ended by then. The log didn't say how, so the ending is `unknown`. Its own end can still come, and names it: Codex writes the abort of one turn after the next one began. Then the record takes how it ended from the log, once. When it ended stays as it was.
+3. **The session's process or thread is gone.** With no end in the log, and the log read to its end, the turn is `interrupted`. This needs the runtime's own evidence, seen twice about 20 seconds apart, with the log unmoved in between. It also needs every file that may hold more of the session to be read to its end: each file known for it, and each file of that agent of which nobody knows yet whose it is. New files are looked for once more just before the turn is closed. In that same step every known file is checked again, and one that has grown is read first. A read that failed counts as not read. The turn ends at the moment that is established, never earlier, so what the session did after its log's last line is still inside the turn. There is no timer: a quiet turn stays open however long it runs. If the log's own end is read later after all, in a copy that turned up for example, the log is right. The record then says how the turn ended, and the end it had is kept, with `endTimed` false. The claims it held are worked out again up to the time the log gives, or up to the next turn's start if that is all there is. So a claim taken in the next turn is never counted for both. The file-change tracker and anything else that measures turns is told. If what turns up can't be read, or can't be told to be that turn's end, `interrupted` becomes `unknown`. So it does if the next turn's start turns up in a file that wasn't read by then, because the turn may have been over before its process went.
+
+Evidence that couldn't be had closes nothing. Each agent whose log the engine reads gives what it can.
+
+For Grok and the DeepSeek Harness the evidence is one process, so it must be the process the turn began in. It counts only when this engine run saw that process running, and the turn began while it was known to run: after it started, and no later than it was last seen alive. A process that was already gone when it was first looked at says nothing of any turn. Neither does one that went before the turn began. Where this engine run read the turn's start, the order is told by a clock that nobody sets, so setting the computer's clock doesn't delay it.
+
+
+| Agent | What shows that a session's process is gone | What stays unknown |
+|---|---|---|
+| Claude Code | Its session registry, with the process it names | |
+| Codex | The thread's lock, with its rollout | |
+| Grok | The process that Grok's list of open sessions names for the session. It is remembered, so it can be asked about after the row goes. | A session this engine run never saw listed, such as a run without a screen or one hosted by another program. A row that is missing proves nothing by itself, and neither does a row a crash left behind. A session whose log goes on well after that process was last seen running. |
+| DeepSeek Harness | The process that Agent Connector's plugin last checked in with for the session. | Any session without the plugin: the Harness keeps no list of its own. A session whose log goes on after the plugin's last word. The plugin's word that a session ended, by itself: it says so too when it is unloaded. |
+
+A process number that Windows gave to a later process counts as gone. A process Windows won't describe is unknown. Muse Code, Antigravity and Grok Bot have no evidence and need none: the engine reads no turn marks of theirs, so they have no turn records.
+
+**A turn whose process can't be told stays open** until its log says how it ended, or the session's next turn starts. For Grok and the Harness that includes a turn whose process went while no engine was running, or before the engine's first look after the turn began (it looks every 20 seconds).
+
+Codex can write the abort of one turn after the next turn began. An end is matched to its turn by id. So the next turn stays open, and is `interrupted` if its process goes. An end that names a turn nothing is known of, such as one from before the upgrade, ends nothing.
+
+A session that is still there, with a turn the log never closed, keeps its record open. An ended record never changes, but for the two cases above, once each, and a trigger holds the table to that. The ending and the turn's claims are one write.
+
+**When a turn's file changes count as its own.** A record says `recorded` only when the first snapshot of the folder is known to have been taken while the turn was open. An end with its own time must be later than the moment that snapshot was done, by a clock nobody sets. Any other end needs the runtime to have been seen busy in this turn after the snapshot. Two marks that arrive in one read, right after the engine started for example, are measured too late: both snapshots are of what the turn left. The file-change record is written as before, and the turn's record says `none`. So does the record of a turn that only the next one's start ended, because nothing says when it was over.
+
+**No mark is lost to a failed write.** A mark whose record can't be written waits as the log gave it (in `turn_marks`), in the same transaction that moves the log's offset past it. The log is read on. Waiting marks are applied in order, before any other mark of their session and at each 20-second pass, and nothing is concluded about a session while it has some. A write that fails for good leaves its turn open, never `interrupted`. If a mark can't even be stored, the engine undoes its read of that log and makes it again on the next pass, as it does for any failed write of its own. So the offset never passes a mark that is neither recorded nor waiting. A mark that waited is applied as history is: the branch and commit are not read for it.
+
+**Messaging has its own answer.** Whether a turn is active in a client now is messaging's question. It reads the log's last event, as it did before there were turn records. Whether one certain turn is open or ended is the records' question, and only the records answer it (`src/turn-records.ts`). Neither uses the other's code or tables, so a change to one can't reach the other. The records get their turn marks from a listener beside the engine (`src/turn-marks.ts`). It writes nothing that messaging or the session list reads.
+
+**A log in more than one file.** The ledger notes every file that holds lines of a session, and whether it is the session's own log or a file beside it (`session_files`). Codex moves a log when its thread is archived, the Harness keeps a compressed copy, and Claude Code writes each sub-agent's log in a file of its own. A turn is concluded about only when every file of the session's own log that is there was read. Two such files can overlap in part, each with lines the other hasn't. A mark counts as read before only when that same mark was: the same session, kind, turn id and time. Where it stands and what else was read don't matter. A mark in another file than the last turn's start is placed by that start, if the file holds it, or by the file having been read to its end since. If neither is so, it can't be told which came first, and it is not guessed. An end there still belongs to the turn that began before it in the same file.
+
+**A turn that only a late copy holds.** A copy can turn up after later turns were recorded, with a turn in it that no other file has. That turn gets its record too, placed by its own time. It ends as the copy says. If the copy has no end for it, it ends `unknown` at the next turn's start, so whoever assesses the session asks the owner. The session's last turn stays the last. If the record can't be written, the copy is read again on the next pass. A start without a time can't be placed and still gets no record.
+
+**A forked DeepSeek session.** Its log begins with its parent's turns, up to a line that ends them. Those are never recorded as the fork's own, also when the log's first line was read by itself.
+
+**Read to its end** means that everything in the log that can hold a mark was read. That is every line that ends in a newline, and a whole last line that has none yet, because its writer may have stopped before the newline. A line longer than 4 MiB is read piece by piece, with its long texts cut short, so its mark is read and no more than 4 MiB of it is ever held. The engine itself skips such a line and what follows it in the same read, and leaves a last line without a newline, as it always has. The listener goes on there by itself, for turn marks alone. What is left is nothing, or one last line cut short, which holds no mark. The recorder checks that from the file itself. A log isn't read when no log is known for the session, when the file changed since the engine's last read, or when anything else is left: a newline, or a whole record at the start of a line.
+
+**A line that can't be read.** A line can be too long even with its texts cut. The engine reads on after it, and the log's row says that a line was passed over. That line may have held a turn's end. So a turn it may belong to ends `unknown`, not `interrupted`, when its process goes, and the session's read-through time never moves again. The rest of a long line whose beginning an older version skipped counts the same.
+
+**Read through.** For each session the recorder notes when the engine last read its own log to that true end with every mark recorded (`readThrough`). It is the time of a read, and it is noted only when that read reached the end. A read that stopped short or failed doesn't move it. Neither does a log that can't be opened, a session with marks still waiting, or a read of another file of the session, such as a sub-agent's log. While any file of the session holds text that nobody has read, the time stays what it was when last none did. A session with no known log has none. Neither has one with a file by its id that was never read, or that hasn't said yet whose it is, and the time doesn't move while there is such a file. A quiet log isn't read again, so the time stays where it was. A restart keeps it. It is what the computer's clock showed, so it can go back when the clock is set back. A time earlier than something the session did means its turn records may not hold that yet.
+
+**One session doesn't hold up the others.** Each open turn is looked at on its own. If its evidence or its log can't be had, nothing is concluded about it and the rest are still looked at.
+
+**A mark with no time of its own makes no record, but it can end one.** It can't be placed among the session's turns by time. Its id can still say whose it is. An end that names the open turn ends it as the log says, so a usage limit is never taken for an interruption. A start that names another turn shows that the open one is over, with the ending `unknown`. The time isn't known, so the record's end is the time the mark was read, the latest it can have been, and the record says so (`endTimed` is false). It has no branch and commit. A mark with no time that names no turn known here, or one whose end the log gave, changes no record.
+
+| Ending | When |
+|---|---|
+| `finished` | The log marks a normal end. Claude Code writes the turn's duration. Codex writes a completed task with no error. Grok writes the stop reason `end_turn`. The DeepSeek Harness writes the reason `completed`. |
+| `stopped` | Someone stopped the turn. Claude Code writes its own stop notice, which names the message it cut short. Codex writes an aborted turn with the reason `interrupted`. Grok writes the stop reason `cancelled`. |
+| `usage-limit` | The plan's limit ended the turn. Claude Code writes a failed request with the error `rate_limit`. Codex names the error `usage_limit_exceeded`. |
+| `error` | Any other failed request in Claude Code, or a completed Codex task that carries any other error. |
+| `interrupted` | The process or thread went while the turn was open. |
+| `unknown` | The turn ended and nothing says how, or a line of its log that may have said so couldn't be read. |
+
+**Claude Code's stop notice is told by the log's structure, not its words.** A prompt can quote "Request interrupted by user". Only a line that names the message it cut short is the client's notice. The same words in a line the client marks as sent by someone are an ordinary prompt. With neither mark, the line can't be told from an older client's notice, so it is neither an end nor a start.
+
+**A background task's result starts a turn** in Claude Code, whether or not the log marks the line as metadata. Claude Code starts that turn itself to continue the work.
+
+**File changes are measured as they were before, turn by turn.** The [file-change tracker](../src/turn-changes.ts) measures the turns the recorder tells it of, whatever the Team setting. Only a mark with no time of its own that names no known turn is left to the tracker, which takes it by when it was read. A turn is measured in the folder its session was in when its start was read, also when one read holds turns in several folders. `test/turn-changes-base.test.ts` holds the turn marks and the rows that `main` gave for each agent's log before there were records, as plain values taken from its own code, and compares both with what this code gives: with times, without them and mixed. The few that are meant to differ are written out there and in the changelog. A record that can't be written doesn't stop a row from being written. A turn closed because its process is gone has its files measured at that moment, not at the session's next prompt.
+
+**Every measurement is settled.** However a turn ends, its record goes from `pending` to `recorded` or `none`. Each 20-second pass also looks for what was missed: it ends the measurement of a turn that has ended, and writes `none` on a record nobody is measuring for.
+
+**A measurement begins only once the read that found its turn is stored.** Records are written inside the engine's read of the log, and go with it if the read is undone. A measurement runs on by itself, so it can't be undone. The engine gives the tracker a file's marks after that read is stored, so a read that fails and is made again never measures a turn twice.
+
+Each record says where the measurement of its own turn stands.
+
+| `changes` | Meaning |
+|---|---|
+| `pending` | The turn's files are being measured. The turn may be open or already ended. |
+| `recorded` | A `turn_changes` row covers exactly this turn: the same session, start and end. The record names it. The row and the link are one write. |
+| `none` | No row covers exactly this turn, and none will: no folder or a folder that isn't tracked, a turn read as history, a turn that was over before this engine run first looked at its folder, or a measurement that failed. A measurement the engine left unfinished when it stopped also becomes `none`. |
+
+A turn that ran just before the engine started can still have a file-change row, as it always could. The row was measured after the turn was over, so it is empty, and the turn's record says `none`.
+
+A start with no time makes no record, so the row measured from it is no record's. Two Codex tasks that start in the same millisecond are two turns, but the first lasted no time: it says `none`, and the second is measured.
+
+**Reading.** `lastTurn` gives a session's most recent turn. `turnsBetween` gives every turn of a session that overlaps a time range: one still open, and one that began before the range and ended inside it, included. `readThrough` says when the session's log was last read to its end. All three read only the ledger. No agent tool and no page shows turn records yet.
+
+**Expiry.** Turn records are removed 30 days after they end, like file-change records. This happens after the first full read of the logs at startup, and daily. So an end that was written while the engine was down is read before anything is removed. A first read of old logs keeps a turn by the same rule: by its end, not its start. An open turn that began more than 30 days ago is dropped by the recorder itself, once its log is read to its end with no end for it and its session isn't seen alive. A mark goes when it is 30 days old and no turn that is kept can still need it. A mark that waits for its record never goes.
+
 ## Built so far
 
 | Milestone | State |
 |---|---|
 | M0 | The decision record, the record shapes in `src/api-types.ts`, and the setting. The setting is stored and read. Nothing acts on it yet, so `ask` changes no behavior. |
+| M1 | Turn records. Each turn is saved when it starts and closed with how it ended. Nothing reads them yet except two small read functions for later milestones. |

@@ -30,6 +30,7 @@ import { channelDir } from "./plugin-install.ts";
 import { dshChannelDir } from "./dsh-plugin-install.ts";
 import { DeepSeekAsks } from "./deepseek-asks.ts";
 import { CodexQuestions } from "./agents/codex-questions.ts";
+import { followTurns, tidyTurns, TurnRecords } from "./turn-records.ts";
 import { TurnChanges } from "./turn-changes.ts";
 import { Quotas, type QuotaReading } from "./quotas.ts";
 import { claudeQuota } from "./agents/claude-quota.ts";
@@ -396,14 +397,37 @@ function begin() {
   tidy();
   setInterval(tidy, 24 * 60 * 60 * 1000).unref();
 
-  // What each live turn changes in its workspace (snapshots before and after).
+  // Each turn, saved at its start and closed with how it ended (turn-records.ts), and what each live turn changes
+  // in its workspace (snapshots before and after), measured as it always was. A turn whose process or thread is
+  // gone, with no end in its log, is closed soon after (never on a timer's guess), and its files measured then.
+  const turnRecords = new TurnRecords(db, {
+    evidence(session, turnAt, readAt) {
+      const split = session.indexOf(":");
+      return integrations.get(session.slice(0, split))?.turnEvidence?.(session.slice(split + 1), turnAt, readAt) ?? "unknown";
+    },
+    report: (error) => logOnce("turns:record", "[turns] couldn't record a turn mark: kept, and tried again", error),
+  });
   const turnChanges = new TurnChanges(db, engine, config.dataDir);
-  engine.on("turn", (e) => turnChanges.onTurn(e));
+  const reconcileTurns = followTurns(engine, turnRecords, turnChanges, (error) =>
+    logOnce("turns:measure", "[changes] couldn't take a turn mark: it is given again", error),
+  );
+  setInterval(() => void reconcileTurns().catch((error) => logOnce("turns:reconcile", "[turns] couldn't check the open turns", error)), 20_000).unref();
 
   const t0 = Date.now();
   const found = engine.discover();
   const read = engine.poll();
   console.log(`[engine] ${found} new files, ${read} read in ${Date.now() - t0} ms`);
+  // The turn records' upkeep: only now, since a turn's end may have stood unread in its log until this reading.
+  const tidyRecords = () => {
+    try {
+      const gone = tidyTurns(db);
+      if (gone) console.log(`[turns] ${gone} old turn record(s) dropped`);
+    } catch (error: any) {
+      console.error(`[turns] couldn't tidy the turn records: ${error?.message ?? error}`);
+    }
+  };
+  tidyRecords();
+  setInterval(tidyRecords, 24 * 60 * 60 * 1000).unref();
   // Workstreams: sessions in a bound checkout are placed as their records are read, whether or not a page is open.
   // Every session once after the start, then exactly the sessions each pass stored records for, by the keys the
   // engine names: when their records were read, never the times the records carry. A look that fails is made again.

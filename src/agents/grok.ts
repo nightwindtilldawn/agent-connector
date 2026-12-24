@@ -69,6 +69,8 @@ export const grok: Agent = {
     const model = u._meta?.modelId ?? p._meta?.modelId;
     if (typeof model === "string") s.model = model;
 
+    // No turn id is passed on. A prompt's own lines carry none: Grok names it (promptId) only on the lines of its
+    // answer and on its completion, so a start can't be named when it is read. The times tell its turns apart.
     if (kind === "user_message_chunk") {
       sink.turn?.({ sessionId, phase: "start", at });
       const title = titleFrom(chunkText(u));
@@ -76,7 +78,10 @@ export const grok: Agent = {
       return;
     }
     if (kind !== "turn_completed") return;
-    sink.turn?.({ sessionId, phase: "end", at });
+    // The turn's stop reason, in the protocol's own words: "end_turn" is a turn that ran to its end, "cancelled"
+    // one that was stopped. Any other, or none, says only that the turn ended.
+    const ended = u.stop_reason === "end_turn" ? ("finished" as const) : u.stop_reason === "cancelled" ? ("stopped" as const) : undefined;
+    sink.turn?.({ sessionId, phase: "end", at, ...(ended && { ended }) });
 
     // A finished turn: Grok has usually renamed the session by now.
     const sum = summary(line.path);

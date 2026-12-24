@@ -2114,7 +2114,139 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
       `);
     },
   },
+  {
+    version: 39,
+    description:
+      "turn records (docs/adr/0007-team-coordination-loop.md): one row per turn of a session, saved at its start and closed with how it ended, so a restart no longer loses open turns, and the claims held during each. No prompt or reply text. Private columns: who closed it, whether its end's time is the log's, when the runtime was first seen idle, the client's own name for the turn, whether a mark that couldn't be told may have ended it. Also every turn mark read, so one read again is known, with those that wait because their record couldn't be written, and which files hold each session's lines, with how far each was read",
+    up(db) {
+      // A session has at most one open turn, and an ended turn never changes, but for one thing: a turn that its log
+      // hadn't ended when the next one began, or when its process was found gone, takes the ending its log gives it
+      // later, once. And one that was called interrupted is `unknown` once the log has a line that may have said otherwise.
+      // turn_id: the client's own name for the turn, where its log gives one, an id as text and a number as a
+      // number (so the column has no type of its own). A turn is that name and its start. Turns begin in the order
+      // of their ids: their times can go back with the computer's clock. But one with `late` stood only in a
+      // copy of the log, found after a later turn was recorded, and is placed by its own time. `changes` says where the turn's
+      // turn_changes row stands, and is written after the end too. A turn's claims are rows of their own, as many as
+      // there were, and go when the turn's record goes.
+      // `end_timed` is 0 when `ended_at` is no time the log gives for it, but the latest it can have been.
+      // `end_unsure` is 1 when a mark was read that may have ended the turn, and can't be told to have.
+      // turn_marks: every turn mark read, as the log gave it (phase, time, the client's name for the turn, the manner
+      // of an end), in the order read. One known to be read again isn't written again. `read_at` is when it was read.
+      // `missed` is 1 when a line before it, after the mark before, was passed over unread.
+      // `waiting` is 1 while its record couldn't be written: it is applied later, before any mark after it.
+      // `apart` is not 0 when it was read in a file that wasn't known to be read as far as the last turn's start: 1 where
+      // it can't be told which of the two came first, 2 where the mark stands after that start in it.
+      // session_files: each file with lines of a session. `own`: it is the session's log, or a copy of it, and not a file
+      // beside it (a Claude Code sub-agent's). Null for one read before this was noted, until a line of it is read. If it
+      // can't be told whose lines such a file has, it stands here with no session. `before_at`: what the session's logs
+      // said of its turns up to this time isn't known. They were read before there were turn records, or longer ago than
+      // their marks are kept.
+      // `read_at`: when the session's log was last read to its true end with every mark recorded. `behind`: the file holds
+      // text that nobody has read. `through_at`: what `read_at` was when no file of the session last was behind. The three
+      // times are the session's, and the same in all its files that have them. (sessions.file isn't this: messaging reads
+      // it, and it names the log that was opened last.) `last_start`: the mark that began the session's last turn, once the
+      // file is known to have been read up to there: whatever is read of it from then on is from after that. `start_read`:
+      // that mark was read in this file itself, and not in another while this one was read to its end.
+      db.exec(`
+        CREATE TABLE turn_records (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          session TEXT NOT NULL,
+          started_at INTEGER NOT NULL,
+          ended_at INTEGER,
+          ended TEXT CHECK (ended IS NULL OR ended IN ('finished', 'stopped', 'error', 'usage-limit', 'interrupted', 'unknown')),
+          branch TEXT,
+          commit_sha TEXT,
+          changes TEXT NOT NULL DEFAULT 'none' CHECK (changes IN ('pending', 'recorded', 'none')),
+          changes_id INTEGER,
+          closed_by TEXT CHECK (closed_by IS NULL OR closed_by IN ('log', 'next-start', 'evidence')),
+          end_timed INTEGER NOT NULL DEFAULT 1 CHECK (end_timed IN (0, 1)),
+          end_unsure INTEGER NOT NULL DEFAULT 0 CHECK (end_unsure IN (0, 1)),
+          idle_at INTEGER,
+          turn_id BLOB,
+          late INTEGER NOT NULL DEFAULT 0 CHECK (late IN (0, 1)),
+          CHECK ((ended IS NULL) = (ended_at IS NULL)),
+          CHECK ((ended IS NULL) = (closed_by IS NULL)),
+          CHECK ((changes = 'recorded') = (changes_id IS NOT NULL))
+        );
+        CREATE UNIQUE INDEX turn_records_turn ON turn_records(session, started_at) WHERE turn_id IS NULL;
+        CREATE UNIQUE INDEX turn_records_open ON turn_records(session) WHERE ended IS NULL;
+        CREATE UNIQUE INDEX turn_records_client_turn ON turn_records(session, turn_id, started_at) WHERE turn_id IS NOT NULL;
+        CREATE UNIQUE INDEX turn_records_client_id ON turn_records(session, turn_id) WHERE typeof(turn_id) = 'text';
+        CREATE INDEX turn_records_ended ON turn_records(ended_at);
+        CREATE TRIGGER turn_records_final
+          BEFORE UPDATE OF session, started_at, ended, ended_at, closed_by, end_timed, end_unsure, branch, commit_sha, idle_at, turn_id, late ON turn_records
+          WHEN OLD.ended IS NOT NULL AND NOT (
+            OLD.closed_by IN ('next-start', 'evidence') AND NEW.end_timed = 0 AND NEW.ended <> 'interrupted'
+            AND (NEW.closed_by = 'log' OR (NEW.closed_by = 'evidence' AND OLD.ended = 'interrupted' AND NEW.ended = 'unknown'))
+            AND (NEW.session, NEW.started_at, NEW.ended_at, NEW.branch, NEW.commit_sha, NEW.idle_at, NEW.turn_id, NEW.end_unsure, NEW.late)
+              IS (OLD.session, OLD.started_at, OLD.ended_at, OLD.branch, OLD.commit_sha, OLD.idle_at, OLD.turn_id, OLD.end_unsure, OLD.late)
+          )
+          BEGIN SELECT RAISE(ABORT, 'An ended turn never changes.'); END;
+        CREATE TABLE turn_record_claims (
+          turn INTEGER NOT NULL,
+          claim TEXT NOT NULL,
+          acquired_at INTEGER NOT NULL,
+          PRIMARY KEY (turn, claim)
+        ) WITHOUT ROWID;
+        CREATE TRIGGER turn_records_gone AFTER DELETE ON turn_records
+          BEGIN DELETE FROM turn_record_claims WHERE turn = OLD.id; END;
+        CREATE TABLE turn_marks (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          session TEXT NOT NULL,
+          phase TEXT NOT NULL CHECK (phase IN ('start', 'end')),
+          at INTEGER,
+          turn_id BLOB,
+          ended TEXT CHECK (ended IS NULL OR (phase = 'end' AND ended IN ('finished', 'stopped', 'error', 'usage-limit'))),
+          read_at INTEGER NOT NULL,
+          missed INTEGER NOT NULL DEFAULT 0 CHECK (missed IN (0, 1)),
+          waiting INTEGER NOT NULL DEFAULT 0 CHECK (waiting IN (0, 1)),
+          apart INTEGER NOT NULL DEFAULT 0 CHECK (apart IN (0, 1, 2))
+        );
+        CREATE INDEX turn_marks_mark ON turn_marks(session, phase, at);
+        CREATE INDEX turn_marks_waiting ON turn_marks(session) WHERE waiting = 1;
+        CREATE TABLE session_files (
+          session TEXT NOT NULL,
+          path TEXT NOT NULL,
+          own INTEGER CHECK (own IN (0, 1)),
+          before_at INTEGER,
+          read_at INTEGER,
+          behind INTEGER NOT NULL DEFAULT 0 CHECK (behind IN (0, 1)),
+          through_at INTEGER,
+          last_start INTEGER,
+          start_read INTEGER NOT NULL DEFAULT 0 CHECK (start_read IN (0, 1)),
+          PRIMARY KEY (session, path)
+        ) WITHOUT ROWID;
+        CREATE INDEX session_files_path ON session_files(path);
+      `);
+      noteFilesRead(db);
+    },
+  },
 ];
+
+/**
+ * Migration 39's note of the files read before there were turn records, and whose they are: the log a session names,
+ * and any with its id in their path (a sub-agent's under the session's folder, or a copy of its log: which of the two
+ * isn't known until a line of it is read).
+ */
+export function noteFilesRead(db: Db) {
+  if (!db.prepare("SELECT 1 FROM files WHERE offset > 0 LIMIT 1").get()) return; // nothing was read yet
+  interface Known {
+    key: string;
+    file: string | null;
+    updated_at: number | null;
+  }
+  const sessions = new Map((db.prepare("SELECT key, file, updated_at FROM sessions").all() as unknown as Known[]).map((s) => [s.key, s]));
+  const byLog = new Map<string, Known[]>();
+  for (const s of sessions.values()) if (s.file) byLog.set(s.file, [...(byLog.get(s.file) ?? []), s]);
+  const note = db.prepare("INSERT INTO session_files (session, path, own, before_at) VALUES (?, ?, ?, ?)");
+  for (const { agent, path } of db.prepare("SELECT agent, path FROM files WHERE offset > 0").all() as Array<{ agent: string; path: string }>) {
+    // (Codex puts the id after the date.)
+    const names = path.split(/[\\/]/).flatMap((part) => [part.split(".")[0], part.split(".")[0].slice(-36)]);
+    const its = new Set([...(byLog.get(path) ?? []), ...names.flatMap((id) => sessions.get(`${agent}:${id}`) ?? [])]);
+    for (const s of its) note.run(s.key, path, s.file === path ? 1 : null, Math.min(s.updated_at ?? 0, Date.now()));
+    if (!its.size) note.run("", path, null, null);
+  }
+}
 
 /** The version this Agent Connector writes. */
 export const SCHEMA_VERSION = Math.max(1, ...MIGRATIONS.map((m) => m.version));

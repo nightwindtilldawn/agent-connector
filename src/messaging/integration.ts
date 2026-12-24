@@ -8,6 +8,7 @@ import type { AgentSessionPrincipal, Principal } from "./principal.ts";
 import type { LiveState, ReplyFooter, SessionView } from "../api-types.ts";
 import type { ReplyStatus } from "../claude-channel.ts";
 import type { ClaudeProcess } from "../live.ts";
+import type { TurnEvidence } from "../turn-records.ts";
 import { validIntegrationId } from "../agents/types.ts";
 import { guardSessions, type OwnerLookup, participation } from "../session-hierarchy.ts";
 
@@ -154,6 +155,9 @@ export interface StopStatus {
   note?: string;
 }
 
+/** What the ledger holds of a session's log: the time of its last line. */
+export type SessionLog = (sessionId: string) => { at: number | null } | undefined;
+
 export interface AgentIntegration {
   billing?: BillingCapability;
   id: string;
@@ -173,6 +177,17 @@ export interface AgentIntegration {
   replies?: WorkbenchReplies;
   workbench?: WorkbenchSessionSource;
   interrupt?: Interrupt;
+  /**
+   * What the session's runtime shows now, for a turn whose log never marked its end (src/turn-records.ts). "gone"
+   * only when its process or thread is known to be no longer there: a turn is marked interrupted on that alone.
+   * `turnAt`: when that turn began. What a client left behind of a process counts only for a turn that began in it.
+   * `readAt`: when this engine run read that turn's start, by performance.now(), if it did. The computer's clock can be
+   * set in between, and this one can't.
+   * An integration without it has no turn closed on evidence. Every agent whose log the engine reads has it
+   * (test/turn-records.test.ts holds that). The others need none: no turn marks of theirs are read, so they have no
+   * turn records to close.
+   */
+  turnEvidence?(sessionId: string, turnAt: number, readAt?: number): TurnEvidence | Promise<TurnEvidence>;
   /** The tools this integration may use, by name. Default-deny: omitted or empty enables none. */
   tools?: readonly string[];
 }
