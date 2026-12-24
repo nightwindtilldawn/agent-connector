@@ -87,29 +87,22 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
   });
   // One store of folder snapshots for the turns' own measurements and for Team's looks before and after them.
   const snapshots = new WorkspaceSnapshots(dataDir);
-  const anyTeam = db.prepare("SELECT 1 FROM work_project_settings WHERE team <> 'off' LIMIT 1");
+  const folderOf = db.prepare("SELECT cwd FROM sessions WHERE key = ?");
   const teamBaselines = new TeamBaselines(db, {
     snapshots,
-    teamOn: (folder) => {
-      // With Team off everywhere, no folder is even placed.
-      if (!anyTeam.get()) return false;
-      const project = projects.contactPlacement(folder)?.project?.id;
-      return project !== undefined && workClaims.settings(project).team !== "off";
+    // The folder its source gives now, or the one its records carry.
+    folderOf(session) {
+      const split = session.indexOf(":");
+      const now = integrations.get(session.slice(0, split))?.sessions?.folderNow?.(session.slice(split + 1));
+      return now ?? (folderOf.get(session) as { cwd: string | null } | undefined)?.cwd;
     },
+    projectNow: (folder) => projects.onlyProject(folder),
+    teamOn: (project) =>
+      project === undefined ? workClaims.teamAnywhere() : workClaims.settings(project).mode !== "off" && workClaims.settings(project).team !== "off",
     onChange: () => engine.emit("change"),
   });
-  // Everything handed over to a session in a project with Team on waits for a look at its folder. The folder is the
-  // one its source gives now, or the one its records carry.
-  const folderOf = db.prepare("SELECT cwd FROM sessions WHERE key = ?");
-  integrations.beforeHandoff = (agent, sessionId) => {
-    const key = `${agent}:${sessionId}`;
-    try {
-      const now = integrations.get(agent)?.sessions?.folderNow?.(sessionId);
-      return teamBaselines.beforeHandoff(key, now ?? (folderOf.get(key) as { cwd: string | null } | undefined)?.cwd);
-    } catch {
-      return undefined;
-    }
-  };
+  // Everything handed over to a session in a project with Team on waits for a look at its folder.
+  integrations.beforeHandoff = (agent, sessionId) => teamBaselines.beforeHandoff(`${agent}:${sessionId}`);
   const messenger = new Messenger(db, integrations, {
     projects,
     access,
@@ -181,7 +174,7 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
       createRefusal: (project, name) => workstreams.createRefusal(project, name),
     },
     settings: (project) => workClaims.settings(project),
-    projectOf,
+    projectNow: (workspace) => projects.onlyProject(workspace),
     access: (principal, integration) => access.check(principal, integration).ok,
     sessionNow,
     // What the card says of a named session comes from the checks its calls get: the claim's and the review's own rules,
@@ -202,7 +195,7 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
     runs: teamRuns,
     integrations,
     access,
-    projectOf,
+    projectNow: (folder) => projects.onlyProject(folder),
     send: messenger.engineSender("team-wakes"),
     settings: (project) => workClaims.settings(project),
     readiness: (sessions) => readinessOf(readinessDeps, sessions),
@@ -221,6 +214,7 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
     scopeProject: (folder) => (folder ? (projects.contactPlacement(folder)?.project?.id ?? null) : null),
     access,
     projectOf,
+    projectNow: (workspace) => projects.onlyProject(workspace),
     // For the owner's approval of a request, or designation of a session.
     sessionNow,
     // For the owner's picker of sessions to designate: what each integration's session source lists now, as the
@@ -244,12 +238,15 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
     // For a review: whether the reviewer owns, or works for, a session that held the task, as the ledger's session
     // hierarchy records it now. The same record messaging reads (src/messaging/integrations/index.ts).
     related: (a, b) => (sameGrokConversation(a, b) ? "related" : hierarchy(a, b)),
+    // For a plan's card: the grants a session's next call would be decided under. Read when a card is asked for.
+    connections: (session) => grants.held(session),
     team: teamRuns,
     plans: teamPlans,
     teamWork: {
       completed: (task, from, at) => teamRuns.taskCompleted(task, from, at),
       causes: teamWakes,
       logs: () => turnLogs.now,
+      folders: teamBaselines,
       offered,
       failed: (error) => logOnce("team:work", "[team] couldn't do a run's next step: tried again at the next housekeeping pass", error),
     },
@@ -390,9 +387,9 @@ export function watchTurns({
   teamBaselines,
 }: Pick<EngineParts, "db" | "engine" | "integrations" | "turnLogs" | "workClaims" | "snapshots" | "teamBaselines">) {
   const turnRecords = new TurnRecords(db, {
-    evidence(session) {
+    evidence(session, turnAt) {
       const split = session.indexOf(":");
-      return integrations.get(session.slice(0, split))?.turnEvidence?.(session.slice(split + 1)) ?? "unknown";
+      return integrations.get(session.slice(0, split))?.turnEvidence?.(session.slice(split + 1), turnAt) ?? "unknown";
     },
     report: (error) => logOnce("turns:record", "[turns] couldn't record a turn mark: kept, and tried again", error),
   });

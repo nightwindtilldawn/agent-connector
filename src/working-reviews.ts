@@ -270,10 +270,15 @@ export interface ReviewHost {
   /**
    * Team (src/team-work.ts): what one of a run's tasks says of its review while Team is on and the run hasn't
    * ended, or null for every other task. It names the one session that may review its proposals, or null when any
-   * may, and the number of the ledger event of the owner's last change of that name: no verdict recorded before it
-   * takes a place among a proposal's verdicts. `byRule`: an approving review that counts may complete it now.
+   * may. `byRule`: an approving review that counts may complete it now.
    */
-  named?: (task: string) => { reviewer: string | null; cutoff: number | null; byRule?: boolean } | null;
+  named?: (task: string) => { reviewer: string | null; byRule?: boolean } | null;
+  /**
+   * The number of the ledger event of the owner's last change of a run's task's reviewer, or null: no verdict recorded
+   * before it takes a place among a proposal's verdicts. What was so stays so: it is read whether the run has ended,
+   * the task was moved or Team is off.
+   */
+  cutoff?: (task: string) => number | null;
 }
 
 type Reviewer = { session: string; integration: string };
@@ -411,7 +416,7 @@ export class WorkReviews {
    */
   standing(proposal: string): ReviewRow[] {
     const all = this.verdicts(proposal);
-    const cutoff = all.length ? (this.host.named?.(all[0].task)?.cutoff ?? null) : null;
+    const cutoff = all.length ? (this.host.cutoff?.(all[0].task) ?? null) : null;
     if (cutoff === null) return all;
     return all.filter((v) => (this.verdictEvent(v.id) ?? 0) > cutoff);
   }

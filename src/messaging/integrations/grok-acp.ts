@@ -950,6 +950,8 @@ async function connect(options: GrokOptions, offline: boolean): Promise<{ integr
         // The engine's last look, after this delivery's waits and before the owner's one-time confirmation is
         // spent: a pause set during the usage check stops the message. Nothing is awaited from here to the prompt.
         if (!reason && live()) reason = opts.lastLook?.();
+        // The look takes time too: a confirmation that ran out during it releases nothing.
+        if (!reason && typeof check === "object" && Date.now() >= check.expiresAt) reason = PREPAID_REASON;
         if (typeof check === "object" && !reason && live()) {
           usedConfirmation = true;
           active.ownerWaitUntil = check.expiresAt;

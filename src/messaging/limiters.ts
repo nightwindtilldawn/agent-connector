@@ -8,20 +8,34 @@ import type { Exchanges } from "./exchanges.ts";
 import type { MessagingPolicy } from "./policy.ts";
 import type { Principal } from "./principal.ts";
 
-/** The delivery a decision would allow: which message, to which session, and the project messaging placed that session in for this decision. */
+/** The delivery a decision would allow: which message, to which session, and which project that session is in. */
 export interface DeliveryRequest {
   /** The messaging journal's id for the message. */
   messageId: string;
   from: Principal;
   to: { agent: string; sessionId: string };
   /**
-   * The recipient's project as messaging's guards read it for this decision, by id: null when its session has no
-   * folder or the folder is in no project, undefined when that couldn't be read. One reading decides for the guards
-   * and for every limiter: a limiter never places the recipient again for itself.
+   * The recipient's project, by id: null when its session has no folder or the folder is in no project, undefined
+   * when that couldn't be read (`Projects.projectNow`). Read when a limiter first asks and once per decision, so a
+   * limiter that doesn't need it costs nothing. It is stricter than what messaging's guards go by: they may still
+   * remember a folder that doesn't answer now, or take an unreadable worktree for part of the folder around it.
    */
-  toProject: string | null | undefined;
+  toProject(): string | null | undefined;
+  /** The folder the recipient works in, as its source gives it: null for none, undefined when that can't be told. */
+  toFolder?(): string | null | undefined;
+  /**
+   * Whether the recipient may be in this project whatever `toProject` says (`Projects.mayBeIn`): its project can't be
+   * told, or what would have named this one is gone. Without this, or without a folder to ask about, it may when
+   * `toProject` is undefined.
+   */
+  mayBeIn?(project: string): boolean;
+  /** For a reply that waited for get_replies: when its text is due to be deleted. From then on it isn't sent. */
+  textUntil?: number;
   now: number;
 }
+
+/** Where a delivery's recipient is, in a DeliveryRequest's terms. */
+export type RecipientPlace = Required<Pick<DeliveryRequest, "toProject" | "toFolder" | "mayBeIn">>;
 
 /**
  * The delivery at the last look before its handoff. What the decision read about the recipient isn't carried here:
@@ -29,8 +43,8 @@ export interface DeliveryRequest {
  */
 export interface LastLookRequest extends Omit<DeliveryRequest, "toProject"> {
   /**
-   * The recipient's project as it is at this look, in the terms of `toProject`. Placed when a limiter first asks and
-   * once per look, so a limiter that doesn't need it costs nothing.
+   * The recipient's project as it is at this look, in the terms of `toProject`. Read when a limiter first asks and
+   * once per look.
    */
   projectNow(): string | null | undefined;
 }

@@ -92,7 +92,10 @@ function setup(opts: { db?: Db; team?: boolean } = {}) {
   const projects = new Projects(db);
   projects.register(P1);
   projects.register(P2);
-  const projectOf = (workspace: string | null) => (workspace ? (projects.placeUncached(workspace)?.project?.id ?? null) : null);
+  /** Folders whose project can't be read now: Team's reading says so, and the older one names none. */
+  const unplaced = new Set<string>();
+  const projectOf = (workspace: string | null) => (workspace && !unplaced.has(workspace) ? (projects.placeUncached(workspace)?.project?.id ?? null) : null);
+  const projectNow = (workspace: string | null) => (workspace && unplaced.has(workspace) ? undefined : projectOf(workspace));
   const P = projectOf(P1)!;
   const access = new AgentAccess(db);
   const listing = new Map<string, SessionNow>();
@@ -109,10 +112,16 @@ function setup(opts: { db?: Db; team?: boolean } = {}) {
   const causes: TeamCauses = {
     arise(cause, recipient, run, opts = {}) {
       assert.ok(db.isTransaction, "a cause is raised inside the transaction that made it");
+      // As the wake-ups answer (TeamWakes.arise): one event is one cause, and only what its recipient did renews it.
+      const known = raised.some((r) => r.reason === cause.reason && r.subject === cause.subject && r.to === recipient && r.run === run);
+      if (known && !opts.attempt) return { arisen: false, why: "repeat" };
       raised.push({ ...cause, task: cause.task ?? null, to: recipient, run, ...(opts.attempt && { attempt: opts.attempt }) });
+      return { arisen: true, renewed: known };
     },
   };
   const unread = new Set<string>();
+  /** Sessions whose log can't be read: every try throws. */
+  const broken = new Set<string>();
   const reads: string[][] = [];
   /** What the session hierarchy says of any two sessions. */
   const relation: { now: "none" | "related" | "unknown" } = { now: "none" };
@@ -125,6 +134,8 @@ function setup(opts: { db?: Db; team?: boolean } = {}) {
   const logs: TurnLogs = {
     async refresh(sessions) {
       reads.push([...sessions]);
+      const bad = sessions.find((session) => broken.has(session));
+      if (bad) throw new Error(`The log of ${bad} can't be read.`);
       const then = meanwhile;
       meanwhile = undefined;
       await then?.();
@@ -151,7 +162,7 @@ function setup(opts: { db?: Db; team?: boolean } = {}) {
     runs,
     workstreams: streams,
     settings: (project) => claims.settings(project),
-    projectOf,
+    projectNow,
     access: (principal, integration) => access.check(principal, integration).ok,
     sessionNow,
     review: () => claims.planReview(),
@@ -163,6 +174,7 @@ function setup(opts: { db?: Db; team?: boolean } = {}) {
   const claims: WorkClaims = new WorkClaims(db, ws, {
     access,
     projectOf,
+    projectNow,
     sessionNow,
     scopeIdentity: () => folder.identity,
     scopeProject: projectOf,
@@ -205,6 +217,7 @@ function setup(opts: { db?: Db; team?: boolean } = {}) {
   const s = {
     db,
     P,
+    projectOf,
     access,
     listing,
     ws,
@@ -212,9 +225,12 @@ function setup(opts: { db?: Db; team?: boolean } = {}) {
     streams,
     plans,
     claims,
+    tools,
     call,
     raised,
     unread,
+    broken,
+    unplaced,
     reads,
     wired,
     relation,
@@ -225,11 +241,51 @@ function setup(opts: { db?: Db; team?: boolean } = {}) {
     rows,
     clock,
     asked: () => asked,
+    /** The owner clears what the page shows a task needs them for: one act for each reason, or for the ones named. */
+    clear(run: string, id: string, ...reasons: string[]) {
+      const shown = () => claims.runTasks(run).find((t) => t.task === id)!;
+      for (const reason of reasons.length ? reasons : shown().needsOwner) claims.clearMark(id, shown().mark, reason);
+    },
     pass(ms: number) {
       now += ms;
     },
     during(what: () => void | Promise<void>) {
       meanwhile = what;
+    },
+    /**
+     * What something would come to: it is done for real, by the calls anyone makes, and then all of it is undone. The
+     * engine's own transactions become parts of one that is taken back.
+     */
+    async pretend<T>(what: () => T | Promise<T>): Promise<T> {
+      const kept = { now, raised: raised.length, failures: failures.length, listing: [...listing], unread: [...unread], broken: [...broken] };
+      let depth = 0;
+      const exec = db.exec.bind(db);
+      const nested = (sql: string) => {
+        if (/^BEGIN/.test(sql)) exec(`SAVEPOINT pretended_${++depth}`);
+        else if (sql === "COMMIT") exec(`RELEASE pretended_${depth--}`);
+        else if (sql === "ROLLBACK") exec(`ROLLBACK TO pretended_${depth}; RELEASE pretended_${depth--}`);
+        else exec(sql);
+      };
+      exec("SAVEPOINT pretended");
+      Object.defineProperty(db, "exec", { value: nested, configurable: true });
+      try {
+        return await what();
+      } finally {
+        Reflect.deleteProperty(db, "exec");
+        exec("ROLLBACK TO pretended; RELEASE pretended");
+        now = kept.now;
+        raised.length = kept.raised;
+        failures.length = kept.failures;
+        listing.clear();
+        for (const [session, there] of kept.listing) listing.set(session, there);
+        for (const [set, before] of [
+          [unread, kept.unread],
+          [broken, kept.broken],
+        ] as const) {
+          set.clear();
+          for (const session of before) set.add(session);
+        }
+      }
     },
     /** Team on, the leader and both reviewers appointed, and a run with one approved plan. Returns the plan's task ids by key. */
     async begin(tasks: PlanTask[] = chain(), settings: Record<string, unknown> = {}) {
@@ -810,7 +866,7 @@ test("a verdict that doesn't count completes nothing, marks nothing and raises n
   s.claims.sweep();
   await s.claims.teamSettled();
   assert.deepEqual([s.ws.task(ids.a)!.status, s.marks(ids.a)], ["open", ["disagreement"]]);
-  s.claims.clearMark(ids.a, s.view(run, ids.a).mark);
+  s.clear(run, ids.a);
   await s.claims.teamSettled();
   assert.equal(s.ws.task(ids.a)!.status, "done");
   s.db.close();
@@ -1050,7 +1106,7 @@ test("only the owner clears a mark, as the page showed it; what was accepted doe
   const v = s.view(run, ids.a);
   assert.deepEqual([v.needsOwner, v.can.includes("clear-mark"), typeof v.mark], [["plan", "sensitive-change"], true, "string"]);
   assert.equal(
-    code(() => s.claims.clearMark(ids.a, "0000000000000000")),
+    code(() => s.claims.clearMark(ids.a, "0000000000000000", "plan")),
     "mark-changed",
   );
   // Something new is found after the page was read: what it showed is no longer the mark.
@@ -1058,12 +1114,12 @@ test("only the owner clears a mark, as the page showed it; what was accepted doe
   s.claims.sweep();
   await s.claims.teamSettled();
   assert.equal(
-    code(() => s.claims.clearMark(ids.a, v.mark)),
+    code(() => s.claims.clearMark(ids.a, v.mark, "sensitive-change")),
     "mark-changed",
   );
   assert.equal(s.marks(ids.a).length, 2);
   // Cleared as it stands: the approval that was already there completes the task, and the next one is offered.
-  s.claims.clearMark(ids.a, s.view(run, ids.a).mark);
+  s.clear(run, ids.a);
   await s.claims.teamSettled();
   assert.equal(s.ws.task(ids.a)!.status, "done");
   assert.equal(s.view(run, ids.a).completed?.by, "rule");
@@ -1076,7 +1132,7 @@ test("only the owner clears a mark, as the page showed it; what was accepted doe
   const held = await again.accept(W1, two.ids.a);
   again.turn(W1, again.clock(), again.clock(), ["src/billing.ts"]);
   await again.review(REV, await again.propose(W1, two.ids.a, held));
-  again.claims.clearMark(two.ids.a, again.view(two.run, two.ids.a).mark);
+  again.clear(two.run, two.ids.a);
   await again.claims.teamSettled();
   assert.deepEqual([again.ws.task(two.ids.a)!.status, again.marks(two.ids.a)], ["open", []], "the accepted turn marks nothing twice");
   again.turn(W1, again.clock(), again.clock(), ["src/billing.ts"]);
@@ -1361,10 +1417,10 @@ test("a turn recorded after a completion that began before it leaves the task do
   s.claims.sweep();
   assert.equal(s.view(run, ids.a).late?.length, 2);
   assert.equal(
-    code(() => s.claims.clearMark(ids.a, v.mark)),
+    code(() => s.claims.clearMark(ids.a, v.mark, "late-change")),
     "mark-changed",
   );
-  s.claims.clearMark(ids.a, s.view(run, ids.a).mark);
+  s.clear(run, ids.a);
   assert.deepEqual([s.marks(ids.a), s.view(run, ids.a).listed], [[], null]);
   s.claims.sweep();
   assert.deepEqual(s.marks(ids.a), [], "what the owner has seen isn't listed again");
@@ -1642,7 +1698,10 @@ test("with Team off nothing in Team's tables changes: a task the rule completed 
   s.claims.sweep();
   await s.claims.sweepOffers();
   await s.claims.teamSettled();
-  assert.deepEqual(s.teamRows(), before);
+  // The one thing the owner's edit takes with it, whatever the setting: the title isn't the plan's text any more.
+  const titled = (r: { item: string; field: string }) => r.item === ids.a && r.field === "title";
+  assert.equal(before.team_plan_texts.filter(titled).length, 1);
+  assert.deepEqual(s.teamRows(), { ...before, team_plan_texts: before.team_plan_texts.filter((r) => !titled(r)) });
   // On again: the turn recorded late belongs to a completion that no longer stands.
   s.claims.setSettings(s.P, { team: "ask" });
   s.claims.sweep();
@@ -1659,8 +1718,144 @@ test("a mark isn't cleared while Team is off, and the page isn't told it can be"
   const v = s.view(run, ids.a);
   assert.equal(v.can.includes("clear-mark"), false);
   assert.equal(
-    code(() => s.claims.clearMark(ids.a, v.mark)),
+    code(() => s.claims.clearMark(ids.a, v.mark, "plan")),
     "team-off",
+  );
+  assert.deepEqual(s.teamRows(), before);
+  s.db.close();
+});
+
+test("a run's task in a project without Team is nothing of Team's: nothing that happens to it there is written, and back again its completion is the owner's", async () => {
+  const s = setup();
+  const { run, ids } = await s.begin([task("a"), task("b", { agent: W2 })]);
+  const Q = s.projectOf(P2)!;
+  s.claims.setSettings(Q, { mode: "allow" });
+  const cwd = (session: string, folder: string) =>
+    s.db
+      .prepare("INSERT INTO sessions(key, agent, session_id, cwd) VALUES (?, ?, ?, ?) ON CONFLICT(key) DO UPDATE SET cwd = excluded.cwd")
+      .run(session, session.split(":")[0], session.split(":")[1], folder);
+  cwd(OUT, P1);
+  await s.accept(W1, ids.a);
+  const mine = s.turn(W1, s.clock(), null);
+  // The other one was completed by the rule, and is moved done.
+  await s.review(REV, await s.propose(W2, ids.b, await s.accept(W2, ids.b)));
+  const done = s.rows("SELECT at FROM work_events WHERE task = ? AND action = 'proposal-close'", ids.b)[0].at as number;
+  const before = s.teamRows();
+  for (const id of [ids.a, ids.b]) s.edit(id, { project: Q });
+  assert.deepEqual(s.teamRows(), before, "the move itself");
+  s.turn(W2, done - 2, s.clock(), ["src/late.ts"]);
+  const checks = () => ({ ...s.teamRows(), team_turn_checks: [] });
+  const still = (when: string) => assert.deepEqual(checks(), { ...before, team_turn_checks: [] }, when);
+  // Claimed there, by a session the plan doesn't name; its turns, folders, log and records are as anyone's.
+  const taken = await s.call(OUT, "claim_task", { task: ids.a }, P2);
+  assert.equal(taken.ok, true, JSON.stringify(taken));
+  still("claimed there");
+  const its = s.turn(OUT, s.clock(), s.clock(), ["src/x.ts"]);
+  cwd(OUT, join(P1, "src"));
+  still("its session goes elsewhere");
+  s.db.prepare("INSERT INTO turn_logs_read(session, at) VALUES (?, ?)").run(OUT, s.clock() + DAY);
+  s.db.prepare("INSERT INTO turn_logs_read(session, at) VALUES (?, ?) ON CONFLICT(session) DO UPDATE SET at = excluded.at").run(OUT, s.clock());
+  still("the clock goes back");
+  s.db.prepare("DELETE FROM turn_records WHERE id IN (?, ?)").run(mine, its);
+  still("records are removed");
+  const released = await s.call(OUT, "release_task", { claim: taken.claim, reason: "Not now." }, P2);
+  assert.equal(released.ok, true, JSON.stringify(released));
+  still("its claim ends");
+  s.listing.set(OUT, { workspace: P2 });
+  const offer = await s.claims.offer(ids.a, s.ws.task(ids.a)!.revision, OUT);
+  still("offered there");
+  s.claims.withdrawOffer(offer.offer);
+  s.pass(HOUR);
+  s.claims.sweep();
+  await s.claims.sweepOffers();
+  await s.claims.teamSettled();
+  still("withdrawn, and swept");
+  const v = s.view(run, ids.a);
+  assert.deepEqual([v.applies, v.listed?.reason, v.can], [false, "task-moved", ["edit-task", "stop-run"]]);
+  // Back in the run's project, approved as it stands and done again: nobody can say what happened to it meanwhile.
+  s.edit(ids.a, { project: s.P });
+  s.runs.approveTask(ids.a, s.ws.task(ids.a)!.revision);
+  await s.offerAgain(run, ids.a);
+  const proposal = await s.propose(W1, ids.a, await s.accept(W1, ids.a));
+  assert.equal((await s.review(REV, proposal)).counts, true);
+  assert.deepEqual([s.ws.task(ids.a)!.status, s.marks(ids.a)], ["open", ["unassessed"]]);
+  assert.ok(
+    s.view(run, ids.a).found.some((f) => f.why === "task-moved"),
+    JSON.stringify(s.view(run, ids.a).found),
+  );
+  s.clear(run, ids.a);
+  s.claims.sweep();
+  await s.claims.teamSettled();
+  assert.deepEqual([s.ws.task(ids.a)!.status, s.view(run, ids.a).completed?.by], ["done", "rule"], "accepted once, for that move");
+  s.db.close();
+});
+
+test("a verdict from before another reviewer was named counts no more in the history, also after the run has ended and Team is off", async () => {
+  const s = setup();
+  const { run, ids } = await s.begin([task("a")]);
+  const first = await s.propose(W1, ids.a, await s.accept(W1, ids.a));
+  // The first reviewer approves while something else keeps the task open, and is then replaced.
+  s.unread.add(W1);
+  assert.equal((await s.review(REV, first)).counts, true);
+  assert.equal(s.ws.task(ids.a)!.status, "open");
+  s.runs.setReviewer(ids.a, REV2);
+  const reviews = () => s.view(run, ids.a).reviews.map((r) => [r.reviewer, r.verdict, r.counts]);
+  assert.deepEqual(reviews(), [[REV, "approved", false]]);
+  s.unread.clear();
+  await s.review(REV2, first);
+  assert.deepEqual([s.ws.task(ids.a)!.status, s.runs.run(run)!.state], ["done", "ended"]);
+  const both = [
+    [REV, "approved", false],
+    [REV2, "approved", true],
+  ];
+  assert.deepEqual(reviews(), both, "the run has ended");
+  s.claims.setSettings(s.P, { team: "off" });
+  assert.deepEqual(reviews(), both, "Team is off");
+  s.db.close();
+});
+
+test("while some project has Team on the task tools say what an approved plan decides, and otherwise they say what they always said", () => {
+  const s = setup();
+  const said = () => Object.fromEntries([...s.tools].map(([name, tool]) => [name, tool.description]));
+  const words: Record<string, [always: string, withTeam: RegExp]> = {
+    claim_task: [
+      "an offer is not an approval, and the claim still follows the owner's setting.",
+      /accepting the offer made for that plan takes effect at once/,
+    ],
+    report_progress: ["Only the owner marks a task done. ", /the project's rule completes it after an approving review/],
+    release_task: ["so it returns to Ready for others. ", /goes to the owner/],
+    review_task: ["Only the owner confirms or declines the proposal. ", /approving review can complete the task by the project's rule/],
+  };
+  const off = said();
+  for (const [name, [always, withTeam]] of Object.entries(words)) {
+    assert.ok(off[name].includes(always), name);
+    assert.doesNotMatch(off[name], withTeam);
+    assert.doesNotMatch(off[name], /team run/i);
+  }
+  s.claims.setSettings(s.P, { mode: "ask", team: "ask" });
+  const on = said();
+  for (const [name, [always, withTeam]] of Object.entries(words)) {
+    assert.ok(!on[name].includes(always), name);
+    assert.match(on[name], withTeam);
+    assert.match(on[name], /in a team run/i);
+    assert.ok(on[name].length < 1024, `${name}: ${on[name].length}`);
+  }
+  for (const name of Object.keys(off)) if (!(name in words)) assert.equal(on[name], off[name], name);
+  s.claims.setSettings(s.P, { team: "off" });
+  assert.deepEqual(said(), off);
+  s.db.close();
+});
+
+test("a mark on a run's task isn't cleared while the task is in another project", async () => {
+  const s = setup();
+  const { run, ids } = await s.begin([task("a", { ownerOnly: true })]);
+  s.edit(ids.a, { project: null });
+  const before = s.teamRows();
+  const v = s.view(run, ids.a);
+  assert.equal(v.can.includes("clear-mark"), false);
+  assert.equal(
+    code(() => s.claims.clearMark(ids.a, v.mark, "plan")),
+    "task-moved",
   );
   assert.deepEqual(s.teamRows(), before);
   s.db.close();
@@ -1753,10 +1948,10 @@ test("a turn record that is gone, whatever removed it, leaves the claim it was h
   // The owner accepts that loss. One more is another thing to accept.
   const again = s.turn(W1, s.clock(), s.clock(), ["src/quota.ts"]);
   s.db.prepare("DELETE FROM turn_records WHERE id = ?").run(again);
-  s.claims.clearMark(ids.a, s.view(run, ids.a).mark);
+  s.clear(run, ids.a);
   await s.claims.teamSettled();
   assert.deepEqual([s.ws.task(ids.a)!.status, s.marks(ids.a)], ["open", ["unassessed"]]);
-  s.claims.clearMark(ids.a, s.view(run, ids.a).mark);
+  s.clear(run, ids.a);
   await s.claims.teamSettled();
   assert.equal(s.ws.task(ids.a)!.status, "done");
   s.db.close();
@@ -1854,7 +2049,7 @@ test("two rejections in a row are read from the verdicts when the task is decide
   await s.review(REV, await s.propose(W1, ids.a, claim));
   assert.deepEqual([s.ws.task(ids.a)!.status, s.marks(ids.a)], ["open", ["disagreement"]]);
   // The owner clears it, and that pair is settled for good.
-  s.claims.clearMark(ids.a, s.view(run, ids.a).mark);
+  s.clear(run, ids.a);
   await s.claims.teamSettled();
   assert.equal(s.ws.task(ids.a)!.status, "done");
   s.db.close();
@@ -1890,10 +2085,10 @@ test("each mark has its own name: an act on one the owner answered before leaves
   await reject();
   await reject();
   const first = s.view(run, ids.a).mark;
-  s.claims.clearMark(ids.a, first);
+  s.claims.clearMark(ids.a, first, "disagreement");
   assert.deepEqual(s.marks(ids.a), []);
   assert.equal(
-    code(() => s.claims.clearMark(ids.a, first)),
+    code(() => s.claims.clearMark(ids.a, first, "disagreement")),
     "mark-changed",
     "sent twice, it does nothing the second time",
   );
@@ -1902,7 +2097,7 @@ test("each mark has its own name: an act on one the owner answered before leaves
   const second = s.view(run, ids.a).mark;
   assert.notEqual(second, first);
   assert.equal(
-    code(() => s.claims.clearMark(ids.a, first)),
+    code(() => s.claims.clearMark(ids.a, first, "disagreement")),
     "mark-changed",
   );
   await s.review(REV, await s.propose(W1, ids.a, claim));
@@ -1934,9 +2129,11 @@ test("an owner's stale act is refused: offering again names what ended, approvin
   assert.deepEqual(s.marks(ids.a), ["unassignable"], "still not offerable");
   await assert.rejects(s.claims.offerAgain(ids.a, held), (e) => e instanceof ClaimError && e.code === "listing-changed");
   assert.equal(
-    code(() => s.claims.clearMark(ids.a, mark)),
-    "mark-changed",
+    code(() => s.claims.clearMark(ids.a, mark, "unassignable")),
+    "invalid",
+    "offering it again, naming another session or releasing it is what answers that",
   );
+  assert.equal(s.view(run, ids.a).can.includes("clear-mark"), false);
   const before = s.teamRows();
   s.runs.setAgent(ids.a, W1);
   assert.deepEqual(s.teamRows(), before);
@@ -2200,7 +2397,7 @@ test("a clock set back while a claim is live leaves it unassessed: a turn after 
     await s.review(REV, await s.propose(W1, ids.a, claim));
     assert.deepEqual([s.ws.task(ids.a)!.status, s.view(run, ids.a).found.map((f) => f.why)], ["open", ["clock-set-back"]], String(back));
     // The owner accepts that one, and it doesn't come back; the next one would.
-    s.claims.clearMark(ids.a, s.view(run, ids.a).mark);
+    s.clear(run, ids.a);
     await s.claims.teamSettled();
     assert.equal(s.ws.task(ids.a)!.status, "done");
     s.db.close();
@@ -2272,7 +2469,7 @@ test("a task the plan leaves to the owner is theirs by the plan itself, when its
   await s.review(REV, await s.propose(W1, ids.a, claim));
   assert.deepEqual([s.ws.task(ids.a)!.status, s.marks(ids.a)], ["open", ["plan"]]);
   // What the owner clears stays cleared.
-  s.claims.clearMark(ids.a, s.view(run, ids.a).mark);
+  s.clear(run, ids.a);
   await s.claims.teamSettled();
   assert.equal(s.ws.task(ids.a)!.status, "done");
   s.db.close();
@@ -2605,7 +2802,7 @@ test("a named reviewer that can't take the review isn't woken for it: the owner 
   s.folder.identity = null;
   const unread = { why: "scope-unavailable", how: "unknown" };
   assert.deepEqual([stop(), stands["review-ready"](cause, REV, { id: run })], [[["review-ready", REV, unread]], null]);
-  assert.deepEqual([s.view(run, id).listed?.reason, s.view(run, id).listed?.last], ["reviewer-cannot-review", "scope-unavailable"]);
+  assert.equal(s.view(run, id).listed?.reason, "scope-unavailable");
   s.claims.sweep();
   await s.claims.teamSettled();
   s.folder.identity = "root-identity";
@@ -2613,7 +2810,7 @@ test("a named reviewer that can't take the review isn't woken for it: the owner 
   s.claims.decideProposal(proposal, false);
   assert.deepEqual(stop(), [["work-open", W1, null]]);
   s.folder.identity = null;
-  assert.deepEqual([stop(), s.view(run, id).listed?.reason], [[["work-open", W1, unread]], "worker-cannot-report"]);
+  assert.deepEqual([stop(), s.view(run, id).listed?.reason], [[["work-open", W1, unread]], "scope-unavailable"]);
   s.folder.identity = "root-identity";
   s.db.close();
 
@@ -2646,6 +2843,271 @@ test("a named reviewer that can't take the review isn't woken for it: the owner 
   t.db.close();
 });
 
+/** Every task's part of the project is suspended, as at the revision the owner approved after that. */
+const suspend = (s: ReturnType<typeof setup>) =>
+  s.db.prepare("UPDATE work_task_scopes SET suspended = 1, scope = (SELECT id FROM workstreams LIMIT 1), identity = 'root-identity'").run();
+
+test("a task whose part of the project is suspended stays in the owner's list over any number of passes, raised once", async () => {
+  const s = setup();
+  const { run, ids } = await s.begin([task("a"), task("b", { dependencies: ["a"] })]);
+  s.claims.withdrawOffer(s.pendingOffer(ids.a).id);
+  // Delegated to a workstream, suspended there, and approved by the owner as it stands: each a real step.
+  const stream = s.rows("SELECT id FROM workstreams WHERE project = ?", s.P)[0].id as string;
+  s.ws.transaction(() => {
+    s.claims.delegateWithin(ids.a, stream, "root-identity", s.clock());
+    s.claims.suspendProject(s.P);
+  });
+  s.runs.approveTask(ids.a, s.ws.task(ids.a)!.revision);
+  s.runs.setAgent(ids.a, W2);
+  for (let i = 0; i < 3; i++) {
+    s.claims.sweep();
+    await s.claims.teamSettled();
+    const v = s.view(run, ids.a);
+    assert.deepEqual(
+      [v.listed?.reason, v.queued, v.can.includes("delegate-task"), s.pendingOffer(ids.a)],
+      ["scope-unavailable", false, true, undefined],
+      `pass ${i}`,
+    );
+  }
+  assert.equal(s.rows("SELECT * FROM work_events WHERE task = ? AND action = 'team-held' AND reason = 'stalled'", ids.a).length, 1);
+  assert.equal(s.causesFor("task-stalled", ids.a).filter((c) => c.subject === s.causesFor("task-stalled", ids.a).at(-1)!.subject).length, 1);
+  s.db.close();
+
+  // The same at every later step: an offer nobody can accept, a proposal nobody can review, an approval that completes nothing.
+  for (const upTo of ["offered", "claimed", "proposed", "approved"]) {
+    const t = setup();
+    const r = await t.begin([task("a")]);
+    if (upTo !== "offered") {
+      const claim = await t.accept(W1, r.ids.a);
+      if (upTo !== "claimed") {
+        if (upTo === "approved") t.unread.add(W1);
+        const proposal = await t.propose(W1, r.ids.a, claim);
+        if (upTo === "approved") await t.review(REV, proposal);
+      }
+    }
+    suspend(t);
+    t.unread.clear();
+    for (let i = 0; i < 2; i++) {
+      t.claims.sweep();
+      await t.claims.teamSettled();
+    }
+    assert.deepEqual([t.view(r.run, r.ids.a).listed?.reason, t.ws.task(r.ids.a)!.status], ["scope-unavailable", "open"], upTo);
+    t.db.close();
+  }
+});
+
+test("a log that can't be read, however often it is tried, is a log not read: the time it may stay so runs, and it stops no other task's completion", async () => {
+  const s = setup();
+  const { run, ids } = await s.begin([task("a"), task("b", { agent: W2, reviewer: REV2 })]);
+  const [a, b] = [await s.accept(W1, ids.a), await s.accept(W2, ids.b)];
+  s.broken.add(W1);
+  await s.review(REV, await s.propose(W1, ids.a, a));
+  assert.deepEqual([s.ws.task(ids.a)!.status, s.marks(ids.a), s.failures.length], ["open", [], 1]);
+  await s.review(REV2, await s.propose(W2, ids.b, b));
+  assert.equal(s.ws.task(ids.b)!.status, "done", "the next one is completed all the same");
+  for (let i = 0; i < 4; i++) {
+    s.pass(7 * HOUR);
+    await s.call(W1, "report_progress", { claim: a, note: "Still here." });
+    s.claims.sweep();
+    await s.claims.teamSettled();
+  }
+  assert.deepEqual([s.marks(ids.a), s.view(run, ids.a).found.map((f) => [f.why, f.session])], [["unassessed"], [["log-unread", W1]]]);
+  s.db.close();
+
+  // Nor does an attempt that fails outright stop the next one.
+  const f = setup();
+  const two = await f.begin([task("a"), task("b", { agent: W2, reviewer: REV2 })]);
+  f.unread.add(W1).add(W2);
+  await f.review(REV, await f.propose(W1, two.ids.a, await f.accept(W1, two.ids.a)));
+  await f.review(REV2, await f.propose(W2, two.ids.b, await f.accept(W2, two.ids.b)));
+  f.db.exec(`CREATE TRIGGER stuck BEFORE UPDATE OF state ON work_proposals WHEN OLD.task = '${two.ids.a}' BEGIN SELECT RAISE(ABORT, 'No room.'); END`);
+  f.unread.clear();
+  f.claims.sweep();
+  await f.claims.teamSettled();
+  assert.deepEqual([f.ws.task(two.ids.a)!.status, f.ws.task(two.ids.b)!.status, f.failures.length > 0], ["open", "done", true]);
+  f.db.close();
+});
+
+test("a session that can't be asked whether it is there keeps its task waiting only so long, and then the owner is shown it", async () => {
+  const s = setup();
+  s.listing.set(W1, { unavailable: true });
+  const { run, ids } = await s.begin([task("a")]);
+  s.claims.sweep();
+  await s.claims.teamSettled();
+  assert.deepEqual([s.view(run, ids.a).listed, s.view(run, ids.a).waits], [null, "session-unread"]);
+  s.pass(HOUR);
+  for (let i = 0; i < 2; i++) {
+    s.claims.sweep();
+    await s.claims.teamSettled();
+  }
+  assert.equal(s.view(run, ids.a).listed?.reason, "session-unread");
+  assert.equal(s.causesFor("task-stalled", ids.a).length, 1);
+  // Once it answers, the task is offered, and is listed no more.
+  s.listing.delete(W1);
+  s.claims.sweep();
+  await s.claims.teamSettled();
+  assert.deepEqual([s.view(run, ids.a).listed, !!s.pendingOffer(ids.a), s.view(run, ids.a).waits], [null, true, null]);
+  s.db.close();
+});
+
+test("clearing a reason clears that one alone: what the plan leaves to the owner stays theirs until they confirm, or give it to the review", async () => {
+  const s = setup();
+  const { run, ids } = await s.begin([task("a", { ownerOnly: true })]);
+  const claim = await s.accept(W1, ids.a);
+  for (let i = 0; i < 2; i++) await s.review(REV, await s.propose(W1, ids.a, claim), "changes-requested");
+  s.turn(W1, s.clock(), s.clock(), ["src/billing.ts"]);
+  s.unread.add(W1);
+  await s.review(REV, await s.propose(W1, ids.a, claim));
+  const v = s.view(run, ids.a);
+  assert.deepEqual([v.needsOwner, v.can.includes("clear-mark")], [["plan", "sensitive-change", "disagreement"], true]);
+  // One reason, and one the task is marked for: nothing else is read as all of them, or as another.
+  const refused = (reason?: unknown) => code(() => s.claims.clearMark(ids.a, v.mark, reason));
+  assert.deepEqual(
+    [refused(), refused("all"), refused(["plan", "disagreement"]), refused("unassignable"), refused("late-change")],
+    ["invalid", "invalid", "invalid", "invalid", "mark-changed"],
+  );
+  s.clear(run, ids.a, "disagreement");
+  s.unread.clear();
+  s.claims.sweep();
+  await s.claims.teamSettled();
+  assert.deepEqual(
+    [s.marks(ids.a), s.view(run, ids.a).found.map((f) => f.reason), s.ws.task(ids.a)!.status],
+    [["plan", "sensitive-change"], ["sensitive-change"], "open"],
+  );
+  s.clear(run, ids.a, "sensitive-change");
+  await s.claims.teamSettled();
+  assert.deepEqual([s.marks(ids.a), s.view(run, ids.a).can.includes("clear-mark"), s.ws.task(ids.a)!.status], [["plan"], true, "open"]);
+  // The owner gives it to the review in so many words, and the approval that stands completes it.
+  s.clear(run, ids.a, "plan");
+  await s.claims.teamSettled();
+  assert.deepEqual([s.ws.task(ids.a)!.status, s.view(run, ids.a).completed?.by], ["done", "rule"]);
+  s.db.close();
+});
+
+test("a mark whose findings grew since the page showed it has another name: what the owner didn't see isn't cleared", async () => {
+  const s = setup();
+  const { run, ids } = await s.begin([task("a")]);
+  const claim = await s.accept(W1, ids.a);
+  // A turn whose marks said no time: the ledger notes one more that has no record.
+  const untold = () => s.db.prepare("INSERT INTO team_task_strays(task, kind, session, at) VALUES (?, 'mark', ?, ?)").run(ids.a, W1, s.clock());
+  s.turn(W1, s.clock(), s.clock(), []);
+  untold();
+  await s.review(REV, await s.propose(W1, ids.a, claim));
+  const shown = s.view(run, ids.a);
+  assert.deepEqual([shown.needsOwner, shown.found.map((f) => f.why)], [["unassessed"], ["no-record"]]);
+  untold();
+  s.claims.sweep();
+  await s.claims.teamSettled();
+  assert.notEqual(s.view(run, ids.a).mark, shown.mark);
+  assert.equal(
+    code(() => s.claims.clearMark(ids.a, shown.mark, "unassessed")),
+    "mark-changed",
+  );
+  await s.claims.teamSettled();
+  assert.deepEqual([s.ws.task(ids.a)!.status, s.marks(ids.a)], ["open", ["unassessed"]]);
+  // Nothing new: the name stays, so the owner's answer isn't refused for a pass that found the same again.
+  const { mark } = s.view(run, ids.a);
+  s.claims.sweep();
+  await s.claims.teamSettled();
+  assert.equal(s.view(run, ids.a).mark, mark);
+  s.clear(run, ids.a);
+  await s.claims.teamSettled();
+  assert.equal(s.ws.task(ids.a)!.status, "done");
+  s.db.close();
+});
+
+test("a folder whose project can't be read is never taken for one outside the project: the task waits, and the offer already made stays", async () => {
+  const s = setup();
+  const inner = folder("project-one/inner");
+  s.listing.set(W1, { workspace: inner });
+  s.unplaced.add(inner);
+  const { run, ids } = await s.begin([task("a")]);
+  const stands = () => {
+    const v = s.view(run, ids.a);
+    return [v.phase, v.offer?.state ?? null, v.waits, v.listed?.reason ?? null, v.needsOwner];
+  };
+  const pass = async () => {
+    s.claims.sweep();
+    await s.claims.sweepOffers();
+    await s.claims.teamSettled();
+  };
+  assert.deepEqual(stands(), ["waiting", null, "session-unread", null, []]);
+  await pass();
+  assert.deepEqual(stands(), ["waiting", null, "session-unread", null, []]);
+  // Read again at the next pass, and offered.
+  s.unplaced.clear();
+  await pass();
+  assert.deepEqual(stands(), ["offered", "pending", null, null, []]);
+  // The offer outlives the same moment.
+  const offer = s.pendingOffer(ids.a).id;
+  s.unplaced.add(inner);
+  await pass();
+  assert.deepEqual([stands(), s.pendingOffer(ids.a)?.id], [["offered", "pending", null, null, []], offer]);
+  // One the owner makes by hand ends then, as it did before there was Team.
+  s.ws.create([{ id: "x", title: "x", objective: "x", acceptance: ["x"], project: s.P }]);
+  s.listing.set(W2, { workspace: P1 });
+  const byHand = await s.claims.offer("x", 1, W2);
+  s.listing.set(W2, { workspace: inner });
+  await pass();
+  const [ended] = s.rows("SELECT state, reason FROM work_offers WHERE id = ?", byHand.offer!);
+  assert.deepEqual([ended.state, ended.reason], ["ended", "ineligible"]);
+  // Read, and in another project: that is a verdict.
+  s.unplaced.clear();
+  s.listing.set(W1, { workspace: P2 });
+  await pass();
+  assert.deepEqual(stands(), ["owner", "ended", null, "unassignable", ["unassignable"]]);
+  s.db.close();
+});
+
+test("a session whose folder's project stays unreadable is shown to the owner after a while, as one that can't be asked is", async () => {
+  const s = setup();
+  const inner = folder("project-one/inner");
+  s.listing.set(W1, { workspace: inner });
+  s.unplaced.add(inner);
+  const { run, ids } = await s.begin([task("a")]);
+  s.claims.sweep();
+  await s.claims.teamSettled();
+  s.pass(HOUR);
+  for (let i = 0; i < 2; i++) {
+    s.claims.sweep();
+    await s.claims.teamSettled();
+  }
+  assert.deepEqual([s.view(run, ids.a).listed?.reason, s.view(run, ids.a).needsOwner], ["session-unread", []]);
+  s.unplaced.clear();
+  s.claims.sweep();
+  await s.claims.teamSettled();
+  assert.deepEqual([s.view(run, ids.a).listed, !!s.pendingOffer(ids.a)], [null, true]);
+  s.db.close();
+});
+
+test("each review says which decision it counts for: after another reviewer is named, the rule's no more, and still the owner's own", async () => {
+  const s = setup();
+  const { run, ids } = await s.begin([task("a")], { acceptance: "owner-after-review" });
+  s.unread.add(W1);
+  const proposal = await s.propose(W1, ids.a, await s.accept(W1, ids.a));
+  await s.review(REV, proposal);
+  const said = () => s.view(run, ids.a).reviews.map((r) => [r.reviewer, r.counts, r.countsForOwner]);
+  assert.deepEqual(said(), [[REV, true, true]]);
+  s.runs.setReviewer(ids.a, REV2);
+  const v = s.view(run, ids.a);
+  assert.deepEqual([said(), v.listed, v.can.includes("confirm"), v.proposal!.confirmNeeds], [[[REV, false, true]], null, true, null]);
+  s.claims.decideProposal(proposal, true);
+  assert.equal(s.ws.task(ids.a)!.status, "done", "as the page said");
+  s.db.close();
+
+  // A verdict whose trust doesn't count here is neither's.
+  const t = setup();
+  t.trust.set(REV, "routing");
+  const r = await t.begin([task("a")], { acceptance: "owner-after-review" });
+  await t.review(REV, await t.propose(W1, r.ids.a, await t.accept(W1, r.ids.a)));
+  const shown = t.view(r.run, r.ids.a);
+  assert.deepEqual(
+    [shown.reviews.map((x) => [x.counts, x.countsForOwner]), shown.listed?.reason, shown.can.includes("confirm")],
+    [[[false, false]], "advisory-review", false],
+  );
+  t.db.close();
+});
+
 /** Numbers that look random and are the same on every run: a failure names its seed. */
 function seeded(seed: number) {
   let x = seed * 2654435761 + 1;
@@ -2656,39 +3118,136 @@ function seeded(seed: number) {
   return { next, pick: <T>(list: readonly T[]): T => list[Math.floor(next() * list.length)] };
 }
 
+/** Each thing the owner is told they can do about a task, as their page does it. Each fails where it isn't let through. */
+const ownerActs = (s: ReturnType<typeof setup>, run: string, v: TeamTaskView): Record<string, () => unknown> => {
+  const part = s.rows("SELECT scope FROM work_task_scopes WHERE task = ?", v.task)[0]?.scope as string;
+  const scoped = async (request: Record<string, unknown>) =>
+    s.claims.applyScope(s.claims.previewScope({ project: s.P, scope: part, ...request } as Parameters<typeof s.claims.previewScope>[0]).token);
+  return {
+    "approve-task": () => s.runs.approveTask(v.task, s.ws.task(v.task)!.revision),
+    confirm: () => assert.equal(s.claims.decideProposal(v.proposal!.id, true).state, "confirmed"),
+    decline: () => assert.equal(s.claims.decideProposal(v.proposal!.id, false).state, "declined"),
+    "end-claim": () => s.claims.revokeClaim(v.claim!.id),
+    "name-worker": () => s.runs.setAgent(v.task, v.reservedFor === W1 ? OUT : W1),
+    release: () => s.runs.setAgent(v.task, null),
+    "offer-again": () => s.offerAgain(run, v.task),
+    "name-reviewer": () => s.runs.setReviewer(v.task, v.reviewer === REV ? REV2 : REV),
+    "give-role": () => (part ? scoped({ kind: "grant", role: REVIEWS, session: v.reviewer }) : s.claims.designate(s.P, v.reviewer!, REVIEWS)),
+    "clear-mark": () =>
+      s.claims.clearMark(
+        v.task,
+        v.mark,
+        v.needsOwner.find((r) => r !== "unassignable"),
+      ),
+    "delegate-task": () => scoped({ kind: "delegate", task: v.task }),
+    "edit-task": () => s.edit(v.task, { status: "open", blocker: null, project: s.P }),
+    "stop-run": () => s.runs.stop(run),
+  };
+};
+
 /**
- * Who a task that keeps its run open waits for, or null: nobody. An agent that can act on it now, the owner, who is
- * shown it with something they can do, or a stated wait for another of the run's tasks or for its session's room.
+ * Who a task that keeps its run open waits for, or null: nobody. Found by doing it, not by asking the engine: the
+ * agent whose move it is makes its call and it is accepted, the owner is shown it and does something they are told
+ * they can, or it waits for something it states, which is so, and which either ends by itself or is shown to the
+ * owner in time.
  */
-function waitsFor(s: ReturnType<typeof setup>, v: TeamTaskView): string | null {
-  const task = s.ws.task(v.task)!;
-  if ((v.listed || v.needsOwner.length || v.approvedRevision !== v.revision) && v.can.length) return "owner";
-  if (v.offer?.state === "pending") return "worker: an offer";
-  if (v.claim?.state === "active") {
-    if (v.proposal?.state !== "pending") return "worker: its claim";
-    const decided = v.reviews.filter((r) => r.counts).at(-1)?.verdict;
-    if (decided === "changes-requested") return "worker: changes";
-    if (decided === "approved") return "engine: a completion";
-    return v.reviewer ? "reviewer: a proposal" : v.can.includes("confirm") ? "owner" : null;
+async function waitsFor(s: ReturnType<typeof setup>, run: string, v: TeamTaskView): Promise<string | null> {
+  const accepted = async (session: string, name: string, args: Record<string, unknown>) => (await s.pretend(() => s.call(session, name, args))).ok === true;
+  const acts = ownerActs(s, run, v);
+  const owners = async () => {
+    for (const act of v.can)
+      if (act !== "stop-run")
+        try {
+          await s.pretend(async () => acts[act]());
+          return true;
+        } catch {}
+    return false;
+  };
+  if (v.listed && (await owners())) return "owner";
+  const claim = v.claim?.state === "active" ? v.claim : null;
+  const proposal = v.proposal?.state === "pending" ? v.proposal : null;
+  const proposes = () =>
+    accepted(claim!.session, "report_progress", { claim: claim!.id, proposal: { revision: v.revision, evidence: [{ label: "check", ref: "x" }] } });
+  if (v.offer?.state === "pending" && (await accepted(v.offer.to, "claim_task", { task: v.task, offer: v.offer.id }))) return "worker: an offer";
+  if (claim && !proposal && (await proposes())) return "worker: its claim";
+  if (claim && proposal) {
+    if (v.reviews.filter((r) => r.counts).at(-1)?.verdict === "changes-requested" && (await proposes())) return "worker: changes";
+    const roles = s.rows("SELECT id FROM work_designations WHERE session = ? AND state = 'live'", v.reviewer ?? "");
+    // It is woken for the proposal, and its call is accepted.
+    if (v.reviewer && s.owes(run, v.task, "review-ready", v.reviewer))
+      for (const { id } of roles) if (await accepted(v.reviewer, "review_task", { designation: id, proposal: proposal.id })) return "reviewer: a proposal";
   }
-  if (task.status === "open" && task.dependencies.some((d) => s.ws.task(d)?.status !== "done")) return "wait: a dependency";
-  if (v.queued) return "wait: room";
+  if ((v.needsOwner.length || v.approvedRevision !== v.revision) && (await owners())) return "owner";
+  // What it says it waits for: how it would be once that is over, and what the owner is shown if it never is.
+  const then = (what: () => unknown, again?: () => unknown) =>
+    s.pretend(async () => {
+      await what();
+      for (let i = 0; i < 2; i++) {
+        await again?.();
+        s.claims.sweep();
+        await s.claims.teamSettled();
+      }
+      return s.view(run, v.task);
+    });
+  const shown = async (ms: number) => {
+    const later = await then(
+      () => {},
+      () => s.pass(ms),
+    );
+    return !!later.listed || later.needsOwner.length > 0;
+  };
+  const task = s.ws.task(v.task)!;
+  if (v.waits === "dependency-not-done") return task.dependencies.some((d) => s.ws.task(d)?.status !== "done") ? "wait: a dependency" : null;
+  if (v.waits === "room") {
+    const [claims, offers] = [
+      s.rows("SELECT id FROM work_claims WHERE session = ? AND state = 'active'", v.reservedFor!),
+      s.rows("SELECT id FROM work_offers WHERE session = ? AND state = 'pending'", v.reservedFor!),
+    ];
+    const free = await then(() => {
+      s.listing.delete(v.reservedFor!); // whether it is there is another wait, once there is room
+      for (const c of claims) s.claims.revokeClaim(c.id);
+      for (const o of offers) s.claims.withdrawOffer(o.id);
+    });
+    return free.offer?.to === v.reservedFor && free.offer?.state === "pending" ? "wait: room" : null;
+  }
+  if (v.waits === "session-unread") {
+    const there = await then(() => s.listing.delete(v.reservedFor!));
+    // Offered then, or another of its tasks was offered first and it waits for room.
+    return (there.offer?.state === "pending" || there.waits === "room") && (await shown(HOUR)) ? "wait: its session" : null;
+  }
+  if (v.waits === "history") {
+    const read = await then(() => {
+      s.unread.clear();
+      s.broken.clear();
+    });
+    return (read.status === "done" || read.needsOwner.length || read.listed) && (await shown(25 * HOUR)) ? "wait: a log" : null;
+  }
   return null;
 }
 
 test("an open run always has work an agent can do, something the owner is shown or a stated wait, whatever anyone did", async () => {
   const seen = new Set<string>();
-  for (let seed = 1; seed <= 60; seed++) {
+  const doable = new Set<string>();
+  // Four kinds of sequences: anyone's acts, what keeps a reviewer away, what can't be read or was suspended, and a
+  // completion the plan leaves to the owner, who clears every other reason and never that one.
+  const seeds = [1, 41, 61, 81].flatMap((from) => Array.from({ length: 12 }, (_, i) => from + i));
+  for (const seed of seeds) {
     const { next, pick } = seeded(seed);
     const s = setup();
+    // The last ones start with something that can't be read: whether a session is there, or a log.
+    const unread = seed > 60 && seed <= 80 ? (seed % 2 ? "session" : "log") : null;
+    if (unread === "session") s.listing.set(W1, { unavailable: true });
+    const kept = seed > 80 || next() < 0.3;
     const { run, ids } = await s.begin(
       [
-        task("a", next() < 0.2 ? { ownerOnly: true } : {}),
+        task("a", kept ? { ownerOnly: true } : {}),
         task("b", { agent: next() < 0.3 ? null : W2, dependencies: next() < 0.6 ? ["a"] : [] }),
         task("c", { reviewer: next() < 0.2 ? null : REV2, dependencies: next() < 0.6 ? ["b"] : [] }),
       ],
       { limits: { claimsPerSession: pick([1, 2]) }, reviewTrust: pick(["routing", "corroborated"]) },
     );
+    // Whose completion the plan leaves to the owner: until they confirm it, or say that the review may complete it.
+    const reserved = new Set(kept ? [ids.a] : []);
     const done: string[] = [];
     // An act nothing allows now is refused, and changes nothing.
     const attempt = async (name: string, act: () => unknown) => {
@@ -2700,9 +3259,14 @@ test("an open run always has work an agent can do, something the owner is shown 
       }
       await s.claims.teamSettled();
     };
-    if (seed > 40) await attempt("accept and propose a", async () => s.propose(W1, ids.a, await s.accept(W1, ids.a)));
+    if (seed > 40 && seed <= 60) await attempt("accept and propose a", async () => s.propose(W1, ids.a, await s.accept(W1, ids.a)));
+    if (unread === "log") {
+      (seed % 4 ? s.unread : s.broken).add(W1);
+      await attempt("approve a with its log unread", async () => s.review(REV, await s.propose(W1, ids.a, await s.accept(W1, ids.a))));
+    }
+    let known = "";
     for (let step = 0; step < 25; step++) {
-      const key = pick(["a", "b", "c"] as const);
+      const key = seed > 80 && next() < 0.7 ? "a" : pick(["a", "b", "c"] as const);
       const id = ids[key];
       const v = s.view(run, id);
       const claim = v.claim?.state === "active" ? v.claim : null;
@@ -2731,7 +3295,14 @@ test("an open run always has work an agent can do, something the owner is shown 
         decline: () => v.proposal?.state === "pending" && s.claims.decideProposal(v.proposal.id, false),
         confirm: () => v.proposal?.state === "pending" && s.claims.decideProposal(v.proposal.id, true),
         "offer again": () => s.offerAgain(run, id),
-        "clear the mark": () => s.claims.clearMark(id, v.mark),
+        "clear one reason": () => {
+          const others = v.needsOwner.filter((r) => r !== "plan");
+          if (seed > 80 && !others.length) return;
+          const reason = seed > 80 ? pick(others) : v.needsOwner.length ? pick(v.needsOwner) : "plan";
+          s.claims.clearMark(id, v.mark, reason);
+          if (reserved.has(id) && reason !== "plan") seen.add("reserved: another reason cleared");
+          if (reason === "plan") reserved.delete(id);
+        },
         "name a worker": () => s.runs.setAgent(id, pick([W1, W2, null])),
         "name a reviewer": () => s.runs.setReviewer(id, pick([REV, REV2, null])),
         "session gone": () => (s.listing.has(W2) ? s.listing.delete(W2) : s.listing.set(W2, null)),
@@ -2747,18 +3318,67 @@ test("an open run always has work an agent can do, something the owner is shown 
         "reviewer's access": () => (next() < 0.5 ? s.access.revoke : s.access.restore).call(s.access, { kind: "session", agent: "gamma", sessionId: "rev" }),
         "sessions related": () => (s.relation.now = pick(["none", "related", "unknown"])),
       };
-      if (seed > 40 && next() < (v.proposal?.state === "pending" ? 0.6 : 0.1)) {
+      if (seed > 40 && seed <= 60 && next() < (v.proposal?.state === "pending" ? 0.6 : 0.1)) {
         const trouble = pick(Object.keys(reviewer));
         await attempt(trouble, reviewer[trouble]);
       }
+      // What a part of the project goes through, and what can't be read: in sequences of their own too.
+      const stream = s.rows("SELECT id FROM workstreams WHERE project = ?", s.P)[0].id as string;
+      const troubles: Record<string, () => unknown> = {
+        "delegate to a part": () => s.ws.transaction(() => s.claims.delegateWithin(id, stream, "root-identity", s.clock())),
+        "suspend the part": () => s.ws.transaction(() => s.claims.suspendProject(s.P, "suspended")),
+        "a role in the part": async () =>
+          s.claims.applyScope(s.claims.previewScope({ kind: "grant", project: s.P, scope: stream, role: REVIEWS, session: v.reviewer ?? REV } as never).token),
+        "approve what changed": () => s.runs.approveTask(id, s.ws.task(id)!.revision),
+        "suspended and approved as it stands": () => {
+          s.ws.transaction(() => {
+            s.claims.delegateWithin(id, stream, "root-identity", s.clock());
+            s.claims.suspendProject(s.P, "suspended");
+          });
+          s.runs.approveTask(id, s.ws.task(id)!.revision);
+        },
+        "a log unread": () => (s.unread.has(W1) ? s.unread.clear() : s.unread.add(W1).add(W2)),
+        "a log that can't be read": () => (s.broken.has(W1) ? s.broken.clear() : s.broken.add(W1).add(W2)),
+        "a session that can't be asked": () => {
+          const who = pick([W1, W2]);
+          if (!s.listing.delete(who)) s.listing.set(who, { unavailable: true });
+        },
+      };
+      if (seed > 60 && seed <= 80 && next() < 0.45) {
+        const trouble = pick(Object.keys(troubles));
+        await attempt(`${trouble} ${key}`, troubles[trouble]);
+      }
       // Half of them carry the work on, so the sequences get somewhere.
-      const name = next() < 0.5 ? pick(["accept", "propose", "approve", "ask for changes"]) : pick(Object.keys(acts));
+      const onward = ["accept", "propose", "approve", "ask for changes", ...(seed > 80 ? ["clear one reason"] : [])];
+      const name = next() < (seed > 80 ? 0.9 : 0.5) ? pick(onward) : pick(Object.keys(acts));
       await attempt(`${name} ${key}`, acts[name]);
-      // The housekeeping pass comes once a minute: what nobody acts on is found by then.
-      s.claims.sweep();
-      await s.claims.teamSettled();
+      // The housekeeping pass comes once a minute: what nobody acts on is found by then. The next ones find nothing
+      // new, tell nobody again and take nothing back.
+      const passed: string[] = [];
+      for (let i = 0; i < 3; i++) {
+        s.claims.sweep();
+        await s.claims.teamSettled();
+        const held = s.rows("SELECT count(*) AS n FROM work_events WHERE action = 'team-held'")[0].n;
+        passed.push(JSON.stringify([held, s.raised.length, s.claims.runTasks(run).map((w) => [w.key, w.listed, w.waits, w.needsOwner])]));
+      }
+      assert.deepEqual([passed[1], passed[2]], [passed[0], passed[0]], `seed ${seed}: ${done.join(", ")}`);
+      for (const w of s.claims.runTasks(run))
+        if (reserved.has(w.task) && w.status === "done") assert.equal(w.completed?.by, "owner", `seed ${seed}: ${done.join(", ")}: reserved for the owner`);
       if (s.runs.run(run)!.state === "ended") break;
       const views = s.claims.runTasks(run);
+      // An act that was refused left everything as it was, and that was looked into then.
+      const world = JSON.stringify([
+        views,
+        [...s.listing],
+        [...s.unread],
+        [...s.broken],
+        s.relation.now,
+        [...s.trust],
+        s.rows("SELECT id FROM work_designations WHERE state = 'live'"),
+        s.rows("SELECT * FROM work_task_scopes"),
+      ]);
+      if (world === known) continue;
+      known = world;
       const open = views.filter((w) => !(w.status === "done" && w.applies && w.approvedRevision === w.revision));
       const at = `seed ${seed}: ${done.join(", ")}`;
       assert.ok(open.length, `${at}: every task is finished and the run is still open`);
@@ -2781,13 +3401,57 @@ test("an open run always has work an agent can do, something the owner is shown 
             `${at}: ${w.key}, ${JSON.stringify([shown ?? null, w.needsOwner])}`,
           );
         }
-        const who = waitsFor(s, w);
+        // Everything the owner is told they can do is let through. Tried once for each kind of state.
+        const {
+          offer,
+          claim,
+          proposal,
+          reviews,
+          listed,
+          found,
+          rubric: _r,
+          mark: _m,
+          title: _t,
+          revision,
+          approvedRevision,
+          run: _run,
+          task: _task,
+          late: _l,
+          ...kind
+        } = w;
+        const state = JSON.stringify([
+          kind,
+          offer?.state,
+          claim?.state,
+          claim?.session,
+          proposal?.state,
+          reviews.map((x) => [x.verdict, x.counts]),
+          listed?.reason,
+          listed?.last,
+          found.length,
+          revision === approvedRevision,
+        ]);
+        if (!doable.has(state)) {
+          doable.add(state);
+          const acts = ownerActs(s, run, w);
+          for (const act of w.can)
+            await s
+              .pretend(async () => acts[act]())
+              .catch((error) =>
+                assert.fail(`${at}: the owner is told they can ${act} for ${w.key}: ${error.message} ${JSON.stringify({ ...w, rubric: undefined })}`),
+              );
+        }
+        const who = await waitsFor(s, run, w);
         assert.ok(who, `${at}: nobody has ${w.key}: ${JSON.stringify({ ...w, rubric: undefined })}`);
         seen.add(who);
-        if (w.listed?.reason === "reviewer-cannot-review") seen.add(`listed: ${w.listed.last}`);
+        if (w.listed) seen.add(`listed: ${w.listed.reason === "reviewer-cannot-review" ? w.listed.last : w.listed.reason}`);
       }
     }
-    assert.deepEqual(s.failures, []);
+    // Only a read that failed is ever reported.
+    assert.deepEqual(
+      s.failures.filter((f) => !/can't be read/.test((f as Error).message)),
+      [],
+    );
     s.db.close();
   }
   for (const kind of [
@@ -2798,10 +3462,14 @@ test("an open run always has work an agent can do, something the owner is shown 
     "reviewer: a proposal",
     "wait: a dependency",
     "wait: room",
+    "wait: its session",
+    "wait: a log",
+    "listed: scope-unavailable",
     "listed: needs-role",
     "listed: not-separate",
     "listed: separation-unknown",
     "listed: access-revoked",
+    "reserved: another reason cleared",
   ])
     assert.ok(seen.has(kind), `the sequences reach: ${kind} (${[...seen].join("; ")})`);
 });

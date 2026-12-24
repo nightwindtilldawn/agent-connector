@@ -36,7 +36,15 @@ const PLAIN_LEADER = "leader";
 
 type Outcome = { ok: boolean; claim?: string; proposal?: string; review?: string; refused?: string; code?: string };
 
-function setup(options: { scope?: () => string | null; place?: (workspace: string | null) => string | null; db?: ReturnType<typeof openDb> } = {}) {
+function setup(
+  options: {
+    scope?: () => string | null;
+    place?: (workspace: string | null) => string | null;
+    /** Whether the project a folder is in can be told for certain at this reading (Projects.projectNow). */
+    certain?: () => boolean;
+    db?: ReturnType<typeof openDb>;
+  } = {},
+) {
   const db = options.db ?? openDb(":memory:");
   const ws = new WorkingState(db);
   const access = new AgentAccess(db);
@@ -50,6 +58,7 @@ function setup(options: { scope?: () => string | null; place?: (workspace: strin
     scopeProject: options.place ?? ((w) => (w?.startsWith("p/") ? P : null)),
     access,
     projectOf,
+    projectNow: (w) => ((options.certain?.() ?? true) ? projectOf(w) : undefined),
     sessionNow: async (p) => ({ workspace: workspace(p.sessionId) }),
     contact: { check: () => "allow", hierarchy: () => "ok" },
     related: () => "none",
@@ -817,10 +826,12 @@ test("an answer never names a holder in one place and hides it in another, at wh
   /** Readable for this many readings and unreadable after them, or the other way round, counted from when an answer starts. */
   let place = { reads: 0, flip: Number.POSITIVE_INFINITY, first: true };
   let proof = { reads: 0, flip: Number.POSITIVE_INFINITY, first: true };
+  let team = { reads: 0, flip: Number.POSITIVE_INFINITY, first: true };
   const readable = (r: typeof place) => (r.reads++ < r.flip ? r.first : !r.first);
   const s = setup({
     place: (w) => (readable(place) && w?.startsWith("p/") ? P : null),
     scope: () => (readable(proof) ? "root+common-1" : null),
+    certain: () => readable(team),
   });
   s.open({ acceptance: "owner" });
   s.tasks("a", "b", "c");
@@ -878,6 +889,22 @@ test("an answer never names a holder in one place and hides it in another, at wh
         proof = { reads: 0, flip: Number.POSITIVE_INFINITY, first: true };
       }
   assert.deepEqual([...seen].sort(), ["all", "none"]);
+  // The same for the reading Team's own rules go by. Lost, the leader's view is gone whole, and its Team designation
+  // with it. What it can review isn't Team's and stays, so the holders stay hidden: it must not be told them for
+  // having lost its view.
+  for (const first of [true, false])
+    for (let flip = 0; flip <= 4; flip++) {
+      team = { reads: 0, flip, first };
+      const text = await answer();
+      const said = JSON.parse(text) as typeof whole & { designations: Array<{ role: string }> };
+      const at = `team ${first ? "lost" : "back"} after ${flip}`;
+      assert.ok(!/claude:w[12]/.test(text), at);
+      const overseen = said.tasks.filter((t) => t.overseen).length;
+      // It is read once for a whole answer, so only the first reading counts.
+      const told = flip === 0 ? !first : first;
+      assert.deepEqual([overseen, said.waitingLoops?.length ?? 0, said.designations.length], told ? [2, 1, 2] : [0, 0, 1], at);
+      assert.equal(said.tasks.filter((t) => t.review).length, 2, at);
+    }
 });
 
 test("reports are bounded: a long note is cut, and marked as cut", async () => {

@@ -178,7 +178,7 @@ for (const when of ["before the pass", "while the delivery is proved"] as const)
       assert.deepEqual(s.dispatched.slice(from), [], "nobody is woken for it");
       // The owner answers. The worker still says it is blocked, and that is the leader's to hear again.
       const [view] = s.workClaims.runTasks(run);
-      s.workClaims.clearMark(ids.one!, view!.mark);
+      s.workClaims.clearMark(ids.one!, view!.mark, "disagreement");
       await s.tick();
       assert.equal(sent(s, LEAD).at(-1)!.includes("task-blocked"), true);
     }));

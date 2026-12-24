@@ -5,7 +5,7 @@
 // and propose_plan themselves (docs/adr/0007-team-coordination-loop.md, "One answer to what a session owes").
 import assert from "node:assert/strict";
 import { mock, test } from "node:test";
-import { PLAN_SCHEMA, type WakeCause } from "../src/api-types.ts";
+import { CLEARABLE_REASONS, PLAN_SCHEMA, type WakeCause } from "../src/api-types.ts";
 import type { Asked } from "../src/team-owes.ts";
 import { ClaimError } from "../src/working-errors.ts";
 import { WorkspaceSnapshots } from "../src/workspace-snapshots.ts";
@@ -251,7 +251,7 @@ test("in generated histories a wake-up goes only for what its tool would let the
           "give a role": () => appoint(pick([REVIEWER, REVIEWER2])),
           "approve as it stands": () => s.teamRuns.approveTask(id, s.workingState.task(id)!.revision),
           "offer again": () => s.workClaims.offerAgain(id, v.listed?.id),
-          "clear the mark": () => s.workClaims.clearMark(id, v.mark),
+          "clear the mark": () => s.workClaims.clearMark(id, v.mark, pick(v.needsOwner.filter((r) => CLEARABLE_REASONS.includes(r)))),
           decline: () => proposal && s.workClaims.decideProposal(proposal, false),
           "reviewer's trust": () => s.trust.set(reviewer, pick(["routing", "corroborated"])),
           "a day goes by": () => s.pass(25 * 60 * 60_000),

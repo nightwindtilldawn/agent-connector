@@ -73,6 +73,10 @@ export interface OfferHost {
   task(id: string): TaskRecord | null;
   /** The project a folder is placed in now, read uncached. */
   projectOf(workspace: string | null): string | null;
+  /** The same for an offer made for a plan (ClaimDeps.projectNow): undefined when that can't be told. */
+  projectNow(workspace: string | null): string | null | undefined;
+  /** Whether this designation can be used by a session in this folder now: one that is part of Team needs the folder's project told for certain. */
+  usableFrom(designation: string, workspace: string | null): boolean;
   /** Whether a session's access to Agent Connector holds now. */
   access(principal: AgentSessionPrincipal, integration: string): boolean;
   /** Ready (rule 4 of increment 2): open, every dependency done, no active claim. Refuses otherwise. */
@@ -218,6 +222,16 @@ export class WorkOffers {
 
   // ---- inside a transaction: what is due ----
 
+  private expired(o: OfferRow, at: number): boolean {
+    return at >= (o.state === "pending" ? (o.expires_at as number) : (o.held_until as number));
+  }
+
+  /** Whether an offer that is still open has run out by now, so that the next write ends it. A plain read. */
+  isDue(offer: string, at: number): boolean {
+    const o = this.get(offer);
+    return !!o && (o.state === "pending" || o.state === "held") && this.expired(o, at);
+  }
+
   /** What is due now: an offer past its fixed expiry, a held offer the owner didn't answer, an offer whose session's access is revoked. */
   settleDue(at: number) {
     for (const o of this.rows("SELECT * FROM work_offers WHERE state IN ('held', 'pending') ORDER BY created_at, id")) {
@@ -227,16 +241,12 @@ export class WorkOffers {
     }
   }
 
-  /** Whether an open offer is past its time: the next call that settles what is due ends it. */
-  expired(o: OfferRow, at: number): boolean {
-    return at >= Number(o.state === "pending" ? o.expires_at : o.held_until);
-  }
-
   /**
    * Applies a reading made before this transaction. Only to the offer that was read, and only while it is still
    * pending: if another offer is pending now, the reservation was replaced meanwhile and stands. A session that
    * isn't eligible, or whose folder is now outside the task's project, loses the offer. One whose eligibility
-   * couldn't be told keeps it: the offer still ends at its fixed expiry.
+   * couldn't be told keeps it: the offer still ends at its fixed expiry. So does one made for a plan while its
+   * session's folder couldn't be placed: the engine makes that offer once, and ending it would ask the owner.
    */
   settle(reading: ReservationReading | null | undefined, at: number) {
     if (!reading) return;
@@ -244,7 +254,8 @@ export class WorkOffers {
     if (o?.state !== "pending") return;
     const now = reading.now;
     if (unknownNow(now)) return;
-    if (now === null || this.host.projectOf(now.workspace) !== o.project) this.end(o, "ended", "ineligible", ENGINE, at);
+    const project = now === null ? null : o.maker === "plan" ? this.host.projectNow(now.workspace) : this.host.projectOf(now.workspace);
+    if (project !== undefined && project !== o.project) this.end(o, "ended", "ineligible", ENGINE, at);
   }
 
   // ---- inside a transaction: ending ----
@@ -584,6 +595,7 @@ export class WorkOffers {
       !leaderNow ||
       !h.access(leader.principal, o.maker_integration as string) ||
       h.projectOf(leaderNow.workspace) !== o.project ||
+      !h.usableFrom(o.designation as string, leaderNow.workspace) ||
       (designation.scope && h.scopeProject?.(leaderNow.workspace) !== o.project)
     )
       return "maker-ineligible";

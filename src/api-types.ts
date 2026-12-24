@@ -1585,10 +1585,16 @@ export interface TeamRun {
  * verdicts in a row on one claim each requested changes (on one proposal or two), or its offer couldn't be made to the session the plan names (nobody can claim
  * it until the owner offers or releases it). `late-change`: the task was completed by the rule, and a turn that began
  * before the completion was recorded afterwards without having been assessed; the task stays done and the owner is
- * shown the change. Stored with the task, and cleared only by the owner.
+ * shown the change. Stored with the task, and cleared only by the owner, one reason at a time.
  */
 export const NEEDS_OWNER_REASONS = ["plan", "owner", "sensitive-change", "unassessed", "disagreement", "unassignable", "late-change"] as const;
 export type NeedsOwnerReason = (typeof NEEDS_OWNER_REASONS)[number];
+/**
+ * The reasons `clear-mark` takes, one in each request. Clearing `plan` or `owner` is the owner saying that the review
+ * may complete the task. `unassignable` isn't one: offering the task again, naming another session or releasing it
+ * answers that.
+ */
+export const CLEARABLE_REASONS: readonly NeedsOwnerReason[] = NEEDS_OWNER_REASONS.filter((r) => r !== "unassignable");
 
 /** One task of a run: created by the run's approved plan. The Team rules apply to these tasks and no others. */
 export interface TeamRunTask {
@@ -1625,10 +1631,17 @@ export interface TeamRunTask {
  * attributed to the turn. `no-turns`: a session held the task and no turn of it is recorded. `records-gone`: a turn
  * recorded while a session held the task was removed since, so what it changed can't be known. `clock-set-back`: the
  * computer's clock went back while a session held it, so a turn of that time may have no record. `log-unread`: a
- * session's log couldn't be read to its end in the time a review may stay open.
+ * session's log couldn't be read to its end in the time a review may stay open. `no-record`: a session's log shows
+ * work, or a turn, that no turn record holds. `folder-gap`: what changed in the folder between two looks can't be told.
+ * `folder-unread`: a folder of its sessions couldn't be looked at when the task was to be completed. `task-moved`: the
+ * task was in another project for a time, where nothing about it was noted.
+ * `session`: whose turn alone covers it. Null when none does: someone working in this folder. `around`: the files
+ * changed right before that session's turn, with no other turn in the folder. So it is said to be around that
+ * session's turn, never that the session changed them.
  */
 export interface TeamFinding {
-  reason: "sensitive-change" | "unassessed" | "disagreement";
+  /** `late-change`: found only after the rule had completed the task, by the last look at its folders. */
+  reason: "sensitive-change" | "unassessed" | "disagreement" | "late-change";
   why:
     | "files"
     | "not-measured"
@@ -1639,8 +1652,13 @@ export interface TeamFinding {
     | "records-gone"
     | "clock-set-back"
     | "log-unread"
+    | "no-record"
+    | "folder-gap"
+    | "folder-unread"
+    | "task-moved"
     | "changes-twice";
   session: string | null;
+  around?: true;
   files: Array<{ path: string; status: string; concern: string | null }>;
 }
 
@@ -1664,7 +1682,10 @@ export interface TeamTaskView {
   reservedFor: string | null;
   reviewer: string | null;
   needsOwner: NeedsOwnerReason[];
-  /** Names the mark as it stands, and no other there was or will be: `clear-mark` sends it back, so nothing is cleared unseen. Null with no mark. */
+  /**
+   * Names the mark as it stands, with every reason and everything `found`, and no other there was or will be:
+   * `clear-mark` sends it back with the one `reason` it clears, so nothing is cleared unseen. Null with no mark.
+   */
   mark: string | null;
   /** What was found about it that needs the owner. */
   found: TeamFinding[];
@@ -1676,14 +1697,24 @@ export interface TeamTaskView {
   /** It waits for its named session to have room, or to become Ready: it will be offered without anyone acting. */
   queued: boolean;
   /**
+   * What it waits for that needs nobody: a dependency (`dependency-not-done`), its session's `room`, a word on whether
+   * its session is there (`session-unread`), or with an approved proposal what the rule's completion waits for:
+   * `turn-open`, `changes-pending`, a log (`history`) or a `folder` still to be read, or `completion` before the first
+   * attempt. Null otherwise.
+   */
+  waits: string | null;
+  /**
    * Why the owner is shown it, when something stopped: its offer or claim ended (`offer-declined`, `offer-expired`,
    * `claim-released`, ...), it couldn't be offered (`unassignable`), nobody is acting on it (`stalled`), its named
    * reviewer's verdict doesn't count in this project (`advisory-review`), its proposal waits for its named reviewer,
    * which can't take it (`reviewer-cannot-review`, with why in `last`: `access-revoked`, `needs-role`, `not-separate`,
-   * `separation-unknown`, `scope-unavailable` or `no-tool`), its session holds it and can't propose its
-   * completion (`worker-cannot-report`, with why in `last`), its worker is blocked and nobody else will act on it
-   * (`worker-blocked`, with why in `last`: `answered`, `unanswered` or `no-leader`), its proposal is approved and the rule can never complete
-   * it (`rule-cannot-complete`, with why in `last`), or it was completed and a turn that began before
+   * `separation-unknown` or `no-tool`), it names no reviewer, so nobody is asked (`no-reviewer`), its session holds it
+   * and can't propose its completion (`worker-cannot-report`, with why in `last`), its worker is blocked and nobody else
+   * will act on it (`worker-blocked`, with why in `last`: `answered`, `unanswered` or `no-leader`), its part of
+   * the project is suspended or can't be verified (`scope-unavailable`), whether its session is there can't be told
+   * (`session-unread`), its completion waits longer than a review may stay open (`completion-waiting`, with what for in
+   * `last`), its proposal is approved and the rule can never complete it (`rule-cannot-complete`, with why in `last`),
+   * or it was completed and a turn that began before
    * that was recorded afterwards (`late-change`). Or something the owner did keeps the run from going on or ending: an
    * edit they haven't approved (`task-edited`), or the task set aside (`task-moved`, `task-cancelled`, `task-blocked`,
    * `task-in_progress`). `last`: the last thing that happened to it, as a code. `id` names this listing: `offer-again`
@@ -1705,7 +1736,12 @@ export interface TeamTaskView {
     reported: { status: "met"; evidence: TaskEvidence[]; note: string | null } | { status: "not-applicable"; reason: string; note: string | null } | null;
     findings: Array<{ reviewer: string; verdict: string; counts: boolean; blocking: boolean; text: string }>;
   }>;
-  reviews: Array<{ id: string; reviewer: string; verdict: string; counts: boolean; at: number }>;
+  /**
+   * The verdicts on its waiting proposal, and which decision each counts for. `counts`: completion by the project's
+   * rule, which reads the reviewer the task names now. `countsForOwner`: the owner's own confirmation where that needs
+   * a review, which reads any reviewer's, also one named before.
+   */
+  reviews: Array<{ id: string; reviewer: string; verdict: string; counts: boolean; countsForOwner: boolean; at: number }>;
   /** Set once the task is done: by the project's rule, or by the owner. */
   completed: { by: "rule" | "owner"; at: number } | null;
   /** Turns recorded after a completion by the rule that began before it, with the files each changed when measured. */
@@ -1713,7 +1749,7 @@ export interface TeamTaskView {
   /**
    * What the owner can do now: `approve-task`, `confirm`, `decline`, `end-claim`, `name-worker`, `release`,
    * `offer-again`, `name-reviewer`, `give-role` (designate the named reviewer for the task's part of the project),
-   * `clear-mark`, and for a task set aside `edit-task` (open it again, or put it back
+   * `clear-mark` (one of CLEARABLE_REASONS that is in `needsOwner`), `delegate-task` (delegate it again to its part of the project), and for a task set aside `edit-task` (open it again, or put it back
    * in the project) and `stop-run`.
    */
   can: string[];

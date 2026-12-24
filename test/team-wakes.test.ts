@@ -4,7 +4,7 @@
 // each cause is checked by itself, that only what the recipient itself did renews a cause it was told of, that one
 // session at a time is given a turn in a folder, and that with no team run a pass writes nothing. Every delivery here is a test agent's: no session is ever started.
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
@@ -58,6 +58,19 @@ const P1 = folder("project-one");
 const P2 = folder("project-two");
 /** A folder of a session's own in project one: two sessions in one folder wait for each other. */
 const own = (name: string) => folder(join("project-one", name));
+/**
+ * Folders inside project one that can't be told to be in it and in no other, though ordinary placement takes both for
+ * part of it: one whose .git file names nothing, and a worktree of project two whose .git file is gone.
+ */
+const UNTOLD = {
+  "its Git file can't be read": own("unreadable"),
+  "another project may have a say": own("gone"),
+};
+writeFileSync(join(UNTOLD["its Git file can't be read"], ".git"), "gitdir");
+for (const part of ["objects", "refs", join("worktrees", "gone")]) mkdirSync(join(P2, ".git", part), { recursive: true });
+writeFileSync(join(P2, ".git", "HEAD"), "ref: refs/heads/main\n");
+writeFileSync(join(P2, ".git", "worktrees", "gone", "commondir"), "../..\n");
+writeFileSync(join(P2, ".git", "worktrees", "gone", "gitdir"), `${join(UNTOLD["another project may have a say"], ".git")}\n`);
 const WAKES = MIGRATIONS.find((m) => m.description.startsWith("Team: wake-ups"))!;
 const GOAL = "Ship the importer, quietly: zebra-quartz-17.";
 
@@ -156,6 +169,8 @@ function setup(
     time?: { now: number };
     wakes?: boolean;
     showsPlan?: boolean;
+    /** False: the run has no tasks yet. */
+    tasks?: boolean;
     alphaProof?: () => Promise<BillingProof>;
     /** Alpha's provider bills its own queue, which the owner accepted: nothing is proved before a delivery. */
     alphaManaged?: boolean;
@@ -190,6 +205,7 @@ function setup(
   const claims: WorkClaims = new WorkClaims(db, ws, {
     access,
     projectOf,
+    projectNow: (folder) => projects.onlyProject(folder),
     sessionNow: async (p) => {
       const listed = await integrations.get(p.agent)?.sessions?.eligibility(p.sessionId);
       return listed && "ok" in listed && listed.ok ? { workspace: listed.session.workspace } : null;
@@ -218,7 +234,7 @@ function setup(
     runs,
     integrations,
     access,
-    projectOf,
+    projectNow: (folder) => projects.onlyProject(folder),
     send: opts.wakes === false ? async () => ({ heldBack: "test", reason: "off" }) : messenger.engineSender("team-wakes"),
     settings: (project) => claims.settings(project),
     workingSessions: () => readings.workingSessions ?? openTurns(db),
@@ -245,11 +261,19 @@ function setup(
   /** The session's own list_tasks call, through the watched tool. */
   const read = (principal: AgentSessionPrincipal) =>
     listTasks.run({ principal, idempotencyKey: `${keys}r${++n}`, args: {} } as ToolCall) as Promise<{ project: string | null }>;
-  /** Team on in project one, a1 its leader, and a run with this turn limit. Its start asks the leader for a plan. */
+  /**
+   * Team on in project one, a1 its leader, and a run with this turn limit and the tasks t0, t1 and t2. Its start asks
+   * the leader for a plan.
+   */
   const started = async (turnLimit = 30) => {
     claims.setSettings(ids.P1, { mode: "ask", team: "ask" });
     const leader = (await claims.designate(ids.P1, "alpha:a1", "leader-2")).designation;
-    return { leader, run: runs.start(ids.P1, { goal: GOAL, leader, turnLimit }) };
+    const run = runs.start(ids.P1, { goal: GOAL, leader, turnLimit });
+    if (opts.tasks !== false && !ws.task("t0")) {
+      ws.create(["t0", "t1", "t2"].map((id) => ({ id, title: id, objective: `Do ${id}.`, acceptance: ["It works"], project: ids.P1 })));
+      for (const id of ["t0", "t1", "t2"]) runs.recordTask(run.id, { task: id, key: id, revision: ws.task(id)!.revision });
+    }
+    return { leader, run };
   };
   /** The same, with the plan request sent to the leader and read by it: one turn used, nothing waiting. */
   const settled = async (turnLimit = 30) => {
@@ -1685,6 +1709,9 @@ const HOLDS: Record<WakeHold, Record<string, (r: Ready) => void>> = {
   "not-permitted": {
     "its access is revoked": ({ s }) => s.access.revoke({ kind: "session", agent: "alpha", sessionId: "a2" }),
     "it is in another project": ({ s }) => (s.alpha.sessions.a2 = P2),
+    ...Object.fromEntries(
+      Object.entries(UNTOLD).map(([why, at]) => [`which project it is in can't be told: ${why}`, ({ s }: Ready) => (s.alpha.sessions.a2 = at)]),
+    ),
     "agent messaging is off": ({ s }) => (s.policy.enabled = false),
     "nothing can be done about its cause now": ({ s }) => s.later.add("o1"),
     "its cause can't be read": ({ s }) => s.broken.add("o1"),
@@ -1748,6 +1775,49 @@ test("whatever holds a wake-up holds it at the last look as well: true before th
         assert.equal(r.s.count("SELECT COUNT(*) AS n FROM team_wake_causes WHERE subject = 'o1' AND state = 'waiting'"), 1, `${name}: it isn't lost`);
       }
   }
+});
+
+test("a session whose project can't be told isn't given up on: its wake-up waits, and goes once it can be", async () => {
+  for (const [why, at] of Object.entries(UNTOLD)) {
+    const { s, run, mine } = await ready("the delivery's own wait");
+    assert.equal(s.projects.placeUncached(at)?.project?.id, s.ids.P1, "ordinary placement takes it for the project around it");
+    s.alpha.sessions.a2 = at;
+    for (let i = 0; i < 3; i++) await s.tick();
+    assert.deepEqual([mine().map((w) => [w.state, w.hold]), s.alpha.dispatched.length, s.used(run)], [[["waiting", "not-permitted"]], 1, 1], why);
+    s.alpha.sessions.a2 = P1;
+    await s.tick();
+    assert.deepEqual([mine().map((w) => w.state), s.used(run)], [["sent"], 2], why);
+  }
+});
+
+test("nothing is raised for a task that was moved out of its run's project, and storage refuses it as well", async () => {
+  const s = setup();
+  const { run } = await s.settled();
+  const move = (project: string) => {
+    const { schema: _s, revision, createdAt: _c, updatedAt: _u, ...body } = s.ws.task("t1")!;
+    s.ws.update({ ...body, project }, revision);
+  };
+  const insert = (subject: string, task: string | null) =>
+    s.db
+      .prepare(
+        "INSERT INTO team_wake_causes(run, recipient, reason, subject, task, state, armed, first_at, at) VALUES (?, 'beta:b2', 'task-offered', ?, ?, 'waiting', (SELECT max(armed) + 1 FROM team_wake_causes), 1, 1)",
+      )
+      .run(run.id, subject, task);
+  // It was raised and dropped before the move: it isn't raised again either.
+  s.beta.state.turn.b2 = true;
+  s.wakes.arise(offer("o1", "t1"), "beta:b2", run.id);
+  s.gone.add("o1");
+  await s.tick();
+  s.gone.clear();
+  move(s.ids.P2);
+  assert.deepEqual(s.wakes.arise(offer("o1", "t1"), "beta:b2", run.id), { arisen: false, why: "not-ruled" });
+  assert.deepEqual(s.wakes.arise(offer("o2", "t1"), "beta:b2", run.id), { arisen: false, why: "not-ruled" });
+  assert.throws(() => insert("o3", "t1"), /a task its rules hold for/);
+  insert("o4", "t2");
+  move(s.ids.P1);
+  assert.deepEqual(s.wakes.arise(offer("o1", "t1"), "beta:b2", run.id), { arisen: true, renewed: true });
+  // Nor for one that is no task of the run.
+  assert.throws(() => insert("o5", "no-such-task"), /a task its rules hold for/);
 });
 
 test("a cause that stops standing during any wait stops the wake-up it is in: what is left goes in a later one, at its own time", async () => {
@@ -2088,7 +2158,7 @@ test("every state of a wake-up against every later word of the journal", async (
         runs: s.runs,
         integrations: s.integrations,
         access: s.access,
-        projectOf: () => s.ids.P1,
+        projectNow: () => s.ids.P1,
         settings: (project) => s.claims.settings(project),
         send: async () => ({ heldBack: "test", reason: "off" }),
       });
@@ -2417,7 +2487,7 @@ test("causes that no longer stand in one run don't keep the session's wake-up fr
 });
 
 test("a read settles a cause only if that answer showed it: a leader that reads before the first pass is still asked for the plan", async () => {
-  const s = setup();
+  const s = setup({ tasks: false });
   const { run } = await s.started();
   // These claims are given no plans, so the answer shows nothing of the run: no run, no goal, no plan request.
   const answer = await s.read(A1);

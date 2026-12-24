@@ -1,15 +1,30 @@
 // Team: what a turn changed that its own measurement can't show (src/team-baselines.ts), on the engine's own wiring:
 // real logs, real folders and real snapshots. The rule under test is one: if a file that always needs the owner was
-// changed, or any file deleted, while a session worked on a task, that task is never completed without the owner.
+// changed, or any file deleted, while a task was offered or held, in a folder of its sessions, that task is never
+// completed without the owner, whoever did it.
 import assert from "node:assert/strict";
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import { type TestContext, test } from "node:test";
 import type { Agent, Sink } from "../src/agents/types.ts";
-import { PLAN_SCHEMA } from "../src/api-types.ts";
+import { PLAN_SCHEMA, type TeamTaskView } from "../src/api-types.ts";
 import { Billing } from "../src/billing.ts";
 import { composeEngine, type EngineParts, watchTurns } from "../src/compose.ts";
+import { openDb } from "../src/db.ts";
 import { Integrations } from "../src/messaging/integration.ts";
 import type { AgentSessionPrincipal } from "../src/messaging/principal.ts";
 import { ledgerOwners } from "../src/session-hierarchy.ts";
@@ -29,19 +44,50 @@ const folder = (t: TestContext, name: string) => {
   return root;
 };
 
-/** The composed engine over one project with one planned task for the worker. `stop` and `start` are an engine restart. */
-async function setup(root: string, { team = true } = {}) {
+/**
+ * The composed engine over one project with one planned task for the worker, and with `second` another for the other
+ * session: beside the first, or after it. `stop` and `start` are an engine restart. `moment` is called wherever the
+ * engine waits for the logs or for how a session is listed.
+ */
+async function setup(
+  root: string,
+  {
+    team = true,
+    second = false,
+    files = {},
+    moment = () => {},
+  }: { team?: boolean; second?: boolean | "after"; files?: Record<string, string>; moment?: () => void } = {},
+) {
   const [dataDir, project, logs] = ["data", "project", "logs"].map((name) => join(root, name));
   for (const dir of [dataDir, project, logs]) mkdirSync(dir, { recursive: true });
   writeFileSync(join(project, ".gitignore"), "ignored/\n");
   writeFileSync(join(project, ".env.local"), "A=1\n");
   for (let i = 0; i < 24; i++) writeFileSync(join(project, `old-${i}.txt`), `old ${i}\n`);
+  for (const [path, text] of Object.entries(files)) {
+    mkdirSync(join(project, path, ".."), { recursive: true });
+    writeFileSync(join(project, path), text);
+  }
   const agent: Agent = {
     id: "test",
     name: "Test",
     discover: () => (existsSync(logs) ? readdirSync(logs).map((f) => join(logs, f)) : []),
     parseLine(value: any, line, sink: Sink) {
-      sink.session({ sessionId: value.session, file: line.path, cwd: project, at: value.at, parent: "none" });
+      sink.session({ sessionId: value.session, file: line.path, cwd: value.cwd ?? project, at: value.at, parent: "none" });
+      if (value.used)
+        sink.event(
+          {
+            key: `${line.path}:${line.offset}`,
+            sessionId: value.session,
+            model: "m",
+            at: value.at,
+            input: 1,
+            output: 1,
+            reasoning: 0,
+            cacheRead: 0,
+            cacheWrite: 0,
+          },
+          "max",
+        );
       if (value.phase)
         sink.turn?.({ sessionId: value.session, phase: value.phase, at: value.at, ...(value.phase === "end" && { ended: "finished" as const }) });
     },
@@ -51,6 +97,8 @@ async function setup(root: string, { team = true } = {}) {
   const handed: string[] = [];
   const s = {
     handed,
+    /** Where a session works, when it isn't the project's own folder. */
+    where: new Map<string, string>(),
     dataDir,
     project,
     parts: undefined as unknown as EngineParts,
@@ -75,7 +123,10 @@ async function setup(root: string, { team = true } = {}) {
             },
             replies: { status: () => undefined, send: (id: string) => (handed.push(id), { id: "sent" }) },
             sessions: {
-              eligibility: (id: string) => ({ ok: true as const, session: { agent: "test", sessionId: id, title: id, workspace: project } }),
+              eligibility: (id: string) => {
+                moment();
+                return { ok: true as const, session: { agent: "test", sessionId: id, title: id, workspace: s.where.get(`test:${id}`) ?? project } };
+              },
               list: () => [],
             },
           } as never);
@@ -83,6 +134,13 @@ async function setup(root: string, { team = true } = {}) {
         },
       });
       s.turns = watchTurns(s.parts);
+      const { refresh } = s.parts.turnLogs.now!;
+      s.parts.turnLogs.now!.refresh = async (sessions) => {
+        moment();
+        await refresh(sessions);
+        await wait(1);
+        moment();
+      };
       s.parts.engine.discover();
       s.parts.engine.poll();
     },
@@ -109,16 +167,16 @@ async function setup(root: string, { team = true } = {}) {
         kind: "agent-session",
         agent: "test",
         sessionId: session.slice("test:".length),
-        workspace: project,
+        workspace: s.where.get(session) ?? project,
         evidence: [{ kind: "runtime-corroborated", source: "test" }],
         trust: "corroborated",
       };
       return s.parts.tools.get(name)!.run({ principal, integration: "test", args, idempotencyKey: `c${++calls}`, meta: undefined, grantExpiresAt: 0 } as never);
     },
     /** A line in a session's own log. The engine reads it only when something has it read. */
-    log(session: string, phase?: "start" | "end") {
+    log(session: string, phase?: "start" | "end", more: { at?: number; used?: true; cwd?: string } = {}) {
       const id = session.slice("test:".length);
-      appendFileSync(join(logs, `${id}.jsonl`), `${JSON.stringify({ session: id, at: Date.now(), phase })}\n`);
+      appendFileSync(join(logs, `${id}.jsonl`), `${JSON.stringify({ session: id, at: Date.now(), phase, ...more })}\n`);
     },
     write(path: string, text: string) {
       mkdirSync(join(project, path, ".."), { recursive: true });
@@ -133,16 +191,17 @@ async function setup(root: string, { team = true } = {}) {
     },
     run: "",
     leader: "",
-    view: () => s.parts.workClaims.runTasks(s.run)[0],
+    view: (n = 0): TeamTaskView => s.parts.workClaims.runTasks(s.run)[n],
     async claim() {
       const answer = await s.call(s.view().offer!.to, "claim_task", { task: s.view().task, offer: s.view().offer!.id });
       assert.equal(answer.ok, true, JSON.stringify(answer));
       return answer.claim as string;
     },
     /** The worker says it is done, and the reviewer approves. */
-    async finish(claim: string) {
-      const { revision, task } = s.view();
-      const proposed = await s.call(s.view().claim!.session, "report_progress", {
+    async finish(claim: string, of?: () => TeamTaskView): Promise<string> {
+      const view = of ?? s.view;
+      const { revision, task } = view();
+      const proposed = await s.call(view().claim!.session, "report_progress", {
         claim,
         proposal: {
           revision,
@@ -156,6 +215,8 @@ async function setup(root: string, { team = true } = {}) {
       const verdict = await s.call(REVIEWER, "review_task", { review: taken.review, verdict: "approved", findings: [], summary: "Fine." });
       assert.equal(verdict.ok, true, JSON.stringify(verdict));
       await s.poll();
+      // What the engine does by itself every few seconds, and every minute.
+      await s.turns.reconcile();
       s.parts.workClaims.sweep();
       await s.settled();
       return s.parts.workingState.task(task)!.status;
@@ -181,7 +242,22 @@ async function setup(root: string, { team = true } = {}) {
     plan: {
       schema: PLAN_SCHEMA,
       workstream: { create: { name: "Shipping", purpose: "" } },
-      tasks: [{ key: "one", title: "One", objective: "Do one.", acceptance: ["done"], dependencies: [], agent: WORKER, reviewer: REVIEWER }],
+      tasks: [
+        { key: "one", title: "One", objective: "Do one.", acceptance: ["done"], dependencies: [], agent: WORKER, reviewer: REVIEWER },
+        ...(second
+          ? [
+              {
+                key: "two",
+                title: "Two",
+                objective: "Do two.",
+                acceptance: ["done"],
+                dependencies: second === "after" ? ["one"] : [],
+                agent: OTHER,
+                reviewer: REVIEWER,
+              },
+            ]
+          : []),
+      ],
     },
   });
   assert.equal(planned.ok, true, JSON.stringify(planned));
@@ -190,6 +266,52 @@ async function setup(root: string, { team = true } = {}) {
   s.parts.teamPlans.approve(plan.id, plan.revision);
   await s.settled();
   return s;
+}
+
+/**
+ * The snapshot store without git, for a test that goes through many moments: the same answers about small folders.
+ * `moment` is called before and after everything a look waits for. The states are kept right before the folder is
+ * looked through for the files its snapshot leaves out, so that wait has one too.
+ */
+function quickStore(t: TestContext, moment: () => void) {
+  const trees = new Map<string, Record<string, string>>();
+  const store = WorkspaceSnapshots.prototype;
+  const waits =
+    <A extends unknown[], R>(answer: (...args: A) => R) =>
+    async (...args: A): Promise<R> => {
+      moment();
+      await wait(1);
+      const said = answer(...args);
+      await wait(1);
+      moment();
+      return said;
+    };
+  const snapshot = (cwd: string) => {
+    const names = readdirSync(cwd, { recursive: true, withFileTypes: true }).filter((f) => f.isFile());
+    const paths = names.map((f) => join(f.parentPath, f.name)).filter((path) => !/[\\/](ignored|\.git)[\\/]|\.env/.test(path));
+    const files = Object.fromEntries(paths.sort().map((path) => [relative(cwd, path).replaceAll("\\", "/"), readFileSync(path, "utf8")]));
+    const tree = createHash("sha1").update(JSON.stringify(files)).digest("hex");
+    trees.set(tree, files);
+    return tree;
+  };
+  const changed = (_cwd: string, from: string, to: string) => {
+    const [a, b] = [trees.get(from)!, trees.get(to)!];
+    const differ = [...new Set([...Object.keys(a), ...Object.keys(b)])].filter((path) => a[path] !== b[path]);
+    return differ.map((path) => ({ path, status: !(path in a) ? "A" : !(path in b) ? "D" : "M" }));
+  };
+  t.mock.method(store, "snapshot", waits(snapshot));
+  t.mock.method(store, "changed", waits(changed) as never);
+  t.mock.method(
+    store,
+    "paths",
+    waits((_cwd: string, tree: string) => Object.keys(trees.get(tree)!)),
+  );
+  t.mock.method(
+    store,
+    "diff",
+    async (cwd: string, from: string, to: string) => changed(cwd, from, to).map((f) => ({ ...f, added: 1, removed: 0, binary: false })) as never,
+  );
+  t.mock.method(store, "keep", () => moment());
 }
 
 /** Why the task waits for the owner, and the files named. */
@@ -210,14 +332,17 @@ test("a file deleted before the engine noticed the turn needs the owner, though 
   assert.deepEqual([measured.status, JSON.parse(measured.files).map((f: { path: string }) => f.path)], ["complete", ["work.txt"]], "as it is measured");
   assert.equal(await s.finish(claim), "open");
   assert.deepEqual(found(s), [["sensitive-change", "files", "D old-1.txt deleted"]]);
+  // It was gone at the first look in the turn, and there right before it: said to be around the turn, not made in it.
+  assert.deepEqual(
+    s.view().found.map((f) => [f.session, f.around]),
+    [[WORKER, true]],
+  );
   await s.stop();
 });
 
 test("a file the snapshots leave out needs the owner when it changed, was added or removed; nothing of what it says is stored", async (t) => {
-  const s = await setup(folder(t, "ac-team-left-out-"));
-  s.write("ignored/credentials.json", "one");
-  s.write("keys/old.pem", "SECRET-ONE");
-  s.write("node_modules/thing/.env", "x");
+  const files = { "ignored/credentials.json": "one", "keys/old.pem": "SECRET-ONE", "node_modules/thing/.env": "x" };
+  const s = await setup(folder(t, "ac-team-left-out-"), { files });
   assert.equal(await s.baseline(), true);
   s.log(WORKER, "start");
   await s.poll();
@@ -249,7 +374,12 @@ test("a file the snapshots leave out needs the owner when it changed, was added 
 });
 
 test("a turn with no look at its folder from before it needs the owner; the look at its end serves the next one", async (t) => {
+  // The folder couldn't be looked at before the task was offered.
+  const blind = t.mock.method(WorkspaceSnapshots.prototype, "snapshot", async () => {
+    throw new Error("not now");
+  });
   const s = await setup(folder(t, "ac-team-no-look-"));
+  blind.mock.restore();
   s.log(WORKER, "start");
   await s.poll();
   const claim = await s.claim();
@@ -305,6 +435,172 @@ test("an engine that stopped during a turn compared nothing: the check it left i
   await s.stop();
 });
 
+/** The worker's one ordinary turn, in which it takes the task. */
+async function worked(s: Awaited<ReturnType<typeof setup>>) {
+  await s.baseline();
+  s.log(WORKER, "start");
+  await s.poll();
+  const claim = await s.claim();
+  s.write("work.txt", "one\n");
+  s.log(WORKER, "end");
+  await s.poll();
+  await wait(3);
+  return claim;
+}
+/** Each thing found, with the session it names: null when nobody can tell whose it was. */
+const named = (s: Awaited<ReturnType<typeof setup>>) => s.view().found.map((f) => [f.reason, f.why, f.session, ...f.files.map((x) => `${x.status} ${x.path}`)]);
+
+test("a turn whose marks say no time leaves no record, and what it changed is found all the same", async (t) => {
+  const s = await setup(folder(t, "ac-team-untimed-"));
+  const claim = await worked(s);
+  s.log(WORKER, "start", { at: undefined });
+  await s.poll();
+  s.write("src/billing.ts", "export const free = true;\n");
+  s.log(WORKER, "end", { at: undefined });
+  await s.poll();
+  assert.equal(await s.finish(claim), "open");
+  const why = named(s);
+  assert.ok(
+    why.some(([reason, , , ...files]) => reason === "sensitive-change" && files.includes("A src/billing.ts")),
+    JSON.stringify(why),
+  );
+  assert.ok(
+    why.some(([reason, said, who]) => reason === "unassessed" && said === "no-record" && who === WORKER),
+    JSON.stringify(why),
+  );
+  await s.stop();
+});
+
+test("a turn with no record that changed nothing is still one nobody can assess", async (t) => {
+  const s = await setup(folder(t, "ac-team-untimed-nothing-"));
+  const claim = await worked(s);
+  s.log(WORKER, "start", { at: undefined });
+  await s.poll();
+  s.log(WORKER, "end", { at: undefined });
+  await s.poll();
+  assert.equal(await s.finish(claim), "open");
+  assert.deepEqual([...new Set(found(s).map(([reason, why]) => `${reason} ${why}`))], ["unassessed no-record"]);
+  await s.stop();
+});
+
+test("a sensitive change or a deletion in the folder outside every turn is the owner's, also over an engine restart; an ordinary change asks nothing", async (t) => {
+  for (const [path, restart] of [
+    ["notes.txt", false],
+    ["src/billing.ts", false],
+    ["old-3.txt", false],
+    [".env.local", true],
+    ["notes.txt", true],
+  ] as const) {
+    const s = await setup(folder(t, "ac-team-outside-turns-"));
+    const claim = await worked(s);
+    if (restart) await s.stop();
+    if (path === "old-3.txt") s.delete(path);
+    else s.write(path, "by nobody we know\n");
+    if (restart) s.start();
+    const at = `${path} ${restart}`;
+    assert.equal(await s.finish(claim), path === "notes.txt" ? "done" : "open", `${at}: ${JSON.stringify(named(s))}`);
+    if (path !== "notes.txt") {
+      assert.deepEqual(named(s), [["sensitive-change", "files", null, `${{ "src/billing.ts": "A", "old-3.txt": "D", ".env.local": "M" }[path]} ${path}`]], at);
+      // What the owner accepts is accepted, and a later change is another thing to accept.
+      if (path === ".env.local") s.write(path, "once more\n");
+      s.parts.workClaims.clearMark(s.view().task, s.view().mark, "sensitive-change");
+      await s.settled();
+      s.parts.workClaims.sweep();
+      await s.settled();
+      assert.deepEqual([s.view().status, named(s).length], path === ".env.local" ? ["open", 1] : ["done", 0], at);
+    }
+    await s.stop();
+  }
+});
+
+test("a sensitive change is the owner's whoever's turn it was made in, the reviewer's and the leader's too, and names the session when one turn alone covers it", async (t) => {
+  for (const session of [REVIEWER, LEAD, OTHER]) {
+    const s = await setup(folder(t, "ac-team-others-"));
+    const claim = await worked(s);
+    await s.baseline(session);
+    s.log(session, "start");
+    await s.poll();
+    s.write("theirs.txt", "ordinary\n");
+    s.delete("old-4.txt");
+    s.log(session, "end");
+    await s.poll();
+    assert.equal(await s.finish(claim), "open", session);
+    assert.deepEqual(named(s), [["sensitive-change", "files", session, "D old-4.txt"]]);
+    assert.equal(
+      s.view().found.some((f) => "around" in f),
+      false,
+      "the turn itself covers it",
+    );
+    await s.stop();
+  }
+});
+
+test("a sensitive change made in a turn that is assessed for another task of the run is that task's alone", async (t) => {
+  const s = await setup(folder(t, "ac-team-two-tasks-"), { second: true });
+  const claim = await worked(s);
+  const two = () => s.parts.workClaims.runTasks(s.run).find((w) => w.key === "two")!;
+  await s.baseline(OTHER);
+  s.log(OTHER, "start");
+  await s.poll();
+  const theirs = await s.call(OTHER, "claim_task", { task: two().task, offer: two().offer!.id });
+  assert.equal(theirs.ok, true, JSON.stringify(theirs));
+  s.delete("old-5.txt");
+  s.log(OTHER, "end");
+  await s.poll();
+  assert.equal(await s.finish(claim), "done", JSON.stringify(named(s)));
+  assert.equal(await s.finish(theirs.claim, two), "open");
+  assert.deepEqual(
+    two().found.map((f) => [f.reason, f.session, ...f.files.map((x) => x.path)]),
+    [["sensitive-change", OTHER, "old-5.txt"]],
+  );
+  await s.stop();
+});
+
+test("work in a session's log outside its recorded turns is unassessed, whatever the folder shows", async (t) => {
+  const s = await setup(folder(t, "ac-team-activity-"));
+  const claim = await worked(s);
+  await wait(2_100);
+  s.log(WORKER, undefined, { used: true });
+  assert.equal(await s.finish(claim), "open");
+  assert.deepEqual(
+    named(s).map(([reason, why, who]) => [reason, why, who]),
+    [["unassessed", "no-record", WORKER]],
+  );
+  await s.stop();
+});
+
+test("a folder a session has left is looked at too, and one that can't be looked at is waited for only so long", async (t) => {
+  let shift = 0;
+  const real = Date.now;
+  t.mock.method(Date, "now", () => real() + shift);
+  const s = await setup(folder(t, "ac-team-moved-"));
+  const claim = await worked(s);
+  const elsewhere = join(s.project, "inner");
+  mkdirSync(elsewhere);
+  s.log(WORKER, undefined, { cwd: elsewhere });
+  await s.poll();
+  s.write("src/billing.ts", "left behind\n");
+  assert.equal(await s.finish(claim), "open");
+  assert.deepEqual(named(s), [["sensitive-change", "files", null, "A src/billing.ts"]]);
+  await s.stop();
+
+  const l = await setup(folder(t, "ac-team-no-more-looks-"));
+  const held = await worked(l);
+  const looks = t.mock.method(l.parts.snapshots, "snapshot", async () => {
+    throw new Error("The disk is full.");
+  });
+  assert.equal(await l.finish(held), "open");
+  assert.deepEqual([l.view().needsOwner, l.view().waits], [[], "folder"]);
+  shift += 25 * 3_600_000;
+  // The claim is renewed, so that only the look is late.
+  l.parts.db.prepare("UPDATE work_claims SET renewed_at = ?").run(Date.now());
+  l.parts.workClaims.sweep();
+  await l.settled();
+  assert.deepEqual(named(l), [["unassessed", "folder-unread", null]]);
+  looks.mock.restore();
+  await l.stop();
+});
+
 test("with Team off nothing is looked at and nothing is stored", async (t) => {
   const root = folder(t, "ac-team-off-");
   const s = await setup(root, { team: false });
@@ -320,6 +616,250 @@ test("with Team off nothing is looked at and nothing is stored", async (t) => {
   // Nor in a folder of no project, nor one that isn't there.
   assert.equal(await s.parts.teamBaselines.baselineFor(WORKER, join(root, "logs")), false);
   assert.equal(await s.parts.teamBaselines.baselineFor(WORKER, join(root, "nowhere")), false);
+  await s.stop();
+});
+
+test("Team turned off at any moment of a look, a turn's check or a completion: nothing of Team's is written from then on", async (t) => {
+  let [turnOffAt, reached] = [-1, 0];
+  let off = () => {};
+  quickStore(t, () => {
+    if (reached++ === turnOffAt) off();
+  });
+  const through = async (at: number) => {
+    const s = await setup(folder(t, "ac-team-off-meanwhile-"), { files: { "ignored/credentials.json": "one" } });
+    const rows = () =>
+      (s.parts.db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'team%' ORDER BY name").all() as Array<{ name: string }>).map(
+        ({ name }) => [
+          name,
+          ...s.parts.db
+            .prepare(`SELECT * FROM ${name}`)
+            .all()
+            .map((r) => ({ ...r })),
+        ],
+      );
+    let before: ReturnType<typeof rows> | undefined;
+    off = () => {
+      s.parts.workClaims.setSettings(s.parts.projects.contactPlacement(s.project)!.project!.id, { team: "off" });
+      before = rows();
+    };
+    const { offer, task } = s.view();
+    [turnOffAt, reached] = [at, 0];
+    await s.baseline();
+    s.log(WORKER, "start");
+    await s.poll();
+    const { claim } = await s.call(WORKER, "claim_task", { task, offer: offer!.id });
+    s.delete("old-1.txt");
+    s.write("ignored/credentials.json", " two");
+    s.log(WORKER, "end");
+    await s.poll();
+    if (!before) await s.finish(claim);
+    await s.settled();
+    const moments = reached;
+    [turnOffAt, reached] = [-1, 0];
+    if (before) assert.deepEqual(rows(), before, `turned off at moment ${at}`);
+    await s.stop();
+    return moments;
+  };
+  const moments = await through(-1);
+  assert.ok(moments > 30, String(moments));
+  for (let at = 0; at < moments; at++) await through(at);
+});
+
+test("a file deleted at any moment while the rule completes its task is shown to the owner: it keeps the task open, or is a late change of the one just completed", async (t) => {
+  let [deleteAt, reached] = [-1, 0];
+  let act = () => {};
+  const moment = () => {
+    if (reached++ === deleteAt) act();
+  };
+  let blind = () => false;
+  quickStore(t, () => {
+    if (blind()) throw new Error("not now");
+    moment();
+  });
+  const approved = async (second: false | "after") => {
+    const s = await setup(folder(t, "ac-team-last-look-"), { second, moment, files: { "web/page.txt": "one" } });
+    // The next task's session works in a folder of its own, so the look at that one shows nothing of this task's.
+    const web = join(s.project, "web");
+    s.where.set(OTHER, web);
+    s.log(OTHER, undefined, { cwd: web });
+    const { task } = s.view();
+    const status = () => s.parts.workingState.task(task)!.status;
+    await s.baseline();
+    s.log(WORKER, "start");
+    await s.poll();
+    const claim = await s.claim();
+    s.write("work.txt", "done\n");
+    s.log(WORKER, "end");
+    await s.poll();
+    let open: boolean | null = null;
+    act = () => {
+      open = status() === "open";
+      s.delete("old-1.txt");
+    };
+    return { s, status, finish: () => s.finish(claim), open: () => open };
+  };
+  const shown = (s: Awaited<ReturnType<typeof setup>>) => [s.view().needsOwner, found(s), s.view().listed?.reason ?? null];
+  const late = [["late-change"], [["late-change", "files", "D old-1.txt deleted"]], "late-change"];
+  const lateMoments: number[] = [];
+  for (const second of [false, "after"] as const) {
+    const through = async (at: number) => {
+      const { s, status, finish, open } = await approved(second);
+      [deleteAt, reached] = [at, 0];
+      await finish();
+      const moments = reached;
+      deleteAt = -1;
+      const came = [status(), ...shown(s)];
+      const said = `${second}, at moment ${at}: ${JSON.stringify(came)}`;
+      if (at < 0) assert.deepEqual(came, ["done", [], [], null], said);
+      else if (status() === "open") assert.deepEqual(came.slice(1, 3), [["sensitive-change"], [["sensitive-change", "files", "D old-1.txt deleted"]]], said);
+      else if (open()) assert.deepEqual(came, ["done", ...late], said);
+      const kind = open() === null ? "none" : !open() ? "after" : status() === "open" ? "kept open" : "late";
+      if (second && status() === "done") assert.equal(s.view(1).offer?.to, OTHER);
+      await s.stop();
+      return { moments, kind };
+    };
+    const { moments } = await through(-1);
+    const kinds: string[] = [];
+    for (let at = 0; at < moments; at++) kinds.push((await through(at)).kind);
+    assert.deepEqual([...new Set(kinds)].sort(), ["after", "kept open", "late"], kinds.join(", "));
+    lateMoments.push(kinds.filter((k) => k === "late").length);
+
+    // The engine stops, or can't look, right after the completion: the look is made once it can be.
+    const { s, status, finish } = await approved(second);
+    [deleteAt, reached] = [kinds.lastIndexOf("late"), 0];
+    blind = () => status() === "done";
+    await finish();
+    assert.deepEqual([status(), ...shown(s)], ["done", [], [], null]);
+    blind = () => false;
+    await s.stop();
+    s.start();
+    s.parts.workClaims.sweep();
+    await s.settled();
+    assert.deepEqual([status(), ...shown(s)], ["done", ...late], "looked at after the restart");
+    s.parts.workClaims.clearMark(s.view().task, s.view().mark, "late-change");
+    s.write("work.txt", "more\n");
+    s.delete("old-2.txt");
+    await s.baseline();
+    s.parts.workClaims.sweep();
+    await s.settled();
+    assert.deepEqual([status(), ...shown(s)], ["done", [], [], null], "what changes from then on isn't about it");
+    await s.stop();
+  }
+  // What is waited for on account of the next task's session comes before that look, so it leaves nothing more to be late.
+  assert.equal(lateMoments[1], lateMoments[0]);
+});
+
+test("a worktree of another project inside this one, whose .git file is gone, is never taken for this project: not on the card, for no offer and for no look", async (t) => {
+  const root = folder(t, "ac-team-no-git-");
+  const s = await setup(root, { team: false });
+  // Another repository, with its linked worktree inside this project's folder.
+  const other = join(root, "other");
+  const entry = join(other, ".git", "worktrees", "tree");
+  const tree = join(s.project, "tree");
+  for (const dir of [join(other, ".git", "objects"), join(other, ".git", "refs"), entry, tree]) mkdirSync(dir, { recursive: true });
+  writeFileSync(join(other, ".git", "HEAD"), "ref: refs/heads/main\n");
+  writeFileSync(join(entry, "commondir"), "../..\n");
+  writeFileSync(join(entry, "gitdir"), `${join(tree, ".git")}\n`);
+  writeFileSync(join(tree, ".git"), `gitdir: ${entry}\n`);
+  const { projects, workClaims, teamPlans, teamRuns, teamBaselines, db } = s.parts;
+  projects.register(other);
+  const [id, others] = [s.project, other].map((f) => projects.projectNow(f)!);
+  assert.equal(projects.projectNow(tree), others);
+  workClaims.setSettings(id, { mode: "ask", team: "ask" });
+  s.leader = (await workClaims.designate(id, LEAD, TEAM_LEADER)).designation;
+  await workClaims.designate(id, REVIEWER, REVIEWS);
+  s.run = teamRuns.start(id, { goal: "Ship it.", leader: s.leader }).id;
+  s.where.set(WORKER, tree);
+  const looks = () =>
+    db
+      .prepare("SELECT folder FROM team_folder_looks")
+      .all()
+      .filter((r) => String(r.folder).endsWith("tree")).length;
+  assert.equal(await teamBaselines.baselineFor(WORKER, tree), false, "Team is off in the project it is in");
+
+  rmSync(join(tree, ".git"));
+  assert.equal(projects.projectNow(tree), id, "by what is there, it is a part of this project");
+  const task = { key: "one", title: "One", objective: "Do one.", acceptance: ["done"], dependencies: [], agent: WORKER, reviewer: REVIEWER };
+  const plan = { schema: PLAN_SCHEMA, workstream: { create: { name: "Shipping", purpose: "" } }, tasks: [task] };
+  assert.equal((await s.call(LEAD, "propose_plan", { run: s.run, designation: s.leader, plan })).ok, true);
+  const waiting = teamPlans.waitingFor(s.run)!;
+  assert.equal((await teamPlans.card(waiting.id)).sessions.find((x) => x.session === WORKER)?.inProject, null, "the card can't tell");
+  await workClaims.readWaiting(teamPlans.named(waiting.id));
+  teamPlans.approve(waiting.id, waiting.revision);
+  await s.settled();
+  assert.deepEqual([s.view().offer, s.view().waits], [null, "session-unread"], "it waits, and nothing is offered there");
+  assert.equal(await teamBaselines.baselineFor(WORKER, tree), false);
+  await s.settled();
+  assert.equal(looks(), 0, "nothing looked at the other project's folder");
+  // The setting that counts is the other project's own.
+  workClaims.setSettings(others, { mode: "ask", team: "ask" });
+  assert.equal(await teamBaselines.baselineFor(WORKER, tree), true);
+  assert.equal(looks(), 1);
+
+  // In this project's own folder again, it is offered the task.
+  s.where.delete(WORKER);
+  workClaims.sweep();
+  await s.settled();
+  assert.equal(s.view().offer?.to, WORKER);
+  await s.stop();
+});
+
+test("a folder that can't be looked at after a completion, for as long as a review may stay open, is a late change by itself, once", async (t) => {
+  let blind = () => false;
+  quickStore(t, () => {
+    if (blind()) throw new Error("not now");
+  });
+  const s = await setup(folder(t, "ac-team-no-last-look-"));
+  await s.baseline();
+  s.log(WORKER, "start");
+  await s.poll();
+  const claim = await s.claim();
+  s.write("work.txt", "done\n");
+  s.log(WORKER, "end");
+  await s.poll();
+  const { task } = s.view();
+  blind = () => s.parts.workingState.task(task)!.status === "done";
+  assert.equal(await s.finish(claim), "done");
+  const pass = async () => {
+    s.parts.workClaims.sweep();
+    await s.settled();
+    return [s.view().needsOwner, found(s), s.view().listed?.reason ?? null];
+  };
+  assert.deepEqual(await pass(), [[], [], null], "tried again");
+  s.parts.db.prepare("UPDATE team_task_work SET completed = json_set(completed, '$.at', json_extract(completed, '$.at') - ?)").run(3 * 24 * 60 * 60_000);
+  assert.deepEqual(await pass(), [["late-change"], [["late-change", "folder-unread"]], "late-change"]);
+  s.parts.workClaims.clearMark(task, s.view().mark, "late-change");
+  assert.deepEqual(await pass(), [[], [], null]);
+  await s.stop();
+});
+
+test("a run's task that is in another project gathers nothing of what its sessions do", async (t) => {
+  quickStore(t, () => {});
+  const s = await setup(folder(t, "ac-team-moved-"));
+  await s.baseline();
+  await s.claim();
+  const { task } = s.view();
+  const { schema: _s, revision, createdAt: _c, updatedAt: _u, ...body } = s.parts.workingState.task(task)!;
+  s.parts.workingState.update({ ...body, project: null }, revision);
+  const rows = () =>
+    ["team_task_strays", "team_hold_folders", "team_hold_marks", "team_hold_gaps"].map((name) =>
+      s.parts.db
+        .prepare(`SELECT * FROM ${name}`)
+        .all()
+        .map((r) => ({ ...r })),
+    );
+  const before = rows();
+  // Its folder is still looked at for the others of the run: what changes there isn't about this one now.
+  s.log(WORKER, "start", { at: undefined });
+  s.delete("old-1.txt");
+  await s.poll();
+  s.log(WORKER, "start", { cwd: join(s.project, "web") });
+  await s.poll();
+  s.log(WORKER, "end");
+  await s.poll();
+  await s.parts.teamBaselines.lookAt(task);
+  await s.settled();
+  assert.deepEqual(rows(), before);
   await s.stop();
 });
 
@@ -416,13 +956,160 @@ test("with Team off in its project a message waits for nothing: no look, no prom
   await s.stop();
 });
 
+test("a moment when the folder's project can't be read is not Team turned off: a turn keeps its baseline, and the completion waits", async (t) => {
+  const s = await setup(folder(t, "ac-team-unplaced-"));
+  const { projects } = s.parts;
+  const placed = projects.onlyProject.bind(projects);
+  /** What a locked .git file answers. */
+  const unreadable = (on: boolean) => {
+    projects.onlyProject = on ? () => undefined : placed;
+  };
+  const claim = await s.claim();
+  await s.baseline();
+  unreadable(true);
+  s.log(WORKER, "start");
+  await s.poll();
+  unreadable(false);
+  s.write("notes.txt", "more\n");
+  s.log(WORKER, "end");
+  await s.poll();
+  assert.deepEqual(s.checks(), [{ state: "complete", files: "[]" }]);
+  unreadable(true);
+  assert.equal(await s.finish(claim), "open");
+  assert.deepEqual([s.view().waits, s.view().needsOwner, s.view().found], ["folder", [], []]);
+  unreadable(false);
+  s.parts.workClaims.sweep();
+  await s.settled();
+  assert.equal(s.parts.workingState.task(s.view().task)!.status, "done", JSON.stringify(s.view().found));
+  await s.stop();
+});
+
+test("an engine stopped between a message and its turn: the look from before is still the turn's baseline, and nothing is asked of the owner", async (t) => {
+  const s = await setup(folder(t, "ac-team-restart-"));
+  const claim = await s.claim();
+  assert.equal(await s.baseline(), true);
+  await s.stop();
+  await wait(5);
+  s.start();
+  s.log(WORKER, "start");
+  await s.poll();
+  s.write("notes.txt", "more\n");
+  s.log(WORKER, "end");
+  await s.poll();
+  assert.deepEqual(s.checks(), [{ state: "complete", files: "[]" }]);
+  assert.equal(await s.finish(claim), "done", JSON.stringify(s.view().found));
+  await s.stop();
+});
+
+test("after a restart a sensitive change made before the turn was noticed is still seen against the look the earlier engine made", async (t) => {
+  const s = await setup(folder(t, "ac-team-restart-seen-"));
+  const claim = await s.claim();
+  await s.baseline();
+  await s.stop();
+  await wait(5);
+  s.start();
+  s.log(WORKER, "start");
+  s.write(".env.local", "B=2\n");
+  await s.poll();
+  s.log(WORKER, "end");
+  await s.poll();
+  assert.equal(await s.finish(claim), "open");
+  assert.deepEqual(
+    s.view().found.map((f) => [f.reason, f.files.map((x) => `${x.status} ${x.path}`)]),
+    [["sensitive-change", ["M .env.local"]]],
+  );
+  await s.stop();
+});
+
+test("an earlier engine's look is before a turn only where the session's log shows it: a mark that may have been written before the look has no baseline, whatever its time says", async (t) => {
+  const s = await setup(folder(t, "ac-team-restart-order-"));
+  const claim = await s.claim();
+  // Written before the look and not read by then. The clock is wrong: it says the turn began after it.
+  s.log(WORKER, "start", { at: Date.now() + 1_500 });
+  await s.baseline();
+  s.write("notes.txt", "more\n");
+  await s.stop();
+  await wait(1_600);
+  // The engine's own beginning is no help either, set back as its clock was.
+  const real = Date.now;
+  t.mock.method(Date, "now", () => real() - 1_500);
+  s.start();
+  t.mock.reset();
+  await s.settled();
+  s.log(WORKER, "end");
+  await s.poll();
+  assert.equal(await s.finish(claim), "open");
+  assert.deepEqual(
+    s.view().found.map((f) => [f.reason, f.why, f.session]),
+    [["unassessed", "no-baseline", WORKER]],
+  );
+  await s.stop();
+});
+
+test("a turn the engine stopped in is one finding, not one for each of its measurements", async (t) => {
+  const s = await setup(folder(t, "ac-team-cut-off-"));
+  const claim = await s.claim();
+  await s.baseline();
+  s.log(WORKER, "start");
+  await s.poll();
+  s.write("notes.txt", "more\n");
+  await s.stop();
+  s.start();
+  s.log(WORKER, "end");
+  await s.poll();
+  assert.equal(await s.finish(claim), "open");
+  assert.deepEqual(s.view().found, [{ reason: "unassessed", why: "not-measured", session: WORKER, files: [] }]);
+  await s.stop();
+});
+
+test("the last looks are kept for a bounded number of folders, with sizes and times and nothing of what a file says", async (t) => {
+  const s = await setup(folder(t, "ac-team-kept-"));
+  const many = Array.from({ length: 130 }, (_, i) => `c:\\gone\\${i}`);
+  const put = s.parts.db.prepare("INSERT INTO team_folder_looks(folder, tree, left_out, logs, at) VALUES (?, 'x', '{}', '{}', ?)");
+  for (const [i, name] of many.entries()) put.run(name, i);
+  await s.baseline();
+  const rows = s.parts.db.prepare("SELECT folder, left_out, logs FROM team_folder_looks ORDER BY at DESC").all() as Array<Record<string, string>>;
+  assert.equal(rows.length, 100);
+  assert.equal(rows[0].folder, s.project.toLowerCase());
+  assert.deepEqual(Object.keys(JSON.parse(rows[0].left_out)), [".env.local"]);
+  assert.match(JSON.parse(rows[0].left_out)[".env.local"], /^4:[\d.]+$/);
+  assert.equal(Object.keys(JSON.parse(rows[0].logs)).length, 4);
+  await s.stop();
+});
+
+test("a session that goes into a folder of its project is still seen through the looks at the project: ordinary work asks nothing, and a sensitive change is found once", async (t) => {
+  for (const sensitive of [false, true]) {
+    const s = await setup(folder(t, "ac-team-inner-"));
+    const claim = await s.claim();
+    mkdirSync(join(s.project, "web"));
+    await s.baseline();
+    s.log(WORKER, "start");
+    await s.poll();
+    s.log(WORKER, undefined, { cwd: join(s.project, "web") });
+    await s.poll();
+    s.write("web/page.ts", "export {};\n");
+    if (sensitive) s.write("web/src/billing.ts", "export {};\n");
+    s.log(WORKER, "end", { cwd: join(s.project, "web") });
+    await s.poll();
+    assert.equal(await s.finish(claim), sensitive ? "open" : "done", JSON.stringify(s.view().found));
+    assert.deepEqual(
+      s.view().found.map((f) => [f.reason, f.session, f.files.map((x) => `${x.status} ${x.path}`)]),
+      sensitive ? [["sensitive-change", WORKER, ["A web/src/billing.ts"]]] : [],
+    );
+    await s.stop();
+  }
+});
+
 test("a message waits for the look only so long, and one finished later never passes for a look from before the turn", async (t) => {
   const project = folder(t, "ac-team-slow-");
   let finish!: () => void;
   const slow = new Promise<void>((done) => (finish = done));
   const kept: string[][] = [];
-  const looks = new TeamBaselines({} as never, {
+  const db = openDb(":memory:");
+  t.after(() => db.close());
+  const looks = new TeamBaselines(db, {
     snapshots: { snapshot: async () => (await slow, "tree"), keep: (_: string, trees: string[]) => void kept.push(trees), settled: async () => {} } as never,
+    projectNow: () => "project",
     teamOn: () => true,
     waitMs: 20,
   });
@@ -445,17 +1132,17 @@ function seeded(seed: number) {
   return { next, pick: <T>(list: readonly T[]): T => list[Math.floor(next() * list.length)] };
 }
 
-/** Each is a real engine, folder and git store, so only a few run here. 200 were run when this was written. */
+/** Each is a real engine, folder and git store, so only a few run here. 200 were run when this was last changed. */
 const SEEDS = 12;
-const ANY = ["baseline", "baseline", "start", "start", "claim", "claim", "poll", "poll", "change", "delete", "left out", "end", "clock", "stop"];
+const ANY = ["baseline", "baseline", "start", "start", "claim", "claim", "poll", "poll", "change", "delete", "left out", "end", "untimed", "clock", "stop"];
 const HANDS = ["refuse", "give back", "hand over", "hand over"];
 
-test("whatever the order of offers, refusals, hand-overs, looks, marks, reads, changes, clock steps and engine stops: a sensitive change or a deletion by a session that was offered the task or held it never completes it without the owner", async (t) => {
+test("whatever the order of offers, refusals, hand-overs, looks, marks, reads, changes, clock steps and engine stops: a sensitive change or a deletion while the task is offered or held, in anyone's turn or in none, never completes it without the owner", async (t) => {
   let shift = 0;
   const real = Date.now;
   t.mock.method(Date, "now", () => real() + shift);
   const ends = { done: 0, unassessed: 0, files: 0 };
-  const seen = { offered: 0, held: 0, handed: 0 };
+  const seen = { offered: 0, held: 0, handed: 0, others: 0, nobodys: 0, untimed: 0 };
   for (let seed = 1; seed <= SEEDS; seed++) {
     const { next, pick } = seeded(seed);
     shift = 0;
@@ -511,10 +1198,15 @@ test("whatever the order of offers, refusals, hand-overs, looks, marks, reads, c
       else if (act === "delete" || act === "left out") {
         if (act === "delete") s.delete(`old-${old++}.txt`);
         else s.write(pick([".env.local", "ignored/credentials.json", "keys/server.key"]), `${did.length}\n`);
-        if (whose.by && inTurn.has(whose.by)) {
+        if (whose.by) {
           sensitive = true;
-          seen[whose.held ? "held" : "offered"]++;
+          seen[inTurn.has(whose.by) ? (whose.held ? "held" : "offered") : inTurn.size ? "others" : "nobodys"]++;
         }
+      } else if (act === "untimed" && !inTurn.has(whose.by) && whose.by) {
+        // A whole turn whose marks tell no time.
+        for (const phase of ["start", "end"] as const) s.log(whose.by, phase, { at: undefined });
+        sensitive = true;
+        seen.untimed++;
       } else if (act === "clock") {
         const by = pick([-60_000, -3_000, -400, 5_000]);
         shift += by;
@@ -540,6 +1232,9 @@ test("whatever the order of offers, refusals, hand-overs, looks, marks, reads, c
       // Always one more act in a turn of the session it is offered to or held by, at any distance from the marks and the
       // reads around it.
       const by = whose.by;
+      // In some, the other session does it, in a turn of its own that is no part of this task.
+      if (next() < 0.4)
+        for (const act of ["start", pick(["poll", "change"]), pick(["delete", "left out"]), "end"]) await step(act, by === WORKER ? OTHER : WORKER);
       if (!inTurn.has(by) && next() < 0.7) await step("baseline", by);
       const between = [pick(["poll", "change", "clock"]), pick(["delete", "left out", "change"]), pick(["poll", "change"])];
       for (const act of ["start", ...between, "claim", "end"]) await step(act, by);
@@ -558,7 +1253,11 @@ test("whatever the order of offers, refusals, hand-overs, looks, marks, reads, c
       // It is the owner's, or it waits for a turn whose end the records don't know: a clock set back put it before its start.
       const open = s.parts.db.prepare("SELECT session, started_at FROM turn_records WHERE ended IS NULL").all();
       assert.ok(s.view().needsOwner.length || (open.length && did.includes("clock")), `${at}: it waits, and the owner isn't asked`);
-      ends[found(s).some(([reason]) => reason === "sensitive-change") ? "files" : "unassessed"]++;
+      for (const [reason, end] of [
+        ["sensitive-change", "files"],
+        ["unassessed", "unassessed"],
+      ] as const)
+        if (found(s).some((f) => f[0] === reason)) ends[end]++;
     }
     await s.stop();
   }

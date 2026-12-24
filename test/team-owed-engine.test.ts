@@ -92,7 +92,7 @@ const accepted = async (s: Setup, run: string, turns: Record<string, Turn>) => {
   for (const t of s.workClaims.runTasks(run)) {
     if (!t.needsOwner.length) continue;
     assert.deepEqual([t.needsOwner, t.reviews.at(-1)?.verdict], [["unassessed"], "approved"]);
-    s.workClaims.clearMark(t.task, t.mark);
+    s.workClaims.clearMark(t.task, t.mark, "unassessed");
   }
   await s.play(turns);
 };
@@ -379,7 +379,7 @@ test("nothing is raised for a task whose next step is the owner's or that isn't 
     assert.deepEqual(await s.play({}), []);
     assert.deepEqual([s.causes("work-open"), s.causes("task-stalled")], [[], []]);
     // The owner clears the mark: the claim is work the session still owes.
-    s.workClaims.clearMark(ids.one, s.workClaims.runTasks(run)[0]!.mark);
+    s.workClaims.clearMark(ids.one, s.workClaims.runTasks(run)[0]!.mark, "disagreement");
     await s.timers();
     assert.deepEqual(
       s.causes("work-open").map((c) => [c.task, c.recipient]),

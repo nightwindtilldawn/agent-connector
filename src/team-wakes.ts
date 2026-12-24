@@ -91,16 +91,21 @@ export type Shows = (cause: WakeCause, recipient: string, run: TeamRun, answer: 
 
 /**
  * What arise() did. `repeat`: this recipient, reason and record already has its cause, and nothing but what the
- * recipient itself did renews one. `standing`: it is already waiting or out. `attempt-used`: that act already renewed
+ * recipient itself did renews one. `not-ruled`: the task it is about isn't one the Team rules hold for now, as when it
+ * was moved to another project. `standing`: it is already waiting or out. `attempt-used`: that act already renewed
  * it once.
  */
-export type Arisen = { arisen: true; renewed: boolean } | { arisen: false; why: "run-ended" | "repeat" | "standing" | "attempt-used" };
+export type Arisen = { arisen: true; renewed: boolean } | { arisen: false; why: "run-ended" | "not-ruled" | "repeat" | "standing" | "attempt-used" };
 
 export interface TeamWakesDeps {
   runs: TeamRuns;
   integrations: Integrations;
   access: AgentAccess;
-  projectOf: (workspace: string | null) => string | null;
+  /**
+   * The one project a folder is in now (Projects.onlyProject): null for none, undefined when that can't be told, also
+   * because another project may have a say. Then a wake-up waits, and is decided again: that is no word on the session.
+   */
+  projectNow: (folder: string | null) => string | null | undefined;
   /** The messenger's sender for this module (Messenger.engineSender), taken once when the engine is composed. */
   send: EngineSender;
   /** The project's settings as they stand now (src/working-claims.ts): nothing goes where Team or agents are off. */
@@ -171,8 +176,8 @@ interface Asked {
   causes: CauseRow[];
   /** Null: its client hasn't been asked yet. */
   client: ClientReading | null;
-  /** The session's project now: null for none, undefined when it can't be told. Without it, the project of the folder its client gave. */
-  projectNow?: () => string | null | undefined;
+  /** The folder the session is in at the last look: undefined when it can't be told. Before that, the folder its client gave. */
+  folderNow?: () => string | null | undefined;
   now: number;
 }
 /**
@@ -326,6 +331,8 @@ export class TeamWakes {
     return this.tx((): Arisen => {
       const live = this.db.prepare("SELECT 1 FROM team_runs WHERE id = ? AND state <> 'ended'").get(run);
       if (!live) return { arisen: false, why: "run-ended" };
+      if (task !== null && !this.db.prepare("SELECT 1 FROM team_ruled_tasks WHERE task = ? AND run = ?").get(task, run))
+        return { arisen: false, why: "not-ruled" };
       const row = this.db
         .prepare("SELECT * FROM team_wake_causes WHERE run = ? AND coalesce(recipient, '') = ? AND reason = ? AND subject = ?")
         .get(run, recipient ?? "", cause.reason, cause.subject) as CauseRow | undefined;
@@ -732,7 +739,7 @@ export class TeamWakes {
    * among those that are about to work. Runs inside a transaction, where nothing can change between the reading and
    * what is made of it.
    */
-  private decide({ id, recipient, run, causes, client, projectNow, now }: Asked): Decision {
+  private decide({ id, recipient, run, causes, client, folderNow, now }: Asked): Decision {
     if (!run || run.state === "ended") return "gone";
     const { send, kept } = this.standing(recipient, run, causes, now);
     if (!send.length) return kept ? { hold: "not-permitted" } : "gone";
@@ -754,10 +761,7 @@ export class TeamWakes {
       "low-memory": () => this.resources(id, now) === "low-memory",
       billing: () => Boolean(delivery?.nativeBlocked),
       "not-permitted": () =>
-        !to ||
-        !delivery ||
-        !this.permitted(to, projectNow ? projectNow() : this.deps.projectOf(session?.workspace ?? null), run) ||
-        this.retrying(recipient, run.id, now),
+        !to || !delivery || !this.permitted(to, folderNow ? folderNow() : (session?.workspace ?? null), run) || this.retrying(recipient, run.id, now),
       "folder-busy": () => this.folderHolds(id, recipient, now, session?.workspace ?? null),
     };
     for (const hold of WAKE_HOLDS) {
@@ -867,8 +871,8 @@ export class TeamWakes {
    * project, its access, its place among the sessions that take part, its own project (`project`, undefined when it
    * can't be told) being the run's, and an integration that offers list_tasks.
    */
-  private permitted(to: { agent: string; sessionId: string }, project: string | null | undefined, run: TeamRun): boolean {
-    if (project !== run.project || !this.on(run.project)) return false;
+  private permitted(to: { agent: string; sessionId: string }, folder: string | null | undefined, run: TeamRun): boolean {
+    if (!this.on(run.project) || folder === undefined || this.deps.projectNow(folder) !== run.project) return false;
     const principal = { kind: "agent-session" as const, ...to, workspace: null, evidence: [], trust: "routing" as const };
     return (
       this.deps.access.check(principal, to.agent).ok &&
@@ -1072,10 +1076,10 @@ export class TeamWakes {
           beforeLook: async () => {
             client = await this.client(recipient, this.wakeRow(id)?.message ?? undefined);
           },
-          lastLook: ({ projectNow }) => {
+          lastLook: ({ folderNow }) => {
             // The message hasn't left yet, whatever the session read so far: only a read from here on answers it.
             flight.read = null;
-            return this.look(id, recipient, runId, client, projectNow);
+            return this.look(id, recipient, runId, client, folderNow);
           },
         },
         now,
@@ -1108,14 +1112,14 @@ export class TeamWakes {
    * comes back, and what still stands of it waits again, each cause by its own time. A leader's cause goes only to the
    * designation it was sent to: without it, it stays with the run for the next leader. A string is the reason it stops.
    */
-  private look(id: string, recipient: string, runId: string, client: ClientReading, projectNow: () => string | null | undefined): string | undefined {
+  private look(id: string, recipient: string, runId: string, client: ClientReading, folderNow: () => string | null | undefined): string | undefined {
     return this.tx(() => {
       const row = this.wakeRow(id);
       if (row?.state !== "sending") return WITHDRAWN;
       const run = this.deps.runs.run(runId);
       const going = this.db.prepare("SELECT * FROM team_wake_causes WHERE wake = ? AND state = 'sent' ORDER BY armed, seq").all(id) as unknown as CauseRow[];
       const causes = going.filter((c) => c.recipient !== null || (c.leader === run?.leader && run?.leaderSession === recipient));
-      const answer = this.decide({ id, recipient, run, causes, client, projectNow, now: this.clock() });
+      const answer = this.decide({ id, recipient, run, causes, client, folderNow, now: this.clock() });
       if (typeof answer === "string") return WITHDRAWN;
       if ("hold" in answer) return stopped(STOPPED[answer.hold]);
       return answer.send.length === (JSON.parse(row.causes!) as unknown[]).length ? undefined : CHANGED;
