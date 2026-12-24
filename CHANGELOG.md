@@ -229,6 +229,10 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
 - **Team: a waiting wake-up says what holds it.** The hold is the first in the documented order also when nothing in the
   wake-up can be done yet, a busy folder names its session for every client, and a clock that was set back delays a
   wake-up by a minute, not by as much as it was set back.
+- **Team: every way a turn begins is held against one table.** `docs/team.md` says what a pause, the turn limit, billing
+  and a revoked access make of each: a wake-up, a session's message, one the owner sends again or approves, an answer
+  that waited, and the owner's own. A test goes through all of them on the whole engine, with the change made before the
+  delivery and right before its handoff. It found nothing to correct.
 - **CI runs the tests in four parts at once.** Team's rehearsal and folder tests run whole engines on real Git folders,
   and one runner needed more than 45 minutes for all the tests. The job `check` is green only when lint, types, the page's
   build and every part passed. `npm run check` is unchanged.
