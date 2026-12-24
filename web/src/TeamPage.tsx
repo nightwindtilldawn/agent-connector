@@ -96,7 +96,6 @@ import { type PlanEdit, PlanView } from "./TeamPlan.tsx";
 import {
   Actions,
   Badge,
-  Button,
   Card,
   CardHelp,
   Checkbox,
@@ -204,7 +203,11 @@ export function TeamPage({ project, context, changes, hasTask, openTask, openSes
     setPlaced((ids) => [...ids, id]);
     return () => setPlaced((ids) => ids.toSpliced(ids.indexOf(id), 1));
   }, []);
-  const again = <Button onClick={() => refresh.dispatchEvent(new Event("change"))}>Try again</Button>;
+  const again = (
+    <PressButton subject="again" onPress={() => refresh.dispatchEvent(new Event("change"))}>
+      Try again
+    </PressButton>
+  );
 
   if (!load)
     return (
@@ -292,9 +295,13 @@ export function TeamPage({ project, context, changes, hasTask, openTask, openSes
         {tab === "talk" && data.leader && (
           <div className="team-reply">
             <Actions align="end">
-              <Button disabled={sample || sessionOf(data, data.leader.session)?.open !== true} onClick={() => data.leader && openSession(data.leader.session)}>
+              <PressButton
+                subject={data.leader.session}
+                disabled={sample || sessionOf(data, data.leader.session)?.open !== true}
+                onPress={() => data.leader && openSession(data.leader.session)}
+              >
                 Reply in the leader's conversation
-              </Button>
+              </PressButton>
             </Actions>
           </div>
         )}
@@ -379,9 +386,9 @@ export function TeamPage({ project, context, changes, hasTask, openTask, openSes
                 tone={r.message === SAMPLE_ONLY ? "info" : "danger"}
                 title={task ? `Not done, for “${task}”` : "Your last change wasn't made"}
                 actions={
-                  <Button size="sm" onClick={() => sender.dismiss(r.id)}>
+                  <PressButton size="sm" subject={r.id} onPress={() => sender.dismiss(r.id)}>
                     OK
-                  </Button>
+                  </PressButton>
                 }
               >
                 {r.message}
@@ -518,9 +525,9 @@ export function Leader({
       {outcome("choose-leader")}
       {leader.state === "closed" && current && openSession && (
         <Actions>
-          <Button size="sm" onClick={() => openSession(current.session)}>
+          <PressButton size="sm" subject={current.session} onPress={() => openSession(current.session)}>
             Open its conversation
-          </Button>
+          </PressButton>
         </Actions>
       )}
     </section>
@@ -570,17 +577,18 @@ function StreamNote({ stream, send, control, outcome }: Shared & { stream: TeamW
           onChange={(e) => setDraft({ ...draft, hidden: e.target.checked })}
         />
         <Actions>
-          <Button
+          <PressButton
             size="sm"
             aria-label={`Save what leaders read of ${stream.name}`}
             {...control(id)}
             disabled={control(id).disabled || !change}
-            onClick={async () => {
+            subject={JSON.stringify(change)}
+            onPress={async () => {
               if (change && (await send(id, { to: "plans", change }))) saved(draft);
             }}
           >
             Save
-          </Button>
+          </PressButton>
         </Actions>
         {outcome(id)}
       </div>
@@ -611,9 +619,9 @@ export function Conversation({
           <span>
             {data.moreUpdates === 1 ? "1 earlier update from an agent isn't shown." : `${data.moreUpdates} earlier updates from agents aren't shown.`}
           </span>
-          <Button size="sm" variant="quiet" disabled={!seeEarlier} onClick={seeEarlier}>
+          <PressButton size="sm" variant="quiet" disabled={!seeEarlier} subject="earlier" onPress={() => seeEarlier?.()}>
             Show earlier updates
-          </Button>
+          </PressButton>
         </li>
       )}
       {blocks.map((b) => {
@@ -634,9 +642,9 @@ export function Conversation({
                     <p className="team-agent-text">{text.summary}</p>
                     <Actions>
                       {e.task && (
-                        <Button size="sm" variant="quiet" onClick={() => e.task && seeTask(e.task)}>
+                        <PressButton size="sm" variant="quiet" subject={e.task} onPress={() => e.task && seeTask(e.task)}>
                           View rubric
-                        </Button>
+                        </PressButton>
                       )}
                     </Actions>
                     {(text.original || text.report) && (
@@ -721,15 +729,16 @@ function TaskActs({
               onConfirm={() => send(id(a), a.action)}
             />
           ) : (
-            <Button
+            <PressButton
               key={`${a.act}:${a.subject}`}
               size="sm"
               variant={lead && i === 0 ? "primary" : "secondary"}
               {...control(id(a))}
-              onClick={() => send(id(a), a.action)}
+              subject={JSON.stringify(a.action)}
+              onPress={() => send(id(a), a.action)}
             >
               {a.label}
-            </Button>
+            </PressButton>
           ),
         )}
         {children}
@@ -900,9 +909,9 @@ function TaskRow({ task, open, openTask, inPlan, ...shared }: Shared & TaskLinks
       {canReassign(data, task) && <Named {...shared} task={task} />}
       {inPlan(task.id) && (
         <Actions>
-          <Button size="sm" onClick={() => openTask(task.id)}>
+          <PressButton size="sm" subject={task.id} onPress={() => openTask(task.id)}>
             Open in Plan
-          </Button>
+          </PressButton>
         </Actions>
       )}
     </Disclosure>
@@ -926,15 +935,16 @@ function Named({ data, send, control, outcome, task }: Shared & { task: TeamTask
     <>
       <div className="ui-form-row">
         <PickSelect label={label} pick={pick} options={sessions} name={(s) => sessionName(data, s)} none="Nobody" disabled={control(id).busy} />
-        <Button
+        <PressButton
           size="sm"
           aria-label={`Save the ${label.toLowerCase()} of ${task.title}`}
           {...control(id)}
           disabled={control(id).disabled || pick.dropped === "gone" || pick.value === (now ?? "")}
-          onClick={() => send(id, { to: "runs", change: change(pick.value || null) })}
+          subject={JSON.stringify(change(pick.value || null))}
+          onPress={() => send(id, { to: "runs", change: change(pick.value || null) })}
         >
           Save
-        </Button>
+        </PressButton>
       </div>
       {outcome(id)}
     </>
@@ -995,9 +1005,9 @@ export function NeedCard({
         <CardHelp>{messagingOff(data)}</CardHelp>
         <CardHelp>“Require first-contact approval” can stay on.</CardHelp>
         <Actions>
-          <Button size="sm" variant="primary" onClick={openMessaging}>
+          <PressButton size="sm" variant="primary" subject="messaging" onPress={openMessaging}>
             Open Messaging settings
-          </Button>
+          </PressButton>
         </Actions>
       </Card>
     );
@@ -1030,13 +1040,13 @@ export function NeedCard({
         </CardHelp>
         <Actions>
           {openSession && (
-            <Button size="sm" variant="primary" onClick={() => openSession(need.session)}>
+            <PressButton size="sm" variant="primary" subject={need.session} onPress={() => openSession(need.session)}>
               Open the leader's conversation
-            </Button>
+            </PressButton>
           )}
-          <Button size="sm" onClick={seeLeader}>
+          <PressButton size="sm" subject="choose-leader" onPress={seeLeader}>
             Choose another leader
-          </Button>
+          </PressButton>
         </Actions>
       </Card>
     );
@@ -1056,9 +1066,9 @@ export function NeedCard({
             </PressButton>
           )}
           {leaderChoices(data).length + leaderOthers(data).length > 0 && (
-            <Button size="sm" onClick={seeLeader}>
+            <PressButton size="sm" subject="choose-leader" onPress={seeLeader}>
               {data.leader ? "Choose another leader" : "Choose a leader"}
-            </Button>
+            </PressButton>
           )}
         </Actions>
         {outcome(need.id)}
@@ -1078,9 +1088,9 @@ export function NeedCard({
         </CardHelp>
         {!data.card.approvable && <FieldMessage tone="warning">It can't be approved as it is. The plan says why.</FieldMessage>}
         <Actions>
-          <Button variant="primary" onClick={seePlan}>
+          <PressButton variant="primary" subject="plan" onPress={seePlan}>
             Review the plan
-          </Button>
+          </PressButton>
         </Actions>
       </Card>
     );
@@ -1097,9 +1107,9 @@ export function NeedCard({
         <CardHelp>Answer it in that session's own conversation, where you can see what it asks.</CardHelp>
         {openSession && (
           <Actions>
-            <Button size="sm" onClick={() => openSession(p.session)}>
+            <PressButton size="sm" subject={p.session} onPress={() => openSession(p.session)}>
               Open its conversation
-            </Button>
+            </PressButton>
           </Actions>
         )}
       </Card>
@@ -1132,17 +1142,23 @@ export function NeedCard({
         </CardHelp>
         <CardHelp>
           {earlier
-            ? "It was for another run. Until that session reads its tasks, or you dismiss this one, this run's wake-ups to it wait."
+            ? "It was for another run. Until that session reads its tasks, or you dismiss this one, later wake-ups to it wait."
             : "Its session may be working on it. Until that session reads its tasks, or you dismiss this one, later wake-ups to it wait. Dismissing it sends a new one for whatever still needs that session, and that counts as another turn."}
         </CardHelp>
         <Actions>
-          <Button size="sm" variant="primary" {...control(need.id)} onClick={() => send(need.id, { to: "wakes", change: { action: "dismiss", wake: w.id } })}>
+          <PressButton
+            size="sm"
+            variant="primary"
+            {...control(need.id)}
+            subject={`${w.id}:${earlier ? "earlier" : "now"}`}
+            onPress={() => send(need.id, { to: "wakes", change: { action: "dismiss", wake: w.id } })}
+          >
             {earlier ? "Dismiss it" : "Dismiss, and wake it again if needed"}
-          </Button>
+          </PressButton>
           {openSession && (
-            <Button size="sm" onClick={() => openSession(w.recipient)}>
+            <PressButton size="sm" subject={w.recipient} onPress={() => openSession(w.recipient)}>
               Open its conversation
-            </Button>
+            </PressButton>
           )}
         </Actions>
         {outcome(need.id)}
@@ -1152,14 +1168,14 @@ export function NeedCard({
   const task = data.tasks.find((t) => t.id === need.task);
   if (!task) return null;
   const view = (
-    <Button size="sm" onClick={() => seeTask(task.id)}>
+    <PressButton size="sm" subject={task.id} onPress={() => seeTask(task.id)}>
       View task and rubric
-    </Button>
+    </PressButton>
   );
   const plan = inPlan(task.id) && (
-    <Button size="sm" onClick={() => openTask(task.id)}>
+    <PressButton size="sm" subject={task.id} onPress={() => openTask(task.id)}>
       Open in Plan
-    </Button>
+    </PressButton>
   );
   const settling = task.settling && <FieldMessage tone="info">{SETTLING}</FieldMessage>;
   /** What settles this card's reason, of what the owner can do with the task now. The rest is in the task's own row. */
@@ -1167,9 +1183,9 @@ export function NeedCard({
   const talk = (session: string | null, lead?: true) =>
     session &&
     openSession && (
-      <Button size="sm" variant={lead ? "primary" : "secondary"} onClick={() => openSession(session)}>
+      <PressButton size="sm" variant={lead ? "primary" : "secondary"} subject={session} onPress={() => openSession(session)}>
         {session === task.reviewer && session !== task.holder ? "Open its reviewer's conversation" : "Open its worker's conversation"}
-      </Button>
+      </PressButton>
     );
   if (need.kind === "blocker")
     return (
@@ -1198,9 +1214,9 @@ export function NeedCard({
           {...shared}
           first={
             inPlan(task.id) && (
-              <Button size="sm" variant="primary" onClick={() => openTask(task.id)}>
+              <PressButton size="sm" variant="primary" subject={task.id} onPress={() => openTask(task.id)}>
                 Open in Plan
-              </Button>
+              </PressButton>
             )
           }
           acts={acts("stop-run")}
@@ -1323,17 +1339,18 @@ export function RunStatus({ openMessaging, ...shared }: Shared & { openMessaging
               disabled={control("limit").busy}
               onChange={(e) => limit.choose(e.target.value)}
             />
-            <Button
+            <PressButton
               {...control("limit")}
               disabled={control("limit").disabled || !Number.isInteger(wanted) || wanted < least || wanted > LIMIT_MAX || wanted === run.turnLimit}
-              onClick={() => {
+              subject={`${run.id}:${wanted}`}
+              onPress={() => {
                 // As the engine will hold it, so that the new limit is known for the one that was set here.
                 limit.choose(String(wanted));
                 send("limit", { to: "runs", change: { action: "limit", run: run.id, turnLimit: wanted } });
               }}
             >
               Set limit
-            </Button>
+            </PressButton>
           </div>
           {outcome("limit")}
           <Actions>
@@ -1430,9 +1447,9 @@ function StartRun({ data, send, control, outcome, openMessaging }: Shared & { op
           tone="warning"
           live={false}
           actions={
-            <Button size="sm" onClick={openMessaging}>
+            <PressButton size="sm" subject="messaging" onPress={openMessaging}>
               Open Messaging settings
-            </Button>
+            </PressButton>
           }
         >
           {off}
@@ -1440,11 +1457,12 @@ function StartRun({ data, send, control, outcome, openMessaging }: Shared & { op
       )}
       <div className="ui-form-row">
         <NumberField label="Turn limit" unit="turns" min={1} max={LIMIT_MAX} value={limit} disabled={busy} onChange={(e) => setLimit(e.target.value)} />
-        <Button
+        <PressButton
           variant="primary"
           {...control("start")}
           disabled={control("start").disabled || !goal.trim() || !valid || !leader || why !== null}
-          onClick={async () => {
+          subject={JSON.stringify([goal, leader?.designation, wanted])}
+          onPress={async () => {
             if (
               leader &&
               (await send("start", {
@@ -1456,7 +1474,7 @@ function StartRun({ data, send, control, outcome, openMessaging }: Shared & { op
           }}
         >
           Start run
-        </Button>
+        </PressButton>
       </div>
       {why && <FieldMessage tone="info">{why}</FieldMessage>}
       {!why && closed && (

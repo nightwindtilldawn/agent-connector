@@ -440,7 +440,7 @@ export interface TeamPageData {
   taskStates: Record<string, TeamTaskView> | null;
   /** The run's wake-ups, newest first. */
   wakes: TeamWake[] | null;
-  /** Uncertain wake-ups of other runs that hold one of the open run's, since a session gets one at a time, each with its run where that is this project's. */
+  /** Uncertain wake-ups of other runs, each with its run where that is this project's: a session gets one at a time, so each holds later ones to its session. */
   earlierWakes: Array<TeamWake & { of: Pick<TeamRun, "goal" | "startedAt"> | null }>;
   /** Events that no waiting wake-up stands for yet, and the session each is for: null while the run has no leader. */
   unsent: TeamWakesAnswer["unsent"];

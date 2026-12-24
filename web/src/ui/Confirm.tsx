@@ -41,6 +41,8 @@ export function Confirm({
   const cancel = useRef<HTMLButtonElement>(null);
   const opener = useRef<HTMLButtonElement>(null);
   const wasAsking = useRef(false);
+  // Its own buttons are pressed over the same thing: a key held down since the first doesn't press the next.
+  const over = subject === undefined ? {} : { subject };
   useEffect(() => {
     if (asking) cancel.current?.focus();
     else if (wasAsking.current) opener.current?.focus();
@@ -49,7 +51,14 @@ export function Confirm({
   if (!asking)
     return (
       <>
-        <Button ref={opener} size={size} variant={danger ? "danger-quiet" : "secondary"} disabled={disabled} onClick={() => step({ type: "ask", subject })}>
+        <Button
+          {...over}
+          ref={opener}
+          size={size}
+          variant={danger ? "danger-quiet" : "secondary"}
+          disabled={disabled}
+          onClick={() => step({ type: "ask", subject })}
+        >
           {label}
         </Button>
         {moved && (
@@ -74,10 +83,11 @@ export function Confirm({
     >
       <span className="ui-confirm-text">{question}</span>
       <span className="ui-actions">
-        <Button ref={cancel} size={size} disabled={working} onClick={() => step({ type: "cancel" })}>
+        <Button {...over} ref={cancel} size={size} disabled={working} onClick={() => step({ type: "cancel" })}>
           Cancel
         </Button>
         <Button
+          {...over}
           size={size}
           variant={danger ? "danger" : "primary"}
           busy={working}

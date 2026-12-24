@@ -9,6 +9,16 @@ import { storedCompletionReport, storedProgressReport } from "./working-reports.
 import { storedReview } from "./working-reviews.ts";
 
 /**
+ * What was sent within one millisecond is told apart by the event that was written with it (work_events.seq): a call that
+ * reports leaves one, in the order of the claim's notes, and a proposal and a verdict each name theirs. `tasks`: a query
+ * for the ids of the tasks concerned.
+ */
+const noteEvents = (tasks: string) =>
+  `SELECT claim, seq AS event, row_number() OVER (PARTITION BY claim ORDER BY seq) AS note FROM work_events WHERE task IN (${tasks}) AND action = 'report'`;
+const proposalEvent = "(SELECT min(e.seq) FROM work_events e WHERE e.task = p.task AND e.action = 'propose' AND e.proposal = p.id)";
+const verdictEvent = "(SELECT min(e.seq) FROM work_events e WHERE e.review = r.id AND e.action = 'review-verdict')";
+
+/**
  * For each of a revision's criteria, the last report that says something of it, by whichever session: a progress
  * report, or a proposal's. A report names criteria by position in its own revision, so no other revision's counts.
  */
@@ -16,12 +26,14 @@ export function latestWords(db: Db, task: string, revision: number, criteria: nu
   const words: Array<CriterionWord | null> = Array.from({ length: criteria }, () => null);
   const reports = db
     .prepare(
-      `SELECT n.at, 0 AS completes, n.seq, c.session, n.report FROM work_claims c JOIN work_claim_notes n ON n.claim = c.id
+      `WITH written AS (${noteEvents(":task")})
+       SELECT n.at, w.event, 0 AS completes, c.session, n.report FROM work_claims c JOIN work_claim_notes n ON n.claim = c.id
+         LEFT JOIN written w ON w.claim = n.claim AND w.note = n.seq
         WHERE c.task = :task AND n.report IS NOT NULL
        UNION ALL
-       SELECT p.at, 1, 0, c.session, p.report FROM work_proposals p JOIN work_claims c ON c.id = p.claim
+       SELECT p.at, ${proposalEvent}, 1, c.session, p.report FROM work_proposals p JOIN work_claims c ON c.id = p.claim
         WHERE p.task = :task AND p.report IS NOT NULL
-       ORDER BY 1, 2, 3`,
+       ORDER BY 1, 2`,
     )
     .all({ task }) as Array<{ at: number; completes: number; session: string; report: string }>;
   for (const r of reports) {
@@ -37,18 +49,20 @@ export function runUpdates(db: Db, run: string, limit: number, criteriaAt: (task
   const rows = db
     .prepare(
       `WITH tasks AS (SELECT task FROM team_run_tasks WHERE run = :run),
+            written AS (${noteEvents("SELECT task FROM tasks")}),
             sent AS (
-              SELECT 0 AS place, n.claim || ':' || n.seq AS id, n.at, c.session, c.task, n.seq, n.progress AS did,
+              SELECT 0 AS place, n.claim || ':' || n.seq AS id, n.at, c.session, c.task, w.event, n.progress AS did,
                      n.text, n.blocker, n.report AS body, NULL AS evidence
                 FROM work_claims c JOIN work_claim_notes n ON n.claim = c.id
+                LEFT JOIN written w ON w.claim = n.claim AND w.note = n.seq
                WHERE c.task IN tasks AND (n.text IS NOT NULL OR n.report IS NOT NULL OR n.progress = 'blocked')
               UNION ALL
-              SELECT 1, p.id, p.at, c.session, p.task, 0, NULL, NULL, NULL, p.report, p.evidence
+              SELECT 1, p.id, p.at, c.session, p.task, ${proposalEvent}, NULL, NULL, NULL, p.report, p.evidence
                 FROM work_proposals p JOIN work_claims c ON c.id = p.claim WHERE p.task IN tasks
               UNION ALL
-              SELECT 2, r.id, r.verdict_at, r.session, r.task, 0, r.state, NULL, NULL, r.review, NULL
+              SELECT 2, r.id, r.verdict_at, r.session, r.task, ${verdictEvent}, r.state, NULL, NULL, r.review, NULL
                 FROM work_reviews r WHERE r.task IN tasks AND r.review IS NOT NULL)
-       SELECT *, count(*) OVER () AS total FROM sent ORDER BY at DESC, place DESC, seq DESC LIMIT :limit`,
+       SELECT *, count(*) OVER () AS total FROM sent ORDER BY at DESC, event DESC LIMIT :limit`,
     )
     .all({ run, limit }) as Array<{
     place: number;

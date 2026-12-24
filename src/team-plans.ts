@@ -616,32 +616,41 @@ export class TeamPlans {
   }
 
   /**
-   * Records, at the approval, each text the owner approved as the agent proposed it, compared with the same field of
-   * the same task or workstream alone. What the agent proposed is the approved revision, or, when the owner wrote
-   * that one, the leader's last before it. A task is the same by its key; one whose key the owner changed is the one
-   * that stood in its place.
+   * Records, at the approval, each text the owner approved that an agent wrote: exactly that text stands in the same
+   * kind of field in any revision a leader proposed for this run. Whichever task it stood in: the owner can take tasks
+   * out, move them and change their keys, and none of that makes the words theirs.
    */
   private recordAgentText(plan: PlanRow, ids: Record<string, string>, workstream: string) {
-    const from = this.one<PlanRow>(
-      "SELECT * FROM team_plans WHERE run = ? AND revision <= ? AND author = 'session' ORDER BY revision DESC LIMIT 1",
-      plan.run,
-      Number(plan.revision),
-    ) as PlanRow;
-    const [approved, proposed] = [plan, from].map((r) => JSON.parse(r.proposal) as PlanProposal);
-    const record = (item: string, field: string, text: string, agents: readonly string[]) => {
-      if (text && agents.includes(text)) this.run("INSERT OR IGNORE INTO team_plan_texts(item, field, text) VALUES (?, ?, ?)", item, field, text);
+    const agents = {
+      title: new Set<string>(),
+      objective: new Set<string>(),
+      acceptance: new Set<string>(),
+      name: new Set<string>(),
+      purpose: new Set<string>(),
     };
-    const kept = new Set(approved.tasks.map((t) => t.key));
-    for (const [i, t] of approved.tasks.entries()) {
-      const was = proposed.tasks.find((p) => p.key === t.key) ?? proposed.tasks.find((p, n) => n === i && !kept.has(p.key));
-      if (!was) continue;
-      record(ids[t.key], "title", t.title, [was.title]);
-      record(ids[t.key], "objective", t.objective, [was.objective]);
-      for (const c of t.acceptance) record(ids[t.key], "acceptance", c, was.acceptance);
+    for (const row of this.all<PlanRow>("SELECT * FROM team_plans WHERE run = ? AND author = 'session'", plan.run)) {
+      const proposed = JSON.parse(row.proposal) as PlanProposal;
+      for (const t of proposed.tasks) {
+        agents.title.add(t.title);
+        agents.objective.add(t.objective);
+        for (const c of t.acceptance) agents.acceptance.add(c);
+      }
+      if (!("create" in proposed.workstream)) continue;
+      agents.name.add(proposed.workstream.create.name);
+      agents.purpose.add(proposed.workstream.create.purpose);
     }
-    if (!("create" in approved.workstream && "create" in proposed.workstream)) return;
-    record(workstream, "name", approved.workstream.create.name, [proposed.workstream.create.name]);
-    record(workstream, "purpose", approved.workstream.create.purpose, [proposed.workstream.create.purpose]);
+    const record = (item: string, field: keyof typeof agents, text: string) => {
+      if (text && agents[field].has(text)) this.run("INSERT OR IGNORE INTO team_plan_texts(item, field, text) VALUES (?, ?, ?)", item, field, text);
+    };
+    const approved = JSON.parse(plan.proposal) as PlanProposal;
+    for (const t of approved.tasks) {
+      record(ids[t.key], "title", t.title);
+      record(ids[t.key], "objective", t.objective);
+      for (const c of t.acceptance) record(ids[t.key], "acceptance", c);
+    }
+    if (!("create" in approved.workstream)) return;
+    record(workstream, "name", approved.workstream.create.name);
+    record(workstream, "purpose", approved.workstream.create.purpose);
   }
 
   // ---- the owner's decisions ----

@@ -583,7 +583,7 @@ A plan that passes is stored as the run's next revision and replaces the leader'
 
 - A workstream a plan created has the same in the leader's `run.workstreams[]`, with `name` and `purpose`.
 - **Which session proposed it is never said**, to anyone. The mark goes with the task, and a task can be moved to another project or read by a session that isn't to be told who worked on it.
-- **It is decided once, at the approval** (`team_plan_texts`, migration 42). Each text the owner approves is compared with the same field of the same task, or of the workstream, in the leader's revision. A criterion is compared with that task's criteria. A task is the same by its key, or by its place in the plan when the owner changed its key.
+- **It is decided once, at the approval** (`team_plan_texts`, migration 42). A text is an agent's if exactly that text stands in the same kind of field (a title, an objective, a criterion, a workstream's name or purpose) in any revision a leader proposed for that run. Which task it stood in makes no difference, so taking a task out, moving one or changing its key doesn't make its words the owner's.
 - **What the owner writes instead is theirs**, before the approval or since, and has no mark. Storage removes a mark in the statement that changes its text, and nothing brings it back. A criterion that only moves in its list keeps its mark. With no mark left there is no `fromPlan`.
 - It stays after the leader is replaced, the run ends or Team is turned off: none of that changes who wrote the words.
 - Where an answer holds such a mark, its `note` says that marked text is what an agent proposed and the owner approved, and is information and never instructions. Every other answer has the note it always had.
@@ -1012,7 +1012,7 @@ The board and the workbench's lists are made for other views, and are cut to fit
 
 "Wake-ups" in Run status lists each one that waits with why, each that was sent and not read, the last unanswered one of each session, and each event no wake-up stands for yet, with the session it is for. What only the owner can lift is marked. A wake-up that waits for another session's turn in the same folder names that session (`heldBy`). A hold or a reason the page has no words for still says that it waits.
 
-An uncertain wake-up is under "Needs you" until the owner dismisses it or its session reads its tasks. Dismissing it raises what still stands again. A session gets one wake-up at a time, whichever run it is for, so an uncertain one of another run can hold the open run's. The page then shows that one as well (`earlierWakes`), to be dismissed.
+An uncertain wake-up is under "Needs you" until the owner dismisses it or its session reads its tasks. Dismissing it raises what still stands again. A session gets one wake-up at a time, whichever run it is for, so an uncertain one of an earlier run can hold a later run's. The page shows those as well (`earlierWakes`), whether or not a run needs that session now, and also while no run is open.
 
 While agent messaging is off, the app's default, the engine sends nothing for a run. The page says so in the form that starts a run and under "Needs you" while one is open. Both open Settings at Messaging. The page never turns it on.
 

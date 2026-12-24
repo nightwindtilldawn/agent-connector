@@ -1,5 +1,5 @@
 // What the parts of the Team page share: what each is given, how a session is named, and how an agent's words are shown.
-import { type ReactNode, useCallback, useLayoutEffect, useRef, useState } from "react";
+import { type ReactNode, useCallback, useLayoutEffect, useState } from "react";
 import { AgentLogo } from "./AgentLogo.tsx";
 import type { TeamAction, TeamPageData } from "./team-contract.ts";
 import { GONE, type Held, heldNow, LOST, MOVED, type Pick, pickOf } from "./team-pick.ts";
@@ -78,22 +78,13 @@ export function PickSelect({
   );
 }
 
-/** A button whose meaning can change under the pointer: a press begun on one `subject` isn't taken for another. */
-export function PressButton({ subject, onPress, ...button }: Omit<ButtonProps, "onClick" | "onPointerDown"> & { subject: string; onPress: () => void }) {
-  const begun = useRef(subject);
-  return (
-    <Button
-      {...button}
-      onPointerDown={() => {
-        begun.current = subject;
-      }}
-      onClick={(e) => {
-        // A key press begins and ends on what is there: it counts no clicks.
-        if (e.detail === 0 || begun.current === subject) onPress();
-      }}
-    />
-  );
-}
+/**
+ * Every button of the Team page. The page is read again whenever something changes, so what a button does can change
+ * while it is held: `subject` says what that is, and a press begun on one isn't taken for another (ui/Button.tsx).
+ */
+export const PressButton = ({ onPress, ...button }: Omit<ButtonProps, "onClick" | "subject"> & { subject: string; onPress: () => void }) => (
+  <Button {...button} onClick={onPress} />
+);
 
 /** Why a change wasn't made, beside the control that asked for it. `place` tells the page that it is shown there. */
 export function RefusedHere({ id, info, place, children }: { id: string; info: boolean; place: (id: string) => () => void; children: string }) {

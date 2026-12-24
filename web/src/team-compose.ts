@@ -376,6 +376,13 @@ export function composeTeam(answers: TeamAnswers, context: TeamContext, now = Da
     now: [...(leader && open ? [leader.session] : []), ...tasks.flatMap((t) => [t.agent, t.reviewer, t.holder].filter((s): s is string => !!s))],
     earlier: [],
   };
+  // An uncertain wake-up of another run holds later ones to its session, whichever run they are for: it is the owner's
+  // until they dismiss it or that session reads its tasks (docs/adr/0007-team-coordination-loop.md, "Sent at most once").
+  const elsewhere = new Map([...(answers.wakes?.wakes ?? []), ...answers.projectWakes].filter((w) => w.run !== run?.id).map((w) => [w.id, w]));
+  const earlierWakes = [...elsewhere.values()]
+    .filter((w) => w.state === "uncertain" && w.settledAt === null)
+    .map((w) => ({ ...w, of: answers.runs.runs.find((r) => r.id === w.run) ?? null }));
+  for (const w of earlierWakes) named.add(w.recipient);
   const asking = new Set([...inRun, ...wereIn]);
   for (const s of inRun) named.add(s);
   const sessionAs = (key: string): TeamSession => {
@@ -398,15 +405,6 @@ export function composeTeam(answers: TeamAnswers, context: TeamContext, now = Da
   for (const p of permissions) named.add(p.session);
   const sessions = [...named].sort().map(sessionAs);
 
-  // Whoever something of this run waits to be sent to: an earlier run's uncertain wake-up to one of them holds it.
-  const held = new Set([
-    ...wakes.filter((w) => w.state === "waiting").map((w) => w.recipient),
-    ...(answers.wakes?.unsent ?? []).flatMap((u) => u.recipient ?? []),
-  ]);
-  const elsewhere = new Map([...(answers.wakes?.wakes ?? []), ...answers.projectWakes].filter((w) => w.run !== run?.id).map((w) => [w.id, w]));
-  const earlierWakes = [...elsewhere.values()]
-    .filter((w) => w.state === "uncertain" && w.settledAt === null && held.has(w.recipient))
-    .map((w) => ({ ...w, of: answers.runs.runs.find((r) => r.id === w.run) ?? null }));
   const billing = answers.wakes?.billing?.map((b) => ({ agent: b.agent, agentName: b.name, reason: b.refuses })) ?? null;
   const used = new Set(open ? inRun.map(agentOf) : []);
   // An engine from before loops were cut project by project says only that some are missing: they can be this one's.

@@ -2,8 +2,9 @@
 // adjacent controls. Variants carry meaning, not decoration: primary for the one main action of a form or card,
 // danger for a confirmed destructive action, danger-quiet for a destructive action that will be confirmed,
 // quiet for an inline action in text. A busy button keeps its width and focus, says so (aria-busy) and ignores
-// clicks; a disabled one can't be focused.
-import type { ButtonHTMLAttributes, ReactNode, Ref } from "react";
+// clicks; a disabled one can't be focused. One whose meaning can change while it is held names it in `subject`.
+import { type ButtonHTMLAttributes, type ReactNode, type Ref, useRef } from "react";
+import { type Press, type PressEvent, pressStep } from "./press-state.ts";
 import { useTooltip } from "./Tooltip.tsx";
 
 export type ButtonVariant = "secondary" | "primary" | "danger" | "danger-quiet" | "quiet";
@@ -16,12 +17,61 @@ export interface ButtonProps extends Omit<ButtonHTMLAttributes<HTMLButtonElement
   /** Shown before the label. */
   icon?: ReactNode;
   type?: "button" | "submit" | "reset";
+  /**
+   * What a press does, and to what, where the page can come to show another under it. A press then acts only if this is
+   * the same at its release as at its start, by pointer, touch, Space or Enter (press-state.ts).
+   */
+  subject?: string;
   ref?: Ref<HTMLButtonElement>;
 }
 
 const cls = (...names: Array<string | false | undefined>) => names.filter(Boolean).join(" ");
 
-export function Button({ variant = "secondary", size = "md", busy = false, icon, type = "button", className, children, onClick, ref, ...rest }: ButtonProps) {
+export function Button({
+  variant = "secondary",
+  size = "md",
+  busy = false,
+  icon,
+  type = "button",
+  className,
+  children,
+  onClick,
+  subject,
+  ref,
+  ...rest
+}: ButtonProps) {
+  const press = useRef<Press | null>(null);
+  const step = (event: PressEvent) => {
+    const next = pressStep(press.current, event, subject ?? "");
+    press.current = next.press;
+    return next.acts;
+  };
+  const pressed: ButtonHTMLAttributes<HTMLButtonElement> =
+    subject === undefined
+      ? {}
+      : {
+          onPointerDown: (e) => {
+            step({ type: "pointer" });
+            rest.onPointerDown?.(e);
+          },
+          onKeyDown: (e) => {
+            if (e.key === " " || e.key === "Enter") step({ type: "key", repeat: e.repeat });
+            rest.onKeyDown?.(e);
+          },
+          onKeyUp: (e) => {
+            if (e.key === "Enter") step({ type: "enter-up" });
+            rest.onKeyUp?.(e);
+          },
+          onBlur: (e) => {
+            step({ type: "blur" });
+            rest.onBlur?.(e);
+          },
+          onClick: (e) => {
+            const acts = step({ type: "click", detail: e.detail });
+            if (busy || !acts) e.preventDefault();
+            else onClick?.(e);
+          },
+        };
   return (
     <button
       ref={ref}
@@ -31,6 +81,7 @@ export function Button({ variant = "secondary", size = "md", busy = false, icon,
       aria-disabled={busy || undefined}
       onClick={busy ? (e) => e.preventDefault() : onClick}
       {...rest}
+      {...pressed}
     >
       {busy ? <span className="ui-spinner" aria-hidden="true" /> : icon}
       {children}

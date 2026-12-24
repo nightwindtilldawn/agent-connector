@@ -183,6 +183,14 @@ const steps = {
   },
   away: () => world.away(),
   back: () => world.back(),
+  /** Everything is paused from another window, while the owner holds a key down in this one. */
+  "pause-elsewhere": () => {
+    world.runs.pauseAll();
+    world.changed();
+  },
+  "still-paused": () => {
+    if (!world.runs.pausedAll().paused) throw Error("A press that began on Pause all resumed everything.");
+  },
   /** Pause all, and then Team off in the only project: nothing of Team is left to lift it from. */
   "paused-team-off": () => {
     world.runs.pauseAll();
