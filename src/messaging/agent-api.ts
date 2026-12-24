@@ -89,6 +89,27 @@ function contextOf(req: IncomingMessage, body: any): CallContext | string {
 const relayIdOf = (body: any) => (typeof body?.relayId === "string" && /^[\w-]{1,64}$/.test(body.relayId) ? body.relayId : null);
 
 /**
+ * Who a bind or a tool call says it is from: its context, its relay, and the registered integration that resolves it.
+ * Null when it names no such caller, which has then been answered with the reason. Still only what the caller asserts.
+ */
+async function callerOf(req: IncomingMessage, res: ServerResponse, deps: AgentApiDeps, lookup: (id: string) => AgentIntegration | undefined) {
+  const body = await deps.readBody(req);
+  const context = contextOf(req, body);
+  const relayId = relayIdOf(body);
+  if (typeof context === "string" || !relayId) {
+    deps.json(res, 400, { error: typeof context === "string" ? context : "Name the relay." });
+    return null;
+  }
+  const integration = lookup(context.integration);
+  const identity = integration?.identity;
+  if (!integration || !identity) {
+    deps.json(res, 400, { error: `No integration ${context.integration} takes agent calls.` });
+    return null;
+  }
+  return { body, context, relayId, integration, identity };
+}
+
+/**
  * Whether a resolved session may act now: the user hasn't revoked it or its agent, and its integration's session
  * source finds it visible and live. An integration without a session source has no eligible session.
  */
@@ -301,19 +322,9 @@ export async function handleAgentApi(req: IncomingMessage, res: ServerResponse, 
     }
 
     if (method === "POST" && path === "/api/v1/agent/bind") {
-      const body = await deps.readBody(req);
-      const context = contextOf(req, body);
-      const relayId = relayIdOf(body);
-      if (typeof context === "string" || !relayId) {
-        json(res, 400, { error: typeof context === "string" ? context : "Name the relay." });
-        return true;
-      }
-      const integration = lookup(context.integration);
-      const identity = integration?.identity;
-      if (!integration || !identity) {
-        json(res, 400, { error: `No integration ${context.integration} takes agent calls.` });
-        return true;
-      }
+      const caller = await callerOf(req, res, deps, lookup);
+      if (!caller) return true;
+      const { body, context, relayId, integration, identity } = caller;
       // A bind identical to one already running shares its answer. Identical means the whole asserted context,
       // the connection included: the answer carries a grant, and a request whose own evidence wasn't checked must
       // never receive one (review of PR #34). Binds from different connections don't join; they still share the
@@ -361,19 +372,9 @@ export async function handleAgentApi(req: IncomingMessage, res: ServerResponse, 
         json(res, 404, { error: `No tool ${call[1]}.` });
         return true;
       }
-      const body = await deps.readBody(req);
-      const context = contextOf(req, body);
-      const relayId = relayIdOf(body);
-      if (typeof context === "string" || !relayId) {
-        json(res, 400, { error: typeof context === "string" ? context : "Name the relay." });
-        return true;
-      }
-      const integration = lookup(context.integration);
-      const identity = integration?.identity;
-      if (!integration || !identity) {
-        json(res, 400, { error: `No integration ${context.integration} takes agent calls.` });
-        return true;
-      }
+      const caller = await callerOf(req, res, deps, lookup);
+      if (!caller) return true;
+      const { body, context, relayId, integration, identity } = caller;
       const presented = String(req.headers["x-agent-grants"] ?? "")
         .split(",")
         .map((t) => t.trim())
