@@ -201,6 +201,11 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   accepting a late change of a reopened task no longer says that the task stays done, and work that waits for a task
   outside the run says so. The test that walks generated runs now also tries every action of the owner in each state:
   what is named is let through and everything else is refused, except for a written list with reasons.
+- **Team: what came before what no longer depends on the computer's clock.** With the clock set back, a plan from
+  before a request counted as new progress on it again and again. A leader that only read its tasks was woken six times
+  for one plan, and nobody was told that it had stalled. Progress is now told by the order of the ledger's own records.
+  The same goes for the owner's or the leader's answer to a blocker, which was lost when the clock was set back in
+  between, and for two rounds of changes in a row on the board. A clock that is set back can only make a wait longer once.
 - **Team: a session's silence never leaves a task stuck.** With the clock set back in a session's turn, that turn
   could seem to end before the session was told what to do. Its task was then neither asked for again nor shown to the
   owner. Now half an hour without a sign of the session counts as the end of its turn: it is asked once more, and

@@ -52,7 +52,7 @@ import { type Delivery, type Integrations, toolAllowed } from "./messaging/integ
 import type { MessageState } from "./messaging/journal.ts";
 import type { ReadinessSubject } from "./messaging/readiness.ts";
 import type { EngineSender, EngineSendResult } from "./messaging/messenger.ts";
-import type { ToldCause } from "./team-work.ts";
+import type { LedgerPlace, ToldCause } from "./team-work.ts";
 import { sameFolder } from "./turn-changes.ts";
 import { freeMemoryMb, TEAM_REFUSALS, type TeamRuns, type WakeLimits, type WakeReadings, wakeHold } from "./team-runs.ts";
 import { lastTurn, type TurnEvidence } from "./turn-records.ts";
@@ -155,6 +155,7 @@ interface CauseRow {
   at: number;
   settled_at: number | null;
   not_before: number | null;
+  upto: string | null;
 }
 interface WakeRow {
   id: string;
@@ -167,6 +168,7 @@ interface WakeRow {
   created_at: number;
   sent_at: number | null;
   handed_at: number | null;
+  upto: string | null;
   settled_at: number | null;
   dismissed_at: number | null;
   folder_since: number | null;
@@ -262,6 +264,8 @@ const CHANGED = stopped("a part of what it was for no longer stands, or can't be
 const WITHDRAWN = "The team wake-up was withdrawn before it was handed over: what it was for no longer stands.";
 const isReason = (v: unknown): v is WakeReason => (WAKE_REASONS as readonly unknown[]).includes(v);
 const causeOf = (r: CauseRow): WakeCause => ({ reason: r.reason, subject: r.subject, task: r.task, at: Number(r.at) });
+/** A place in the ledger as it was stored. Without one everything came after. */
+const placeOf = (stored: string | null | undefined): LedgerPlace => ({ event: 0, plan: 0, turn: 0, ...(stored && JSON.parse(stored)) });
 /**
  * The name of a session's own turn, as what it did that raises a cause: `turn` is the turn record's id. `again`: that
  * turn raised it before, when it counted as over, and went on after the session was told. This is when it was over then.
@@ -409,14 +413,15 @@ export class TeamWakes {
       const row = this.db
         .prepare("SELECT * FROM team_wake_causes WHERE run = ? AND coalesce(recipient, '') = ? AND reason = ? AND subject = ?")
         .get(run, recipient ?? "", cause.reason, cause.subject) as CauseRow | undefined;
-      const attempted = this.db.prepare("INSERT INTO team_wake_attempts(cause, attempt, raised, at) VALUES (?, ?, ?, ?)");
+      const attempted = this.db.prepare("INSERT INTO team_wake_attempts(cause, attempt, raised, at, upto) VALUES (?, ?, ?, ?, ?)");
+      const upto = opts.attempt === undefined ? "" : JSON.stringify(this.ledgerPlace(run, recipient));
       if (!row) {
         const { lastInsertRowid } = this.db
           .prepare(
             "INSERT INTO team_wake_causes(run, recipient, reason, subject, task, state, armed, first_at, at, not_before) VALUES (?, ?, ?, ?, ?, 'waiting', ?, ?, ?, ?)",
           )
           .run(run, recipient, cause.reason, cause.subject, task, this.nextArmed(), now, now, later);
-        if (opts.attempt !== undefined) attempted.run(lastInsertRowid, opts.attempt, 1, now);
+        if (opts.attempt !== undefined) attempted.run(lastInsertRowid, opts.attempt, 1, now, upto);
         return { arisen: true, renewed: false };
       }
       if (row.state === "dropped" && row.why === "gone" && opts.attempt === undefined) {
@@ -434,7 +439,7 @@ export class TeamWakes {
       if (this.db.prepare("SELECT 1 FROM team_wake_attempts WHERE cause = ? AND attempt = ?").get(row.seq, opts.attempt))
         return { arisen: false, why: "attempt-used" };
       const raised = Number(row.raised) + 1;
-      attempted.run(row.seq, opts.attempt, raised, now);
+      attempted.run(row.seq, opts.attempt, raised, now, upto);
       this.db
         .prepare(
           "UPDATE team_wake_causes SET state = 'waiting', why = NULL, wake = NULL, leader = NULL, settled_at = NULL, attempt = ?, raised = ?, armed = ?, at = ?, not_before = ? WHERE seq = ?",
@@ -442,6 +447,17 @@ export class TeamWakes {
         .run(opts.attempt, raised, this.nextArmed(), now, later, row.seq);
       return { arisen: true, renewed: true };
     });
+  }
+
+  /** How far the ledger has got now, for a run and a session. */
+  private ledgerPlace(run: string, session: string | null): LedgerPlace {
+    const row = this.db
+      .prepare(
+        `SELECT (SELECT coalesce(max(seq), 0) FROM work_events) AS event, (SELECT coalesce(max(revision), 0) FROM team_plans WHERE run = ?) AS plan,
+                (SELECT coalesce(max(id), 0) FROM turn_records WHERE session = ? AND ended IS NOT NULL AND late = 0) AS turn`,
+      )
+      .get(run, session) as unknown as LedgerPlace;
+    return { event: Number(row.event), plan: Number(row.plan), turn: Number(row.turn) };
   }
 
   /**
@@ -464,14 +480,22 @@ export class TeamWakes {
         attempt: string;
       }>
     ).map((a) => Number.parseInt(a.attempt.slice(act.length), 10));
+    const raised = this.db.prepare("SELECT upto FROM team_wake_attempts WHERE cause = ? ORDER BY raised DESC LIMIT 1").get(row.seq) as
+      | { upto: string }
+      | undefined;
     const out = row.state === "sent" && row.wake !== null && !!this.db.prepare(`SELECT 1 FROM team_wakes WHERE id = ? AND ${OUTSTANDING}`).get(row.wake);
     // By a wake-up it was told when that left, not when its turn was reserved: a turn in between knew nothing of it.
-    const left = row.state === "sent" && row.wake !== null ? this.wakeRow(row.wake)?.handed_at : null;
+    const wake = row.wake === null ? undefined : this.wakeRow(row.wake);
+    const left = row.state === "sent" ? wake?.handed_at : null;
+    // What it did in the turn that a wake-up began came after that left. One that found the item by itself may have
+    // worked on the run before it read, in the same turn: there it is what came after the item was raised last.
+    const worked = placeOf(wake?.upto ?? raised?.upto);
     return {
       subject: row.subject,
       state: row.state === "waiting" || out ? "coming" : row.state === "dropped" ? "withdrawn" : "told",
       at: Number(left ?? row.settled_at ?? row.at),
       turn: turns.length ? Math.max(...turns) : null,
+      after: { ...worked, turn: placeOf(row.state === "seen" ? row.upto : wake?.upto).turn },
     };
   }
 
@@ -651,9 +675,10 @@ export class TeamWakes {
             "SELECT * FROM team_wake_causes WHERE run = ? AND state IN ('waiting', 'sent') AND armed <= ? AND (recipient = ? OR (recipient IS NULL AND ?)) ORDER BY armed, seq",
           )
           .all(id, mark, recipient, run.leaderSession === recipient ? 1 : 0) as unknown as CauseRow[];
-        const settle = this.db.prepare("UPDATE team_wake_causes SET state = 'seen', settled_at = ?, leader = ? WHERE seq = ?");
+        const settle = this.db.prepare("UPDATE team_wake_causes SET state = 'seen', settled_at = ?, leader = ?, upto = ? WHERE seq = ?");
+        const upto = JSON.stringify(this.ledgerPlace(id, recipient));
         for (const row of rows)
-          if (this.shown(row, recipient, run, answer)) n += Number(settle.run(now, row.recipient === null ? run.leader : null, row.seq).changes);
+          if (this.shown(row, recipient, run, answer)) n += Number(settle.run(now, row.recipient === null ? run.leader : null, upto, row.seq).changes);
       }
       const waiting = this.waitingWake(recipient);
       const run = waiting && this.deps.runs.run(waiting.run);
@@ -1464,9 +1489,9 @@ export class TeamWakes {
           accepted: (messageId) => {
             this.db
               .prepare(
-                "UPDATE team_wakes SET state = 'sending', hold = NULL, message = ?, causes = ?, sending_at = ?, handed_at = ? WHERE id = ? AND state = 'waiting'",
+                "UPDATE team_wakes SET state = 'sending', hold = NULL, message = ?, causes = ?, sending_at = ?, handed_at = ?, upto = ? WHERE id = ? AND state = 'waiting'",
               )
-              .run(messageId, JSON.stringify(going.map(causeOf)), now, now, id);
+              .run(messageId, JSON.stringify(going.map(causeOf)), now, now, JSON.stringify(this.ledgerPlace(runId, recipient)), id);
             const sent = this.db.prepare(
               "UPDATE team_wake_causes SET state = 'sent', wake = ?, leader = ?, settled_at = ? WHERE seq = ? AND state = 'waiting'",
             );
@@ -1484,7 +1509,10 @@ export class TeamWakes {
             flight.read = null;
             const stop = this.look(id, recipient, runId, client, folderNow);
             // It leaves now: a turn that began, or was recorded, while this waited isn't the one it starts.
-            if (stop === undefined) this.db.prepare("UPDATE team_wakes SET handed_at = ? WHERE id = ? AND state = 'sending'").run(this.clock(), id);
+            if (stop === undefined)
+              this.db
+                .prepare("UPDATE team_wakes SET handed_at = ?, upto = ? WHERE id = ? AND state = 'sending'")
+                .run(this.clock(), JSON.stringify(this.ledgerPlace(runId, recipient)), id);
             return stop;
           },
         },

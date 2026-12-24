@@ -2832,6 +2832,7 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
           causes TEXT CHECK (causes IS NULL OR json_type(causes) = 'array'), -- what it was sent for
           created_at INTEGER NOT NULL, sending_at INTEGER, sent_at INTEGER,
           handed_at INTEGER,  -- when it left, or may have: right before the handoff, after every wait
+          upto TEXT CHECK (upto IS NULL OR json_type(upto) = 'object'), -- how far the ledger had got then (LedgerPlace, src/team-work.ts)
           settled_at INTEGER,
           dismissed_at INTEGER, -- the owner dismissed an uncertain one
           CHECK (hold IS NULL OR state = 'waiting'),
@@ -2896,6 +2897,7 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
           not_before INTEGER, -- a wake-up with nothing else to go for waits until then: a minute after the turn that raised it ended
           raised INTEGER NOT NULL DEFAULT 1 CHECK (raised >= 1),
           first_at INTEGER NOT NULL, at INTEGER NOT NULL, settled_at INTEGER,
+          upto TEXT CHECK (upto IS NULL OR json_type(upto) = 'object'), -- how far the ledger had got when a read last showed it
           CHECK ((recipient IS NULL) = (reason IN ('plan-requested', 'task-blocked', 'task-stalled', 'task-done', 'plan-decided'))),
           CHECK ((state = 'dropped') = (why IS NOT NULL)),
           CHECK ((state = 'waiting') = (settled_at IS NULL)),
@@ -2911,6 +2913,7 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
         CREATE TABLE team_wake_attempts (
           cause INTEGER NOT NULL, attempt TEXT NOT NULL CHECK (length(attempt) BETWEEN 1 AND 200),
           raised INTEGER NOT NULL, at INTEGER NOT NULL,
+          upto TEXT NOT NULL CHECK (json_type(upto) = 'object'), -- how far the ledger had got: only what came after is new
           PRIMARY KEY (cause, attempt), UNIQUE (cause, raised)
         ) WITHOUT ROWID;
         CREATE TRIGGER team_wake_attempts_fixed BEFORE UPDATE ON team_wake_attempts
@@ -2999,7 +3002,7 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
           done_before INTEGER, -- the revision that had made the named task done by then, if it was
           circle INTEGER NOT NULL DEFAULT 0 CHECK (circle IN (0, 1)), -- the task it names waits for this one, so it is the owner's until that is over
           anew INTEGER NOT NULL DEFAULT 0, -- what was told and answered up to this report no longer counts against it: the named task was done since
-          news INTEGER NOT NULL DEFAULT 0 CHECK (news IN (0, 1)), first_at INTEGER NOT NULL, -- whether naming it the first time told the run something
+          news INTEGER NOT NULL DEFAULT 0 CHECK (news IN (0, 1)), first_seq INTEGER NOT NULL, -- whether naming it the first time told the run something, and that report's event
           CHECK (state <> 'current' OR subject IS NOT NULL)
         );
         CREATE UNIQUE INDEX team_blockers_one ON team_blockers(task, revision, said, coalesce(waits_on, ''));
@@ -3010,7 +3013,7 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
         CREATE TRIGGER team_blockers_new BEFORE INSERT ON team_blockers
           WHEN NEW.state IS NOT 'current' OR NOT EXISTS (SELECT 1 FROM team_ruled_tasks WHERE task IS NEW.task AND run IS NEW.run)
           BEGIN SELECT RAISE(ABORT, 'A blocker is current when it is recorded, on a task the Team rules hold for.'); END;
-        CREATE TRIGGER team_blockers_fixed BEFORE UPDATE OF id, run, task, revision, said, waits_on, first_at, news ON team_blockers
+        CREATE TRIGGER team_blockers_fixed BEFORE UPDATE OF id, run, task, revision, said, waits_on, first_seq, news ON team_blockers
           BEGIN SELECT RAISE(ABORT, 'A blocker stays about the same task and the same words.'); END;
         CREATE TRIGGER team_blockers_kept BEFORE DELETE ON team_blockers
           BEGIN SELECT RAISE(ABORT, 'A blocker is kept.'); END;
@@ -3073,6 +3076,17 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
             SELECT task, revision, id, claim, seq, note, 'told', 'read:' || NEW.seq || ':' || NEW.armed, NEW.settled_at FROM team_blockers
              WHERE run = NEW.run AND subject = NEW.subject;
         END;
+        -- What a message to a session that is blocked was written after: the last event by then. What it answers is told
+        -- by that, never by times, since the computer's clock can be set back in between. A message with no row was
+        -- written when its recipient waited for nothing.
+        CREATE TABLE team_blockers_written (message TEXT PRIMARY KEY, after INTEGER NOT NULL) WITHOUT ROWID;
+        CREATE TRIGGER team_blockers_message AFTER INSERT ON agent_messages
+          WHEN EXISTS (SELECT 1 FROM team_blockers WHERE session = NEW.to_agent || ':' || NEW.to_session AND state = 'current') BEGIN
+          INSERT OR IGNORE INTO team_blockers_written(message, after) VALUES (NEW.id, (SELECT max(seq) FROM work_events));
+        END;
+        CREATE TRIGGER team_blockers_message_gone AFTER DELETE ON agent_messages BEGIN
+          DELETE FROM team_blockers_written WHERE message = OLD.id;
+        END;
         -- Another session's message answers what its recipient waits for once it reaches it, or once nobody can tell that
         -- it didn't: one that is held for approval, or was only accepted for delivery, is no answer yet. It is written
         -- in the statement that records the message, so it is an answer of the session that leads the run at that
@@ -3086,7 +3100,8 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
             AND EXISTS (SELECT 1 FROM team_blockers WHERE session = NEW.to_agent || ':' || NEW.to_session) BEGIN
           INSERT OR IGNORE INTO team_blockers_facts(task, revision, blocker, claim, report, note, kind, how, ref, at)
             SELECT b.task, b.revision, b.id, b.claim, b.seq, b.note, 'answer', 'm', 'message:' || NEW.id, NEW.updated_at FROM team_blockers b
-             WHERE b.state = 'current' AND b.circle = 0 AND b.session = NEW.to_agent || ':' || NEW.to_session AND b.at <= NEW.created_at
+             WHERE b.state = 'current' AND b.circle = 0 AND b.session = NEW.to_agent || ':' || NEW.to_session
+               ${i ? "AND b.seq <= (SELECT after FROM team_blockers_written WHERE message = NEW.id)" : ""}
                AND EXISTS (SELECT 1 FROM team_ruled_tasks rt WHERE rt.task = b.task)
                AND NEW.from_agent || ':' || NEW.from_session IS NOT b.session
                AND NEW.from_agent || ':' || NEW.from_session = (SELECT d.session FROM team_runs r JOIN work_designations d ON d.id = r.leader AND d.state = 'live' WHERE r.id = b.run)

@@ -327,7 +327,8 @@ export class WorkReviews {
   /** The verdicts on a claim's proposals other than `except`, newest first. */
   earlier(claim: string, except: string | null, limit: number): ReviewRow[] {
     return this.rows<ReviewRow>(
-      "SELECT * FROM work_reviews WHERE claim = ? AND proposal IS NOT ? AND verdict_seq IS NOT NULL ORDER BY verdict_at DESC, verdict_seq DESC, id LIMIT ?",
+      `SELECT v.* FROM work_reviews v JOIN work_proposals p ON p.id = v.proposal
+        WHERE v.claim = ? AND v.proposal IS NOT ? AND v.verdict_seq IS NOT NULL ORDER BY p.rowid DESC, v.verdict_seq DESC LIMIT ?`,
       claim,
       except,
       limit,
@@ -337,10 +338,10 @@ export class WorkReviews {
   /**
    * Two in a row (design §7, "Disagreement goes to the owner"): the claim's newest proposal that has a verdict, and
    * the proposal just before it, each have `changes-requested` as their latest verdict. A newer proposal nobody has
-   * reviewed yet doesn't clear it: the next verdict does. Worked out when read; nothing is stored.
+   * reviewed yet doesn't clear it: the next verdict does. In the order they were made, whatever the clock said. Worked out when read; nothing is stored.
    */
   disagreement(claim: string): boolean {
-    const latest = this.rows<{ id: string }>("SELECT id FROM work_proposals WHERE claim = ? ORDER BY at, rowid", claim).map(
+    const latest = this.rows<{ id: string }>("SELECT id FROM work_proposals WHERE claim = ? ORDER BY rowid", claim).map(
       (p) => this.verdicts(p.id).at(-1)?.state,
     );
     const reviewed = latest.findLastIndex((state) => state !== undefined);

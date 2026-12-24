@@ -17,7 +17,7 @@
 import { TEAM_DEFAULTS } from "./api-types.ts";
 import { newsOf } from "./team-blockers.ts";
 import type { Owed } from "./team-owes.ts";
-import { openStalls, silentSince, type Stall, stallStands, type TeamWorkHost, teamTasks, type ToldCause } from "./team-work.ts";
+import { type LedgerPlace, openStalls, silentSince, type Stall, stallStands, type TeamWorkHost, teamTasks, type ToldCause } from "./team-work.ts";
 import { turnAct } from "./team-wakes.ts";
 import { lastTurn } from "./turn-records.ts";
 
@@ -134,14 +134,14 @@ export class TeamOwed {
     if (o.stop) return;
     const turns = this.turnsSince(o.session, told, o.since, stall, at);
     if (!turns) return;
-    if (told === null || told.turn === null || this.worked(run.id, o.session, turns.from)) arise(turns);
+    if (told === null || told.turn === null || this.worked(run.id, o.session, told.after)) arise(turns);
     else if (!stall) this.stop(run, o, turns.last, at);
   }
 
   /**
    * The session's turns that ended since it was last told of an item, and since it stalled on it: null with none, or
-   * while it is in a turn. `from`: where the first of them began, so everything it did in them came after. `ended`:
-   * when the last of them did.
+   * while it is in a turn. `ended`: when the last of them did. One that had ended when it was told is none of them,
+   * whatever times a clock set back gave the two.
    *
    * A turn with no recorded end that the session is no longer at work in is over (TeamCauses.left). It is counted
    * once, by its record: when its end is read later, or its process goes, nothing comes of it again. Only if it went
@@ -158,63 +158,65 @@ export class TeamOwed {
     since: number | null,
     stall: Stall | undefined,
     now: number,
-  ): { from: number; last: number; ended: number } | null {
+  ): { last: number; ended: number } | null {
     const left = this.host.causes?.left?.(session, now) ?? null;
-    const turns = this.row<{ start: number | null; last: number | null; ended: number | null; open: number | null }>(
-      `SELECT min(CASE WHEN ended IS NOT NULL THEN iif(id > ?3, started_at, ?2) END) AS start, max(CASE WHEN ended IS NOT NULL THEN id END) AS last, max(ended) AS ended, sum(ended IS NULL) AS open
+    const turns = this.row<{ last: number | null; ended: number | null; open: number | null }>(
+      `SELECT max(CASE WHEN ended IS NOT NULL THEN id END) AS last, max(ended) AS ended, sum(ended IS NULL) AS open
          FROM (SELECT id, started_at, iif(id = ?4, ?5, ended_at) AS ended, id = ?4 OR (closed_by = 'log' AND end_timed = 1) AS sure FROM turn_records WHERE session = ?1)
-        WHERE ended IS NULL OR (ended >= ?2 AND id > ?3) OR (ended > ?2 AND id = ?3 AND sure)`,
+        WHERE ended IS NULL OR (id > ?6 AND ((ended >= ?2 AND id > ?3) OR (ended > ?2 AND id = ?3 AND sure)))`,
       session,
       Math.max(told?.at ?? since ?? 0, Number(stall?.at ?? 0)),
       Math.max(told?.turn ?? 0, Number(stall?.turn ?? 0)),
       left?.turn ?? -1,
       left?.at ?? 0,
+      told?.after.turn ?? 0,
     );
     if (turns?.open) return null;
-    if (turns && turns.start !== null && turns.last !== null) return { from: Number(turns.start), last: Number(turns.last), ended: Number(turns.ended) };
+    if (turns && turns.last !== null) return { last: Number(turns.last), ended: Number(turns.ended) };
     const from = told?.at ?? since;
     if (stall || from === null || told?.state === "coming") return null;
     const quiet = silentSince(this.host.db, session, from, now);
     if (quiet === null || this.host.causes?.inTurn?.(session, now)) return null;
     const { last } = this.row<{ last: number | null }>("SELECT max(id) AS last FROM turn_records WHERE session = ?", session) ?? { last: null };
-    return { from, last: Math.max(Number(last ?? 0), told?.turn ?? 0), ended: quiet };
+    return { last: Math.max(Number(last ?? 0), told?.turn ?? 0), ended: quiet };
   }
 
   /**
-   * Whether the session moved the run's work on since then: one of PROGRESS on one of its tasks, a report on one, or a
-   * plan for it. A verdict counts where the project counts it: one that is only advice moves nothing.
+   * Whether the session moved the run's work on after that place in the ledger: one of PROGRESS on one of its tasks, a
+   * report on one, or a plan for it. By the ledger's own order: by its time, one thing it did could count again and
+   * again once the clock was set back. A verdict counts where the project counts it: one that is only advice moves nothing.
    */
-  private worked(run: string, session: string, from: number): boolean {
+  private worked(run: string, session: string, after: LedgerPlace): boolean {
     const done = this.rows<{ project: string; trust: string | null; verdict: number }>(
       `SELECT r.project, v.trust, v.id IS NOT NULL AS verdict FROM work_events e JOIN team_run_tasks t ON t.task = e.task AND t.run = ?
          JOIN team_runs r ON r.id = t.run LEFT JOIN work_reviews v ON v.id = e.review
-        WHERE e.at >= ? AND json_extract(e.actor, '$.session') = ? AND json_array(e.action, e.outcome) IN (SELECT value FROM json_each(?))`,
+        WHERE e.seq > ? AND json_extract(e.actor, '$.session') = ? AND json_array(e.action, e.outcome) IN (SELECT value FROM json_each(?))`,
       run,
-      from,
+      after.event,
       session,
       JSON.stringify(PROGRESS.map((p) => JSON.stringify(p))),
     );
     return (
       done.some((d) => !d.verdict || this.host.reviews.counts(d.trust, this.host.settings(d.project))) ||
-      this.reported(run, session, from) ||
-      this.row("SELECT 1 FROM team_plans WHERE run = ? AND author_session = ? AND proposed_at >= ? LIMIT 1", run, session, from) !== undefined
+      this.reported(run, session, after.event) ||
+      this.row("SELECT 1 FROM team_plans WHERE run = ? AND author_session = ? AND revision > ? LIMIT 1", run, session, after.plan) !== undefined
     );
   }
 
   /**
-   * Whether it reported something on a claim of its own since then. Where it said it is blocked, only a blocker nobody
+   * Whether it reported something on a claim of its own after that event. Where it said it is blocked, only a blocker nobody
    * had named before counts, the first two of a task's revision, and nothing it said beside it: blocked after blocked
    * says nothing, however it is put and whatever is said in between (src/team-blockers.ts).
    */
-  private reported(run: string, session: string, from: number): boolean {
+  private reported(run: string, session: string, after: number): boolean {
     const claims = this.rows<{ id: string; blocked: number }>(
       `SELECT e.claim AS id, max(e.outcome = 'blocked') AS blocked FROM work_events e JOIN team_run_tasks t ON t.task = e.task AND t.run = ?
-        WHERE e.at >= ? AND e.action = 'report' AND e.outcome <> 'refused' AND json_extract(e.actor, '$.session') = ? GROUP BY e.claim`,
+        WHERE e.seq > ? AND e.action = 'report' AND e.outcome <> 'refused' AND json_extract(e.actor, '$.session') = ? GROUP BY e.claim`,
       run,
-      from,
+      after,
       session,
     );
-    return claims.some((claim) => !claim.blocked || newsOf(this.host.db, claim.id, from));
+    return claims.some((claim) => !claim.blocked || newsOf(this.host.db, claim.id, after));
   }
 
   /** The engine asks no more: the item is listed for the owner, and the leader is told once, unless it is the one that stalled. */
