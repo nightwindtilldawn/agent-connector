@@ -1,7 +1,7 @@
 // What a standard ACP client says about a tool, and what each session type may do with it.
 // Only fields the protocol defines decide anything. Provider details are shown to the owner, never trusted.
-import { lstatSync } from "node:fs";
-import { resolve } from "node:path";
+import { existsSync, lstatSync, readdirSync } from "node:fs";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { object } from "../../acp-pipe.ts";
 import type { NativeConversation } from "../../native-session.ts";
 import { canonical, peerTools } from "./grok-peer-frames.ts";
@@ -29,19 +29,42 @@ export interface ConnectorCall {
 }
 export const connectorCall = (tool: string, args: unknown): ConnectorCall => ({ tool, shape: canonical([tool, args]) });
 
+/** The fields that may name each part of a call, without case and separators. Other fields describe and decide nothing. */
+const SERVER_FIELDS = ["server", "servername", "mcpserver", "mcpservername"];
+const TOOL_FIELDS = ["tool", "toolname", "mcptool", "mcptoolname", "name"];
+const ARGUMENT_FIELDS = ["arguments", "args", "input", "parameters", "params", "toolinput", "toolargs", "toolarguments"];
+const COMMAND_FIELDS = ["command", "commandline", "cmd", "script"];
+const valuesOf = (input: Record<string, unknown>, names: readonly string[]) =>
+  Object.entries(input).flatMap(([key, value]) => (names.includes(key.toLowerCase().replace(/[_-]/g, "")) ? [value] : []));
+
+/** The one command a request declares, or undefined when it declares none or several. A list is joined as its shell would read it. */
+export function declaredCommand({ title, rawInput }: AcpTool): string | undefined {
+  if (rawInput === undefined) return title;
+  const input = object(rawInput);
+  const found = input ? valuesOf(input, COMMAND_FIELDS) : [];
+  if (!input || found.length !== 1) return;
+  const words = [found[0], ...valuesOf(input, ["args", "arguments"])].flat();
+  return words.every((word) => typeof word === "string") ? words.join(" ") : undefined;
+}
+
 /**
- * The Connector call a client says it wants to make: the server and tool as whole values beside one object of
- * arguments, or the arguments alone under the tool's full name. What is really sent must match it (acp-session.ts).
+ * The Connector call a client says it wants to make: one server field, one tool field and one field of arguments, or
+ * the arguments alone under the tool's full name. What is really sent must match it (acp-session.ts).
  */
 export function namedCall({ title, rawInput }: AcpTool, server: string): ConnectorCall | undefined {
   const input = object(rawInput);
   if (!input) return;
-  const values = Object.values(input);
-  const named = peerTools.filter((name) => values.includes(name));
-  const inner = values.filter((value) => object(value));
-  if (values.includes(server)) return named.length === 1 && inner.length === 1 ? connectorCall(named[0], inner[0]) : undefined;
-  const full = peerTools.find((name) => ["__", "_", "/", ".", ":"].some((sep) => [server + sep + name, "mcp" + sep + server + sep + name].includes(title)));
-  return full && connectorCall(full, input);
+  const full = peerTools.find((name) => ["__", "_", "/", ".", ":"].some((mark) => [server + mark + name, "mcp" + mark + server + mark + name].includes(title)));
+  const servers = valuesOf(input, SERVER_FIELDS),
+    tools = valuesOf(input, TOOL_FIELDS),
+    given = valuesOf(input, ARGUMENT_FIELDS);
+  // The arguments alone declare nothing else.
+  if (!servers.length && !tools.length && !given.length) return full && connectorCall(full, input);
+  const tool = peerTools.find((name) => name === tools[0]);
+  const nested = Object.values(input).filter((value) => value !== null && typeof value === "object");
+  if (servers.length !== 1 || servers[0] !== server || tools.length !== 1 || !tool || (full && full !== tool)) return;
+  if (given.length !== 1 || !object(given[0]) || nested.length !== 1) return;
+  return connectorCall(tool, given[0]);
 }
 
 /** The longest request the owner is asked to read on one card. */
@@ -86,8 +109,43 @@ const prefixed = (mark: string, text: string) =>
 const shown = ({ path, before, after }: Diff) =>
   path + (before === null ? "  (new file)" : "") + "\n" + (before ? prefixed("- ", visible(before)) + "\n" : "") + prefixed("+ ", visible(after));
 
+/**
+ * One name for each file of a workspace however it is written. Whether case matters is a property of each folder, so a
+ * name that is in it is looked up in its other case. An empty folder is taken as its system's default.
+ */
+export function fileKeys(workspace: string) {
+  const caseless = new Map<string, boolean>();
+  function ignoresCase(folder: string) {
+    let known = caseless.get(folder);
+    if (known === undefined) {
+      known = process.platform === "win32" || process.platform === "darwin";
+      try {
+        const names = readdirSync(folder);
+        const name = names.find((n) => n.toLowerCase() !== n.toUpperCase());
+        if (name !== undefined) {
+          const other = name === name.toLowerCase() ? name.toUpperCase() : name.toLowerCase();
+          known = !names.includes(other) && existsSync(join(folder, other));
+        }
+      } catch {
+        // A folder that is not there yet is taken as the system's default too.
+      }
+      caseless.set(folder, known);
+    }
+    return known;
+  }
+  return (path: string) => {
+    const file = resolve(workspace, path);
+    // A drive or workspace folder written in another case is still the same one.
+    const inside = relative(workspace, file);
+    if (!inside || inside === ".." || inside.startsWith(".." + sep) || isAbsolute(inside)) return file;
+    let at = workspace;
+    for (const part of inside.split(sep)) at = join(at, ignoresCase(at) ? part.toLowerCase() : part);
+    return at;
+  };
+}
+
 /** Whether a report changes what the tool was approved or shown to do. Results may be added. */
-export function contradicts(tool: AcpTool, update: Record<string, unknown>) {
+export function contradicts(tool: AcpTool, update: Record<string, unknown>, workspace: string) {
   const { rawInput, content } = update;
   const approved = diffsIn(tool.content);
   // Without arguments on the card, a change stands for them.
@@ -95,7 +153,13 @@ export function contradicts(tool: AcpTool, update: Record<string, unknown>) {
     return true;
   const reported = diffsIn(content);
   if (!reported) return true;
-  return reported.some((r) => !approved?.some((a) => a.path === r.path && a.after === r.after));
+  const key = fileKeys(workspace);
+  if (reported.some((r) => !approved?.some((a) => key(a.path) === key(r.path) && a.after === r.after))) return true;
+  // A command or a search may name files it came across. These kinds name the files they act on.
+  if (!["read", "edit", "delete", "move"].includes(tool.kind)) return false;
+  const now = targets({ ...tool, rawInput: rawInput ?? undefined, locations: update.locations ?? undefined });
+  const before = new Set([...(targets(tool) ?? []), ...(approved ?? []).map((a) => a.path)].map(key));
+  return !now || now.some((path) => !before.has(key(path)));
 }
 
 /** Paths the client gives for this call, from the protocol's own field and from arguments named like a path. */
@@ -112,7 +176,8 @@ function targets(tool: AcpTool): string[] | undefined {
   const visit = (value: unknown, key: string, depth: number): boolean => {
     if (depth > 4) return false;
     if (typeof value === "string") {
-      if (/path|file|dir|folder|uri|root/i.test(key)) paths.push(value);
+      if (/path|file|dir|folder|uri|root/i.test(key) || (tool.kind === "move" && /^(from|to|src|dst|dest|source|destination|target|old|new)$/i.test(key)))
+        paths.push(value);
       return true;
     }
     if (Array.isArray(value)) return value.every((v) => visit(v, key, depth + 1));
@@ -161,15 +226,21 @@ export function judge(tool: AcpTool, conversation: NativeConversation, workspace
   if (!coding && !call) return declined("This session type cannot edit files, run commands or use this tool.");
   let files: string[] = [];
   if (kind === "edit" || kind === "delete" || kind === "move") {
-    const paths = kind === "edit" ? changes.map((change) => change.path) : targets(tool);
+    // A deletion or a move can come with a text change and still name other files.
+    const named = tool.kind === "delete" || tool.kind === "move" ? targets(tool) : [];
+    const paths = named && [...changes.map((change) => change.path), ...named];
     if (!paths?.length) return declined("The request did not show what it would change.");
     if (!paths.every((path) => workspaceRead(workspace, path)))
       return declined(
         "Only ordinary files up to 1 MB inside this workspace can be changed. Links, hidden files and files that look like secrets are excluded.",
       );
-    files = paths.map((path) => resolve(workspace, path));
+    files = [...new Map(paths.map((path) => [fileKeys(workspace)(path), resolve(workspace, path)])).values()];
+    if (tool.kind === "move" && files.length < 2) return declined("The request did not show both where a file is and where it would go.");
   }
-  const detail = (changes.length ? changes.map(shown).join("\n\n") : visible(described(tool.rawInput ?? tool.content))).trim();
+  const request = visible(described(tool.rawInput ?? tool.content)).trim();
+  // A deletion or a move has no text of its own to show, so the card starts with every file it names.
+  const list = tool.kind === "delete" || tool.kind === "move" ? files.map(visible).join("\n") + "\n\n" : "";
+  const detail = (list + (changes.length ? changes.map(shown).join("\n\n") : request)).trim();
   if (!detail || !tool.title.trim()) return declined("The request did not say what it would do.");
   if (detail.length > LONGEST_DETAIL) return declined("The request is too long to review on a card.");
   const title = visible(tool.title);

@@ -12,7 +12,7 @@ import { addPlanReport, PLAN_LIMITS, planArguments } from "../../plan-reports.ts
 import type { Requests } from "../../requests.ts";
 import type { AgentIntegration, Delivery, DispatchResult, Eligibility, SessionInfo, StopStatus } from "../integration.ts";
 import { canonicalPath } from "../projects.ts";
-import { described, fileStamp, visible } from "./acp-tools.ts";
+import { described, fileKeys, fileStamp, visible } from "./acp-tools.ts";
 import { workspaceRead } from "./grok-read.ts";
 import { MUSE_PROVIDER, museHandshake, record } from "./muse.ts";
 
@@ -145,7 +145,9 @@ interface Turn {
   /** Approval requests that wait for the acknowledgement or for the card before them. */
   approvals: MspObject[];
   /** Each file the turn's calls name: its last explained state, and the approved calls that may be changing it now. */
-  files: Map<string, { stamp: string; writers: Set<Call> }>;
+  files: Map<string, Tracked>;
+  /** The one name of a file, however the host writes it. */
+  key: (path: string) => string;
   cancelling?: true;
   /** The host refused the one cancellation this turn gets. */
   cancelRefused?: true;
@@ -155,6 +157,12 @@ interface Turn {
   items: Map<string, "agentMessage" | "hidden">;
   /** Items the host committed. Nothing more is accepted for them. */
   completed: Set<string>;
+}
+interface Tracked {
+  /** As first written. Every check looks here, so another spelling is never taken for a change. */
+  path: string;
+  stamp: string;
+  writers: Set<Call>;
 }
 /** One tool call as the host announced it. */
 interface Call {
@@ -280,10 +288,16 @@ export async function scriptedMuseSession(options: MuseSessionOptions): Promise<
     carded = undefined;
   }
   /** Whether a file changed that no approved call can explain. */
-  const unexplained = (turn: Turn) => [...turn.files].some(([file, { stamp, writers }]) => !writers.size && fileStamp([file]) !== stamp);
+  const unexplained = (turn: Turn) => [...turn.files.values()].some(({ path, stamp, writers }) => !writers.size && fileStamp([path]) !== stamp);
+  function track(turn: Turn, path: string): Tracked {
+    const key = turn.key(path);
+    const seen = turn.files.get(key) ?? { path, stamp: fileStamp([path]), writers: new Set() };
+    turn.files.set(key, seen);
+    return seen;
+  }
   /** The host ended a call. It asks for nothing more, and later changes are not its own. */
   function ended(turn: Turn, id: string, call: Call) {
-    for (const [file, seen] of turn.files) if (seen.writers.delete(call)) seen.stamp = fileStamp([file]);
+    for (const seen of turn.files.values()) if (seen.writers.delete(call)) seen.stamp = fileStamp([seen.path]);
     if (call.state !== "requested") return;
     call.state = "denied";
     turn.approvals = turn.approvals.filter((params) => params.itemId !== id);
@@ -358,7 +372,7 @@ export async function scriptedMuseSession(options: MuseSessionOptions): Promise<
       // A call's id is an item id like any other. It is never reopened, as a call or as text.
       if (!open(id)) return;
       const files = filesIn(workspace as string, args);
-      for (const file of files) if (!active.files.has(file)) active.files.set(file, { stamp: fileStamp([file]), writers: new Set() });
+      for (const file of files) track(active, file);
       calls.set(id, { tool, args, files, state: "announced" });
     } else if (!known) return expire("Unknown native tool.");
     const call = calls.get(id)!;
@@ -534,11 +548,10 @@ export async function scriptedMuseSession(options: MuseSessionOptions): Promise<
       return decide(request, true);
     }
     if (subject.access !== "write") return decide(request, false);
-    const stamp = fileStamp([file]);
-    const seen = turn.files.get(file);
-    if (!seen) turn.files.set(file, { stamp, writers: new Set() });
-    else if (!seen.writers.size && seen.stamp !== stamp) return unapprovedTool();
-    card(request, file, stamp);
+    const seen = track(turn, file);
+    const stamp = fileStamp([seen.path]);
+    if (!seen.writers.size && seen.stamp !== stamp) return unapprovedTool();
+    card(request, file, seen, stamp);
   }
   function decide({ turn, call, allow, deny, approvalId }: Request, granted: boolean) {
     // Record the decision before the host can report progress on it.
@@ -557,7 +570,7 @@ export async function scriptedMuseSession(options: MuseSessionOptions): Promise<
       .catch(() => expire("The approval decision was not confirmed."));
     if (active === turn) changed();
   }
-  function card(request: Request, file: string, stamp: string) {
+  function card(request: Request, file: string, seen: Tracked, stamp: string) {
     const { requests, turn, call } = request;
     const decisionUntil = Math.min(turn.until, Date.now() + (options.ownerDecisionMs ?? OWNER_DECISION_MS));
     const name = relative(workspace as string, file);
@@ -580,10 +593,10 @@ export async function scriptedMuseSession(options: MuseSessionOptions): Promise<
         carded = undefined;
         clearTimeout(decisionTimer);
         if (!live() || active !== turn || call.state !== "requested") return;
-        const granted = response === grant && Date.now() < decisionUntil && fileStamp([file]) === stamp;
+        const granted = response === grant && Date.now() < decisionUntil && fileStamp([seen.path]) === stamp;
         if (granted) {
           call.name = "Edit";
-          turn.files.get(file)!.writers.add(call);
+          seen.writers.add(call);
         }
         decide(request, granted);
         present();
@@ -600,7 +613,7 @@ export async function scriptedMuseSession(options: MuseSessionOptions): Promise<
         )
           return;
         // The file must still be the one the owner was shown.
-        return fileStamp([file]) === stamp ? grant : undefined;
+        return fileStamp([seen.path]) === stamp ? grant : undefined;
       },
     );
     permission = id;
@@ -647,6 +660,7 @@ export async function scriptedMuseSession(options: MuseSessionOptions): Promise<
       completed: new Set(),
       approvals: [],
       files: new Map(),
+      key: fileKeys(workspace as string),
     };
     active = turn;
     show({ id: commandId, role: "user", at: Date.now(), text });

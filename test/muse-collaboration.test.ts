@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
@@ -812,6 +813,75 @@ test("two approved edits of one file in a row leave the session usable", async (
   f.peer.finish();
   await setImmediate();
   assert.equal(f.state(), "idle");
+});
+
+test("a file written in another case is the same file", { skip: process.platform !== "win32" }, async (t) => {
+  const approve = async (f: Coding, args: string, path: string, id: string, text: string) => {
+    const edit = { path: args, content: text };
+    const item = f.peer.startItem("toolCall", editCall(edit));
+    f.peer.approval({ itemId: item, ...editApproval(edit, path, id) });
+    await setImmediate();
+    const [card] = f.requests.list();
+    assert.ok(card, f.state());
+    assert.equal(f.requests.decide(card.id, { kind: "allow" }), undefined);
+    await setImmediate();
+    return item;
+  };
+  const finished = async (f: Coding, item: string, name: string, text: string) => {
+    writeFileSync(join(f.workspace, name), text);
+    f.peer.completeItem(item, "toolCall", { status: "completed" });
+    await setImmediate();
+  };
+  // Two approved edits, and one whose arguments and subject differ in case.
+  const twice = await coding(t);
+  await finished(twice, await approve(twice, "notes.txt", "notes.txt", "approval-1", "one"), "notes.txt", "gamma\n");
+  await finished(twice, await approve(twice, "Notes.txt", "Notes.txt", "approval-2", "two"), "Notes.txt", "gamma delta\n");
+  twice.peer.finish();
+  await setImmediate();
+  assert.equal(twice.state(), "idle");
+  // The same for a file that the edit creates.
+  const mixed = await coding(t);
+  await finished(mixed, await approve(mixed, "Notes.txt", "notes.txt", "approval-1", "one"), "notes.txt", "gamma\n");
+  await finished(mixed, await approve(mixed, "Added.txt", "added.txt", "approval-2", "new"), "added.txt", "new\n");
+  mixed.peer.finish();
+  await setImmediate();
+  assert.equal(mixed.state(), "idle");
+  // Another spelling does not hide a later change that was declined.
+  const later = await coding(t);
+  await finished(later, await approve(later, "notes.txt", "notes.txt", "approval-1", "one"), "notes.txt", "gamma\n");
+  const edit = { path: "NOTES.txt", content: "two" };
+  const item = later.peer.startItem("toolCall", editCall(edit));
+  later.peer.approval({ itemId: item, ...editApproval(edit, "Notes.txt", "approval-2") });
+  await setImmediate();
+  later.requests.decide(later.requests.list()[0].id, { kind: "deny" });
+  await setImmediate();
+  writeFileSync(later.file, "changed anyway\n");
+  later.peer.completeItem(item, "toolCall", { status: "rejected" });
+  later.peer.finish();
+  await later.closedFor(/without approval/);
+});
+
+test("two files that differ only in case stay apart where the folder tells case apart", { skip: process.platform !== "win32" }, async (t) => {
+  const f = await coding(t);
+  const folder = join(f.workspace, "exact");
+  mkdirSync(folder);
+  const set = spawnSync("fsutil.exe", ["file", "setCaseSensitiveInfo", folder, "enable"], { windowsHide: true });
+  writeFileSync(join(folder, "a.txt"), "one");
+  if (set.status !== 0 || existsSync(join(folder, "A.txt"))) return t.skip("this system does not offer it");
+  writeFileSync(join(folder, "A.txt"), "two");
+  const edit = { path: "exact/a.txt", content: "new" };
+  const other = f.peer.startItem("toolCall", editCall({ path: "exact/A.txt", content: "new" }));
+  const item = f.peer.startItem("toolCall", editCall(edit));
+  f.peer.approval({ itemId: item, ...editApproval(edit, "exact/a.txt") });
+  await setImmediate();
+  f.requests.decide(f.requests.list()[0].id, { kind: "allow" });
+  await setImmediate();
+  // The approval of one file explains no change to the other.
+  writeFileSync(join(folder, "A.txt"), "changed anyway");
+  f.peer.completeItem(item, "toolCall", { status: "completed" });
+  f.peer.completeItem(other, "toolCall", { status: "failed" });
+  f.peer.finish();
+  await f.closedFor(/without approval/);
 });
 
 test("a session names an approval mode in which unknown tool use is never allowed by itself", async (t) => {

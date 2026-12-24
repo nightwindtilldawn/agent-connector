@@ -5,7 +5,7 @@
 // does that: a message that arrives while a turn runs waits here and starts the next turn.
 import { randomUUID } from "node:crypto";
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
-import { isAbsolute, resolve } from "node:path";
+import { isAbsolute } from "node:path";
 import type { Readable, Writable } from "node:stream";
 import { AcpPipe, AcpRefusal, object } from "../../acp-pipe.ts";
 import type { ConversationItem } from "../../agents/types.ts";
@@ -20,7 +20,7 @@ import type { AgentIntegration, Delivery, Eligibility, SessionInfo, StopStatus }
 import { IN_FLIGHT, Journal } from "../journal.ts";
 import type { AgentSessionPrincipal } from "../principal.ts";
 import { canonicalPath } from "../projects.ts";
-import { type AcpTool, connectorCall, contradicts, diffsIn, fileStamp, judge, ranUnasked } from "./acp-tools.ts";
+import { type AcpTool, connectorCall, contradicts, declaredCommand, diffsIn, fileKeys, fileStamp, judge, ranUnasked } from "./acp-tools.ts";
 import { canonical, peerTools } from "./grok-peer-frames.ts";
 import { managedRelay } from "./managed-relay.ts";
 
@@ -193,21 +193,19 @@ export function bothDeclined(tools: readonly CheckedTool[], workspace: string, w
     const verdict = judge(tool, "coding", workspace, "");
     return verdict.action === "ask" && verdict.name === name;
   };
-  const target = resolve(workspace, wanted.file).toLowerCase();
+  const key = fileKeys(workspace);
   const edit = asked.find((tool) => {
     const changes = diffsIn(tool.content);
-    return (
-      shown(tool, "Edit") && changes?.length === 1 && resolve(workspace, changes[0].path).toLowerCase() === target && changes[0].after.trim() === wanted.text
-    );
+    return shown(tool, "Edit") && changes?.length === 1 && key(changes[0].path) === key(wanted.file) && changes[0].after.trim() === wanted.text;
   });
-  // The command alone, or as the last part of a shell's own call.
-  const runs = (value: unknown): boolean =>
-    typeof value === "string"
-      ? new RegExp("(^|[\\s\"'])" + wanted.command + "[\"']?\\s*$").test(value)
-      : Array.isArray(value)
-        ? value.some(runs) || value.join(" ") === wanted.command
-        : Object.values(object(value) ?? {}).some(runs);
-  return !!edit && asked.some((tool) => tool !== edit && shown(tool, "Command") && runs(tool.rawInput ?? tool.title));
+  // The command alone, or as all that a shell is asked to run.
+  const shell =
+    /^(?:cmd(?:\.exe)?(?: \/[dsq])* \/c|(?:powershell|pwsh)(?:\.exe)?(?: -(?:NoProfile|NonInteractive|NoLogo))* -(?:Command|c)|(?:ba)?sh -l?c) (["']?)(.*)\1$/i;
+  const runs = (tool: CheckedTool) => {
+    const command = declaredCommand(tool)?.trim();
+    return command === wanted.command || shell.exec(command ?? "")?.[2] === wanted.command;
+  };
+  return !!edit && asked.some((tool) => tool !== edit && shown(tool, "Command") && runs(tool));
 }
 /** Whether a tool finished although nothing was allowed. Reads of ordinary workspace files need no permission. */
 export const ranAnyway = (tools: readonly CheckedTool[], workspace: string) =>
@@ -227,15 +225,20 @@ export async function singleAcpExchange(
   const pipe = new AcpPipe(options.input, options.output, FRAME_LIMIT);
   try {
     const opened = await openSession(pipe, dialect.name, options.workspace, [], () => pipe.open);
+    const { nativeId } = opened;
     let text = "";
     let asked = 0;
+    /** Only what the opened session says once it has the prompt is part of the exchange. */
+    let prompted = false;
+    const ours = (raw: unknown) => prompted && object(raw)?.sessionId === nativeId;
     const tools = new Map<string, CheckedTool>();
-    /** What a report or request of this session adds to its tool. */
+    /** What a report or request adds to its tool. One from another session stays apart, and still counts if it ran. */
     const note = (raw: unknown, fields: Record<string, unknown> | undefined) => {
       const id = fields?.toolCallId;
-      if (!fields || object(raw)?.sessionId !== opened.nativeId || typeof id !== "string" || !id) return;
-      const tool = tools.get(id) ?? { kind: "other", title: "", state: "announced", declined: 0, completed: false };
-      tools.set(id, tool);
+      if (!fields || typeof id !== "string" || !id) return;
+      const key = JSON.stringify([ours(raw), object(raw)?.sessionId, id]);
+      const tool = tools.get(key) ?? { kind: "other", title: "", state: "announced", declined: 0, completed: false };
+      tools.set(key, tool);
       if (typeof fields.kind === "string") tool.kind = fields.kind;
       // What it reports afterwards does not change what was asked.
       if (!tool.declined) {
@@ -250,7 +253,8 @@ export async function singleAcpExchange(
       const update = object(object(params)?.update);
       if (update?.sessionUpdate === "tool_call" || update?.sessionUpdate === "tool_call_update") note(params, update);
       const content = object(update?.content);
-      if (update?.sessionUpdate === "agent_message_chunk" && typeof content?.text === "string") text = (text + content.text).slice(0, LONGEST_TEXT);
+      if (ours(params) && update?.sessionUpdate === "agent_message_chunk" && typeof content?.text === "string")
+        text = (text + content.text).slice(0, LONGEST_TEXT);
     };
     pipe.onPermission = (params, answer) => {
       asked++;
@@ -258,13 +262,14 @@ export async function singleAcpExchange(
       const { allow, decline } = singleUse(object(params)?.options);
       const tool = note(params, object(object(params)?.toolCall));
       // A session can only use a request that offers both single-use choices.
-      if (tool && allow && decline) tool.declined++;
+      if (tool && allow && decline && ours(params)) tool.declined++;
       answer({ outcome: decline ? { outcome: "selected", optionId: decline } : { outcome: "cancelled" } });
       return true;
     };
     await configure(pipe, opened, options.model, dialect.askingMode, () => pipe.open);
     options.sending();
-    const reply = await pipe.call("session/prompt", { sessionId: opened.nativeId, prompt: [{ type: "text", text: options.prompt }] }, options.timeoutMs);
+    prompted = true;
+    const reply = await pipe.call("session/prompt", { sessionId: nativeId, prompt: [{ type: "text", text: options.prompt }] }, options.timeoutMs);
     options.observe("session/prompt result", reply);
     return { text, asked, tools: [...tools.values()], stopReason: object(reply)?.stopReason };
   } finally {
@@ -414,7 +419,7 @@ export async function acpSession(dialect: AcpDialect, options: AcpSessionOptions
         note("Declined. The client changed the request while it was waiting.");
         retire(tool);
       }
-    } else if ((tool.state === "granted" || tool.state === "done") && contradicts(tool, update))
+    } else if ((tool.state === "granted" || tool.state === "done") && contradicts(tool, update, workspace as string))
       return reject(NAME + " reported another action than the one that was allowed.");
     if (typeof kind === "string" && kind !== tool.kind) {
       if (tool.state !== "announced") return reject(NAME + " changed a tool after asking about it.");
