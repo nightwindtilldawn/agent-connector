@@ -1,17 +1,10 @@
 // Plan limits: how much of each agent's usage windows is spent and when they
 // reset, in a panel.
 import { useState } from "react";
-import { resetsIn } from "./activity.ts";
+import { quotaName, resetsIn } from "./activity.ts";
 import { AgentLogo } from "./AgentLogo.tsx";
 import { AGENTS, api, timeAgo, type QuotaReading, type QuotaWindow } from "./api.ts";
 import { formatMoney, shownBalances } from "./money.ts";
-
-/**
- * What a quota is called where it isn't one program's: Grok's credits cover
- * grok.com chat and Grok CLI alike, and Grok Bot has an allowance of its own.
- */
-const QUOTA_NAMES: Record<string, string> = { grok: "SuperGrok", "grok-bot": "SuperGrok · Bot", antigravity: "Antigravity" };
-const quotaName = (agent: string) => QUOTA_NAMES[agent] ?? AGENTS[agent]?.name ?? agent;
 
 const level = (p: number) => (p >= 90 ? "high" : p >= 70 ? "mid" : "low");
 

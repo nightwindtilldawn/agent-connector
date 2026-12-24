@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { QuotaReading, Session } from "../web/src/api.ts";
-import { activityHeight, limitItems, workingRows } from "../web/src/activity.ts";
+import { activityHeight, limitItems, quotaName, workingRows } from "../web/src/activity.ts";
 import { fitRows, stripView } from "../web/src/waiting.ts";
 
 const session = (key: string, state: Session["state"], updatedAt: number | null, extra: Partial<Session> = {}) =>
@@ -47,6 +47,11 @@ test("limits: each agent's fullest window, in the top bar's order; balances and 
     { agent: "codex", short: "Week", name: "Week window", percent: 72, level: "mid", resetAt: 999 },
     { agent: "grok", short: "Week", name: "Week window", percent: 100, level: "high", resetAt: null }, // over 100 shows as 100
   ]);
+});
+
+test("a quota has its agent's name, except where it covers more or less than one program", () => {
+  const names = ["claude", "codex", "deepseek", "grok", "grok-bot", "antigravity", "grok-acp", "zeta"].map(quotaName);
+  assert.deepEqual(names, ["Claude Code", "Codex", "DeepSeek Harness", "SuperGrok", "SuperGrok · Bot", "Antigravity", "Grok Build", "zeta"]);
 });
 
 test("the strip's presentation with working sessions", () => {
