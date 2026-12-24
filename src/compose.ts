@@ -248,10 +248,13 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
       logs: () => turnLogs.now,
       folders: teamBaselines,
       offered,
+      reply: (agent, session, id) => integrations.get(agent)?.replies?.status(session, id)?.state,
       failed: (error) => logOnce("team:work", "[team] couldn't do a run's next step: tried again at the next housekeeping pass", error),
     },
     onChange: () => engine.emit("change"),
   });
+  // What is sent for the owner is an answer to what a blocked worker waits for, whichever way it went.
+  integrations.handedOver = (agent, sessionId, what) => workClaims.handedOver(`${agent}:${sessionId}`, what);
   // A turn reserved by an engine that stopped before its handoff was recorded is settled from the journal.
   teamRuns.reconcile();
   // A wake-up an earlier engine left in the middle of its send is recorded as uncertain now, and is never sent again.

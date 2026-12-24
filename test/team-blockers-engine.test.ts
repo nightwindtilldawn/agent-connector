@@ -472,25 +472,79 @@ test("an answer that turns out never to have arrived is none", () =>
     assert.deepEqual([asked(s, run), listed(s, run)], [["work-open"], [["one", null, null]]]);
   }));
 
-test("an answer of the owner's that never arrived leaves the blocker the owner's", () =>
+/** The last message to the worker, as its client reports it afterwards. */
+const fate = (s: Setup, id: string, state: "failed" | "observed") => {
+  if (s.replied.has(id)) s.replied.set(id, state === "failed" ? "refused" : "started");
+  else s.messenger.journal.setState(id, state);
+  s.workClaims.sweep();
+};
+const lastTo = (s: Setup, session = WORKER) =>
+  (s.db.prepare("SELECT id FROM agent_messages WHERE to_session = ? ORDER BY rowid DESC LIMIT 1").get(session.slice("test:".length)) as { id: string }).id;
+
+for (const [route, send] of [
+  ["the app's reply box", async (s: Setup) => (await s.say("owner", WORKER)).id!],
+  ["messaging", async (s: Setup) => (await s.writes(WORKER)).id!],
+] as const)
+  test(`what the owner sends through ${route} is the owner's answer, and leaves the blocker the owner's if it never arrived`, () =>
+    within(async (s) => {
+      const { run, claim } = await held(s, false);
+      await blocked(s, claim, A);
+      await s.quiet();
+      await s.say(LEAD, WORKER);
+      await blocked(s, claim, A);
+      const owners = [["one", "worker-blocked", "answered"]];
+      assert.deepEqual(listed(s, run), owners);
+      const id = await send(s);
+      assert.deepEqual([asked(s, run), listed(s, run)], [["work-open"], [["one", null, null]]]);
+      fate(s, id, "failed");
+      assert.deepEqual([asked(s, run), listed(s, run)], [[], owners]);
+      await s.say(LEAD, WORKER);
+      assert.deepEqual([asked(s, run), listed(s, run)], [[], owners], "and no message of the leader's is an answer to it");
+      fate(s, await send(s), "observed");
+      assert.deepEqual([asked(s, run), listed(s, run)], [["work-open"], [["one", null, null]]]);
+    }));
+
+test("a blocker is answered while any answer to it stands, whichever of them fails, and in whatever order", () =>
   within(async (s) => {
     const { run, claim } = await held(s, false);
     await blocked(s, claim, A);
     await s.quiet();
-    await s.say(LEAD, WORKER);
-    await blocked(s, claim, A);
-    const owners = [["one", "worker-blocked", "answered"]];
-    assert.deepEqual(listed(s, run), owners);
-    await s.say("owner", WORKER);
+    const ids: string[] = [];
+    for (let i = 0; i < 2; i++) {
+      await s.say(LEAD, WORKER);
+      ids.push(lastTo(s));
+    }
+    fate(s, ids[1]!, "observed");
+    fate(s, ids[0]!, "failed");
     assert.deepEqual([asked(s, run), listed(s, run)], [["work-open"], [["one", null, null]]]);
-    const { id } = s.messenger.journal
-      .inFlight()
-      .filter((m) => m.to.sessionId === WORKER.slice("test:".length) && m.from.kind === "user")
-      .at(-1)!;
-    s.messenger.journal.setState(id, "failed");
-    assert.deepEqual([asked(s, run), listed(s, run)], [[], owners]);
+    await blocked(s, claim, A);
+    assert.deepEqual(listed(s, run), [["one", "worker-blocked", "answered"]], "the one that stands settled nothing");
+    const both = [(await s.say("owner", WORKER)).id!, (await s.writes(WORKER)).id!];
+    fate(s, both[1]!, "failed");
+    assert.deepEqual(asked(s, run), ["work-open"]);
+    fate(s, both[0]!, "failed");
+    assert.deepEqual([asked(s, run), listed(s, run)], [[], [["one", "worker-blocked", "answered"]]], "none stands");
+  }));
+
+test("a wake-up that definitely failed told the leader nothing: it uses up none of what it is told", () =>
+  within(async (s) => {
+    const { run, claim } = await held(s, false);
+    for (const [i, words] of [A, B].entries()) {
+      await blocked(s, claim, words);
+      await s.tick();
+      const wake = s.teamWakes.list().find((w) => w.recipient === LEAD && w.state === "sent" && w.causes.some((c) => c.reason === "task-blocked"));
+      assert.ok(wake, `the wake-up for blocker ${i + 1}`);
+      s.messenger.journal.setState(wake.messageId!, "failed");
+      await s.teamWakes.tick();
+      assert.equal(told(s)[i]![1], "waiting");
+      mock.timers.tick(40 * 60_000);
+    }
+    await blocked(s, claim, C);
+    assert.deepEqual([listed(s, run), told(s).at(-1)![1]], [[["one", null, null]], "waiting"]);
+    // And an answer to what it was never told of settles nothing.
     await s.say(LEAD, WORKER);
-    assert.deepEqual([asked(s, run), listed(s, run)], [[], owners], "and no message of the leader's is an answer to it");
+    await blocked(s, claim, C);
+    assert.deepEqual(listed(s, run), [["one", null, null]]);
   }));
 
 for (const [how, tell] of [
@@ -575,18 +629,21 @@ test("what is recorded of a blocker keeps to its task and its words, and nothing
   within(async (s) => {
     const { run, ids, claim } = await held(s, false);
     await blocked(s, claim, A);
+    await s.say("owner", WORKER);
     for (const [sql, refusal] of [
       ["DELETE FROM team_blockers", /is kept/],
+      ["DELETE FROM team_blockers_facts", /is kept/],
+      ["UPDATE team_blockers_facts SET kind = 'told', how = NULL", /never changes/],
       ["UPDATE team_blockers SET said = 'another'", /the same words/],
       ["UPDATE team_blockers SET task = 'another'", /the same task/],
       [
         `INSERT INTO team_blockers(run, task, revision, said, state, subject, claim, session, note, seq, at, first_at)
-         VALUES ('${run}', '${ids.one}', 1, 'x', 'open', 'x', 'x', 'x', 1, 1, 1, 1)`,
+         VALUES ('${run}', '${ids.one}', 1, 'x', 'current', 'x', 'x', 'x', 1, 1, 1, 1)`,
         /UNIQUE/,
       ],
       [
         `INSERT INTO team_blockers(run, task, revision, said, state, subject, claim, session, note, seq, at, first_at)
-         VALUES ('${run}', 'another', 1, 'x', 'open', 'x', 'x', 'x', 1, 1, 1, 1)`,
+         VALUES ('${run}', 'another', 1, 'x', 'current', 'x', 'x', 'x', 1, 1, 1, 1)`,
         /the Team rules hold for/,
       ],
     ] as const)
@@ -639,20 +696,38 @@ test("only the first two blockers of a task are progress on anything else the se
  * The rules of docs/team.md, "A blocked worker", said a second time and in the simplest way: one entry for each task at
  * the revision it was reported at, kept by the test from what it did itself and from what really reached the leader.
  */
+interface Fact {
+  what: "told" | "answer" | "owner's";
+  /** The message, reply or wake-up it is, which can still fail: then this is as if it had never been, and nothing else. */
+  id: string;
+  stands: boolean;
+  key?: string;
+  report?: number;
+  owner?: boolean;
+}
 interface Entry {
-  escalated: boolean;
-  /** The blockers the leader was told of since the owner's last answer, and all it was ever told of. */
-  counted: Set<string>;
-  told: Set<string>;
-  /** What an answer didn't settle if it comes back. */
-  answered: Set<string>;
+  facts: Fact[];
+  /** From which fact on a blocker counts as new: the task it named was done then. */
+  anew: Map<string, number>;
 }
 interface Waits {
   key: string;
   entry: Entry;
   revision: number;
   on: string | null;
+  /** Which of all the reports it was made by last. */
+  report: number;
+  doneBefore: boolean;
 }
+/** The owner's last answer that stands: what was the owner's before it no longer is, and the leader is told again. */
+const ownerAt = (e: Entry) => e.facts.findLastIndex((f) => f.what === "answer" && f.owner && f.stands);
+const isOwners = (e: Entry) => e.facts.some((f, i) => f.what === "owner's" && i > ownerAt(e));
+const toldSince = (e: Entry) => new Set(e.facts.filter((f, i) => f.what === "told" && f.stands && i > ownerAt(e)).map((f) => f.key));
+/** Whether an answer didn't settle it if it comes back: the owner's, or a leader's that had been told of it. */
+const settled = (e: Entry, key: string) => {
+  const mine = e.facts.slice(e.anew.get(key) ?? 0).filter((f) => f.key === key && f.stands);
+  return mine.some((f, i) => f.what === "answer" && (f.owner || mine.slice(0, i).some((t) => t.what === "told")));
+};
 
 test("in generated histories every open blocker is on its way to the leader, waits for the leader's answer, or is on the owner's list", async () => {
   const seen = new Map<string, number>();
@@ -673,17 +748,30 @@ test("in generated histories every open blocker is on its way to the leader, wai
       await s.quiet();
       let leader: string = LEAD;
       const entries = new Map<string, Entry>();
-      const open = new Map<string, Waits>();
-      /** When each blocker was last really told to a session that led the run then, and when each session's last turn ended. */
-      const told = new Map<string, number>();
+      /** What each worker reported last, and what of that no answer stands for. */
+      const current = new Map<string, Waits>();
+      const open = {
+        get(key: string): Waits | undefined {
+          const w = current.get(key);
+          return w?.entry.facts.some((f) => f.what === "answer" && f.stands && f.key === w.key && f.report === w.report) ? undefined : w;
+        },
+      };
+      let reports = 0;
+      /** When each blocker was really told to a session that led the run then, and when each session's last turn ended. */
+      let told: Array<{ who: string; at: number; id: string }> = [];
+      /** What was sent to a worker or the leader and can still fail. */
+      const fates: string[] = [];
       const over = new Map<string, number>();
       const revisionOf = (key: string) => s.workingState.task(ids[key]!)!.revision;
       const approved = (key: string) => s.workClaims.runTasks(run).find((t) => t.key === key)!.approvedRevision;
       const done = (key: string) => s.workingState.task(ids[key]!)!.status === "done";
-      const tell = (key: string, w: Waits) => {
-        w.entry.told.add(w.key);
-        w.entry.counted.add(w.key);
-        told.set(`${leader} ${key} ${w.revision} ${w.key}`, Date.now());
+      const tell = (key: string, w: Waits, id: string) => {
+        w.entry.facts.push({ what: "told", id, stands: true, key: w.key });
+        told.push({ who: `${leader} ${key} ${w.revision} ${w.key}`, at: Date.now(), id });
+      };
+      const fails = (id: string) => {
+        for (const e of entries.values()) for (const f of e.facts) if (f.id === id) f.stands = false;
+        told = told.filter((t) => t.id !== id);
       };
       // A wake-up that is handed over tells the leader of each open blocker it goes for.
       s.during.handoff = (session) => {
@@ -694,8 +782,8 @@ test("in generated histories every open blocker is on its way to the leader, wai
           const w = key && open.get(key);
           if (c.reason !== "task-blocked") continue;
           assert.ok(w, `seed ${seed}: the leader is woken for a blocker nobody waits on: ${acted.join(", ")}`);
-          assert.ok(!w.entry.escalated, `seed ${seed}: the leader is woken for what is the owner's: ${acted.join(", ")}`);
-          tell(key, w);
+          assert.ok(!isOwners(w.entry), `seed ${seed}: the leader is woken for what is the owner's: ${acted.join(", ")}`);
+          tell(key, w, wake.id);
           saw("the leader is told");
         }
       };
@@ -707,7 +795,7 @@ test("in generated histories every open blocker is on its way to the leader, wai
           if (!w || t.overseen?.progress !== "blocked") continue;
           assert.equal(JSON.stringify([t.overseen.agentReported.blocker.toLowerCase(), t.overseen.blockedOn ?? null]), w.key);
           // Only what it is still to be told of can be told by a read: not what is the owner's.
-          if (!w.entry.escalated && approved(key) === w.revision && !circular(key, w)) tell(key, w);
+          if (!isOwners(w.entry) && approved(key) === w.revision && !circular(key, w)) tell(key, w, "read");
         }
       };
       /** Whether the task its worker waits for waits, through others, for this one. */
@@ -722,27 +810,26 @@ test("in generated histories every open blocker is on its way to the leader, wai
         }
         return false;
       };
-      /** A message to a task's holder. False when it didn't go: a session may write to another only so often. */
-      const says = async (from: string, key: string) => {
-        await s.say(from, holders[key]!).catch(() => {});
-        const last = s.db.prepare("SELECT state, created_at FROM agent_messages WHERE from_principal NOT LIKE '%system%' ORDER BY rowid DESC LIMIT 1").get() as
-          | { state: string; created_at: number }
-          | undefined;
-        return last?.created_at === Date.now() && last.state === "queued";
+      /** A message to a task's holder, by one of the routes there are. Null when it didn't go: a session may write to another only so often. */
+      const says = async (from: string, key: string): Promise<string | null> => {
+        if (from === "owner" && next() < 0.6) return (await s.say("owner", holders[key]!)).id!;
+        if (from === "owner") await s.writes(holders[key]!);
+        else await s.say(from, holders[key]!).catch(() => {});
+        const last = s.db
+          .prepare("SELECT id, state, created_at FROM agent_messages WHERE from_principal NOT LIKE '%system%' ORDER BY rowid DESC LIMIT 1")
+          .get() as { id: string; state: string; created_at: number } | undefined;
+        return last?.created_at === Date.now() && last.state === "queued" ? last.id : null;
       };
-      const answers = (key: string, by: "owner" | "leader") => {
-        const w = open.get(key);
-        if (by === "owner") {
-          // It counts for the task as it is: at the revision its blockers were reported at last.
-          for (const [id, e] of entries)
-            if (id.startsWith(`${key}@`)) {
-              e.escalated = false;
-              e.counted.clear();
-            }
-        } else if (w?.entry.escalated) return;
-        if (!w) return;
-        if (by === "owner" || w.entry.told.has(w.key)) w.entry.answered.add(w.key);
-        open.delete(key);
+      const answers = (key: string, id: string | null, owner: boolean) => {
+        if (id === null) return;
+        const w = current.get(key);
+        fates.push(id);
+        if (owner) {
+          // It counts for the task as well, at each revision.
+          for (const [name, e] of entries)
+            if (name.startsWith(`${key}@`))
+              e.facts.push({ what: "answer", id, stands: true, owner, ...(w?.entry === e ? { key: w.key, report: w.report } : {}) });
+        } else if (w && !isOwners(w.entry)) w.entry.facts.push({ what: "answer", id, stands: true, owner, key: w.key, report: w.report });
       };
 
       for (let step = 0; step < 24 && s.teamRuns.run(run)!.state !== "ended"; step++) {
@@ -755,17 +842,19 @@ test("in generated histories every open blocker is on its way to the leader, wai
             await blocked(s, claims[key]!, pick([text, text.toUpperCase()]), on ? { blockedOn: ids[on]! } : {}, holders[key]);
             const revision = revisionOf(key);
             const id = `${key}@${revision}`;
-            const entry = entries.get(id) ?? { escalated: false, counted: new Set(), told: new Set(), answered: new Set() };
+            const entry: Entry = entries.get(id) ?? { facts: [], anew: new Map() };
             entries.set(id, entry);
             const name = JSON.stringify([text.toLowerCase(), on ? ids[on] : null]);
-            const back = entry.answered.has(name) && open.get(key)?.key !== name;
-            if (back || (!entry.counted.has(name) && entry.counted.size >= 2)) entry.escalated = true;
-            open.set(key, { key: name, entry, revision, on });
+            const w = open.get(key);
+            const back = settled(entry, name) && !(w?.entry === entry && w.key === name);
+            const heard = toldSince(entry);
+            if (!isOwners(entry) && (back || (!heard.has(name) && heard.size >= 2))) entry.facts.push({ what: "owner's", id: "", stands: true });
+            current.set(key, { key: name, entry, revision, on, report: ++reports, doneBefore: on !== null && done(on) });
           },
           "go on": async () => {
             if (done(key)) return;
             await s.call(holders[key]!, "report_progress", { claim: claims[key]!, progress: "in_progress" });
-            open.delete(key);
+            current.delete(key);
           },
           note: () => !done(key) && s.call(holders[key]!, "report_progress", { claim: claims[key]!, note: `Step ${step}.` }),
           "refused report": () => !done(key) && s.ask(holders[key]!, "report_progress", { claim: claims[key]!, progress: "blocked" }),
@@ -774,10 +863,30 @@ test("in generated histories every open blocker is on its way to the leader, wai
             over.set(leader, Date.now());
           },
           "the leader answers": async () => {
-            if (await says(leader, key)) answers(key, "leader");
+            answers(key, await says(leader, key), false);
           },
           "the owner answers": async () => {
-            if (await says("owner", key)) answers(key, "owner");
+            answers(key, await says("owner", key), true);
+          },
+          "a fate is known": () => {
+            const id = fates.splice(Math.floor(next() * fates.length), 1)[0];
+            if (id === undefined) return;
+            const journal = s.messenger.journal.get(id)?.state;
+            if (journal !== undefined && journal !== "queued" && journal !== "uncertain") return;
+            const failed = next() < 0.6;
+            fate(s, id, failed ? "failed" : "observed");
+            if (failed) fails(id);
+            saw(failed ? "an answer that failed" : "an answer that arrived");
+          },
+          "a wake-up failed": async () => {
+            const wake = s.teamWakes
+              .list()
+              .find((w) => w.recipient === leader && w.state === "sent" && s.messenger.journal.get(w.messageId!)?.state === "queued");
+            if (!wake) return;
+            s.messenger.journal.setState(wake.messageId!, "failed");
+            fails(wake.id);
+            await s.teamWakes.tick();
+            saw("a wake-up that failed");
           },
           "another leader": async () => {
             leader = leader === LEAD ? REVIEWER : LEAD;
@@ -789,23 +898,40 @@ test("in generated histories every open blocker is on its way to the leader, wai
             if (key === "one" || done(key) || next() < 0.5) return;
             const { schema: _s, revision, createdAt: _c, updatedAt: _u, ...input } = s.workingState.task(ids[key]!)!;
             s.workingState.update({ ...input, status: "done", evidence: [{ label: "seen", ref: "by the owner" }] }, revision);
-            open.delete(key);
-            for (const [k, w] of open)
-              if (w.on === key) {
-                // What it waited for is there. If the same comes back, it is told as something new.
-                w.entry.told.delete(w.key);
-                w.entry.answered.delete(w.key);
-                open.delete(k);
-              }
+            current.delete(key);
           },
           "a minute goes by": () => {},
         };
-        const name = pick([...Object.keys(acts), "report", "report", "report", "report", "the leader reads", "a minute goes by"]);
+        const name = pick([
+          ...Object.keys(acts),
+          "report",
+          "report",
+          "report",
+          "report",
+          "the leader reads",
+          "the leader answers",
+          "the owner answers",
+          "a fate is known",
+          "a fate is known",
+          "a wake-up failed",
+          "a wake-up failed",
+          "a wake-up failed",
+          "a minute goes by",
+        ]);
         acted.push(`${name} ${key}`);
         await acts[name]!();
         await s.workClaims.teamSettled();
         // An approved revision ends what was reported at an earlier one.
-        for (const [k, w] of open) if (approved(k) === revisionOf(k) && w.revision !== approved(k)) open.delete(k);
+        for (const k of keys) {
+          const w = open.get(k);
+          if (!w) continue;
+          if (approved(k) === revisionOf(k) && w.revision !== approved(k)) current.delete(k);
+          else if (w.on !== null && done(w.on) && !w.doneBefore) {
+            // What it waited for is there. If the same comes back, it is told as something new.
+            w.entry.anew.set(w.key, w.entry.facts.length);
+            current.delete(k);
+          }
+        }
         const long = next() < 0.5;
         if (long) {
           s.pass(61_000);
@@ -843,16 +969,16 @@ test("in generated histories every open blocker is on its way to the leader, wai
           const last = t.listed?.reason === "worker-blocked" ? t.listed.last : null;
           const coming = s.db
             .prepare(
-              `SELECT 1 FROM team_blockers b JOIN team_wake_causes c ON c.subject = b.subject AND c.reason = 'task-blocked' LEFT JOIN team_wakes w ON w.id = c.wake
-                WHERE b.task = ? AND b.state = 'open' AND (c.state = 'waiting' OR (c.state = 'sent' AND w.state IN ('sending', 'sent', 'uncertain')))`,
+              `SELECT 1 FROM team_blockers_waiting b JOIN team_wake_causes c ON c.subject = b.subject AND c.reason = 'task-blocked' LEFT JOIN team_wakes w ON w.id = c.wake
+                WHERE b.task = ? AND (c.state = 'waiting' OR (c.state = 'sent' AND w.state IN ('sending', 'sent', 'uncertain')))`,
             )
             .get(t.task);
-          const when = told.get(`${leader} ${key} ${w.revision} ${w.key}`);
+          const when = told.findLast((t) => t.who === `${leader} ${key} ${w.revision} ${w.key}`)?.at;
           const where = `${at}: ${key} waits on ${w.key}`;
           if (circular(key)) {
             assert.equal(last, "circular", `${where}, which waits for it`);
             saw("circular");
-          } else if (w.entry.escalated) {
+          } else if (isOwners(w.entry)) {
             assert.equal(last, "answered", `${where}: that is the owner's`);
             saw("the owner's");
           } else {
@@ -877,11 +1003,22 @@ test("in generated histories every open blocker is on its way to the leader, wai
   }
   if (process.env.TEAM_HISTORIES) console.log(Object.fromEntries([...seen].sort()));
   if (RUNS >= 12)
-    for (const kind of ["circular", "the owner's", "due to the leader", "unanswered", "told, and waiting", "the leader is told", "a dependency in the circle"])
+    for (const kind of [
+      "circular",
+      "the owner's",
+      "due to the leader",
+      "unanswered",
+      "told, and waiting",
+      "the leader is told",
+      "a dependency in the circle",
+      "an answer that failed",
+      "an answer that arrived",
+      "a wake-up that failed",
+    ])
       assert.ok(seen.has(kind), `the histories reach: ${kind} (${[...seen.keys()].join("; ")})`);
 });
 /** Whether a task waits, by what the workers named, for another. */
-function reaches(open: Map<string, Waits>, from: string, to: string): boolean {
+function reaches(open: { get(key: string): Waits | undefined }, from: string, to: string): boolean {
   const passed = new Set<string>();
   for (let at = open.get(from)?.on ?? null; at !== null && !passed.has(at); at = open.get(at)?.on ?? null) {
     if (at === to) return true;

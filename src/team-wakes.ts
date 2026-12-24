@@ -815,7 +815,27 @@ export class TeamWakes {
     } catch {
       now = undefined;
     }
-    return [cwd, now, listed].filter((f) => typeof f === "string");
+    return [cwd, now, listed, ...this.chargedFolders(session)].filter((f) => typeof f === "string");
+  }
+
+  /**
+   * The folders a run was charged for a turn of the session in (team_turns), until that turn is over: the one its
+   * outstanding wake-up went for, and the last charged before its open turn began. Neither its client nor its log may
+   * name a folder for it.
+   */
+  private chargedFolders(session: string): string[] {
+    const rows = this.db
+      .prepare(
+        `SELECT t.folder FROM team_turns t WHERE t.state IN ('reserved', 'used') AND t.message IN (SELECT message FROM team_wakes WHERE recipient = ?1 AND ${OUTSTANDING})
+            AND NOT EXISTS (SELECT 1 FROM turn_records r WHERE r.session = ?1 AND r.started_at >= t.reserved_at AND r.ended_at IS NOT NULL)
+         UNION SELECT folder FROM (SELECT t.folder FROM agent_messages m JOIN team_turns t ON t.message = m.id AND t.state IN ('reserved', 'used')
+            WHERE m.to_agent || ':' || m.to_session = ?1
+              AND EXISTS (SELECT 1 FROM turn_records r WHERE r.session = ?1 AND r.started_at >= t.reserved_at AND r.ended_at IS NULL)
+              AND NOT EXISTS (SELECT 1 FROM turn_records r WHERE r.session = ?1 AND r.started_at >= t.reserved_at AND r.ended_at IS NOT NULL)
+            ORDER BY t.reserved_at DESC LIMIT 1)`,
+      )
+      .all(session) as Array<{ folder: string }>;
+    return rows.map((r) => r.folder);
   }
 
   /**
@@ -823,12 +843,12 @@ export class TeamWakes {
    * turns in one folder leave changes nobody can attribute. An open turn has the folder it began in, which is the one
    * its changes are measured in until it ends (src/turn-changes.ts), and the ones its session may be in by now, where
    * it writes. Where it began isn't always known, as for a turn read from an old log; then it can't be told to be
-   * elsewhere, and it counts. Null with none, or where no folder is known for the recipient.
+   * elsewhere, and it counts. So does one that was sent a wake-up and of which no folder is known. Of any other session
+   * no folder was ever known for, nothing is said: it would hold every wake-up there is. Null with none.
    */
   private folderTaken(recipient: string, now: number, listed: string | null = null): string | null {
     const mine = this.foldersOf(recipient, listed);
-    if (!mine.length) return null;
-    const here = (folders: string[]) => folders.some((f) => mine.some((m) => sameFolder(f, m)));
+    const here = (folders: string[]) => !mine.length || !folders.length || folders.some((f) => mine.some((m) => sameFolder(f, m)));
     const open = this.db
       .prepare("SELECT session, folder FROM turn_records WHERE ended_at IS NULL AND session <> ? ORDER BY started_at, id")
       .all(recipient) as Array<{

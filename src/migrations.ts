@@ -2909,92 +2909,115 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
 
         -- What the worker of a run's task said it is blocked on (src/team-blockers.ts): one row for each blocker of a
         -- task at one revision, by what was said ('said', without case, spacing and punctuation) and the task it names.
-        -- 'open': its worker waits. 'answered': somebody acted on it, and its worker is asked again. 'ended': another
-        -- report took its place, or its claim ended. A task has at most one that is open. Each event writes it in its
-        -- own transaction, and nothing works it out again from what happened before.
+        -- 'current': the last the worker reported, and nothing ended it. A task has at most one. Whether its worker
+        -- waits, whether the leader was told and whose it is to settle is counted from team_blockers_facts.
         CREATE TABLE team_blockers (
           id INTEGER PRIMARY KEY, run TEXT NOT NULL, task TEXT NOT NULL, revision INTEGER NOT NULL,
           said TEXT NOT NULL, waits_on TEXT,
-          state TEXT NOT NULL CHECK (state IN ('open', 'answered', 'ended')),
+          state TEXT NOT NULL CHECK (state IN ('current', 'over')),
           subject TEXT,  -- the leader's cause for it; none once what it waited for is done: it is told anew if it comes back
           renamed INTEGER NOT NULL DEFAULT 0 CHECK (renamed IN (0, 1)), -- it was given another subject, since the first told nobody of it
           -- The report that named it last: its claim, the claim's session, its note, its event and its time.
           claim TEXT NOT NULL, session TEXT NOT NULL, note INTEGER NOT NULL, seq INTEGER NOT NULL, at INTEGER NOT NULL,
           done_before INTEGER, -- the revision that had made the named task done by then, if it was
-          told_at INTEGER, -- when a wake-up for it arrived at the leader, or the leader's read showed it, the first time
-          counted INTEGER NOT NULL DEFAULT 0 CHECK (counted IN (0, 1)), -- told since the owner last answered: it uses up the leader's allowance
-          -- The owner's to settle, and with it every blocker of the task at this revision, until the owner answers.
-          escalated INTEGER NOT NULL DEFAULT 0 CHECK (escalated IN (0, 1)),
-          act TEXT, act_seq INTEGER, act_at INTEGER, -- what was last done about it, on which report, and when a message was it
-          answer TEXT, -- that message
-          answered_once INTEGER NOT NULL DEFAULT 0 CHECK (answered_once IN (0, 1)), -- by the owner, or by a leader that had been told of it: if it comes back, it is the owner's
-          undo INTEGER, undo_for TEXT, -- escalated + 2 * counted + 4 * answered_once as they were before the last message that changed them, and that message
+          anew INTEGER NOT NULL DEFAULT 0, -- what was told and answered up to this report no longer counts against it: the named task was done since
           news INTEGER NOT NULL DEFAULT 0 CHECK (news IN (0, 1)), first_at INTEGER NOT NULL, -- whether naming it the first time told the run something
-          CHECK (state <> 'open' OR subject IS NOT NULL),
-          CHECK ((act IS NULL) = (act_seq IS NULL)),
-          CHECK (state <> 'answered' OR act IS NOT NULL),
-          CHECK (answer IS NULL OR act_at IS NOT NULL),
-          CHECK ((undo IS NULL) = (undo_for IS NULL))
+          CHECK (state <> 'current' OR subject IS NOT NULL)
         );
         CREATE UNIQUE INDEX team_blockers_one ON team_blockers(task, revision, said, coalesce(waits_on, ''));
-        CREATE UNIQUE INDEX team_blockers_open ON team_blockers(task) WHERE state = 'open';
+        CREATE UNIQUE INDEX team_blockers_current ON team_blockers(task) WHERE state = 'current';
         CREATE INDEX team_blockers_claim ON team_blockers(claim);
+        CREATE INDEX team_blockers_session ON team_blockers(session);
         CREATE INDEX team_blockers_subject ON team_blockers(subject);
         CREATE TRIGGER team_blockers_new BEFORE INSERT ON team_blockers
-          WHEN NEW.state IS NOT 'open' OR NOT EXISTS (SELECT 1 FROM team_ruled_tasks WHERE task IS NEW.task AND run IS NEW.run)
-          BEGIN SELECT RAISE(ABORT, 'A blocker is open when it is recorded, on a task the Team rules hold for.'); END;
+          WHEN NEW.state IS NOT 'current' OR NOT EXISTS (SELECT 1 FROM team_ruled_tasks WHERE task IS NEW.task AND run IS NEW.run)
+          BEGIN SELECT RAISE(ABORT, 'A blocker is current when it is recorded, on a task the Team rules hold for.'); END;
         CREATE TRIGGER team_blockers_fixed BEFORE UPDATE OF id, run, task, revision, said, waits_on, first_at, news ON team_blockers
           BEGIN SELECT RAISE(ABORT, 'A blocker stays about the same task and the same words.'); END;
         CREATE TRIGGER team_blockers_kept BEFORE DELETE ON team_blockers
           BEGIN SELECT RAISE(ABORT, 'A blocker is kept.'); END;
-        -- The leader is told of a blocker when a wake-up that went for it arrives while it is open, or when the
-        -- leader's own read showed it. Being on its way tells nobody.
+
+        -- What happened to a task's blockers, one row each, in the order it happened. A telling and an answer have a
+        -- fate of their own: one that turns out never to have arrived has 'failed', and takes nothing else with it.
+        --   'told'      the leader was told of the blocker, by a wake-up that arrived or its own read
+        --   'answer'    a message to the worker, of whoever led the run at that moment ('m') or for the owner ('o'), or
+        --               the owner's word against what it proposed ('d'). For the owner's, 'blocker' may be null: it is
+        --               an answer to the task, and what was the owner's to settle no longer is
+        --   'act'       another approved revision ('r<revision>'), or the named task was done ('s')
+        --   'escalated' the task's blockers at this revision are the owner's from here on, until the owner answers
+        CREATE TABLE team_blockers_facts (
+          id INTEGER PRIMARY KEY, task TEXT NOT NULL, revision INTEGER NOT NULL, blocker INTEGER,
+          claim TEXT, report INTEGER, note INTEGER, -- the report it is about
+          kind TEXT NOT NULL CHECK (kind IN ('told', 'answer', 'act', 'escalated')),
+          how TEXT, -- as above
+          ref TEXT NOT NULL, -- the wake-up, the read, the message, the reply or the event that it is
+          state TEXT NOT NULL DEFAULT 'stands' CHECK (state IN ('stands', 'failed')),
+          follow INTEGER NOT NULL DEFAULT 0 CHECK (follow IN (0, 1)), -- a reply whose channel can still say that it was refused
+          at INTEGER NOT NULL,
+          CHECK (blocker IS NOT NULL OR (kind = 'answer' AND how IN ('o', 'd')) OR kind = 'escalated'),
+          CHECK ((how IS NULL) = (kind IN ('told', 'escalated')))
+        );
+        CREATE UNIQUE INDEX team_blockers_facts_one ON team_blockers_facts(ref, kind, task, revision, coalesce(blocker, 0));
+        CREATE INDEX team_blockers_facts_task ON team_blockers_facts(task, revision, kind);
+        CREATE INDEX team_blockers_facts_blocker ON team_blockers_facts(blocker, kind);
+        CREATE INDEX team_blockers_facts_claim ON team_blockers_facts(claim);
+        CREATE INDEX team_blockers_facts_follow ON team_blockers_facts(at) WHERE follow = 1;
+        CREATE TRIGGER team_blockers_facts_fixed BEFORE UPDATE OF id, task, revision, blocker, claim, report, note, kind, how, ref, at ON team_blockers_facts
+          BEGIN SELECT RAISE(ABORT, 'What happened to a blocker never changes.'); END;
+        CREATE TRIGGER team_blockers_facts_final BEFORE UPDATE OF state ON team_blockers_facts WHEN OLD.state = 'failed' AND NEW.state <> 'failed'
+          BEGIN SELECT RAISE(ABORT, 'What never arrived stays so.'); END;
+        CREATE TRIGGER team_blockers_facts_kept BEFORE DELETE ON team_blockers_facts
+          BEGIN SELECT RAISE(ABORT, 'What happened to a blocker is kept.'); END;
+        -- What a worker waits for now: its last report, and no answer to that report stands.
+        CREATE VIEW team_blockers_waiting AS SELECT b.* FROM team_blockers b WHERE b.state = 'current'
+          AND NOT EXISTS (SELECT 1 FROM team_blockers_facts f WHERE f.blocker = b.id AND f.kind IN ('answer', 'act') AND f.state = 'stands' AND f.report = b.seq);
+        -- The tasks, each at its revision, whose blockers are the owner's now: no answer of the owner's since stands.
+        CREATE VIEW team_blockers_owners AS SELECT DISTINCT e.task, e.revision FROM team_blockers_facts e WHERE e.kind = 'escalated'
+          AND NOT EXISTS (SELECT 1 FROM team_blockers_facts o WHERE o.task = e.task AND o.revision = e.revision AND o.kind = 'answer' AND o.how IN ('o', 'd') AND o.state = 'stands' AND o.id > e.id);
+
+        -- The leader is told of a blocker when a wake-up that went for it arrives while it is what the worker reported
+        -- last, or when the leader's own read showed it. Being on its way tells nobody, and nor does a wake-up whose
+        -- message definitely never arrived, whenever that is learned: in the statement that lets its causes wait again.
         CREATE TRIGGER team_blockers_delivered AFTER UPDATE OF state ON team_wakes
           WHEN OLD.state IN ('sending', 'uncertain') AND NEW.state IN ('sent', 'answered') AND NEW.sent_at IS NOT NULL BEGIN
-          UPDATE team_blockers SET told_at = coalesce(told_at, NEW.sent_at), counted = 1
-           WHERE state = 'open' AND run = NEW.run
-             AND subject IN (SELECT subject FROM team_wake_causes WHERE wake = NEW.id AND state = 'sent' AND reason = 'task-blocked');
+          INSERT OR IGNORE INTO team_blockers_facts(task, revision, blocker, claim, report, note, kind, ref, at)
+            SELECT task, revision, id, claim, seq, note, 'told', 'wake:' || NEW.id, NEW.sent_at FROM team_blockers
+             WHERE state = 'current' AND run = NEW.run
+               AND subject IN (SELECT subject FROM team_wake_causes WHERE wake = NEW.id AND state = 'sent' AND reason = 'task-blocked');
+        END;
+        CREATE TRIGGER team_blockers_undelivered AFTER UPDATE OF state ON team_wakes WHEN NEW.state = 'refused' AND OLD.state <> 'refused' BEGIN
+          UPDATE team_blockers_facts SET state = 'failed' WHERE ref = 'wake:' || NEW.id AND state = 'stands';
         END;
         CREATE TRIGGER team_blockers_shown AFTER UPDATE OF state ON team_wake_causes
           WHEN NEW.reason = 'task-blocked' AND NEW.state = 'seen' AND OLD.state <> 'seen' BEGIN
-          UPDATE team_blockers SET told_at = coalesce(told_at, NEW.settled_at), counted = 1 WHERE run = NEW.run AND subject = NEW.subject;
+          INSERT OR IGNORE INTO team_blockers_facts(task, revision, blocker, claim, report, note, kind, ref, at)
+            SELECT task, revision, id, claim, seq, note, 'told', 'read:' || NEW.seq || ':' || NEW.armed, NEW.settled_at FROM team_blockers
+             WHERE run = NEW.run AND subject = NEW.subject;
         END;
-        -- A message answers what its recipient waits for once it reaches it, or once nobody can tell that it didn't: one
-        -- that is held for approval, or was only accepted for delivery, is no answer yet. It is written in the
-        -- statement that records the message, so it is an answer of the session that leads the run at that moment,
-        -- whoever leads it later, and only while the blocker is the leader's. The owner's counts always, and ends what
-        -- made the task's blockers the owner's: the leader is told again of new ones.
+        -- Another session's message answers what its recipient waits for once it reaches it, or once nobody can tell that
+        -- it didn't: one that is held for approval, or was only accepted for delivery, is no answer yet. It is written
+        -- in the statement that records the message, so it is an answer of the session that leads the run at that
+        -- moment, whoever leads it later, and only while the blocker is the leader's. What is sent for the owner has
+        -- more routes than the journal, and is recorded where all of them hand over (WorkClaims.handedOver).
         ${["INSERT", "UPDATE OF state"]
           .map(
             (on, i) => `
         CREATE TRIGGER team_blockers_answered_${i ? "later" : "at_once"} AFTER ${on} ON agent_messages
-          WHEN NEW.state IN ${REACHED} ${i ? `AND OLD.state NOT IN ${REACHED}` : ""}
+          WHEN NEW.state IN ${REACHED} ${i ? `AND OLD.state NOT IN ${REACHED}` : ""} AND json_extract(NEW.from_principal, '$.kind') <> 'user'
             AND EXISTS (SELECT 1 FROM team_blockers WHERE session = NEW.to_agent || ':' || NEW.to_session) BEGIN
-          UPDATE team_blockers SET state = 'answered', act = note || CASE json_extract(NEW.from_principal, '$.kind') WHEN 'user' THEN 'o' ELSE 'm' END,
-              act_seq = seq, act_at = NEW.updated_at, answer = NEW.id, undo = escalated + 2 * counted + 4 * answered_once, undo_for = NEW.id,
-              answered_once = max(answered_once, json_extract(NEW.from_principal, '$.kind') = 'user', told_at IS NOT NULL)
-           WHERE state = 'open' AND session = NEW.to_agent || ':' || NEW.to_session AND at <= NEW.created_at
-             AND EXISTS (SELECT 1 FROM team_ruled_tasks rt WHERE rt.task = team_blockers.task)
-             AND (json_extract(NEW.from_principal, '$.kind') = 'user' OR (
-               NEW.from_agent || ':' || NEW.from_session IS NOT session
-               AND NEW.from_agent || ':' || NEW.from_session = (SELECT d.session FROM team_runs r JOIN work_designations d ON d.id = r.leader AND d.state = 'live' WHERE r.id = team_blockers.run)
-               AND NOT EXISTS (SELECT 1 FROM team_blockers e WHERE e.task = team_blockers.task AND e.revision = team_blockers.revision AND e.escalated = 1)));
-          UPDATE team_blockers SET escalated = 0, counted = 0,
-              undo = CASE WHEN undo_for IS NEW.id THEN undo ELSE escalated + 2 * counted + 4 * answered_once END, undo_for = NEW.id
-           WHERE (escalated = 1 OR counted = 1) AND at <= NEW.created_at AND json_extract(NEW.from_principal, '$.kind') = 'user'
-             AND EXISTS (SELECT 1 FROM team_ruled_tasks rt WHERE rt.task = team_blockers.task)
-             AND EXISTS (SELECT 1 FROM work_claims c WHERE c.task = team_blockers.task AND c.state = 'active' AND c.session = NEW.to_agent || ':' || NEW.to_session);
+          INSERT OR IGNORE INTO team_blockers_facts(task, revision, blocker, claim, report, note, kind, how, ref, at)
+            SELECT b.task, b.revision, b.id, b.claim, b.seq, b.note, 'answer', 'm', 'message:' || NEW.id, NEW.updated_at FROM team_blockers b
+             WHERE b.state = 'current' AND b.session = NEW.to_agent || ':' || NEW.to_session AND b.at <= NEW.created_at
+               AND EXISTS (SELECT 1 FROM team_ruled_tasks rt WHERE rt.task = b.task)
+               AND NEW.from_agent || ':' || NEW.from_session IS NOT b.session
+               AND NEW.from_agent || ':' || NEW.from_session = (SELECT d.session FROM team_runs r JOIN work_designations d ON d.id = r.leader AND d.state = 'live' WHERE r.id = b.run)
+               AND NOT EXISTS (SELECT 1 FROM team_blockers_owners e WHERE e.task = b.task AND e.revision = b.revision);
         END;`,
           )
           .join("")}
-        -- It never arrived after all: nobody answered, and what was the owner's still is.
-        CREATE TRIGGER team_blockers_unanswered AFTER UPDATE OF state ON agent_messages
-          WHEN OLD.state IN ${REACHED} AND NEW.state IN ('failed', 'denied', 'expired') BEGIN
-          UPDATE team_blockers SET state = 'open', act = NULL, act_seq = NULL, act_at = NULL, answer = NULL
-           WHERE answer = NEW.id AND state = 'answered' AND act_seq = seq
-             AND NOT EXISTS (SELECT 1 FROM team_blockers o WHERE o.task = team_blockers.task AND (o.state = 'open' OR o.seq > team_blockers.seq));
-          UPDATE team_blockers SET escalated = max(escalated, undo & 1), counted = max(counted, (undo >> 1) & 1), answered_once = (undo >> 2) & 1, undo = NULL, undo_for = NULL
-           WHERE undo_for = NEW.id;
+        -- It never arrived after all. That takes away this answer, and no other.
+        CREATE TRIGGER team_blockers_unanswered AFTER UPDATE OF state ON agent_messages WHEN NEW.state IN ('failed', 'denied', 'expired') BEGIN
+          UPDATE team_blockers_facts SET state = 'failed' WHERE ref = 'message:' || NEW.id AND state = 'stands';
         END;
 
         -- A run that ends sends nothing more: what waits for it is cancelled in the statement that ends it.

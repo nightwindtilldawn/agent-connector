@@ -72,6 +72,8 @@ export async function engine(opts: EngineOptions = {}) {
   /** Deliveries no turn has taken yet, and the messages a session's turns took. */
   const waiting: Array<{ to: string; id: string }> = [];
   const taken = new Set<string>();
+  /** What became of each reply of the owner's. */
+  const replied = new Map<string, "waiting" | "taken" | "started" | "refused">();
   const inTurn = new Set<string>();
   /** Sessions whose process ended. */
   const closed = new Set<string>();
@@ -117,6 +119,18 @@ export async function engine(opts: EngineOptions = {}) {
               waiting.push({ to: `test:${session}`, id: message.id });
               return { state: "queued" as const, receipt: message.id };
             },
+          },
+          // What the owner writes in the app's reply box, as POST /api/sessions/:key/reply sends it (src/server.ts).
+          replies: {
+            send(session: string, text: string) {
+              if (closed.has(`test:${session}`)) return { error: "Closed." };
+              const id = `r${++calls}`;
+              dispatched.push({ to: `test:${session}`, text });
+              waiting.push({ to: `test:${session}`, id });
+              replied.set(id, "waiting");
+              return { id };
+            },
+            status: (_session: string, id: string) => (replied.has(id) ? { id, state: replied.get(id) } : undefined),
           },
         } as never);
         if (opts.peer)
@@ -192,12 +206,20 @@ export async function engine(opts: EngineOptions = {}) {
       return answer;
     },
     read: (session: string) => s.call(session, "list_tasks"),
-    /** A message to a session, which begins a turn of it: from another one, in a pair the owner approved, or from the owner through the app. */
+    /** A message to a session, which begins a turn of it: from another one, in a pair the owner approved, or from the owner through the app's reply box. */
     async say(from: string | "owner", to: string, text = "Go on.") {
       if (from !== "owner") {
         s.projects.approvePair(from, to);
         return s.call(from, "send_message", { to, text });
       }
+      mock.timers.tick(1000);
+      const reply = await s.integrations.get("test")!.replies!.send(idOf(to), text);
+      assert.ok("id" in reply, JSON.stringify(reply));
+      return reply;
+    },
+    replied,
+    /** The owner's message to a session through messaging. */
+    async writes(to: string, text = "Go on.") {
       mock.timers.tick(1000);
       return s.messenger.send({ from: { kind: "user" }, presenter: "user", idempotencyKey: `u${++calls}`, to: { agent: "test", sessionId: idOf(to) }, text });
     },

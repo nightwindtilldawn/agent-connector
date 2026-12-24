@@ -253,7 +253,7 @@ Every reason is raised by the event itself (`src/team-work.ts`, and storage for 
 | `changes-requested` | A counting verdict asks for changes, unless it is the second in a row. Somebody acted on what the worker was blocked on since | The review, or `<review>:<answer>` | The claim is live and doesn't wait on a blocker, and that is the verdict its waiting proposal is decided by: no later one, and no other reviewer named since | That verdict on the caller's own proposal |
 | `work-open` | A session's turn ended with a claim of its own unfinished. Somebody acted on what it was blocked on | The claim, or `<claim>:<answer>` | The claim is live for that session and doesn't wait on a blocker, with no pending proposal, on a task at its approved revision that isn't marked `disagreement` or `unassignable` | That claim on the task |
 | `task-blocked` | A holder reports a blocker the leader hasn't been told of | `<claim>:<note>`, with a note that named it | It is what that claim waits on now, and the leader's to act on ("A blocked worker" below) | The task `overseen` as blocked on exactly that |
-| `task-stalled` | A task is listed for the owner: its offer or claim ended, it can't be offered, nobody is on it, a change came after its completion, or a session left it undone turn after turn | `held:<event>` | It is still listed by that event, or that session still has it to do | The task `overseen`, open, with no claim |
+| `task-stalled` | A task is listed for the owner: its offer or claim ended, it can't be offered, nobody is on it, a change came after its completion, or a session left it undone turn after turn | `held:<event>` | It is still listed by that event, or that session still has it to do and doesn't lead the run itself | The task `overseen`, open, with no claim |
 | `task-done` | A task is confirmed done, by the owner or the rule, and the run goes on | `<task>:<revision>` | The task is the run's and has been done since that revision, whatever was edited in it since | The task with status `done` |
 | `plan-decided` | The owner approves or declines a plan | The plan | It is the run's newest revision | `run.plan` with that revision and decision |
 
@@ -288,20 +288,22 @@ A test makes generated histories of a run (`test/team-owes-histories.test.ts`) a
 
 A worker that reported its claim blocked owes nothing on that task, whether or not changes were asked for, until somebody else acts. What counts as acting:
 
-- a message to it from the session that leads the run at that moment, or from the owner through the app, that was sent after the report and has reached it. One that is held for approval counts once it is approved;
+- a message to it from the session that leads the run at that moment, that was sent after the report and has reached it. One that is held for approval counts once it is approved;
+- anything Agent Connector sends it for the owner after the report, such as a reply written in the app, once it was handed over;
 - a new revision of the task that the owner has approved;
 - the task named in `blockedOn` becoming done after the report;
 - the owner declining the claim's proposal.
 
 Then the worker is asked again, for that answer. A message starts a turn of its own, so the wake-up that follows one goes a minute later at the earliest, and only if the work is still to be done. A worker that reports `in_progress` or proposes its completion is no longer blocked. What the owner tells a session in its own client isn't in the ledger: the session goes on in that turn, and says so with a report.
 
-**A blocker is one row** in `team_blockers` (migration 44): the task, its revision, what was said and the task it names. Spacing, case and punctuation make no difference. The row is written in the transaction of each event, and nothing works it out again from what happened before (`src/team-blockers.ts`):
+**A blocker is one row** in `team_blockers` (migration 44): the task, its revision, what was said and the task it names. Spacing, case and punctuation make no difference. Each telling, each answer and each escalation is one row of `team_blockers_facts`, written in the transaction of the event (`src/team-blockers.ts`):
 
 | Event | What is recorded |
 |---|---|
 | The worker reports it | The blocker is open, and any other of that task is over |
-| A wake-up for it arrives at the leader, or the leader's `list_tasks` answer shows it | The leader was told of it. A wake-up on its way, or a read that shows another blocker, tells nobody |
-| Somebody acts, as above | It is answered. Storage records this in the statement that records the message, so replacing the leader later changes nothing |
+| A wake-up for it arrives at the leader, or the leader's `list_tasks` answer shows it | The leader was told of it. A wake-up on its way, one whose message definitely failed, or a read that shows another blocker, tells nobody |
+| Somebody acts, as above | It is answered. A leader's message is recorded in the statement that records the message, so replacing the leader later changes nothing. What is sent for the owner is recorded where every route hands over to a session (`Integrations.handedOver`) |
+| A message, a reply or a wake-up turns out never to have arrived | That one row has failed. A blocker is answered while any other answer to it stands |
 | The worker reports `in_progress`, proposes the completion, or its claim ends | It is over |
 
 **The leader is told of a blocker once.** The same blocker reported again is no news. If the leader was woken for one and then read another, reported meanwhile, it hears of the first once more. A blocker becomes the owner's to settle instead when:
@@ -396,7 +398,7 @@ The holds are checked in this order, and the first that applies is recorded. The
 | `not-permitted` | The session's access is revoked, the folder it is in now isn't the run's project, or can't be told to be that one and no other (`Projects.onlyProject`), its integration can't call `list_tasks`, agent messaging is off, the last try was refused and its delay isn't over, or nothing in it can be done or told at this moment (`stop.how` is `later` or `unknown`) |
 | `folder-busy` | Nothing else holds it, and another session has its turn in the recipient's folder (see below) or was just sent a wake-up there. `heldBy` names that session. |
 
-`folder-busy` keeps two sessions from writing in one folder at once: nobody could say which of them changed what, and the task would end up `unassessed`. Two folders are the same when the measurement of a turn's changes says so (`sameFolder`, `src/turn-changes.ts`).
+`folder-busy` keeps two sessions from writing in one folder at once: nobody could say which of them changed what, and the task would end up `unassessed`. A session's folders are the one its log names, the one its client has it in, and the one a run was charged for its turn in, until that turn is over. A session that was sent a wake-up and has no known folder is taken to be in the same one. Two folders are the same when the measurement of a turn's changes says so (`sameFolder`, `src/turn-changes.ts`).
 
 A session can move to another folder within its turn, and its changes are still measured in the folder the turn began in. So an open turn has both: the folder it began in, kept in `turn_records.folder` (migration 44), and the one its session is in now.
 
