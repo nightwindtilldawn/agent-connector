@@ -1328,9 +1328,6 @@ export function needs(data: TeamPageData, filter: Filter): Need[] {
   return filter === null ? out : out.filter((n) => n.workstream === filter);
 }
 
-/** The sessions of a loop that are listed, each once: in the conversation of any of them the owner can let it go on. */
-export const loopSessions = (loop: TeamLoop): string[] => [...new Set(loop.steps.flatMap((s) => s.session ?? []))];
-
 /** A loop as sentences, one per session: who waits, on which task. A loop listed in part says so. */
 export function loopLines(data: TeamPageData, loop: TeamLoop): string[] {
   const lines = loop.steps.map((s) => `${sessionName(data, s.session)} waits on “${s.title ?? s.waitsOn}”.`);

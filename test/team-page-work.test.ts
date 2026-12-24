@@ -2521,7 +2521,12 @@ test("the card for sessions that wait on each other says what to do and opens ea
     );
     const card = (await drawn(data)).needs;
     assert.match(card, /Tell one of them in its own conversation how to go on without the others\./);
-    assert.deepEqual(controls(card).sort(), ["Open the conversation of Claude Code · Docs and reviews", "Open the conversation of Codex · Mobile"]);
+    // One beside each sentence, of one length however long the session's title is, with its name for a screen reader.
+    assert.deepEqual(controls(card), ["Open its conversation", "Open its conversation"]);
+    assert.deepEqual([...card.matchAll(/aria-label="(Open its conversation: [^"]+)"/g)].map((m) => m[1]).sort(), [
+      "Open its conversation: Claude Code · Docs and reviews",
+      "Open its conversation: Codex · Mobile",
+    ]);
   } finally {
     await s.world.stop();
   }

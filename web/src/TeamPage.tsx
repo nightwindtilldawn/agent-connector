@@ -50,7 +50,6 @@ import {
   leaderMode,
   leaderState,
   loopLines,
-  loopSessions,
   marksOf,
   messagingOff,
   missingText,
@@ -1207,23 +1206,30 @@ export function NeedCard({
       <Card title="Sessions wait on each other" status={<Badge tone="warning">Loop</Badge>}>
         <CardHelp>{where} · None of them can go on until you settle one of these.</CardHelp>
         <ul className="team-reasons">
-          {loopLines(data, loop).map((l) => (
-            <li key={l}>{l}</li>
-          ))}
+          {loopLines(data, loop).map((l, i) => {
+            const session = loop.steps[i]?.session;
+            return (
+              <li key={l}>
+                {l}
+                {session && openSession && (
+                  <PressButton
+                    size="sm"
+                    variant="quiet"
+                    subject={session}
+                    aria-label={`Open its conversation: ${sessionName(data, session)}`}
+                    onPress={() => openSession(session)}
+                  >
+                    Open its conversation
+                  </PressButton>
+                )}
+              </li>
+            );
+          })}
         </ul>
         <CardHelp>
           This is what the sessions reported. Agent Connector changes nothing because of it. Tell one of them in its own conversation how to go on without the
           others.
         </CardHelp>
-        {openSession && (
-          <Actions>
-            {loopSessions(loop).map((s) => (
-              <PressButton key={s} size="sm" subject={s} onPress={() => openSession(s)}>
-                Open the conversation of {sessionName(data, s)}
-              </PressButton>
-            ))}
-          </Actions>
-        )}
       </Card>
     );
   }
