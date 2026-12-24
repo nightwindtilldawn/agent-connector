@@ -58,7 +58,7 @@ The engine's own wake-ups start every turn of a Team rehearsal. The harness runs
 
 ## What a rehearsal never touches
 
-The engine's server looks for running Claude Code and Grok sessions and for the providers' caches by itself, whichever agents it was given. So `test/team/homes.ts` points every home and cache of every provider into an empty folder of the process's own, before any part of the engine is loaded. That holds for the tests, the demo and `--serve`. `test/team/homes.test.ts` runs a rehearsal in a process whose real homes are decoys with marked sessions in them. It fails when any path there is asked for, when a marked session is shown, when an agent the engine knows looks anywhere else, and when `src/` reads a place from a variable that `homes.ts` doesn't name.
+The engine's server looks for running Claude Code and Grok sessions and for the providers' caches by itself, whichever agents it was given. So `test/team/homes.ts` points every home and cache of every provider into an empty folder of the process's own, before any part of the engine is loaded. It is the first import of every file in `test/team/`, so that holds for each test file by itself, the demo and `--serve`. `test/team/homes.test.ts` runs a rehearsal in a process whose real homes are decoys with marked sessions in them. It fails when any path there is asked for, when a marked session is shown, when an agent the engine knows looks anywhere else, when a file in `test/team/` imports anything before `homes.ts`, and when `src/` reads a place from a variable that `homes.ts` doesn't name.
 
 Only the built page is served as a website. Without one there is none, and `--serve` stops with "Run npm run build:web first".
 
@@ -160,6 +160,8 @@ npm run team:demo -- --serve
 - It prints the project, the sessions, the tasks and each owner action.
 - With `--serve` the page must be built. If it isn't, the command stops before it writes anything.
 - With `--serve` it keeps its engine running on `AGENT_CONNECTOR_PORT`, test agents included, until stopped. `npm run open` with the same `AGENT_CONNECTOR_DATA` signs a browser in.
+- It holds its folder from before its first write to its end, with the lock the app's engine takes on a data folder. A second demo or an engine on the same folder is refused.
+- It marks the folder as a demo when it is filled, and not before. One that was stopped on the way is refused, and the command says what to do.
 - A folder it filled before is never filled again. `--serve` opens it as it is.
 
 ## Next steps

@@ -1,5 +1,6 @@
 // Team rehearsal (test/team/rehearsal.test.ts): the tasks the project's rule must leave to the owner, whatever their
 // reviewer said, and one the plan itself leaves to them.
+import "./homes.ts";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";

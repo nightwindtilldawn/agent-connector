@@ -2,7 +2,7 @@
 // looks for running Claude Code and Grok sessions and for providers' caches on this computer, whatever agents it was
 // given, and it finds each place through the environment. So a process that opens a rehearsal has all of them pointed
 // into one temporary folder, which goes when the process ends. src/config.ts reads its places once, as it is loaded:
-// import this module before anything of src.
+// this module is the first import of every file in this folder, which a test holds each of them to.
 //
 // Whatever is derived from the user's own folders follows USERPROFILE, LOCALAPPDATA and APPDATA. A place with a
 // variable of its own is named here too. test/team/homes.test.ts fails on one that src/ reads and this list lacks.

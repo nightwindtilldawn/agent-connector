@@ -12,6 +12,7 @@
 //
 // Nothing here is random and nothing waits on the wall clock: turns run one at a time, in the order they were queued,
 // and the same scripts give the same result every time.
+import "./homes.ts";
 import { AssertionError } from "node:assert";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve, sep } from "node:path";

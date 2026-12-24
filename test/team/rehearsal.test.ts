@@ -8,6 +8,7 @@
 //
 // Then the same with the engine away for a while. Its other variants are in files of their own, so that they run side
 // by side: owner-decides, wakes, sessions, turns, restarts and restarts-in-turns. harness.test.ts tests the test agents.
+import "./homes.ts";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";

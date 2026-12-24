@@ -9,17 +9,37 @@
 // whatever the engine then does by itself, and says what of the finished feature is still missing. With --waiting it
 // stops where the plan waits for the owner. With --baseline it fills three dependent tasks done with Team off. With
 // --serve it then keeps its engine running on AGENT_CONNECTOR_PORT, test agents included, until stopped (Ctrl+C). A
-// folder it filled before is never filled again: --serve opens it as it is.
-import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+// folder it filled before is never filled again: --serve opens it as it is. One it didn't finish is refused, and so is
+// one that another demo or an engine has: it holds the folder as src/main.ts does, from before its first write.
+import "./homes.ts";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve, sep } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { alive, readServerFile } from "../../app/engine.mjs";
 import { openBaselineSessions, runBaseline } from "./baseline.ts";
 import { Harness, NO_PAGE, pageBuilt } from "./harness.ts";
 import { REAL_ENV } from "./homes.ts";
 import { account, approvePlan, finish, goalToPlan, openTeamSessions, problems, setUpTeam } from "./team.ts";
 
+/** Written when a folder is filled, and not before: a demo that was stopped on the way has none. */
 const MARKER = "team-demo.json";
+/** The lock src/main.ts takes on its data folder. */
+const LOCK = "engine-lock.sqlite";
+
+/** Holds a folder until it is closed, or null when something else has it. The folder must exist. */
+export function holdFolder(dir: string): DatabaseSync | null {
+  const lock = new DatabaseSync(join(dir, LOCK));
+  try {
+    lock.exec("BEGIN EXCLUSIVE");
+    return lock;
+  } catch (error) {
+    lock.close();
+    if ((error as { errcode?: number }).errcode !== 5) throw error;
+    return null;
+  }
+}
+const inUse = (dir: string) => `Another demo or an engine is using ${dir}. Wait for it to end or stop it, or name another folder.`;
 
 /** What a folder was filled with: the Team rehearsal, the same up to the plan waiting for the owner, or Team off. */
 type Kind = "team" | "waiting" | "baseline";
@@ -52,8 +72,8 @@ async function fill(h: Harness, kind: Kind): Promise<string[]> {
   ];
 }
 
-/** The folder the demo may fill, or why it may not run. Nothing is created or changed by asking. */
-export function demoFolder(env: NodeJS.ProcessEnv, serve = false): { ok: true; dir: string; filled: boolean } | { ok: false; reason: string } {
+/** The folder the demo may fill, or why it may not run. Nothing is created or changed by asking. `held`: the caller holds it. */
+export function demoFolder(env: NodeJS.ProcessEnv, serve = false, held = false): { ok: true; dir: string; filled: boolean } | { ok: false; reason: string } {
   const named = env.AGENT_CONNECTOR_DATA?.trim();
   if (!named) return { ok: false, reason: "Set AGENT_CONNECTOR_DATA to a folder for the demo. It never uses Agent Connector's own data folder." };
   const dir = resolve(named);
@@ -66,8 +86,20 @@ export function demoFolder(env: NodeJS.ProcessEnv, serve = false): { ok: true; d
     const running = readServerFile(dir);
     if (running && running.pid !== process.pid && alive(running.pid))
       return { ok: false, reason: `An engine is running from ${dir} (pid ${running.pid}). Stop it first, or name another folder.` };
-    if (readdirSync(dir).length && !existsSync(join(dir, MARKER)))
-      return { ok: false, reason: `${dir} holds something this command didn't make. Name an empty or new folder.` };
+    if (!held && existsSync(join(dir, LOCK))) {
+      const lock = holdFolder(dir);
+      if (!lock) return { ok: false, reason: inUse(dir) };
+      lock.close();
+    }
+    if (!existsSync(join(dir, MARKER))) {
+      if (existsSync(join(dir, "ledger.db")))
+        return {
+          ok: false,
+          reason: `${dir} holds a ledger and no finished demo. Name an empty or new folder. If it is a demo that was stopped before it was done, you can also remove that folder yourself and run this again.`,
+        };
+      if (readdirSync(dir).some((name) => !name.startsWith(LOCK)))
+        return { ok: false, reason: `${dir} holds something this command didn't make. Name an empty or new folder.` };
+    }
     if (existsSync(join(dir, "ledger.db")))
       return serve
         ? { ok: true, dir, filled: true }
@@ -78,22 +110,23 @@ export function demoFolder(env: NodeJS.ProcessEnv, serve = false): { ok: true; d
 
 async function main() {
   const serve = process.argv.includes("--serve");
-  const folder = demoFolder(REAL_ENV, serve);
-  if (!folder.ok) {
-    console.error(folder.reason);
+  const refuse = (reason: string): never => {
+    console.error(reason);
     process.exit(2);
-  }
+  };
+  let folder = demoFolder(REAL_ENV, serve);
+  if (!folder.ok) return refuse(folder.reason);
   const port = Number(process.env.AGENT_CONNECTOR_PORT);
-  if (serve && !(Number.isInteger(port) && port > 0)) {
-    console.error("With --serve, set AGENT_CONNECTOR_PORT to a free port that isn't Agent Connector's own.");
-    process.exit(2);
-  }
+  if (serve && !(Number.isInteger(port) && port > 0)) refuse("With --serve, set AGENT_CONNECTOR_PORT to a free port that isn't Agent Connector's own.");
   const webDir = resolve(import.meta.dirname, "..", "..", "dist", "web");
   // No page, nothing served: and nothing was written yet.
-  if (serve && !pageBuilt(webDir)) {
-    console.error(NO_PAGE);
-    process.exit(2);
-  }
+  if (serve && !pageBuilt(webDir)) refuse(NO_PAGE);
+  // The folder is this command's from here to its end, and looked at again now that nothing else can change it.
+  mkdirSync(folder.dir, { recursive: true });
+  const lock = holdFolder(folder.dir);
+  if (!lock) return refuse(inUse(folder.dir));
+  folder = demoFolder(REAL_ENV, serve, true);
+  if (!folder.ok) return refuse(folder.reason);
   const marker = join(folder.dir, MARKER);
   // A folder filled before says with what. One filled before that was written down holds the baseline.
   const kind: Kind = folder.filled
@@ -118,8 +151,8 @@ async function main() {
   try {
     if (folder.filled) await (kind === "baseline" ? openBaselineSessions(h) : openTeamSessions(h));
     else {
-      writeFileSync(marker, JSON.stringify({ schema: "team-demo/1", madeAt, kind }));
       result = await fill(h, kind);
+      writeFileSync(marker, JSON.stringify({ schema: "team-demo/1", madeAt, kind }));
     }
   } finally {
     console.log = quiet;
@@ -131,6 +164,7 @@ async function main() {
   } else console.log(`Opening the demo already in ${h.dataDir}. Nothing in it was written again.`);
   if (!serve) {
     await h.close();
+    lock.close();
     console.log("Run it again with -- --serve to keep this engine running and open the page.");
     return;
   }
@@ -144,7 +178,10 @@ async function main() {
   for (const signal of ["SIGINT", "SIGTERM", "SIGBREAK"] as const)
     process.once(signal, () => {
       stop();
-      void h.close().finally(() => process.exit(0));
+      void h.close().finally(() => {
+        lock.close();
+        process.exit(0);
+      });
     });
 }
 

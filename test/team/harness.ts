@@ -8,9 +8,7 @@
 //   - the clock is the test's: every Date in this process reads it, and it moves only when the harness moves it.
 // The owner acts only through the workbench's own routes, with the workbench credential, and every such action is
 // counted. Test agents act only through the relay client and the agent API.
-// biome-ignore-start assist/source/organizeImports: the homes must be set before anything of src is loaded.
 import "./homes.ts";
-// biome-ignore-end assist/source/organizeImports: as above
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
