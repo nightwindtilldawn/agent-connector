@@ -167,6 +167,31 @@ test("Pause all can be read, and lifted, with Team off in every project", async 
   }
 });
 
+test("a turn that runs on while its run and everything are paused can still be stopped, where its agent supports it", async () => {
+  const { world, send } = await open("pause-stop");
+  try {
+    const { designation } = await world.claims.designate(world.project, world.keyOf("lead"), ROLE.lead);
+    const run = world.runs.start(world.project, { goal: "Everything.", leader: designation });
+    world.inTurn("auth", true);
+    await world.turn("auth", Date.now(), null);
+    assert.equal((await send("runs", { action: "pause", run: run.id })).status, 200);
+    assert.equal((await send("runs", { action: "pause-all" })).status, 200);
+    assert.deepEqual([world.runs.run(run.id)?.state, world.runs.pausedAll().paused], ["paused", true]);
+    assert.deepEqual(world.stopped, [], "pausing stops no turn");
+    const api = world.http.address() as { port: number };
+    const at = (path: string) => `http://127.0.0.1:${api.port}/api/${path}`;
+    const stop = (p: "auth" | "lead") =>
+      fetch(at(`v1/sessions/${encodeURIComponent(world.keyOf(p))}/stop`), wb({ method: "POST", headers: { origin: `http://127.0.0.1:${api.port}` } }));
+    // The workbench offers it, and asking for it reaches the agent.
+    const listed = (await (await fetch(at("sessions"), wb())).json()) as Json[];
+    assert.equal(listed.find((s) => s.key === world.keyOf("auth"))?.canStop, true);
+    assert.deepEqual([(await stop("auth")).status, world.stopped], [200, ["auth"]]);
+    assert.equal((await stop("lead")).status, 400, "an agent that can't be stopped from here");
+  } finally {
+    await world.stop();
+  }
+});
+
 test("a run carries the last turn of each of its sessions while it is open, and every turn of them that didn't finish, also once it has ended", async () => {
   const { world, runs } = await open("turns");
   try {

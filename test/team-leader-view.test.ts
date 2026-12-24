@@ -1274,6 +1274,24 @@ test("the owner's board shows each loop, and the leader the loops among the run'
   assert.deepEqual(s.claims.board().waitingLoops, []);
 });
 
+test("a loop closed only by a task outside the run isn't shown to the leader, though its sessions hold the run's tasks too", async () => {
+  const s = setup();
+  s.open();
+  s.tasks("a", "b", "x");
+  const leader = await s.designate("lead", TEAM_LEADER);
+  s.run(leader, "a", "b");
+  const a = s.claim("w1", "a");
+  s.claim("w2", "b");
+  const x = s.claim("w2", "x");
+  s.report("w1", { claim: a, progress: "blocked", blocker: "Needs b.", blockedOn: "b" });
+  // The holder of b waits too, but for its other task, which is not the run's.
+  s.report("w2", { claim: x, progress: "blocked", blocker: "Needs a.", blockedOn: "a" });
+  assert.equal(s.claims.board().waitingLoops?.length, 1, "the owner is shown it");
+  const view = s.claims.view(s.caller("lead"));
+  assert.equal(view.waitingLoops, undefined);
+  assert.equal(view.tasks.find((t) => t.id === "a")?.overseen?.blockedOn, "b", "what the leader covers it still sees");
+});
+
 test("a loop of nine sessions inside one run reaches the owner and the leader, and a longer one is listed cut short with its length", async () => {
   const s = setup();
   s.open();

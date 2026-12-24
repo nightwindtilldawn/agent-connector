@@ -101,6 +101,8 @@ export function teamWorld(dir: string, server: { port: number; webDir: string; w
   const takes = new Map<Player, "queued" | "refused" | "uncertain">();
   const inTurn = new Set<Player>();
   const woken: Array<{ to: Player; text: string }> = [];
+  /** The sessions asked to stop their turn. */
+  const stopped: Player[] = [];
   /** An agent whose deliveries billing would refuse now, with why. */
   const refused = new Map<string, string>();
   const integration = (id: string, name: string): AgentIntegration => {
@@ -139,6 +141,17 @@ export function teamWorld(dir: string, server: { port: number; webDir: string; w
         list: () => players.filter((p) => titles[p][0] === id && !closed.has(p)).map(info),
       },
       delivery,
+      // Codex's turns can be stopped from Agent Connector here, and Claude's can't.
+      ...(id === "codex" && {
+        interrupt: {
+          availability: (session: string) => (inTurn.has(mine(session)!) ? { ok: true as const } : { ok: false as const, reason: "It isn't in a turn." }),
+          async request(session: string) {
+            stopped.push(mine(session)!);
+            return { id: `stop-${stopped.length}` };
+          },
+          status: () => ({ state: "stopped" as const }),
+        },
+      }),
     };
   };
   const integrations = new Integrations().register(integration("codex", "Codex")).register(integration("claude", "Claude Code"));
@@ -327,6 +340,7 @@ export function teamWorld(dir: string, server: { port: number; webDir: string; w
     changed,
     wakes,
     woken,
+    stopped,
     /** The engine has done whatever follows by itself from what happened. */
     settled: () => claims.teamSettled(),
     /** Whether the sessions' folders can be looked at now. */

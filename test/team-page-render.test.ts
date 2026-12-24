@@ -12,7 +12,23 @@ import { changeTask, draftOf } from "../web/src/team-plan-edit.ts";
 import { teamSample } from "../web/src/team-sample.ts";
 import { inEarlier, needs } from "../web/src/team-view.ts";
 
-const vite = await createServer({ configFile: "web/vite.config.ts", appType: "custom", server: { middlewareMode: true, ws: false, watch: null } });
+// The page reads its data in the browser, so drawn on a server it would only ever say that it is reading. For the test
+// that draws it whole, it begins with what is given here instead. Its other parts are drawn as they are.
+const begun: { load?: object } = {};
+const EMPTY_AT_FIRST = "useState<TeamLoad>()";
+const vite = await createServer({
+  configFile: "web/vite.config.ts",
+  appType: "custom",
+  server: { middlewareMode: true, ws: false, watch: null },
+  plugins: [
+    {
+      name: "team-page-begun",
+      enforce: "pre",
+      transform: (code, id) => (id.endsWith("/TeamPage.tsx") ? code.replace(EMPTY_AT_FIRST, "useState<TeamLoad>(() => globalThis.teamPageBegun?.load)") : null),
+    },
+  ],
+});
+Object.assign(globalThis, { teamPageBegun: begun });
 after(() => vite.close());
 
 const text = (html: string) => html.replaceAll("<!-- -->", "").replaceAll("&#x27;", "'").replaceAll("&quot;", '"');
@@ -438,4 +454,166 @@ test("Pause all shows on every view while it is on, with the way to lift it, and
   const app = readFileSync(new URL("../web/src/App.tsx", import.meta.url), "utf8");
   assert.equal(app.match(/<PausedNotice\b/g)?.length, 1);
   assert.match(app, /\n {6}<PausedNotice changes=\{changes\}>.*<\/PausedNotice>\n {6}<UpdateNotice \/>\n\n {6}\{inWorkspace \? \(/);
+});
+
+// ---- each thing the page must show, on the page and not only in the data behind it ----
+
+/** What is written in drawn HTML, piece by piece, without the pictures. */
+const written = (html: string) =>
+  text(html)
+    .replace(/<svg.*?<\/svg>/gs, "")
+    .replace(/<[^>]+>/g, "\n")
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .join(" | ");
+/** One of the page's parts, drawn with this data. */
+async function part(name: string, data: TeamPageData, more: object = {}): Promise<string> {
+  const parts = { ...(await vite.ssrLoadModule("/src/TeamPage.tsx")), ...(await vite.ssrLoadModule("/src/TeamPlan.tsx")) };
+  const links = { openTask() {}, inPlan: () => true, seeTask() {}, openSession() {}, openMessaging() {}, filter: null, open: null, edit: null };
+  return renderToStaticMarkup(createElement(parts[name], { ...given(data), ...links, setEdit() {}, savedEdit() {}, section: { current: null }, ...more }));
+}
+
+test("the plan card shows the whole plan before it is approved: where it goes, and each task with its objective, criteria, order, sessions and mark", async () => {
+  const data = teamSample("run");
+  const card = data.card!;
+  const drawn = written(await part("PlanView", data));
+  assert.match(
+    drawn,
+    /^Approve revision 2 of the plan\? \| Waits for you \| Proposed by Claude Code · Lead the login work at [^|]* · Revision 2 · In Login fixes \| /,
+  );
+  // As its author wrote it, and nothing between that the owner wouldn't see.
+  const [first, second] = card.plan.proposal.tasks;
+  const done = (t: typeof first) => t.acceptance.join(" | ");
+  const by = "Worker: | Codex · Auth | · Reviewer: | Claude Code · Docs and reviews";
+  assert.ok(first.acceptance.length > 1 && second.dependencies.length === 1 && second.ownerOnly);
+  assert.ok(
+    drawn.includes(
+      `${first.title} | ${by} | ${first.objective} | ${done(first)} | Would be created as rsample-signup | ` +
+        `${second.title} | Yours to confirm | ${by} | · After: ${first.title} | ${second.objective} | ${done(second)} | Would be created as rsample-signup-migration | `,
+    ),
+    drawn,
+  );
+  // A workstream it would create is named with the purpose it gives, as the leader's words.
+  const create = { name: "Accounts", purpose: "Everything about an account." };
+  const creates = {
+    ...card,
+    workstream: { kind: "create" as const, ...create },
+    plan: { ...card.plan, proposal: { ...card.plan.proposal, workstream: { create } } },
+  };
+  const made = written(await part("PlanView", { ...data, card: creates }));
+  assert.match(made, /Revision 2 · In a new workstream, Accounts \| The leader wrote \| Everything about an account\. \| /);
+  // Three decisions, and nothing that is decided is left out of the revisions under it.
+  assert.match(drawn, /Approve \| Edit \| Decline \| Earlier revisions \| Revision 1 · Approved \| Proposed by Claude Code · Lead the login work · /);
+});
+
+test("the plan card says of each session it names what it would do and review, how well its identity is known, and whether its verdict would count", async () => {
+  const data = teamSample("run");
+  const [first, second] = data.card!.plan.proposal.tasks;
+  const drawn = written(await part("PlanView", data));
+  assert.match(
+    drawn,
+    new RegExp(`Codex · Auth \\| Does: ${first.title}, ${second.title}\\. \\| Listed by its agent · In this project · Identity by session id only, last seen `),
+  );
+  assert.match(
+    drawn,
+    new RegExp(
+      `Claude Code · Docs and reviews \\| Reviews: ${first.title}, ${second.title}\\. \\| Listed by its agent · In this project · Corroborated identity, by the connection it holds now · May review here · Its verdict would count`,
+    ),
+  );
+  const advice = { ...data.card!, sessions: data.card!.sessions.map((s) => ({ ...s, verdictWouldCount: false })) };
+  assert.match(written(await part("PlanView", { ...data, card: advice })), /Its verdict would be advice only/);
+});
+
+test("the conversation says who said each thing, marks where the leader changed, and opens an update's short text to the original", async () => {
+  const drawn = written(await part("Conversation", teamSample("run")));
+  const at = "[^|]*";
+  for (const line of [
+    `You ·${at} \\| Get login stable by Friday, and keep the mobile build moving\\.`,
+    `Leader changed to Claude Code · Lead the login work\\. What came before stays here\\.${at}`,
+    `Leader \\| · \\| Claude Code · Lead the login work \\| ·${at} \\| Login comes first\\.`,
+    // Short, then its report; short, then the whole note word for word, as the session's own words.
+    `Codex · Auth \\| · Proposed its work as done · Login fixes \\| Reset email bug fixed\\. Ready for review\\. \\| View rubric \\| Full report \\| `,
+    `Codex · Mobile \\| · Is blocked · Mobile app \\| The photo upload screen is done except for taking a new picture\\. That needs the camera package, and installing it requires approval\\. \\| View rubric \\| Full note \\| Codex · Mobile wrote \\| The photo upload screen is done except for taking a new picture\\. \\| That needs the camera package, and installing it requires approval\\. \\| I stopped there and made no other changes\\.`,
+  ])
+    assert.match(drawn, new RegExp(line));
+  // A workstream's filter leaves the same conversation, with that workstream's updates and no other's.
+  const mobile = written(await part("Conversation", teamSample("run"), { filter: "ws-mobile" }));
+  assert.match(mobile, /Get login stable by Friday.*Codex · Mobile \| · Is blocked · Mobile app/);
+  assert.doesNotMatch(mobile, /Proposed its work as done · Login fixes|Approved the work · Docs cleanup/);
+});
+
+test("a task's rubric shows, for each criterion, what its worker says of it and what its reviewer found", async () => {
+  const data = teamSample("run");
+  const task = {
+    ...data.tasks[0],
+    criteria: data.tasks[0].criteria.slice(0, 3).map((c, i) => ({ ...c, reviewer: (["approved", "not-met", null] as const)[i] })),
+  };
+  assert.equal(task.criteria.length, 3);
+  const drawn = written(await part("Tasks", { ...data, tasks: [task], earlier: [] }));
+  const [met, unmet, none] = task.criteria.map((c) => c.text);
+  assert.ok(
+    drawn.includes(
+      `Rubric | ${met} | Worker: says met · Reviewer: | approved the work | ${unmet} | Worker: says met · Reviewer: | not met | ${none} | Worker: says met · Reviewer: no verdict yet | `,
+    ),
+    drawn,
+  );
+});
+
+test("the run's status shows the turns used of its limit, its pause and stop, and each turn that didn't finish", async () => {
+  const data = teamSample("run");
+  const drawn = written(await part("RunStatus", data));
+  assert.match(drawn, /^Run status \| Agent turns used \| 14 of 30 \| /);
+  assert.match(drawn, /Set limit \| Pause this run \| Stop run \| /);
+  assert.match(drawn, /Turns that didn't finish \| 1 \| Codex · Mobile \| was interrupted \| Started at /);
+  const paused = written(await part("RunStatus", teamSample("paused")));
+  assert.match(paused, /Resume this run \| Stop run/);
+  assert.doesNotMatch(paused, /Pause this run/);
+});
+
+test("the leader's section says who leads, whether it is ready, and whether it assigns directly or proposes", async () => {
+  const data = teamSample("run");
+  const leader = async (offers: boolean | null) => written(await part("Leader", { ...data, leader: { ...data.leader!, offers } }));
+  assert.match(await leader(true), /^Leader \| Claude Code · Lead the login work \| Ready \| Assigns directly\. \| Change leader \| /);
+  assert.match(await leader(false), /Ready \| Proposes for approval\. \| /);
+  assert.match(written(await part("Leader", teamSample("leader-closed"))), /Claude Code · Lead the login work \| Leader closed \| /);
+  assert.match(written(await part("Leader", teamSample("no-leader"))), /^Leader \| Nobody leads this run \| No leader \| /);
+});
+
+test("the whole page: Pause all, the filter with each workstream's progress and what needs the owner, the leader, the conversation and the run, in each state", async () => {
+  const { TeamPage } = await vite.ssrLoadModule("/src/TeamPage.tsx");
+  assert.equal(readFileSync(new URL("../web/src/TeamPage.tsx", import.meta.url), "utf8").split(EMPTY_AT_FIRST).length, 2, "it begins with the data given here");
+  const page = async (state: Parameters<typeof teamSample>[0]) => {
+    begun.load = { state: "sample", sample: state, data: teamSample(state) };
+    const none = () => {};
+    const props = { project: { id: "p", name: "my-app" }, context: {}, changes: new EventTarget(), hasTask: () => true };
+    return written(renderToStaticMarkup(createElement(TeamPage, { ...props, openTask: none, openSession: none, openMessaging: none })));
+  };
+  try {
+    const run = await page("run");
+    for (const each of [
+      /Running \| Pause all \| /,
+      // A filter over the one conversation: each with its progress and how many items need the owner.
+      /Workstreams \| All workstreams \| 1 of 7 done[^|]* · 7 need you \| Login fixes \| 0 of 3 done[^|]* · 3 need you \| Mobile app \| [^|]*need you \| Docs cleanup \| 1 of 1 done \| Leader \| /,
+      /All workstreams \| Conversation \| Plan \| Tasks and rubrics \| You · /,
+      /Reply in the leader's conversation \| Needs you \(7\) \| /,
+      // Every kind of item that needs the owner has its card.
+      /Needs you \(7\) \| Approve revision 2 of the plan\? \| Plan \| .*A session asks permission \| Permission \| .*Build the photo upload screen \| Blocked \| .*Codex · Mobile wrote \| Taking a new picture needs the camera package.*Retry failed uploads \| Disagreement \| .*A wake-up may not have arrived \| Uncertain \| .*Run status/,
+      /Run status \| Agent turns used \| /,
+    ])
+      assert.match(run, each);
+    // The states the plan names, each said at the top or in its place.
+    const states = {
+      "no-leader": /Leader \| Nobody leads this run \| No leader \| /,
+      "leader-closed": /Leader closed \| /,
+      "subscription-only": /Billing holds some agents \| .*Subscription Only/,
+      paused: /Run paused \| Pause all \| .*This run is paused \| /,
+      "paused-all": /Everything paused \| Resume all \| .*Everything is paused \| /,
+      limit: /Turn limit reached \| .*The turn limit is reached \| /,
+      nothing: /Nothing to do \| .*Nothing to do right now \| .*Needs you \| Nothing needs you\./,
+    } as const;
+    for (const [state, says] of Object.entries(states)) assert.match(await page(state as keyof typeof states), says, state);
+  } finally {
+    delete begun.load;
+  }
 });
