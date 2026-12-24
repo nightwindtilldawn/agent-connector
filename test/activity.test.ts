@@ -4,6 +4,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { QuotaReading, Session } from "../web/src/api.ts";
 import { activityHeight, limitItems, quotaName, workingRows } from "../web/src/activity.ts";
+import { ringReadings } from "../web/src/ring.ts";
 import { fitRows, stripView } from "../web/src/waiting.ts";
 
 const session = (key: string, state: Session["state"], updatedAt: number | null, extra: Partial<Session> = {}) =>
@@ -52,6 +53,27 @@ test("limits: each agent's fullest window, in the top bar's order; balances and 
 test("a quota has its agent's name, except where it covers more or less than one program", () => {
   const names = ["claude", "codex", "deepseek", "grok", "grok-bot", "antigravity", "grok-acp", "zeta"].map(quotaName);
   assert.deepEqual(names, ["Claude Code", "Codex", "DeepSeek Harness", "SuperGrok", "SuperGrok · Bot", "Antigravity", "Grok Build", "zeta"]);
+});
+
+test("the strip lists limits in the order of the top bar's rings, whatever order they arrive in", () => {
+  const agents = ["zeta", "antigravity", "antigravity-acp", "deepseek", "grok-bot", "claude", "grok-acp", "grok", "codex"];
+  const quotas = agents.map((agent) => ({
+    agent,
+    windows: [{ id: "w", name: "Week", short: "Week", usedPercent: 5, resetAt: null, windowSeconds: null }],
+    observedAt: 1,
+    source: "",
+  }));
+  const order = ["claude", "codex", "grok", "grok-bot", "deepseek", "antigravity", "antigravity-acp", "grok-acp", "zeta"];
+  for (const given of [quotas, [...quotas].reverse()]) {
+    assert.deepEqual(
+      limitItems(given).map((l) => l.agent),
+      order,
+    );
+    assert.deepEqual(
+      ringReadings(given).map((q) => q.agent),
+      order,
+    );
+  }
 });
 
 test("the strip's presentation with working sessions", () => {

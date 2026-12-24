@@ -1,15 +1,10 @@
 // Plan limits: how much of each agent's usage windows is spent and when they
 // reset, in a panel.
 import { useState } from "react";
-import { quotaName, resetsIn } from "./activity.ts";
+import { limitLevel, quotaName, resetsIn } from "./activity.ts";
 import { AgentLogo } from "./AgentLogo.tsx";
 import { AGENTS, api, timeAgo, type QuotaReading, type QuotaWindow } from "./api.ts";
 import { formatMoney, shownBalances } from "./money.ts";
-
-const level = (p: number) => (p >= 90 ? "high" : p >= 70 ? "mid" : "low");
-
-// resetsIn lives in activity.ts (plain, tested with Node); kept importable from here.
-export { resetsIn };
 
 function Bar({ w, inspector }: { w: QuotaWindow; inspector: boolean }) {
   const used = Math.round(w.usedPercent);
@@ -23,7 +18,7 @@ function Bar({ w, inspector }: { w: QuotaWindow; inspector: boolean }) {
         </strong>
       </div>
       <div className="meter" role="meter" aria-valuenow={w.usedPercent} aria-valuemin={0} aria-valuemax={100} aria-label={w.name}>
-        <span className={contribution ? "low" : level(w.usedPercent)} style={{ width: `${w.usedPercent}%` }} />
+        <span className={contribution ? "low" : limitLevel(w.usedPercent)} style={{ width: `${w.usedPercent}%` }} />
       </div>
       {inspector && !contribution && <span className="limit-reset">{100 - used}% remaining</span>}
       {w.resetAt != null && (

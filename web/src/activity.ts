@@ -69,8 +69,10 @@ export interface LimitItem {
   resetAt: number | null;
 }
 
-const ORDER = ["claude", "codex", "grok", "grok-bot", "deepseek"];
+/** The order plan limits take, in the strip and in the top bar's rings; an agent not listed goes after, by name. */
+const ORDER = ["claude", "codex", "grok", "grok-bot", "deepseek", "antigravity"];
 const rank = (agent: string) => (ORDER.includes(agent) ? ORDER.indexOf(agent) : ORDER.length);
+export const byAgentOrder = (a: { agent: string }, b: { agent: string }) => rank(a.agent) - rank(b.agent) || a.agent.localeCompare(b.agent);
 
 export function limitItems(quotas: QuotaReading[]): LimitItem[] {
   const out: LimitItem[] = [];
@@ -80,7 +82,7 @@ export function limitItems(quotas: QuotaReading[]): LimitItem[] {
     const percent = Math.round(Math.min(100, Math.max(0, w.usedPercent)));
     out.push({ agent: q.agent, short: w.short, name: w.name, percent, level: limitLevel(percent), resetAt: w.resetAt });
   }
-  return out.sort((a, b) => rank(a.agent) - rank(b.agent) || (a.agent < b.agent ? -1 : 1));
+  return out.sort(byAgentOrder);
 }
 
 /** The strip's extra height for these sections (working, finished, limits), so the waiting list knows how much room it has left. */
