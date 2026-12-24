@@ -40,7 +40,7 @@ import {
 } from "./integration.ts";
 import { keyMatches } from "./agent-key.ts";
 import type { Messenger } from "./messenger.ts";
-import { meetsTrust, sessionKey, type AgentSessionPrincipal } from "./principal.ts";
+import { meetsTrust, SESSION_KEY, sessionKey, type AgentSessionPrincipal } from "./principal.ts";
 import { catalogDigest, parseReport, READINESS, type Readiness } from "./readiness.ts";
 
 export interface AgentApiDeps {
@@ -600,7 +600,7 @@ export async function handleAgentApi(req: IncomingMessage, res: ServerResponse, 
 
   if (method === "POST" && path === "/api/v1/dev/messages") {
     const body = await deps.readBody(req);
-    const m = typeof body?.to === "string" ? /^([\w-]{1,40}):([\w-]{1,128})$/.exec(body.to) : null;
+    const m = typeof body?.to === "string" ? SESSION_KEY.exec(body.to) : null;
     if (!m) {
       json(res, 400, { error: 'Name the recipient as "<agent>:<session id>".' });
       return true;

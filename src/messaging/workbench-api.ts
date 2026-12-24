@@ -21,6 +21,7 @@ import type { Projects } from "./projects.ts";
 import type { WorkbenchMessage } from "./workbench-types.ts";
 import type { Messenger } from "./messenger.ts";
 import { POLICY_BOUNDS, type PolicyStore } from "./policy.ts";
+import { SESSION_KEY } from "./principal.ts";
 
 export interface MessagingWorkbenchDeps {
   messenger?: Messenger;
@@ -39,7 +40,7 @@ export interface MessagingWorkbenchDeps {
 
 function subjectOf(body: any): AccessSubject | null {
   if (typeof body?.session === "string") {
-    const m = /^([\w-]{1,40}):([\w-]{1,128})$/.exec(body.session);
+    const m = SESSION_KEY.exec(body.session);
     return m ? { kind: "session", agent: m[1], sessionId: m[2] } : null;
   }
   if (typeof body?.integration === "string" && /^[\w-]{1,40}$/.test(body.integration)) return { kind: "integration", integration: body.integration };
