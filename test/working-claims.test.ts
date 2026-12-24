@@ -76,7 +76,10 @@ function setup() {
       now += ms;
     },
     now: () => now,
-    done: () => (db.close(), rmSync(dir, { recursive: true, force: true })),
+    done: () => {
+      db.close();
+      rmSync(dir, { recursive: true, force: true });
+    },
   };
 }
 

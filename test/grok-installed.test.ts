@@ -263,7 +263,7 @@ test("native admission refuses config overrides in the dedicated home and worksp
   assert.equal(plainGrokProfile(home, workspace), false);
 });
 
-test("the installed trial opens a session only when the client's sign-in answer fits the login on disk", async (t) => {
+test("the installed trial opens a session only when the client's sign-in answer fits the login on disk", async () => {
   const personal = { auth_mode: "Oidc", team_id: null, is_team_principal: false, is_organization_principal: false, gate: null };
   const cursor = "auth0|user_SYNTHETIC";
   const logins = {

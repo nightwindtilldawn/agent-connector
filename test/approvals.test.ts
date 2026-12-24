@@ -178,11 +178,11 @@ test("Codex: hook → card → decision, and a turn reviewed by someone else is 
 
 /** A Harness host: one session, and an approval card the user answers (or not) after `harnessMs`. */
 function fakeHarness(harness: { answer?: unknown; ms?: number }) {
-  const handlers = new Map<string, Function>();
+  const handlers = new Map<string, (...args: any[]) => any>();
   const ctx = {
     agents: { list: () => [{ id: "session-1" }] },
     get: () => undefined,
-    on: (name: string, fn: Function) => handlers.set(name, fn),
+    on: (name: string, fn: (...args: any[]) => any) => handlers.set(name, fn),
   };
   let harnessCardClosed = false;
   /** The Harness's own card: answers after `ms` unless its signal aborts first. */

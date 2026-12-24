@@ -1011,7 +1011,14 @@ test("tool authorization is default-deny: discovery is advisory, invocation auth
   const dataDir = join(root, "tool-auth-data");
   mkdirSync(dataDir, { recursive: true });
   const ran: string[] = [];
-  const stub = (name: string) => ({ ...whoamiTool, name, run: async () => (ran.push(name), "ok") });
+  const stub = (name: string) => ({
+    ...whoamiTool,
+    name,
+    run: async () => {
+      ran.push(name);
+      return "ok";
+    },
+  });
   const tools = new AgentTools().register(whoamiTool).register(stub("list_sessions")).register(stub("send_message"));
   // One fixture per case: the integration's id, what it declares, and the agent its principals name.
   const make = (id: string, declared: readonly string[] | undefined, agent = id): AgentIntegration => ({

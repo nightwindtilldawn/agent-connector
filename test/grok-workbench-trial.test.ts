@@ -26,7 +26,7 @@ import { grokIntegration } from "../src/messaging/integrations/grok.ts";
 import { Messenger } from "../src/messaging/messenger.ts";
 import { Projects } from "../src/messaging/projects.ts";
 import { prepareRelease, recordRelease } from "../src/native-qualification.ts";
-import { nativeReleases, selectionId } from "../src/native-releases.ts";
+import { selectionId } from "../src/native-releases.ts";
 import { Registry } from "../src/registry/registry.ts";
 import { Requests } from "../src/requests.ts";
 import { startServer } from "../src/server.ts";

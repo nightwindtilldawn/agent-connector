@@ -15,7 +15,11 @@ import { freePort, WORKBENCH_INSTANCE, WORKBENCH_KEY, wb } from "./workbench-cli
 function store() {
   const dir = mkdtempSync(join(tmpdir(), "ac-ws-"));
   const db = openDb(join(dir, "ledger.db"));
-  return { db, ws: new WorkingState(db), done: () => (db.close(), rmSync(dir, { recursive: true, force: true })) };
+  const done = () => {
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  };
+  return { db, ws: new WorkingState(db), done };
 }
 
 const task = (id: string, extra: Partial<TaskInput> = {}) => ({ id, title: `Task ${id}`, objective: `Do ${id}.`, acceptance: [`${id} works`], ...extra });

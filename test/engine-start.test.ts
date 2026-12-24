@@ -85,7 +85,12 @@ function engine(dataDir: string, port: number, script = join("src", "main.ts"), 
   let output = "";
   child.stdout!.on("data", (c) => (output += c));
   child.stderr!.on("data", (c) => (output += c));
-  const exited = new Promise<number | null>((r) => child.on("exit", (code) => (children.delete(child), r(code))));
+  const exited = new Promise<number | null>((r) =>
+    child.on("exit", (code) => {
+      children.delete(child);
+      r(code);
+    }),
+  );
   return { child, exited, output: () => output };
 }
 
