@@ -314,6 +314,8 @@ In **Settings → Knowledge**, enroll a registered project and save an owner sub
 
 ## Layout
 
+Small shared helpers in `src/` have no row.
+
 | Path | What it does |
 | --- | --- |
 | `src/main.ts`, `src/config.ts` | Starts the engine; where things live, each path with the environment variable that overrides it |
@@ -340,7 +342,7 @@ In **Settings → Knowledge**, enroll a registered project and save an owner sub
 | `src/live.ts` | Running / waiting / idle state (Claude Code's session registry) |
 | `src/turn-changes.ts`, `src/workspace-snapshots.ts` | What each turn changed, measured from workspace snapshots |
 | `src/open-app.ts` | Opening a session in the agent's own app |
-| `src/queries.ts`, `src/stats.ts`, `src/server.ts`, `src/api-types.ts` | What the page asks of the ledger, statistics, the local server (127.0.0.1 only) and the shapes it sends |
+| `src/queries.ts`, `src/stats*.ts`, `src/server.ts`, `src/api-types.ts` | What the page asks of the ledger, statistics, the local server (127.0.0.1 only) and the shapes it sends |
 | `src/workbench-auth.ts`, `src/server-file.ts` | Who may call which part of the API; `server.json`, how hooks and plugins find the engine |
 | `src/log-once.ts`, `src/log-file.ts` | Logging a repeating failure once; copying the engine's output to `engine.log` |
 | `app/` | The Electron app: window, tray, the waiting strip, the global shortcut (`shortcut.mjs`), the window's title bar (`titlebar.mjs`), and finding, starting and stopping the engine (`engine.mjs`) |
