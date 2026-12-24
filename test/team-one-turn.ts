@@ -91,6 +91,9 @@ const uncertain: Does = (s) => {
 };
 const dismiss = (s: Setup) => s.teamWakes.dismiss(s.teamWakes.list().find((w) => w.recipient === WORKER)!.id);
 
+/** When a turn of its own began and ended that its log tells of later. */
+const own = { began: 0, ended: 0 };
+
 export const PATHS: Path[] = [
   { what: "it reads its tasks before the engine has read that its turn began", held: [sent, takes, reads, starts()], over: ends() },
   { what: "the engine reads that its turn began first", held: [sent, takes, starts("sent"), reads], over: ends() },
@@ -238,6 +241,40 @@ export const PATHS: Path[] = [
       over: ends(),
     }),
   ),
+  {
+    what: "a turn of its own had just begun, and its log tells of that only after its client began the wake-up's",
+    given: (s) => {
+      s.during.handoff = (to) => {
+        if (to !== WORKER) return;
+        s.busy(WORKER);
+        s.during.handoff = undefined;
+        own.began = Date.now() - 5;
+      };
+    },
+    held: [
+      sent,
+      [
+        "that turn ends",
+        "sent",
+        (s) => {
+          s.leaves(WORKER);
+          own.ended = Date.now();
+        },
+      ],
+      ["its client begins the wake-up's turn", "sent", takes[2]],
+      [
+        "its log tells of the turn before",
+        "sent",
+        (s) => {
+          s.marks(WORKER, "start", own.began);
+          s.marks(WORKER, "end", own.ended);
+        },
+      ],
+      reads,
+      starts(),
+    ],
+    over: ends(),
+  },
   // What starts its turn isn't a wake-up: the owner's message, or another session's.
   ...(["owner", LEAD] as const).map(
     (from): Path => ({
@@ -304,6 +341,11 @@ export async function follow(path: Path, rule: keyof typeof RULES, between?: Bet
     await s.workClaims.teamSettled();
     await s.read(LEAD);
     const went = (to: string) => s.dispatched.slice(from).filter((d) => d.to === to).length;
+    // Its own last read is from before the clock was set back. Where its client says nothing, it may still be in that turn.
+    if (back && !path.unwoken) {
+      for (let n = 0; n < 10 && !went(WORKER); n++) await again(s, 1, n ? 5 * MINUTE : 1);
+      assert.deepEqual([went(WORKER), rule === "the session itself" ? 0 : went(WORKER2)], [1, 0], `${path.what}: its wake-up goes first`);
+    }
     let asked = 0;
     /** After the engine's next pass: whether what waits for the first session still does. */
     const holds = async () => {

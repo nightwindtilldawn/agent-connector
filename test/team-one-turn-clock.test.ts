@@ -75,3 +75,61 @@ test("a folder is held for half an hour at most by a clock nobody sets, however 
     await s.close();
   }
 });
+
+test("a read of the tasks holds the folder though an earlier one, from before the clock was set back, looks newer", async () => {
+  const s = await engine();
+  try {
+    const run = s.start();
+    await s.propose(run, [task("one"), task("two", { agent: WORKER2, reviewer: REVIEWER2 })]);
+    await s.quiet();
+    s.decide(run, "approve");
+    await s.workClaims.teamSettled();
+    await s.timers();
+    // Its wake-up is answered and its turn over, while the run is paused.
+    s.teamRuns.pause(run);
+    await s.turn(WORKER, s.read);
+    await s.timers();
+    s.setsBack(10 * 60_000);
+    await s.timers();
+    // Then the owner writes to it.
+    await s.say("owner", WORKER);
+    s.takes(WORKER);
+    await s.read(WORKER);
+    s.teamRuns.resume(run);
+    s.pass(1000);
+    await s.timers();
+    const [wake] = s.teamWakes.list().filter((w) => w.recipient === WORKER2 && w.state !== "cancelled");
+    assert.deepEqual([wake?.state, wake?.hold, wake?.heldBy], ["waiting", "folder-busy", WORKER]);
+  } finally {
+    await s.close();
+  }
+});
+
+test("an engine that restarts long after the clock was set back still knows which times say nothing", async () => {
+  const s = await engine();
+  try {
+    const run = s.start();
+    await s.propose(run, [task("one"), task("two", { agent: WORKER2, reviewer: REVIEWER2 })]);
+    await s.quiet();
+    await s.turn(WORKER, s.read);
+    await s.timers();
+    s.setsBack(10 * 60_000);
+    await s.timers();
+    // The owner writes to it. Neither its client nor its log tells of the turn. By its time, the read is from before the
+    // recorded turn ended.
+    s.says.set(WORKER, "unknown");
+    await s.say("owner", WORKER);
+    s.takes(WORKER);
+    await s.read(WORKER);
+    // The clock is past all that was noted before it was set back.
+    s.pass(12 * 60_000);
+    await s.restart();
+    s.decide(run, "approve");
+    await s.workClaims.teamSettled();
+    await s.timers();
+    const [wake] = s.teamWakes.list().filter((w) => w.recipient === WORKER2);
+    assert.deepEqual([wake?.state, wake?.hold, wake?.heldBy], ["waiting", "folder-busy", WORKER]);
+  } finally {
+    await s.close();
+  }
+});
