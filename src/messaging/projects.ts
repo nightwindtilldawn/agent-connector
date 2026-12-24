@@ -46,6 +46,17 @@ export interface Placement {
   project: ProjectRef | null;
 }
 
+/** A folder's place in its project, for a decision about what changed in it (Projects.onlyPlace). */
+export interface FolderPlace {
+  /** The folder's canonical path. */
+  folder: string;
+  project: string | null;
+  /** Where the project's part of the checkout the folder is in begins: the checkout's root, or the registered folder it is in when that is deeper. Null with no project. */
+  root: string | null;
+  /** The root of the repository's checkout the folder is in, also when that is above a registered folder. Null in none. */
+  repository: string | null;
+}
+
 export interface FsDeps {
   directoryId?: (path: string) => string | null;
   realpath?: (p: string) => string;
@@ -280,7 +291,19 @@ export class Projects {
    * project Agent Connector has no record of, nothing can be asked.
    */
   onlyProject(folder: string | null): string | null | undefined {
-    if (!folder) return null;
+    return folder ? this.onlyFound(folder)?.project : null;
+  }
+
+  /** `onlyProject`, with where in its project's checkout the folder is, from the same reading. Undefined when that can't be told. */
+  onlyPlace(folder: string): FolderPlace | undefined {
+    const found = this.onlyFound(folder);
+    const at = found && this.canonical(folder);
+    if (!found || !at) return undefined;
+    // What is above a registered folder says nothing of its project, but a path is judged from the repository's root.
+    return { folder: at, project: found.project, root: found.root, repository: gitBoundary(at, this.deps)?.worktree ?? null };
+  }
+
+  private onlyFound(folder: string): { project: string | null; root: string | null } | undefined {
     let found: Found & { project: string | null };
     try {
       found = this.findNow(folder);
@@ -290,11 +313,11 @@ export class Projects {
     const { project, root, names, untied } = found;
     // Found at the folder itself, by a registration or by a .git that is whole and tied to it: nothing was passed over
     // (passedOver, git-project.ts). That is most sessions, and a project's list of worktrees can be long.
-    if (root !== null && root === this.canonical(folder) && !names && !untied) return project;
+    if (root !== null && root === this.canonical(folder) && !names && !untied) return found;
     const known = this.db.prepare("SELECT root AS id FROM agent_project_folders UNION SELECT project FROM work_project_settings").all() as Array<{
       id: string;
     }>;
-    return known.some(({ id }) => id !== project && this.mayBeIn(folder, id)) ? undefined : project;
+    return known.some(({ id }) => id !== project && this.mayBeIn(folder, id)) ? undefined : found;
   }
 
   /** Common metadata for an ordinary repository or a submodule with a gitdir file. */

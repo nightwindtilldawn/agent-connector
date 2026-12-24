@@ -3,6 +3,7 @@
 // changed, or any file deleted, while a task was offered or held, in a folder of its sessions, that task is never
 // completed without the owner, whoever did it.
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   appendFileSync,
@@ -44,10 +45,18 @@ const folder = (t: TestContext, name: string) => {
   return root;
 };
 
+const git = (cwd: string, ...args: string[]) =>
+  execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "core.autocrlf=false", "-c", "commit.gpgsign=false", ...args], {
+    cwd,
+    windowsHide: true,
+  });
+
 /**
  * The composed engine over one project with one planned task for the worker, and with `second` another for the other
  * session: beside the first, or after it. `stop` and `start` are an engine restart. `moment` is called wherever the
- * engine waits for the logs or for how a session is listed.
+ * engine waits for the logs or for how a session is listed. `at` is the project's folder, `repository` a folder with a
+ * git repository made in it, and `where` the folders sessions work in from the start, by their path in the project's.
+ * `tree`: the repository has a linked worktree beside the project's folder.
  */
 async function setup(
   root: string,
@@ -56,9 +65,22 @@ async function setup(
     second = false,
     files = {},
     moment = () => {},
-  }: { team?: boolean; second?: boolean | "after"; files?: Record<string, string>; moment?: () => void } = {},
+    at = "project",
+    repository,
+    where = {},
+    tree = false,
+  }: {
+    team?: boolean;
+    second?: boolean | "after";
+    files?: Record<string, string>;
+    moment?: () => void;
+    at?: string;
+    repository?: string;
+    where?: Record<string, string>;
+    tree?: boolean;
+  } = {},
 ) {
-  const [dataDir, project, logs] = ["data", "project", "logs"].map((name) => join(root, name));
+  const [dataDir, project, logs] = ["data", at, "logs"].map((name) => join(root, name));
   for (const dir of [dataDir, project, logs]) mkdirSync(dir, { recursive: true });
   writeFileSync(join(project, ".gitignore"), "ignored/\n");
   writeFileSync(join(project, ".env.local"), "A=1\n");
@@ -67,6 +89,8 @@ async function setup(
     mkdirSync(join(project, path, ".."), { recursive: true });
     writeFileSync(join(project, path), text);
   }
+  if (repository !== undefined) git(join(root, repository), "init", "-q");
+  if (tree) for (const args of ["add -A", "commit -qm one", "worktree add -q ../tree"]) git(project, ...args.split(" "));
   const agent: Agent = {
     id: "test",
     name: "Test",
@@ -98,7 +122,7 @@ async function setup(
   const s = {
     handed,
     /** Where a session works, when it isn't the project's own folder. */
-    where: new Map<string, string>(),
+    where: new Map(Object.entries(where).map(([session, path]) => [session, join(project, path)])),
     dataDir,
     project,
     parts: undefined as unknown as EngineParts,
@@ -176,7 +200,8 @@ async function setup(
     /** A line in a session's own log. The engine reads it only when something has it read. */
     log(session: string, phase?: "start" | "end", more: { at?: number; used?: true; cwd?: string } = {}) {
       const id = session.slice("test:".length);
-      appendFileSync(join(logs, `${id}.jsonl`), `${JSON.stringify({ session: id, at: Date.now(), phase, ...more })}\n`);
+      const cwd = s.where.get(session);
+      appendFileSync(join(logs, `${id}.jsonl`), `${JSON.stringify({ session: id, at: Date.now(), phase, cwd, ...more })}\n`);
     },
     write(path: string, text: string) {
       mkdirSync(join(project, path, ".."), { recursive: true });
@@ -185,7 +210,7 @@ async function setup(
     delete: (path: string) => rmSync(join(project, path)),
     /** As a delivery does right before its message is handed over. */
     async baseline(session = WORKER) {
-      const taken = await s.parts.teamBaselines.baselineFor(session, project);
+      const taken = await s.parts.teamBaselines.baselineFor(session, s.where.get(session) ?? project);
       await wait(3);
       return taken;
     },
@@ -386,7 +411,7 @@ test("a turn with no look at its folder from before it needs the owner; the look
   s.write("work.txt", "one\n");
   s.log(WORKER, "end");
   await s.poll();
-  assert.deepEqual(s.checks(), []);
+  assert.deepEqual(s.checks(), [{ state: "none", files: null }]);
   await wait(3);
   s.log(WORKER, "start");
   await s.poll();
@@ -394,7 +419,10 @@ test("a turn with no look at its folder from before it needs the owner; the look
   s.log(WORKER, "end");
   assert.equal(await s.finish(claim), "open");
   assert.deepEqual(found(s), [["unassessed", "no-baseline"]], "the first turn alone");
-  assert.deepEqual(s.checks(), [{ state: "complete", files: "[]" }]);
+  assert.deepEqual(s.checks(), [
+    { state: "none", files: null },
+    { state: "complete", files: "[]" },
+  ]);
   await s.stop();
 });
 
@@ -959,10 +987,11 @@ test("with Team off in its project a message waits for nothing: no look, no prom
 test("a moment when the folder's project can't be read is not Team turned off: a turn keeps its baseline, and the completion waits", async (t) => {
   const s = await setup(folder(t, "ac-team-unplaced-"));
   const { projects } = s.parts;
-  const placed = projects.onlyProject.bind(projects);
+  const [placed, place] = [projects.onlyProject.bind(projects), projects.onlyPlace.bind(projects)];
   /** What a locked .git file answers. */
   const unreadable = (on: boolean) => {
     projects.onlyProject = on ? () => undefined : placed;
+    projects.onlyPlace = on ? () => undefined : place;
   };
   const claim = await s.claim();
   await s.baseline();
@@ -1100,6 +1129,73 @@ test("a session that goes into a folder of its project is still seen through the
   }
 });
 
+test("a session that works in a folder of its project: each path is judged from the repository's root, or without one from the project's folder, and what changes elsewhere in the checkout counts", async (t) => {
+  type Change = (s: Awaited<ReturnType<typeof setup>>) => void;
+  const cases: Array<[where: string, change: Change, needs: string[]]> = [
+    ["billing", (s) => s.write("billing/ledger.ts", "two\n"), ["M billing/ledger.ts billing"]],
+    ["billing/src", (s) => s.write("billing/src/rates.ts", "one\n"), ["A billing/src/rates.ts billing"]],
+    ["web", (s) => s.write("billing/ledger.ts", "two\n"), ["M billing/ledger.ts billing"]],
+    ["web", (s) => s.delete("old-1.txt"), ["D old-1.txt deleted"]],
+    ["web", (s) => s.write(".env.local", "B=2\n"), ["M .env.local authorization"]],
+    ["web", (s) => (s.write("web/page.ts", "two\n"), s.write("work.txt", "done\n")), []],
+  ];
+  const files = { "billing/ledger.ts": "one\n", "billing/src/a.ts": "a\n", "web/page.ts": "one\n" };
+  const places = [
+    { files, repository: "project" },
+    { files },
+    // The project is a registered folder inside the repository: its paths are still judged from the repository's root.
+    { files: { "ledger.ts": "one\n", "web/page.ts": "one\n" }, at: "repo/billing", repository: "repo" },
+  ];
+  for (const [i, place] of places.entries()) {
+    // The first of them is looked at with git itself.
+    if (i === 1) quickStore(t, () => {});
+    for (const [where, change, needs] of place.at ? cases.slice(-1) : cases) {
+      const s = await setup(folder(t, "ac-team-inner-"), { ...place, where: { [WORKER]: where } });
+      const claim = await s.claim();
+      await s.baseline();
+      s.log(WORKER, "start");
+      await s.poll();
+      change(s);
+      s.log(WORKER, "end");
+      await s.poll();
+      const named = place.at ? ["M billing/web/page.ts billing", "A billing/work.txt billing"] : needs;
+      const said = `${place.at ?? "project"}, ${place.repository ? "a repository" : "no repository"}, ${where}: ${JSON.stringify(found(s))}`;
+      assert.equal(await s.finish(claim), named.length ? "open" : "done", said);
+      assert.deepEqual(
+        s.view().found.map((f) => [f.reason, f.why, f.session, f.around ?? false, f.files.map((x) => `${x.status} ${x.path} ${x.concern}`).sort()]),
+        named.length ? [["sensitive-change", "files", WORKER, false, [...named].sort()]] : [],
+        said,
+      );
+      await s.stop();
+    }
+  }
+});
+
+test("a sensitive change while two sessions work in different folders of one checkout is named as nobody's", async (t) => {
+  quickStore(t, () => {});
+  const files = { "billing/ledger.ts": "one\n", "web/page.ts": "one\n" };
+  for (const beside of [true, false]) {
+    const s = await setup(folder(t, "ac-team-beside-"), { files, repository: "project", where: { [WORKER]: "web", [OTHER]: "billing" } });
+    const claim = await s.claim();
+    await s.baseline();
+    s.log(WORKER, "start");
+    if (beside) s.log(OTHER, "start");
+    await s.poll();
+    s.write("billing/ledger.ts", "two\n");
+    s.write("web/page.ts", "two\n");
+    if (beside) s.log(OTHER, "end");
+    s.log(WORKER, "end");
+    await s.poll();
+    assert.equal(await s.finish(claim), "open");
+    assert.deepEqual(
+      s.view().found.map((f) => [f.reason, f.session, f.files.map((x) => x.path)]),
+      [["sensitive-change", beside ? null : WORKER, ["billing/ledger.ts"]]],
+      `beside another: ${beside}`,
+    );
+    await s.stop();
+  }
+});
+
 test("a message waits for the look only so long, and one finished later never passes for a look from before the turn", async (t) => {
   const project = folder(t, "ac-team-slow-");
   let finish!: () => void;
@@ -1109,7 +1205,7 @@ test("a message waits for the look only so long, and one finished later never pa
   t.after(() => db.close());
   const looks = new TeamBaselines(db, {
     snapshots: { snapshot: async () => (await slow, "tree"), keep: (_: string, trees: string[]) => void kept.push(trees), settled: async () => {} } as never,
-    projectNow: () => "project",
+    placeNow: (at) => ({ project: "project", folder: at, root: at, repository: null }),
     teamOn: () => true,
     waitMs: 20,
   });
@@ -1134,6 +1230,8 @@ function seeded(seed: number) {
 
 /** Each is a real engine, folder and git store, so only a few run here. 200 were run when this was last changed. */
 const SEEDS = 12;
+/** Where each of the two sessions works: the project's own folder, folders in it, a linked worktree beside it and a folder in that. */
+const PLACES = ["project", "project/web", "project/billing", "tree", "tree/web"];
 const ANY = ["baseline", "baseline", "start", "start", "claim", "claim", "poll", "poll", "change", "delete", "left out", "end", "untimed", "clock", "stop"];
 const HANDS = ["refuse", "give back", "hand over", "hand over"];
 
@@ -1142,11 +1240,18 @@ test("whatever the order of offers, refusals, hand-overs, looks, marks, reads, c
   const real = Date.now;
   t.mock.method(Date, "now", () => real() + shift);
   const ends = { done: 0, unassessed: 0, files: 0 };
-  const seen = { offered: 0, held: 0, handed: 0, others: 0, nobodys: 0, untimed: 0 };
+  const seen = { offered: 0, held: 0, handed: 0, others: 0, nobodys: 0, untimed: 0, inside: 0, outside: 0, tree: 0 };
   for (let seed = 1; seed <= SEEDS; seed++) {
     const { next, pick } = seeded(seed);
     shift = 0;
-    const s = await setup(folder(t, "ac-team-orders-"));
+    const root = folder(t, "ac-team-orders-");
+    const at = new Map([WORKER, OTHER].map((session) => [session, pick(PLACES)]));
+    const s = await setup(root, {
+      files: { "web/page.ts": "one\n", "web/old.txt": "old\n", "billing/ledger.ts": "one\n" },
+      repository: "project",
+      tree: true,
+      where: Object.fromEntries([...at].map(([session, place]) => [session, join("..", place)])),
+    });
     // A third of them have no clock step, no stop and nothing sensitive: they show that the rule does complete.
     const calm = seed % 3 === 0;
     const did: string[] = [];
@@ -1162,6 +1267,17 @@ test("whatever the order of offers, refusals, hand-overs, looks, marks, reads, c
       return v;
     };
     look();
+    /** The checkout of whoever has to do with the task: what changes in the other one is about somebody else. */
+    const checkout = () => (at.get(whose.by) ?? "project").split("/")[0];
+    const changes = (path: string, how: "delete" | "write") => {
+      const file = join("..", checkout(), path);
+      if (how === "write") s.write(file, `${did.length}\n`);
+      else if (existsSync(join(s.project, file))) s.delete(file);
+      else return false;
+      if (whose.by && how === "delete") seen[`${checkout()}/${path}`.startsWith(`${at.get(whose.by)}/`) ? "inside" : "outside"]++;
+      if (whose.by && checkout() === "tree") seen.tree++;
+      return true;
+    };
     /** The owner names a session for the task, and it is offered to it. */
     const name = async (session: string) => {
       await s.parts.workClaims.readWaiting([session]);
@@ -1194,10 +1310,11 @@ test("whatever the order of offers, refusals, hand-overs, looks, marks, reads, c
         if (claim?.state === "active") s.parts.workClaims.revokeClaim(claim.id);
         await name(to);
         seen.handed++;
-      } else if (act === "change") s.write("work.txt", `${did.length}\n`);
+      } else if (act === "change") changes(pick(["work.txt", "web/page.ts"]), "write");
       else if (act === "delete" || act === "left out") {
-        if (act === "delete") s.delete(`old-${old++}.txt`);
-        else s.write(pick([".env.local", "ignored/credentials.json", "keys/server.key"]), `${did.length}\n`);
+        const inWeb = next() < 0.2 && changes("web/old.txt", "delete");
+        if (act === "delete") inWeb || changes(`old-${old++}.txt`, "delete");
+        else changes(pick([".env.local", "ignored/credentials.json", "keys/server.key", "billing/ledger.ts"]), "write");
         if (whose.by) {
           sensitive = true;
           seen[inTurn.has(whose.by) ? (whose.held ? "held" : "offered") : inTurn.size ? "others" : "nobodys"]++;
@@ -1245,14 +1362,14 @@ test("whatever the order of offers, refusals, hand-overs, looks, marks, reads, c
       if (look().claim?.state !== "active") for (const act of ["hand over", "claim"]) await step(act);
     }
     const status = await s.finish(s.view().claim!.id);
-    const at = `seed ${seed}: ${did.join(", ")}: ${JSON.stringify(found(s))}`;
-    if (sensitive) assert.equal(status, "open", at);
-    if (calm) assert.equal(status, "done", at);
+    const said = `seed ${seed}, in ${[...at.values()].join(" and ")}: ${did.join(", ")}: ${JSON.stringify(found(s))}`;
+    if (sensitive) assert.equal(status, "open", said);
+    if (calm) assert.equal(status, "done", said);
     if (status === "done") ends.done++;
     else {
       // It is the owner's, or it waits for a turn whose end the records don't know: a clock set back put it before its start.
       const open = s.parts.db.prepare("SELECT session, started_at FROM turn_records WHERE ended IS NULL").all();
-      assert.ok(s.view().needsOwner.length || (open.length && did.includes("clock")), `${at}: it waits, and the owner isn't asked`);
+      assert.ok(s.view().needsOwner.length || (open.length && did.includes("clock")), `${said}: it waits, and the owner isn't asked`);
       for (const [reason, end] of [
         ["sensitive-change", "files"],
         ["unassessed", "unassessed"],

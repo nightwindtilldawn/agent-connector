@@ -38,7 +38,7 @@ import { type Db, TURN_CHANGES_KEEP_MS } from "./db.ts";
 import type { AgentSessionPrincipal } from "./messaging/principal.ts";
 import { needsPlan } from "./team-plans.ts";
 import { runTaskOf } from "./team-runs.ts";
-import { sensitiveConcern } from "./team-sensitive.ts";
+import { changedFile } from "./team-sensitive.ts";
 import { turnsBetween } from "./turn-records.ts";
 import type { Actor, AgentTask, SessionNow, WorkEvent } from "./working-claims.ts";
 import { ClaimError } from "./working-errors.ts";
@@ -81,6 +81,8 @@ export interface TurnLogs {
 export interface FoldersLooked {
   seen: ReadonlySet<string>;
   never: ReadonlySet<string>;
+  /** Where each folder is, by its path from the repository's root: that of a turn nothing was noted of is taken from here. */
+  places?: ReadonlyMap<string, string>;
 }
 
 /** The folders of sessions that tasks are offered to and held by (src/team-baselines.ts). */
@@ -1071,6 +1073,13 @@ export class TeamWork {
     ).map((r) => r.folder);
   }
 
+  /** Where the folders a claim or an offer's session worked in are, by their paths from the repository's root. */
+  private placesOf(hold: string, { places }: FoldersLooked): string[] {
+    const rows = this.db.prepare("SELECT folder FROM team_hold_folders WHERE hold = ? ORDER BY folder").all(hold) as Array<{ folder: string }>;
+    const found = rows.map((r) => places?.get(r.folder) ?? "");
+    return found.length ? [...new Set(found)] : [""];
+  }
+
   /** Whether the owner is already asked about a task. */
   marked(task: string): boolean {
     return !!teamTask(this.db, task)?.needsOwner.length;
@@ -1349,8 +1358,8 @@ export class TeamWork {
           wait ??= "turn-open";
           continue;
         }
-        const check = this.db.prepare("SELECT state, files FROM team_turn_checks WHERE turn = ?").get(turn.id) as
-          | { state: string; files: string | null }
+        const check = this.db.prepare("SELECT state, files, place, alone FROM team_turn_checks WHERE turn = ?").get(turn.id) as
+          | { state: string; files: string | null; place: string | null; alone: number }
           | undefined;
         if (turn.changes === "pending" || check?.state === "under-way") {
           wait ??= "changes-pending";
@@ -1360,7 +1369,7 @@ export class TeamWork {
         // What its own measurement can't show: changes from before it was noticed, and files the snapshots leave out
         // (src/team-baselines.ts). A turn nobody could compare with the time before it isn't one that changed nothing.
         const beside = check?.state === "complete" ? parsed<Array<TeamFinding["files"][number] & { early?: string }> | null>(check.files, null) : null;
-        if (!check) find(`baseline:${turn.id}`, "unassessed", "no-baseline", c.session);
+        if (!check || check.state === "none") find(`baseline:${turn.id}`, "unassessed", "no-baseline", c.session);
         // One finding for one turn, whichever of its two measurements is missing.
         else if (!Array.isArray(beside)) find(`unmeasured:${turn.id}`, "unassessed", "not-measured", c.session);
         const measured =
@@ -1372,8 +1381,9 @@ export class TeamWork {
         const list = measured && parsed<Array<{ path: string; old?: string; status: string; attributed?: boolean }> | null>(measured.files, null);
         // The turn's alone; what changed right before it, and so around it; and what somebody else may have changed.
         const [sensitive, around, anyones] = [0, 1, 2].map(() => new Map<string, TeamFinding["files"][number]>());
+        const shared = measured?.status === "shared" || check?.alone === 0;
         for (const { path, status, concern, early } of Array.isArray(beside) ? beside : [])
-          (measured?.status === "shared" ? anyones : !early ? sensitive : early === "soon" ? around : anyones).set(`${status} ${path}`, {
+          (shared ? anyones : !early ? sensitive : early === "soon" ? around : anyones).set(`${status} ${path}`, {
             path,
             status,
             concern,
@@ -1400,12 +1410,14 @@ export class TeamWork {
             "unassessed",
             "shared-folder",
             c.session,
-            others.slice(0, FILES_SHOWN).map((f) => ({ path: f.path, status: f.status, concern: null })),
+            others.slice(0, FILES_SHOWN).map((f) => ({ ...changedFile(f, check?.place ?? ""), concern: null })),
           );
-        for (const f of list.filter(own)) {
-          const concern = f.status === "D" ? "deleted" : (sensitiveConcern(f.path) ?? (f.old ? sensitiveConcern(f.old) : null));
-          if (concern) sensitive.set(`${f.status} ${f.path}`, { path: f.path, status: f.status, concern });
-        }
+        // Its paths are from the folder the turn ran in. Where nothing says which that was, it is each its session worked in.
+        const places = typeof check?.place === "string" ? [check.place] : this.placesOf(c.hold, looked.folders);
+        // With another session at work elsewhere in the checkout, only what this turn's own calls named is its own.
+        const its = measured.status === "shared" || check?.alone !== 0 ? sensitive : anyones;
+        for (const f of list.filter(own))
+          for (const file of places.map((place) => changedFile(f, place))) if (file.concern) its.set(`${file.status} ${file.path}`, file);
         decided();
       }
     }

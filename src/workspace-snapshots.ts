@@ -295,11 +295,10 @@ export class WorkspaceSnapshots {
    * finished (including a tidy nobody waits for), and any queued meanwhile.
    */
   async settled(): Promise<void> {
-    let queues = [...this.queues.values()];
-    while (queues.length) {
+    const over = new Set<Promise<unknown>>();
+    for (let queues = [...this.queues.values()]; queues.length; queues = [...this.queues.values()].filter((q) => !over.has(q))) {
       await Promise.all(queues);
-      const now = [...this.queues.values()];
-      queues = now.filter((q) => !queues.includes(q));
+      for (const q of queues) over.add(q);
     }
   }
 }
