@@ -2,12 +2,12 @@
 // dispatch rate and release deadline before it may advertise these verbs.
 import { supportedInitiativeMode } from "./api-types.ts";
 import type { InitiativeView, InitiativeReply } from "./api-types.ts";
-import { createHash, randomBytes } from "node:crypto";
+import { createHash } from "node:crypto";
 import type { Grant, Grants } from "./messaging/grants.ts";
 import { type Integrations, toolAllowed } from "./messaging/integration.ts";
 import { sessionKey, meetsTrust } from "./messaging/principal.ts";
 import { AuditLog } from "./messaging/audit.ts";
-import type { DiscoveryAdmission, InitiativeDiscovery } from "./initiative-discovery.ts";
+import { type DiscoveryAdmission, type InitiativeDiscovery, opaque } from "./initiative-discovery.ts";
 import { initiativeKey } from "./initiative-names.ts";
 import type { InitiativeLedger } from "./initiative-ledger.ts";
 
@@ -41,7 +41,10 @@ type Pending = {
   revision: number;
   normalized: string;
 };
-const opaque = () => randomBytes(32).toString("base64url");
+/** How long the owner may confirm what a preview showed. */
+const CONFIRMATION_MS = 5 * 60_000;
+/** How long a proposal waits for the owner's decision. */
+const PROPOSAL_MS = 24 * 60 * 60_000;
 const handle = (v: unknown): v is string => typeof v === "string" && /^[\w-]{43}$/.test(v);
 const response = (code: "REFUSED_" | "CONFLICT" | "RECEIVED" | "RETRY___", receipt = opaque()) => {
   const json = JSON.stringify({ code, receipt });
@@ -176,7 +179,7 @@ export class InitiativeIntake {
           pending = receipt;
           this.db
             .prepare("INSERT INTO initiative_proposals VALUES(?,?,?,?,?,?,?,?,?,'pending',?,?)")
-            .run(receipt, a.incarnation, a.session, a.integration, a.provider, a.policy, entry.label, entry.key, stream, at + 86400000, revision);
+            .run(receipt, a.incarnation, a.session, a.integration, a.provider, a.policy, entry.label, entry.key, stream, at + PROPOSAL_MS, revision);
         } else if (outcome === "joined" && stream) {
           pending = receipt;
           this.associate(a, receipt, stream, revision, "join");
@@ -264,7 +267,7 @@ export class InitiativeIntake {
     const token = opaque();
     for (const [id, row] of this.choices) if (row.until <= Date.now()) this.choices.delete(id);
     if (this.choices.size >= 100) throw stale();
-    this.choices.set(token, { receipt, expected, redirect, until: Date.now() + 300000 });
+    this.choices.set(token, { receipt, expected, redirect, until: Date.now() + CONFIRMATION_MS });
     return {
       token,
       session: p.session,
@@ -493,7 +496,7 @@ export class InitiativeIntake {
     for (const [id, entry] of this.changes) if (entry.until <= Date.now()) this.changes.delete(id);
     if (this.changes.size >= 100) throw stale();
     const token = opaque();
-    this.changes.set(token, { receipt, action, expected, until: Date.now() + 300000 });
+    this.changes.set(token, { receipt, action, expected, until: Date.now() + CONFIRMATION_MS });
     return { token, action, session, project: project.root, stream: live?.stream ?? null };
   }
   async change(token: string) {
