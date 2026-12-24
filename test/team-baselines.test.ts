@@ -2164,14 +2164,22 @@ for (const [beside, how] of [
   ["it went to another folder before the worker's turn was over", { moves: true }],
   ["its turn ends there with no model call logged meanwhile, as one the owner stops", { quiet: true }],
   ["its turn began before the engine was restarted, and goes on", { quiet: true, restart: true, goesOn: true }],
-] as Array<[string, { moves?: true; quiet?: true; restart?: true; goesOn?: true }]>)
+  ["its log is read only after the worker's turn was measured, as one of a new session is", { late: true }],
+] as Array<[string, { moves?: true; quiet?: true; restart?: true; goesOn?: true; late?: true }]>)
   test(`AUDIT 1: another session worked in the worker's folder during its turn, so the task is unassessed: ${beside}`, async (t) => {
     const s = await setup(folder(t, "ac-team-audit-"));
     const away = join(s.project, "..", "elsewhere");
     mkdirSync(away);
     const claim = await s.claim();
-    s.log(OTHER, "start");
-    s.log(OTHER, undefined, { used: true });
+    const others = (...line: Parameters<typeof s.log> extends [string, ...infer Rest] ? Rest : never) => {
+      const at = Date.now();
+      const say = () => s.log(OTHER, line[0], { at, ...line[1] });
+      if (how.late) held.push(say);
+      else say();
+    };
+    const held: Array<() => void> = [];
+    others("start");
+    others(undefined, { used: true });
     await wait(5);
     await s.poll();
     if (how.restart) {
@@ -2184,13 +2192,19 @@ for (const [beside, how] of [
     await s.poll();
     s.write("work.txt", "the worker's\n");
     s.write("others.txt", "the other session's\n");
-    if (!how.quiet) s.log(OTHER, undefined, { used: true });
-    if (!how.goesOn) s.log(OTHER, "end");
+    if (!how.quiet) others(undefined, { used: true });
+    if (!how.goesOn) others("end");
     await s.poll();
-    if (how.moves) s.log(OTHER, undefined, { cwd: away });
+    if (how.moves) others(undefined, { cwd: away });
+    await wait(5);
     await s.poll();
     s.log(WORKER, "end");
     await s.poll();
+    for (const say of held) say();
+    await s.poll();
+    const record =
+      "SELECT 1 FROM turn_records o JOIN turn_records w ON w.session = ? AND o.folder = w.folder AND o.started_at < w.ended_at WHERE o.session = ?";
+    assert.ok(s.parts.db.prepare(record).get(WORKER, OTHER), "the turn records say that the two turns were in one folder at once");
     assert.equal(await s.finish(claim), "open", "the rule completed it with the other session's change taken for the worker's own");
     assert.deepEqual(
       s.view().found.map((f) => [f.reason, f.why, f.files.map((x) => x.path)]),
