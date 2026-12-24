@@ -119,6 +119,9 @@ export function useUnsaved<T>(about: string): [T | undefined, (value: T | undefi
   return [unsaved.get(about) as T | undefined, keep, saved];
 }
 
+/** Tasks named in a line of the page's own: their titles are often an agent's words, so each stands in quotation marks. */
+export const quoted = (titles: string[]) => titles.map((title) => `“${title}”`).join(", ");
+
 /** An agent's own words: inert text, with who wrote it. Never rendered as markup, and nothing is decided from it. */
 export function Said({ by, children }: { by: string; children: string }) {
   return (

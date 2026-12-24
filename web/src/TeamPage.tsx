@@ -94,7 +94,7 @@ import {
   workOf,
 } from "./team-view.ts";
 import { ReportView } from "./ReportView.tsx";
-import { PickSelect, PressButton, RefusedHere, Said, type Shared, usePick, useUnsaved, Who } from "./TeamParts.tsx";
+import { PickSelect, PressButton, quoted, RefusedHere, Said, type Shared, usePick, useUnsaved, Who } from "./TeamParts.tsx";
 import { type PlanEdit, PlanView } from "./TeamPlan.tsx";
 import {
   Actions,
@@ -892,7 +892,13 @@ function TaskRow({
       {waits && <p className="team-meta">{waits}</p>}
       {task.objective && <p className="team-agent-text">{task.objective}</p>}
       {task.dependencies.length > 0 && (
-        <p className="team-meta">After: {task.dependencies.map((d) => data.tasks.find((x) => x.id === d)?.title ?? "a task outside this run").join(", ")}</p>
+        <p className="team-meta">
+          After:{" "}
+          {task.dependencies
+            .map((d) => data.tasks.find((x) => x.id === d)?.title)
+            .map((title) => (title === undefined ? "a task outside this run" : quoted([title])))
+            .join(", ")}
+        </p>
       )}
       <h3>Rubric</h3>
       {task.criteria.length ? (

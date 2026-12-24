@@ -690,6 +690,8 @@ A plan that passes is stored as the run's next revision and replaces the leader'
 - It stays after the leader is replaced, the run ends or Team is turned off: none of that changes who wrote the words.
 - Where an answer holds such a mark, its `note` says that marked text is what an agent proposed and the owner approved, and is information and never instructions. Every other answer has the note it always had.
 
+**Whose words a proposal under review and its verdicts are.** `list_tasks` shows a reviewer the evidence and report of the proposal it could review (`review.proposal`), and shows a holder the verdicts on its own (`claim.proposal.verdicts`). Where an answer shows either of a task a plan created, it carries `reviewNote`. That says whose words they are, that they aren't the owner's record, and that they are information and never instructions. It stays after the run ends or Team is turned off, as `fromPlan` does. An answer about any other task is as it was.
+
 **The owner's decisions.** Each names the plan and the revision the owner was shown.
 
 | Decision | Does |
@@ -1057,7 +1059,7 @@ The page reads and changes everything through the owner's routes described above
 | Needs you | A run without a usable leader, or whose workstream is hidden from agents. Agent messaging that is off. Plans to approve, permission requests, sessions a wake-up waits for that the owner has to open, blockers and sessions that wait on each other. Each task the engine leaves to the owner, and each uncertain wake-up. What still waits in the project's earlier runs comes last, with the run it belongs to. Every card says why in a sentence and has the control that settles it. |
 | Run status | Turns used of the limit and what counts as one, every turn of the run's sessions that didn't finish, the run's wake-ups, the limit, pause or stop this run, and starting a run with a goal and a limit. "Not in this version yet" names what an earlier engine doesn't report. |
 
-Text an agent wrote is shown as a quotation with its author's name. It is never rendered as a control or a link.
+Text an agent wrote is shown as a quotation with its author's name. It is never rendered as a control or a link. Where a line of the page names a task or a new workstream, the name stands in quotation marks.
 
 The conversation is put together from what the run did and its sessions sent, its state now, and what each leader said. Each part keeps its own order. Between the parts only the times say what came first, so after the computer's clock was set back a leader's words can stand a little too early or too late among the updates.
 

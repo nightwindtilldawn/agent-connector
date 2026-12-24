@@ -1636,7 +1636,7 @@ export function conversation(data: TeamPageData, filter: Filter): Block[] {
 
 /** Where a plan's tasks would go: "In Login fixes", or the new workstream it asks for. */
 export const planTarget = (data: TeamPageData, workstream: PlanProposal["workstream"]): string =>
-  "existing" in workstream ? `In ${streamName(data, workstream.existing)}` : `In a new workstream, ${workstream.create.name}`;
+  "existing" in workstream ? `In ${streamName(data, workstream.existing)}` : `In a new workstream, “${workstream.create.name}”`;
 
 export const planBy = (data: TeamPageData, plan: Pick<TeamPlan, "author">): string =>
   plan.author === "owner" ? "Edited by you" : `Proposed by ${sessionName(data, plan.author.session)}`;

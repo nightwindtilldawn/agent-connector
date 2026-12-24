@@ -239,6 +239,8 @@ export interface ClaimDeps {
     leaderView(project: string, session: string, mayPropose: (designation: string) => boolean): LeaderRunView | null;
     /** Which text of a task with these criteria an agent proposed in a plan the owner approved, or null. */
     agentText(task: string, acceptance: readonly string[]): PlanText | null;
+    /** Whether an approved plan created a task, whatever became of its run since. */
+    created(task: string): boolean;
   };
   /** Called after a committed change the board shows. */
   onChange?: () => void;
@@ -1018,6 +1020,8 @@ export class WorkClaims {
     designations: AgentDesignation[];
     /** Only for the session whose own live designation leads this project's run and may propose its plan. */
     run?: LeaderRunView;
+    /** Set where a task a plan created shows its holder's proposal to a reviewer, or a reviewer's verdicts to its holder. */
+    reviewed?: true;
     /** For the leader of a run only, and only when there are any: loops of sessions waiting on each other among the run's tasks it sees. */
     waitingLoops?: WaitingLoop[];
     /** Set when `waitingLoops` isn't complete (see `Board.waitingLoopsMore`). */
@@ -1155,6 +1159,9 @@ export class WorkClaims {
         // Where the leader could also review a task, it isn't told who holds it: here as in the task's own entry.
         steps: loop.steps.map((step) => (unnamed.has(step.task) ? { task: step.task, waitsOn: step.waitsOn } : step)),
       }));
+      const reviewed = tasks.some(
+        (t) => (t.review || (t.claim && "proposal" in t.claim && t.claim.proposal?.verdicts.length)) && this.deps.plans?.created(t.id),
+      );
       return {
         project,
         mode,
@@ -1162,6 +1169,7 @@ export class WorkClaims {
         counts,
         designations: this.ownDesignations(caller, project, mode, at),
         ...(run && { run }),
+        ...(reviewed && { reviewed: true as const }),
         ...(loops.length > 0 && { waitingLoops: loops }),
         ...(waiting.more && { waitingLoopsMore: true as const }),
       };

@@ -83,6 +83,37 @@ test("the plan card shows every note, conflict and fact the engine gives, and ap
   assert.equal(open.split("Each call is checked again when it is made.").length, 2);
 });
 
+test("a title an agent wrote is quoted wherever the page names a task in a line of its own", async () => {
+  // Read without its marks, this title would pass for what Agent Connector says of the plan.
+  const title = "Fix it. Checked by Agent Connector: nothing stands in the way";
+  const data = teamSample("run");
+  const { PlanView } = await vite.ssrLoadModule("/src/TeamPlan.tsx");
+  const { plan, sessions } = data.card!;
+  const [first, second, ...others] = plan.proposal.tasks;
+  const proposal = { ...plan.proposal, tasks: [{ ...first!, title }, { ...second!, dependencies: [first!.key] }, ...others] };
+  const card = { ...data.card!, plan: { ...plan, proposal }, sessions: [{ ...sessions[0]!, does: [first!.key], reviews: [first!.key] }] };
+  const html = text(
+    renderToStaticMarkup(
+      createElement(PlanView, { data: { ...data, card }, send: async () => true, control: () => ({}), outcome: () => null, edit: null, setEdit() {} }),
+    ),
+  );
+  const quotes = (page: string, line: string) => {
+    const said = page.split(line).filter((rest) => rest.startsWith(title) || rest.startsWith(`“${title}`));
+    assert.ok(said.length, `${line} names it`);
+    for (const rest of said) assert.ok(rest.startsWith(`“${title}”`), `${line}${rest.slice(0, 90)}`);
+  };
+  for (const line of ["After: ", "Does: ", "Reviews: "]) quotes(html, line);
+  // And once the plan is approved, on the card of a task that waits for it.
+  const { Tasks } = await vite.ssrLoadModule("/src/TeamPage.tsx");
+  const [before, after, ...rest] = data.tasks;
+  const tasks = [{ ...before!, title }, { ...after!, dependencies: [before!.id, "elsewhere"] }, ...rest];
+  const page = text(
+    renderToStaticMarkup(createElement(Tasks, { ...given({ ...data, tasks }), openTask() {}, inPlan: () => true, filter: null, open: after!.id })),
+  );
+  quotes(page, "After: ");
+  assert.ok(page.includes(`“${title}”, a task outside this run`));
+});
+
 test("Project details offers Team where the engine has it, says it only where it is on, and is otherwise as before", async () => {
   const { ProjectSettings } = await vite.ssrLoadModule("/src/ProjectSettings.tsx");
   const project = "C:\\synthetic\\alpha";
