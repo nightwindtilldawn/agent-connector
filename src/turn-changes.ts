@@ -18,7 +18,7 @@
 import type { Db } from "./db.ts";
 import type { Engine, TurnEvent } from "./engine.ts";
 import { conversation } from "./queries.ts";
-import { linkTurnChanges, markTurnChanges, type MarkTaken, type TurnMove } from "./turn-records.ts";
+import { endOutOfOrder, linkTurnChanges, markTurnChanges, type MarkTaken, type TurnMove } from "./turn-records.ts";
 import { WorkspaceSnapshots, type FileChange } from "./workspace-snapshots.ts";
 
 export type TurnStatus = "complete" | "partial" | "shared";
@@ -227,7 +227,8 @@ export class TurnChanges {
         | undefined;
       if (!r) this.open.delete(key);
       else if (r.ended_at !== null) {
-        const endTimed = r.end_timed === 1 && r.closed_by === "log";
+        const turnMark = { session: key, started_at: turn.turnAt, turn_id: turn.name ?? null };
+        const endTimed = r.end_timed === 1 && r.closed_by === "log" && !endOutOfOrder(this.db, turnMark, r.ended_at);
         this.finishNow(key, turn, r.ended_at, { session: key, record: turn.record, startedAt: turn.turnAt, endedAt: r.ended_at, endTimed });
       }
     }

@@ -531,7 +531,7 @@ async function live(db: ReturnType<typeof openDb>, name: string, r: Random, kind
    * The session goes on in a copy of its log, and leaves the log it had as it is. `away`: the copy isn't where logs are
    * looked for yet. `failing`: it can't be read yet.
    */
-  let moved: { away: boolean; failing: boolean } | undefined;
+  let moved: { away: boolean; failing: boolean; readIn?: number } | undefined;
   const away = `${format.copy}.away`;
   const move = () => {
     moved = { away: r.chance(0.35), failing: r.chance(0.6) };
@@ -642,11 +642,22 @@ async function live(db: ReturnType<typeof openDb>, name: string, r: Random, kind
   /** The turn of each record: one record per turn the log tells of, in the order they began, but those let go by now. */
   const recorded = () => {
     const those = told();
-    const of = rows().map((x) => {
-      let t = those.shift();
-      for (; t && t.start!.stamp !== x.started_at - T && letGo(t); t = those.shift());
-      return { x, t: t! };
-    });
+    // (The engine before the upgrade passed over a start that was too long for it. A copy of the log that nobody had read
+    // tells of it now: that turn was, and gets its record too, apart from the ones the log is read for. See Line.skipped.)
+    const skipped = (x: any) => turns.find((t) => log.some((l) => l.skipped && l.phase === "start" && l.turn === t && l.stamp === x.started_at - T));
+    for (const x of rows()) {
+      const t = skipped(x);
+      const which = `the turn at ${x.started_at - T}, of which only a copy tells`;
+      if (t && x.ended === null) assert.equal(rows().findLast((x) => x.late === 0).id, x.id, `${which}, is open with another begun`);
+      else if (t && x.ended !== "unknown") assert.equal(x.ended === "interrupted" ? "cut off" : x.ended, t.how, which);
+    }
+    const of = rows()
+      .filter((x) => !skipped(x))
+      .map((x) => {
+        let t = those.shift();
+        for (; t && t.start!.stamp !== x.started_at - T && letGo(t); t = those.shift());
+        return { x, t: t! };
+      });
     if (!waiting())
       assert.deepEqual(
         of.map(({ x }) => x.started_at - T),
@@ -707,7 +718,10 @@ async function live(db: ReturnType<typeof openDb>, name: string, r: Random, kind
         const [from, to] = JSON.parse(row.files)[0]
           .path.split(" ")
           .map((shot: string) => taken.get(shot)!);
-        assert.ok(from.at.order > t.began.order && from.at.order < t.ended!.order, `${which}: its first snapshot was taken while it ran`);
+        assert.ok(from.at.order > t.began.order, `${which}: its first snapshot was taken once it had begun`);
+        // (Where the session had gone on in a file that nobody had found, all that could be read said that it still ran.
+        // What was measured by then stays with its record, whatever its ending becomes once that file is found.)
+        if (!early.has(t)) assert.ok(from.at.order < t.ended!.order, `${which}: its first snapshot was taken while it ran`);
         assert.ok(to.at.order > t.ended!.order, `${which}: its last snapshot was taken once it was over`);
       }
     }
@@ -729,6 +743,7 @@ async function live(db: ReturnType<typeof openDb>, name: string, r: Random, kind
 
   /** The lines that stand in the log by now have been read. */
   const takenIn = () => {
+    if (moved && !moved.away && !moved.failing) moved.readIn ??= reads;
     // (The engine before the upgrade can have stopped short of the log's end, and a log that doesn't change isn't read.)
     if (stuck === statSync(format.path).size) return;
     for (const line of log)
@@ -850,6 +865,9 @@ async function live(db: ReturnType<typeof openDb>, name: string, r: Random, kind
     if (offset < at) stuck = size;
     const copy = db.prepare("SELECT offset FROM files WHERE path = ?").get(format.copy) as { offset: number } | undefined;
     copyUnread = copy !== undefined && !ends.has(copy.offset);
+    // (Nor does anybody know of a line in the sub-agent's log that the engine before the upgrade passed over, and read on.)
+    const beside = format.beside && (db.prepare("SELECT offset FROM files WHERE path = ?").get(format.beside) as { offset: number } | undefined)?.offset;
+    if (besideLines.some((l) => l.to === beside) && besideLines.every((l) => !l.lost || l.to <= Number(beside))) besideUnread = false;
     old = false;
     for (const t of turns) {
       t.start = log.find((l, n) => l.turn === t && begins(l) && !(format.names === "id" && log.slice(0, n).some((e) => e === t.end && !e.old && !e.unread)));
@@ -864,6 +882,8 @@ async function live(db: ReturnType<typeof openDb>, name: string, r: Random, kind
   /** A line that nobody can read stands in the sub-agent's log. */
   let besideUnread = false;
   let besideRest = "";
+  /** Where each whole line of it ends, and whether that one is such a line. */
+  const besideLines: Array<{ to: number; lost: boolean }> = [];
   /** A sub-agent works beside the session's own turn. Its lines look like the session's, and none is of its turns. */
   const beside = () => {
     const file = format.beside!;
@@ -874,10 +894,12 @@ async function live(db: ReturnType<typeof openDb>, name: string, r: Random, kind
     const text = lineOf(lost ? unreadable(line) : line);
     const cut = !lost && r.chance(0.3) ? r.int(1, 40) : 0;
     appendFileSync(file, besideRest);
+    if (besideRest) besideLines.push({ to: statSync(file).size, lost: false });
     if (cut) whole.set(file, statSync(file).size);
     besideRest = cut ? text.slice(-cut) : "";
     appendFileSync(file, cut ? text.slice(0, -cut) : text);
     if (!cut) whole.set(file, statSync(file).size);
+    if (!cut) besideLines.push({ to: statSync(file).size, lost });
     besideUnread ||= lost;
     tell(`${world.r}: ${lost ? "an unreadable" : cut ? "a half" : "a"} line in the sub-agent's log`);
   };
@@ -1109,7 +1131,11 @@ async function live(db: ReturnType<typeof openDb>, name: string, r: Random, kind
       // (One that began before its process did, by a clock set back in between, looks like an earlier process's.)
       (!format.leaves || (t.seen !== undefined && t.seen.run === t.run && t.start!.stamp! >= t.opened)) &&
       !t.left;
-    if (gone && n === those.length - 1) assert.equal(x.ended, "interrupted", `${which}: it was cut off, and that could be known`);
+    // (Where the engine before the upgrade stopped inside a line of the copy, nobody knows what that line said. And of a
+    // sub-agent's log that has no line but one that nobody could read, nobody knows that it isn't the session's own.)
+    const unknown = copyUnread || (besideUnread && besideLines.every((l) => l.lost));
+    if (gone && n === those.length - 1 && !(unknown && x.ended === "unknown"))
+      assert.equal(x.ended, "interrupted", `${which}: it was cut off, and that could be known`);
     if (lost) had.lost++;
     else if (t.how === "finished") {
       had.finished++;
@@ -1122,7 +1148,14 @@ async function live(db: ReturnType<typeof openDb>, name: string, r: Random, kind
       const shot = taken.get(from)!;
       // The latest the clock can have shown by then, to one who doesn't know when it was set back meanwhile.
       const latest = Math.max(world.latest(shot.asked.r, shot.at.r), world.latest(shot.asked.r, shot.asked.r) + shot.at.r - shot.asked.r);
-      if (!t.cut && shot.at.order < t.ended!.order && t.end!.stamp! > latest) assert.equal(x.changes, "recorded", `${which}: it was measured`);
+      // (A line between its two that nobody could read may have begun another turn, and its own end have come late, with
+      // the time it was written: then it isn't known until when it ran.)
+      const unread = log.slice(log.indexOf(t.start!), log.indexOf(t.end!)).some((l) => l.unread);
+      // (And an end that stood in the copy the session went on in when that was first read may have stood there for long.
+      // Only the clock would say when it was written, and that can have been set back since.)
+      const late = t.end!.moved === true && t.end!.readIn! <= moved!.readIn!;
+      if (!t.cut && !unread && !late && shot.at.order < t.ended!.order && t.end!.stamp! > latest)
+        assert.equal(x.changes, "recorded", `${which}: it was measured`);
     }
     if (x.changes === "pending") assert.equal(x.ended, null, `${which}: no record waits for a measurement that is over`);
   }
@@ -1183,20 +1216,60 @@ const empty = (db: ReturnType<typeof openDb>) => {
 };
 
 /** Every history: each agent's log with each thing by itself, then with several at once. */
-function* names(): Generator<{ name: string; kind: string; features: Set<Feature>; from?: number }> {
+function* names(): Generator<{ name: string; seed: number; kind: string; features: Set<Feature> }> {
+  const seeded = (name: string, from: number) => [...name].reduce((sum, c) => Math.imul(sum, 31) + c.charCodeAt(0), from);
   const kinds = Object.keys(formats("x", FOLDERS[0]));
   const mixed = (seed: number, n: number) => {
     const r = random(seed + n);
     return new Set(FEATURES.filter(() => r.chance(0.4)));
   };
   for (const kind of kinds) {
-    for (const f of [undefined, ...FEATURES])
-      for (let n = 0; n < 6; n++) yield { name: `${kind}, ${f ?? "plain"} ${n}`, kind, features: new Set(f ? [f] : []) };
-    for (let n = 0; n < 60; n++) yield { name: `${kind}, mixed ${n}`, kind, features: mixed(SEED, n) };
+    const history = (name: string, features: Set<Feature>) => ({ name, seed: seeded(name, SEED), kind, features });
+    for (const f of [undefined, ...FEATURES]) for (let n = 0; n < 6; n++) yield history(`${kind}, ${f ?? "plain"} ${n}`, new Set(f ? [f] : []));
+    for (let n = 0; n < 60; n++) yield history(`${kind}, mixed ${n}`, mixed(SEED, n));
   }
-  // Found with another seed: a mark that waited was recorded while a copy that holds it was read, and that undid the read.
-  const kind = "codex without turn ids";
-  yield { name: `${kind}, mixed 57`, kind, features: mixed(20261224, 57), from: 20261224 };
+  // Found with other seeds. (Each under a name of its own: the session's files are named for it.)
+  const found: Array<[kind: string, n: number, from: number]> = [
+    // A mark that waited was recorded while a copy that holds it was read, and that undid the read.
+    ["codex without turn ids", 57, 20261224],
+    // A copy gives a start that is known already and waits: the copy couldn't be read for that.
+    ["codex", 47, 8],
+    // A mark that waited was taken for one read before, by the same mark that a copy gave while it waited.
+    ["deepseek", 2, 6],
+    // The copy that the session went on in was gone while the turn was called interrupted, and it held the next start.
+    ["deepseek", 50, 13],
+    // A turn's end came after a start that nobody could read: it says nothing of when the turn was over.
+    ["codex", 56, 15],
+    // The turn was over, and the next one begun, in a copy that nobody had found when the turn's files were measured.
+    ["grok", 57, 5],
+    ["claude", 1, 19],
+    // A start that was too long for the engine before the upgrade stands in a copy that nobody had read.
+    ["deepseek", 4, 3],
+    // A turn's end was read in a copy that couldn't be found or read when the turn's files were first measured.
+    ["deepseek", 15, 124],
+    ["deepseek", 7, 126],
+    ["codex", 2, 131],
+    // The next start turned up in such a copy, and is dated from a time of which the marks aren't known.
+    ["codex without turn ids", 21, 139],
+    // The engine before the upgrade stopped inside a line of a copy that never changed again: no turn could be closed.
+    ["codex without turn ids", 47, 139],
+    // With the clock set back past the upgrade, a prompt from before it that was written again was measured again.
+    ["claude", 21, 212],
+    ["grok", 21, 220],
+    // The only turn there was a record of had its start in a copy: the engine before the upgrade had passed it over.
+    ["codex", 43, 212],
+    // A copy that was to be looked into again couldn't be read, and was taken for one that never was.
+    ["deepseek", 48, 222],
+    // That a line couldn't be read was noted with a mark that has an old time, and was let go of with it.
+    ["deepseek", 18, 233],
+    // A line that nobody could read stood in a sub-agent's log: before the upgrade, and as all that the log had.
+    ["claude", 28, 236],
+    ["claude", 27, 237],
+  ];
+  for (const [kind, n, from] of found) {
+    const name = `${kind}, mixed ${n}`;
+    yield { name: `${name}, seed ${from}`, seed: seeded(name, from), kind, features: mixed(from, n) };
+  }
 }
 
 test("what is recorded and measured of a session's turns is what happened, or says that it isn't known: over generated histories", async (context) => {
@@ -1210,9 +1283,8 @@ test("what is recorded and measured of a session's turns is what happened, or sa
   /** Of the histories of which every line can be read, and of the others. */
   const all = { read: { turns: 0, finished: 0, unsure: 0, lost: 0 }, unread: { turns: 0, finished: 0, unsure: 0, lost: 0 } };
   const failed: string[] = [];
-  for (const { name, kind, features, from = SEED } of names()) {
+  for (const { name, seed, kind, features } of names()) {
     if (only && name !== only) continue;
-    const seed = [...name].reduce((sum, c) => Math.imul(sum, 31) + c.charCodeAt(0), from);
     try {
       const had = await live(db, name, random(seed), kind, features, only ? (what) => console.log(what) : () => {});
       lived++;

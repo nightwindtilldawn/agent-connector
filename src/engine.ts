@@ -34,7 +34,7 @@ export interface TurnEvent extends TurnMark {
   ends?: { at: number; ended: NonNullable<TurnMark["ended"]> | null };
   /** This file had the same mark before: it is written again there. */
   again?: true;
-  /** It stands after that start, in a file that wasn't known to be read as far as that before now. */
+  /** It stands after that start, in a file that wasn't known to be read as far as that before now, or was gone for a time. */
   late?: true;
   /** A line between the mark before and this one was passed over unread (passedOver): it may have been a mark. */
   missed?: true;

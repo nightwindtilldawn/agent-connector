@@ -2135,7 +2135,8 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
       // `missed` is 1 when a line before it, after the mark before, was passed over unread.
       // `waiting` is 1 while its record couldn't be written: it is applied later, before any mark after it.
       // `apart` is not 0 when it was read in a file that wasn't known to be read as far as the last turn's start: 1 where
-      // it can't be told which of the two came first, 2 where the mark stands after that start in it.
+      // it can't be told which of the two came first, 2 where the mark stands after that start in it. 3 is an end with no
+      // start before it in its file: nothing says whose it is.
       // session_files: each file with lines of a session. `own`: it is the session's log, or a copy of it, and not a file
       // beside it (a Claude Code sub-agent's). Null for one read before this was noted, until a line of it is read. If it
       // can't be told whose lines such a file has, it stands here with no session. `before_at`: what the session's logs
@@ -2146,7 +2147,8 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
       // times are the session's, and the same in all its files that have them. (sessions.file isn't this: messaging reads
       // it, and it names the log that was opened last.) `last_start`: the mark that began the session's last turn that was
       // read in this file: whatever is read of it from then on is from after that. `start_read`: the file still holds that
-      // mark. It was written again without it otherwise.
+      // mark. It was written again without it otherwise. 2: it holds it, and is gone, or
+      // was and hasn't been read since.
       db.exec(`
         CREATE TABLE turn_records (
           id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -2205,7 +2207,7 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
           read_at INTEGER NOT NULL,
           missed INTEGER NOT NULL DEFAULT 0 CHECK (missed IN (0, 1)),
           waiting INTEGER NOT NULL DEFAULT 0 CHECK (waiting IN (0, 1)),
-          apart INTEGER NOT NULL DEFAULT 0 CHECK (apart IN (0, 1, 2))
+          apart INTEGER NOT NULL DEFAULT 0 CHECK (apart IN (0, 1, 2, 3))
         );
         CREATE INDEX turn_marks_mark ON turn_marks(session, phase, at);
         CREATE INDEX turn_marks_waiting ON turn_marks(session) WHERE waiting = 1;
@@ -2218,7 +2220,7 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
           behind INTEGER NOT NULL DEFAULT 0 CHECK (behind IN (0, 1)),
           through_at INTEGER,
           last_start INTEGER,
-          start_read INTEGER NOT NULL DEFAULT 0 CHECK (start_read IN (0, 1)),
+          start_read INTEGER NOT NULL DEFAULT 0 CHECK (start_read IN (0, 1, 2)),
           PRIMARY KEY (session, path)
         ) WITHOUT ROWID;
         CREATE INDEX session_files_path ON session_files(path);

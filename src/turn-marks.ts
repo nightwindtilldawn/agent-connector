@@ -24,6 +24,8 @@ export const SAME_TURN_MS = 2000;
 
 /** The listener's own entry in a file's stored state, beside what the agent's parser keeps there. */
 const TURNS = "engine:turns";
+/** Whether a file was ever listened to. One that was read before there was a listener wasn't. */
+export const listenedTo = (state: string | null): boolean => state !== null && JSON.parse(state)[TURNS] !== undefined;
 interface Noted {
   /** A line was passed over unread: the time the log had reached by then. See passedOver. */
   passed?: { after: number | null };
@@ -56,6 +58,12 @@ interface Heard {
   cwd: Record<string, string>;
 }
 const LACKS_START = "UPDATE session_files SET start_read = 0 WHERE session = ? AND path = ?";
+const HOLDS_START = "UPDATE session_files SET last_start = ?, start_read = 1 WHERE session = ? AND path = ?";
+interface LastStart {
+  at: number | null;
+  turn: string | number | null;
+}
+const isStart = (m: TurnMark, start: LastStart) => m.phase === "start" && m.at === (start.at ?? undefined) && (m.turn ?? null) === start.turn;
 /** Whether an end can be that of a turn with this start, right before it in the same file. */
 const mayEnd = (end: Name, start: Name) =>
   (end.turn === undefined || start.turn === undefined || end.turn === start.turn) && (end.at === undefined || start.at === undefined || end.at >= start.at);
@@ -228,7 +236,7 @@ export class Listener {
    */
   private place() {
     const lastStart = this.read.db.prepare(
-      `SELECT m.at, m.turn_id AS turn, EXISTS (SELECT 1 FROM session_files WHERE session = ?1 AND path = ?2 AND last_start = m.id AND start_read = 1) AS here
+      `SELECT m.id, m.at, m.turn_id AS turn, (SELECT start_read FROM session_files WHERE session = ?1 AND path = ?2 AND last_start = m.id) AS here
        FROM turn_marks m WHERE m.id = (SELECT MAX(last_start) FROM session_files WHERE session = ?1)`,
     );
     // Read before, or of a time of which the marks aren't known any more.
@@ -240,9 +248,14 @@ export class Listener {
     const open: Record<string, Starts> = {};
     for (const sessionId of new Set([...Object.keys(held), ...this.marks.map((m) => m.sessionId)])) {
       const marks = this.marks.filter((m) => m.sessionId === sessionId);
-      const start = lastStart.get(this.key(sessionId), this.read.path) as { at: number | null; turn: string | number | null; here: number } | undefined;
-      const known = !start || (start.here === 1 && !this.top);
-      const x = known ? -1 : marks.findIndex((m) => m.phase === "start" && m.at === (start.at ?? undefined) && (m.turn ?? null) === start.turn);
+      const start = lastStart.get(this.key(sessionId), this.read.path) as (LastStart & { id: number; here: number | null }) | undefined;
+      // The start can stand further up, where the engine before there was a listener passed over it.
+      const above = start && !start.here && !this.top && marks.length > 0 && this.above().some((m) => m.sessionId === sessionId && isStart(m, start));
+      const known = !start || above || (Boolean(start.here) && !this.top);
+      // The file was gone for a time since: what it says after that start may have been written long before now.
+      const wasGone = above || (known && start?.here === 2);
+      if (start && wasGone) this.read.db.prepare(HOLDS_START).run(start.id, this.key(sessionId), this.read.path);
+      const x = known ? -1 : marks.findIndex((m) => isStart(m, start));
       let after = held[sessionId] ?? [];
       // The file was written again, without that start: it is a copy now, like any other that lacks it.
       if (this.top && x < 0 && start?.here) this.read.db.prepare(LACKS_START).run(this.key(sessionId), this.read.path);
@@ -250,7 +263,7 @@ export class Listener {
       let opener: TurnEvent | undefined;
       for (const [n, m] of marks.entries()) {
         if (n < x) m.past = true;
-        else if (x >= 0 && n > x) m.late = true;
+        else if (wasGone || (x >= 0 && n > x)) m.late = true;
         // A mark is known by its time. If it may stand further up, in what was read before, the file itself says so.
         const same = (s: TurnMark) => s.sessionId === sessionId && s.phase === m.phase && s.at === m.at && s.turn === m.turn;
         const old = !this.top && m.at !== undefined && past.get(this.key(sessionId), m.phase, m.at, m.turn ?? null) !== undefined;
