@@ -576,6 +576,8 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   - Page parts and styles that nothing used are gone, and so is an import cycle between two Codex files.
   - The type check now covers the experiments, and lint covers the operator scripts and the Antigravity helper. A test
     follows the links between the repository's documents.
+  - The tests start from copies of one empty ledger, no longer read the user's own agent folders, and leave no folders
+    behind. The causes of several tests that failed now and then are fixed.
   - [Values still fixed in the code](docs/client-qualification.md#values-still-fixed-in-the-code) lists each version, model
     and limit that stays fixed, and why. The README, the architecture and the roadmap say what has shipped.
 
