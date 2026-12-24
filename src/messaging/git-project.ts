@@ -36,7 +36,11 @@ export interface GitReads {
   isDir?: (path: string) => boolean | null;
   /** The file's text; null or a throw when it can't be read. */
   read?: (path: string) => string | null;
+  /** The long name last seen for a short 8.3 one in this folder, for when it doesn't resolve (Projects.learn). */
+  longName?: (parent: string, short: string) => string | undefined;
 }
+/** What `leads` reads. */
+type PathReads = Pick<GitReads, "canonical" | "longName">;
 
 const unsure = (what: string) => new Error(`Git boundary unavailable: ${what}`);
 
@@ -84,15 +88,20 @@ export interface Found extends Pick<GitProject, "names" | "untied"> {
  * A project also claims a folder inside it when the answer was found above it, since its own .git is missing then, or
  * when the folder can't be told. A folder that can't be told is claimed by the project whose list its .git file names
  * too. But lying inside something is evidence only for the nearest project: with one between (`apart`), that one's
- * answer stands. What can't be read claims nothing. Every path counts by where it leads (`leads`), as `folder` does.
- * `around` is that folder's own (`checkoutAround`).
+ * answer stands. What can't be read claims nothing. Every path counts by where it leads (`leads`), as `folder` does
+ * already; so a project on record by another name of its folder, such as its short 8.3 one, is that project too.
+ * `around` is that folder's own, for a caller that asks about many projects (`checkoutAround`).
  */
 export function claims(
-  project: string,
+  named: string,
   folder: string,
   found: Found,
-  { apart, around, canonical }: { apart: (around: string) => boolean; around: (checkout: string) => string | null; canonical: GitReads["canonical"] },
+  apart: (around: string) => boolean,
+  reads: PathReads,
+  around: (checkout: string) => string | null = checkoutAround(folder, reads),
 ): boolean {
+  const { canonical } = reads;
+  const project = leads(named, reads);
   const { root, names, untied } = found;
   const unsure = found.project === undefined;
   /** The .git at a checkout was passed over: the answer was found above it, or nowhere. */
@@ -102,7 +111,7 @@ export function claims(
   // Its repository: its .git, or the project itself (a bare repository, a submodule's Git folder).
   const own = join(project, ".git");
   // A .git that is a link leads to a Git folder kept elsewhere, and the worktrees are that one's project.
-  if (!under(leads(own, canonical), own)) return false;
+  if (!under(leads(own, reads), own)) return false;
   const list = join(attempt(() => statSync(own).isDirectory()) ? own : project, "worktrees");
   for (const { entry, written } of listed(list)) {
     const checkout = around(written);
@@ -111,25 +120,37 @@ export function claims(
     if (!unsure && under(checkout, root!) && (untied || (names !== undefined && under(entry, names)))) return true;
   }
   const text = unsure && root ? attempt(() => readFileSync(join(root, ".git"), "utf8")) : undefined;
-  const named = /gitdir:\s*(\S.*)/.exec(text ?? "")?.[1];
-  if (!named) return false;
-  const its = leads(resolve(root!, named.trim()), canonical);
+  const pointer = /gitdir:\s*(\S.*)/.exec(text ?? "")?.[1];
+  if (!pointer) return false;
+  const its = leads(resolve(root!, pointer.trim()), reads);
   // The list may be gone with the .git it was in.
-  return [list, join(own, "worktrees")].some((l) => under(its, leads(l, canonical)));
+  return [list, join(own, "worktrees")].some((l) => under(its, leads(l, reads)));
 }
+
+/** Whether a name has the form of a short 8.3 one, which Windows also gives a folder with a long name. */
+export const isShort = (name: string) => /^[^~]{1,6}~\d{1,6}(\.[^.]{1,3})?$/.test(name);
+
+/** Where a path leads (`follow`). */
+export const leads = (path: string, reads: PathReads) => follow(path, reads).path;
 
 /**
  * Where a path leads: its canonical form, and nothing else once it resolves. When it doesn't resolve now, the part of
- * it that does, with the rest as it is written, and a link there followed by what it says.
+ * it that does, with the rest as it is written: a link there is followed by what it says, and a short 8.3 name is the
+ * long one it was last seen to be. `told` is false when one was never seen: the path may then lead to any folder.
  */
-export function leads(path: string, canonical: GitReads["canonical"], links = 10): string {
-  const found = canonical(path);
-  if (found) return found;
-  const link = links > 0 ? attempt(() => readlinkSync(path)) : undefined;
-  if (link) return leads(resolve(dirname(path), link), canonical, links - 1);
-  const up = dirname(path);
+export function follow(path: string, reads: PathReads, links = 10): { path: string; told: boolean } {
+  const found = reads.canonical(path);
+  if (found) return { path: found, told: true };
   // On a drive or share that isn't there nothing more can be learned, and every look may take long.
-  return up === path || !existsSync(parse(path).root) ? path : join(leads(up, canonical, links), basename(path));
+  const there = existsSync(parse(path).root);
+  const link = there && links > 0 ? attempt(() => readlinkSync(path)) : undefined;
+  if (link) return follow(resolve(dirname(path), link), reads, links - 1);
+  const up = dirname(path);
+  if (up === path) return { path, told: true };
+  const around = follow(up, there ? reads : { ...reads, canonical: () => null }, links);
+  const name = basename(path);
+  const long = isShort(name) ? reads.longName?.(around.path, name) : name;
+  return { path: join(around.path, long ?? name), told: around.told && long !== undefined };
 }
 
 /** Whether a path that `leads` gave is a folder, or inside it. */
@@ -145,13 +166,13 @@ export function under(path: string, dir: string): boolean {
  * Resolving a path takes many times as long as looking at it, and a project can have hundreds of worktrees. So a path
  * is resolved only where it could matter: when what is there is one of the folders around this one.
  */
-export function checkoutAround(folder: string, canonical: GitReads["canonical"]): (checkout: string) => string | null {
+export function checkoutAround(folder: string, reads: PathReads): (checkout: string) => string | null {
   let around: Set<bigint | null | undefined> | undefined;
   return (checkout) => {
     around ??= new Set(upwards(folder).map(numbered));
     const number = numbered(checkout);
     if (number !== null && !around.has(number) && !around.has(null)) return null;
-    const at = leads(checkout, canonical);
+    const at = leads(checkout, reads);
     return under(folder, at) ? at : null;
   };
 }

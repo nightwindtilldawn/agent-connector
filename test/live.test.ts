@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -45,6 +45,15 @@ test("a session's folder is read from the registry as it is now, without waiting
   // The same session twice: told only when both agree.
   register("c", { pid: process.pid, sessionId: "s1", cwd: "C:\\two" });
   assert.equal(claudeFolderNow("s1"), "C:\\two");
+  register("c", { pid: process.pid, sessionId: "s1", cwd: "C:\\three" });
+  assert.equal(claudeFolderNow("s1"), undefined);
+  // Two names of one folder are one folder, as its short 8.3 name and its long one are.
+  register("a", { pid: process.pid, sessionId: "s1", cwd: home });
+  for (const cwd of [realpathSync.native(home), home.toUpperCase(), join(home, "sessions", "..")]) {
+    register("c", { pid: process.pid, sessionId: "s1", cwd });
+    const now = claudeFolderNow("s1");
+    assert.equal(now && realpathSync.native(now), realpathSync.native(home), cwd);
+  }
   register("c", { pid: process.pid, sessionId: "s1", cwd: "C:\\three" });
   assert.equal(claudeFolderNow("s1"), undefined);
   // An entry whose process is gone, or a file being rewritten, says nothing.

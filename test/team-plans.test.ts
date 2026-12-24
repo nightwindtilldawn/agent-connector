@@ -4,7 +4,7 @@
 // shown in one transaction or nothing, that a second approval, an earlier revision and a stale plan change nothing,
 // and that nothing an agent can read shows a workstream the owner hid, a name conflict or another project.
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
@@ -1555,7 +1555,8 @@ function nestedWorktree(name: string) {
   writeFileSync(pointer, `gitdir: ${own}\n`);
   return {
     nested,
-    repo: join(root, repo),
+    // A project is named by its id, its folder's resolved path: a temporary folder given by its short 8.3 name isn't one.
+    repo: realpathSync.native(join(root, repo)),
     breaks: () => writeFileSync(pointer, "gitdir: "),
     loses: () => rmSync(pointer),
     mends: () => writeFileSync(pointer, `gitdir: ${own}\n`),
@@ -2420,11 +2421,12 @@ test("onlyProject is projectNow unless a project on record may be the folder's t
   const at = `only-${++setups}`;
   /** A repository with one linked working tree: its folder, its own Git folder, the tree and the tree's entry. */
   const repository = (name: string) => {
-    const repo = folder(join(at, name));
+    // Both are compared with project ids, which are resolved paths.
+    const repo = realpathSync.native(folder(join(at, name)));
     for (const part of ["objects", "refs"]) folder(join(at, name, ".git", part));
     writeFileSync(join(repo, ".git", "HEAD"), "ref: refs/heads/main\n");
     const entry = folder(join(at, name, ".git", "worktrees", "tree"));
-    const tree = folder(join(at, `${name}-tree`));
+    const tree = realpathSync.native(folder(join(at, `${name}-tree`)));
     writeFileSync(join(entry, "commondir"), "../..\n");
     writeFileSync(join(entry, "gitdir"), `${join(tree, ".git")}\n`);
     writeFileSync(join(tree, ".git"), `gitdir: ${entry}\n`);
