@@ -82,3 +82,5 @@ The [Codex app-server adapter](stage-8a-codex-app-server.md) has its own [regist
 |---|---|---|
 | 2.1.337 | 5 December 2026 | First qualification, `read` only. [Subscription profile](../experiments/claude-qualification/subscription-profile.md) |
 | 2.1.341 | 10 December 2026 | Compatible for `read` and `observe`. The surface is unchanged. 2.1.341 adds a content-free `thinking_tokens` system event during longer turns: integer token estimates, a session ID and a UUID. The launcher now accepts exactly that shape inside a turn: a UUID and nonnegative integer estimates. [Report](../experiments/claude-qualification/compatibility/2.1.341.json) |
+| 2.1.345 | 11 December 2026 | Compatible for `read`, `observe` and `pilot`. [Report](../experiments/claude-qualification/compatibility/2.1.345.json) |
+| 2.1.346 | 11 December 2026 | Compatible for `read`, `observe` and `pilot`. [Report](../experiments/claude-qualification/compatibility/2.1.346.json) |
