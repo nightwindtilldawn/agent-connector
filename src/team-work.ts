@@ -352,6 +352,8 @@ interface Completed {
   /** Each time a session held the task or had an offer of it. */
   holds: Array<{ session: string; from: number; to: number }>;
   turns: number[];
+  /** The last thing noted of its folders by then (team_task_strays): what is noted after it is a late change. */
+  strays: number;
 }
 
 /** A turn recorded after a completion by the rule that began before it. */
@@ -1176,14 +1178,11 @@ export class TeamWork {
     const w = this.work(t);
     // A task the rule completed before, that the owner reopened: this assessment covers every claim there has been, so
     // it replaces what the earlier completion assessed.
-    const completed: Completed = { at, proposal: p.id, holds: found.holds, turns: found.turns };
+    const strays = this.count("SELECT coalesce(max(id), 0) AS n FROM team_task_strays");
+    const completed: Completed = { at, proposal: p.id, holds: found.holds, turns: found.turns, strays };
     this.keep({ ...w, listed: null, listed_at: null, last: "completed", completed: JSON.stringify(completed), late: null }, at);
+    // Its folders are looked at once more now (unlooked): what changed since this step's own look is a late change.
     this.host.confirm(p.id, evidence, TEAM_RULE, "team-rule", at);
-    // This step's own look was the last one that is about the task: what changes from here on isn't.
-    const closed = this.db.prepare(
-      "UPDATE team_hold_folders SET closed = 1 WHERE folder = ? AND hold IN (SELECT hold FROM team_holds WHERE task = ? AND ended IS NOT NULL)",
-    );
-    for (const folder of looked.folders.seen) closed.run(folder, t.task);
     return { state: "completed", task: t.task };
   }
 
@@ -1229,7 +1228,7 @@ export class TeamWork {
   }
 
   /** Adds what was found, but what the owner has accepted already, and marks the task for it. */
-  private record(t: TeamTask, findings: readonly Finding[], at: number) {
+  private record(t: Pick<TeamTask, "task" | "run" | "needsOwner">, findings: readonly Finding[], at: number) {
     const w = this.work(t);
     const known = parsed<Finding[]>(w.found, []);
     const accepted = new Set(parsed<string[]>(w.accepted, []).filter((k) => k !== "history" && k !== "folder"));
@@ -1243,6 +1242,17 @@ export class TeamWork {
     // Whatever is new in what the page shows gives the mark another name, so nothing is cleared that wasn't seen.
     const shown = new Set(known.map((k) => JSON.stringify(k)));
     for (const f of open) if (!shown.has(JSON.stringify(f)) || !t.needsOwner.includes(f.reason)) this.mark(t, f.reason, at);
+  }
+
+  /** What changed in a task's folders that no turn accounts for, noted after `after`. Null files: that couldn't be told. */
+  private strays(task: string, after = 0): Array<{ key: string; session: string | null; files: TeamFinding["files"] | null }> {
+    const rows = this.db
+      .prepare("SELECT id, session, files FROM team_task_strays WHERE task = ? AND kind = 'folder' AND id > ? ORDER BY id")
+      .all(task, after) as Array<{ id: number; session: string | null; files: string | null }>;
+    return rows.map((s) => {
+      const files = parsed<TeamFinding["files"] | null>(s.files, null);
+      return { key: `stray:${s.id}`, session: s.session, files: Array.isArray(files) ? files.slice(0, FILES_SHOWN) : null };
+    });
   }
 
   /** The turns of one claim or offer, in the order they were recorded. */
@@ -1306,15 +1316,9 @@ export class TeamWork {
       )
       .get(task) as { revision: number | null };
     if (away.revision !== null) find(`moved:${away.revision}`, "unassessed", "task-moved", null);
-    const strays = this.db.prepare("SELECT id, session, files FROM team_task_strays WHERE task = ? AND kind = 'folder' ORDER BY id").all(task) as Array<{
-      id: number;
-      session: string | null;
-      files: string | null;
-    }>;
-    for (const s of strays) {
-      const files = parsed<TeamFinding["files"] | null>(s.files, null);
-      if (Array.isArray(files)) find(`stray:${s.id}`, "sensitive-change", "files", s.session, files.slice(0, FILES_SHOWN));
-      else find(`stray:${s.id}`, "unassessed", "folder-gap", null);
+    for (const s of this.strays(task)) {
+      if (s.files) find(s.key, "sensitive-change", "files", s.session, s.files);
+      else find(s.key, "unassessed", "folder-gap", null);
     }
     for (const c of holds) {
       windows.push({ session: c.session, from: Number(c.began), to: Number(c.ended ?? at) });
@@ -1476,11 +1480,46 @@ export class TeamWork {
     }
   }
 
+  /** The tasks the rule completed with a folder that wasn't looked at since: what changed right before that isn't known yet. */
+  unlooked(): string[] {
+    if (!this.host.automatic) return [];
+    const rows = this.db
+      .prepare(
+        `SELECT DISTINCT w.* FROM team_hold_folders f JOIN team_holds h ON h.hold = f.hold JOIN team_watched_tasks x ON x.task = h.task
+           JOIN team_task_work w ON w.task = h.task AND w.completed IS NOT NULL WHERE f.closed = 0 ORDER BY w.task`,
+      )
+      .all() as unknown as WorkRow[];
+    return rows.filter((w) => this.ruleStands(w)).map((w) => w.task);
+  }
+
   /**
-   * Turns of a completed task's holders that began before the completion by the rule and were recorded afterwards.
-   * Read only while turn records of that age are kept, and only while Team is on in the project and the task is in it.
+   * The look after a completion came to this. A folder it saw is done with, and what it noted is a late change. One
+   * that is gone by now, or that can't be looked at for as long as a review may stay open, is a late change by itself,
+   * unless the owner accepted already that it can't be.
    */
-  private lateChanges(at: number) {
+  lookedAfter(task: string, folders: FoldersLooked, at: number): void {
+    if (!this.unlooked().includes(task)) return this.lateChanges(at);
+    const w = this.db.prepare("SELECT * FROM team_task_work WHERE task = ?").get(task) as unknown as WorkRow;
+    const { project } = this.db.prepare("SELECT project FROM team_runs WHERE id = ?").get(w.run) as { project: string };
+    const over = at - (parsed<Completed | null>(w.completed, null)?.at ?? 0) >= this.host.settings(project).limits.reviewLapsesAfterMs;
+    const accepted = parsed<string[]>(w.accepted, []);
+    const missed = this.foldersOf(task).filter((folder) => folders.never.has(folder) || over);
+    for (const folder of missed)
+      this.db.prepare("UPDATE team_hold_folders SET closed = 1 WHERE folder = ? AND hold IN (SELECT hold FROM team_holds WHERE task = ?)").run(folder, task);
+    const unknown = missed.filter((folder) => !accepted.includes(`folder:${folder}`));
+    this.lateChanges(
+      at,
+      unknown.map((folder) => ({ task, key: `late-folder:${folder}`, reason: "late-change", why: "folder-unread", session: null, files: [] })),
+    );
+  }
+
+  /**
+   * What the completion by the rule didn't know of a task, though it happened before: turns of its holders that began
+   * before it and were recorded afterwards, and what the look at its folders right after it found (`unlooked`), or
+   * that this look couldn't be made (`missed`). Read only while turn records of that age are kept, and only while Team
+   * is on in the project and the task is in it. The task stays done, and is listed for the owner.
+   */
+  private lateChanges(at: number, missed: ReadonlyArray<Finding & { task: string }> = []) {
     const rows = this.db
       .prepare(
         `SELECT w.* FROM team_task_work w JOIN team_runs r ON r.id = w.run
@@ -1498,10 +1537,31 @@ export class TeamWork {
         for (const turn of turnsBetween(this.db, c.session, c.from, Math.min(c.to, done.at)))
           if (turn.startedAt < done.at && !done.turns.includes(turn.id) && ![...known, ...late].some((l) => l.turn === turn.id))
             late.push({ session: c.session, turn: turn.id, startedAt: turn.startedAt });
-      if (!late.length || !this.ruleStands(w)) continue;
-      const row = this.db.prepare("SELECT task, needs_owner FROM team_run_tasks WHERE task = ?").get(w.task) as { task: string; needs_owner: string };
-      this.mark({ task: row.task, needsOwner: reasonsOf(row.needs_owner) }, "late-change", at);
-      this.keep({ ...w, listed: "late-change", listed_at: at, last: "late-change", late: JSON.stringify([...known, ...late]) }, at);
+      const told = new Set([...parsed<string[]>(w.accepted, []), ...parsed<Finding[]>(w.found, []).map((f) => f.key)]);
+      const found: Finding[] = this.strays(w.task, done.strays).map(({ key, session, files }) => ({
+        key,
+        reason: "late-change",
+        why: files ? "files" : "folder-gap",
+        session: files ? session : null,
+        files: files ?? [],
+      }));
+      found.push(...missed.flatMap(({ task, ...f }) => (task === w.task ? [f] : [])));
+      const fresh = found.filter((f) => !told.has(f.key));
+      if ((!late.length && !fresh.length) || !this.ruleStands(w)) continue;
+      const row = this.db.prepare("SELECT needs_owner FROM team_run_tasks WHERE task = ?").get(w.task) as { needs_owner: string };
+      const marked = { task: w.task, run: w.run, needsOwner: reasonsOf(row.needs_owner) };
+      this.record(marked, fresh, at);
+      if (late.length) this.mark(marked, "late-change", at);
+      this.keep(
+        {
+          ...this.work(marked),
+          listed: "late-change",
+          listed_at: at,
+          last: "late-change",
+          ...(late.length && { late: JSON.stringify([...known, ...late]) }),
+        },
+        at,
+      );
       const subject = this.held(w.task, "late-change", at);
       const t = teamTask(this.db, w.task);
       if (t) this.raise(t, "task-stalled", subject, null, at);

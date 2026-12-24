@@ -2536,8 +2536,8 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
         -- listed says why the owner is shown the task, if it is, and last is the last thing that happened to it.
         -- found: what the change assessment found that needs the owner (JSON), and accepted: the ones the owner
         -- cleared, by key, so the same finding never marks the task twice. completed: what a completion by the
-        -- project's rule assessed (JSON: when, each claim's session and time, the turns). late: the turns recorded
-        -- afterwards that began before that completion (JSON).
+        -- project's rule assessed (JSON: when, each claim's session and time, the turns, and the last thing noted of its
+        -- folders). late: the turns recorded afterwards that began before that completion (JSON).
         CREATE TABLE team_task_work (
           task TEXT PRIMARY KEY, run TEXT NOT NULL,
           phase TEXT NOT NULL DEFAULT 'waiting' CHECK (phase IN ('waiting', 'offered', 'claimed', 'owner')),
@@ -2607,6 +2607,14 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
             JOIN team_runs r ON r.id = rt.run AND r.state <> 'ended'
             JOIN work_project_settings s ON s.project = r.project AND s.team <> 'off' AND s.mode <> 'off'
             JOIN work_tasks t ON t.id = rt.task AND json_extract(t.body, '$.project') IS r.project;
+        -- And those whose sessions' folders are looked at for them: also one the rule completed, until each of its folders
+        -- was looked at once after that, though the completion ended its run. Team is still on, and the task still there.
+        CREATE VIEW team_watched_tasks AS
+          SELECT task, run FROM team_ruled_tasks
+          UNION SELECT w.task, w.run FROM team_task_work w JOIN team_runs r ON r.id = w.run
+            JOIN work_project_settings s ON s.project = r.project AND s.team <> 'off' AND s.mode <> 'off'
+            JOIN work_tasks t ON t.id = w.task AND json_extract(t.body, '$.project') IS r.project
+           WHERE w.completed IS NOT NULL;
 
         -- Every time a session had to do with a task: a claim it held, or an offer it was made, whether it took it or
         -- not. An offer counts from when the session could see it. 'ended' is null while it lasts.

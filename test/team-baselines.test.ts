@@ -46,9 +46,18 @@ const folder = (t: TestContext, name: string) => {
 
 /**
  * The composed engine over one project with one planned task for the worker, and with `second` another for the other
- * session. `stop` and `start` are an engine restart.
+ * session: beside the first, or after it. `stop` and `start` are an engine restart. `moment` is called wherever the
+ * engine waits for the logs or for how a session is listed.
  */
-async function setup(root: string, { team = true, second = false, files = {} }: { team?: boolean; second?: boolean; files?: Record<string, string> } = {}) {
+async function setup(
+  root: string,
+  {
+    team = true,
+    second = false,
+    files = {},
+    moment = () => {},
+  }: { team?: boolean; second?: boolean | "after"; files?: Record<string, string>; moment?: () => void } = {},
+) {
   const [dataDir, project, logs] = ["data", "project", "logs"].map((name) => join(root, name));
   for (const dir of [dataDir, project, logs]) mkdirSync(dir, { recursive: true });
   writeFileSync(join(project, ".gitignore"), "ignored/\n");
@@ -112,7 +121,10 @@ async function setup(root: string, { team = true, second = false, files = {} }: 
             },
             replies: { status: () => undefined, send: (id: string) => (handed.push(id), { id: "sent" }) },
             sessions: {
-              eligibility: (id: string) => ({ ok: true as const, session: { agent: "test", sessionId: id, title: id, workspace: project } }),
+              eligibility: (id: string) => {
+                moment();
+                return { ok: true as const, session: { agent: "test", sessionId: id, title: id, workspace: project } };
+              },
               list: () => [],
             },
           } as never);
@@ -120,6 +132,13 @@ async function setup(root: string, { team = true, second = false, files = {} }: 
         },
       });
       s.turns = watchTurns(s.parts);
+      const { refresh } = s.parts.turnLogs.now!;
+      s.parts.turnLogs.now!.refresh = async (sessions) => {
+        moment();
+        await refresh(sessions);
+        await wait(1);
+        moment();
+      };
       s.parts.engine.discover();
       s.parts.engine.poll();
     },
@@ -170,7 +189,7 @@ async function setup(root: string, { team = true, second = false, files = {} }: 
     },
     run: "",
     leader: "",
-    view: (): TeamTaskView => s.parts.workClaims.runTasks(s.run)[0],
+    view: (n = 0): TeamTaskView => s.parts.workClaims.runTasks(s.run)[n],
     async claim() {
       const answer = await s.call(s.view().offer!.to, "claim_task", { task: s.view().task, offer: s.view().offer!.id });
       assert.equal(answer.ok, true, JSON.stringify(answer));
@@ -223,7 +242,19 @@ async function setup(root: string, { team = true, second = false, files = {} }: 
       workstream: { create: { name: "Shipping", purpose: "" } },
       tasks: [
         { key: "one", title: "One", objective: "Do one.", acceptance: ["done"], dependencies: [], agent: WORKER, reviewer: REVIEWER },
-        ...(second ? [{ key: "two", title: "Two", objective: "Do two.", acceptance: ["done"], dependencies: [], agent: OTHER, reviewer: REVIEWER }] : []),
+        ...(second
+          ? [
+              {
+                key: "two",
+                title: "Two",
+                objective: "Do two.",
+                acceptance: ["done"],
+                dependencies: second === "after" ? ["one"] : [],
+                agent: OTHER,
+                reviewer: REVIEWER,
+              },
+            ]
+          : []),
       ],
     },
   });
@@ -630,6 +661,111 @@ test("Team turned off at any moment of a look, a turn's check or a completion: n
   const moments = await through(-1);
   assert.ok(moments > 30, String(moments));
   for (let at = 0; at < moments; at++) await through(at);
+});
+
+test("a file deleted at any moment while the rule completes its task is shown to the owner: it keeps the task open, or is a late change of the one just completed", async (t) => {
+  let [deleteAt, reached] = [-1, 0];
+  let act = () => {};
+  const moment = () => {
+    if (reached++ === deleteAt) act();
+  };
+  let blind = () => false;
+  quickStore(t, () => {
+    if (blind()) throw new Error("not now");
+    moment();
+  });
+  const approved = async (second: false | "after") => {
+    const s = await setup(folder(t, "ac-team-last-look-"), { second, moment });
+    const { task } = s.view();
+    const status = () => s.parts.workingState.task(task)!.status;
+    await s.baseline();
+    s.log(WORKER, "start");
+    await s.poll();
+    const claim = await s.claim();
+    s.write("work.txt", "done\n");
+    s.log(WORKER, "end");
+    await s.poll();
+    let open: boolean | null = null;
+    act = () => {
+      open = status() === "open";
+      s.delete("old-1.txt");
+    };
+    return { s, status, finish: () => s.finish(claim), open: () => open };
+  };
+  const shown = (s: Awaited<ReturnType<typeof setup>>) => [s.view().needsOwner, found(s), s.view().listed?.reason ?? null];
+  const late = [["late-change"], [["late-change", "files", "D old-1.txt deleted"]], "late-change"];
+  for (const second of [false, "after"] as const) {
+    const through = async (at: number) => {
+      const { s, status, finish, open } = await approved(second);
+      [deleteAt, reached] = [at, 0];
+      await finish();
+      const moments = reached;
+      deleteAt = -1;
+      const came = [status(), ...shown(s)];
+      const said = `${second}, at moment ${at}: ${JSON.stringify(came)}`;
+      if (at < 0) assert.deepEqual(came, ["done", [], [], null], said);
+      else if (status() === "open") assert.deepEqual(came.slice(1, 3), [["sensitive-change"], [["sensitive-change", "files", "D old-1.txt deleted"]]], said);
+      else if (open()) assert.deepEqual(came, ["done", ...late], said);
+      const kind = open() === null ? "none" : !open() ? "after" : status() === "open" ? "kept open" : "late";
+      if (second && status() === "done") assert.equal(s.view(1).offer?.to, OTHER);
+      await s.stop();
+      return { moments, kind };
+    };
+    const { moments } = await through(-1);
+    const kinds: string[] = [];
+    for (let at = 0; at < moments; at++) kinds.push((await through(at)).kind);
+    assert.deepEqual([...new Set(kinds)].sort(), ["after", "kept open", "late"], kinds.join(", "));
+
+    // The engine stops, or can't look, right after the completion: the look is made once it can be.
+    const { s, status, finish } = await approved(second);
+    [deleteAt, reached] = [kinds.lastIndexOf("late"), 0];
+    blind = () => status() === "done";
+    await finish();
+    assert.deepEqual([status(), ...shown(s)], ["done", [], [], null]);
+    blind = () => false;
+    await s.stop();
+    s.start();
+    s.parts.workClaims.sweep();
+    await s.settled();
+    assert.deepEqual([status(), ...shown(s)], ["done", ...late], "looked at after the restart");
+    s.parts.workClaims.clearMark(s.view().task, s.view().mark, "late-change");
+    s.write("work.txt", "more\n");
+    s.delete("old-2.txt");
+    await s.baseline();
+    s.parts.workClaims.sweep();
+    await s.settled();
+    assert.deepEqual([status(), ...shown(s)], ["done", [], [], null], "what changes from then on isn't about it");
+    await s.stop();
+  }
+});
+
+test("a folder that can't be looked at after a completion, for as long as a review may stay open, is a late change by itself, once", async (t) => {
+  let blind = () => false;
+  quickStore(t, () => {
+    if (blind()) throw new Error("not now");
+  });
+  const s = await setup(folder(t, "ac-team-no-last-look-"));
+  await s.baseline();
+  s.log(WORKER, "start");
+  await s.poll();
+  const claim = await s.claim();
+  s.write("work.txt", "done\n");
+  s.log(WORKER, "end");
+  await s.poll();
+  const { task } = s.view();
+  blind = () => s.parts.workingState.task(task)!.status === "done";
+  assert.equal(await s.finish(claim), "done");
+  const pass = async () => {
+    s.parts.workClaims.sweep();
+    await s.settled();
+    return [s.view().needsOwner, found(s), s.view().listed?.reason ?? null];
+  };
+  assert.deepEqual(await pass(), [[], [], null], "tried again");
+  s.parts.db.prepare("UPDATE team_task_work SET completed = json_set(completed, '$.at', json_extract(completed, '$.at') - ?)").run(3 * 24 * 60 * 60_000);
+  assert.deepEqual(await pass(), [["late-change"], [["late-change", "folder-unread"]], "late-change"]);
+  s.parts.workClaims.clearMark(task, s.view().mark, "late-change");
+  assert.deepEqual(await pass(), [[], [], null]);
+  await s.stop();
 });
 
 test("a run's task that is in another project gathers nothing of what its sessions do", async (t) => {

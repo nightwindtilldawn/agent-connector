@@ -595,7 +595,8 @@ export class TeamBaselines implements TurnMeasurer, TeamFolders {
   }
 
   /**
-   * The folders of runs' tasks that weren't looked at since the claim or the offer ended, each with the folder whose
+   * The folders of runs' tasks that weren't looked at since the claim or the offer ended (also when the task's
+   * completion was the run's end, team_watched_tasks), each with the folder whose
    * looks show it: itself, or the outermost one of the same claim or offer it is inside. An agent changes folders
    * within its project as it works, and nobody has looked at the inner one alone.
    */
@@ -603,7 +604,7 @@ export class TeamBaselines implements TurnMeasurer, TeamFolders {
     const rows = this.db
       .prepare(
         `SELECT f.hold, f.folder, f.closed, h.task, rt.run, h.ended IS NOT NULL AS ended FROM team_hold_folders f JOIN team_holds h ON h.hold = f.hold
-           JOIN team_ruled_tasks rt ON rt.task = h.task
+           JOIN team_watched_tasks rt ON rt.task = h.task
           WHERE f.hold IN (SELECT hold FROM team_hold_folders WHERE closed = 0) AND (?1 IS NULL OR h.task = ?1)`,
       )
       .all(task) as unknown as Array<Omit<HoldIn, "key" | "seenAt"> & { closed: number }>;

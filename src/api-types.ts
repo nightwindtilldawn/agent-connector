@@ -1635,7 +1635,8 @@ export interface TeamRunTask {
  * session's turn, never that the session changed them.
  */
 export interface TeamFinding {
-  reason: "sensitive-change" | "unassessed" | "disagreement";
+  /** `late-change`: found only after the rule had completed the task, by the last look at its folders. */
+  reason: "sensitive-change" | "unassessed" | "disagreement" | "late-change";
   why:
     | "files"
     | "not-measured"

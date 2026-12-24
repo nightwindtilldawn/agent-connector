@@ -2433,10 +2433,8 @@ export class WorkClaims {
     });
     // And what each pass tries again after a reading: offers whose session couldn't be read, and every proposal a
     // review approved.
-    if (this.team.active()) {
-      this.soon("offers");
-      this.soon("completions");
-    }
+    if (this.team.active()) this.soon("offers");
+    if (this.team.active() || this.team.unlooked().length) this.soon("completions");
   }
 
   // ---- Team: what the engine does by itself for a run's tasks (src/team-work.ts) ----
@@ -2491,13 +2489,15 @@ export class WorkClaims {
   /**
    * One attempt for each proposal of a run's task that a review has approved, to complete it by the project's rule
    * (docs/adr/0007-team-coordination-loop.md, "Completing"). An attempt reads the log of every session that held the
-   * task to its end and looks at the folders they worked in, and then ends in one step nothing else can run inside: it
-   * looks at each of those logs again, and decides with every condition read in that transaction. If a log changed
-   * since it was read, the attempt is abandoned and a new one starts, a few times; the next housekeeping pass tries
-   * again. What can't be read counts as unread and the step is taken all the same, so the time a proposal may wait
-   * runs out whatever fails. And one proposal's failure stops no other.
+   * task to its end, waits for whatever else it needs, and looks last at the folders those sessions worked in. Then it
+   * ends in one step nothing else can run inside: it looks at each of those logs again, and decides with every
+   * condition read in that transaction. If a log changed since it was read, the attempt is abandoned and a new one
+   * starts, a few times; the next housekeeping pass tries again. What can't be read counts as unread and the step is
+   * taken all the same, so the time a proposal may wait runs out whatever fails. And one proposal's failure stops no
+   * other. A task it completed has its folders looked at once more, right after (lookAfter).
    */
   private async completeApproved() {
+    for (const task of this.team.unlooked()) await this.lookAfter(task);
     for (const { proposal, task } of this.team.attemptable()) {
       try {
         for (let tries = 0; tries < COMPLETION_TRIES && (await this.attempt(proposal, task)); tries++);
@@ -2521,6 +2521,9 @@ export class WorkClaims {
       }
     };
     const refreshed = await done(() => logs?.refresh(this.team.covered(task)));
+    // For the tasks that wait for this one: their offers are made in the transaction that completes it.
+    await this.readWaiting(this.team.offeredNext(task));
+    // Last, with nothing waited for between this look and the decision: what changed before it is known.
     // The owner of a marked task is asked already: its folders are looked at again now and then, not at every turn's end.
     const since = this.clock() - (this.markedLooks.get(task) ?? Number.NEGATIVE_INFINITY);
     let looked: FoldersLooked = { seen: new Set(), never: new Set() };
@@ -2531,8 +2534,6 @@ export class WorkClaims {
         looked = (await folders?.lookAt(task)) ?? looked;
       });
     }
-    // For the tasks that wait for this one: their offers are made in the transaction that completes it.
-    await this.readWaiting(this.team.offeredNext(task));
     const at = this.clock();
     // From this look to the commit nothing else runs, and only what it answers says a log is read to its end.
     const read = refreshed ? this.look(logs, task) : new Set<string>();
@@ -2540,7 +2541,27 @@ export class WorkClaims {
       this.settleDue(at);
       return this.team.complete(proposal, { read, folders: looked }, at);
     });
+    if (attempt.state === "completed") await this.lookAfter(task);
     return refreshed && attempt.state === "waiting" && attempt.why === "history";
+  }
+
+  /**
+   * The look at a task's folders after the rule completed it. A look takes time, so something can change between the
+   * last one and the decision: this one finds it, and the task is listed for the owner as completed with a late
+   * change. Tried again at each pass until it was made, also by the engine after this one.
+   */
+  private async lookAfter(task: string) {
+    let looked: FoldersLooked = { seen: new Set(), never: new Set() };
+    try {
+      looked = (await this.deps.teamWork?.folders?.lookAt(task)) ?? looked;
+    } catch (error) {
+      this.deps.teamWork?.failed?.(error);
+    }
+    const at = this.clock();
+    this.tx(() => {
+      this.settleDue(at);
+      this.team.lookedAfter(task, looked, at);
+    });
   }
 
   private look(logs: TurnLogs | undefined, task: string): ReadonlySet<string> {
