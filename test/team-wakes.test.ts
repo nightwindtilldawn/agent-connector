@@ -5,7 +5,8 @@
 // session at a time is given a turn in a folder, and that with no team run a pass writes nothing. Every delivery here is a test agent's: no session is ever started.
 import "./team/homes.ts";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { execSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
@@ -239,6 +240,7 @@ function setup(
     integrations,
     access,
     projectNow: (folder) => projects.onlyProject(folder),
+    leadsTo: (folder) => projects.leadsTo(folder),
     send: opts.wakes === false ? async () => ({ heldBack: "test", reason: "off" }) : messenger.engineSender("team-wakes"),
     settings: (project) => claims.settings(project),
     workingSessions: () => readings.workingSessions ?? openTurns(db),
@@ -2211,6 +2213,7 @@ test("every state of a wake-up against every later word of the journal", async (
         integrations: s.integrations,
         access: s.access,
         projectNow: () => s.ids.P1,
+        leadsTo: (folder) => folder,
         settings: (project) => s.claims.settings(project),
         send: async () => ({ heldBack: "test", reason: "off" }),
       });
@@ -2810,6 +2813,61 @@ test("the folder a run was charged for is the recipient's until its turn is over
   over();
   await s.tick();
   assert.deepEqual(s.of("beta:b2"), [["sent", null, "task-offered:o2"]]);
+});
+
+/** The other names of a folder: a link to it, and its short 8.3 name where the volume keeps one, as TEMP is given on some computers. */
+function otherNames(path: string): string[] {
+  const link = `${path}-link`;
+  symlinkSync(path, link, "junction");
+  if (process.platform !== "win32") return [link];
+  const short = execSync(`for %I in ("${path}") do @echo %~sI`, { encoding: "utf8" }).trim();
+  return short.toLowerCase() === path.toLowerCase() ? [link] : [link, short];
+}
+
+test("a folder reached by another name is the same folder: its short name, or a link to it", async () => {
+  const long = realpathSync.native(own("one-folder-with-many-names"));
+  const beside = realpathSync.native(own("one-folder-with-many-names-beside"));
+  for (const other of otherNames(long))
+    for (const [theirs, mine] of [
+      [long, other],
+      [other, long],
+    ] as const) {
+      const said = `${theirs} and ${mine}`;
+      // Another session has its turn there.
+      const s = setup();
+      const { run } = await s.settled();
+      works(s, { "alpha:a2": theirs, "beta:b2": mine });
+      const over = turnOf(s, "alpha:a2");
+      s.wakes.arise(offer("o1"), "beta:b2", run.id);
+      await s.tick();
+      assert.deepEqual([s.of("beta:b2"), s.wakes.list()[0]!.heldBy], [[["waiting", "folder-busy", "task-offered:o1"]], "alpha:a2"], said);
+      over();
+      await s.tick();
+      assert.deepEqual(s.of("beta:b2"), [["sent", null, "task-offered:o1"]], said);
+      // Another was just woken there, and only the run's count of its turn says where.
+      const w = setup();
+      const second = await w.settled();
+      w.alpha.sessions.a2 = theirs;
+      delete w.alpha.integration.sessions!.folderNow;
+      works(w, { "beta:b2": mine });
+      w.wakes.arise(offer("o1"), "alpha:a2", second.run.id);
+      await w.tick();
+      w.wakes.arise(offer("o2"), "beta:b2", second.run.id);
+      await w.tick();
+      assert.deepEqual(
+        [w.of("alpha:a2"), w.of("beta:b2")],
+        [[["sent", null, "task-offered:o1"]], [["waiting", "folder-busy", "task-offered:o2"]]],
+        `${said}, just woken`,
+      );
+      // The folder beside it, whose name begins the same, is another one.
+      const b = setup();
+      const third = await b.settled();
+      works(b, { "alpha:a2": theirs, "beta:b2": beside });
+      turnOf(b, "alpha:a2");
+      b.wakes.arise(offer("o1"), "beta:b2", third.run.id);
+      await b.tick();
+      assert.deepEqual(b.of("beta:b2"), [["sent", null, "task-offered:o1"]], `${theirs} and ${beside}`);
+    }
 });
 
 test("a turn that begins in the folder while a wake-up waits for billing stops it at the last look, and its turn comes back", async () => {

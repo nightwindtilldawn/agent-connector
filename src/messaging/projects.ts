@@ -318,7 +318,15 @@ export class Projects {
     return this.whereabouts(folder, this.findNow(folder));
   }
 
-  /** The same, from what the strict lookup found. */
+  /**
+   * Where a folder's path leads now, the same for every name of one folder: its short 8.3 one, its long one and a link
+   * to it. `whereNow` gives this as the folder. What isn't a full path stays as it is written.
+   */
+  leadsTo(folder: string): string {
+    return isFullPath(folder) ? follow(resolve(folder), this.reads()).path : folder;
+  }
+
+  /** `whereNow`, from what the strict lookup found. */
   private whereabouts(folder: string, found: Found): Whereabouts {
     const reads = this.reads();
     const { path: at, told } = follow(resolve(folder), reads);

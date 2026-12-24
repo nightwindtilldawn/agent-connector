@@ -193,6 +193,7 @@ export function teamWorld(dir: string, server: { port: number; webDir: string; w
     integrations,
     access,
     projectNow: (folder) => projects.onlyProject(folder),
+    leadsTo: (folder) => projects.leadsTo(folder),
     send: messenger.engineSender("team-wakes"),
     settings: (id) => claims.settings(id),
     // The same answer on every machine, whatever else runs on it.
