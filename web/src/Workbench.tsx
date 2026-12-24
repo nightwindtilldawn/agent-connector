@@ -1931,10 +1931,13 @@ export function Workspace({
           ]}
         />
       );
-      if (teamOn && loc.team)
-        return (
-          <div className="content" ref={scroller} onScroll={remember(scrollKey)}>
-            {pageViews}
+      const team = teamOn && loc.team;
+      // One element for both views, with the selector in one place in it: switching keeps it, and the focus in it.
+      return (
+        <div className="content" ref={scroller} onScroll={remember(scrollKey)}>
+          {!team && <h1>{project.name}</h1>}
+          {pageViews}
+          {team ? (
             <TeamPage
               key={project.id}
               project={project}
@@ -1961,29 +1964,27 @@ export function Workspace({
               }}
               openSession={(key) => openSession(key)}
             />
-          </div>
-        );
-      return (
-        <div className="content" ref={scroller} onScroll={remember(scrollKey)}>
-          <h1>{project.name}</h1>
-          {pageViews}
-          <p>Workstreams</p>
-          {streams
-            .filter((x) => x.project === project.id)
-            .map((x) => (
-              <button type="button" key={x.id} className="wb-btn listing" onClick={() => visit(x.id)}>
-                <I name="layers" />
-                <span>
-                  <b>{x.name}</b>
-                  <small>
-                    {scope(x.id).filter(needsOwner).length} decisions{x.archived && " · Archived"}
-                  </small>
-                  <Meter list={scope(x.id)} />
-                </span>
-                <I name="next" />
-              </button>
-            ))}
-          {shared && newWorkstream("outline")}
+          ) : (
+            <>
+              <p>Workstreams</p>
+              {streams
+                .filter((x) => x.project === project.id)
+                .map((x) => (
+                  <button type="button" key={x.id} className="wb-btn listing" onClick={() => visit(x.id)}>
+                    <I name="layers" />
+                    <span>
+                      <b>{x.name}</b>
+                      <small>
+                        {scope(x.id).filter(needsOwner).length} decisions{x.archived && " · Archived"}
+                      </small>
+                      <Meter list={scope(x.id)} />
+                    </span>
+                    <I name="next" />
+                  </button>
+                ))}
+              {shared && newWorkstream("outline")}
+            </>
+          )}
         </div>
       );
     }

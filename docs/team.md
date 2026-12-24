@@ -1053,7 +1053,7 @@ The board and the workbench's lists are made for other views, and are cut to fit
 
 "Wake-ups" in Run status lists each one that waits with why, each that was sent and not read, the last unanswered one of each session, and each event no wake-up stands for yet, with the session it is for. What only the owner can lift is marked. A wake-up that waits for another session's turn in the same folder names that session (`heldBy`). A hold or a reason the page has no words for still says that it waits.
 
-An uncertain wake-up is under "Needs you" until the owner dismisses it or its session reads its tasks. Dismissing it raises what still stands again. A session gets one wake-up at a time, whichever run it is for, so an uncertain one of another run can hold the open run's. The page then shows that one as well (`earlierWakes`), to be dismissed.
+An uncertain wake-up is under "Needs you" until the owner dismisses it or its session reads its tasks. Dismissing it raises what still stands again. A session gets one wake-up at a time, whichever run it is for, so an uncertain one of an earlier run can hold a later run's. The page shows those as well (`earlierWakes`), whether or not a run needs that session now, and also while no run is open.
 
 While agent messaging is off, the app's default, the engine sends nothing for a run. The page says so in the form that starts a run and under "Needs you" while one is open. Both open Settings at Messaging. The page never turns it on.
 

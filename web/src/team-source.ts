@@ -95,7 +95,8 @@ export async function loadTeam(project: string, signal?: AbortSignal, search?: s
     const [plans, wakes, all, updates, unlisted, talks] = await Promise.all([
       run ? api.teamPlans(run.id, signal) : null,
       built(api.teamWakes(run ? { run: run.id } : { project }, signal)),
-      run && run.state !== "ended" ? built(api.teamWakes({ project }, signal)) : null,
+      // An uncertain one of any run before it is the owner's to dismiss, also while no run is open.
+      run ? built(api.teamWakes({ project }, signal)) : null,
       run ? built(api.teamUpdates(run.id, asks.updates ?? TEAM_UPDATES_SHOWN, signal)) : null,
       Promise.all(missed.filter((key) => !listed?.includes(key)).map((key) => lookedUp(key, signal))),
       Promise.all(led.map(async (session) => [session, await optional(talkOf(session, signal), signal)] as const)),

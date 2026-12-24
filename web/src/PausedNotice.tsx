@@ -49,7 +49,7 @@ export function PausedBar({ paused, busy, failed, resume, children }: Bar) {
         title="Everything is paused"
         actions={
           <Actions>
-            <Button size="sm" variant="primary" busy={busy} onClick={resume}>
+            <Button size="sm" variant="primary" busy={busy} subject="resume-all" onClick={resume}>
               Resume all
             </Button>
             {failed && (

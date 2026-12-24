@@ -75,8 +75,9 @@ test("the workbench draws the Team view, and the control that opens it, only und
   assert.ok(check > 0, "the project page reads the project's own setting");
   // Everything Team adds to the workbench is inside the project page's branch, behind `teamOn`.
   assert.ok(workbench.indexOf("const pageViews = teamOn && (") > check);
-  assert.ok(workbench.indexOf("if (teamOn && loc.team)") > check);
-  assert.ok(workbench.indexOf("<TeamPage") > workbench.indexOf("if (teamOn && loc.team)"));
+  const team = workbench.indexOf("const team = teamOn && loc.team;");
+  assert.ok(team > check);
+  assert.ok(workbench.search(/\{team \? \(\s*<TeamPage\b/) > team, "the page is drawn only where the owner opened a Team view that is on");
   // A visit never starts on it: no place the workbench makes by itself sets `team`.
   assert.deepEqual(workbench.match(/team: (?!v === "team")[^,}]*/g) ?? [], [], "only the owner's choice opens the Team view");
 });

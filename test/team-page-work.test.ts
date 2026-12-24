@@ -520,7 +520,7 @@ test("a leader that ends its turns without a plan is the owner's to see, in plac
   }
 });
 
-test("an uncertain wake-up of a run that ended is the owner's to dismiss where it holds this run's", async () => {
+test("an uncertain wake-up of a run that ended stays the owner's until they dismiss it, whoever the next run is for", async () => {
   const s = await started("earlier", one());
   const uncertain = (data: TeamPageData) => needs(data, null).filter((n) => n.kind === "wake");
   const again = async (goal: string, agent: Player) => {
@@ -542,9 +542,25 @@ test("an uncertain wake-up of a run that ended is the owner's to dismiss where i
     const [wake] = uncertain(await s.page());
     assert.ok(wake?.kind === "wake");
     s.world.takes("auth", "queued");
-    // Where it holds nothing of the run shown, the page doesn't ask about it.
+    const still = [{ ...wake, workstream: null }];
+    const shown = async () => {
+      const data = await s.page();
+      const [card] = [...(await drawn(data)).needs.matchAll(/A wake-up may not have arrived.*?Dismiss[^<]*</g)];
+      return [uncertain(data), card?.[0]] as const;
+    };
+    // Its own run has ended, and is still the one shown.
+    s.world.runs.stop(s.run.id);
+    assert.deepEqual((await shown())[0], [wake]);
+    s.world.runs.start(s.world.project, { goal: "Nothing yet.", leader: s.leader });
+    assert.deepEqual((await shown())[0], still, "before the next run has a plan");
+    // The next run needs others, and so does the one after it, which has ended as well: it is asked about all the same.
     await again("Other work", "mobile");
-    assert.deepEqual(uncertain(await s.page()), []);
+    const [asked, card] = await shown();
+    assert.deepEqual(asked, still);
+    assert.match(card!, /Earlier run .* To Codex · Auth, about a task offered.* later wake-ups to it wait\..*Dismiss it</);
+    s.world.runs.stop(s.world.runs.list(s.world.project).find((r) => r.state !== "ended")!.id);
+    assert.deepEqual((await shown())[0], still, "with no run open");
+    s.world.runs.start(s.world.project, { goal: "Again.", leader: s.leader });
     await again("More work", "auth");
     const row = async () => wakeRows(await s.page()).find((r) => r.label === "Codex · Auth")?.value;
     assert.equal(await row(), "An earlier wake-up to this session hasn't settled");
@@ -1273,6 +1289,42 @@ test("a report stays with the run, and the rubric keeps the latest word on each 
     const { schema: _s, revision: now, createdAt: _c, updatedAt: _u, ...task } = world.state.task(s.id("reset"))!;
     world.state.update({ ...task, acceptance: ["Something else."] }, now);
     assert.deepEqual(rubric(await s.page()), [[null, null]]);
+  } finally {
+    await s.world.stop();
+  }
+});
+
+test("reports of one moment stand in the order they were sent: a correction right after a proposal has the last word", async () => {
+  const s = await started("one-moment", one());
+  /** Everything the sessions send from here on is sent at this one time. */
+  const at = (time: number) => Object.assign(s.world.claims, { clock: () => time });
+  try {
+    const claim = await s.accept("auth", "reset");
+    const revision = s.world.state.task(s.id("reset"))!.revision;
+    const report = (summary: string, status: string) =>
+      s.world.call("auth", "report_progress", { claim, report: { revision, summary, criteria: [{ index: 0, status }] } });
+    const now = Date.now();
+    at(now);
+    await report("Begun.", "in-progress");
+    await s.propose("auth", "reset", claim);
+    await report("It fails after all.", "in-progress");
+    await s.review("reset", "changes-requested");
+    await report("Fixed.", "met");
+    const data = await s.page();
+    const told = data.conversation.flatMap((e) => (e.kind === "update" ? [[e.at === now, e.did, updateText(e).summary]] : []));
+    assert.deepEqual(
+      told.map(([same, did]) => [same, did]),
+      ["progress", "proposed", "progress", "changes-requested", "progress"].map((did) => [true, did]),
+    );
+    assert.deepEqual([told[0][2], told[2][2], told[4][2]], ["Begun.", "It fails after all.", "Fixed."]);
+    assert.equal(s.task(data, "reset").criteria[0].worker, "met");
+    // The same where the last word is the correction.
+    at(now + 1);
+    await s.propose("auth", "reset", claim);
+    await report("It fails again.", "in-progress");
+    assert.equal(s.task(await s.page(), "reset").criteria[0].worker, "in-progress");
+    const { updates, more } = s.world.claims.runUpdates(s.run.id, 2);
+    assert.deepEqual([updates.map((u) => u.did), more], [["proposed", "progress"], 5]);
   } finally {
     await s.world.stop();
   }

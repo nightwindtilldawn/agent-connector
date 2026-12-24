@@ -742,6 +742,41 @@ app
       await run(`document.querySelector(".team-task > summary").focus(); void 0`);
       await key("Return");
       await wait(`document.querySelector(".team-task").open`, "a task opened with Enter");
+      // Switching the project's view with the arrows keeps the focus in the selector.
+      const focused = (code) => `document.activeElement === ${code}`;
+      await run(`${radio("Project view", "Team")}.focus(); void 0`);
+      await key("Left");
+      await wait(`!document.querySelector(".team") && ${focused(radio("Project view", "Workstreams"))}`, "Workstreams by an arrow, with the focus on it");
+      await key("Right");
+      await wait(`document.querySelector(".team-body") && ${focused(radio("Project view", "Team"))}`, "Team by an arrow, with the focus on it");
+      // A press acts only if the button means the same at its end as at its start.
+      const send = (type, keyCode, modifiers = []) => w.webContents.sendInputEvent({ type, keyCode, modifiers });
+      const paused = button("Resume all", ".team-head");
+      const running = button("Pause all", ".team-head");
+      await run(`${running}.focus(); void 0`);
+      send("keyDown", "Space");
+      await ask({ step: "pause-elsewhere" });
+      await wait(paused, "Resume all, under a key that went down on Pause all");
+      send("keyUp", "Space");
+      await sleep(700);
+      await ask({ step: "still-paused" });
+      if (!(await run(focused(paused)))) failures.push("Keyboard: the button lost the focus when it became Resume all");
+      await key("Space");
+      await wait(running, "everything resumed by a press of its own");
+      // Enter presses as it goes down, and goes on pressing while it is held.
+      send("keyDown", "Return");
+      send("char", "\r");
+      await wait(paused, "everything paused by Enter");
+      for (let i = 0; i < 3; i++) {
+        send("keyDown", "Return", ["isautorepeat"]);
+        send("char", "\r", ["isautorepeat"]);
+        await sleep(100);
+      }
+      send("keyUp", "Return");
+      await sleep(700);
+      await ask({ step: "still-paused" });
+      await key("Return");
+      await wait(running, "everything resumed by Enter");
       // Stop asks first; Escape cancels and focus returns to the button that asked.
       await run(`${button("Stop run", ".team-side")}.focus(); void 0`);
       await key("Return");

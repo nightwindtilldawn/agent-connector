@@ -18,12 +18,11 @@ import {
   type TaskDraft,
   withoutGone,
 } from "./team-plan-edit.ts";
-import { PickSelect, Said, type Shared, Who } from "./TeamParts.tsx";
+import { PickSelect, PressButton, Said, type Shared, Who } from "./TeamParts.tsx";
 import { approvalText, clock, PLAN_STATE, planBy, planOffers, planTarget, runOpen, sessionFacts, sessionName, streamName } from "./team-view.ts";
 import {
   Actions,
   Badge,
-  Button,
   Card,
   CardHelp,
   CardSection,
@@ -188,19 +187,18 @@ function Decision({ data, send, control, outcome, card, startEdit }: Shared & { 
       <CardSection>
         <CardHelp>{approvalText(data)}</CardHelp>
         <Actions>
-          {/* A new revision is a new button: a press begun on the one before doesn't land on it. */}
-          <Button
-            key={revision}
+          <PressButton
             variant="primary"
             {...control("plan:approve")}
             disabled={control("plan:approve").disabled || !card.approvable || !open}
-            onClick={() => send("plan:approve", decide("approve"))}
+            subject={revision}
+            onPress={() => send("plan:approve", decide("approve"))}
           >
             Approve
-          </Button>
-          <Button {...control("plan:edit")} disabled={control("plan:edit").disabled || !open} onClick={startEdit}>
+          </PressButton>
+          <PressButton {...control("plan:edit")} disabled={control("plan:edit").disabled || !open} subject={revision} onPress={startEdit}>
             Edit
-          </Button>
+          </PressButton>
           <Confirm
             label="Decline"
             subject={revision}
@@ -266,9 +264,9 @@ function PlanEditor({ data, send, control, outcome, edit, setEdit, savedEdit }: 
           <TaskFields key={t.id} data={data} draft={draft} task={t} number={i + 1} set={set} sessions={offered.sessions} />
         ))}
         <Actions>
-          <Button disabled={!canAddTask(draft)} onClick={() => set(addTask(draft))}>
+          <PressButton disabled={!canAddTask(draft)} subject={edit.plan} onPress={() => set(addTask(draft))}>
             Add a task
-          </Button>
+          </PressButton>
         </Actions>
       </fieldset>
       <CardSection>
@@ -280,17 +278,18 @@ function PlanEditor({ data, send, control, outcome, edit, setEdit, savedEdit }: 
           </ul>
         )}
         <Actions>
-          <Button
+          <PressButton
             variant="primary"
             {...control("plan:save")}
             disabled={control("plan:save").disabled || gone || gaps.length > 0 || !changed}
-            onClick={async () => {
+            subject={JSON.stringify([edit.plan, edit.revision, draft])}
+            onPress={async () => {
               const change = { action: "edit" as const, plan: edit.plan, revision: edit.revision, proposal: proposalOf(draft) };
               if (await send("plan:save", { to: "plans", change })) savedEdit(edit);
             }}
           >
             Save as the next revision
-          </Button>
+          </PressButton>
           {changed ? (
             <Confirm
               label="Discard the edit"
@@ -300,7 +299,9 @@ function PlanEditor({ data, send, control, outcome, edit, setEdit, savedEdit }: 
               onConfirm={() => setEdit(null)}
             />
           ) : (
-            <Button onClick={() => setEdit(null)}>Close</Button>
+            <PressButton subject={edit.plan} onPress={() => setEdit(null)}>
+              Close
+            </PressButton>
           )}
         </Actions>
         {outcome("plan:save")}
@@ -340,9 +341,15 @@ function TaskFields({
       <section className="team-task-fields" aria-labelledby={heading}>
         <div className="team-main-head">
           <h3 id={heading}>Task {number}</h3>
-          <Button size="sm" variant="danger-quiet" onClick={() => set(removeTask(draft, task.id))} aria-label={`Remove task ${number}, ${name(task)}`}>
+          <PressButton
+            size="sm"
+            variant="danger-quiet"
+            subject={task.id}
+            onPress={() => set(removeTask(draft, task.id))}
+            aria-label={`Remove task ${number}, ${name(task)}`}
+          >
             Remove
-          </Button>
+          </PressButton>
         </div>
         <TextField label="Title" value={task.title} onChange={(e) => change({ title: e.target.value })} />
         <TextArea label="Objective" rows={2} value={task.objective} onChange={(e) => change({ objective: e.target.value })} />

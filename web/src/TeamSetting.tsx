@@ -64,10 +64,12 @@ export function TeamSetting({
           title={`Not changed yet · ${TEAM_SETTING[team].label} to ${TEAM_SETTING[next].label}`}
           actions={
             <Actions>
-              <Button variant="primary" onClick={() => act(() => api.setProjectTeam(project, next))}>
+              <Button variant="primary" subject={`${project}:${next}`} onClick={() => act(() => api.setProjectTeam(project, next))}>
                 Change to {TEAM_SETTING[next].label}
               </Button>
-              <Button onClick={() => choose(team)}>Keep {TEAM_SETTING[team].label}</Button>
+              <Button subject={`${project}:${team}`} onClick={() => choose(team)}>
+                Keep {TEAM_SETTING[team].label}
+              </Button>
             </Actions>
           }
         >

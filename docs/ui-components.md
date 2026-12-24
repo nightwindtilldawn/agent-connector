@@ -123,7 +123,7 @@ Import them from `./ui/index.ts`.
 
 | Component | Use | Notes |
 | --- | --- | --- |
-| `Button` | Any action with a text label | `variant`: `secondary` (default), `primary` (the main action; at most one per form), `danger` (confirms destruction), `danger-quiet` (starts a destructive action), `quiet` (low emphasis). `size="sm"` inside lists. `busy` shows a spinner, sets `aria-busy` and ignores clicks. |
+| `Button` | Any action with a text label | `variant`: `secondary` (default), `primary` (the main action; at most one per form), `danger` (confirms destruction), `danger-quiet` (starts a destructive action), `quiet` (low emphasis). `size="sm"` inside lists. `busy` shows a spinner, sets `aria-busy` and ignores clicks. Give it a `subject` (what it does, and to what) when its page can be read again while it is held: a press then acts only if that is the same at its release as at its start, by mouse, touch, Space or Enter, and a key held down presses once. |
 | `IconButton` | An action shown only as an icon (refresh, close, back) | `label` is required. It becomes the accessible name and the tooltip. `busy` with `spinIcon` turns the icon itself while working. |
 | `Actions` | Every group of adjacent controls | Spacing is `--gap-controls`. `align="end"` for a form's closing actions. |
 | `Confirm` | A destructive or wide-reaching action | Asks in place, as a two-step action. Focus moves to Cancel and returns to the opener. Use `danger` when it deletes or revokes. Give it a `subject` (an id, with its revision) when what it is about can change behind it: the question then closes and says so, and confirms nothing. |
