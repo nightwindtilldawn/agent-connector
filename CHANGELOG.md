@@ -152,8 +152,9 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   worker's process ending, both pauses, the turn limit, two sessions waiting on each other, a worker that stays
   blocked, a replaced leader, two sessions in one folder, sessions that end their turn with work left, and workers
   that change or delete what the owner always decides. It is also rehearsed with the engine restarted at random
-  points, from fixed seeds. It prints a short account of the run. `npm run team:demo` fills a folder of its own with
-  the same steps, never Agent Connector's data folder. The engine's parts are now put together in `src/compose.ts`,
+  points, from fixed seeds, and at a fixed part of its ledger's commits, or at every one with `AC_STOPS=every`. An
+  agent's client is closed around its calls in the same way. It prints a short account of the run.
+  `npm run team:demo` fills a folder of its own with the same steps, never Agent Connector's data folder. The engine's parts are now put together in `src/compose.ts`,
   which `src/main.ts` and the rehearsal both call, and a process that starts several servers keeps one exit hook
   instead of one each. A rehearsal reads nothing of this computer's real agents: every provider's home and cache
   points into an empty folder of its own. The same holds for every other new test that starts a server, and a check

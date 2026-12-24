@@ -43,6 +43,8 @@ export interface WorkerOptions {
   sloppyFirst?: readonly string[];
   /** Tasks it first reports as blocked on another task, by id or key. Woken again, it does them. */
   blockedOn?: Readonly<Record<string, string>>;
+  /** Tasks it reports as blocked on an answer of the leader's, once, by id or key. Woken again, it does them. */
+  asksFirst?: readonly string[];
   /** Extra files it changes while doing a task, by id or key: for a task whose changes need the owner. */
   alsoChanges?: Readonly<Record<string, readonly string[]>>;
 }
@@ -54,11 +56,17 @@ export interface WorkerOptions {
 export function worker(options: WorkerOptions = {}): Script {
   const told = <T>(by: Readonly<Record<string, T>> | undefined, task: AgentTask): T | undefined =>
     Object.entries(by ?? {}).find(([key]) => isTask(task, key))?.[1];
+  const asked = new Set<string>();
   return async (turn) => {
     const view = await listed(turn);
     if (!view) return;
     const work = async (task: AgentTask, claim: string, reportedBlocked = false) => {
       const waitsOn = told(options.blockedOn, task);
+      if (!asked.has(task.id) && !reportedBlocked && options.asksFirst?.some((key) => isTask(task, key))) {
+        const answer = await turn.call("report_progress", { claim, progress: "blocked", blocker: "Which file is it?" });
+        if (answer.ok) asked.add(task.id);
+        return;
+      }
       if (waitsOn && !reportedBlocked) {
         const blockedOn = view.tasks.find((t) => isTask(t, waitsOn))?.id ?? waitsOn;
         await turn.call("report_progress", { claim, progress: "blocked", blocker: "Waits on another task.", blockedOn });

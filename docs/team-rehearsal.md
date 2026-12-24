@@ -76,6 +76,7 @@ The files run side by side, each test with an engine and a folder of its own:
 | `test/team/sessions.test.ts` | Sessions that wait on each other, a blocked worker, a replaced leader |
 | `test/team/turns.test.ts` | Turns that meet in one folder, or end with work left |
 | `test/team/restarts.test.ts`, `test/team/restarts-in-turns.test.ts` | Restarts at random points |
+| `test/team/stops.test.ts` | A stop at each of the ledger's commits, and around each call of an agent |
 | `test/team/harness.test.ts` | The test agents, the harness and the baseline |
 | `test/team/homes.test.ts` | That nothing of this computer's real agents is read |
 
@@ -122,6 +123,21 @@ With Team on:
 | A leader, worker or reviewer that only ever reads | Woken twice, then stalled. The owner is shown who stopped, and the leader is told once of the other two |
 
 The random restarts are written in `test/team/restless.ts`, with fixed seeds. A failure prints its seed and where the engine was stopped. `AC_RESTART_SEEDS=21,22,23 node --test "test/team/restarts*.test.ts"` runs other seeds in their place.
+
+**A stop at every step.** `test/team/stops.test.ts` plays a short run: two dependent tasks, one review that asks for changes, one blocker its leader answers. It plays the run once per stop. The engine ends at one of its ledger commits and starts again, or an agent's client closes around one of its calls and is opened again. Each time the run must end completed, with no message sent twice, no turn charged twice and no cause left waiting. A fixed part of the stops runs with the other tests. `AC_STOPS=every node --test test/team/stops.test.ts` plays each of the run's 280 or so commits and its 27 calls, in about half an hour.
+
+What a stop may cost the owner, one act each:
+
+| The stop | What the owner is asked |
+|---|---|
+| The engine, after a send was allowed and before its result | To dismiss the uncertain wake-up |
+| The engine, in a worker's turn | To confirm that task (`unassessed`) |
+| The engine, while the leader has its turn to answer a blocker, and back only after it | To answer the worker (`worker-blocked`) |
+| A worker's client, before it accepted its offer | To offer the task again (`unassignable`) |
+| A worker's client in its turn, before the engine's look every 20 seconds saw it at work, or opened again before two looks found it gone | To confirm that task |
+| The leader's client, before it answered a blocker | To answer the worker |
+| The leader's client, right after its answer started the worker's turn in the same folder | To confirm that task |
+| Any other | Nothing |
 
 The main rehearsal prints a short account when it passes: the owner's actions, the turns used, and for each task its worker, its reviewer, the verdicts and who completed it. To read it:
 

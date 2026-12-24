@@ -1,0 +1,60 @@
+// Team, question by question: what if the engine or an agent stops between any two steps? A short run (a goal, a plan,
+// two tasks, one review that asks for changes, one blocker its leader answers) is played once per stop
+// (test/team/stops.ts). The engine ends at one of its ledger commits, or an agent's client closes around one of its
+// calls, and starts again. However that falls, the run ends completed, no message is sent twice, no turn is charged
+// twice and no wake-up is lost. The owner is asked only for what that moment leaves unknown.
+//
+// The run has some 280 commits and 27 calls. A fixed part of them is played here. AC_STOPS=every plays each one, both
+// with the engine back at once and only after the turn, which takes about half an hour.
+import "./homes.ts";
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { type Stop, type Told, withStop } from "./stops.ts";
+
+const every = process.env.AC_STOPS === "every";
+
+/** What an agent that closes costs the owner, by the call it closes around. Any other costs nothing. */
+const CLOSED: ReadonlyArray<{ calls: readonly string[]; owner: readonly string[] }> = [
+  // An offer ends when its session isn't there, and the engine offers a task once.
+  { calls: ["3", "3+", "4"], owner: ["a: unassignable, unassignable"] },
+  { calls: ["17", "17+", "18"], owner: ["b: unassignable, unassignable"] },
+  // Its leader was told of the blocker, and its turn ended without an answer.
+  { calls: ["20", "20+", "21"], owner: ["b: worker-blocked"] },
+  // Its answer started the worker's turn, and its own has no end: two at work in one folder.
+  { calls: ["21+"], owner: ["b: unassessed, unassessed shared-folder of the worker"] },
+];
+
+const nameOf = (stop: Stop) => ("call" in stop ? `${stop.call}${stop.after ? "+" : ""}` : JSON.stringify(stop));
+
+function check(stop: Stop, told: Told) {
+  const where = `${JSON.stringify(stop)}, ${told.where}`;
+  assert.deepEqual(told.wrong, [], where);
+  if ("call" in stop) {
+    assert.deepEqual(told.owner, CLOSED.find((c) => c.calls.includes(nameOf(stop)))?.owner ?? [], where);
+    return;
+  }
+  // One stop costs the owner at most one act, and only one that the record allows for that moment.
+  const needless = told.owner.filter((why) => !told.may.some((m) => m.test(why)));
+  assert.deepEqual(needless, [], where);
+  assert.ok(told.owner.length <= 1, `${where}: ${told.owner.join("; ")}`);
+}
+
+test("Team: the engine stops at any of its commits, and nothing is lost, sent twice or charged twice", async () => {
+  const whole = await withStop();
+  assert.deepEqual([whole.owner, whole.wrong], [[], []]);
+  assert.ok(whole.commits > 200, `${whole.commits} commits`);
+  const stops: Stop[] = [];
+  for (let commit = every ? 1 : 5; commit <= whole.commits; commit += every ? 1 : 19)
+    if (every) stops.push({ commit }, { commit, away: true });
+    else stops.push({ commit, away: stops.length % 2 === 1 });
+  // Something had left, and the commit that says so never came.
+  for (const commit of every ? whole.sentBefore : whole.sentBefore.slice(1, 2)) stops.push({ commit, before: true });
+  for (const stop of stops) check(stop, await withStop(stop));
+});
+
+test("Team: an agent's client closes around any of its calls, and the run goes on once it is opened again", async () => {
+  const stops: Stop[] = [];
+  if (every) for (let call = 1; call <= 27; call++) stops.push({ call }, { call, after: true });
+  else stops.push({ call: 2, after: true }, { call: 4 }, { call: 6 }, { call: 9 }, { call: 20 }, { call: 24 });
+  for (const stop of stops) check(stop, await withStop(stop));
+});
