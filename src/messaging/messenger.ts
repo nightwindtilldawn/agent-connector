@@ -88,13 +88,16 @@ const STATE_NOTES: Partial<Record<MessageState, string>> = {
 
 const SKIPPED_FOR_PULL = new Set(["recipient-available", "return-channel", "reply-delivery", "native-billing"]);
 const SKIPPED_FOR_NATIVE = new Set(["return-channel", "reply-delivery"]);
-/** Asked again of a message already accepted: who may write to whom, not whether the text or the client is ready for it. */
-const SKIPPED_AFTER_WAIT = new Set([...SKIPPED_FOR_PULL, "content"]);
 /**
  * For a notice the engine sends itself: who sends is settled by how the sender was obtained (engineSender), not by a
  * request, so only the check of a requesting sender is left out. Every other guard runs, and every limiter.
  */
 const SKIPPED_FOR_ENGINE = new Set(["identified-sender"]);
+/** What a message is on its way as, and the guards that don't bear on that. One that is sent is asked every guard. */
+const SKIPPED = { sent: new Set<string>(), pull: SKIPPED_FOR_PULL, native: SKIPPED_FOR_NATIVE, engine: SKIPPED_FOR_ENGINE };
+type Way = keyof typeof SKIPPED;
+/** Said of a recipient that can't be checked now, the same way for every session, reachable or not (project isolation). */
+const RECIPIENT_UNCHECKED = "That session couldn't be checked now. Try again shortly.";
 const MESSAGING_OFF = "Agent messaging is turned off in Settings.";
 /** Thrown inside the limiters' savepoint when a notice's own sender takes it back: the savepoint undoes the rest. */
 const WITHDRAWN = new Error("The notice was taken back by its sender.");
@@ -362,6 +365,18 @@ export class Messenger extends EventEmitter {
   }
 
   /**
+   * Whether a message may be sent, by what stands now: every guard that bears on its way, on these facts. `placed`: what
+   * `placeNow` refused, which takes that participant's place in them. Every decision asks here, the one that accepts a
+   * message and the last look after a look at its recipient's folder alike, so the last can't go by other rules than the
+   * first.
+   */
+  private maySend(facts: DispatchFacts, placed: { who: "sender" | "recipient"; verdict: Refusal | Unavailable } | undefined, way: Way) {
+    const judged = placed ? { ...facts, [placed.who]: placed.verdict } : facts;
+    const guards = this.guards.filter((g) => !SKIPPED[way].has(g.id));
+    return { facts: judged, verdict: runGuards(guards, judged, this.deps) };
+  }
+
+  /**
    * Both participants' place in the session hierarchy, read now (synchronously, so inside the transaction that
    * writes the decision): undefined when both may take part, else which one doesn't and why. A participant already
    * refused by its own source is left to that refusal (the guards deny it), so it's never turned into a "try again".
@@ -443,6 +458,14 @@ export class Messenger extends EventEmitter {
     } catch {
       return undefined;
     }
+  }
+
+  /** The folder a sending session works in now, or the one its message was allowed from where that can't be told. */
+  private senderNow(from: Principal, allowed: Allowed): string | null | undefined {
+    if (from.kind !== "agent-session" || !allowed.from) return undefined;
+    const was = allowed.granted ?? allowed.from.folder;
+    const now = this.folderNow(from, was);
+    return now === undefined ? was : now;
   }
 
   /**
@@ -654,7 +677,7 @@ export class Messenger extends EventEmitter {
       // Said the same way for every session, reachable or not (project isolation). The cause goes to the engine log,
       // once per agent and reason (keyed by the registered agent, so a caller can't grow it with made-up ids).
       logOnce(`messages:recipient-check:${to.agent}`, `[messages] couldn't check ${to.agent} sessions now`, recipient.reason);
-      return unavailableResult({ ...recipient, reason: "That session couldn't be checked now. Try again shortly." });
+      return unavailableResult({ ...recipient, reason: RECIPIENT_UNCHECKED });
     }
 
     if (recipient) recovered(`messages:recipient-check:${to.agent}`, `[messages] ${to.agent} sessions can be checked again`);
@@ -692,8 +715,7 @@ export class Messenger extends EventEmitter {
       const placed = this.placeNow(req.from, to, { recipient: !recipient?.ok });
       if (placed?.who === "sender") return { forNow: isUnavailable(placed.verdict) ? unavailableResult(placed.verdict) : refuse(placed.verdict.reason) };
       // Said the same way for every session, as the recipient check above says it (project isolation).
-      if (placed && isUnavailable(placed.verdict))
-        return { forNow: unavailableResult({ ...placed.verdict, reason: "That session couldn't be checked now. Try again shortly." }) };
+      if (placed && isUnavailable(placed.verdict)) return { forNow: unavailableResult({ ...placed.verdict, reason: RECIPIENT_UNCHECKED }) };
       if (original) {
         const current = this.journal.get(original.id);
         if (!current?.text || current.text !== req.text || !["failed", "uncertain"].includes(current.state))
@@ -734,8 +756,7 @@ export class Messenger extends EventEmitter {
         createdAt: now,
       };
       // A recipient refused now is refused as any ineligible recipient is (the same words for every session).
-      const judged = placed ? this.facts(message, placed.verdict as DispatchFacts["recipient"], { requiredTrust: req.requiredTrust, now, policy }) : facts;
-      const verdict = runGuards(this.guards, judged, this.deps);
+      const { facts: judged, verdict } = this.maySend(facts, placed, "sent");
       // A denial keeps its reason and metadata, never the text: only a held message needs it (to be released).
       const denied = (reason: string, why: string): Decision => {
         const m = this.journal.insert({ ...base, text: null, state: "denied", reason });
@@ -823,8 +844,7 @@ export class Messenger extends EventEmitter {
     let messageId: string | undefined;
     const judge = (policy: MessagingPolicy, now: number) => {
       const facts = { ...this.facts(message, recipient as DispatchFacts["recipient"], { now, policy }), ...(messageId && { messageId }) };
-      const guards = this.guards.filter((g) => !SKIPPED_FOR_ENGINE.has(g.id));
-      return { facts, verdict: runGuards(guards, facts, this.deps) };
+      return this.maySend(facts, undefined, "engine");
     };
     // Asked again right before the handoff: a notice starts a turn nobody at the keyboard asked for, so what allowed it
     // must still hold then. The owner's switch, the recipient's place among the sessions that may take part, every
@@ -984,28 +1004,24 @@ export class Messenger extends EventEmitter {
 
   /**
    * Current permissions and content, read now (inside the caller's transaction when it writes): both places in the
-   * hierarchy, then every guard except those that don't bear on this path. A hold is a refusal: nothing can be
+   * hierarchy, then every guard that bears on the message's way (`maySend`). A hold is a refusal: nothing can be
    * asked of the user at this point.
    */
   private verdictNow(
     row: JournalMessage,
     gathered: Pick<Gathered, "recipient" | "workspace">,
-    path: "pull" | "native" | "waited",
+    way: Way,
     now: number,
-  ): { ok: true; facts: DispatchFacts } | { ok: false; reason: string; detail: string } | { unavailable: Unavailable } {
+  ): { ok: true; facts: DispatchFacts } | { ok: false; reason: string; detail: string } | { unavailable: Unavailable; recipient?: true } {
     const recipient = gathered.recipient;
     const m = row.from.kind === "agent-session" && gathered.workspace !== undefined ? { ...row, from: { ...row.from, workspace: gathered.workspace } } : row;
     const placed = this.placeNow(m.from, m.to, { recipient: !recipient?.ok });
-    if (placed && isUnavailable(placed.verdict)) return { unavailable: placed.verdict };
+    if (placed && isUnavailable(placed.verdict)) return { unavailable: placed.verdict, ...(placed.who === "recipient" && { recipient: true }) };
     if (placed?.who === "sender") return { ok: false, reason: placed.verdict.reason, detail: `hierarchy: ${placed.verdict.reason}` };
-    const skipped = { pull: SKIPPED_FOR_PULL, native: SKIPPED_FOR_NATIVE, waited: SKIPPED_AFTER_WAIT }[path];
-    const facts = this.facts(m, (placed ? placed.verdict : recipient) as DispatchFacts["recipient"], { now, policy: this.currentPolicy() });
-    facts.contact = { purpose: "message", workspace: gathered.workspace, prior: row.contactGrant ?? null };
-    const v = runGuards(
-      this.guards.filter((g) => !skipped.has(g.id)),
-      facts,
-      this.deps,
-    );
+    const asked = this.facts(m, recipient as DispatchFacts["recipient"], { now, policy: this.currentPolicy() });
+    asked.contact = { purpose: "message", workspace: gathered.workspace, prior: row.contactGrant ?? null };
+    asked.messageId = row.id;
+    const { facts, verdict: v } = this.maySend(asked, placed, way);
     if (v.kind === "allow") return { ok: true, facts };
     // A check that threw decides nothing about a waiting reply: it stays waiting and is checked again.
     if (v.failed) return { unavailable: { ok: false, unavailable: true, reason: v.reason, retryAfterMs: 3000 } };
@@ -1319,8 +1335,8 @@ export class Messenger extends EventEmitter {
       // bypassed. It is asked here, and given to the delivery, because a delivery may wait before its handoff (the
       // billing check, a client's own start-up): one that does asks again after its last wait, so nothing is awaited
       // between the final look and the handoff. Once the handoff has begun, it is finished and counted.
-      // `looked`: a look at the recipient's folder came before it (Team), a wait there was none of before. Who may write
-      // to whom is then asked again too, here and at every later look; without one nothing here differs from before Team.
+      // `looked`: a look at the recipient's folder came before it (Team), a wait there was none of before. Whether the
+      // message may be sent is then asked again too, here and at every later look, by the folders both sessions are in now.
       let late = false;
       let beenLooked = false;
       const lastLook = (looked = false) => {
@@ -1333,6 +1349,18 @@ export class Messenger extends EventEmitter {
           return TEXT_EXPIRED;
         }
         const { folderNow, ...place } = this.placeAgain(message.from, message.to, allowed);
+        // Here runs the line between a message that waited for such a look and one that didn't, such as any message with
+        // Team off in its recipient's project. Of the latter nothing is asked that wasn't before Team, on purpose: one
+        // whose recipient moved or lost its access during the delivery's other waits still goes, unless a run has a say.
+        if (beenLooked) {
+          const refused = this.refusedNow(message, allowed, folderNow, waited ? "native" : "sent", now);
+          if (refused) {
+            late = past;
+            return refused;
+          }
+          // Allowed where both sessions are now, as a new message there is: that they moved stops it no more.
+          place.moved = () => undefined;
+        }
         const reason = own?.lastLook(folderNow);
         if (reason) return reason;
         for (const limiter of this.limiters) {
@@ -1341,9 +1369,7 @@ export class Messenger extends EventEmitter {
           late = past;
           return still.reason;
         }
-        const refused = beenLooked ? this.refusedNow(message, allowed, now) : undefined;
-        if (refused) late = past;
-        return refused;
+        return undefined;
       };
       const stop = (reason: string) =>
         late
@@ -1372,10 +1398,15 @@ export class Messenger extends EventEmitter {
   }
 
   /**
-   * Why an accepted message may no longer go, by what stands now, read without waiting: the sender's and the
-   * recipient's access, the owner's switch, the exchange, the direction between their projects and the pair's approval.
+   * Why an accepted message may no longer go, or undefined: what the decision that accepted it asked is asked again
+   * (`verdictNow`), by what stands now and by the folders both sessions are in now, read without waiting. So it is
+   * refused where a new message would be, and in the same words. Three things differ from a new one:
+   *   - One that would wait for the owner's approval is refused: it can't be held any more.
+   *   - One a project's consent let through goes only on that same consent, not on one the owner gave since.
+   *   - A sender whose folder can't be told now keeps its place, as one that has ended does for a waiting reply. A
+   *     recipient whose folder can't be told isn't known to be anywhere an agent may write to.
    */
-  private refusedNow(message: JournalMessage, allowed: Allowed, now: number): string | undefined {
+  private refusedNow(message: JournalMessage, allowed: Allowed, folderNow: FolderNow, way: Way, now: number): string | undefined {
     const no = (reason: string, detail: string) => {
       this.audit.record({ kind: "system", component: "messenger" }, "deliver", message.id, "denied", detail, now);
       return reason;
@@ -1388,9 +1419,9 @@ export class Messenger extends EventEmitter {
         if (!access.ok) return no(access.reason, `identified-sender: ${access.reason}`);
       }
       if (this.exchanges.get(message.exchangeId)?.state === "stopped") return no("The user stopped this exchange.", "exchange-open");
-      const recipient = { ok: true as const, session: { ...message.to, title: null, workspace: allowed.to.folder ?? null } };
-      const v = this.verdictNow(message, { recipient, workspace: allowed.granted ?? allowed.from?.folder }, "waited", now);
-      if ("unavailable" in v) return no(v.unavailable.reason, v.unavailable.reason);
+      const recipient = { ok: true as const, session: { ...message.to, title: null, workspace: folderNow() ?? null } };
+      const v = this.verdictNow(message, { recipient, workspace: this.senderNow(message.from, allowed) }, way, now);
+      if ("unavailable" in v) return no(v.recipient ? RECIPIENT_UNCHECKED : v.unavailable.reason, v.unavailable.reason);
       return v.ok ? undefined : no(v.reason, v.detail);
     } catch (error) {
       return no("Whether it may still be sent couldn't be checked.", (error as Error).message);
@@ -1490,9 +1521,7 @@ export class Messenger extends EventEmitter {
       const placed = this.placeNow(m.from, m.to, { sender: sender !== null && !sender.ok, recipient: !recipient?.ok });
       if (placed && isUnavailable(placed.verdict))
         return {
-          forNow: unavailableResult(
-            placed.who === "recipient" ? { ...placed.verdict, reason: "That session couldn't be checked now. Try again shortly." } : placed.verdict,
-          ),
+          forNow: unavailableResult(placed.who === "recipient" ? { ...placed.verdict, reason: RECIPIENT_UNCHECKED } : placed.verdict),
         };
       const currentFrom = sender?.ok && m.from.kind === "agent-session" ? { ...m.from, workspace: sender.session.workspace } : m.from;
       const facts = this.facts({ ...m, from: currentFrom }, recipient as DispatchFacts["recipient"], {
@@ -1503,18 +1532,11 @@ export class Messenger extends EventEmitter {
       facts.contact = { purpose: "message", prior: null };
       const unavailable = m.resendOf && (this.exchanges.get(m.exchangeId)?.state !== "open" || this.resendAuthorization(m));
       // A participant refused now is refused as any ineligible sender or recipient is.
-      const placedFacts =
-        placed &&
-        this.facts({ ...m, from: currentFrom }, (placed.who === "recipient" ? placed.verdict : recipient) as DispatchFacts["recipient"], {
-          sender: (placed.who === "sender" ? placed.verdict : (sender ?? undefined)) as DispatchFacts["sender"],
-          now,
-          policy,
-        });
-      const verdict = placedFacts
-        ? runGuards(this.guards, placedFacts, this.deps)
-        : unavailable
+      const { facts: judged, verdict: asked } = this.maySend(facts, placed, "sent");
+      const verdict =
+        unavailable && !placed
           ? { kind: "deny" as const, guard: "resend", reason: "The exchange or sender no longer permits this resend.", detail: null }
-          : runGuards(this.guards, facts, this.deps);
+          : asked;
       if (verdict.kind === "deny") {
         this.journal.setState(id, "denied", { reason: verdict.reason, clearText: true, from: ["held"] }, now);
         this.audit.record(user, "release", id, "denied", `${verdict.guard}: ${verdict.detail ?? verdict.reason}`, now);
@@ -1523,7 +1545,6 @@ export class Messenger extends EventEmitter {
       if (verdict.kind === "hold") return { message: m, changed: false }; // still waiting on something only the user can give
       const before = this.exchanges.get(m.exchangeId);
       const waits = this.waitForReplyDelivery(m.replyTo, m.to);
-      const judged = placedFacts || facts;
       const refused = this.reserveAll(
         { messageId: id, from: m.from, to: m.to, ...this.placeIn(judged), exchangeId: m.exchangeId, policy, now, delivers: !waits },
         () => {

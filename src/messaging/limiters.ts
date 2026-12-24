@@ -40,7 +40,8 @@ export interface LastLookRequest extends DeliveryRequest {
   /**
    * Whether both sessions are still in the projects the message was allowed between. "moved": that one is in another
    * project now, or in none, because it changed folder or its folder's project changed. "unread": its project can't be
-   * read now. Read when it is asked. Nothing is said for a sender that isn't an agent's session.
+   * read now. Read when it is asked. Nothing is said for a sender that isn't an agent's session, nor after a look at
+   * the recipient's folder: then the guards were just asked again, by where both sessions are now.
    */
   moved(): { who: "sender" | "recipient"; how: "moved" | "unread" } | undefined;
 }

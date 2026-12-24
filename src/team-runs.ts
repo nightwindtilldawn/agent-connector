@@ -792,7 +792,8 @@ export class TeamRuns {
    * Otherwise no run has a say.
    *
    * At the last look the message may have waited. When a run has a say and either session isn't in the project the
-   * message was allowed for any more, nothing is sent. With no run having a say, a move changes nothing here.
+   * message was allowed for any more, nothing is sent. With no run having a say, a move changes nothing here. After a
+   * look at the recipient's folder the messenger asks its guards again itself, by where both are now, and says of no move.
    */
   private admit(request: Omit<DeliveryRequest, "to"> & Partial<Pick<LastLookRequest, "moved">>): { ok: true } | LimitRefusal {
     const refused = (reason: string): LimitRefusal => ({ ok: false, forNow: true, reason });
@@ -804,7 +805,7 @@ export class TeamRuns {
     const counted = typeof where.project === "string" ? undefined : this.lastCountedIn(where);
     const its = open.filter((r) => where.projects.includes(r.project));
     if (open.some((r) => !its.includes(r) && where.claimedBy(r.project, r.project === counted))) return refused(TEAM_REFUSALS.unplaced);
-    // The guards allowed the message between two projects, and aren't asked again: it goes nowhere else.
+    // The guards allowed the message between two projects. Where they aren't asked again, it goes nowhere else.
     const moved = its.length ? request.moved?.() : undefined;
     if (moved?.who === "recipient") return refused(moved.how === "moved" ? TEAM_REFUSALS.recipientMoved : TEAM_REFUSALS.unplaced);
     if (moved) return refused(moved.how === "moved" ? TEAM_REFUSALS.senderMoved : TEAM_REFUSALS.senderUnplaced);
