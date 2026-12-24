@@ -166,4 +166,4 @@ npm run team:demo -- --serve
 
 ## Next steps
 
-- **Split the two longest engine test files.** In CI, `test/team-owed-engine.test.ts` ran for more than eight minutes and `test/team-baselines.test.ts` for eight, each one test after another. Split as the rehearsal is, they would run side by side, and the job (`timeout-minutes: 45` in `.github/workflows/ci.yml`) would end sooner.
+- **Split the two longest engine test files.** In CI, `test/team-owed-engine.test.ts` ran for more than eight minutes and `test/team-baselines.test.ts` for eight, each one test after another. Split as the rehearsal is, they would run side by side, and the parts CI runs (`.github/workflows/ci.yml`) would end sooner.

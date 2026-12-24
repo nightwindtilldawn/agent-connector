@@ -89,7 +89,7 @@ test("a read of the tasks holds the folder though an earlier one, from before th
     s.teamRuns.pause(run);
     await s.turn(WORKER, s.read);
     await s.timers();
-    s.setsBack(10 * 60_000);
+    s.setBack(10 * 60_000);
     await s.timers();
     // Then the owner writes to it.
     await s.say("owner", WORKER);
@@ -113,7 +113,7 @@ test("an engine that restarts long after the clock was set back still knows whic
     await s.quiet();
     await s.turn(WORKER, s.read);
     await s.timers();
-    s.setsBack(10 * 60_000);
+    s.setBack(10 * 60_000);
     await s.timers();
     // The owner writes to it. Neither its client nor its log tells of the turn. By its time, the read is from before the
     // recorded turn ended.
