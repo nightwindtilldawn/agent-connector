@@ -43,6 +43,8 @@ function anchors(markdown: string): Set<string> {
 }
 
 const LINK = /\]\(<?([^)>\s]+)>?(?:\s+"[^"]*")?\)|(?:src|href)="([^"]+)"/g;
+/** A line without its `code`: what stands there is an example, not a link. */
+const prose = (line: string) => line.replace(/`[^`]*`/g, "");
 const CODE = /^(src|web\/src|app|hooks)\/.*\.(ts|tsx|mjs|cjs|css)$/;
 
 /** Every link in `files` that leads nowhere, as "file:line: target". */
@@ -62,7 +64,7 @@ function deadLinks(files: string[], read: (file: string) => string): string[] {
   for (const file of files) {
     if (file.endsWith(".md")) {
       textLines(read(file)).forEach((line, i) => {
-        for (const match of line.replace(/`[^`]*`/g, "").matchAll(LINK)) {
+        for (const match of prose(line).matchAll(LINK)) {
           const link = match[1] ?? match[2];
           if (/^[a-z][a-z+.-]*:/i.test(link)) continue; // another site
           const [path, anchor] = link.split("#").map(decodeURIComponent);
@@ -75,7 +77,7 @@ function deadLinks(files: string[], read: (file: string) => string): string[] {
       read(file)
         .split("\n")
         .forEach((line, i) => {
-          for (const [path] of line.matchAll(/\bdocs\/[\w./-]+\.md\b/g)) if (!known.has(path)) dead.push(`${file}:${i + 1}: ${path} (no such file)`);
+          for (const [path] of prose(line).matchAll(/\bdocs\/[\w./-]+\.md\b/g)) if (!known.has(path)) dead.push(`${file}:${i + 1}: ${path} (no such file)`);
         });
     }
   }
@@ -86,7 +88,7 @@ test("a dead link, a dead anchor and a dead path in a comment are each found", (
   const files: Record<string, string> = {
     "README.md": "[a](docs/a.md) [b](docs/a.md#two-words) [c](docs/a.md#same-1) [d](docs/) [e](https://example.com/x.md)\n[gone](docs/b.md)",
     "docs/a.md": "# Two `words`\n## Same\n## Same\n[up](../README.md) [here](#same)\n`[code](x.md)`\n```\n[code](y.md)\n```\n[gone](#three)",
-    "src/a.ts": "// docs/a.md §1\n// docs/c.md §2",
+    "src/a.ts": "// docs/a.md §1\n// docs/c.md §2\n// such as `docs/d.md`",
   };
   assert.deepEqual(
     deadLinks(Object.keys(files), (f) => files[f]),
