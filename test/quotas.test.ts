@@ -4,7 +4,7 @@
 // ~/.claude.json and ~/.codex are never touched.
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -355,6 +355,28 @@ test("a failed read keeps the last windows, and readings survive a restart", asy
   const again = new Quotas([reader], dataDir);
   assert.equal(again.list()[0].windows[0].usedPercent, 9);
   assert.ok(JSON.parse(readFileSync(join(dataDir, "quotas.json"), "utf8")).length === 1);
+});
+
+test("saved readings replace the file whole, and readings that can't be saved still show", async () => {
+  const window = (usedPercent: number) => [{ id: "session", name: "s", short: "5h", usedPercent, resetAt: null, windowSeconds: null }];
+  let used = 9;
+  const reader = { agent: "claude", everyMs: 0, read: async () => ({ agent: "claude", windows: window(used), observedAt: 1, source: "x" }) };
+  const dataDir = join(root, "q-saved");
+  const quotas = new Quotas([reader], dataDir);
+  await quotas.refresh();
+  used = 10;
+  await quotas.refresh();
+  assert.deepEqual(readdirSync(dataDir), ["quotas.json"], "no temporary file stays behind");
+  assert.equal(readFileSync(join(dataDir, "quotas.json"), "utf8"), JSON.stringify([{ agent: "claude", windows: window(10), observedAt: 1, source: "x" }]));
+
+  const notAFolder = join(root, "q-file");
+  writeFileSync(notAFolder, "");
+  const unsaved = new Quotas([reader], notAFolder);
+  let changes = 0;
+  unsaved.on("change", () => changes++);
+  await unsaved.refresh();
+  assert.equal(unsaved.list()[0].windows[0].usedPercent, 10);
+  assert.equal(changes, 1);
 });
 
 test("threads Codex Desktop imported from other agents are recognised", async () => {

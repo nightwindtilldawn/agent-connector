@@ -24,6 +24,7 @@ import {
 } from "./api-types.ts";
 import { AuditLog } from "./messaging/audit.ts";
 import type { AgentSessionPrincipal } from "./messaging/principal.ts";
+import { readTransaction, writeTransaction } from "./transaction.ts";
 // Two constants only: how long unlinked records are kept, and how long a project id may be. No decision is imported.
 import { UNLINKED_RETENTION_MS } from "./working-claims.ts";
 import { TASK_LIMITS } from "./working-state.ts";
@@ -315,29 +316,13 @@ export class WorkGuidelines {
 
   /** One read transaction: everything read inside is one consistent view of the ledger, and no write lock is taken. */
   private read<T>(fn: () => T): T {
-    this.db.exec("BEGIN");
-    try {
-      const result = fn();
-      this.db.exec("COMMIT");
-      return result;
-    } catch (error) {
-      if (this.db.isTransaction) this.db.exec("ROLLBACK");
-      throw error;
-    }
+    return readTransaction(this.db, fn);
   }
 
   /** One write transaction; the board hears of it once it commits a change it shows. */
   private tx<T>(fn: () => T): T {
     this.changed = false;
-    this.db.exec("BEGIN IMMEDIATE");
-    let result: T;
-    try {
-      result = fn();
-      this.db.exec("COMMIT");
-    } catch (error) {
-      if (this.db.isTransaction) this.db.exec("ROLLBACK");
-      throw error;
-    }
+    const result = writeTransaction(this.db, fn);
     if (this.changed) this.deps.onChange?.();
     return result;
   }

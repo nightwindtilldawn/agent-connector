@@ -7,7 +7,7 @@ import { join } from "node:path";
 export function findFiles(root: string, keep: (name: string) => boolean, depth = 6): string[] {
   const out: string[] = [];
   const walk = (dir: string, level: number) => {
-    let entries;
+    let entries: import("node:fs").Dirent[];
     try {
       entries = readdirSync(dir, { withFileTypes: true });
     } catch {

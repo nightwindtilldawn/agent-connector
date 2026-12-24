@@ -4,10 +4,12 @@
 // Quit is in the tray's menu. The engine is used if it's running, or started
 // and stopped with the app (app/engine.mjs).
 //
-// The page is the engine's own (http://127.0.0.1:<port>), shown with no Node
-// and no preload: sandboxed, context isolation on, and it can't navigate
-// away. Links open in the browser; permission requests (camera, notifications)
-// are refused, except writing to the clipboard from the page's own origin.
+// The page is the engine's own (http://127.0.0.1:<port>), shown with no Node:
+// sandboxed, context isolation on, and it can't navigate away. Each window has
+// one small preload, a bridge of plain values (workbench-preload.cjs,
+// strip-preload.cjs). Links open in the browser; permission requests (camera,
+// notifications) are refused, except writing to the clipboard from the page's
+// own origin.
 //
 // The app signs its own windows in: its main process reads the workbench key
 // (docs/stage-7-design.md §7.11) and adds it to their requests to the engine's
