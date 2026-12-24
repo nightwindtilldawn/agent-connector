@@ -2246,3 +2246,32 @@ test("AUDIT 6: a role for a reviewer whose session is closed isn't offered, as t
     await s.world.stop();
   }
 });
+
+test("AUDIT 8: work that is the owner's to confirm, and can't be before a reopened task outside the run is done, says so", async () => {
+  // docs/team.md, "What the owner is asked": work with no reviewer is settled by "Confirm it's done" or "Decline it". Where
+  // it can't be confirmed yet the page says what comes first, but only for a task of the run.
+  const s = await started("audit-reopened", (key) => [planTask("reset", "Fix the reset email", { agent: key("auth"), reviewer: null })]);
+  try {
+    s.world.task("outside", "Outside this run");
+    const outside = (change: Record<string, unknown>) => {
+      const { schema: _s, revision, createdAt: _c, updatedAt: _u, ...input } = s.world.state.task("outside")!;
+      s.world.state.update({ ...input, ...change }, revision);
+    };
+    outside({ status: "done", evidence: [{ label: "check", ref: "by hand" }] });
+    edited(s, "reset", { dependencies: ["outside"] });
+    await s.world.settled();
+    await s.press(await s.page(), "reset", "offer-again");
+    const at = Date.now();
+    await s.propose("auth", "reset", await s.accept("auth", "reset"));
+    await s.world.turn("auth", at, "finished", [{ path: "src/reset.ts", status: "M" }]);
+    outside({ status: "open" });
+    const data = await s.page();
+    const task = s.task(data, "reset");
+    assert.deepEqual(s.needsOf(data, "reset"), ["confirm"]);
+    assert.match(whyYours(data, task).join(" "), /Confirm it yourself, or name a reviewer\./);
+    const can = taskActs(data, task).some((a) => a.act === "confirm");
+    assert.ok(can || confirmWaits(data, task), "it is told to confirm it, has no control for that, and isn't told why");
+  } finally {
+    await s.world.stop();
+  }
+});

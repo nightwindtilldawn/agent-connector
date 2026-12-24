@@ -4244,3 +4244,31 @@ test("AUDIT 5: the owner's own edit that marks the last task done doesn't comple
   assert.deepEqual([s.runs.run(run)!.state, s.runs.run(run)!.reason], ["running", null]);
   s.db.close();
 });
+
+test("AUDIT 7: a task whose part can't be verified but wasn't suspended isn't said to be delegable, as the engine refuses that", async () => {
+  // docs/team.md: "`can`: what the owner can do now, each let through as things stand". The page hides this one by itself.
+  const s = setup();
+  s.claims.setSettings(s.P, { mode: "ask", team: "ask" });
+  const lane = s.streams.apply({ action: "create", expectedRevision: s.streams.snapshot().revision, project: s.P, name: "Lane" }).workstream as string;
+  const leader = (await s.claims.designate(s.P, LEAD, TEAM_LEADER, { scope: lane, verify: () => "root-identity" })).designation;
+  const run = s.runs.start(s.P, { goal: "Ship it.", leader }).id;
+  const plan: PlanProposal = { schema: PLAN_SCHEMA, workstream: { existing: lane }, tasks: [task("a")] };
+  assert.equal((await s.call(LEAD, "propose_plan", { run, designation: leader, plan })).ok, true);
+  const waiting = s.plans.waitingFor(run)!;
+  await s.claims.readWaiting(s.plans.named(waiting.id));
+  s.plans.approve(waiting.id, waiting.revision);
+  await s.claims.teamSettled();
+  const id = planTaskId(run, "a");
+  await s.call(W1, "release_task", { offer: (await s.sees(W1, id)).offer.id });
+  s.folder.identity = null;
+  const v = s.view(run, id);
+  const refused: string[] = [];
+  for (const act of v.can)
+    try {
+      await s.pretend(async () => ownerActs(s, run, v)[act]());
+    } catch (error) {
+      refused.push(`${act}: ${(error as Error).message}`);
+    }
+  assert.deepEqual(refused, []);
+  s.db.close();
+});
