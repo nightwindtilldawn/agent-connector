@@ -1558,11 +1558,7 @@ test("the runs route tells the owner's page what the run's leader lacks, and the
   }
 });
 
-// ---- audit of the runs lane at f9048d2d: this fails, and nothing is fixed here ----
-
-// docs/team.md, "Runs": "A task transferred to another project is no longer one of the run's tasks." So whoever takes it
-// there isn't "in the run" ("What a run records of its leaders and turns": `sessions`, `turns`, `unfinished`).
-test("AUDIT 3: a session that takes a task in the project it was moved to isn't one of the run's, and its turns aren't either", async () => {
+test("a session that takes a task in the project it was moved to isn't one of the run's, and its turns aren't either", async () => {
   const s = setup({ place: (w) => (w?.startsWith("p/") ? P : w?.startsWith("q/") ? Q : null) });
   s.open();
   s.claims.setSettings(Q, { mode: "allow", team: "off" });

@@ -116,7 +116,7 @@ async function setup(
       if (value.phase)
         sink.turn?.({ sessionId: value.session, phase: value.phase, at: value.at, ...(value.phase === "end" && { ended: "finished" as const }) });
     },
-    items: () => [],
+    items: (value: any, at) => (value.tool ? [{ id: `${at}`, role: "assistant", at: value.at, tool: { name: "Edit", input: value.tool } } as never] : []),
   };
   let calls = 0;
   const handed: string[] = [];
@@ -205,7 +205,7 @@ async function setup(
       return s.parts.tools.get(name)!.run({ principal, integration: "test", args, idempotencyKey: `c${++calls}`, meta: undefined, grantExpiresAt: 0 } as never);
     },
     /** A line in a session's own log. The engine reads it only when something has it read. */
-    log(session: string, phase?: "start" | "end", more: { at?: number; used?: true; cwd?: string } = {}) {
+    log(session: string, phase?: "start" | "end", more: { at?: number; used?: true; cwd?: string; tool?: string } = {}) {
       const id = session.slice("test:".length);
       const cwd = s.where.get(session);
       appendFileSync(join(logs, `${id}.jsonl`), `${JSON.stringify({ session: id, at: Date.now(), phase, cwd, ...more })}\n`);
@@ -2154,86 +2154,148 @@ test("whatever the order of offers, refusals, hand-overs, moves, looks made and 
   assert.ok(Object.values(reached).every(Boolean), `the sequences reach each of these: ${JSON.stringify(reached)}`);
 });
 
-// ---- audit of the runs lane at f9048d2d: these fail, and nothing is fixed here ----
+// ---- another session at work beside a turn ----
 
-// ADR 0007, "One turn at a time in a folder": "Two sessions writing in one folder at once leave changes nobody can
-// attribute, and the task ends up `unassessed`." And "The change assessment": "changes in a shared folder that aren't
-// attributed to it".
-for (const [beside, how] of [
+/** What is found of a task's turns, each with the session it names and its files. */
+const beside = (s: Awaited<ReturnType<typeof setup>>) => s.view().found.map((f) => [f.reason, f.why, f.session, f.files.map((x) => x.path)]);
+
+/**
+ * A turn of the worker, and one of the other session that began before it, did `other` and went on into it. `late`: the
+ * other session's log isn't read before `read` is called.
+ */
+async function together(
+  s: Awaited<ReturnType<typeof setup>>,
+  how: { moves?: string; quiet?: true; restart?: true; goesOn?: true; late?: true },
+  work: () => void,
+  tool?: string,
+) {
+  const claim = await s.claim();
+  const held: Array<() => void> = [];
+  const others = (phase?: "start" | "end", more: { used?: true; cwd?: string } = {}) => {
+    const at = Date.now();
+    if (how.late) held.push(() => s.log(OTHER, phase, { at, ...more }));
+    else s.log(OTHER, phase, { at, ...more });
+  };
+  others("start");
+  others(undefined, { used: true });
+  await wait(5);
+  await s.poll();
+  if (how.restart) {
+    await s.stop();
+    s.start();
+    await s.settled();
+  }
+  await s.baseline();
+  s.log(WORKER, "start");
+  await s.poll();
+  work();
+  if (tool) s.log(WORKER, undefined, { tool });
+  if (!how.quiet) others(undefined, { used: true });
+  if (!how.goesOn) others("end");
+  await s.poll();
+  if (how.moves) others(undefined, { cwd: how.moves });
+  await wait(5);
+  await s.poll();
+  s.log(WORKER, "end");
+  await s.poll();
+  const read = async () => {
+    for (const say of held.splice(0)) say();
+    await s.poll();
+  };
+  return { claim, read };
+}
+
+for (const [name, how] of [
   ["it is still there", {}],
   ["it went to another folder before the worker's turn was over", { moves: true }],
   ["its turn ends there with no model call logged meanwhile, as one the owner stops", { quiet: true }],
   ["its turn began before the engine was restarted, and goes on", { quiet: true, restart: true, goesOn: true }],
   ["its log is read only after the worker's turn was measured, as one of a new session is", { late: true }],
 ] as Array<[string, { moves?: true; quiet?: true; restart?: true; goesOn?: true; late?: true }]>)
-  test(`AUDIT 1: another session worked in the worker's folder during its turn, so the task is unassessed: ${beside}`, async (t) => {
-    const s = await setup(folder(t, "ac-team-audit-"));
-    const away = join(s.project, "..", "elsewhere");
-    mkdirSync(away);
-    const claim = await s.claim();
-    const others = (...line: Parameters<typeof s.log> extends [string, ...infer Rest] ? Rest : never) => {
-      const at = Date.now();
-      const say = () => s.log(OTHER, line[0], { at, ...line[1] });
-      if (how.late) held.push(say);
-      else say();
-    };
-    const held: Array<() => void> = [];
-    others("start");
-    others(undefined, { used: true });
-    await wait(5);
-    await s.poll();
-    if (how.restart) {
+  test(`a task is unassessed when another session worked in the worker's folder during its turn, but for the files its own calls named: ${name}`, async (t) => {
+    for (const tool of [undefined, "edit work.txt"]) {
+      const root = folder(t, "ac-team-beside-");
+      const s = await setup(root);
+      const away = join(root, "elsewhere");
+      mkdirSync(away);
+      const work = () => {
+        s.write("work.txt", "the worker's\n");
+        s.write("others.txt", "the other session's\n");
+      };
+      const { claim, read } = await together(s, { ...how, moves: how.moves && away }, work, tool);
+      await read();
+      assert.equal(await s.finish(claim), "open", "the rule completed it with the other session's change taken for the worker's own");
+      assert.deepEqual(beside(s), [["unassessed", "shared-folder", WORKER, tool ? ["others.txt"] : ["others.txt", "work.txt"]]]);
       await s.stop();
-      s.start();
-      await s.settled();
     }
-    await s.baseline();
-    s.log(WORKER, "start");
-    await s.poll();
-    s.write("work.txt", "the worker's\n");
-    s.write("others.txt", "the other session's\n");
-    if (!how.quiet) others(undefined, { used: true });
-    if (!how.goesOn) others("end");
-    await s.poll();
-    if (how.moves) others(undefined, { cwd: away });
-    await wait(5);
-    await s.poll();
-    s.log(WORKER, "end");
-    await s.poll();
-    for (const say of held) say();
-    await s.poll();
-    const record =
-      "SELECT 1 FROM turn_records o JOIN turn_records w ON w.session = ? AND o.folder = w.folder AND o.started_at < w.ended_at WHERE o.session = ?";
-    assert.ok(s.parts.db.prepare(record).get(WORKER, OTHER), "the turn records say that the two turns were in one folder at once");
-    assert.equal(await s.finish(claim), "open", "the rule completed it with the other session's change taken for the worker's own");
-    assert.deepEqual(
-      s.view().found.map((f) => [f.reason, f.why, f.files.map((x) => x.path)]),
-      [["unassessed", "shared-folder", ["others.txt", "work.txt"]]],
-    );
-    await s.stop();
   });
 
-// docs/team.md, "Which changes are assessed": "A finding names the session when one turn alone covers the change.
-// Another session at work anywhere in the same checkout means that none does".
-test("AUDIT 2: a sensitive change beside a session whose turn began before the engine was restarted is named as nobody's", async (t) => {
-  const s = await setup(folder(t, "ac-team-audit-"), { files: { "billing/ledger.ts": "one\n" } });
-  const claim = await s.claim();
-  s.log(OTHER, "start");
-  await s.poll();
+const LATE = { late: true } as const;
+test("a sensitive change names no session when another was at work in the same checkout, in the worker's folder or in another, unless the turn's own calls named the file; ordinary work in another folder asks nothing", async (t) => {
+  for (const place of [".", "web"])
+    for (const how of [{}, { quiet: true, restart: true, goesOn: true } as const, LATE])
+      for (const tool of how === LATE ? [undefined, "edit billing/ledger.ts"] : [undefined]) {
+        const s = await setup(folder(t, "ac-team-beside-"), { files: { "billing/ledger.ts": "one\n", "web/page.ts": "one\n" }, where: { [OTHER]: place } });
+        const { claim, read } = await together(s, how, () => s.write("billing/ledger.ts", "two\n"), tool);
+        await read();
+        assert.equal(await s.finish(claim), "open");
+        const sensitive = beside(s).filter(([reason]) => reason === "sensitive-change");
+        assert.deepEqual(sensitive, [["sensitive-change", "files", tool ? WORKER : null, ["billing/ledger.ts"]]], JSON.stringify([place, how, tool]));
+        await s.stop();
+      }
+  const s = await setup(folder(t, "ac-team-beside-"), { files: { "web/page.ts": "one\n" }, where: { [OTHER]: "web" } });
+  const { claim } = await together(s, { quiet: true, restart: true, goesOn: true }, () => s.write("work.txt", "the worker's\n"));
+  assert.equal(await s.finish(claim), "done", JSON.stringify(beside(s)));
   await s.stop();
-  s.start();
-  await s.settled();
-  await s.baseline();
-  s.log(WORKER, "start");
-  await s.poll();
-  s.write("billing/ledger.ts", "two\n");
-  s.log(WORKER, "end");
-  await s.poll();
+});
+
+test("a change that named the worker names nobody any more once another session's log shows that it was at work there too", async (t) => {
+  const s = await setup(folder(t, "ac-team-beside-"), { files: { "billing/ledger.ts": "one\n" } });
+  const { claim, read } = await together(s, { late: true }, () => s.write("billing/ledger.ts", "two\n"));
   assert.equal(await s.finish(claim), "open");
-  const sensitive = s.view().found.filter((f) => f.reason === "sensitive-change");
-  assert.deepEqual(
-    sensitive.map((f) => [f.session, f.files.map((x) => x.path)]),
-    [[null, ["billing/ledger.ts"]]],
-  );
+  assert.deepEqual(beside(s), [["sensitive-change", "files", WORKER, ["billing/ledger.ts"]]]);
+  const shown = s.view().mark;
+  await read();
+  s.parts.workClaims.sweep();
+  await s.settled();
+  assert.deepEqual(beside(s), [
+    ["unassessed", "shared-folder", WORKER, ["billing/ledger.ts"]],
+    ["sensitive-change", "files", null, ["billing/ledger.ts"]],
+  ]);
+  assert.notEqual(s.view().mark, shown, "what the owner was shown isn't what stands");
   await s.stop();
+});
+
+test("a session whose log is read only after the rule completed a task it worked beside is a late change, once, also over a restart and with Team off meanwhile", async (t) => {
+  for (const off of [false, true]) {
+    const s = await setup(folder(t, "ac-team-beside-"));
+    const { claim, read } = await together(s, { late: true }, () => s.write("others.txt", "the other session's\n"));
+    assert.equal(await s.finish(claim), "done");
+    const pass = async () => {
+      s.parts.workClaims.sweep();
+      await s.settled();
+    };
+    const { project } = s.parts.db.prepare("SELECT project FROM team_runs").get() as { project: string };
+    if (off) s.parts.workClaims.setSettings(project, { team: "off" });
+    await read();
+    await pass();
+    if (off) {
+      assert.deepEqual([s.view().listed, s.view().needsOwner, beside(s)], [null, [], []], "with Team off nothing is noted");
+      s.parts.workClaims.setSettings(project, { team: "ask" });
+      await pass();
+    }
+    const late = [["late-change", "shared-folder", WORKER, ["others.txt"]]];
+    assert.deepEqual([s.view().status, s.view().listed?.reason, s.view().needsOwner, beside(s)], ["done", "late-change", ["late-change"], late]);
+    s.parts.workClaims.clearMark(s.view().task, s.view().mark, "late-change");
+    for (const again of ["at the next pass", "after a restart"]) {
+      if (again === "after a restart") {
+        await s.stop();
+        s.start();
+        await s.settled();
+      }
+      await pass();
+      assert.deepEqual([s.view().listed, s.view().needsOwner, beside(s)], [null, [], []], `accepted once, ${again}`);
+    }
+    await s.stop();
+  }
 });

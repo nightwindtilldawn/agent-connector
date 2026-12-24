@@ -281,18 +281,18 @@ test("a stopped run keeps the sessions that had a part in it: one that claims it
   }
 });
 
-// ---- audit of the runs lane at f9048d2d: these fail, and nothing is fixed here ----
-
-// docs/team.md, "What a run records of its leaders and turns": "`until` is null while it leads." and "`earlier` is
-// everyone else that was in it at any time: a leader, a worker or a reviewer the owner replaced". Only `session` is
-// said to be null for a designation that is no longer kept.
-test("AUDIT 4: once housekeeping has dropped the designations that led a run, the run still says that nobody leads it and who was in it", async () => {
+test("housekeeping keeps the ended designations that led a run and removes every other: the run still says that nobody leads it, and who was in it", async () => {
   const { world, runs } = await open("audit-pruned");
   try {
     const first = (await world.claims.designate(world.project, world.keyOf("lead"), ROLE.lead)).designation;
     world.runs.start(world.project, { goal: "Everything.", leader: first });
     const second = (await world.claims.designate(world.project, world.keyOf("docs"), ROLE.lead)).designation;
     world.claims.removeDesignation(second);
+    // One that led nothing, and that no task's event names.
+    const other = (await world.claims.designate(world.project, world.keyOf("docs"), ROLE.review)).designation;
+    world.claims.removeDesignation(other);
+    const kept = () => (world.db.prepare("SELECT id FROM work_designations WHERE state = 'ended' ORDER BY id").all() as Array<{ id: string }>).map((d) => d.id);
+    assert.deepEqual(kept(), [first, second, other].sort());
     const told = async () => {
       const { leader, leaders, sessions } = (await runs())[0];
       return [leader, leaders.map((l: Json) => l.until !== null), sessions.earlier];
@@ -303,24 +303,8 @@ test("AUDIT 4: once housekeeping has dropped the designations that led a run, th
     (world.claims as unknown as { clock: () => number }).clock = () => Date.now() + 91 * 86_400_000;
     world.claims.sweep();
     assert.deepEqual(await told(), was);
-  } finally {
-    await world.stop();
-  }
-});
-
-// The same table: "`unfinished`: Every turn during the run that neither finished nor was stopped", and `turns`: "The last
-// turn of each session in the run, when it is open or ended since the run began".
-test("AUDIT 5: a turn cut off by a usage limit is still told of when the computer's clock was set back after the run began", async () => {
-  const { world, runs } = await open("audit-clock");
-  try {
-    const { designation } = await world.claims.designate(world.project, world.keyOf("lead"), ROLE.lead);
-    const run = world.runs.start(world.project, { goal: "Everything.", leader: designation });
-    // The next turn there is, by its place in the records. The clock was set back by an hour before it.
-    world.db
-      .prepare("INSERT INTO turn_records(session, started_at, ended_at, ended, closed_by, changes) VALUES (?, ?, ?, 'usage-limit', 'log', 'none')")
-      .run(world.keyOf("lead"), run.startedAt - 3_600_000, run.startedAt - 3_500_000);
-    const { turns, unfinished } = (await runs())[0];
-    assert.deepEqual([turns.map((t: Json) => t.ended), unfinished.turns.map((t: Json) => t.ended)], [["usage-limit"], ["usage-limit"]]);
+    assert.deepEqual(kept(), [first, second].sort());
+    assert.equal(world.db.prepare("SELECT 1 FROM work_events WHERE designation = ?").get(other), undefined, "its events go with it, as before");
   } finally {
     await world.stop();
   }

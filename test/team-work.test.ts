@@ -355,8 +355,10 @@ function setup(opts: { db?: Db; team?: boolean; told?: boolean } = {}) {
       }
       const id = Number(
         db
-          .prepare("INSERT INTO turn_records(session, started_at, ended_at, ended, closed_by, changes, changes_id) VALUES (?, ?, ?, ?, ?, ?, ?)")
-          .run(session, from, to, to === null ? null : "finished", to === null ? null : "log", to === null ? "pending" : "recorded", changes).lastInsertRowid,
+          .prepare("INSERT INTO turn_records(session, started_at, ended_at, ended, closed_by, changes, changes_id, folder) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
+          // Each session in a folder of its own: with two in one, or in one that isn't known, no change would be anybody's.
+          .run(session, from, to, to === null ? null : "finished", to === null ? null : "log", to === null ? "pending" : "recorded", changes, session)
+          .lastInsertRowid,
       );
       s.check(id, to === null ? "under-way" : "complete");
       return id;

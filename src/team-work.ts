@@ -36,12 +36,14 @@ import {
 } from "./api-types.ts";
 import { type Db, TURN_CHANGES_KEEP_MS } from "./db.ts";
 import type { AgentSessionPrincipal } from "./messaging/principal.ts";
+import { type BesideWhen, type Others, othersBeside } from "./team-beside.ts";
 import { type Blocker, blockerOf, circleOf, followBlockers, followCircle, sameBlocker } from "./team-blockers.ts";
 import type { Asked, Owed, Stop } from "./team-owes.ts";
 import type { LeaderRunView } from "./team-plans.ts";
 import { runTaskOf } from "./team-runs.ts";
 import { changedFile } from "./team-sensitive.ts";
 import { latestWords } from "./team-updates.ts";
+import { callsName } from "./turn-changes.ts";
 import { turnsBetween } from "./turn-records.ts";
 import type { Actor, AgentTask, SessionNow, WorkEvent } from "./working-claims.ts";
 import { ClaimError } from "./working-errors.ts";
@@ -152,6 +154,11 @@ export interface TeamFolders {
    * where nothing can ever be looked at is: nothing there is compared with anything, for this task or for another.
    */
   beforeOffer(folders: readonly string[], patient?: boolean): Promise<ReadonlySet<string>>;
+  /**
+   * What a session at work in one folder may have changed of what a turn in another shows. The answer is asked for a
+   * file, by its path from the repository's root, or with none for whatever that turn's checkout shows.
+   */
+  reaches?(from: string, folder: string): (path?: string) => boolean;
 }
 
 /** The folder a session's log named last, or none. */
@@ -231,6 +238,10 @@ export interface TeamWorkHost {
   sessionNow?: (principal: AgentSessionPrincipal, integration: string) => Promise<SessionNow>;
   /** The folders a session may be at work in now (TeamFolders), where they are looked at. Where they aren't, no offer waits for that. */
   foldersOf?: (session: string) => string[];
+  /** `TeamFolders.reaches`. Without it only a session in the very same folder is beside a turn. */
+  reaches?: TeamFolders["reaches"];
+  /** What a session's own tool calls said during one of its turns (`ownCalls`, src/turn-changes.ts). Without it none names a file. */
+  ownCalls?: (session: string, turnAt: number, endAt: number) => string;
   causes?: TeamCauses;
 }
 
@@ -592,6 +603,9 @@ const NO_RECORDS: ReadonlySet<TeamFinding["why"]> = new Set(["records-gone", "cl
  * is always listed: nothing is decided about one they couldn't see.
  */
 const ORDINARY_SHOWN = 20;
+/** Tool calls of this many turns are kept, each once the turn has been over for a minute (`TeamWork.besides`). */
+const CALLS_KEPT = 16;
+const CALLS_FINAL_MS = 60_000;
 const parsed = <T>(json: string | null, or: T): T => {
   try {
     return json === null ? or : (JSON.parse(json) as T);
@@ -614,6 +628,10 @@ export class TeamWork {
   private readonly db: Db;
   /** The turns of sessions whose task could be completed, as turnsMoved last found them. */
   private turnsSeen = "";
+  /** Per completed task: the last turn record its turns were held against, and those still open then. Only a newer one, or one of those, can tell of more work beside them. */
+  private readonly against = new Map<string, { last: number; open: string }>();
+  /** What the calls of turns that are long over said, for the last few asked about: the owner's page asks again and again. */
+  private readonly calls = new Map<number, string>();
   /** Sessions as their integrations listed them just before a transaction (`observe`). */
   private readonly seen = new Map<string, { now: SessionNow; at: number }>();
   /** Sessions a task waits to be offered to whose listing hasn't been read lately, or whose folder wasn't looked at: the caller does that next. */
@@ -1563,7 +1581,9 @@ export class TeamWork {
   /** Adds what was found, but what the owner has accepted already, and marks the task for it. */
   private record(t: Pick<TeamTask, "task" | "run" | "needsOwner">, findings: readonly Finding[], at: number) {
     const w = this.work(t);
-    const known = parsed<Finding[]>(w.found, []);
+    // What was said to be one session's change isn't any more once another is known to have been at work beside it.
+    const keys = new Set(findings.map((f) => f.key));
+    const known = parsed<Finding[]>(w.found, []).filter((k) => keys.has(k.key) || !keys.has(`${k.key.replace(/:around$/, "")}:beside`));
     const accepted = new Set(parsed<string[]>(w.accepted, []).filter((k) => k !== "history" && k !== "folder"));
     // Only what the owner accepted is passed over. One noted before whose reason isn't in the mark is marked again.
     const open = findings.filter((f) => !accepted.has(acceptedAs(f)));
@@ -1571,7 +1591,7 @@ export class TeamWork {
     const sameAs = (a: Finding) => (b: Finding) => a.key.split("|")[0] === b.key.split("|")[0];
     const fresh = open.filter((f) => !known.some(sameAs(f)));
     const now = [...known.map((k) => open.find(sameAs(k)) ?? k), ...fresh];
-    if (JSON.stringify(now) !== JSON.stringify(known)) this.keep({ ...w, found: JSON.stringify(now) }, at);
+    if (JSON.stringify(now) !== w.found) this.keep({ ...w, found: JSON.stringify(now) }, at);
     // Whatever is new in what the page shows gives the mark another name, so nothing is cleared that wasn't seen.
     const shown = new Set(known.map((k) => JSON.stringify(k)));
     for (const f of open) if (!shown.has(JSON.stringify(f)) || !t.needsOwner.includes(f.reason)) this.mark(t, f.reason, at);
@@ -1683,65 +1703,14 @@ export class TeamWork {
           wait ??= "turn-open";
           continue;
         }
-        const check = this.db.prepare("SELECT state, files, place, alone FROM team_turn_checks WHERE turn = ?").get(turn.id) as
-          | { state: string; files: string | null; place: string | null; alone: number }
-          | undefined;
+        const check = this.db.prepare("SELECT state FROM team_turn_checks WHERE turn = ?").get(turn.id) as { state: string } | undefined;
         if (turn.changes === "pending" || check?.state === "under-way") {
           wait ??= "changes-pending";
           continue;
         }
         turns.add(turn.id);
-        // What its own measurement can't show: changes from before it was noticed, and files the snapshots leave out
-        // (src/team-baselines.ts). A turn nobody could compare with the time before it isn't one that changed nothing.
-        const beside = check?.state === "complete" ? parsed<Array<TeamFinding["files"][number] & { early?: string }> | null>(check.files, null) : null;
-        if (!check || check.state === "none") find(`baseline:${turn.id}`, "unassessed", "no-baseline", c.session);
-        // One finding for one turn, whichever of its two measurements is missing.
-        else if (!Array.isArray(beside)) find(`unmeasured:${turn.id}`, "unassessed", "not-measured", c.session);
-        const measured =
-          turn.changesId === null
-            ? undefined
-            : (this.db
-                .prepare("SELECT status, files FROM turn_changes WHERE id = ? AND session = ? AND turn_at = ? AND end_at = ?")
-                .get(turn.changesId, c.session, turn.startedAt, turn.endedAt) as { status: string; files: string } | undefined);
-        const list = measured && parsed<Array<{ path: string; old?: string; status: string; attributed?: boolean }> | null>(measured.files, null);
-        // The turn's alone; what changed right before it, and so around it; and what somebody else may have changed.
-        const [sensitive, around, anyones] = [0, 1, 2].map(() => new Map<string, TeamFinding["files"][number]>());
-        const shared = measured?.status === "shared" || check?.alone === 0;
-        for (const { path, status, concern, early } of Array.isArray(beside) ? beside : [])
-          (shared ? anyones : !early ? sensitive : early === "soon" ? around : anyones).set(`${status} ${path}`, {
-            path,
-            status,
-            concern,
-          });
-        const decided = () => {
-          for (const name of sensitive.keys()) for (const other of [around, anyones]) other.delete(name);
-          if (sensitive.size) find(`sensitive:${turn.id}`, "sensitive-change", "files", c.session, [...sensitive.values()]);
-          if (around.size) find(`sensitive:${turn.id}:around`, "sensitive-change", "files", c.session, [...around.values()], { around: true });
-          if (anyones.size) find(`sensitive:${turn.id}:beside`, "sensitive-change", "files", null, [...anyones.values()]);
-        };
-        if (!measured || !Array.isArray(list)) {
-          find(`unmeasured:${turn.id}`, "unassessed", "not-measured", c.session);
-          decided();
-          continue;
-        }
-        // Measured in full only by a status that says so: any but these two, known to this engine or not, isn't.
-        if (measured.status !== "complete" && measured.status !== "shared") find(`partial:${turn.id}`, "unassessed", "measured-late", c.session);
-        // In a folder another session worked in, only the files this turn's own calls named are its own.
-        const own = (f: { attributed?: boolean }) => (measured.status === "shared" ? f.attributed === true : f.attributed !== false);
-        const others = list.filter((f) => !own(f)).map((f) => changedFile(f, check?.place ?? ""));
-        if (others.length) {
-          const plain = others.filter((f) => !f.concern);
-          const more = Math.max(0, plain.length - ORDINARY_SHOWN);
-          const files = [...others.filter((f) => f.concern), ...plain.slice(0, ORDINARY_SHOWN)];
-          find(`shared:${turn.id}`, "unassessed", "shared-folder", c.session, files, more ? { more } : {});
-        }
-        // Its paths are from the folder the turn ran in. Where nothing says which that was, it is each its session worked in.
-        const places = typeof check?.place === "string" ? [check.place] : this.placesOf(c.hold, looked.folders);
-        // With another session at work elsewhere in the checkout, only what this turn's own calls named is its own.
-        const its = measured.status === "shared" || check?.alone !== 0 ? sensitive : anyones;
-        for (const f of list.filter(own))
-          for (const file of places.map((place) => changedFile(f, place))) if (file.concern) its.set(`${file.status} ${file.path}`, file);
-        decided();
+        for (const f of this.changesOf({ ...turn, session: c.session }, () => this.placesOf(c.hold, looked.folders)))
+          if (!findings.has(f.key)) findings.set(f.key, f);
       }
     }
     // What a session's log shows that no record holds, once for each session: with why its records are missing, where
@@ -1754,6 +1723,108 @@ export class TeamWork {
       else find(`untold:${session}|${untold}`, "unassessed", "no-record", session);
     }
     return { wait, unread, findings: [...findings.values()], holds: windows, turns: [...turns] };
+  }
+
+  /** Who else may have changed a file that one of these turns did, and whether the turn's own calls named it: the one answer for all that is said of the turn. */
+  private besides(
+    turn: { id: number; session: string; startedAt: number; endedAt: number | null },
+    when?: BesideWhen,
+  ): Others & { named(f: { path: string; old?: string }): boolean } {
+    const { foldersOf, reaches, ownCalls, causes } = this.host;
+    const others = othersBeside(
+      this.db,
+      turn.id,
+      { foldersOf, reaches, ...(causes?.left && { left: (session) => causes.left!(session, this.host.clock()) }) },
+      when,
+    );
+    const calls = () => {
+      const known = this.calls.get(turn.id);
+      if (known !== undefined) return known;
+      const said = ownCalls?.(turn.session, turn.startedAt, Number(turn.endedAt)) ?? "";
+      // Its client may still be writing the last of them.
+      if (this.host.clock() - Number(turn.endedAt) > CALLS_FINAL_MS) this.calls.set(turn.id, said);
+      if (this.calls.size > CALLS_KEPT) this.calls.delete(this.calls.keys().next().value!);
+      return said;
+    };
+    let said: string | undefined;
+    return { ...others, named: (f) => callsName((said ??= calls()), f) };
+  }
+
+  /**
+   * What an ended turn's two measurements found that needs the owner: its own, and what that can't show, which is what
+   * changed before the turn was noticed and the files the snapshots leave out (src/team-baselines.ts). `places`: where
+   * it may have run, for a turn whose check doesn't say.
+   */
+  private changesOf(
+    turn: { id: number; session: string; startedAt: number; endedAt: number | null; changesId: number | null },
+    places: () => string[],
+    when?: BesideWhen,
+  ): Finding[] {
+    const found: Finding[] = [];
+    const find = (
+      key: string,
+      reason: Finding["reason"],
+      why: Finding["why"],
+      session: string | null,
+      files: Finding["files"] = [],
+      also: Pick<Finding, "around" | "more"> = {},
+    ) => {
+      if (!found.some((f) => f.key === key)) found.push({ key, reason, why, session, files, ...also });
+    };
+    const check = this.db.prepare("SELECT state, files, place FROM team_turn_checks WHERE turn = ?").get(turn.id) as
+      | { state: string; files: string | null; place: string | null }
+      | undefined;
+    // A turn nobody could compare with the time before it isn't one that changed nothing.
+    const looks = check?.state === "complete" ? parsed<Array<TeamFinding["files"][number] & { early?: string }> | null>(check.files, null) : null;
+    if (!check || check.state === "none") find(`baseline:${turn.id}`, "unassessed", "no-baseline", turn.session);
+    // One finding for one turn, whichever of its two measurements is missing.
+    else if (!Array.isArray(looks)) find(`unmeasured:${turn.id}`, "unassessed", "not-measured", turn.session);
+    const measured =
+      turn.changesId === null
+        ? undefined
+        : (this.db
+            .prepare("SELECT status, files FROM turn_changes WHERE id = ? AND session = ? AND turn_at = ? AND end_at = ?")
+            .get(turn.changesId, turn.session, turn.startedAt, turn.endedAt) as { status: string; files: string } | undefined);
+    const list = measured && parsed<Array<{ path: string; old?: string; status: string; attributed?: boolean }> | null>(measured.files, null);
+    const others = this.besides(turn, when);
+    // The turn's alone; what changed right before it, and so around it; and what somebody else may have changed.
+    const [sensitive, around, anyones] = [0, 1, 2].map(() => new Map<string, TeamFinding["files"][number]>());
+    for (const { path, status, concern, early } of Array.isArray(looks) ? looks : [])
+      (early === "soon" && !others.may(path) ? around : early || (others.may(path) && !others.named({ path })) ? anyones : sensitive).set(`${status} ${path}`, {
+        path,
+        status,
+        concern,
+      });
+    const decided = () => {
+      for (const name of sensitive.keys()) for (const other of [around, anyones]) other.delete(name);
+      if (sensitive.size) find(`sensitive:${turn.id}`, "sensitive-change", "files", turn.session, [...sensitive.values()]);
+      if (around.size) find(`sensitive:${turn.id}:around`, "sensitive-change", "files", turn.session, [...around.values()], { around: true });
+      if (anyones.size) find(`sensitive:${turn.id}:beside`, "sensitive-change", "files", null, [...anyones.values()]);
+      return found;
+    };
+    if (!measured || !Array.isArray(list)) {
+      find(`unmeasured:${turn.id}`, "unassessed", "not-measured", turn.session);
+      return decided();
+    }
+    // Measured in full only by a status that says so: any but these two, known to this engine or not, isn't.
+    if (measured.status !== "complete" && measured.status !== "shared") find(`partial:${turn.id}`, "unassessed", "measured-late", turn.session);
+    // In a folder another session worked in, only the files this turn's own calls named are its own. The measurement
+    // looked for that itself where it knew of the other session.
+    const named = (f: (typeof list)[number]) => (measured.status === "shared" ? f.attributed === true : f.attributed !== false && others.named(f));
+    const its = new Set(list.filter((f) => (others.folder ? named(f) : f.attributed !== false)));
+    const theirs = list.filter((f) => !its.has(f)).map((f) => changedFile(f, check?.place ?? ""));
+    if (theirs.length) {
+      const plain = theirs.filter((f) => !f.concern);
+      const more = Math.max(0, plain.length - ORDINARY_SHOWN);
+      const files = [...theirs.filter((f) => f.concern), ...plain.slice(0, ORDINARY_SHOWN)];
+      find(`shared:${turn.id}`, "unassessed", "shared-folder", turn.session, files, more ? { more } : {});
+    }
+    // Its paths are from the folder the turn ran in. Where nothing says which that was, it is each its session worked in.
+    // With another session at work elsewhere in the checkout too, only what this turn's own calls named is its own.
+    for (const f of its)
+      for (const file of (typeof check?.place === "string" ? [check.place] : places()).map((place) => changedFile(f, place)))
+        if (file.concern) (others.may(file.path) && !named(f) ? anyones : sensitive).set(`${file.status} ${file.path}`, file);
+    return decided();
   }
 
   /**
@@ -1867,7 +1938,8 @@ export class TeamWork {
 
   /**
    * What the completion by the rule didn't know of a task, though it happened before: turns of its holders that began
-   * before it and were recorded afterwards, and what the look at its folders right after it found (`unlooked`), or
+   * before it and were recorded afterwards, another session that is only now known to have been at work beside one of
+   * its turns, and what the look at its folders right after it found (`unlooked`), or
    * that this look couldn't be made (`missed`). And what one of those turns changed, where that was measured only after
    * the owner cleared it: they accepted what they were shown, and this wasn't there. Read only while turn records of
    * that age are kept, and only while Team is on in the project and the task is in it. The task stays done, and is
@@ -1882,6 +1954,10 @@ export class TeamWork {
          WHERE w.completed IS NOT NULL AND json_extract(w.completed, '$.at') > ?`,
       )
       .all(at - TURN_CHANGES_KEEP_MS) as unknown as WorkRow[];
+    if (!rows.length) return;
+    const records = this.db
+      .prepare("SELECT coalesce(max(id), 0) AS last, (SELECT json_group_array(id) FROM turn_records WHERE ended IS NULL) AS open FROM turn_records")
+      .get() as { last: number; open: string };
     for (const w of rows) {
       const done = parsed<Completed | null>(w.completed, null);
       if (!done) continue;
@@ -1901,6 +1977,10 @@ export class TeamWork {
         files: files ?? [],
       }));
       found.push(...missed.flatMap(({ task, ...f }) => (task === w.task ? [f] : [])));
+      const beside = this.knownBeside(w.task, done.turns).filter((f) => !told.has(acceptedAs(f)));
+      // Asked again until it is noted, whatever becomes of this transaction.
+      if (!beside.length) this.against.set(w.task, records);
+      found.push(...beside);
       const fresh = found.filter((f) => !told.has(acceptedAs(f)));
       const row = this.db.prepare("SELECT needs_owner FROM team_run_tasks WHERE task = ?").get(w.task) as { needs_owner: string };
       const marked = { task: w.task, run: w.run, needsOwner: reasonsOf(row.needs_owner) };
@@ -1923,6 +2003,30 @@ export class TeamWork {
       const t = teamTask(this.db, w.task);
       if (t) this.tell(t, "task-stalled", subject, at);
     }
+  }
+
+  /** What of a completed task's assessed turns can't be said to be their own any more: a turn record made or read since shows another session at work beside them. */
+  private knownBeside(task: string, turns: readonly number[]): Finding[] {
+    const since = this.against.get(task) ?? { last: 0, open: "[]" };
+    const again = this.db
+      .prepare(
+        `SELECT t.id, t.session, t.started_at AS startedAt, t.ended_at AS endedAt, t.changes_id AS changesId FROM turn_records t
+          WHERE t.id IN (SELECT value FROM json_each(?)) AND EXISTS (
+            SELECT 1 FROM turn_records o WHERE (o.id > ? OR o.id IN (SELECT value FROM json_each(?))) AND o.session <> t.session
+               AND o.started_at < t.ended_at AND (o.ended_at IS NULL OR o.ended_at > t.started_at))`,
+      )
+      .all(JSON.stringify(turns), since.last, since.open) as unknown as Array<{
+      id: number;
+      session: string;
+      startedAt: number;
+      endedAt: number;
+      changesId: number | null;
+    }>;
+    return again.flatMap((turn) =>
+      this.changesOf(turn, () => [""], "later")
+        .filter((f) => f.key === `shared:${turn.id}` || f.key === `sensitive:${turn.id}:beside`)
+        .map((f) => ({ ...f, reason: "late-change" as const })),
+    );
   }
 
   /** Whether a task is still done by the completion the rule made: not reopened since, nor done some other way. */
@@ -1974,10 +2078,21 @@ export class TeamWork {
   private changedIn(turn: number): Pick<NonNullable<TeamTaskView["late"]>[number], "files" | "partly"> {
     const row = this.db
       .prepare(
-        `SELECT c.status, c.files, k.files AS beside, k.place, k.alone FROM turn_records t LEFT JOIN turn_changes c ON c.id = t.changes_id
-           LEFT JOIN team_turn_checks k ON k.turn = t.id AND k.state = 'complete' WHERE t.id = ?`,
+        `SELECT t.id, t.session, t.started_at AS startedAt, t.ended_at AS endedAt, c.status, c.files, k.files AS beside, k.place FROM turn_records t
+           LEFT JOIN turn_changes c ON c.id = t.changes_id LEFT JOIN team_turn_checks k ON k.turn = t.id AND k.state = 'complete' WHERE t.id = ?`,
       )
-      .get(turn) as { status: string | null; files: string | null; beside: string | null; place: string | null; alone: number | null } | undefined;
+      .get(turn) as
+      | {
+          id: number;
+          session: string;
+          startedAt: number;
+          endedAt: number | null;
+          status: string | null;
+          files: string | null;
+          beside: string | null;
+          place: string | null;
+        }
+      | undefined;
     const own = parsed<Array<{ path: string; old?: string; status: string; attributed?: boolean }> | null>(row?.files ?? null, null);
     const beside = parsed<Array<TeamFinding["files"][number] & { early?: string }> | null>(row?.beside ?? null, null);
     const files = new Map<string, { path: string; status: string; concern?: string; around?: true }>();
@@ -1986,8 +2101,12 @@ export class TeamWork {
       if (its || !files.has(name)) files.set(name, { path, status, ...(concern && { concern }), ...(!its && { around: true }) });
     };
     const shared = row?.status === "shared";
-    for (const f of beside ?? []) add(f, !f.early && !shared && row?.alone !== 0);
-    for (const f of own ?? []) add(changedFile(f, row?.place ?? ""), shared ? f.attributed === true : f.attributed !== false);
+    const others = row && this.besides(row, "later");
+    for (const f of beside ?? []) add(f, !f.early && (!others?.may(f.path) || others.named(f)));
+    for (const f of own ?? []) {
+      const file = changedFile(f, row?.place ?? "");
+      add(file, shared ? f.attributed === true : f.attributed !== false && (!others?.may(file.path) || others.named(f)));
+    }
     const whole = own !== null && beside !== null && (row?.status === "complete" || shared);
     if (own === null && !files.size) return { files: null };
     const all = [...files.values()];

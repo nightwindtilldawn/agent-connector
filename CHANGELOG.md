@@ -106,8 +106,8 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   The turns a forked DeepSeek session took over from its parent are never its own.
   A record holds no prompt or reply text, names every task claim the session held during the turn and the
   branch and commit where they are known, says where the turn's file-change record stands, and expires with it
-  after 30 days. For each session the ledger also notes when its log was last read to its end. Nothing shows
-  these records yet. The ledger moves to version 39. See [Team](docs/team.md).
+  after 30 days. For each session the ledger also notes when its log was last read to its end. Only Team shows
+  these records. The ledger moves to version 39. See [Team](docs/team.md).
   File-change records are measured as before, whatever the Team setting, but for the changes listed here.
   `test/turn-changes-base.test.ts` compares them, for every agent's log, with what the code before this change
   gave. `test/turn-rules.test.ts` holds the turn records and the file-change records to what really happened in
@@ -174,6 +174,16 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   owner. Now half an hour without a sign of the session counts as the end of its turn: it is asked once more, and
   after that the owner is shown the task. The same goes for a plan the leader owes, a review, a blocker the leader
   was told of, and agents whose logs don't mark turns.
+- **Team: another session's changes are never taken for the worker's.** The project's rule could complete a task though
+  another session had worked in the same folder during the worker's turn: when that session had moved on since, made no
+  model call meanwhile, was in a turn from before an engine restart, or had its log read only later. One place now says
+  who was at work beside a turn, by the turn records (`src/team-beside.ts`), both for the files that count as the
+  worker's own and for the session a finding names. Only the files the worker's own calls named stay its own. What is
+  known only after the completion is listed as a late change. With Team off nothing changes, and the file changes shown for each
+  turn are the same.
+- **Team: a run's record is the run's alone, and stays whole.** A session that takes one of a run's tasks in another
+  project isn't shown as in the run, nor are its turns. The designations that led a run are kept with it, so after 90
+  days it no longer says that a leader who was removed still leads.
 - **CI runs the tests in four parts at once.** Team's rehearsal and folder tests run whole engines on real Git folders,
   and one runner needed more than 45 minutes for all the tests. The job `check` is green only when lint, types, the page's
   build and every part passed. `npm run check` is unchanged.

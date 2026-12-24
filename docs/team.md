@@ -122,7 +122,7 @@ A turn that ran just before the engine started can still have a file-change row,
 
 A start with no time makes no record, so the row measured from it is no record's. Two Codex tasks that start in the same millisecond are two turns, but the first lasted no time: it says `none`, and the second is measured.
 
-**Reading.** `lastTurn` gives a session's most recent turn. `turnsBetween` gives every turn of a session that overlaps a time range: one still open, and one that began before the range and ended inside it, included. `readThrough` says when the session's log was last read to its end. All three read only the ledger. No agent tool and no page shows turn records yet.
+**Reading.** `lastTurn` gives a session's most recent turn. `turnsBetween` gives every turn of a session that overlaps a time range: one still open, and one that began before the range and ended inside it, included. `readThrough` says when the session's log was last read to its end. All three read only the ledger. The Team page shows the owner the turns of a run's sessions (`turns` and `unfinished`, below). `list_tasks` shows a run's leader the last turn of each task's holder (`lastTurn`).
 
 **Expiry.** Turn records are removed 30 days after they end, like file-change records. This happens after the first full read of the logs at startup, and daily. So an end that was written while the engine was down is read before anything is removed. A first read of old logs keeps a turn by the same rule: by its end, not its start. An open turn that began more than 30 days ago is dropped by the recorder itself, once its log is read to its end with no end for it and its session isn't seen alive. A mark goes when it is 30 days old and no turn that is kept can still need it. A mark that waits for its record never goes.
 
@@ -130,7 +130,7 @@ Two exceptions, only while a run hasn't ended. Turn and file-change records that
 
 ## Runs
 
-A run is the owner's goal for one project (`src/team-runs.ts`, migration 40). Only the owner starts or changes one. No agent tool reads or changes a run.
+A run is the owner's goal for one project (`src/team-runs.ts`, migration 40). Only the owner starts or changes one. No agent tool changes a run. `list_tasks` shows its leader the run it leads.
 
 - **Starting.** The owner gives a goal, the designation that leads the run and a turn limit (30 by default, at most 1,000). It needs the project's `team` setting and agent claims on, and that designation live in the project and granting `propose` (see [Two leader roles](#two-leader-roles)). A project has one run that hasn't ended.
 - **Ending.** The owner stops it, or the owner turns `team` or agent claims off for the project: storage ends the run in the statement that records that settings decision, and the run carries the decision. Ended is final. A run also ends as completed when it has tasks and every one is done as one of its tasks. Approving its plan is what gives a run tasks (see [Plans](#plans)).
@@ -151,7 +151,7 @@ A run is the owner's goal for one project (`src/team-runs.ts`, migration 40). On
 
   - So an edit stops the engine's own actions for the task, and lifts no reservation while it waits for the owner.
   - After an edit the owner approves the task as it stands, naming the revision they read. A revision that isn't the task's current one is refused, so an edit made since is never approved unseen.
-  - A task transferred to another project is no longer one of the run's tasks. It can't be approved back while it is there, and storage refuses the write too.
+  - A task transferred to another project is no longer one of the run's tasks. It can't be approved back while it is there, and storage refuses the write too. Whoever is offered it there, holds it or reviews it isn't in the run, and neither are their turns.
   - Completing a task inside the run is not an edit: the completing transaction calls `taskCompleted`, which records the revision it produced and ends the run when that was the last task.
   - **Named sessions.** A run's task can name the session to do it and the session to review it. The owner names another, or none, with `set-agent` and `set-reviewer`. Changing or clearing the reviewer writes a working-state event about the task (`work_events`) and records that event's number as the task's review cutoff, in the same transaction. The cutoff is a place in the ledger's sequence of events, never a time, and only moves forward. These end no claim, offer or review themselves: a later milestone's part runs inside the same transaction (`agentChanged`, `reviewerChanged`).
   - Both lookups answer the named sessions, the approved revision, the review cutoff and why the task needs the owner in one read.
@@ -241,7 +241,7 @@ Nothing here is stored a second time: the engine reads it from the run, its hist
 | Field | What it says |
 |---|---|
 | `leaderScope` | The workstream the run was started for, or null for the whole project. It never changes, and stays when the leader is gone. |
-| `leaders` | Everyone who led the run, oldest first: `designation`, `session`, `from` and `until`. A leader's time ends with the next one, with its designation, or with the run. `until` is null while it leads. `session` is null when its designation ended so long ago that it is no longer kept. |
+| `leaders` | Everyone who led the run, oldest first: `designation`, `session`, `from` and `until`. A leader's time ends with the next one, with its designation, or with the run. `until` is null while it leads. An ended designation that led a run is kept as long as the run's history, so this still says so after 90 days. |
 | `turns` | The last turn of each session in the run, when it is open or ended since the run began: the leader, the sessions named to do and to review its tasks, and those that hold one, are offered one or are reviewing one now. Empty for a run that has ended. |
 | `sessions` | Everyone in the run, named by its plan or not. `now` is the same sessions as for `turns`. `earlier` is everyone else that was in it at any time: a leader, a worker or a reviewer the owner replaced, and whoever was offered a task, held one or took a review. |
 | `unfinished` | Every turn during the run that neither finished nor was stopped: interrupted, ended in an error or at a usage limit, or with an ending that isn't known. It covers every session that was ever in the run, one the owner replaced included, and stays once the run has ended. `turns` holds the newest 20, newest first, and `more` counts the rest. |
@@ -539,7 +539,7 @@ The session that leads a run sees the work on that run's tasks (`src/working-cla
 | `leader` | Leader | `offer` | Every designation made before Team. Unchanged, because a recorded role never changes. |
 | `leader-2` | Team leader | `offer`, `oversee`, `propose` | Leading a team run. Part of Team. |
 
-- `oversee` needs corroborated identity, like `offer`. `propose` needs routing identity: it asks the owner for a decision and changes nothing itself. No tool uses `propose` until plans are built.
+- `oversee` needs corroborated identity, like `offer`. `propose` needs routing identity: it asks the owner for a decision and changes nothing itself. `propose_plan` is the tool that uses it.
 - `oversee` and `propose` are Team actions: the action registry marks them, and a role that grants a Team action is part of Team.
 - The role is defined in full from the first milestone that records it. An engine doesn't start on a ledger that recorded a role with other actions, so an action added later would need another role.
 - Both roles are exclusive and both grant `offer`, so designating either ends the other in the same project and scope. A project or workstream still has one leader.
@@ -813,7 +813,7 @@ The engine offers a task once. After that the task is the owner's to offer again
 | `stalled` | Ready, and nobody holds it, is offered it or is queued for it. Found at the housekeeping pass, once a minute, listed once and kept until something can be done with it. Or the session it waits for ended its turns without doing its part: `last` is then the reason it was woken for ("Unfinished work" above) |
 | `session-unread` | It would be offered, but for 10 minutes nothing has said whether its session is there, or which project its folder is in. It is offered, and listed no more, once that can be told |
 | `folder-unread` | It would be offered, but for 10 minutes no look at its session's folders could be made. It is offered, and listed no more, right after one is |
-| `late-change` | Completed by the rule. Then a turn that began before that was recorded, or the look right after it found a sensitive change or a deletion |
+| `late-change` | Completed by the rule. Then a turn that began before that was recorded, or the look right after it found a sensitive change or a deletion, or another session is known only now to have been at work beside one of its turns |
 
 Whatever else keeps a run open is listed as well, with what settles it in `can`. These are worked out when the list is read, not stored, so `listed.id` is null:
 
@@ -911,7 +911,19 @@ Its folder is the whole checkout around each folder a session worked in while it
 
 Each look at a checkout is compared with the one before it, and what no turn accounts for is stored with the task (`team_task_strays`). The first look is made right before the offer, whatever made the task Ready: the one it waited for was confirmed, by the owner or the rule, the owner took a dependency out, approved the task as it stands or named another session, or its session has room again. An offer waits until each of its session's folders was looked at right before, and is then made at once. A look that failed is no look: it is tried once more, then again at each pass and each decision about tasks, and after 10 minutes the task is listed as `folder-unread`. A folder where nothing can ever be looked at, because it is gone, holds more than 20,000 files or is in a project with Team off, holds no offer back: nothing there is compared, and the completion is the owner's (`folder-unread`). The last is the first one begun after the claim or the offer ended. For the claim that completed the task, that is the look right after the completion.
 
-A finding names the session when one turn alone covers the change. Another session at work anywhere in the same checkout means that none does, unless the turn's own tool calls named the file. Where a turn began within 10 seconds of the look before, with no other turn in the checkout, what changed in between names its session too, with `around`: it is said to be around that session's turn, never that the session changed it. Otherwise `session` is null: someone working in this checkout.
+A finding names the session when one turn alone covers the change. Another session at work anywhere in the same checkout means that none does, unless the turn's own tool calls named the file. What named a session says nobody once it is known that another was at work there too. Where a turn began within 10 seconds of the look before, with no other turn in the checkout, what changed in between names its session too, with `around`: it is said to be around that session's turn, never that the session changed it. Otherwise `session` is null: someone working in this checkout.
+
+**Another session beside a turn.** One place answers whether another session was at work during a turn, and where (`src/team-beside.ts`). Both the files that count as the turn's own and the session a finding names go by it. The turn's own measurement says `shared` only for what the engine knew when the turn ended. The turn records know more:
+- a turn that has ended or whose session has moved on since, in the folder it began in. While it goes on, the folder its session is in now counts too;
+- a turn with no model call in that time, such as one long command;
+- a turn from before an engine restart;
+- a turn whose log was read only after the other one was measured.
+
+A turn is work until the end its log tells. Where no log tells one, the record may be open or have been closed by something else. Then it is work for half an hour after its last sign of life, the same limit as for a wake-up, so a record nobody closes doesn't count for ever. A turn of which no folder is known counts as being there. So does a model call that no record holds, by a session that named no folder.
+
+In the folder the turn ran in, only the files its own tool calls named are its own. The rest is `unassessed` (`shared-folder`). The calls are read from the session's log. If that is gone, none of the files is its own. In another folder of the same checkout, the other session takes nothing from ordinary work, and only the name off a sensitive change.
+
+What becomes known only after the rule completed the task is a late change. For that only the other turn's own record counts, with the folder it began in, never where its session is by then.
 
 **Which turns lie in that time.** A turn does if its times say so, or if the order it was recorded in does (`team_hold_turns`, migration 43). Storage marks where each claim and offer begins and ends among the turn records, so a clock set back leaves out no turn that has a record. It also notes, in `team_hold_gaps`:
 - each turn record removed that lay in such a time, whatever removed it;
