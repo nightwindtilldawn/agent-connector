@@ -8,6 +8,9 @@
 //   - the clock is the test's: every Date in this process reads it, and it moves only when the harness moves it.
 // The owner acts only through the workbench's own routes, with the workbench credential, and every such action is
 // counted. Test agents act only through the relay client and the agent API.
+// biome-ignore-start assist/source/organizeImports: the homes must be set before anything of src is loaded.
+import "./homes.ts";
+// biome-ignore-end assist/source/organizeImports: as above
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
@@ -74,12 +77,16 @@ export interface HarnessOptions {
   ownKey?: boolean;
   /** The port to serve on (default: one the system hands out). */
   port?: number;
-  /** The built page's folder, for a harness someone looks at. */
+  /** The built page's folder, for a harness someone looks at. Without one there is no website, only the API. */
   webDir?: string;
 }
 
 /** How long a test agent works on a file. */
 export const WORK_MS = 60_000;
+
+/** Whether the page is built in that folder, and what is said when it isn't. */
+export const pageBuilt = (webDir: string) => existsSync(join(webDir, "index.html"));
+export const NO_PAGE = "The page isn't built. Run npm run build:web first.";
 
 let clockOwner: Harness | null = null;
 
@@ -104,6 +111,7 @@ export class Harness {
 
   private constructor(options: HarnessOptions) {
     this.options = options;
+    if (options.webDir !== undefined && !pageBuilt(options.webDir)) throw new Error(NO_PAGE);
     this.ownsRoot = options.dataDir === undefined;
     if (options.dataDir) mkdirSync(options.dataDir, { recursive: true });
     this.root = realpathSync.native(options.dataDir ?? mkdtempSync(join(tmpdir(), "ac-team-")));
@@ -230,13 +238,18 @@ export class Harness {
     parts.db.close();
   }
 
-  /** Stops the engine, removes what the harness made, and gives the clock back. */
+  /**
+   * Stops the engine, removes what the harness made, and gives the clock back. Then an error of a script, or of what a
+   * test runs inside a turn, is thrown: the turn it was in ended as an agent's own error does, and the run went on.
+   */
   async close() {
     await this.stop();
     this.releaseClock();
     // The folder of a harness someone named is theirs to keep: only this engine's own server file goes.
     if (!this.ownsRoot) removeServerFile(this.dataDir);
     if (this.ownsRoot) rmSync(this.root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    const [error] = this.agents.errors.splice(0);
+    if (error) throw error;
   }
 
   /**
@@ -339,7 +352,8 @@ export class Harness {
       ...parts,
       externalShutdown: true,
       requests: new Requests(),
-      webDir: this.options.webDir && existsSync(this.options.webDir) ? this.options.webDir : dataDir,
+      // Never a folder that holds something: the server hands out its files to anyone on this computer who asks.
+      webDir: this.options.webDir ?? join(this.root, "no-page"),
       dataDir,
       port,
       workbenchKey: this.workbenchKey,

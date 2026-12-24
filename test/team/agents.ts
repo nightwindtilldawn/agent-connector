@@ -12,6 +12,7 @@
 //
 // Nothing here is random and nothing waits on the wall clock: turns run one at a time, in the order they were queued,
 // and the same scripts give the same result every time.
+import { AssertionError } from "node:assert";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve, sep } from "node:path";
 import type { Agent, ConversationItem, Line, Sink, TurnMark } from "../../src/agents/types.ts";
@@ -169,6 +170,8 @@ export interface TestAgentsOptions {
 export class TestAgents {
   readonly faults: Faults = {};
   readonly trace: TurnTrace[] = [];
+  /** What a script, or a test's own part in a turn, threw. The harness throws the first when it closes; a test that means one takes it from here. */
+  readonly errors: unknown[] = [];
   private readonly options: TestAgentsOptions;
   private readonly agents = new Map<string, TestAgentSpec>();
   private readonly sessions = new Map<string, Session>();
@@ -200,6 +203,14 @@ export class TestAgents {
         ? new RelayClient({ client: agent, sessionEnv: SESSION_ENV, bindWaitMs: 0 }, { AGENT_CONNECTOR_DATA: this.options.dataDir, [SESSION_ENV]: id })
         : new RelayClient({ client: agent, bindWaitMs: 0 }, { AGENT_CONNECTOR_DATA: this.options.dataDir });
     const log = join(this.options.logDir, agent, `${id}.jsonl`);
+    // A session opened before, by a harness that has closed since, goes on from its own log: its turns are numbered on,
+    // as no agent gives two turns one id, and what it took before it still has.
+    const before = existsSync(log)
+      ? readFileSync(log, "utf8")
+          .split("\n")
+          .filter(Boolean)
+          .map((line) => JSON.parse(line) as { kind: string; turn?: number; took?: string[] })
+      : [];
     const session: Session = {
       agent,
       id,
@@ -210,8 +221,8 @@ export class TestAgents {
       open: true,
       running: false,
       inbox: [],
-      taken: new Set(),
-      turns: 0,
+      taken: new Set(before.flatMap((line) => line.took ?? [])),
+      turns: Math.max(0, ...before.map((line) => line.turn ?? 0)),
       relay,
       log,
       stopAsked: false,
@@ -346,8 +357,9 @@ export class TestAgents {
       if (error instanceof AgentGone) gone = true;
       else if (error instanceof EndTurn) ended = error.how;
       else {
-        // A script that threw: the agent's own error, recorded as one. The harness reports it too.
+        // A script that threw: the agent's own error, recorded as one. The harness throws it when it closes.
         ended = "error";
+        this.errors.push(error);
         trace.calls.push({ tool: "(script)", outcome: `threw: ${(error as Error).message}` });
       }
     }
@@ -430,7 +442,6 @@ export class TestAgents {
       s.inbox.push(arrival);
       this.enqueue(s);
     };
-    let replies = 0;
     return {
       id: spec.id,
       name: spec.name,
@@ -467,7 +478,11 @@ export class TestAgents {
         dispatch: async (id, message): Promise<DispatchResult> => {
           const s = mine(id);
           if (!s) return { state: "refused", reason: `That ${spec.name} session isn't open.` };
-          const fault = await this.faults.onDispatch?.(s.key, { id: message.id });
+          const fault = await (async () => this.faults.onDispatch?.(s.key, { id: message.id }))().catch((error: unknown) => {
+            // A test's own check that failed here is no model of an engine that stops.
+            if (error instanceof AssertionError) this.errors.push(error);
+            throw error;
+          });
           if (fault === "refuse") return { state: "refused", reason: "The test agent refused this delivery." };
           if (fault === "uncertain") return { state: "uncertain", reason: "The test agent couldn't say whether this arrived." };
           arrive(s, { id: message.id, via: "delivery", text: message.text });
@@ -486,7 +501,10 @@ export class TestAgents {
         send: (id, text) => {
           const s = mine(id);
           if (!s) return { error: `That ${spec.name} session isn't open.` };
-          const reply = `reply-${s.id}-${++replies}`;
+          // A name no message of this session's had, also before the engine or the harness was opened again.
+          let n = s.taken.size + s.inbox.length + 1;
+          while (s.taken.has(`reply-${s.id}-${n}`)) n++;
+          const reply = `reply-${s.id}-${n}`;
           arrive(s, { id: reply, via: "owner", text });
           return { id: reply };
         },

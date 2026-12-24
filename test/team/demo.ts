@@ -15,7 +15,8 @@ import { homedir } from "node:os";
 import { join, resolve, sep } from "node:path";
 import { alive, readServerFile } from "../../app/engine.mjs";
 import { openBaselineSessions, runBaseline } from "./baseline.ts";
-import { Harness } from "./harness.ts";
+import { Harness, NO_PAGE, pageBuilt } from "./harness.ts";
+import { REAL_ENV } from "./homes.ts";
 import { account, approvePlan, finish, goalToPlan, openTeamSessions, problems, setUpTeam } from "./team.ts";
 
 const MARKER = "team-demo.json";
@@ -56,7 +57,7 @@ export function demoFolder(env: NodeJS.ProcessEnv, serve = false): { ok: true; d
   const named = env.AGENT_CONNECTOR_DATA?.trim();
   if (!named) return { ok: false, reason: "Set AGENT_CONNECTOR_DATA to a folder for the demo. It never uses Agent Connector's own data folder." };
   const dir = resolve(named);
-  const own = resolve(join(env.LOCALAPPDATA ?? homedir(), "agent-connector"));
+  const own = resolve(join(env.LOCALAPPDATA ?? env.USERPROFILE ?? homedir(), "agent-connector"));
   const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
   const within = (a: string, b: string) => a.toLowerCase().startsWith(b.toLowerCase() + sep);
   if (same(dir, own) || within(dir, own) || within(own, dir))
@@ -77,7 +78,7 @@ export function demoFolder(env: NodeJS.ProcessEnv, serve = false): { ok: true; d
 
 async function main() {
   const serve = process.argv.includes("--serve");
-  const folder = demoFolder(process.env, serve);
+  const folder = demoFolder(REAL_ENV, serve);
   if (!folder.ok) {
     console.error(folder.reason);
     process.exit(2);
@@ -88,6 +89,11 @@ async function main() {
     process.exit(2);
   }
   const webDir = resolve(import.meta.dirname, "..", "..", "dist", "web");
+  // No page, nothing served: and nothing was written yet.
+  if (serve && !pageBuilt(webDir)) {
+    console.error(NO_PAGE);
+    process.exit(2);
+  }
   const marker = join(folder.dir, MARKER);
   // A folder filled before says with what. One filled before that was written down holds the baseline.
   const kind: Kind = folder.filled
@@ -99,7 +105,13 @@ async function main() {
         : "team";
   const madeAt = new Date().toISOString();
   // The run is written as if it happened over the last two hours.
-  const h = await Harness.open({ dataDir: folder.dir, start: Date.now() - 2 * 60 * 60_000, ownKey: true, port: serve ? port : undefined, webDir });
+  const h = await Harness.open({
+    dataDir: folder.dir,
+    start: Date.now() - 2 * 60 * 60_000,
+    ownKey: true,
+    port: serve ? port : undefined,
+    webDir: serve ? webDir : undefined,
+  });
   const quiet = console.log;
   console.log = () => {};
   let result: string[] | undefined;
@@ -128,7 +140,6 @@ async function main() {
   await h.start();
   const stop = h.serve();
   console.log(`Serving at ${h.url} with the test agents. To sign a browser in, in another terminal with the same AGENT_CONNECTOR_DATA: npm run open`);
-  if (!existsSync(webDir)) console.log("The page isn't built yet: run npm run build:web first.");
   console.log(`Demo made ${JSON.parse(readFileSync(marker, "utf8")).madeAt}. Press Ctrl+C to stop.`);
   for (const signal of ["SIGINT", "SIGTERM", "SIGBREAK"] as const)
     process.once(signal, () => {

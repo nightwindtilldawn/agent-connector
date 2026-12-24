@@ -56,9 +56,30 @@ The engine's own wake-ups start every turn of a Team rehearsal. The harness runs
 - **Memory never holds a wake-up.** The harness gives the engine a fixed reading of free memory, so a rehearsal doesn't depend on the computer it runs on.
 - **Messaging is on,** and the owner is asked before two agents first write to each other, as in the product. Wake-ups don't ask. The variants where agents write to each other turn that question off.
 
+## What a rehearsal never touches
+
+The engine's server looks for running Claude Code and Grok sessions and for the providers' caches by itself, whichever agents it was given. So `test/team/homes.ts` points every home and cache of every provider into an empty folder of the process's own, before any part of the engine is loaded. That holds for the tests, the demo and `--serve`. `test/team/homes.test.ts` runs a rehearsal in a process whose real homes are decoys with marked sessions in them. It fails when any path there is asked for, when a marked session is shown, when an agent the engine knows looks anywhere else, and when `src/` reads a place from a variable that `homes.ts` doesn't name.
+
+Only the built page is served as a website. Without one there is none, and `--serve` stops with "Run npm run build:web first".
+
+An error in a script, or in a check a test makes inside a turn, ends that turn as an agent's own error does. The harness then throws it when it closes, so the test fails.
+
 ## What runs today
 
-`test/team/rehearsal.test.ts`:
+The files run side by side, each test with an engine and a folder of its own:
+
+| File | What it holds |
+|---|---|
+| `test/team/rehearsal.test.ts` | The whole run, and the engine or the harness stopped and opened again |
+| `test/team/owner-decides.test.ts` | The tasks the rule must leave to the owner |
+| `test/team/wakes.test.ts` | Lost wake-ups, both pauses, the turn limit, a worker whose process ends |
+| `test/team/sessions.test.ts` | Sessions that wait on each other, a blocked worker, a replaced leader |
+| `test/team/turns.test.ts` | Turns that meet in one folder, or end with work left |
+| `test/team/restarts.test.ts`, `test/team/restarts-in-turns.test.ts` | Restarts at random points |
+| `test/team/harness.test.ts` | The test agents, the harness and the baseline |
+| `test/team/homes.test.ts` | That nothing of this computer's real agents is read |
+
+Without Team:
 
 | Test | Result |
 |---|---|
@@ -77,6 +98,7 @@ With Team on:
 | The engine stopped and started after every step | The same end, still two owner actions |
 | The engine stopped and started at random points between steps, sometimes twice in a row, and as a wake-up is handed over | The same end, still two owner actions |
 | The same, and inside turns too | The same end. Only a task whose worker had a turn cut off may also wait for the owner's confirmation |
+| The harness closed after task b was corrected, and another opened on the same folder | The sessions' turns are numbered on. The run ends by itself, each task completed by the rule |
 | A task the plan leaves to the owner, its worker and then its reviewer cut off | Both are asked again and finish. The owner's one confirmation is the third owner action, and the run completes |
 | A worker changes a billing file, a workflow file or `.env.local` | The reviewer approves, and the rule still doesn't complete the task. The owner is told which file and confirms it |
 | A worker deletes a file while it holds the task, with harmless work in its next turn; or before it accepts the offer | The same |
@@ -99,7 +121,7 @@ With Team on:
 | The leader's or the reviewer's turn ends without the plan or the verdict, because the engine stopped or it only read | It is asked again, and the run finishes with two owner actions |
 | A leader, worker or reviewer that only ever reads | Woken twice, then stalled. The owner is shown who stopped, and the leader is told once of the other two |
 
-The random restarts are in `test/team/restarts.test.ts`, with fixed seeds. A failure prints its seed and where the engine was stopped. `AC_RESTART_SEEDS=21,22,23 node --test test/team/restarts.test.ts` runs other seeds in their place.
+The random restarts are written in `test/team/restless.ts`, with fixed seeds. A failure prints its seed and where the engine was stopped. `AC_RESTART_SEEDS=21,22,23 node --test "test/team/restarts*.test.ts"` runs other seeds in their place.
 
 The main rehearsal prints a short account when it passes: the owner's actions, the turns used, and for each task its worker, its reviewer, the verdicts and who completed it. To read it:
 
@@ -136,5 +158,10 @@ npm run team:demo -- --serve
 - `--waiting` stops where the plan waits for the owner's approval. `--baseline` fills the run with Team off.
 - It refuses to run when that variable is unset, when it names Agent Connector's own data folder or a folder around or inside it, when the folder holds anything the command didn't make, and when an engine is running from it.
 - It prints the project, the sessions, the tasks and each owner action.
+- With `--serve` the page must be built. If it isn't, the command stops before it writes anything.
 - With `--serve` it keeps its engine running on `AGENT_CONNECTOR_PORT`, test agents included, until stopped. `npm run open` with the same `AGENT_CONNECTOR_DATA` signs a browser in.
 - A folder it filled before is never filled again. `--serve` opens it as it is.
+
+## Next steps
+
+- **Split the two longest engine test files.** In CI, `test/team-owed-engine.test.ts` ran for more than eight minutes and `test/team-baselines.test.ts` for eight, each one test after another. Split as the rehearsal is, they would run side by side, and the job (`timeout-minutes: 45` in `.github/workflows/ci.yml`) would end sooner.
