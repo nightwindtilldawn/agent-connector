@@ -145,16 +145,20 @@ const proposal = (run: LeaderRunView, plan: PlanProposal) => ({ run: run.id, des
 
 /**
  * A leader. While its view shows a run that needs a plan, it proposes the one it makes of the owner's goal, once a
- * turn. When its view shows sessions of the run waiting on each other, it writes to each of them to go on. Everything
- * else after the owner's approval (offers, wake-ups, completion) is the engine's own work under
+ * turn. When its view shows sessions of the run waiting on each other, it writes to each of them to go on. With
+ * `answer`, it writes those words to the holder of each task its view shows as blocked, once a turn. Everything else
+ * after the owner's approval (offers, wake-ups, completion) is the engine's own work under
  * docs/adr/0007-team-coordination-loop.md, so its other turns only read.
  */
-export function leader(options: { plan: (goal: string) => PlanProposal }): Script {
+export function leader(options: { plan: (goal: string) => PlanProposal; answer?: string }): Script {
   return async (turn) => {
     const view = await listed(turn);
     if (view?.run?.needsPlan) await turn.call("propose_plan", proposal(view.run, options.plan(view.run.goal)));
     for (const { session, task } of (view?.waitingLoops ?? []).flatMap((loop) => loop.steps))
       if (session) await turn.call("send_message", { to: session, text: `You and another session wait on each other. Go on with ${task} without waiting.` });
+    if (!options.answer) return;
+    for (const { overseen } of view?.tasks ?? [])
+      if (overseen?.progress === "blocked" && overseen.holder) await turn.call("send_message", { to: overseen.holder, text: options.answer });
   };
 }
 
@@ -163,6 +167,20 @@ export const courier =
   (to: readonly string[], answers: Array<{ state: string; reason?: string }>): Script =>
   async (turn) => {
     for (const session of to) answers.push((await turn.call("send_message", { to: session, text: "Please look at your tasks." })).result);
+  };
+
+/**
+ * A worker that can't do its task: it accepts its offer, and in every turn that finds it holding one it reports that
+ * it is blocked, in the words `says` gives it then.
+ */
+export const stuck =
+  (says: () => string): Script =>
+  async (turn) => {
+    for (const task of (await listed(turn))?.tasks ?? []) {
+      let claim = task.claim && "id" in task.claim ? task.claim.id : null;
+      if (!claim && task.offer) claim = (await turn.call("claim_task", { task: task.id, offer: task.offer.id })).result?.claim ?? null;
+      if (claim) await turn.call("report_progress", { claim, progress: "blocked", blocker: says() });
+    }
   };
 
 /** A session that only looks: one list_tasks a turn. */

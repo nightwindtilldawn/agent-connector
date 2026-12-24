@@ -17,7 +17,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { mock } from "node:test";
 import { appBearer } from "../../app/engine.mjs";
-import type { TeamPlan, TeamRun, TeamRunTask, TeamTaskView, TeamWake } from "../../src/api-types.ts";
+import type { NeedsOwnerReason, TeamPlan, TeamRun, TeamRunTask, TeamTaskView, TeamWake } from "../../src/api-types.ts";
 import { Billing } from "../../src/billing.ts";
 import { composeEngine, type EngineParts as ComposedParts, watchTurns } from "../../src/compose.ts";
 import { Integrations } from "../../src/messaging/integration.ts";
@@ -491,14 +491,24 @@ export class Owner {
     return this.run("set-agent", { task, agent });
   }
 
-  /** Offers a run's task again, after the engine's one offer or its claim ended without completing it. */
-  offerAgain(task: string) {
-    return this.run("offer-again", { task });
+  /** Offers a run's task again, after what the page showed: the engine's one offer or its claim ended without completing it. */
+  offerAgain(shown: TeamTaskView) {
+    return this.run("offer-again", { task: shown.task, held: shown.listed?.id });
   }
 
-  /** Clears what marked a run's task as needing the owner, as the page showed it. */
-  clearMark(shown: TeamTaskView) {
-    return this.run("clear-mark", { task: shown.task, mark: shown.mark });
+  /** Clears one reason why a run's task needs the owner, as the page showed it. */
+  clearMark(shown: TeamTaskView, reason: NeedsOwnerReason) {
+    return this.run("clear-mark", { task: shown.task, mark: shown.mark, reason });
+  }
+
+  /** The messages that wait for the owner's approval. */
+  held(): Promise<Array<{ id: string; reason: string; decisionKey: string }>> {
+    return this.read("/api/v1/messages/held");
+  }
+
+  /** Lets a held message go, as the page showed it. */
+  approveMessage({ id, decisionKey }: { id: string; decisionKey: string }) {
+    return this.act("approve-message", "POST", `/api/v1/messages/${id}/approve`, { decisionKey });
   }
 
   /** The owner's own words to a session, through the composer's route. They start a turn of that session. */

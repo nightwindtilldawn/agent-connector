@@ -130,28 +130,19 @@ async function restless(h: Harness, seed: number, insideTurns: boolean, story: s
   return { cut, confirmed };
 }
 
-/** What the seeds marked todo wait for: the same fix as the restarts in rehearsal.test.ts. */
-const LOOK_LOST = "waits for M5: the latest look at each folder kept in the ledger, so a restart before a woken turn costs the owner nothing";
-
 const others = process.env.AC_RESTART_SEEDS?.split(",").map(Number);
-for (const { name, insideTurns, seeds, waiting } of [
-  { name: "between any two steps", insideTurns: false, seeds: [1, 2, 3, 4], waiting: [1, 2, 4] },
-  { name: "between any two steps and inside turns", insideTurns: true, seeds: [4, 11, 12, 13], waiting: [11] },
+for (const { name, insideTurns, seeds } of [
+  { name: "between any two steps", insideTurns: false, seeds: [1, 2, 3, 4] },
+  { name: "between any two steps and inside turns", insideTurns: true, seeds: [4, 11, 12, 13] },
 ])
   for (const seed of others ?? seeds)
-    test(
-      `Team rehearsal: the engine restarts ${name}, and the run ends as it would have (seed ${seed})`,
-      {
-        todo: !others && waiting.includes(seed) ? LOOK_LOST : false,
-      },
-      (t) =>
-        rehearse(async (h) => {
-          const story: string[] = [];
-          const { cut, confirmed } = await restless(h, seed, insideTurns, story).catch((error: unknown) => {
-            t.diagnostic(`seed ${seed}, the engine was stopped: ${story.join("; ")}`);
-            throw error;
-          });
-          assert.ok(story.length > 5, `${story.length} restarts`);
-          t.diagnostic(`${story.length} stops; turns cut off in ${[...cut].join(", ") || "no task"}; the owner confirmed ${confirmed.join(", ") || "none"}`);
-        }),
-    );
+    test(`Team rehearsal: the engine restarts ${name}, and the run ends as it would have (seed ${seed})`, (t) =>
+      rehearse(async (h) => {
+        const story: string[] = [];
+        const { cut, confirmed } = await restless(h, seed, insideTurns, story).catch((error: unknown) => {
+          t.diagnostic(`seed ${seed}, the engine was stopped: ${story.join("; ")}`);
+          throw error;
+        });
+        assert.ok(story.length > 5, `${story.length} restarts`);
+        t.diagnostic(`${story.length} stops; turns cut off in ${[...cut].join(", ") || "no task"}; the owner confirmed ${confirmed.join(", ") || "none"}`);
+      }));

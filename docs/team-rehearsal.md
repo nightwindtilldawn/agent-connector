@@ -74,32 +74,30 @@ With Team on:
 |---|---|
 | The owner's goal, the leader's plan, one approval | Three dependent tasks exist, each with its named worker and reviewer, and the first is offered |
 | **The whole run** | Two owner actions, and 12 turns, each started by a wake-up. Task b is sent back once and fixed. The project's rule completes each task and offers the next, and the last one ends the run |
-| The engine stopped and started after every step (todo, see below) | The same end, still two owner actions |
-| The engine stopped and started at random points between steps, sometimes twice in a row, and as a wake-up is handed over (some seeds todo, see below) | The same end, still two owner actions |
-| The same, and inside turns too (one seed todo, see below) | The same end. Only a task whose worker had a turn cut off may also wait for the owner's confirmation |
+| The engine stopped and started after every step | The same end, still two owner actions |
+| The engine stopped and started at random points between steps, sometimes twice in a row, and as a wake-up is handed over | The same end, still two owner actions |
+| The same, and inside turns too | The same end. Only a task whose worker had a turn cut off may also wait for the owner's confirmation |
 | A task the plan leaves to the owner, its worker and then its reviewer cut off | Both are asked again and finish. The owner's one confirmation is the third owner action, and the run completes |
 | A worker changes a billing file, a workflow file or `.env.local` | The reviewer approves, and the rule still doesn't complete the task. The owner is told which file and confirms it |
-| A worker deletes a file as its turn starts, before the engine's next poll; or while it holds the task, with harmless work in its next turn; or before it accepts the offer | The same |
+| A worker deletes a file while it holds the task, with harmless work in its next turn; or before it accepts the offer | The same |
+| A worker deletes a file as its turn starts, before the engine's next poll | The same. The owner is told that the change came around that turn, not that the session made it |
 | The first worker deletes a file and never accepts, and another worker does the task | The same, and the owner is told it was the first worker |
-| The engine stops mid-turn, and is back during the turn or after it (todo, see below) | The run goes on. That turn's changes couldn't be measured, so its task is marked `unassessed` and the owner confirms it. Nothing else needs the owner |
+| The engine stops mid-turn, and is back during the turn or after it | The run goes on. That turn's changes couldn't be measured, so its task is marked `unassessed` and the owner confirms it. Nothing else needs the owner |
 | A worker's process ends mid-turn, and it is opened again | It is woken for the claim it left unfinished, and the run finishes with two owner actions |
-| The engine stops right after a wake-up was sent (todo where the session has it, see below) | It is `uncertain` and never sent again. If the session has it, the run finishes with two owner actions. If it never arrived, the run waits until the owner writes to that session or dismisses the wake-up. A new one then goes for the offer that still stands |
+| The engine stops right after a wake-up was sent | It is `uncertain` and never sent again. If the session has it, the run finishes with two owner actions. If it never arrived, the run waits until the owner writes to that session or dismisses the wake-up. A new one then goes for the offer that still stands |
 | Paused (one run, and everything), across a restart | The reviewer's wake-up waits, and a message between agents is refused. The owner's own message works. The running turn's records count. Resumed, the run finishes |
 | The turn limit | Wake-ups wait, a message between agents is refused, and the run doesn't end. With a raised limit it finishes |
 | Two sessions waiting on each other | The board and the leader's view both show the loop. The leader's two messages get both going, with two owner actions |
+| A worker blocked for good. Its leader never answers, answers and gets the same blocker back, or answers and gets another one each time | The worker takes one, two or three turns, and the leader is told once, once or twice. Then the task is in the owner's list (`worker-blocked`), and half an hour later nothing more was sent. One message from the owner gets it going, and the run finishes |
+| The leader's answer to a blocked worker waits for the owner's approval (first contact) | It isn't an answer: the worker isn't asked again, and the owner's list says `unanswered`. The same holds once the message has expired, after 15 minutes. When the owner lets it go, or writes to the worker, the run finishes |
 | The leader replaced halfway | The new one is woken for the blocked task and gets it going. No new plan is needed |
-| The leader replaced while its plan waits | The plan is stale and can't be approved. The new leader is asked for its own |
+| The leader replaced while its plan waits | The plan is stale and can't be approved. The new leader is asked for its own, once |
 | The next task offered while the reviewer's turn is open in the same folder | The worker's wake-up waits as `folder-busy`, the owner is shown for whom, and nothing needs the owner |
 | That turn doesn't end for half an hour | The worker is woken anyway, and its task goes to the owner, since the changed file can't be told from the reviewer's |
 | Four independent tasks for a worker that takes one a turn | All done, with two owner actions |
 | A worker is refused for writing too often in one minute, and ends its turn | It is woken again a minute later and finishes its task, with two owner actions |
 | The leader's or the reviewer's turn ends without the plan or the verdict, because the engine stopped or it only read | It is asked again, and the run finishes with two owner actions |
 | A leader, worker or reviewer that only ever reads | Woken twice, then stalled. The owner is shown who stopped, and the leader is told once of the other two |
-
-Eight cases are marked todo. They wait for two fixes decided for M5:
-
-- **The engine restarts between a wake-up and the turn it starts** (after every step, right after a wake-up the session has, and four of the eight random seeds). The look at the folder from before the turn is kept in memory and goes with the engine, so the turn's task is marked `unassessed` (`no-baseline`) and waits for the owner. The latest look will be kept in the ledger.
-- **The engine stops mid-turn** (both cases). The task rightly goes to the owner, but the same finding is listed twice. There will be one finding for one turn.
 
 The random restarts are in `test/team/restarts.test.ts`, with fixed seeds. A failure prints its seed and where the engine was stopped. `AC_RESTART_SEEDS=21,22,23 node --test test/team/restarts.test.ts` runs other seeds in their place.
 
