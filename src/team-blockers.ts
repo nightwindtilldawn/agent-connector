@@ -131,11 +131,12 @@ export const ownerAnswered = (db: Db, session: string, ref: string, after: numbe
   Number(
     db
       .prepare(
-        `INSERT OR IGNORE INTO team_blockers_facts(task, revision, blocker, claim, report, note, kind, how, ref, follow, at)
-         SELECT b.task, b.revision, b.id, b.claim, b.seq, b.note, 'answer', 'o', ?, ?, ? FROM team_blockers b JOIN team_ruled_tasks rt ON rt.task = b.task
+        `INSERT OR IGNORE INTO team_blockers_facts(task, revision, blocker, claim, report, note, kind, how, ref, follow, state, at)
+         SELECT b.task, b.revision, b.id, b.claim, b.seq, b.note, 'answer', 'o', ?, ?, ?, ? FROM team_blockers b JOIN team_ruled_tasks rt ON rt.task = b.task
           WHERE b.state = 'current' AND b.session = ? AND b.seq <= ?`,
       )
-      .run(ref, follow ? 1 : 0, at, session, after).changes,
+      // One that can still be refused is on its way first ('sent'), and counts for nothing until its delivery says it arrived.
+      .run(ref, follow ? 1 : 0, follow ? "sent" : "stands", at, session, after).changes,
   ) > 0;
 
 /** The owner's replies whose channel may still say that they were refused, while the Team rules hold for their task: after that nobody asks. */
@@ -149,9 +150,12 @@ export const unsettledReplies = (db: Db): string[] =>
 export const replySettled = (db: Db, ref: string, refused: boolean) =>
   db
     .prepare(
-      "UPDATE team_blockers_facts SET follow = 0, state = CASE WHEN ? THEN 'failed' ELSE state END WHERE ref = ? AND follow = 1 AND task IN (SELECT task FROM team_ruled_tasks)",
+      "UPDATE team_blockers_facts SET follow = 0, state = CASE WHEN ? THEN 'failed' WHEN state = 'sent' THEN 'stands' ELSE state END WHERE ref = ? AND follow = 1 AND task IN (SELECT task FROM team_ruled_tasks)",
     )
     .run(refused ? 1 : 0, ref);
+/** Its delivery says that it arrived: it stands from here on, and its channel can still say that it was refused. */
+export const replyArrived = (db: Db, ref: string) =>
+  db.prepare("UPDATE team_blockers_facts SET state = 'stands' WHERE ref = ? AND state = 'sent' AND task IN (SELECT task FROM team_ruled_tasks)").run(ref);
 
 /**
  * Takes in what happened to a run's task since: a report that opens a blocker or takes the place of one, the claim that

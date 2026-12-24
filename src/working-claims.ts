@@ -70,7 +70,7 @@ import {
   type WaitingLoop,
 } from "./api-types.ts";
 import { type LeaderRunView, NO_PLAN_REQUEST, type PlanCaller, type PlanRequestArgs, type PlanReviewReadings, type PlanText } from "./team-plans.ts";
-import { ownerAnswered, replySettled, reportedBlocked, unsettledReplies } from "./team-blockers.ts";
+import { ownerAnswered, replyArrived, replySettled, reportedBlocked, unsettledReplies } from "./team-blockers.ts";
 import { TeamOwed } from "./team-owed.ts";
 import { approvedRunTaskOf } from "./team-runs.ts";
 import { type Asked, type Owed, owes, type Stop } from "./team-owes.ts";
@@ -2998,7 +2998,10 @@ export class WorkClaims {
       if (id === undefined) {
         replySettled(this.db, ref, true);
         this.replies.delete(ref);
-      } else this.replies.set(ref, id);
+      } else {
+        replyArrived(this.db, ref);
+        this.replies.set(ref, id);
+      }
       this.deps.onChange?.();
     };
   }

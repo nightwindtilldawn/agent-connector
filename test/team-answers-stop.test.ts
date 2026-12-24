@@ -112,15 +112,44 @@ const teamRows = (s: Setup) =>
     ),
   );
 type Blocked = Awaited<ReturnType<typeof blocked>> & { task: string };
-/** `ends`: the Team rules no longer hold for the task after it, and the engine's own closing pass has run. */
-const BETWEEN: Array<[string, (s: Setup, c: Blocked) => unknown, { ends?: boolean }?]> = [
+/** The owner's reply, held on its way: recorded, and its channel hasn't answered the engine. */
+async function onItsWay(s: Setup) {
+  let answer!: (took: "taken" | "closed") => void;
+  const reached = new Promise<void>((there) => {
+    s.during.reply = () => {
+      s.during.reply = undefined;
+      there();
+      return new Promise((resolve) => (answer = resolve));
+    };
+  });
+  const sent = s.integrations.get("test")!.replies!.send("worker", "Go on.") as Promise<{ id: string } | { error: string }>;
+  await reached;
+  return { answer, sent };
+}
+const count = (s: Setup, sql: string, ...values: string[]) => Number(s.db.prepare(`SELECT count(*) AS n FROM ${sql}`).get(...values)!.n);
+/** What an answer would change: the wake-ups sent to the worker, the run's turns, what the worker waits for, what is the owner's. */
+const counted = (s: Setup, run: string) => [
+  count(s, "team_wakes WHERE recipient = ?", WORKER),
+  s.teamRuns.run(run)!.turnsUsed,
+  count(s, "team_blockers_waiting"),
+  count(s, "team_blockers_facts WHERE kind = 'escalated'"),
+];
+/**
+ * `ends`: the Team rules no longer hold for the task after it, and the engine's own closing pass has run. `acts`:
+ * somebody else acted on the blocker in between, so what happens then isn't the reply's doing.
+ */
+const BETWEEN: Array<[string, (s: Setup, c: Blocked) => unknown, { ends?: boolean; acts?: boolean }?]> = [
   ["nothing", () => undefined],
   ["a housekeeping pass", (s) => s.tick()],
   ["a board read", (s) => s.workClaims.board(true)],
   ["a pass and an hour", (s) => s.timers().then(() => s.pass(60 * 60_000))],
-  ["the blocker reported again", (s, c) => s.ask(WORKER, "report_progress", { claim: c.claim, progress: "blocked", blocker: "The door is shut." })],
-  ["work reported", (s, c) => s.ask(WORKER, "report_progress", { claim: c.claim, progress: "working" })],
-  ["the task proposed as done", (s, c) => s.complete(c.task, c.claim, WORKER)],
+  [
+    "the blocker reported again",
+    (s, c) => s.ask(WORKER, "report_progress", { claim: c.claim, progress: "blocked", blocker: "The door is shut." }),
+    { acts: true },
+  ],
+  ["work reported", (s, c) => s.ask(WORKER, "report_progress", { claim: c.claim, progress: "working" }), { acts: true }],
+  ["the task proposed as done", (s, c) => s.complete(c.task, c.claim, WORKER), { acts: true }],
   [
     "the task edited",
     (s, c) => {
@@ -128,33 +157,34 @@ const BETWEEN: Array<[string, (s: Setup, c: Blocked) => unknown, { ends?: boolea
       s.workingState.update({ ...input, objective: "Do it another way." }, revision);
     },
   ],
-  ["a second reply", (s) => s.say("owner", WORKER)],
-  ["the leader's answer", (s) => s.say(LEAD, WORKER)],
+  ["a second reply", (s) => s.say("owner", WORKER), { acts: true }],
+  ["the leader's answer", (s) => s.say(LEAD, WORKER), { acts: true }],
   ["Team switched off", (s) => s.workClaims.setSettings(s.project, { mode: "ask", team: "off" }), { ends: true }],
   ["the run stopped", (s, c) => s.teamRuns.stop(c.run), { ends: true }],
 ];
 for (const outcome of ["taken", "not taken", "refused later"] as const)
-  for (const [what, between, { ends = false } = {}] of BETWEEN)
+  for (const [what, between, { ends = false, acts = false } = {}] of BETWEEN)
     test(`the owner's reply on its way, ${what} in between, then ${outcome}`, () =>
       within(async (s) => {
         const c = await blocked(s);
         const task = (s.db.prepare("SELECT task FROM team_blockers WHERE state = 'current'").get() as { task: string }).task;
-        let answer!: (took: "taken" | "closed") => void;
-        const reached = new Promise<void>((there) => {
-          s.during.reply = () => {
-            s.during.reply = undefined;
-            there();
-            return new Promise((resolve) => (answer = resolve));
-          };
-        });
-        const sent = s.integrations.get("test")!.replies!.send("worker", "Go on.");
-        await reached;
+        const was = counted(s, c.run);
+        const { answer, sent } = await onItsWay(s);
         const fact = () => s.db.prepare("SELECT state, follow FROM team_blockers_facts WHERE kind = 'answer' ORDER BY id LIMIT 1").get();
-        assert.deepEqual({ ...fact() }, { state: "stands", follow: 1 });
+        assert.deepEqual({ ...fact() }, { state: "sent", follow: 1 });
 
         await between(s, { ...c, task });
         if (ends) await s.timers();
         await s.workClaims.teamSettled();
+        // While it is on its way it counts for nothing, however long that takes: nobody is woken for it, no turn is
+        // used, the worker waits as before, and nothing is the owner's or no longer the owner's by it.
+        if (!ends && !acts) {
+          for (let i = 0; i < 3; i++) await s.tick();
+          assert.deepEqual(counted(s, c.run), was);
+        }
+        // A blocker that comes back meanwhile wasn't answered: it isn't the owner's for that.
+        assert.equal(count(s, "team_blockers_facts WHERE kind = 'escalated'"), 0);
+        assert.deepEqual({ ...fact() }, { state: "sent", follow: 1 });
         const ruled = Boolean(s.db.prepare("SELECT 1 FROM team_ruled_tasks WHERE task = ?").get(task));
         assert.equal(ruled, !ends);
         const before = teamRows(s);
@@ -179,4 +209,44 @@ test("the owner's reply on its way when the engine stopped: nobody can tell, so 
     s.workClaims.sweep();
     assert.deepEqual(answers(s), ["o stands reply"]);
     assert.equal(s.db.prepare("SELECT count(*) AS n FROM team_blockers_facts WHERE follow = 1").get()!.n, 0);
+  }));
+
+// The two ways an answer that hadn't arrived cost the owner something (round 11).
+test("the owner's reply on its way doesn't use the run's last turn, and a refused one leaves it", () =>
+  within(async (s) => {
+    const { run } = await blocked(s);
+    s.teamRuns.setLimit(run, s.teamRuns.run(run)!.turnsUsed + 1);
+    const was = counted(s, run);
+    const { answer, sent } = await onItsWay(s);
+    for (let i = 0; i < 3; i++) await s.tick();
+    assert.deepEqual(counted(s, run), was, "nobody is woken for an answer that hasn't arrived");
+    answer("closed");
+    await sent;
+    for (let i = 0; i < 3; i++) await s.tick();
+    assert.deepEqual([answers(s), counted(s, run)], [["o failed reply"], was]);
+    // One that arrives is what the last turn is for.
+    await s.say("owner", WORKER);
+    for (let i = 0; i < 3; i++) await s.tick();
+    assert.deepEqual(counted(s, run), [was[0]! + 1, was[1]! + 1, 0, 0]);
+  }));
+
+test("a blocker reported again while the owner's reply is on its way isn't the owner's for that, and a refused reply leaves it so", () =>
+  within(async (s) => {
+    const { run, claim } = await blocked(s);
+    const { answer, sent } = await onItsWay(s);
+    await s.ask(WORKER, "report_progress", { claim, progress: "working" });
+    await s.ask(WORKER, "report_progress", { claim, progress: "blocked", blocker: "There is no key." });
+    await s.tick();
+    assert.deepEqual(
+      [count(s, "team_blockers_facts WHERE kind = 'escalated'"), count(s, "team_blockers_owners"), count(s, "team_blockers_waiting")],
+      [0, 0, 1],
+    );
+    answer("closed");
+    await sent;
+    await s.tick();
+    assert.deepEqual(
+      [count(s, "team_blockers_facts WHERE kind = 'escalated'"), count(s, "team_blockers_owners"), count(s, "team_blockers_waiting")],
+      [0, 0, 1],
+    );
+    assert.equal(s.teamRuns.run(run)!.state, "running");
   }));

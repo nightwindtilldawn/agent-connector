@@ -224,6 +224,7 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   still. The answer now counts when its delivery is known, also after a restart, once. A reply from the app is recorded
   before it is handed over, and taken away again if its channel didn't take it. A pass or a board refresh while the
   reply is on its way no longer keeps a refused one standing, and with Team switched off in between it is left as recorded.
+  A reply on its way counts for nothing until its delivery says that it arrived: it wakes nobody and uses no turn.
 - **Team: what came before what no longer depends on the computer's clock.** With the clock set back, a plan from
   before a request counted as new progress on it again and again. A leader that only read its tasks was woken six times
   for one plan, and nobody was told that it had stalled. Progress is now told by the order of the ledger's own records.
