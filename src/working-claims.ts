@@ -1847,6 +1847,12 @@ export class WorkClaims {
     });
   }
 
+  /** release_task as the tool calls it: what the end of the caller's claim or offer may free is read first (readFreed). */
+  async releaseTask(caller: AgentCaller, args: { claim?: unknown; reason?: unknown; offer?: unknown }): Promise<AgentOutcome> {
+    await this.readFreed({ sessions: [sessionKey(caller.principal)] });
+    return this.release(caller, args);
+  }
+
   /**
    * The caller gives its active claim back, with a reason (rule 10). Or, naming an offer made to it and nothing
    * else, declines that offer: an offer carries no text, so declining one takes none.
@@ -2009,6 +2015,12 @@ export class WorkClaims {
     });
   }
 
+  /** The owner ends a claim, as their page sends it: what that may free is read first (readFreed). */
+  async ownerRevokes(claimId: unknown): Promise<{ state: string }> {
+    await this.readFreed({ claim: claimId });
+    return this.revokeClaim(claimId);
+  }
+
   /** Ends an active claim at the owner's word. */
   revokeClaim(claimId: unknown): { state: string } {
     const at = this.clock();
@@ -2117,7 +2129,12 @@ export class WorkClaims {
       return status === "done" && p && this.team.shown(p) !== null && this.state.task(p.task)?.revision === expectedRevision ? p : null;
     };
     const first = waiting();
-    if (!first) return this.state.update(raw, expectedRevision);
+    if (!first) {
+      // An edit can end the task's claim or its offer (cancelled, moved, changed): what that may free is read first.
+      // Set to Done with no proposal waiting, it also frees the tasks that wait for this one.
+      await this.readFreed({ task: id, sessions: status === "done" && typeof id === "string" ? this.team.offeredNext(id) : [] });
+      return this.state.update(raw, expectedRevision);
+    }
     const input = taskInput(raw);
     const read = this.team.looksFirst(first.id) === null ? NO_FOLDERS : await this.readWhole(first.task);
     const at = this.clock();
@@ -2201,6 +2218,12 @@ export class WorkClaims {
     const seen = held ? await this.offers.readForRelease(first) : undefined;
     const reading = held ? await this.offers.readReservation(first.task, null) : null;
     return this.ownerOffer(reading, (at) => this.offers.decideHeld(first.id, approve, at, seen));
+  }
+
+  /** The owner withdraws an offer, as their page sends it: what that may free is read first (readFreed). */
+  async ownerWithdraws(offerId: unknown): Promise<{ state: OfferState; reason?: string }> {
+    await this.readFreed({ offer: offerId });
+    return this.withdrawOffer(offerId);
   }
 
   /** The owner withdraws any open offer, held or pending. */
@@ -2744,6 +2767,57 @@ export class WorkClaims {
     this.team.looked(at, looked, this.clock());
     // By then the listing may be too old to go by.
     if (patient) await observe();
+  }
+
+  /**
+   * Before a transaction that ends a claim or a plan's offer: where the session it is of has another of a run's tasks
+   * waiting, the end can leave it room, and that task is offered in the same transaction (ADR 0007, "Offers"). An
+   * offer rests on how its session is listed and on a look at its folders, both made right before, so they are made
+   * here, as readWaiting makes them. Named by the session, or by the claim, the offer or the task that ends. It never
+   * fails: without the reading the end is made all the same, and the offer right after (offerWaiting).
+   */
+  async readFreed(by: { sessions?: Iterable<string>; claim?: unknown; offer?: unknown; task?: unknown }): Promise<void> {
+    try {
+      if (!this.team.active()) return;
+      const of = (sql: string, id: unknown) => (typeof id === "string" ? this.rows<{ session: string }>(sql, id).map((r) => r.session) : []);
+      const sessions = new Set([
+        ...(by.sessions ?? []),
+        ...of("SELECT session FROM work_claims WHERE id = ? AND state = 'active'", by.claim),
+        ...of("SELECT session FROM work_offers WHERE id = ? AND state = 'pending'", by.offer),
+        ...of("SELECT session FROM work_claims WHERE task = ? AND state = 'active'", by.task),
+        ...of("SELECT session FROM work_offers WHERE task = ? AND state = 'pending'", by.task),
+      ]);
+      const waiting = new Set(this.team.waitingAgents());
+      const freed = [...sessions].filter((session) => waiting.has(session));
+      if (freed.length) await this.readWaiting(freed);
+    } catch (error) {
+      this.deps.teamWork?.failed?.(error);
+    }
+  }
+
+  /**
+   * Before the engine's own pass (sweep): the same reading for the sessions whose claim lapses, or whose offer made
+   * for a plan expires, in that pass. What another transaction finds due before the pass does isn't read first.
+   */
+  async readDue(): Promise<void> {
+    try {
+      if (!this.team.active()) return;
+      const at = this.clock();
+      const lapsing = this.rows<ClaimRow>("SELECT * FROM work_claims WHERE state = 'active'").filter((c) => this.claimDue(c, at));
+      const expiring = this.rows<{ session: string }>("SELECT session FROM work_offers WHERE state = 'pending' AND maker = 'plan' AND expires_at <= ?", at);
+      await this.readFreed({ sessions: [...lapsing, ...expiring].map((r) => r.session) });
+    } catch (error) {
+      this.deps.teamWork?.failed?.(error);
+    }
+  }
+
+  /**
+   * Before the owner's act on one of a run's tasks that may offer it, or end its offer (src/server.ts): approving it
+   * as it stands, naming another session for it (`agent`), releasing it. The session it was reserved for is read too:
+   * the end of its offer can leave it room for another task.
+   */
+  async readForTask(task: unknown, agent?: unknown): Promise<void> {
+    await this.readWaiting([agent, this.reservedFor(task)].filter((session): session is string => typeof session === "string"));
   }
 
   /** What each session still owes its run, once a turn has ended (src/team-owed.ts). An offer held back meanwhile was just tried, or is at the next pass. */

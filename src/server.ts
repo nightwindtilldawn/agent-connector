@@ -663,7 +663,7 @@ export function startServer({
                 result = await workClaims.decideRequest(body.request, body.action === "approve");
               } else if (path.endsWith("/claims")) {
                 if (body?.action !== "revoke") return json(res, 400, { error: "Unsupported claim action." });
-                result = workClaims.revokeClaim(body.claim);
+                result = await workClaims.ownerRevokes(body.claim);
               } else if (path.endsWith("/proposals")) {
                 if (body?.action !== "confirm" && body?.action !== "decline") return json(res, 400, { error: "Unsupported proposal action." });
                 // For a run's task what changed is read first: the owner confirms nothing that they weren't shown.
@@ -683,7 +683,7 @@ export function startServer({
                 // offer a leader made; or the withdrawal of any open offer. An offer authorizes nothing.
                 if (body?.action === "offer") result = await workClaims.offer(body.task, body.revision, body.session);
                 else if (body?.action === "approve" || body?.action === "decline") result = await workClaims.decideOffer(body.offer, body.action === "approve");
-                else if (body?.action === "withdraw") result = workClaims.withdrawOffer(body.offer);
+                else if (body?.action === "withdraw") result = await workClaims.ownerWithdraws(body.offer);
                 else return json(res, 400, { error: "Unsupported offer action." });
               } else {
                 // The exact project id the owner chose on the board: never resolved again, which could pick another project.
@@ -736,11 +736,10 @@ export function startServer({
             try {
               const body = await readBody(req);
               let result: unknown;
-              // Read first how the sessions waiting tasks name are listed now, so a task the act makes ready is offered with it.
+              // Read first how the sessions waiting tasks name are listed now, so a task the act makes ready is offered
+              // with it, and so is another task of the session whose offer the act ends.
               if (body?.action === "approve-task" || body?.action === "set-agent")
-                await workClaims?.readWaiting(
-                  [body.action === "set-agent" ? body.agent : workClaims.reservedFor(body.task)].filter((session) => typeof session === "string"),
-                );
+                await workClaims?.readForTask(body.task, body.action === "set-agent" ? body.agent : undefined);
               // The exact project id from the board, as for a setting; the run's own id for everything after.
               if (body?.action === "start") result = teamRuns.start(body.project, { goal: body.goal, leader: body.leader, turnLimit: body.turnLimit });
               else if (body?.action === "pause") result = teamRuns.pause(body.run);

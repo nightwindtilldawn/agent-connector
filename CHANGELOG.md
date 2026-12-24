@@ -50,8 +50,12 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   task ready, so earlier changes don't count against it. When a task is completed, by the rule or by the owner, that
   look is made together with the look at the completed task's own folders, so the same transaction completes the one
   and offers the tasks that waited for it or for its session's room: an engine that stops right after it leaves both.
+  The same holds however else a session's claim or offer ends: the agent releases or declines, the owner ends the
+  claim, withdraws the offer, names another session or edits the task, a claim lapses or an offer expires at the
+  engine's pass. The reading and the look are made before that transaction, and it offers the session's next task.
   Only an offer whose look failed or took too long is made right after, in a transaction of its own, or by the next
-  pass after a stop. While no look can be made the task isn't offered, no earlier look is used instead, and after
+  pass after a stop; so is one freed by an end that another transaction finds due, or by a change of access or of a
+  project's setting or registration. While no look can be made the task isn't offered, no earlier look is used instead, and after
   10 minutes the owner is shown it. What any look sees during a turn counts, also when it is put back before the turn
   ends, and so does the folder a session's client has it in before its log says so. Every folder a session was seen in
   since the offer stays the task's: each later look covers all of them, wherever the session is by then. After the look
