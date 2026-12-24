@@ -52,6 +52,23 @@ test("Team: the engine stops at any of its commits, and nothing is lost, sent tw
   for (const stop of stops) check(stop, await withStop(stop));
 });
 
+test("Team: the commit that completes a task also offers the task that waited for it, so a stop right after it finds both", async () => {
+  // docs/adr/0007-team-coordination-loop.md: "That transaction is the plan's approval, the completion of the task's
+  // last unfinished dependency, or the end of another of that session's claims or offers."
+  const whole = await withStop();
+  const done = whole.tasks.findIndex((state) => state?.startsWith("a:done"));
+  assert.ok(done > 1, whole.tasks.join(" | "));
+  assert.deepEqual([whole.tasks[done - 1], whole.tasks[done]], ["a:open:1 b:open:0", "a:done:1 b:open:1"], "one worker, whose second task waits for its first");
+  // The plan's approval is such a transaction too: the commit that makes the tasks offers the first.
+  assert.equal(whole.tasks.find(Boolean), "a:open:1 b:open:0");
+  for (const stop of [{ commit: done }, { commit: done, away: true }]) {
+    const told = await withStop(stop);
+    check(stop, told);
+    assert.equal(told.tasks[done], "a:done:1 b:open:1", `what the engine that stopped left: ${JSON.stringify(stop)}`);
+    assert.equal(told.tasks.length, done + 1, "it committed nothing more");
+  }
+});
+
 test("Team: an agent's client closes around any of its calls, and the run goes on once it is opened again", async () => {
   const stops: Stop[] = [];
   if (every) for (let call = 1; call <= 27; call++) stops.push({ call }, { call, after: true });

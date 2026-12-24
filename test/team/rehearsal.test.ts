@@ -14,6 +14,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { eventCommits } from "../team-commits.ts";
 import { rehearse } from "./harness.ts";
 import { account, approvePlan, finish, GOAL, goalToPlan, openTeamSessions, problems, setUpTeam, shown } from "./team.ts";
 import { deciders, lines, once, VERDICTS, verdicts, wakes } from "./checks.ts";
@@ -21,11 +22,14 @@ import { deciders, lines, once, VERDICTS, verdicts, wakes } from "./checks.ts";
 test("Team rehearsal: one goal and one approval lead to three dependent tasks implemented, reviewed and completed", (t) =>
   rehearse(async (h) => {
     const team = await setUpTeam(h);
+    // By the ledger's commits: the clock here stands still, so times can't tell two transactions apart.
+    const commits = eventCommits(h.parts.db);
     await h.handsOff(async () => {
       const { card } = await goalToPlan(h, team);
       await approvePlan(h, card);
     });
     const end = await finish(h, team.project);
+    commits.stop();
     assert.deepEqual(problems(end), []);
     assert.deepEqual(end.ownerActions, ["start-run", "approve-plan"]);
     assert.equal(end.tasks.length, 3);
@@ -54,19 +58,22 @@ test("Team rehearsal: one goal and one approval lead to three dependent tasks im
     assert.equal(lines(h.agents.trace).filter((l) => l === accepts).length, 3);
     assert.deepEqual(rows("SELECT DISTINCT maker, state FROM work_offers"), ["plan accepted"]);
     assert.deepEqual(rows("SELECT DISTINCT basis, state FROM work_claims"), ["plan-offer completed"]);
-    // What the engine did to the tasks by itself, whole: each completion offers the next task in its own moment.
+    // What the engine did to the tasks by itself, whole: each completion offers the next task in its own transaction.
     const own = h.parts.db
       .prepare(
-        "SELECT at, action, outcome, json_extract(actor, '$.component') AS by FROM work_events WHERE json_extract(actor, '$.kind') = 'engine' ORDER BY seq",
+        "SELECT seq, action, outcome, json_extract(actor, '$.component') AS by FROM work_events WHERE json_extract(actor, '$.kind') = 'engine' ORDER BY seq",
       )
-      .all() as Array<{ at: number; action: string; outcome: string; by: string }>;
+      .all() as Array<{ seq: number; action: string; outcome: string; by: string }>;
     const completes = ["proposal-close confirmed team-rule", "claim-end completed team-rule"];
     assert.deepEqual(
       own.map((e) => `${e.action} ${e.outcome} ${e.by}`),
       ["offer pending team", ...completes, "offer pending team", ...completes, "offer pending team", ...completes],
     );
-    assert.equal(own[3].at, own[2].at);
-    assert.equal(own[6].at, own[5].at);
+    // A stop right after a completion's commit finds the next task offered: no commit falls between the two.
+    for (const offer of [3, 6]) {
+      assert.ok(commits.together(own[offer - 2].seq, own[offer].seq), `the completion before event ${own[offer].seq} and its offer`);
+      assert.ok(!commits.together(own[offer].seq, own[offer + 1].seq), "and the watch tells two transactions apart");
+    }
     // The same in words, printed with the result: what the owner can read as the proof.
     const told = await account(h, team);
     const task = (key: string, given: string) =>

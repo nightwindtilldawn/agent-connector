@@ -250,7 +250,11 @@ export function teamWorld(dir: string, server: { port: number; webDir: string; w
   let looks = true;
   const heldIn = db.prepare("SELECT DISTINCT f.folder FROM team_hold_folders f JOIN team_holds h ON h.hold = f.hold WHERE h.task = ?");
   const looked: TeamFolders = {
-    lookAt: async (task) => ({ seen: new Set(looks ? heldIn.all(task).map((f) => String(f.folder)) : []), never: new Set() }),
+    lookAt: async (task, next = []) => ({
+      seen: new Set(looks ? heldIn.all(task).map((f) => String(f.folder)) : []),
+      never: new Set(),
+      next: new Set(looks ? next : []),
+    }),
     foldersOf: () => [folder],
     beforeOffer: async (folders) => new Set(looks ? folders : []),
   };
