@@ -2304,3 +2304,119 @@ test("work that is the owner's to confirm, and can't be before a reopened task o
     await s.world.stop();
   }
 });
+
+// ---- Audit of 60c3a369 (24 December): what the page promises, and doesn't do in a neighbouring state ----
+
+test("AUDIT2 a wake-up that waits for a closed worker or reviewer comes with a control that opens that session", async () => {
+  // ADR 0007, "Wake-ups": "A closed session is not opened. The wake-up waits and the page offers Open." (The plan, M6: the same.)
+  // Only the leader has one. For any other session the page says "Its session is closed", nothing is under "Needs you",
+  // and no control on the page leads to that session.
+  const s = await started("audit2-closed", one());
+  try {
+    const at = Date.now();
+    await s.propose("auth", "reset", await s.accept("auth", "reset"));
+    await s.world.turn("auth", at, "finished", [{ path: "src/reset.ts", status: "M" }]);
+    s.world.close("docs");
+    for (let i = 0; i < 3; i++) await s.world.housekeeping();
+    await s.world.wake();
+    const data = await s.page();
+    assert.equal(wakeRows(data).find((r) => r.label === "Claude Code · Docs and reviews")?.value, "Its session is closed");
+    const { needs: cards, status, tasks } = await drawn(data);
+    const controls = [...(cards + status + tasks).matchAll(/<button[^>]*>(.*?)<\/button>/g)].map((m) => m[1].replace(/<[^>]+>/g, ""));
+    assert.ok(
+      controls.some((c) => /^Open (it|its|the|Claude Code)/.test(c)),
+      `needs: ${needs(data, null).length}, controls: ${controls.join(", ")}`,
+    );
+  } finally {
+    await s.world.stop();
+  }
+});
+
+test("AUDIT2 a wake-up an earlier run sent, which holds this run's, is shown to the owner while it isn't finished", async () => {
+  // ADR 0007, "Sent at most once": "An uncertain wake-up ... is shown to the owner, and so is every other one that isn't finished,
+  // however many newer ones there are." The engine answers it for that (TeamWakes.list); the page keeps only uncertain ones.
+  const s = await started("audit2-earlier", one());
+  try {
+    await s.world.wake();
+    const sent = s.world.wakes.list().find((w) => w.recipient === s.world.keyOf("auth"))!;
+    assert.equal(sent.state, "sent");
+    s.world.runs.stop(s.run.id);
+    const run = s.world.runs.start(s.world.project, { goal: "The next thing.", leader: s.leader });
+    await s.world.propose("lead", {
+      workstream: { create: { name: "Next", purpose: "" } },
+      tasks: [planTask("next", "Do the next thing", { agent: s.world.keyOf("auth"), reviewer: s.world.keyOf("docs") })],
+    });
+    const plan = s.world.plans.waitingFor(run.id)!;
+    await s.world.claims.readWaiting(s.world.plans.named(plan.id));
+    s.world.plans.approve(plan.id, plan.revision);
+    await s.world.settled();
+    await s.world.wake();
+    const data = await s.page();
+    assert.equal(wakeRows(data).find((r) => r.label === "Codex · Auth")?.value, "An earlier wake-up to this session hasn't settled");
+    assert.ok(
+      (await s.answers()).wakes!.wakes.some((w) => w.id === sent.id),
+      "the engine answers it with this run's",
+    );
+    assert.ok(
+      [...(data.wakes ?? []), ...data.earlierWakes].some((w) => w.id === sent.id),
+      JSON.stringify(wakeRows(data)),
+    );
+  } finally {
+    await s.world.stop();
+  }
+});
+
+test("AUDIT2 the card for sessions that wait on each other has a control, also where none of their tasks is the run's", async () => {
+  // docs/team.md, "Sections", Needs you: "Every card says why in a sentence and has the control that settles it."
+  // A run's own tasks have cards of their own beside it. For any other task of the project this card is the only one.
+  const s = await started("audit2-loop", one());
+  try {
+    s.world.task("pages", "Move the help pages");
+    s.world.task("texts", "Translate the texts");
+    const claims = { mobile: await s.world.claim("mobile", "pages"), docs: await s.world.claim("docs", "texts") };
+    await s.world.call("mobile", "report_progress", { claim: claims.mobile, progress: "blocked", blocker: "Needs the texts.", blockedOn: "texts" });
+    await s.world.call("docs", "report_progress", { claim: claims.docs, progress: "blocked", blocker: "Needs the pages.", blockedOn: "pages" });
+    const data = await s.page();
+    assert.deepEqual(
+      needs(data, null).map((n) => n.kind),
+      ["loop"],
+    );
+    const card = (await drawn(data)).needs;
+    assert.match(card, /None of them can go on until you settle one of these\./);
+    assert.match(card, /<button/, card);
+  } finally {
+    await s.world.stop();
+  }
+});
+
+test("AUDIT2 accepting a late change of a task that was cancelled since doesn't say that its work can still be completed or confirmed", async () => {
+  // docs/team.md, "What the owner is asked": "Each control that clears a mark ... says beside it what is left ... For a change found late it says
+  // that the task stays done, unless the task was reopened." A cancelled one is neither done nor reopened: nothing is left of it.
+  const s = await started("audit2-late", (key) => [
+    planTask("reset", "Fix the reset email", { agent: key("auth"), reviewer: key("docs") }),
+    planTask("stay", "Keep people signed in", { agent: key("mobile"), reviewer: key("docs") }),
+  ]);
+  try {
+    const at = Date.now();
+    await s.propose("auth", "reset", await s.accept("auth", "reset"));
+    await s.world.turn("auth", at, "finished", [{ path: "src/reset.ts", status: "M" }]);
+    await s.review("reset", "approved");
+    await s.world.turn("auth", at + 1, "finished", [{ path: "src/late.ts", status: "M" }]);
+    await s.world.housekeeping();
+    assert.deepEqual(s.needsOf(await s.page(), "reset"), ["late"]);
+    const { schema: _s, revision, createdAt: _c, updatedAt: _u, ...input } = s.world.state.task(s.id("reset"))!;
+    s.world.state.update({ ...input, status: "cancelled" }, revision);
+    await s.world.settled();
+    const leaves = async () => {
+      const data = await s.page();
+      const act = taskActs(data, s.task(data, "reset")).find((a) => a.act === "clear-mark:late-change");
+      return [data.run!.state, s.needsOf(data, "reset").join(), act?.leaves];
+    };
+    const open = await leaves();
+    s.world.runs.stop(s.run.id);
+    const ended = await leaves();
+    for (const [run, , says] of [open, ended]) assert.doesNotMatch(says ?? "", /complete it|confirm its work/, `${run}: ${JSON.stringify([open, ended])}`);
+  } finally {
+    await s.world.stop();
+  }
+});
