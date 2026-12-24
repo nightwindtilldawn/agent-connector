@@ -44,6 +44,7 @@ const session = (key: string, agentName: string, title: string, extra: Partial<T
 const criterion = (text: string, worker: CriterionClaim | null = null, reviewer: CriterionFinding | null = null) => ({
   text,
   worker,
+  by: null,
   reviewer,
 });
 
@@ -245,6 +246,7 @@ function workFor(t: TeamTask, open: boolean): TeamTaskView {
     proposal: t.proposal ? { id: t.proposal.id, by: t.holder ?? AUTH, state: "pending", revision: t.revision, at: min(-18), confirmNeeds: null } : null,
     rubric: t.criteria.map((c) => ({
       criterion: c.text,
+      latest: c.worker && { status: c.worker, session: t.holder ?? AUTH, at: min(-18) },
       reported: c.worker === "met" ? { status: "met", evidence: [], note: null } : null,
       findings: [],
     })),
@@ -433,6 +435,8 @@ function base(): TeamPageData {
     leaders: [LEADS],
     roles: { lead: { id: "sample-lead-role", label: "Team leader" }, review: { id: "sample-review-role", label: "Reviewer" } },
     candidates: [LEADER, AUTH, DOCS],
+    holders: [LEADER, DOCS],
+    others: [session(MOBILE, "Codex", "Mobile"), session(OLD_LEADER, "Codex", "Earlier lead", { open: false })],
     sessions: [
       session(LEADER, "Claude Code", "Lead the login work"),
       session(AUTH, "Codex", "Auth", { working: true }),
@@ -458,6 +462,7 @@ function base(): TeamPageData {
     messaging: true,
     turns: structuredClone(turns),
     unfinished: { turns: structuredClone(turns.filter((t) => t.ended === "interrupted")), more: 0 },
+    moreUpdates: 0,
     loops: [],
     moreLoops: false,
     permissions: [{ id: "permission-camera", session: MOBILE, kind: "permission", title: "Bash" }],
@@ -541,6 +546,7 @@ function inState(state: SampleState): TeamPageData {
       return {
         ...data,
         run: run({ turnsUsed: 30 }),
+        moreUpdates: 46,
       };
     case "nothing":
       return quiet(data);

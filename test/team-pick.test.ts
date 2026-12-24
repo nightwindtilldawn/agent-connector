@@ -48,7 +48,7 @@ test("in an edited plan a session or a workstream that is gone is marked, and th
     ],
   };
   const streams = (...ids: string[]) => ids.map((id) => ({ id, name: id, purpose: "", archived: id === "ws-old", hiddenFromAgents: false }));
-  const offers = (candidates: string[] | null, ...ids: string[]) => planOffers({ candidates, workstreams: streams(...ids) }, plan);
+  const offers = (candidates: string[] | null, ...ids: string[]) => planOffers({ holders: [], candidates, workstreams: streams(...ids) }, plan);
   // Whom the plan itself names stands, listed in the project now or not, and so does its workstream, archived or not.
   const now = offers(["claude:x"], "ws-old", "ws-new");
   assert.deepEqual(now, { sessions: ["codex:named", "claude:x"], workstreams: ["ws-old", "ws-new"] });

@@ -338,6 +338,9 @@ export const api = {
   /** Team runs and their plans, for the owner (docs/team.md, "Routes" and "Plan routes"; web/src/team-contract.ts). */
   teamRuns: (project: string, signal?: AbortSignal) =>
     get<import("./team-contract.ts").TeamRunsAnswer>("/api/v1/working-state/runs?" + new URLSearchParams({ project }), signal),
+  /** The newest `limit` things a run's sessions sent about its tasks, and how many came before them. */
+  teamUpdates: (run: string, limit: number, signal?: AbortSignal) =>
+    get<import("../../src/api-types.ts").TeamUpdates>("/api/v1/working-state/runs/updates?" + new URLSearchParams({ run, limit: String(limit) }), signal),
   /** Pause all by itself, for the whole app: read on every view, whatever any project's Team setting. */
   teamPause: (signal?: AbortSignal) => get<{ paused: boolean; at: number }>("/api/v1/working-state/runs/pause", signal),
   teamPlans: (run: string, signal?: AbortSignal) =>

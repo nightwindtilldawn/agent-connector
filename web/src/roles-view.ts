@@ -19,5 +19,21 @@ export function rolesFor<R extends { id: string; team?: true }>(board: { roles: 
   return board.roles.filter((role) => !role.team || named.includes(role.id));
 }
 
+/** A session as the engine names it: "<agent>:<session id>". */
+export const SESSION_KEY = /^[\w-]{1,40}:[\w-]{1,128}$/;
+
+/**
+ * Every other session the workbench knows that could be named beside those the engine places in the project now
+ * (`placed`). That list can't be complete: an agent may list only its recent sessions. The engine decides when one is
+ * named. A session working for another session is left out, known owner or not (a null parent is one whose owner is
+ * unknown), because the engine never lets one take part; its key can still be entered.
+ */
+export const otherSessions = <S extends { key: string; parentKey?: string | null }>(sessions: readonly S[], placed: ReadonlySet<string>): S[] =>
+  sessions.filter((s) => !placed.has(s.key) && s.parentKey === undefined && SESSION_KEY.test(s.key));
+
+/** What the engine checks of a session it hasn't placed in the project itself. */
+export const CHECKED_WHEN_NAMED =
+  "its agent must list it now, its access must not be revoked, and it must be in this project. If it isn’t, nothing changes and you’re told why.";
+
 /** What the owner is told when the running engine is older than this page. */
 export const ROLES_NEED_RESTART = "Roles aren't available yet: this page is newer than the running Agent Connector. Restart Agent Connector to give roles.";

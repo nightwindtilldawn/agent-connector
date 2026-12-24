@@ -19,7 +19,7 @@ import type { Db } from "./db.ts";
 import type { Engine } from "./engine.ts";
 import { claudeProcesses, openGrokSessions, type ClaudeProcess } from "./live.ts";
 import { conversationView, listSessions, summary } from "./queries.ts";
-import type { SessionView } from "./api-types.ts";
+import { type SessionView, TEAM_UPDATES_SHOWN } from "./api-types.ts";
 import { HELD_DECISION } from "./messaging/agent-api.ts";
 import { parseEdges, stats } from "./stats.ts";
 import type { Requests } from "./requests.ts";
@@ -722,6 +722,12 @@ export function startServer({
                 planStalled: workClaims?.planStalled(run.id) ?? null,
               })),
             });
+          }
+          // What the run's sessions sent about its tasks (src/team-updates.ts): the newest first `limit` of them, and how many came before.
+          if (teamRuns && workClaims && path === "/api/v1/working-state/runs/updates" && method === "GET") {
+            const limit = Number(url.searchParams.get("limit") ?? TEAM_UPDATES_SHOWN);
+            if (!Number.isSafeInteger(limit) || limit < 1) return json(res, 400, { error: "The limit is a whole number from 1." });
+            return json(res, 200, workClaims.runUpdates(url.searchParams.get("run") ?? "", limit));
           }
           // Pause all by itself: the workbench shows it on every view while it is on, whatever any project's Team setting.
           if (teamRuns && path === "/api/v1/working-state/runs/pause" && method === "GET") return json(res, 200, teamRuns.pausedAll());

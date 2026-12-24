@@ -38,6 +38,7 @@ import type { AgentSessionPrincipal } from "./messaging/principal.ts";
 import { type LeaderRunView, needsPlan } from "./team-plans.ts";
 import { runTaskOf } from "./team-runs.ts";
 import { sensitiveConcern } from "./team-sensitive.ts";
+import { latestWords } from "./team-updates.ts";
 import { turnsBetween } from "./turn-records.ts";
 import type { Actor, AgentTask, SessionNow, WorkEvent } from "./working-claims.ts";
 import { ClaimError } from "./working-errors.ts";
@@ -1457,6 +1458,13 @@ export class TeamWork {
         (Number(proposal.revision) === task.revision ||
           (completion?.proposal === proposal.id && isDeepStrictEqual(this.host.criteriaAt(row.task, Number(proposal.revision)), task.acceptance)));
       const report = proposal && fits ? storedCompletionReport(proposal.report) : null;
+      // Confirming made the next revision: the reports are still about the criteria they were written for.
+      const words = latestWords(
+        this.db,
+        row.task,
+        fits && completion?.proposal === proposal?.id ? Number(proposal?.revision) : task.revision,
+        task.acceptance.length,
+      );
       const evidence = proposal ? (JSON.parse(proposal.evidence) as TaskEvidence[]) : [];
       const verdicts = proposal ? this.host.reviews.verdicts(proposal.id) : [];
       const standing = proposal ? new Set(this.host.reviews.standing(proposal.id).map((v) => v.id)) : new Set<string>();
@@ -1533,6 +1541,7 @@ export class TeamWork {
             const said = report?.criteria.find((c) => c.index === index) ?? null;
             return {
               criterion,
+              latest: words[index],
               reported: said
                 ? said.status === "met"
                   ? { status: said.status, evidence: said.evidence.map((i) => evidence[i]).filter(Boolean), note: said.note ?? null }

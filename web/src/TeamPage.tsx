@@ -6,12 +6,13 @@
 // web/src/team-compose.ts, and computes every sentence and count in web/src/team-view.ts. Controls are the shared
 // components of web/src/ui/. An agent's words are always shown as inert text beside who wrote them.
 import { Fragment, type ReactNode, type RefObject, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
-import { TEAM_DEFAULTS, TEAM_LIMITS } from "../../src/api-types.ts";
-import { composeTeam, type TeamContext } from "./team-compose.ts";
+import { TEAM_DEFAULTS, TEAM_LIMITS, TEAM_UPDATES_SHOWN } from "../../src/api-types.ts";
+import { CHECKED_WHEN_NAMED, SESSION_KEY } from "./roles-view.ts";
+import { composeTeam, rolesHeld, type TeamContext } from "./team-compose.ts";
 import type { TeamAction, TeamPageData, TeamPermission, TeamTask, TeamWorkstream } from "./team-contract.ts";
 import { MOVED } from "./team-pick.ts";
 import { IDLE, oneAtATime, type Sending } from "./team-sending.ts";
-import { act, loadTeam, SAMPLE_ONLY, sampleState, type TeamLoad } from "./team-source.ts";
+import { act, loadTeam, SAMPLE_ONLY, sampleState, type TeamAsks, type TeamLoad } from "./team-source.ts";
 import {
   aboutTask,
   absentParts,
@@ -35,6 +36,7 @@ import {
   leaderChange,
   leaderChanged,
   leaderChoices,
+  leaderOthers,
   leaderKey,
   leaderLabel,
   leaderMode,
@@ -103,6 +105,7 @@ import {
   StatusItem,
   StatusList,
   TextArea,
+  TextField,
 } from "./ui/index.ts";
 import { watchQuery } from "./watchQuery.ts";
 import "./team.css";
@@ -155,13 +158,23 @@ export function TeamPage({ project, context, changes, hasTask, openTask, openSes
   const streamsLabel = useId();
   const leading = useRef<HTMLElement>(null);
   const [body, parts] = useParts();
+  // What each read asks for, as things stand when it is made. The workbench lists only the newest sessions, so those of
+  // the run and of the project's roles that it doesn't have are looked up.
+  const [updates, read] = useState(TEAM_UPDATES_SHOWN);
+  const asks = useRef<TeamAsks>({});
+  useEffect(() => {
+    asks.current = { updates, listed: context.sessions.map((s) => s.key), also: rolesHeld(context.board, project.id) };
+  });
+  useEffect(() => {
+    if (updates !== TEAM_UPDATES_SHOWN) refresh.dispatchEvent(new Event("change"));
+  }, [updates, refresh]);
 
   useEffect(() => {
     const again = () => refresh.dispatchEvent(new Event("change"));
     changes.addEventListener("change", again);
     const stop = watchQuery(
       refresh,
-      (signal) => loadTeam(project.id, signal),
+      (signal) => loadTeam(project.id, signal, undefined, asks.current),
       // A read that fails keeps what the page last showed, the owner's unsaved text included, and says so.
       (next) => show((last) => (next.state === "failed" && last?.state === "ready" ? { ...last, stale: true } : next)),
       () => show((last) => (last?.state === "ready" ? { ...last, stale: true } : { state: "failed" })),
@@ -265,7 +278,9 @@ export function TeamPage({ project, context, changes, hasTask, openTask, openSes
             ]}
           />
         </div>
-        {tab === "talk" && <Conversation data={data} filter={shown} seeTask={seeTask} />}
+        {tab === "talk" && (
+          <Conversation data={data} filter={shown} seeTask={seeTask} seeEarlier={sample ? undefined : () => read((n) => n + TEAM_UPDATES_SHOWN)} />
+        )}
         {tab === "plan" && <PlanView {...shared} edit={edit ?? null} setEdit={(next) => keepEdit(next ?? undefined)} savedEdit={savedEdit} />}
         {tab === "tasks" && <Tasks {...shared} filter={shown} open={openTaskId} openTask={openTask} inPlan={inPlan} />}
         {tab === "talk" && data.leader && (
@@ -399,7 +414,7 @@ export function TeamPage({ project, context, changes, hasTask, openTask, openSes
 
 // ---- the leader ----
 
-function Leader({
+export function Leader({
   data,
   send,
   control,
@@ -410,11 +425,22 @@ function Leader({
   const leader = leaderState(data);
   const current = data.leader ? sessionOf(data, data.leader.session) : undefined;
   const choices = leaderChoices(data);
+  const others = leaderOthers(data);
+  const named = { sessions: [...data.sessions, ...others.filter((o) => !sessionOf(data, o.session))] };
   // A choice made over one run and its leader is never applied to what came instead. Without one nobody is picked for
   // the owner: a run or a project that nobody leads waits for them to choose.
   const stands = data.leader?.session ?? "";
-  const pick = usePick(`${runOpen(data) ? data.run?.id : ""}:${data.leader?.designation ?? ""}`, stands, data.candidates && choices);
+  const pick = usePick(
+    `${runOpen(data) ? data.run?.id : ""}:${data.leader?.designation ?? ""}`,
+    stands,
+    data.candidates && [...choices, ...others.map((o) => o.session)],
+  );
   const change = pick.value ? leaderChange(data, pick.value) : null;
+  // One that no list has: its key, checked by the engine like any other.
+  const [typed, type] = useState("");
+  const entered = SESSION_KEY.test(typed.trim()) ? typed.trim() : "";
+  const byKey = entered ? leaderChange(data, entered) : null;
+  const why = [change, byKey].find((c) => c?.label === null);
   const lane = data.leader ? data.leader.scope : (data.runScope?.workstream ?? null);
   return (
     <section className="team-leader" aria-label="Leader" ref={section}>
@@ -430,13 +456,14 @@ function Leader({
       {lane !== null && (
         <p className="team-meta">{data.leader ? `Leads ${partName(data, lane)} only.` : `This run is led for ${partName(data, lane)} only.`}</p>
       )}
-      {choices.length > 0 && (
+      {choices.length + others.length > 0 && (
         <div className="ui-form-row">
           <PickSelect
             label={data.leader ? "Change leader" : "Choose a leader"}
             pick={pick}
             options={choices}
-            name={(c) => sessionName(data, c)}
+            others={{ label: "Other sessions (checked when you make one leader)", options: others.map((o) => o.session) }}
+            name={(c) => sessionName(named, c)}
             none={pick.value || pick.dropped === "gone" ? undefined : "Choose a session"}
             disabled={control("choose-leader").busy}
           />
@@ -451,7 +478,37 @@ function Leader({
           </PressButton>
         </div>
       )}
-      {change?.label === null && <FieldMessage tone="info">{change.why}</FieldMessage>}
+      <Disclosure summary="A session that isn't listed">
+        <div className="ui-stack">
+          <TextField
+            label="Its key"
+            placeholder="agent:session id"
+            spellCheck={false}
+            value={typed}
+            disabled={control("choose-leader:key").busy}
+            error={typed.trim() && !entered ? "Enter the key as agent:session id, for example claude:0a1b2c3d." : undefined}
+            help={byKey === null && entered ? "It leads already." : undefined}
+            onChange={(e) => type(e.target.value)}
+          />
+          <Actions>
+            <PressButton
+              {...control("choose-leader:key")}
+              disabled={control("choose-leader:key").disabled || !byKey || byKey.label === null}
+              subject={JSON.stringify(byKey)}
+              onPress={async () => {
+                if (byKey && byKey.label !== null && (await send("choose-leader:key", byKey.action))) type("");
+              }}
+            >
+              Make it leader
+            </PressButton>
+          </Actions>
+          {outcome("choose-leader:key")}
+        </div>
+      </Disclosure>
+      {why?.label === null && <FieldMessage tone="info">{why.why}</FieldMessage>}
+      {(entered || others.some((o) => o.session === pick.value)) && !why && (
+        <FieldMessage tone="info">Agent Connector checks this session when you make it leader: {CHECKED_WHEN_NAMED}</FieldMessage>
+      )}
       {outcome("choose-leader")}
       {leader.state === "closed" && current && openSession && (
         <Actions>
@@ -527,11 +584,32 @@ function StreamNote({ stream, send, control, outcome }: Shared & { stream: TeamW
 
 // ---- the conversation ----
 
-export function Conversation({ data, filter, seeTask }: { data: TeamPageData; filter: Filter; seeTask: (task: string) => void }) {
+export function Conversation({
+  data,
+  filter,
+  seeTask,
+  seeEarlier,
+}: {
+  data: TeamPageData;
+  filter: Filter;
+  seeTask: (task: string) => void;
+  /** Reads more of the run's updates than are shown. */
+  seeEarlier?: () => void;
+}) {
   const blocks = conversation(data, filter);
   if (!blocks.length) return <EmptyState>No run yet. Start one to give the leader a goal.</EmptyState>;
   return (
     <ol className="team-talk" aria-label="Conversation with the leader">
+      {!!data.moreUpdates && (
+        <li className="team-divider">
+          <span>
+            {data.moreUpdates === 1 ? "1 earlier update from an agent isn't shown." : `${data.moreUpdates} earlier updates from agents aren't shown.`}
+          </span>
+          <Button size="sm" variant="quiet" disabled={!seeEarlier} onClick={seeEarlier}>
+            Show earlier updates
+          </Button>
+        </li>
+      )}
       {blocks.map((b) => {
         if (b.kind === "updates")
           return (
@@ -650,6 +728,14 @@ function TaskActs({
         )}
         {children}
       </Actions>
+      {acts.map(
+        (a) =>
+          a.leaves && (
+            <p key={a.act} className="team-meta">
+              “{a.label}”: {a.leaves}
+            </p>
+          ),
+      )}
       {acts.map((a) => (
         <Fragment key={a.act}>{outcome(id(a))}</Fragment>
       ))}
@@ -750,7 +836,13 @@ function TaskRow({ task, open, openTask, inPlan, ...shared }: Shared & TaskLinks
               <li key={i}>
                 <span>{c.text}</span>
                 <span className="team-meta">
-                  Worker: {claims.worker} · Reviewer:{" "}
+                  Worker: {claims.worker}
+                  {c.by && (
+                    <>
+                      , by <Who data={data} session={c.by} />
+                    </>
+                  )}{" "}
+                  · Reviewer:{" "}
                   {claims.tone === "neutral" ? (
                     claims.reviewer
                   ) : (
@@ -900,7 +992,7 @@ export function NeedCard({
     const hidden = need.workstream;
     return (
       <Card title="The leader can't propose a plan" status={<Badge tone="warning">Hidden</Badge>}>
-        <CardHelp>{data.planBlocked}</CardHelp>
+        <CardHelp>{data.planBlocked?.message}</CardHelp>
         {hidden !== null && (
           <Actions>
             <PressButton
@@ -941,7 +1033,7 @@ export function NeedCard({
       <Card title={data.leader ? "Appoint the leader again" : "Choose who leads this run"} status={<Badge tone="warning">{leaderState(data).label}</Badge>}>
         <CardHelp>
           {data.leader && `${sessionName(data, data.leader.session)}. `}
-          {leaderState(data).note}
+          {data.planBlocked?.code === "run-leader-role" ? data.planBlocked.message : leaderState(data).note}
         </CardHelp>
         {again && again.label === null && <CardHelp>{again.why}</CardHelp>}
         <Actions>
@@ -950,7 +1042,7 @@ export function NeedCard({
               {again.label}
             </PressButton>
           )}
-          {leaderChoices(data).length > 0 && (
+          {leaderChoices(data).length + leaderOthers(data).length > 0 && (
             <Button size="sm" onClick={seeLeader}>
               {data.leader ? "Choose another leader" : "Choose a leader"}
             </Button>
@@ -1135,17 +1227,17 @@ export function NeedCard({
       badge: "Disagreement",
       text: needsOwner("disagreement"),
       reasons: foundLines(data, task),
-      settles: ["clear-mark"],
+      settles: ["clear-mark:disagreement"],
       more: talk(task.holder),
     },
     unassignable: { badge: "Not offered", text: needsOwner("unassignable"), reasons: [], settles: ["offer-again"], more: null },
     stopped: { badge: "Stopped", text: stopped?.says ?? "", reasons: [], settles: stopped?.settles ?? [], more: null },
-    late: { badge: "Changed late", text: needsOwner("late-change"), reasons: foundLines(data, task), settles: ["clear-mark"], more: null },
+    late: { badge: "Changed late", text: needsOwner("late-change"), reasons: foundLines(data, task), settles: ["clear-mark:late-change"], more: null },
     confirm: {
       badge: "Yours to confirm",
       text: task.proposal?.verdict === "approved" ? "A reviewer approved it." : "Its work is proposed as done.",
       reasons: [...whyYours(data, task), ...foundLines(data, task)],
-      settles: ["confirm", "clear-mark", "decline"],
+      settles: ["confirm", ...["plan", "owner", "sensitive-change", "unassessed"].map((r) => `clear-mark:${r}`), "decline"],
       more: null,
     },
   }[need.kind];

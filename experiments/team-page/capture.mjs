@@ -269,7 +269,7 @@ const steps = {
   "accepted-elsewhere": () => {
     const [, before] = world.runs.list(world.project);
     const { task } = world.runs.tasks(before.id).find((t) => t.key === "reset");
-    world.claims.clearMark(task, world.claims.runTasks(before.id).find((t) => t.task === task).mark);
+    world.claims.clearMark(task, world.claims.runTasks(before.id).find((t) => t.task === task).mark, "late-change");
     world.changed();
   },
   "held-by-billing": async () => {

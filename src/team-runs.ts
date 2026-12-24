@@ -644,6 +644,7 @@ export class TeamRuns {
   record(run: string): TeamRunRecord {
     const r = this.known(run);
     const sessions = r.state === "ended" ? [] : this.sessionsOf(r);
+    const everyone = this.everyoneIn(r);
     return {
       leaderScope: r.leader_scope || null,
       leaders: this.leaders(r),
@@ -651,7 +652,8 @@ export class TeamRuns {
         const turn = lastTurn(this.db, session);
         return turn && (turn.endedAt === null || turn.endedAt >= Number(r.started_at)) ? [turn] : [];
       }),
-      unfinished: unfinishedTurns(this.db, this.everyoneIn(r), Number(r.started_at), Number(r.ended_at ?? this.clock()), UNFINISHED_SHOWN),
+      unfinished: unfinishedTurns(this.db, everyone, Number(r.started_at), Number(r.ended_at ?? this.clock()), UNFINISHED_SHOWN),
+      sessions: { now: sessions, earlier: everyone.filter((s) => !sessions.includes(s)) },
     };
   }
 
@@ -674,14 +676,16 @@ export class TeamRuns {
     });
   }
 
-  /** The sessions in a run now: its leader, those named to do and to review its tasks, and those that hold one. */
+  /** The sessions in a run now: its leader, those named to do and to review its tasks, and those that hold one, are offered one or are reviewing one. */
   private sessionsOf(r: RunRow): string[] {
     const rows = this.db
       .prepare(
         `SELECT session FROM work_designations WHERE id = :leader
          UNION SELECT agent FROM team_run_tasks WHERE run = :run
          UNION SELECT reviewer FROM team_run_tasks WHERE run = :run
-         UNION SELECT c.session FROM work_claims c JOIN team_run_tasks t ON t.task = c.task WHERE t.run = :run AND c.state = 'active'`,
+         UNION SELECT c.session FROM work_claims c JOIN team_run_tasks t ON t.task = c.task WHERE t.run = :run AND c.state = 'active'
+         UNION SELECT o.session FROM work_offers o JOIN team_run_tasks t ON t.task = o.task WHERE t.run = :run AND o.state = 'pending'
+         UNION SELECT v.session FROM work_reviews v JOIN team_run_tasks t ON t.task = v.task WHERE t.run = :run AND v.state = 'active'`,
       )
       .all({ leader: r.leader, run: r.id }) as Array<{ session: string | null }>;
     return rows.flatMap((x) => x.session ?? []);

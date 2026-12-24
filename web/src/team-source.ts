@@ -5,9 +5,10 @@
 // - An engine without the Team routes answers 404: the page then says Team isn't in this build.
 // - With `?team-sample=<state>` in the address, the page shows made-up data instead (web/src/team-sample.ts, loaded
 //   only then), reads nothing and sends nothing. That switch is for screenshots of states no engine answers yet.
+import { TEAM_UPDATES_SHOWN } from "../../src/api-types.ts";
 import { api, ApiReadError, ApiWriteError, messaging } from "./api.ts";
 import { confirmationNeed } from "./confirmation.ts";
-import type { LeaderTalk, TeamAction, TeamAnswers, TeamPageData } from "./team-contract.ts";
+import type { LeaderTalk, ListedSession, TeamAction, TeamAnswers, TeamPageData } from "./team-contract.ts";
 
 export type TeamLoad =
   /** `stale`: a later read failed, so this is what the engine last answered. */
@@ -56,7 +57,23 @@ export async function pausedEverywhere(signal?: AbortSignal): Promise<boolean> {
   }
 }
 
-export async function loadTeam(project: string, signal?: AbortSignal, search?: string): Promise<TeamLoad> {
+/** What one read asks for beside the project. */
+export interface TeamAsks {
+  /** How many of the run's updates, the newest first. */
+  updates?: number;
+  /** The sessions the workbench's own list has. */
+  listed?: readonly string[];
+  /** Sessions with a part in the project beside those the run names: whoever holds a role in it. */
+  also?: readonly string[];
+}
+
+/** One session looked up by its key, or null: the workbench's list holds only the newest, and a run's can be older. */
+async function lookedUp(key: string, signal?: AbortSignal): Promise<ListedSession | null> {
+  const s = await optional(api.session(key, signal ?? new AbortController().signal), signal);
+  return s && { key: s.key, agent: s.agent, title: s.title, state: s.state, working: s.state === "running" };
+}
+
+export async function loadTeam(project: string, signal?: AbortSignal, search?: string, asks: TeamAsks = {}): Promise<TeamLoad> {
   const sample = sampleState(search);
   if (sample !== null) {
     const { isSampleState, teamSample } = await import("./team-sample.ts");
@@ -73,10 +90,14 @@ export async function loadTeam(project: string, signal?: AbortSignal, search?: s
     // The one that hasn't ended, or the newest: the page shows how the last run went until another starts.
     const run = runs.runs.find((r) => r.state !== "ended") ?? runs.runs[0];
     const led = [...new Set((run?.leaders ?? []).flatMap((l) => l.session ?? []))];
-    const [plans, wakes, all, talks] = await Promise.all([
+    const { listed } = asks;
+    const missed = listed ? [...new Set([...(run?.sessions?.now ?? []), ...(run?.sessions?.earlier ?? []), ...(asks.also ?? [])])] : [];
+    const [plans, wakes, all, updates, unlisted, talks] = await Promise.all([
       run ? api.teamPlans(run.id, signal) : null,
       built(api.teamWakes(run ? { run: run.id } : { project }, signal)),
       run && run.state !== "ended" ? built(api.teamWakes({ project }, signal)) : null,
+      run ? built(api.teamUpdates(run.id, asks.updates ?? TEAM_UPDATES_SHOWN, signal)) : null,
+      Promise.all(missed.filter((key) => !listed?.includes(key)).map((key) => lookedUp(key, signal))),
       Promise.all(led.map(async (session) => [session, await optional(talkOf(session, signal), signal)] as const)),
     ]);
     return {
@@ -89,6 +110,8 @@ export async function loadTeam(project: string, signal?: AbortSignal, search?: s
         messaging: policy?.policy.enabled ?? null,
         workstreams: streams.workstreams,
         candidates: candidates?.candidates ?? null,
+        updates,
+        unlisted: unlisted.filter((s) => s !== null),
         talks: Object.fromEntries(talks),
       },
     };

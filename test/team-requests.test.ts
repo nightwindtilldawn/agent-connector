@@ -9,10 +9,10 @@ import { after, test } from "node:test";
 import { AGENT_WRITE_MODES, type Board, OVERSEE_LIMITS, type RequestView } from "../src/api-types.ts";
 import type { PlanCard as EngineCard, TeamPlans } from "../src/team-plans.ts";
 import type { TeamRuns } from "../src/team-runs.ts";
-import { criteriaOf, composeTeam, leaderTalk, type TeamContext } from "../web/src/team-compose.ts";
+import { criteriaOf, composeTeam, leaderTalk, rolesHeld, type TeamContext } from "../web/src/team-compose.ts";
 import type { PlanCard, TeamAction, TeamPageData, TeamRunsAnswer } from "../web/src/team-contract.ts";
-import { CLAIMS_IN_A_RUN, TEAM_CHOICES, TEAM_SETTING, teamEffects } from "../web/src/project-settings.ts";
-import { act, loadTeam, pausedEverywhere } from "../web/src/team-source.ts";
+import { CLAIMS_IN_A_RUN, modeEffects, openRunOf, TEAM_CHOICES, TEAM_SETTING, teamEffects } from "../web/src/project-settings.ts";
+import { act, loadTeam, pausedEverywhere, type TeamAsks } from "../web/src/team-source.ts";
 import { changeTask, draftOf, proposalOf } from "../web/src/team-plan-edit.ts";
 import {
   absentParts,
@@ -20,6 +20,7 @@ import {
   describeChange,
   foundLines,
   leaderChange,
+  leaderOthers,
   leaderState,
   loopLines,
   needs,
@@ -462,13 +463,14 @@ test("what the sessions did is told from the records: reports, a blocker, a revi
       updates.sort((a, b) => a.at - b.at).map((e) => [e.did, e.summary, e.original?.split("\n").length ?? 0]),
       [
         ["progress", "Found the cause.", 2],
+        ["proposed", "Reset email bug fixed.", 0],
         ["changes-requested", "One case fails.", 1],
         ["proposed", "Added the missing test.", 0],
         ["approved", "Both hold.", 0],
       ],
     );
     // What it reported comes whole, with the evidence it points to and the criteria of the revision it was written for.
-    const [first, , proposed] = updates.map((e) => e.report);
+    const [first, , , proposed] = updates.map((e) => e.report);
     assert.ok(first && "progress" in first && proposed && "completion" in proposed);
     assert.deepEqual(first.progress.criteria, [{ index: 0, status: "in-progress" }]);
     assert.deepEqual(
@@ -780,13 +782,14 @@ test("the composer follows the board: which Team roles a project has, how long a
     // A loop longer than one answer lists: its whole length is said, and that only its first part is shown.
     const steps = Array.from({ length: OVERSEE_LIMITS.loopSteps }, (_, i) => ({ session: `codex:s${i}`, task: `t${i}`, waitsOn: `t${i + 1}` }));
     const loop = { project: world.project, steps, sessions: 41, truncated: true as const };
-    const data = await page({ board: { ...board, waitingLoops: [loop], waitingLoopsMore: true } });
+    const data = await page({ board: { ...board, waitingLoops: [loop], waitingLoopsMore: [world.project] } });
     const lines = loopLines(data, data.loops[0]);
     assert.deepEqual([lines.length, lines.at(-1)], [OVERSEE_LIMITS.loopSteps + 1, "The loop has 41 sessions. Only its first 20 are listed."]);
     assert.equal(data.moreLoops, true);
     const whole = await page({ board: { ...board, waitingLoops: [{ project: world.project, steps: steps.slice(0, 2), sessions: 2 }] } });
     assert.deepEqual([loopLines(whole, whole.loops[0]).length, whole.moreLoops], [2, false]);
-    // Another project's loop isn't this page's.
+    // Another project's loop isn't this page's, and neither is what isn't listed of them.
+    assert.equal((await page({ board: { ...board, waitingLoops: [], waitingLoopsMore: ["elsewhere"] } })).moreLoops, false);
     assert.deepEqual((await page({ board: { ...board, waitingLoops: [{ ...loop, project: "elsewhere" }] } })).loops, []);
     // A report about another revision of the task says nothing about today's criteria.
     const task = board.tasks[0];
@@ -799,10 +802,60 @@ test("the composer follows the board: which Team roles a project has, how long a
   }
 });
 
+test("a run that nobody leads and nobody works in is still named before the setting that ends it is changed", async () => {
+  const { world, run, leader, id } = await running("ends");
+  try {
+    // Nothing is left open in the project but the run: no role, no claim, no offer.
+    world.claims.removeDesignation(leader);
+    for (const key of ["reset", "stay"]) world.runs.setAgent(id(key), null);
+    const board = world.claims.board(true) as Board;
+    const read = openRunOf(await api.teamRuns(world.project));
+    assert.deepEqual(modeEffects(board, world.project, "off", read), [
+      "The team run “Get login stable.” ends, and can't be started again. Its tasks stay as they are.",
+    ]);
+    world.claims.setSettings(world.project, { mode: "off" });
+    assert.deepEqual([world.runs.run(run.id)?.state, openRunOf(await api.teamRuns(world.project))], ["ended", null], "and it does end");
+  } finally {
+    await world.stop();
+  }
+});
+
+test("a session of the run that the workbench's own list doesn't have is looked up, and one it could choose to lead is offered", async () => {
+  const { world, context } = await running("older");
+  try {
+    // The workbench lists only the newest sessions, and here none of them is the run's.
+    const others: TeamContext["sessions"] = [
+      { key: "codex:outside", agent: "codex", title: "Outside the window", state: "closed", working: false },
+      { key: "claude:helper", agent: "claude", title: "Works for another", state: "idle", working: false, parentKey: null },
+      { key: world.keyOf("mobile"), agent: "codex", title: "Mobile", state: "idle", working: false },
+    ];
+    const read = async (asks: TeamAsks) => {
+      const load = await loadTeam(world.project, undefined, "", asks);
+      assert.ok(load.state === "ready");
+      return { load, data: composeTeam(load.answers, await context({ sessions: others })) };
+    };
+    world.close("docs");
+    const { load, data } = await read({ listed: others.map((s) => s.key), also: rolesHeld(world.claims.board(true) as Board, world.project) });
+    assert.deepEqual(load.answers.unlisted.map((s) => s.key).sort(), [world.keyOf("auth"), world.keyOf("docs"), world.keyOf("lead")].sort());
+    const docs = data.sessions.find((s) => s.session === world.keyOf("docs"))!;
+    assert.deepEqual([docs.title, docs.open], ["Docs and reviews", false], "known, and known to be closed");
+    assert.equal(leaderState(data).state, "ready");
+    // Whoever isn't placed here now can still be chosen to lead, as with the project's roles, but no session's helper.
+    assert.deepEqual(
+      leaderOthers(data).map((s) => [s.session, s.title]),
+      [["codex:outside", "Outside the window"]],
+    );
+    const choose = leaderChange(data, "codex:outside")!;
+    assert.ok(choose.label === "Make leader" && choose.action.to === "designate" && choose.action.session === "codex:outside");
+  } finally {
+    await world.stop();
+  }
+});
+
 test("the Team setting says what each change does before it is made", () => {
   assert.deepEqual([...TEAM_CHOICES], ["off", "ask"], "a plan that starts without an approval isn't offered");
   for (const team of ["off", "ask", "auto"] as const) assert.ok(TEAM_SETTING[team].says.length > 20);
-  assert.match(teamEffects("off", "ask").join(" "), /A run that is open here ends/);
+  assert.match(teamEffects("off", "ask").join(" "), /A team run that is open here ends/);
   for (const mode of AGENT_WRITE_MODES) assert.equal(/Agent claims are Off/.test(teamEffects("ask", mode).join(" ")), mode === "off");
   // Ask says each claim waits for the owner. In a run an accepted offer doesn't, and turning Team on says so first.
   for (const mode of AGENT_WRITE_MODES) assert.equal(teamEffects("ask", mode).includes(CLAIMS_IN_A_RUN), mode === "ask");

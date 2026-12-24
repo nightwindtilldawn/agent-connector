@@ -35,6 +35,7 @@ export function PickSelect({
   label,
   pick,
   options,
+  others,
   name,
   none,
   disabled,
@@ -42,13 +43,20 @@ export function PickSelect({
   label: string;
   pick: Pick & { choose: (value: string) => void };
   options: readonly string[];
+  /** More to choose from, under a heading of its own. */
+  others?: { label: string; options: readonly string[] };
   name: (value: string) => string;
   none?: string;
   disabled?: boolean;
 }) {
   const gone = pick.dropped === "gone";
   // One that couldn't be looked up now is still what would be saved, so it is still what is shown.
-  const listed = gone || pick.value === "" || options.includes(pick.value) ? options : [pick.value, ...options];
+  const listed = gone || pick.value === "" || options.includes(pick.value) || others?.options.includes(pick.value) ? options : [pick.value, ...options];
+  const option = (o: string) => (
+    <option key={o} value={o}>
+      {name(o)}
+    </option>
+  );
   return (
     <Select
       label={label}
@@ -64,11 +72,8 @@ export function PickSelect({
         </option>
       )}
       {none !== undefined && <option value="">{none}</option>}
-      {listed.map((o) => (
-        <option key={o} value={o}>
-          {name(o)}
-        </option>
-      ))}
+      {listed.map(option)}
+      {others && others.options.length > 0 && <optgroup label={others.label}>{others.options.map(option)}</optgroup>}
     </Select>
   );
 }

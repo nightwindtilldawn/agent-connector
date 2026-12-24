@@ -355,6 +355,56 @@ test("what waits in an earlier run is drawn with that run's name, and with what 
   assert.doesNotMatch(without, /Earlier run/);
 });
 
+test("a run whose leader is from before Team says so in the engine's words, on the one card that appoints it again", async () => {
+  const { NeedCard } = await vite.ssrLoadModule("/src/TeamPage.tsx");
+  const message = "This run needs a Team leader. Appoint it again as Team leader, and it goes on leading this run.";
+  const data = { ...teamSample("reappoint"), planBlocked: { code: "run-leader-role", message } };
+  const asked = needs(data, null).filter((n) => n.kind === "leading" || n.kind === "hidden");
+  assert.deepEqual(
+    asked.map((n) => n.kind),
+    ["leading"],
+  );
+  const links = { openTask() {}, inPlan: () => true, seeTask() {}, seePlan() {}, seeLeader() {}, openMessaging() {} };
+  const card = (of: TeamPageData, need: unknown) => text(renderToStaticMarkup(createElement(NeedCard, { ...given(of), ...links, need })));
+  assert.match(card(data, asked[0]), /This run needs a Team leader\. Appoint it again.*>Appoint again as Team leader</);
+  // Any other reason, one a later engine adds included, is shown as it is said.
+  const later = { ...teamSample("run"), planBlocked: { code: "a-later-code", message: "Something else is in the way." } };
+  assert.match(
+    card(
+      later,
+      needs(later, null).find((n) => n.kind === "hidden"),
+    ),
+    /Something else is in the way\./,
+  );
+});
+
+test("the leader's select offers the sessions of this project first, then the others, and takes a key that no list has", async () => {
+  const { Leader } = await vite.ssrLoadModule("/src/TeamPage.tsx");
+  const html = text(renderToStaticMarkup(createElement(Leader, { ...given(teamSample("run")), section: { current: null } })));
+  assert.match(
+    html,
+    /Codex · Auth<\/option><option[^>]*>Claude Code · Docs and reviews<\/option><optgroup label="Other sessions[^"]*">.*Codex · Mobile.*<\/optgroup>/,
+  );
+  assert.match(html, /A session that isn't listed.*Its key.*placeholder="agent:session id"/);
+});
+
+test("each control that clears a reason says what is left, beside its name; a criterion says whose word it has", async () => {
+  const { Tasks } = await vite.ssrLoadModule("/src/TeamPage.tsx");
+  const base = teamSample("run");
+  const task = base.tasks.find((t) => t.id === "t-sessions")!;
+  const needsOwner = ["plan", "sensitive-change"] as const;
+  const [first, ...rest] = task.criteria;
+  const data = {
+    ...base,
+    tasks: [{ ...task, needsOwner: [...needsOwner], criteria: [{ ...first, by: "codex:sample-mobile" }, ...rest] }],
+    taskStates: { [task.id]: { ...base.taskStates![task.id], needsOwner: [...needsOwner] } },
+  };
+  const row = text(renderToStaticMarkup(createElement(Tasks, { ...given(data), openTask() {}, inPlan: () => true, filter: null, open: task.id })));
+  assert.match(row, /“Drop the plan's mark”: you will still confirm it, because a turn changed files that always need you\./);
+  assert.match(row, /“Accept the changed files”: you will still confirm it, because the plan marked it as yours\./);
+  assert.match(row, /Worker: says met, by <[^·]*Codex · Mobile/);
+});
+
 test("a session's question is called a question, and a permission a permission", async () => {
   const { NeedCard } = await vite.ssrLoadModule("/src/TeamPage.tsx");
   const base = teamSample("run");

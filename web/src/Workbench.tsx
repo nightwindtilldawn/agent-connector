@@ -1940,7 +1940,14 @@ export function Workspace({
               project={project}
               context={{
                 board,
-                sessions: sessions.map((x) => ({ key: x.key, agent: x.agent, title: x.title, state: x.state, working: running(x.key) })),
+                sessions: sessions.map((x) => ({
+                  key: x.key,
+                  agent: x.agent,
+                  title: x.title,
+                  state: x.state,
+                  working: running(x.key),
+                  parentKey: x.parentKey,
+                })),
                 placed: new Map(tasks.map((t) => [t.id, t.stream])),
                 requests,
                 agentName: (id) => AGENTS[id]?.name ?? id,

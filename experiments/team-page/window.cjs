@@ -486,6 +486,13 @@ app
       await click(`document.querySelector(".policyEditor > summary")`, "Edit policies");
       await wait(says("In a team run, approving the plan is your approval", ".policyEditor"), "what Ask doesn't cover");
       await shot("real-ask-setting-light-1440", false);
+      // Turning agent claims Off ends the run, which nothing on the board shows: it is named before the owner changes it.
+      const claims = `[...document.querySelectorAll(".policyEditor label")].find((l) => l.textContent.trim().startsWith("Agent claims")).querySelector("select")`;
+      await type(claims, "off", "Agent claims");
+      await wait(says("The team run “Make signing in simpler.” ends, and can't be started again.", ".policyEditor"), "the run that Off ends");
+      await run(`document.querySelector("[data-mode-change]").scrollIntoView({ block: "center" }); void 0`);
+      await shot("real-claims-off-light-1440", false);
+      await click(button("Keep Ask", ".policyEditor"), "Keep Ask");
       await openTeam();
       await tab("Plan");
       await wait(says("this approval counts for those claims, though agent claims are on Ask"), "the same beside Approve");
@@ -498,7 +505,7 @@ app
       const titles = { sessions: "Keep people signed in", form: "Shorten the sign-in form", reset: "Fix the reset email bug", hint: "strong password", tablet: "tablet layout", texts: "Translate the new texts", mail: "in the person's language" };
       await tab("Tasks and rubrics");
       for (const [key, label] of Object.entries(shown)) if ((await run(state(titles[key]))) !== label) failures.push(`${titles[key]} reads "${await run(state(titles[key]))}", not "${label}"`);
-      for (const text of ["db/migrations/0007_sessions.sql (migrations)", "src/mail/links.ts", "Waits up to a minute, to go with other events"]) if (!(await run(says(text)))) failures.push(`The page doesn't show "${text}"`);
+      for (const text of ["“Accept the changed files”: its review can then complete it.", "db/migrations/0007_sessions.sql (migrations)", "src/mail/links.ts", "Waits up to a minute, to go with other events"]) if (!(await run(says(text)))) failures.push(`The page doesn't show "${text}"`);
       await real("yours");
       await real("yours-tasks", async () => {
         await tab("Tasks and rubrics");
@@ -508,7 +515,7 @@ app
 
       // Every control that settles something is reached with Tab.
       await keyed(true);
-      await walk(["Offer it again", "Confirm it's done", "Let its review complete it", "Decline it", "Let them go on", "Open its worker's conversation", "Accept the change", "Dismiss, and wake it again if needed", "Open its conversation", "View task and rubric", "Open in Plan"]);
+      await walk(["Offer it again", "Confirm it's done", "Accept the changed files", "Decline it", "Let them go on", "Open its worker's conversation", "Accept the change", "Dismiss, and wake it again if needed", "Open its conversation", "View task and rubric", "Open in Plan"]);
       await keyed(false);
 
       // What can't be taken back is asked first, and Cancel does nothing.
@@ -542,6 +549,16 @@ app
       await shot("real-aside-in-plan-light-1440", false);
       await load("", "light");
       await openTeam();
+
+      // A session that no list has can be named by its key to lead.
+      await run(`[...document.querySelectorAll(".team-leader details")].at(-1).open = true; void 0`);
+      await type(field("Its key"), "codex:not-in-any-list", "Its key");
+      await wait(says("Agent Connector checks this session when you make it leader", ".team-leader"), "that the session is checked");
+      await wait(button("Make it leader", ".team-leader"), "Make it leader");
+      await shot("real-leader-key-light-1440");
+      await click(button("Make it leader", ".team-leader"), "Make it leader");
+      await wait(`document.querySelector(".team-leader .ui-field-message[data-tone=danger], .team-leader .ui-message--danger, .team-leader [role=alert]")`, "why it couldn't be made leader");
+      await shot("real-leader-key-refused-light-1440");
 
       await ask({ step: "hidden-run" });
       await wait(says("The leader can't propose a plan"), "the run whose workstream is hidden");

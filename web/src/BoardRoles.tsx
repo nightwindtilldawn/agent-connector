@@ -9,8 +9,8 @@
 import { useEffect, useState } from "react";
 import type { AgentWriteMode, Board, DesignationCandidate, DesignationView } from "../../src/api-types.ts";
 import { api, type Session, timeAgo } from "./api.ts";
-import { rolesFor } from "./roles-view.ts";
-import { providerName, SESSION_KEY } from "./settingsParts.tsx";
+import { CHECKED_WHEN_NAMED, otherSessions, rolesFor, SESSION_KEY } from "./roles-view.ts";
+import { providerName } from "./settingsParts.tsx";
 import { shortIds } from "./short-ids.ts";
 import { watchQuery } from "./watchQuery.ts";
 
@@ -93,10 +93,7 @@ export function BoardRoles({
     );
   }, [changes, project, offering]);
   const placed = new Set((candidates ?? []).map((c) => c.session));
-  // Every other session the workbench knows that could be named: the engine decides when one is designated. A session
-  // working for another session is left out, known owner or not (a null parent is one whose owner is unknown), because
-  // the engine never lets one take part; its key can still be entered.
-  const others = sessions.filter((s) => !placed.has(s.key) && s.parentKey === undefined && SESSION_KEY.test(s.key));
+  const others = otherSessions(sessions, placed);
   const offered = new Set([...placed, ...others.map((s) => s.key)]);
   // A session picked earlier that is no longer in the list is not designated: the choice is dropped.
   const stillOffered = offering && offered.has(picked);
@@ -224,10 +221,7 @@ export function BoardRoles({
           </button>
           {entered && !session && <span className="board-meta">Enter the key as agent:session id, for example claude:0a1b2c3d.</span>}
           {session && !placed.has(session) && (
-            <span className="board-meta">
-              Agent Connector checks this session when you give the role: its agent must list it now, its access must not be revoked, and it must be in this
-              project. If it isn’t, nothing changes and you’re told why.
-            </span>
+            <span className="board-meta">Agent Connector checks this session when you give the role: {CHECKED_WHEN_NAMED}</span>
           )}
           {chosenRole && (
             <span className="board-meta muted">

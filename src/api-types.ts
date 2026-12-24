@@ -1332,8 +1332,8 @@ export interface Board {
    * setting isn't off. Agent-reported; it changes nothing. Left out while Team is off in every project.
    */
   waitingLoops?: WaitingLoop[];
-  /** Set when `waitingLoops` isn't complete: there are more than OVERSEE_LIMITS.loops, or one read stopped looking before the end. */
-  waitingLoopsMore?: true;
+  /** The projects of which `waitingLoops` doesn't list every loop: there are more than OVERSEE_LIMITS.loops, or one read stopped looking before the end. Left out when it lists them all. */
+  waitingLoopsMore?: string[];
 }
 
 /** An operation's request for the owner's authorization (docs/operation-authorization.md). */
@@ -1605,6 +1605,47 @@ export interface TeamRunRecord {
    * owner replaced since too), also once the run has ended: the newest, newest first, and how many more there are.
    */
   unfinished: { turns: TurnRecord[]; more: number };
+  /**
+   * Everyone in the run, named by its plan or not. `now`: its leader, the sessions named to do and to review its
+   * tasks, and those that hold one, are offered one or are reviewing one; empty for a run that has ended. `earlier`:
+   * the rest of those that were in it at any time.
+   */
+  sessions: { now: string[]; earlier: string[] };
+}
+
+/** What a session last reported of one acceptance criterion. Agent-reported. */
+export interface CriterionWord {
+  status: (typeof PROGRESS_CRITERION_STATUSES)[number] | CompletionCriterion["status"];
+  session: string;
+  at: number;
+}
+
+/** One thing a session sent about one of a run's tasks. All of its words are agent-reported. */
+export interface TeamUpdate {
+  id: string;
+  at: number;
+  session: string;
+  task: string;
+  /** What it did, by Agent Connector's own record. */
+  did: "progress" | "blocked" | "proposed" | "approved" | "changes-requested";
+  /** The summary of its report or its review. */
+  summary: string | null;
+  /** The note, the blocker, the review's findings, or the links of a proposal without a report. */
+  text: string | null;
+  /** The report it came with, and the criteria of the revision that was written for: null when they are no longer kept. */
+  report:
+    | ({ revision: number; acceptance: string[] | null } & ({ progress: ProgressReport } | { completion: CompletionReport; evidence: TaskEvidence[] }))
+    | null;
+}
+
+/** How many of a run's updates one answer lists when the page doesn't say. */
+export const TEAM_UPDATES_SHOWN = 200;
+
+/** GET /api/v1/working-state/runs/updates: the newest updates of a run's tasks, oldest first, and how many came before them. */
+export interface TeamUpdates {
+  run: string;
+  updates: TeamUpdate[];
+  more: number;
 }
 
 /**
@@ -1726,9 +1767,11 @@ export interface TeamTaskView {
   /**
    * Each acceptance criterion with what the worker reported for it and what reviewers found. Both are empty when the
    * latest proposal was made for other criteria: a report says nothing about a revision it wasn't written for.
+   * `latest`: the last word on it in any report written for these criteria, whatever was sent since.
    */
   rubric: Array<{
     criterion: string;
+    latest: CriterionWord | null;
     reported: { status: "met"; evidence: TaskEvidence[]; note: string | null } | { status: "not-applicable"; reason: string; note: string | null } | null;
     findings: Array<{ review: string; reviewer: string; verdict: string; counts: boolean; blocking: boolean; text: string }>;
   }>;

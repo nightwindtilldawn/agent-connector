@@ -11,18 +11,20 @@ import { BoardRoles } from "./BoardRoles.tsx";
 import type { GuidelinesListState } from "./guidelines-view.ts";
 import { CLAIMS_IN_A_RUN, MODES, modeEffects, offersEffect, TEAM_SETTING } from "./project-settings.ts";
 import { ROLES_NEED_RESTART, rolesSupported } from "./roles-view.ts";
-import { TeamSetting, teamSupported } from "./TeamSetting.tsx";
+import { TeamSetting, teamSupported, useOpenRun } from "./TeamSetting.tsx";
 import { Action, useDraft } from "./Workstreams.tsx";
 
 type Act = (run: () => Promise<unknown>) => void;
 
 /** Off, Ask or Allow. Choosing one changes nothing: it shows what the change would do, with the button that makes it. */
-function ModeSetting({ project, board, act }: { project: string; board: Board; act: Act }) {
+function ModeSetting({ project, board, changes, act }: { project: string; board: Board; changes: EventTarget; act: Act }) {
   const settings = board.projects.find((p) => p.project === project);
   const mode = settings?.mode ?? "off";
   const team = (settings?.team ?? "off") !== "off";
   const [draft, choose] = useDraft(mode);
   const next = draft as AgentWriteMode;
+  // Off ends the project's team run too, and the board has no runs. With Team off there is none, and nothing is read.
+  const run = useOpenRun(project, team && next === "off" && mode !== "off", changes);
   const select = useRef<HTMLSelectElement>(null);
   return (
     <>
@@ -49,7 +51,7 @@ function ModeSetting({ project, board, act }: { project: string; board: Board; a
           <p>{MODES[next].says}</p>
           {team && next === "ask" && <p>{CLAIMS_IN_A_RUN}</p>}
           <ul>
-            {modeEffects(board, project, next).map((line) => (
+            {modeEffects(board, project, next, team ? run : null).map((line) => (
               <li key={line}>{line}</li>
             ))}
           </ul>
@@ -153,11 +155,11 @@ export function ProjectSettings({
         )}
         <details className="policyEditor">
           <summary>Edit policies</summary>
-          <ModeSetting project={id} board={board} act={act} />
+          <ModeSetting project={id} board={board} changes={changes} act={act} />
           {offers && <OffersSetting project={id} settings={settings} act={act} />}
           {offers && returning && <small>{returning}</small>}
           {reviews && <ReviewSettings project={id} settings={settings} act={act} />}
-          {teamSupported(board) && <TeamSetting project={id} settings={settings} act={act} />}
+          {teamSupported(board) && <TeamSetting project={id} settings={settings} changes={changes} act={act} />}
         </details>
       </section>
       <section>

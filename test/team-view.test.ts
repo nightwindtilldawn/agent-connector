@@ -628,7 +628,7 @@ test("a task's controls are what the engine says the owner can do now, each made
   const acts = (id: string) => taskActs(data, task(id)).map((a) => [a.act, a.label, a.subject]);
   assert.deepEqual(acts("t-sessions"), [
     ["confirm", "Confirm it's done", "proposal-sessions"],
-    ["clear-mark", "Let its review complete it", "mark-t-sessions"],
+    ["clear-mark:sensitive-change", "Accept the changed files", "mark-t-sessions"],
     ["decline", "Decline it", "proposal-sessions"],
     ["end-claim", "End its claim", "claim-sessions"],
   ]);
@@ -652,7 +652,7 @@ test("a task's controls are what the engine says the owner can do now, each made
     };
     assert.deepEqual(
       taskActs(marked, task("t-stay")).map((a) => a.act),
-      [reason === "unassignable" ? "offer-again" : "clear-mark"],
+      [reason === "unassignable" ? "offer-again" : `clear-mark:${reason}`],
       reason,
     );
   }

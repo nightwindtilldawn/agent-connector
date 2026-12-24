@@ -12,6 +12,7 @@ import type {
   BoardColumn,
   CompletionReport,
   DesignationCandidate,
+  LiveState,
   NeedsOwnerReason,
   PlanProposal,
   ProgressReport,
@@ -23,6 +24,7 @@ import type {
   TeamRunRecord,
   TeamRunTask,
   TeamTaskView,
+  TeamUpdates,
   TeamWake,
   TurnRecord,
   WakeCause,
@@ -145,6 +147,10 @@ export interface TeamAnswers {
   messaging: boolean | null;
   /** The sessions the engine places in the project now, or null when they couldn't be read. */
   candidates: DesignationCandidate[] | null;
+  /** What the shown run's sessions sent about its tasks; null without a run, and from an engine that doesn't answer it. */
+  updates: TeamUpdates | null;
+  /** The run's sessions that the workbench's own list doesn't have, each looked up by itself: that list holds only the newest. */
+  unlisted: ListedSession[];
   /** For each session that led the shown run: the newest part of its own conversation, or null when it can't be read. */
   talks: Record<string, LeaderTalk | null>;
 }
@@ -164,8 +170,8 @@ export type TeamRunChange =
   | { action: "set-agent"; task: string; agent: string | null }
   /** The engine offers a plan's task once. This has it offer the task again, to the session named for it. */
   | { action: "offer-again"; task: string; held: string }
-  /** `mark` names what the page showed: the engine refuses when more was found since. */
-  | { action: "clear-mark"; task: string; mark: string }
+  /** Clears one reason, and leaves every other. `mark` names what the page showed: the engine refuses when more was found since. */
+  | { action: "clear-mark"; task: string; mark: string; reason: NeedsOwnerReason }
   | { action: "pause-all" | "resume-all" };
 
 /** The bodies of POST /api/v1/working-state/plans. */
@@ -190,6 +196,17 @@ export type TeamAction =
   | { to: "designate"; project: string; session: string; role: string; run: string | null };
 
 // ---- what the page draws ----
+
+/** One session as the workbench lists it, with the title the owner gave. `working`: a turn is running now. */
+export interface ListedSession {
+  key: string;
+  agent: string;
+  title: string | null;
+  state: LiveState;
+  working: boolean;
+  /** Set for a session that works for another one: null where that one isn't known. */
+  parentKey?: string | null;
+}
 
 /** One session, as the page names it. */
 export interface TeamSession {
@@ -244,7 +261,10 @@ export type CriterionFinding = "approved" | "not-met";
 /** One acceptance criterion of a task, with what its worker reported and what its reviewer found. */
 export interface TeamCriterion {
   text: string;
+  /** The last word on it in any report written for these criteria. */
   worker: CriterionClaim | null;
+  /** Who said that, where it isn't the session that has the task now. */
+  by: string | null;
   reviewer: CriterionFinding | null;
 }
 
@@ -372,8 +392,8 @@ export interface TeamPageData {
   run: TeamRun | null;
   /** The part of the project the open run is led for, as the engine says: one workstream, or null for all of it. Null itself with no open run, and when the engine doesn't say. */
   runScope: { workstream: string | null } | null;
-  /** In the engine's words, why no plan can be asked of the open run's leader, or null. */
-  planBlocked: string | null;
+  /** Why no plan can be asked of the open run's leader, by the engine's code and in its words, or null. */
+  planBlocked: { code: string; message: string } | null;
   /** The open run's leader, when it was asked for a plan twice and ended its turns without one. The engine asks no more. */
   planStalled: { session: string; at: number } | null;
   /** The designation that leads the open run; with no open run, the project's own leader. */
@@ -384,6 +404,10 @@ export interface TeamPageData {
   roles: { lead: TeamRole | null; review: TeamRole | null };
   /** Sessions the engine places in this project now, each also in `sessions`; null when they couldn't be read. */
   candidates: string[] | null;
+  /** Every session with a live role in this project, listed by its agent now or not. */
+  holders: string[];
+  /** The other sessions the workbench knows that could be chosen to lead: the engine checks one when it is. */
+  others: TeamSession[];
   sessions: TeamSession[];
   workstreams: TeamWorkstream[];
   needsPlan: boolean;
@@ -396,8 +420,10 @@ export interface TeamPageData {
   /** The project's other runs with something that waits for the owner, newest first. */
   earlier: EarlierRun[];
   conversation: TeamEntry[];
+  /** How many updates came before the ones in the conversation. Null from an engine that doesn't answer them. */
+  moreUpdates: number | null;
   loops: TeamLoop[];
-  /** There are more loops than the engine lists. */
+  /** This project has more loops than the engine lists. */
   moreLoops: boolean;
   permissions: TeamPermission[];
 
