@@ -218,8 +218,8 @@ export interface TeamWorkHost {
   ready(task: TaskRecord): void;
   /** Whether the task's scope can be read now. */
   covers(task: string): boolean;
-  /** Whether no claim, request, offer, proposal or review of the task is open: only then can it be delegated elsewhere. */
-  idle(task: string): boolean;
+  /** Whether the owner can delegate the task to its own part again now: that was suspended, and a delegation of it there would be let through. */
+  delegable(task: string): boolean;
   offers: WorkOffers;
   reviews: WorkReviews;
   /** Why the call that does what a run asks of a session would be refused now, by that call's own checks, or null. */
@@ -962,11 +962,17 @@ export class TeamWork {
         } else this.toOwner(t, w, `offer-${o?.state ?? "ended"}`, at);
         continue;
       }
-      if (w.phase !== "waiting" || !t.agent) continue;
+      if (w.phase !== "waiting") continue;
+      const unmet = task.dependencies.some((d) => this.host.task(d)?.status !== "done");
+      if (!t.agent) {
+        // Reserved for nobody, and listed as ready with nobody on it: it isn't ready once what it comes after was reopened.
+        if (unmet && w.listed === "stalled") this.keep({ ...w, listed: null, listed_at: null }, at);
+        continue;
+      }
       const place = this.place(t, task);
       // Back in its place in the queue: approved as it stands, or its part of the project is there again. What was
       // listed because nothing can be done with it stays listed while that is so: pass() has the same word on it.
-      const waits = place === "room" || task.dependencies.some((d) => this.host.task(d)?.status !== "done");
+      const waits = place === "room" || unmet;
       if (waits ? w.listed === "stalled" || isLack(w.listed) : w.listed === "stalled" && place === "offer")
         this.keep({ ...w, listed: null, listed_at: null }, at);
       if (place !== "offer") this.asked.delete(t.task);
@@ -2184,7 +2190,9 @@ export class TeamWork {
       const counts = (v: ReviewRow) => !!settings && this.host.reviews.counts(v.trust, settings) && standing.has(v.id);
       const needsOwner = reasonsOf(row.needs_owner);
       const live = claim?.state === "active";
-      const confirmNeeds = pending && settings ? this.host.reviews.confirmationNeeds(pending, settings) : null;
+      // As the confirmation itself would answer now: what it needs, and that the task has room for the evidence.
+      const crowded = !!pending && evidenceWith(task, pending.evidence).length > TASK_LIMITS.evidence;
+      const confirmNeeds = crowded ? "evidence-full" : pending && settings ? this.host.reviews.confirmationNeeds(pending, settings) : null;
       // What the owner's own confirmation reads (confirmationNeeds): any reviewer's, also from before another was named.
       const trusted = (v: ReviewRow) => !!settings && this.host.reviews.counts(v.trust, settings);
       // A named reviewer whose verdict doesn't count here completes nothing: the owner is shown the task with what it
@@ -2203,17 +2211,22 @@ export class TeamWork {
       const approval = pending && settings && t?.approved ? this.host.reviews.deciding(pending, settings) : undefined;
       const attempt = approval?.state === "approved" && !needsOwner.length ? (this.waiting.get(row.task) ?? { why: "completion", late: false }) : null;
       const circle = running && t?.approved && task.status === "open" ? circleOf(this.db, row.task, this.underReview) : null;
+      // It comes after a task nobody will ever do, in the run or outside it: only the owner can change that.
+      const lost =
+        running && t?.approved && task.status === "open"
+          ? task.dependencies.find((d) => (this.host.task(d)?.status ?? "cancelled") === "cancelled")
+          : undefined;
       const now = (reason: string, at: number, last: string | null = null) => ({ id: null, reason, at, last });
       // While the run hasn't ended, whatever keeps it from ending and is the owner's alone is listed, stored or not.
       const listed = (): TeamTaskView["listed"] => {
-        // Why it is stalled, where that is known.
-        const reason = w.listed === "stalled" && adrift && !edited ? "scope-unavailable" : w.listed;
+        // Whatever it was listed for, and also once it is edited: until its part is there again, no session can do anything with it.
+        const reason = w.listed !== null && adrift ? "scope-unavailable" : w.listed;
         if (reason !== null) return { id: this.heldId(row.task), reason, at: Number(w.listed_at), last: w.last };
         if (!running) return null;
         if (!t) return now("task-moved", task.updatedAt);
         if (task.status !== "open" && task.status !== "done") return now(`task-${task.status}`, task.updatedAt);
-        if (edited) return now("task-edited", task.updatedAt);
         if (adrift) return now("scope-unavailable", task.updatedAt);
+        if (edited) return now("task-edited", task.updatedAt);
         // The session it waits for ended its turns without doing it: `last` is what it was asked for.
         const stall = openStalls(this.db, { task: row.task }).find((s) => stallStands(this.host.owes, s));
         if (stall) return { id: stall.held === null ? null : `held:${Number(stall.held)}`, reason: "stalled", at: Number(stall.at), last: stall.reason };
@@ -2225,6 +2238,7 @@ export class TeamWork {
         if (blocker && why) return now("worker-blocked", blocker.at, why);
         // It waits for a task that waits for it: neither is done until the owner breaks that.
         if (circle) return now("waits-in-circle", circle.at);
+        if (lost !== undefined) return now("dependency-cancelled", this.host.task(lost)?.updatedAt ?? task.updatedAt);
         if (!pending || !settings || task.status !== "open") return null;
         if (stop) return now("reviewer-cannot-review", Number(pending.at), stop);
         if (advisory) return now("advisory-review", Number(verdicts.at(-1)?.verdict_at ?? 0));
@@ -2252,15 +2266,14 @@ export class TeamWork {
       if (edited && task.status === "done") can.push("approve-task");
       if (t && task.status === "open") {
         if (!t.approved) can.push("approve-task");
-        // As the confirmation itself would answer now.
         const confirmable = confirmNeeds === null && !unmet && !adrift && Number(pending?.revision) === task.revision;
         if (pending) can.push(...(confirmable ? ["confirm"] : []), "decline");
-        if (adrift && this.host.idle(row.task)) can.push("delegate-task");
+        if (adrift && this.host.delegable(row.task)) can.push("delegate-task");
         if (live) can.push("end-claim");
         else can.push("name-worker", ...(row.agent ? ["release"] : []));
         if (row.agent && !live && !adrift && w.phase === "owner" && t.approved) can.push("offer-again");
         can.push("name-reviewer", ...(stop === "needs-role" ? ["give-role"] : []));
-        if (circle) can.push("edit-task");
+        if (circle || lost !== undefined) can.push("edit-task");
       }
       if (!teamOff && task.project === project && needsOwner.some((r) => CLEARABLE_REASONS.includes(r))) can.push("clear-mark");
       const completedBy = task.status !== "done" ? null : completion?.byRule ? "rule" : "owner";

@@ -179,6 +179,15 @@ that isn't built yet stays under **Unreleased → Planned** until it ships.
   tasks, and which run began last, now go by their place in the ledger instead of their time. So a task's rubric keeps
   the last word on each criterion, the newest updates are the last ones sent, and the page shows the run started last.
   In the conversation, what the sessions sent stays in the order it was sent, and never comes before the plan.
+- **Team: what the owner is told about a task is true, and what they are offered works.** A task that comes after a
+  cancelled one, in its run or outside it, is now listed for the owner with what settles it: before, the run stood
+  still and the page said that nothing waited. A confirmation the engine would refuse, because the task has no room
+  for the evidence, is no longer offered. Delegating a task again is offered only when its part of the project was
+  suspended and can take it, and the page says so when that part has to be restored first. A released task whose
+  dependency was reopened is no longer listed as ready. A role isn't offered for a reviewer whose session is closed,
+  accepting a late change of a reopened task no longer says that the task stays done, and work that waits for a task
+  outside the run says so. The test that walks generated runs now also tries every action of the owner in each state:
+  what is named is let through and everything else is refused, except for a written list with reasons.
 - **Team: a session's silence never leaves a task stuck.** With the clock set back in a session's turn, that turn
   could seem to end before the session was told what to do. Its task was then neither asked for again nor shown to the
   owner. Now half an hour without a sign of the session counts as the end of its turn: it is asked once more, and
