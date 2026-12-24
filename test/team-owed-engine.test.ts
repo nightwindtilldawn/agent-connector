@@ -8,7 +8,7 @@ import { test } from "node:test";
 import { Requests } from "../src/requests.ts";
 import { startServer } from "../src/server.ts";
 import type { NeedsOwnerReason, WakeReason } from "../src/api-types.ts";
-import { engine, LEAD, OTHER, REVIEWER, type Setup, task, type Turn, WORKER } from "./team-engine.ts";
+import { engine, LEAD, OTHER, REVIEWER, type Setup, task, TEAM_LEADER, type Turn, WORKER } from "./team-engine.ts";
 import { freePort, WORKBENCH_INSTANCE, WORKBENCH_KEY, wb } from "./workbench-client.ts";
 
 /** A session's next step in its work, or null with nothing left to do. */
@@ -564,6 +564,62 @@ test("showing the workstream a run is led for again asks its leader for the plan
     const before = s.causes("plan-requested").length;
     s.teamPlans.describeWorkstream(s.scope, { purpose: "Salaries.", hideFromAgents: false });
     assert.equal(s.causes("plan-requested").length, before);
+  }));
+
+test("a stalled worker that leads the run by then isn't woken for its own stall, which is the owner's to see", () =>
+  within({}, async (s) => {
+    const { run } = await s.planned([task("one")]);
+    await s.play({});
+    assert.deepEqual(listed(s, run), [["one", "stalled", "task-offered"]]);
+    const before = reasons(s, WORKER).length;
+    s.leader = (await s.workClaims.designate(s.project, WORKER, TEAM_LEADER)).designation;
+    s.teamRuns.setLeader(run, s.leader);
+    await s.play({});
+    assert.deepEqual(
+      reasons(s, WORKER)
+        .slice(before)
+        .flat()
+        .filter((r) => r === "task-stalled"),
+      [],
+    );
+    assert.deepEqual(listed(s, run), [["one", "stalled", "task-offered"]]);
+  }));
+
+test("a reply in the app's own reply box answers what a blocked worker waits for", () =>
+  within({}, async (s) => {
+    const port = await freePort();
+    const server = startServer({
+      ...s,
+      externalShutdown: true,
+      requests: new Requests(),
+      webDir: s.dataDir,
+      port,
+      workbenchKey: WORKBENCH_KEY,
+      instance: WORKBENCH_INSTANCE,
+    });
+    await once(server, "listening");
+    try {
+      const { run, ids } = await s.planned([task("one")]);
+      await s.quiet();
+      const claim = await s.accept(ids.one!);
+      await s.call(WORKER, "report_progress", { claim, progress: "blocked", blocker: "No key." });
+      const owed = () =>
+        s.workClaims
+          .owes(run)
+          .filter((o) => o.session === WORKER)
+          .map((o) => o.reason);
+      assert.deepEqual(owed(), []);
+      s.pass(1000);
+      const answer = await fetch(
+        `http://127.0.0.1:${port}/api/sessions/${encodeURIComponent(WORKER)}/reply`,
+        wb({ method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ text: "Here it is." }) }),
+      );
+      assert.equal(answer.status, 200, await answer.text());
+      assert.deepEqual(owed(), ["work-open"]);
+    } finally {
+      server.close();
+      server.closeAllConnections();
+    }
   }));
 
 test("the owner's page is told of a stall: the task with what was asked, the run whose leader wrote no plan, and the session a wake-up waits for", () =>

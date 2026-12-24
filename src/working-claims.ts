@@ -69,6 +69,8 @@ import {
   type WaitingLoop,
 } from "./api-types.ts";
 import { type LeaderRunView, NO_PLAN_REQUEST, type PlanCaller, type PlanRequestArgs, type PlanReviewReadings, type PlanText } from "./team-plans.ts";
+import type { HandedOver } from "./messaging/integration.ts";
+import { ownerAnswered, replySettled, unsettledReplies } from "./team-blockers.ts";
 import { TeamOwed } from "./team-owed.ts";
 import { approvedRunTaskOf } from "./team-runs.ts";
 import { type Asked, type Owed, owes, type Stop } from "./team-owes.ts";
@@ -220,6 +222,8 @@ export interface ClaimDeps {
     folders?: TeamFolders;
     /** Whether an agent's sessions are given a tool, by the dispatcher's own check: a task isn't offered to one that couldn't accept. */
     offered?: (agent: string, tool: string) => unknown;
+    /** What became of a reply the owner sent a session from the app, or undefined once its channel no longer knows. */
+    reply?: (agent: string, session: string, id: string) => string | undefined;
     failed?: (error: unknown) => void;
   };
   /**
@@ -2544,6 +2548,7 @@ export class WorkClaims {
       this.db
         .prepare("DELETE FROM work_policy_decisions WHERE at <= ? AND id NOT IN (SELECT decision FROM work_events WHERE decision IS NOT NULL)")
         .run(cutoff);
+      this.followReplies();
       // A run's tasks: what is due is done first, then whatever still waits for no one is listed for the owner, and
       // what a session left unfinished when its turn ended is raised once more or listed.
       this.team.advance(at);
@@ -2740,6 +2745,40 @@ export class WorkClaims {
   workstreamShown(shown: { workstream: string; at: number }) {
     this.team.workstreamShown(shown.workstream, shown.at);
     this.owed.pass(shown.at);
+  }
+
+  /**
+   * Something was handed over to a session (Integrations.handedOver). What was sent for the owner, by any route, is the
+   * owner's answer to what the session is blocked on (src/team-blockers.ts).
+   */
+  handedOver(session: string, what: HandedOver) {
+    const at = this.clock();
+    this.tx(() => {
+      if (what.route === "reply") {
+        if (!ownerAnswered(this.db, session, `reply:${session}:${what.id}`, what.written, at, true)) return;
+      } else {
+        const message = this.db
+          .prepare("SELECT created_at FROM agent_messages WHERE id = ? AND json_extract(from_principal, '$.kind') = 'user'")
+          .get(what.id) as { created_at: number } | undefined;
+        if (!message || !ownerAnswered(this.db, session, `message:${what.id}`, Number(message.created_at), at, false)) return;
+      }
+      this.team.advance(at);
+    });
+  }
+
+  /** What became of the owner's replies since: one its channel refused after all answered nothing. */
+  private followReplies() {
+    for (const ref of unsettledReplies(this.db)) {
+      const [, agent, ...rest] = ref.split(":");
+      const id = rest.pop()!;
+      let state: string | undefined;
+      try {
+        state = this.deps.teamWork?.reply?.(agent!, rest.join(":"), id);
+      } catch {
+        continue; // Unreadable now: asked again at the next pass.
+      }
+      if (state !== "waiting" && state !== "taken") replySettled(this.db, ref, state === "refused");
+    }
   }
 
   /** Inside the transaction in which the owner named another reviewer for a run's task (TeamRunsDeps.reviewerChanged). */

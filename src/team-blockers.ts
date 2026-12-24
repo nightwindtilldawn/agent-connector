@@ -7,12 +7,15 @@
 // so is every one after it until the owner answers or approves another revision of the task. So blocked reports, and
 // answers that change nothing, use a fixed number of turns, whatever words the reports are in.
 //
-// A blocker is one row (team_blockers, migration 44): the task, its revision, what was said and the task it names. The
-// row is written in the transaction of each event and never worked out again from what happened before. A report, a
-// decision on a proposal, another revision and a task that is done are WorkClaims' own transactions, and `follow`
-// takes them in there. That the leader was told, and that a message answered, storage records itself with the wake-up,
-// the read or the message that did it: so it counts who led the run at that moment, whoever leads it later. What is
-// read now is only who leads the run, and which tasks wait for each other.
+// A blocker is one row (team_blockers, migration 44): the task, its revision, what was said and the task it names. What
+// happened to it since is one row each (team_blockers_facts): each time the leader was told, each answer, and that it
+// became the owner's to settle. All of it is written in the transaction of the event. Whether a worker waits, what the
+// leader was told of and whose a blocker is are counted from those rows, so a telling or an answer that turns out never
+// to have arrived takes only itself away. Reports, decisions, revisions and done tasks are WorkClaims' own
+// transactions, and `follow` takes them in there. That the leader was told, or answered, storage records with the
+// wake-up, the read or the message, so it counts who led the run at that moment. What is sent for the owner is recorded
+// where every route hands over to a session (`ownerAnswered`). What is read now is only who leads the run, and which
+// tasks wait for each other.
 import type { Db } from "./db.ts";
 import { becameDone } from "./working-state.ts";
 
@@ -41,7 +44,7 @@ interface BlockerRow {
   revision: number;
   said: string;
   waits_on: string | null;
-  state: "open" | "answered" | "ended";
+  state: "current" | "over";
   subject: string | null;
   renamed: number;
   claim: string;
@@ -50,11 +53,8 @@ interface BlockerRow {
   seq: number;
   at: number;
   done_before: number | null;
-  told_at: number | null;
-  counted: number;
-  escalated: number;
+  anew: number;
   news: number;
-  answered_once: number;
 }
 
 /** What a worker waits for now. */
@@ -81,7 +81,73 @@ export const wordsOf = (blocker: string) =>
     .replace(/[^\p{L}\p{N}]+/gu, " ")
     .trim();
 
-const openOf = (db: Db, task: string) => db.prepare("SELECT * FROM team_blockers WHERE task = ? AND state = 'open'").get(task) as BlockerRow | undefined;
+const openOf = (db: Db, task: string) => db.prepare("SELECT * FROM team_blockers_waiting WHERE task = ?").get(task) as BlockerRow | undefined;
+
+/** Whether the task's blockers at that revision are the owner's to settle now. */
+const escalated = (db: Db, task: string, revision: number): boolean =>
+  db.prepare("SELECT 1 FROM team_blockers_owners WHERE task = ? AND revision = ?").get(task, revision) !== undefined;
+
+/** The blockers of a task its leader was told of since the owner answered last: the leader's allowance counts these. */
+const toldOf = (db: Db, task: string, revision: number): number[] =>
+  (
+    db
+      .prepare(
+        `SELECT DISTINCT blocker FROM team_blockers_facts WHERE task = ?1 AND revision = ?2 AND kind = 'told' AND state = 'stands' AND id > (
+           SELECT coalesce(max(id), 0) FROM team_blockers_facts WHERE task = ?1 AND revision = ?2 AND kind = 'answer' AND how IN ('o', 'd') AND state = 'stands')`,
+      )
+      .all(task, revision) as Array<{ blocker: number }>
+  ).map((r) => Number(r.blocker));
+
+/** Whether a blocker was answered by the owner, or by a leader that had been told of it: if it comes back, that didn't settle it. */
+const settledOnce = (db: Db, row: BlockerRow): boolean =>
+  db
+    .prepare(
+      `SELECT 1 FROM team_blockers_facts a WHERE a.blocker = ?1 AND a.kind = 'answer' AND a.state = 'stands' AND a.report > ?2 AND (a.how <> 'm'
+         OR EXISTS (SELECT 1 FROM team_blockers_facts t WHERE t.blocker = ?1 AND t.kind = 'told' AND t.state = 'stands' AND t.report > ?2 AND t.id < a.id))`,
+    )
+    .get(row.id, row.anew) !== undefined;
+
+const record = (db: Db, row: BlockerRow, task: string, fact: { kind: "answer" | "act"; how: string; ref: string; at: number }) =>
+  db
+    .prepare(
+      "INSERT OR IGNORE INTO team_blockers_facts(task, revision, blocker, claim, report, note, kind, how, ref, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    )
+    .run(task, row.revision, row.id, row.claim, row.seq, row.note, fact.kind, fact.how, fact.ref, fact.at);
+
+/**
+ * Something was handed over to a session for the owner, by whatever route: the owner's answer to each blocker the
+ * session waits on, and to what was the owner's to settle on the tasks it holds. `written`: when it was sent, so a
+ * blocker reported after that isn't answered by it. `follow`: its channel can still say that it was refused
+ * (`unsettledReplies`). For a transaction.
+ */
+export function ownerAnswered(db: Db, session: string, ref: string, written: number, at: number, follow: boolean): boolean {
+  const rows = db
+    .prepare(
+      `SELECT b.task, b.revision FROM team_blockers b JOIN team_ruled_tasks rt ON rt.task = b.task
+        WHERE EXISTS (SELECT 1 FROM work_claims c WHERE c.task = b.task AND c.state = 'active' AND c.session = ?)
+        GROUP BY b.task, b.revision HAVING max(b.at) <= ?`,
+    )
+    .all(session, written) as Array<{ task: string; revision: number }>;
+  const put = db.prepare(
+    "INSERT OR IGNORE INTO team_blockers_facts(task, revision, blocker, claim, report, note, kind, how, ref, follow, at) VALUES (?, ?, ?, ?, ?, ?, 'answer', 'o', ?, ?, ?)",
+  );
+  for (const { task, revision } of rows) {
+    const now = db.prepare("SELECT * FROM team_blockers WHERE task = ? AND revision = ? AND state = 'current' AND session = ?").get(task, revision, session) as
+      | BlockerRow
+      | undefined;
+    put.run(task, revision, now?.id ?? null, now?.claim ?? null, now?.seq ?? null, now?.note ?? null, ref, follow ? 1 : 0, at);
+  }
+  return rows.length > 0;
+}
+
+/** The owner's replies whose channel may still say that they were refused. */
+export const unsettledReplies = (db: Db): string[] =>
+  (db.prepare("SELECT DISTINCT ref FROM team_blockers_facts WHERE follow = 1").all() as Array<{ ref: string }>).map((r) => r.ref);
+/** What became of one: refused, so it answered nothing, or it can't be refused any more. */
+export const replySettled = (db: Db, ref: string, refused: boolean) =>
+  db
+    .prepare("UPDATE team_blockers_facts SET follow = 0, state = CASE WHEN ? THEN 'failed' ELSE state END WHERE ref = ? AND follow = 1")
+    .run(refused ? 1 : 0, ref);
 
 /**
  * Takes in what happened to a run's task since: a report that opens a blocker or takes the place of one, the claim that
@@ -102,34 +168,33 @@ export function followBlockers(db: Db, t: Task, claim: Claim | null): void {
     : undefined;
   let open = openOf(db, t.task);
   if (claim && last?.outcome === "blocked") {
-    if (!db.prepare("SELECT 1 FROM team_blockers WHERE task = ? AND claim = ? AND seq = ?").get(t.task, claim.id, last.seq)) reported(db, t, claim, last, open);
-  } else if (open) {
+    if (!db.prepare("SELECT 1 FROM team_blockers WHERE task = ? AND claim = ? AND seq = ?").get(t.task, claim.id, last.seq)) reported(db, t, claim, last);
+  } else {
     // The owner declined what the claim proposed: its worker is to go on, whatever it had reported meanwhile. Whoever
     // goes on by itself, or proposes the completion, no longer waits for what it had been blocked on.
-    if (last?.outcome === "declined" && open.claim === claim?.id) {
-      acted(db, open, "d");
-      db.prepare("UPDATE team_blockers SET escalated = 0, counted = 0, answered_once = max(answered_once, id = ?) WHERE task = ? AND revision = ?").run(
-        open.id,
-        t.task,
-        open.revision,
-      );
-    } else ended(db, open);
+    if (open && last?.outcome === "declined" && open.claim === claim?.id)
+      record(db, open, t.task, { kind: "answer", how: "d", ref: `event:${last.seq}`, at: last.at });
+    over(db, t.task);
   }
   open = openOf(db, t.task);
   if (!open) return;
-  if (t.approved && Number(open.revision) !== t.revision) acted(db, open, `r${t.revision}`);
-  else if (open.waits_on !== null) {
+  if (t.approved && Number(open.revision) !== t.revision) {
+    record(db, open, t.task, { kind: "act", how: `r${t.revision}`, ref: `revision:${t.revision}:${open.seq}`, at: open.at });
+    over(db, t.task);
+  } else if (open.waits_on !== null) {
     const done = becameDone(db, open.waits_on)?.revision ?? null;
     // One that was done already when it was named settles nothing. If the same blocker comes back after this, that is
     // something new, and it is told again.
     if (done === null || done === (open.done_before === null ? null : Number(open.done_before))) return;
-    acted(db, open, "s");
-    db.prepare("UPDATE team_blockers SET subject = NULL, renamed = 0, told_at = NULL, answered_once = 0 WHERE id = ?").run(open.id);
+    record(db, open, t.task, { kind: "act", how: "s", ref: `done:${open.seq}`, at: open.at });
+    db.prepare("UPDATE team_blockers SET state = 'over', subject = NULL, renamed = 0, anew = seq WHERE id = ?").run(open.id);
   }
 }
 
+const over = (db: Db, task: string) => db.prepare("UPDATE team_blockers SET state = 'over' WHERE task = ? AND state = 'current'").run(task);
+
 /** The claim's report that it is blocked, which hasn't been taken in yet. */
-function reported(db: Db, t: Task, claim: Claim, event: { seq: number; at: number; revision: number }, open: BlockerRow | undefined): void {
+function reported(db: Db, t: Task, claim: Claim, event: { seq: number; at: number; revision: number }): void {
   // Each such report leaves one note, so the last of them is this one's.
   const note = db
     .prepare("SELECT seq, blocker, blocked_on AS waitsOn FROM work_claim_notes WHERE claim = ? AND progress = 'blocked' ORDER BY seq DESC LIMIT 1")
@@ -137,38 +202,37 @@ function reported(db: Db, t: Task, claim: Claim, event: { seq: number; at: numbe
   const said = wordsOf(note.blocker ?? "");
   const rows = db.prepare("SELECT * FROM team_blockers WHERE task = ? AND revision = ?").all(t.task, event.revision) as unknown as BlockerRow[];
   const before = rows.find((r) => r.said === said && r.waits_on === note.waitsOn);
-  if (open && open.id !== before?.id) ended(db, open);
+  const waited = before !== undefined && openOf(db, t.task)?.id === before.id;
+  over(db, t.task);
   // An answer didn't settle it: the owner's, or one of a leader that had been told of it.
-  const back = !!before?.answered_once && before.state !== "open";
-  const used = rows.filter((r) => r.counted).length;
-  const owners = rows.some((r) => r.escalated) || back || (!before?.counted && used >= BLOCKERS_TOLD) ? 1 : 0;
+  const back = before !== undefined && !waited && settledOnce(db, before);
+  const told = toldOf(db, t.task, event.revision);
+  const already = escalated(db, t.task, event.revision);
+  const owners = already || back || (!told.includes(Number(before?.id)) && told.length >= BLOCKERS_TOLD);
+  if (owners && !already)
+    db.prepare("INSERT OR IGNORE INTO team_blockers_facts(task, revision, claim, report, note, kind, ref, at) VALUES (?, ?, ?, ?, ?, 'escalated', ?, ?)").run(
+      t.task,
+      event.revision,
+      claim.id,
+      event.seq,
+      note.seq,
+      `event:${event.seq}`,
+      event.at,
+    );
   const name = `${claim.id}:${Number(note.seq)}`;
   const done = note.waitsOn === null ? null : (becameDone(db, note.waitsOn)?.revision ?? null);
   if (!before) {
     const news = !owners && rows.filter((r) => r.news).length < BLOCKERS_TOLD ? 1 : 0;
     db.prepare(
-      `INSERT INTO team_blockers(run, task, revision, said, waits_on, state, subject, claim, session, note, seq, at, done_before, escalated, news, first_at)
-       VALUES (?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    ).run(t.run, t.task, event.revision, said, note.waitsOn, name, claim.id, claim.session, note.seq, event.seq, event.at, done, owners, news, event.at);
+      `INSERT INTO team_blockers(run, task, revision, said, waits_on, state, subject, claim, session, note, seq, at, done_before, news, first_at)
+       VALUES (?, ?, ?, ?, ?, 'current', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(t.run, t.task, event.revision, said, note.waitsOn, name, claim.id, claim.session, note.seq, event.seq, event.at, done, news, event.at);
     return;
   }
-  const missed = before.state !== "open" && !before.renamed && missedBy(db, t.run, before.subject);
+  const missed = !waited && !before.renamed && missedBy(db, t.run, before.subject);
   db.prepare(
-    `UPDATE team_blockers SET state = 'open', subject = ?, renamed = ?, claim = ?, session = ?, note = ?, seq = ?, at = ?, done_before = ?, escalated = ?${
-      before.claim === claim.id ? "" : ", act = NULL, act_seq = NULL, act_at = NULL, answer = NULL"
-    } WHERE id = ?`,
-  ).run(
-    missed ? name : (before.subject ?? name),
-    missed ? 1 : before.renamed,
-    claim.id,
-    claim.session,
-    note.seq,
-    event.seq,
-    event.at,
-    done,
-    owners || before.escalated,
-    before.id,
-  );
+    "UPDATE team_blockers SET state = 'current', subject = ?, renamed = ?, claim = ?, session = ?, note = ?, seq = ?, at = ?, done_before = ? WHERE id = ?",
+  ).run(missed ? name : (before.subject ?? name), missed ? 1 : before.renamed, claim.id, claim.session, note.seq, event.seq, event.at, done, before.id);
 }
 
 /**
@@ -182,12 +246,6 @@ const missedBy = (db: Db, run: string, subject: string | null): boolean =>
         WHERE c.run = ? AND c.reason = 'task-blocked' AND c.subject = ? AND c.state = 'sent' AND w.state = 'answered'`,
     )
     .get(run, subject) !== undefined;
-
-const ended = (db: Db, row: BlockerRow) => db.prepare("UPDATE team_blockers SET state = 'ended' WHERE id = ?").run(row.id);
-
-/** Somebody acted on it, in a way that is no message: its worker is asked again, for that. */
-const acted = (db: Db, row: BlockerRow, how: string) =>
-  db.prepare("UPDATE team_blockers SET state = 'answered', act = note || ?, act_seq = seq, act_at = NULL, answer = NULL WHERE id = ?").run(how, row.id);
 
 /** The session of the designation that leads a run now, or null. */
 const leaderOf = (db: Db, designation: string | null): string | null =>
@@ -203,7 +261,7 @@ export function blockerOf(db: Db, t: Task): Blocker | null {
   const led = leaderOf(db, t.leader);
   const why = circleOf(db, t.task, row.waits_on)
     ? "circular"
-    : db.prepare("SELECT 1 FROM team_blockers WHERE task = ? AND revision = ? AND escalated = 1").get(t.task, row.revision)
+    : escalated(db, t.task, Number(row.revision))
       ? "answered"
       : led === null || led === row.session
         ? "no-leader"
@@ -222,10 +280,12 @@ export function blockerOf(db: Db, t: Task): Blocker | null {
  * it, and when that reached the session, where it was a message, which begins a turn of its own.
  */
 export function actedOn(db: Db, claim: string): { seq: number; name: string; message: number | null } | null {
-  const row = db.prepare("SELECT act, act_seq, act_at FROM team_blockers WHERE claim = ? AND act IS NOT NULL ORDER BY act_seq DESC LIMIT 1").get(claim) as
-    | { act: string; act_seq: number; act_at: number | null }
-    | undefined;
-  return row ? { seq: Number(row.act_seq), name: row.act, message: row.act_at === null ? null : Number(row.act_at) } : null;
+  const row = db
+    .prepare(
+      "SELECT note || how AS name, report, how, at FROM team_blockers_facts WHERE claim = ? AND kind IN ('answer', 'act') AND state = 'stands' ORDER BY report DESC, id LIMIT 1",
+    )
+    .get(claim) as { name: string; report: number; how: string; at: number } | undefined;
+  return row ? { seq: Number(row.report), name: row.name, message: row.how === "m" || row.how === "o" ? Number(row.at) : null } : null;
 }
 
 /** Whether a claim named a blocker since then that was new, and the leader's to hear of: at most BLOCKERS_TOLD for each revision of a task are. */
@@ -250,8 +310,8 @@ export function sameBlocker(db: Db, subject: string, shown: { blocker: string; c
 export function circleOf(db: Db, task: string, on?: string | null): { at: number } | null {
   const waits = db.prepare(
     `SELECT d.value AS id, 0 AS at FROM work_tasks t, json_each(t.body, '$.dependencies') d WHERE t.id = ?1 AND json_extract(t.body, '$.status') <> 'done'
-     UNION ALL SELECT b.waits_on, b.at FROM team_blockers b
-      WHERE b.task = ?1 AND b.state = 'open' AND b.waits_on IS NOT NULL AND NOT EXISTS (SELECT 1 FROM work_proposals p WHERE p.claim = b.claim AND p.state = 'pending'
+     UNION ALL SELECT b.waits_on, b.at FROM team_blockers_waiting b
+      WHERE b.task = ?1 AND b.waits_on IS NOT NULL AND NOT EXISTS (SELECT 1 FROM work_proposals p WHERE p.claim = b.claim AND p.state = 'pending'
         AND NOT EXISTS (SELECT 1 FROM work_reviews v WHERE v.proposal = p.id AND v.state = 'changes-requested'))`,
   );
   const open = db.prepare("SELECT 1 FROM work_tasks WHERE id = ? AND json_extract(body, '$.status') <> 'done'");

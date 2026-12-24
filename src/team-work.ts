@@ -356,7 +356,10 @@ export function teamStands(db: Db, owes: TeamWorkHost["owes"]): Record<WakeReaso
             "SELECT max(e.seq) AS seq FROM team_task_work w JOIN work_events e ON e.task = w.task AND e.action = 'team-held' AND e.reason = w.listed WHERE w.task = ?",
           )
           .get(t.task) as { seq: number | null };
-        return `held:${last.seq}` === cause.subject || openStalls(db, t).some((s) => `held:${s.held}` === cause.subject && stallStands(owes, s));
+        // What the session that leads by now left undone itself is no news to it: that is only the owner's to hear.
+        const stall = openStalls(db, t).find((s) => `held:${s.held}` === cause.subject);
+        if (stall && db.prepare("SELECT 1 FROM work_designations WHERE id = ? AND session = ?").get(t.leader, stall.session)) return false;
+        return `held:${last.seq}` === cause.subject || (stall !== undefined && stallStands(owes, stall));
       }),
     // It finished, whatever the owner edits in it since: only a task that is no longer done, was opened again since,
     // or is no longer the run's, has nothing left to tell of that time.

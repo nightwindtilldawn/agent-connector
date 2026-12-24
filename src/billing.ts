@@ -3,7 +3,7 @@ import { validIntegrationId } from "./agents/types.ts";
 import { accountSignals, paidLabels, threshold, type BillingView, type PaidSource, type Rule } from "./billing-types.ts";
 import type { Db } from "./db.ts";
 import { AuditLog } from "./messaging/audit.ts";
-import type { AgentIntegration } from "./messaging/integration.ts";
+import type { AgentIntegration, HandedOver } from "./messaging/integration.ts";
 import type { Principal } from "./messaging/principal.ts";
 import type { QuotaReading } from "./quotas.ts";
 import { type Meter, fresh, readMeter, watch, type Reading } from "./billing-meter.ts";
@@ -461,8 +461,15 @@ export class Billing {
     const log = (result: string) => this.audit.record(system, "billing-cancel", provider, result, id);
     return watch(meter, id, source, (s) => this.observe(id, s), log, recover);
   }
-  /** `before`: what a handoff to a session waits for, asked after every wait here and before the caller's last look. */
-  guard(i: AgentIntegration, before: (session: string) => Promise<unknown> | undefined = () => undefined): AgentIntegration {
+  /**
+   * `before`: what a handoff to a session waits for, asked after every wait here and before the caller's last look.
+   * `after`: told of everything that was handed over, or may have been. It never changes the result.
+   */
+  guard(
+    i: AgentIntegration,
+    before: (session: string) => Promise<unknown> | undefined = () => undefined,
+    after: (session: string, what: HandedOver) => void = () => undefined,
+  ): AgentIntegration {
     const provider = i.billing?.provider ?? i.id;
     if (!validIntegrationId(provider)) throw Error("Invalid billing provider.");
     const localOnly = i.billing?.localOnly === true;
@@ -551,6 +558,22 @@ export class Billing {
       }
     };
     const { delivery, replies, workbench } = i;
+    /** Tells `after` of a handoff, by whichever route it went. */
+    const handed = async <T>(session: string, what: (result: T | undefined) => HandedOver | undefined, handoff: () => Promise<T>): Promise<T> => {
+      let result: T | undefined;
+      try {
+        result = await handoff();
+        return result;
+      } finally {
+        const went = what(result);
+        if (went)
+          try {
+            after(session, went);
+          } catch (error) {
+            console.error(`[handoff] not recorded for ${i.id}: ${(error as Error).message}`);
+          }
+      }
+    };
     // Capabilities can rule a connection out before prompting the owner or reserving message quota.
     // Presence of a verifier never grants permission. Recheck at the dispatch boundary.
     const blocked = typeof i.billing?.verify !== "function";
@@ -588,25 +611,38 @@ export class Billing {
             return delivery.nativeBlocked ?? blockedNow();
           },
           dispatch: (session, message, opts) =>
-            run<import("./messaging/integration.ts").DispatchResult>(
+            // One that ended with an error may have arrived, as the journal takes it as well.
+            handed(
               session,
-              "delivery",
-              (id) => delivery.dispatch(session, message, id ? { ...opts, billingId: id } : opts),
-              (reason) => ({ state: "refused", reason }),
-              opts,
+              (result) => (result?.state === "refused" ? undefined : { route: "message", id: message.id }),
+              () =>
+                run<import("./messaging/integration.ts").DispatchResult>(
+                  session,
+                  "delivery",
+                  (id) => delivery.dispatch(session, message, id ? { ...opts, billingId: id } : opts),
+                  (reason) => ({ state: "refused", reason }),
+                  opts,
+                ),
             ),
         },
       }),
       ...(replies && {
         replies: {
           ...replies,
-          send: (session, text, _billingId, ownerCurrent) =>
-            run<{ id: string } | { error: string }>(
+          send: (session, text, _billingId, ownerCurrent) => {
+            const written = Date.now();
+            return handed(
               session,
-              "reply",
-              (id) => replies.send(session, text, id, workbench?.desktopOnly ? ownerCurrent : undefined),
-              (error) => ({ error }),
-            ),
+              (result) => (result && "id" in result ? { route: "reply", id: result.id, written } : undefined),
+              () =>
+                run<{ id: string } | { error: string }>(
+                  session,
+                  "reply",
+                  (id) => replies.send(session, text, id, workbench?.desktopOnly ? ownerCurrent : undefined),
+                  (error) => ({ error }),
+                ),
+            );
+          },
         },
       }),
     };

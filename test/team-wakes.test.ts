@@ -2725,6 +2725,31 @@ test("two wake-ups decided in one pass for one folder count each other: the seco
   assert.deepEqual(s.of("beta:b2"), [["sent", null, "task-offered:o2"]]);
 });
 
+test("the folder a run was charged for is the recipient's until its turn is over, also where neither its client nor its log names one", async () => {
+  const s = setup();
+  const { run } = await s.settled();
+  // Its client lists it in the folder now, and nothing says so again: no folderNow, and no session in the ledger.
+  s.alpha.sessions.a2 = P1;
+  delete s.alpha.integration.sessions!.folderNow;
+  works(s, { "beta:b2": P1 });
+  s.wakes.arise(offer("o1"), "alpha:a2", run.id);
+  await s.tick();
+  assert.deepEqual(s.of("alpha:a2"), [["sent", null, "task-offered:o1"]]);
+  assert.equal(s.db.prepare("SELECT cwd FROM sessions WHERE key = 'alpha:a2'").get(), undefined);
+  s.wakes.arise(offer("o2"), "beta:b2", run.id);
+  await s.tick();
+  assert.deepEqual(
+    [s.of("beta:b2"), s.wakes.list().find((w) => w.recipient === "beta:b2")!.heldBy],
+    [[["waiting", "folder-busy", "task-offered:o2"]], "alpha:a2"],
+  );
+  const over = turnOf(s, "alpha:a2");
+  await s.tick();
+  assert.equal(s.of("beta:b2")[0]![1], "folder-busy", "its turn began, and where isn't known");
+  over();
+  await s.tick();
+  assert.deepEqual(s.of("beta:b2"), [["sent", null, "task-offered:o2"]]);
+});
+
 test("a turn that begins in the folder while a wake-up waits for billing stops it at the last look, and its turn comes back", async () => {
   const s = setup();
   const { run } = await s.settled();

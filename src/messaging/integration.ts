@@ -222,6 +222,9 @@ export interface AgentIntegration {
   tools?: readonly string[];
 }
 
+/** What was handed over to a session, and by which route. `written`: when the owner sent the reply. */
+export type HandedOver = { route: "message"; id: string } | { route: "reply"; id: string; written: number };
+
 /** The authenticated user's raw replies. A check-in also counts as live presence; a wakeable queue doesn't. */
 export interface WorkbenchReplies {
   /** Exact, explicit statement required on the same desktop-only request. */
@@ -282,6 +285,12 @@ export class Integrations {
    */
   beforeHandoff?: (agent: string, sessionId: string) => Promise<unknown> | undefined;
 
+  /**
+   * Told of everything that was handed over to a session, or may have been, right after it was: a message of the
+   * journal, and a reply the owner wrote in the app, which has no other record. Set by the engine's wiring for Team.
+   */
+  handedOver?: (agent: string, sessionId: string, what: HandedOver) => void;
+
   private readonly billing?: Billing;
   constructor(options: { ownerOf?: OwnerLookup; billing?: Billing } = {}) {
     this.billing = options.billing;
@@ -291,7 +300,14 @@ export class Integrations {
   register(integration: AgentIntegration): this {
     if (!validIntegrationId(integration.id)) throw new Error("Invalid integration id.");
     if (this.byId.has(integration.id)) throw new Error(`Integration ${integration.id} is registered twice.`);
-    this.byId.set(integration.id, this.billing?.guard(integration, (session) => this.beforeHandoff?.(integration.id, session)) ?? integration);
+    this.byId.set(
+      integration.id,
+      this.billing?.guard(
+        integration,
+        (session) => this.beforeHandoff?.(integration.id, session),
+        (session, what) => this.handedOver?.(integration.id, session, what),
+      ) ?? integration,
+    );
     return this;
   }
 
