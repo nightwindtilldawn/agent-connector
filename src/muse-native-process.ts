@@ -113,7 +113,8 @@ export function museProcessPipes({ executable, home, build, current: valid, work
       }
       try {
         check();
-        launch.scratch = await temporaryDirectory("ac-muse-job-");
+        // The drive check behind this can take seconds on a cold machine. It ends with the launch.
+        launch.scratch = await temporaryDirectory("ac-muse-job-", signal);
         const { path } = launch.scratch;
         check();
         const env = museEnvironment(home, path);
