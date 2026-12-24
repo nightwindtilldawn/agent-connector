@@ -16,7 +16,7 @@ process.env.AGENT_CONNECTOR_DATA = join(root, "data");
 mkdirSync(join(root, "claude"), { recursive: true });
 
 const { claudeWindows, claudePlan, claudeRecord, claudeQuota, claudeJsonPath } = await import("../src/agents/claude-quota.ts");
-const { codexAccountSignal, codexWindows, codexFromSessions, codexQuota } = await import("../src/agents/codex-quota.ts");
+const { codexAccountSignal, codexWindows, codexFromAppServer, codexFromSessions, codexQuota } = await import("../src/agents/codex-quota.ts");
 const { Quotas } = await import("../src/quotas.ts");
 
 const RATE_LIMITS = {
@@ -218,6 +218,34 @@ test("Codex's app-server is asked over JSON-RPC", async () => {
   assert.equal(r.accountSignal, "credits");
   assert.deepEqual(r.account, { label: "me@example.com", plan: "pro" });
   assert.equal(r.windows[0].usedPercent, 33);
+});
+
+test("Codex's app-server answers in either order; a login without plan limits and a refusal each say so", async () => {
+  const ask = (limits: object, account: object) =>
+    codexFromAppServer(
+      fake(
+        "codex-" + Math.random().toString(36).slice(2),
+        `import { createInterface } from "node:readline";
+     const say = (m) => console.log(JSON.stringify(m));
+     createInterface({ input: process.stdin }).on("line", (line) => {
+       const m = JSON.parse(line);
+       if (m.method === "initialize") say({ id: m.id, result: {} });
+       // The account first, though it was asked for last.
+       if (m.method === "account/read") { say({ id: m.id, ${JSON.stringify(account).slice(1, -1)} }); say({ id: 2, ${JSON.stringify(limits).slice(1, -1)} }); }
+     });`,
+      ),
+    );
+  const refused = { error: { message: "no limits here" } };
+  const r = await ask({ result: { rateLimits: { primary: { usedPercent: 12, windowDurationMins: 300 } } } }, { result: { account: { type: "chatgpt" } } });
+  assert.equal(r.windows[0].usedPercent, 12);
+  const key = await ask(refused, { result: { account: { type: "apiKey" } } });
+  assert.deepEqual([key.windows, key.accountSignal, key.notice], [[], "api", "No plan limits for this login."]);
+  const other = await ask(refused, { result: { account: { type: "somethingNew" } } });
+  assert.deepEqual([other.accountSignal, other.notice], [undefined, "No plan limits for this login."]);
+  await assert.rejects(ask(refused, { result: { requiresOpenaiAuth: true, account: null } }), /isn't signed in/);
+  for (const account of [{ result: { account: { type: "chatgpt" } } }, { result: { account: {} } }, { error: { message: "no account" } }])
+    await assert.rejects(ask(refused, account), /^Error: Codex: no limits here$/);
+  await assert.rejects(ask({ error: {} }, { result: {} }), /app-server error/);
 });
 
 test("Codex credit availability cannot be inferred from ambiguous account snapshots", () => {
