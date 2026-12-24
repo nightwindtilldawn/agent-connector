@@ -6,7 +6,7 @@ import { config } from "../config.ts";
 import { PlanReader, planInputs, type PlanInput, type PlanAdapter } from "../run-plan.ts";
 import { closeSync, openSync, readFileSync, readSync } from "node:fs";
 import { findFiles, statOrNull } from "../files.ts";
-import { questionReplyText } from "./codex-questions.ts";
+import { questionReplyText } from "./codex-question-reply.ts";
 import { num, titleFrom, toMs, type Agent, type ConversationItem, type SessionRef, type SessionRole, type Tokens } from "./types.ts";
 
 const isRollout = (name: string) => name.startsWith("rollout-") && name.endsWith(".jsonl");
