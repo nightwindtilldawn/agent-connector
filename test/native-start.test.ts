@@ -612,8 +612,12 @@ test("Codex and Claude Code list their own models with control requests only", a
   const claude = reply([
     { value: "default", displayName: "Default" },
     { value: "sonnet", displayName: "Sonnet", description: "Everyday" },
+    { value: "claude-nova-6[1m]", displayName: "Nova 6" }, // a family not known here
   ]);
-  assert.deepEqual(await claudeModels(claude.process), [{ id: "sonnet", name: "Sonnet", description: "Everyday" }]);
+  assert.deepEqual(await claudeModels(claude.process), [
+    { id: "sonnet", name: "Sonnet", description: "Everyday" },
+    { id: "claude-nova-6[1m]", name: "Nova 6", description: "" },
+  ]);
   assert.deepEqual(
     claude.sent.map((m) => [m.type, m.request.subtype]),
     [["control_request", "initialize"]],

@@ -142,6 +142,44 @@ test("Codex: calls are the difference between running totals; forked history is 
   assert.equal(s.cwd, "C:\\app");
 });
 
+test("Claude and Codex: a model never seen before is counted under its own name, and a missing one as Unknown", () => {
+  const events = (lines: object[], file: string) => {
+    mkdirSync(join(file, ".."), { recursive: true });
+    writeFileSync(file, jsonl(...lines));
+    const { db, engine } = fresh();
+    engine.discover();
+    engine.poll();
+    const rows = db.prepare("SELECT model FROM events ORDER BY at").all() as { model: string }[];
+    rmSync(file);
+    return rows.map((r) => r.model);
+  };
+  const known = events([], join(project, "empty.jsonl"));
+  const usage = { input_tokens: 1, output_tokens: 1 };
+  const claudeLines = ["claude-nova-6-20280101", undefined].map((model, i) => {
+    const line = assistant(`new-${i}`, `2027-01-01T00:00:0${i}Z`, usage);
+    return { ...line, sessionId: "33333333-3333-3333-3333-333333333333", message: { ...line.message, model } };
+  });
+  assert.deepEqual(events(claudeLines, join(project, "33333333-3333-3333-3333-333333333333.jsonl")).slice(known.length), ["claude-nova-6-20280101", "Unknown"]);
+
+  const id = "44444444-4444-4444-4444-444444444444";
+  const count = (n: number) => ({
+    type: "event_msg",
+    timestamp: `2027-01-02T00:00:0${n}Z`,
+    payload: {
+      type: "token_count",
+      info: { total_token_usage: { input_tokens: n * 10, cached_input_tokens: 0, output_tokens: n, reasoning_output_tokens: 0 } },
+    },
+  });
+  const codexLines = [
+    { type: "session_meta", timestamp: "2027-01-02T00:00:00Z", payload: { id, timestamp: "2027-01-02T00:00:00Z", cwd: "C:\\app", cli_version: "99.0.0" } },
+    count(1), // no model named yet
+    { type: "turn_context", timestamp: "2027-01-02T00:00:01Z", payload: { model: "gpt-9-nova", effort: "extreme" } },
+    count(2),
+  ];
+  const file = join(root, "codex", "sessions", "2027", "01", "02", `rollout-2027-01-02T00-00-00-${id}.jsonl`);
+  assert.deepEqual(events(codexLines, file).slice(known.length), ["Unknown", "gpt-9-nova"]);
+});
+
 test("Claude and Codex keep the full text of long conversation messages", () => {
   const text = `${"A long review.\n".repeat(350)}Final recommendation.`;
   for (const role of ["user", "assistant"] as const) {

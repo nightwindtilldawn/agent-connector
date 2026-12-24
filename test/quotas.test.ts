@@ -201,6 +201,26 @@ test("Codex's app-server windows, the codex bucket first", () => {
   assert.equal(windows[0].resetAt, 1800000000 * 1000);
 });
 
+test("Codex limits of a length or a kind not seen before are named from what Codex reports", () => {
+  const { windows } = codexWindows({
+    rateLimitsByLimitId: {
+      nova: { limitName: "Nova", primary: { usedPercent: 1, windowDurationMins: 4320 }, secondary: { usedPercent: 2, windowDurationMins: 120 } },
+      unnamed: { primary: { usedPercent: 3, windowDurationMins: 45 } },
+      codex: { primary: { usedPercent: 4 }, secondary: { usedPercent: 5, windowDurationMins: "soon" } },
+    },
+  });
+  assert.deepEqual(
+    windows.map((w) => [w.name, w.short, w.usedPercent, w.windowSeconds]),
+    [
+      ["Usage limit", "Usage", 4, null],
+      ["Secondary limit", "Secondary", 5, null],
+      ["Nova · 3-day limit", "Nova 3d", 1, 3 * 86400],
+      ["Nova · 2-hour limit", "Nova 2h", 2, 7200],
+      ["unnamed · 45-minute limit", "unnamed 45m", 3, 2700],
+    ],
+  );
+});
+
 test("Codex's app-server is asked over JSON-RPC", async () => {
   const server = fake(
     "codex-server",
