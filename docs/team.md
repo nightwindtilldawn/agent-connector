@@ -996,7 +996,7 @@ Clearing sends back `mark`, which names what the page showed: the event that las
 
 **Nothing that needs the owner is left out.** `found` has every file that was deleted or is on the short list, however many there are. Only ordinary files changed in a shared folder are shortened, to 20, and `more` says how many others there were. A late turn (`late`) has every file it is known to have changed: by its own measurement, and by the looks at its folders, which also see secrets and other files a snapshot leaves out. `partly` says that one of the two is missing or doesn't cover the whole turn, and `around` marks a file that somebody else may have changed.
 
-**A confirmation is for what was shown, too.** `proposal.shown` names the proposal, the mark with all it says, and the verdicts on it. The page sends it back with `confirm`. With any of that changed since, nothing is confirmed (`changed-since-shown`). The project's plan and board don't show what a run found. So a task with something found about it isn't confirmed there (`team-findings`), and its card says that the Team page is the place for it (`onTeamPage`). With nothing found, with Team off, or once the run has ended, it is confirmed there as before. Declining needs only the proposal.
+**A confirmation is for what was shown, too.** `proposal.shown` names the proposal, the mark with all it says, and the verdicts on it. The page sends it back with `confirm`. With any of that changed since, nothing is confirmed (`changed-since-shown`). The project's plan and board don't show what a run found. So a task with something found about it isn't confirmed there (`team-findings`), and its card says that the Team page is the place for it (`onTeamPage`). With nothing found, with Team off, or once the run has ended, it is confirmed there as before. Declining needs only the proposal. The owner's own edit there can still set such a task to Done. Before it is saved, the form says that the run found something, and that the Team page shows it.
 
 `offer-again` works the same way. It sends back `held`, the `listed.id` the page showed, and is refused as `listing-changed` when another offer or claim has ended since.
 
@@ -1077,7 +1077,7 @@ The page sends only what the owner changed. Saving a workstream's purpose doesn'
 
 A card and its buttons are one answer of the engine. The page reads the board and the run at different moments, so what a task's buttons act on (its proposal, verdicts, claim and revision) is taken from the run's answer alone. While the board shows the task otherwise, the page offers nothing for it and says that it just changed (`settling` in `TeamTask`).
 
-Where agent claims are on Ask, a run's offer is the exception: the session that accepts it claims the task at once, because approving the plan was the approval. The setting says so while Team is on, and so does the text beside Approve.
+Where agent claims are on Ask, a run's offer is the exception: the session that accepts it claims the task at once, because approving the plan was the approval. The setting says so while Team is on, and so does the text beside Approve. The review settings say then that in a team run an approving review that counts completes a task by itself, also one that was given before the owner let such reviews count.
 
 A confirmation belongs to what stood when it was opened: a plan's revision, or a run. If that changes while the question is open, the question closes, says so, and does nothing.
 
@@ -1131,6 +1131,8 @@ A leader that was asked for a plan twice and wrote none (`runs[].planStalled`) i
 A sentence names up to 5 files. With more it says how many there are and of which kinds, such as "changed 21 files (20 billing, 1 migrations)", and a list under it, closed at first, has every one of them. Where ordinary files were left out, the list says how many.
 
 Each control that clears a mark names one reason, sends that one alone, and says beside it what is left: "you will still confirm it, because the plan marked it as yours", or that its review can then complete it. For a change found late it says that the task stays done, or stays cancelled where it was cancelled since, unless the task was reopened. Where the work can't be confirmed yet, the page says what comes first, also when that is a task outside the run or that the task has no room for the evidence. While work is sent back it is its worker's, and what it is marked with waits until it is proposed again.
+
+Beside the confirmation the page also says what each review that is advice only said of the work: that it was approved, or that changes were asked for and where to read which. A finished task that the owner has to approve as it stands lists what was found about it, unless they confirmed that work with it shown.
 
 A run open since before plans, whose leader can't propose one (`planBlocked`, code `run-leader-role`), is asked about on the card that appoints the leader again, in the engine's words. The same card asks for another leader when the leader's client isn't given the tool that proposes a plan (`run-leader-tool`): appointing that session again would change nothing. Any other `planBlocked` has a card of its own with its message.
 
