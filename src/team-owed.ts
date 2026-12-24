@@ -15,7 +15,7 @@
 // a pause is over, decides as one in time would have. Like the rest of Team's work it runs inside a transaction of
 // WorkClaims', sends nothing and starts no turn.
 import { TEAM_DEFAULTS } from "./api-types.ts";
-import { blockersOf } from "./team-blockers.ts";
+import { newsOf } from "./team-blockers.ts";
 import type { Owed } from "./team-owes.ts";
 import { openStalls, type Stall, stallStands, type TeamWorkHost, teamTasks, type ToldCause } from "./team-work.ts";
 import { turnAct } from "./team-wakes.ts";
@@ -180,23 +180,19 @@ export class TeamOwed {
   }
 
   /**
-   * Whether it reported something on a claim of its own since then. Where it said it is blocked, only a blocker it
-   * hadn't named before counts, and nothing it said beside it: blocked after blocked says nothing, however it is put
-   * and whatever is said in between (src/team-blockers.ts).
+   * Whether it reported something on a claim of its own since then. Where it said it is blocked, only a blocker nobody
+   * had named before counts, the first two of a task's revision, and nothing it said beside it: blocked after blocked
+   * says nothing, however it is put and whatever is said in between (src/team-blockers.ts).
    */
   private reported(run: string, session: string, from: number): boolean {
-    const claims = this.rows<{ id: string; revision: number }>(
-      `SELECT DISTINCT e.claim AS id, t.revision FROM work_events e JOIN team_run_tasks t ON t.task = e.task AND t.run = ?
-        WHERE e.at >= ? AND e.action = 'report' AND e.outcome <> 'refused' AND json_extract(e.actor, '$.session') = ?`,
+    const claims = this.rows<{ id: string; blocked: number }>(
+      `SELECT e.claim AS id, max(e.outcome = 'blocked') AS blocked FROM work_events e JOIN team_run_tasks t ON t.task = e.task AND t.run = ?
+        WHERE e.at >= ? AND e.action = 'report' AND e.outcome <> 'refused' AND json_extract(e.actor, '$.session') = ? GROUP BY e.claim`,
       run,
       from,
       session,
     );
-    return claims.some((claim) => {
-      const since = blockersOf(this.host.db, run, { ...claim, session }).reports.filter((r) => r.at >= from);
-      const said = since.filter((r) => r.blocked);
-      return (said.length ? said : since).some((r) => r.news);
-    });
+    return claims.some((claim) => !claim.blocked || newsOf(this.host.db, claim.id, from));
   }
 
   /** The engine asks no more: the item is listed for the owner, and the leader is told once, unless it is the one that stalled. */

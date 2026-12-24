@@ -171,8 +171,10 @@ A new action, `oversee`, needs corroborated identity. It is used only under the 
 
   Nothing is raised or listed this way for a task that isn't at its approved revision, or while the run or everything is paused. It is looked at again when that is over.
 - **A blocked worker waits for somebody else.** A worker that reported a task blocked owes nothing on it until somebody else acts: its leader or the owner sends it a message, the task changes and the owner approves it, the task it named is done, or the owner declines its proposal. Then it is asked again, once for that act.
+  - Each blocker is recorded, in the transaction of the event: that it was reported, that the leader was really told of it, and who answered it while they led the run. Nothing is worked out later from who leads the run by then.
   - The leader is told of each blocker once. The same one reported again is no news.
-  - When the leader has answered and the same blocker comes back, or it has been told of two different ones on a claim, the next is the owner's to settle. The leader isn't told, and its messages no longer count as answers. That lasts until the task changes or the task a report named is done.
+  - When a blocker comes back after an answer, or the leader has been told of two others, the task's blockers are the owner's to settle. The leader isn't told, and its messages no longer count as answers. That is a fact of the task at its approved revision: only the owner's answer or another approved revision ends it, and another leader or another worker doesn't.
+  - Tasks that wait for each other, through dependencies or through what their workers named, are the owner's at once, and each of them is shown.
   - The owner is also shown a blocked task whose leader was told and ended its turn without an answer, and one in a run nobody else leads.
   - So a worker that can't go on, and a leader that can't help, use a small fixed number of turns. The limit counts blockers, not words: a worker that rewords the same one reaches it as well.
 - **Showing a hidden workstream again asks for a plan again.** While the owner hides the one workstream a run is led for, no plan is asked of its leader. Showing it is an event of its own, though nothing about the run changed.

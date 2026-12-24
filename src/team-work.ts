@@ -36,7 +36,7 @@ import {
 } from "./api-types.ts";
 import { type Db, TURN_CHANGES_KEEP_MS } from "./db.ts";
 import type { AgentSessionPrincipal } from "./messaging/principal.ts";
-import { type Blocker, blockersOf } from "./team-blockers.ts";
+import { type Blocker, blockerOf, circleOf, followBlockers, sameBlocker } from "./team-blockers.ts";
 import type { Asked, Owed, Stop } from "./team-owes.ts";
 import type { LeaderRunView } from "./team-plans.ts";
 import { runTaskOf } from "./team-runs.ts";
@@ -309,14 +309,6 @@ export const stillOwed = (owed: readonly Owed[], of: { reason: WakeReason; sessi
 /** Whether what stalled is still that session's to do. */
 export const stallStands = (owes: TeamWorkHost["owes"], s: Stall): boolean => stillOwed(owes(s.run, s.task), s) !== undefined;
 
-/** What the holder of a run's task waits for now, as it reported it, or null (src/team-blockers.ts). */
-const blockerOf = (db: Db, t: Pick<TeamTask, "task" | "run" | "revision">): Blocker | null => {
-  const claim = db.prepare("SELECT id, session FROM work_claims WHERE task = ? AND state = 'active'").get(t.task) as
-    | { id: string; session: string }
-    | undefined;
-  return claim ? blockersOf(db, t.run, { ...claim, revision: t.revision }).now : null;
-};
-
 /**
  * What wake-ups ask of each reason: whether the cause still stands now. Null: it isn't over, and can't be acted on or
  * can't be told at this moment. A leader's cause follows the run, so it is asked about whoever leads it.
@@ -426,7 +418,14 @@ export function teamShows(db: Db): Record<WakeReason, ShowsIt> {
       const claim = taskOf(cause, answer)?.claim;
       return !!claim && "id" in claim && claim.id === recordOf(cause);
     },
-    "task-blocked": (cause, _recipient, _run, answer) => taskOf(cause, answer)?.overseen?.progress === "blocked",
+    // This very blocker: the task may be shown as blocked on another by now.
+    "task-blocked": (cause, _recipient, _run, answer) => {
+      const seen = taskOf(cause, answer)?.overseen;
+      const blocker = seen?.progress === "blocked" ? seen.agentReported?.blocker : undefined;
+      if (!seen || blocker === undefined) return false;
+      const on = seen.blockedOnTaskOutsideView ? undefined : (seen.blockedOn ?? null);
+      return sameBlocker(db, cause.subject, { blocker, cut: seen.agentReported?.blockerTruncated === true, on });
+    },
     // Open, and nobody holds it. A completed task listed for a change made late, or one whose holder or reviewer
     // stalled, isn't shown as that anywhere in the answer, so no read settles it.
     "task-stalled": (cause, _recipient, _run, answer) => {
@@ -696,6 +695,11 @@ export class TeamWork {
         });
   }
 
+  /** What became of a task's blockers is written before anything is asked, told or listed by them (src/team-blockers.ts). */
+  private follow(t: TeamTask) {
+    if (this.host.automatic) followBlockers(this.db, t, this.activeClaim(t.task) ?? null);
+  }
+
   /**
    * What a holder reported it is blocked on, for the run's leader, while that is the leader's to act on. The same
    * blocker is the same cause, however often it is reported.
@@ -834,7 +838,9 @@ export class TeamWork {
     }
     if (!this.active()) return;
     this.askForPlans(at);
-    for (const t of teamTasks(this.db)) {
+    const tasks = teamTasks(this.db);
+    for (const t of tasks) this.follow(t);
+    for (const t of tasks) {
       const task = this.host.task(t.task);
       if (!task) continue;
       const w = this.work(t);
@@ -1169,6 +1175,7 @@ export class TeamWork {
   approvedAsItStands(task: string, at: number): void {
     const t = teamTask(this.db, task);
     if (!t) return;
+    this.follow(t);
     const finished = finishedAs(this.db, task);
     if (finished) this.tell(t, "task-done", finished, at);
     if (!this.activeClaim(task)) return;
@@ -1179,13 +1186,17 @@ export class TeamWork {
   /** A completion proposal was just made on a task: it is ready for the reviewer its plan names. */
   proposed(task: string, at: number): void {
     const t = teamTask(this.db, task);
-    if (t) this.ask(t.run, task, at);
+    if (!t) return;
+    this.follow(t);
+    this.ask(t.run, task, at);
   }
 
   /** A holder just reported its claim blocked: a cause for the run's leader, unless it has heard of that or it is the owner's. */
   blocked(task: string, at: number): void {
     const t = teamTask(this.db, task);
-    if (t) this.tellBlocker(t, at);
+    if (!t) return;
+    this.follow(t);
+    this.tellBlocker(t, at);
   }
 
   /**
@@ -1793,33 +1804,24 @@ export class TeamWork {
 
   /**
    * Whether a blocker waits for the owner though it is the leader's to act on: the leader was told of it and has ended
-   * its turns since without an answer, and it isn't about a task of the run that is still on its way.
+   * its turns since without an answer, or never answered the wake-up. One that names an open task of the run waits for
+   * that: it goes on by itself, or is itself what the owner is shown.
    */
   private unanswered(t: TeamTask, blocker: Blocker): "unanswered" | null {
     const leader = this.db.prepare("SELECT session FROM work_designations WHERE id = ?").get(t.leader) as { session: string } | undefined;
-    if (!leader) return null;
+    if (!leader || (blocker.on !== null && teamTask(this.db, blocker.on)?.run === t.run && this.host.task(blocker.on)?.status === "open")) return null;
     const told = this.host.causes?.told?.({ reason: "task-blocked", record: blocker.subject }, leader.session, t.run);
     if (told?.state !== "told") return null;
     const turns = this.db.prepare("SELECT max(ended_at) AS ended, sum(ended_at IS NULL) AS open FROM turn_records WHERE session = ?").get(leader.session) as {
       ended: number | null;
       open: number | null;
     };
-    return Number(turns.open) === 0 && Number(turns.ended ?? 0) >= told.at && !this.onItsWay(t, blocker.on) ? "unanswered" : null;
-  }
-
-  /** Whether a task that another of the run waits for gets done without it: not when it waits, through others, for that one. */
-  private onItsWay(waiting: TeamTask, on: string | null): boolean {
-    const seen = new Set([waiting.task]);
-    for (let next = on; next !== null && !seen.has(next); ) {
-      seen.add(next);
-      const t = teamTask(this.db, next);
-      if (t?.run !== waiting.run || this.host.task(next)?.status !== "open") return false;
-      const blocker = blockerOf(this.db, t);
-      // Not blocked, or on something else than a task: it goes on, or it is itself what the owner is shown.
-      if (!blocker?.on) return true;
-      next = blocker.on;
-    }
-    return false;
+    const ignored = this.db
+      .prepare(
+        "SELECT 1 FROM team_wake_causes c JOIN team_wakes w ON w.id = c.wake AND w.state = 'unanswered' WHERE c.run = ? AND c.reason = 'task-blocked' AND c.subject = ? AND c.state = 'sent'",
+      )
+      .get(t.run, blocker.subject);
+    return Number(turns.open) === 0 && (ignored || Number(turns.ended ?? 0) >= told.at) ? "unanswered" : null;
   }
 
   // ---- the owner's read ----
@@ -1892,6 +1894,7 @@ export class TeamWork {
       const adrift = running && !!t && task.status === "open" && !this.host.covers(row.task);
       const approval = pending && settings && t?.approved ? this.host.reviews.deciding(pending, settings) : undefined;
       const attempt = approval?.state === "approved" && !needsOwner.length ? (this.waiting.get(row.task) ?? { why: "completion", late: false }) : null;
+      const circle = running && t?.approved && task.status === "open" ? circleOf(this.db, row.task) : null;
       const now = (reason: string, at: number, last: string | null = null) => ({ id: null, reason, at, last });
       // While the run hasn't ended, whatever keeps it from ending and is the owner's alone is listed, stored or not.
       const listed = (): TeamTaskView["listed"] => {
@@ -1910,8 +1913,10 @@ export class TeamWork {
         // Its worker waits for somebody else, and nobody but the owner will act now. `last` is why. While a proposal
         // of it waits for a review that isn't against it, that goes on.
         const blocker = owed.some((o) => o.reason === "review-ready") ? null : blockerOf(this.db, t);
-        const why = blocker && (blocker.to === "run-leader" ? this.unanswered(t, blocker) : blocker.to === "owner" ? "answered" : "no-leader");
+        const why = blocker && (blocker.why ?? this.unanswered(t, blocker));
         if (blocker && why) return now("worker-blocked", blocker.at, why);
+        // It waits for a task that waits for it: neither is done until the owner breaks that.
+        if (circle) return now("waits-in-circle", circle.at);
         if (!pending || !settings || task.status !== "open") return null;
         if (stop) return now("reviewer-cannot-review", Number(pending.at), stop);
         if (advisory) return now("advisory-review", Number(verdicts.at(-1)?.verdict_at ?? 0));
@@ -1947,6 +1952,7 @@ export class TeamWork {
         else can.push("name-worker", ...(row.agent ? ["release"] : []));
         if (row.agent && !live && !adrift && w.phase === "owner" && t.approved) can.push("offer-again");
         can.push("name-reviewer", ...(stop === "needs-role" ? ["give-role"] : []));
+        if (circle) can.push("edit-task");
       }
       if (!teamOff && task.project === project && needsOwner.some((r) => CLEARABLE_REASONS.includes(r))) can.push("clear-mark");
       const completedBy = task.status !== "done" ? null : completion?.byRule ? "rule" : "owner";

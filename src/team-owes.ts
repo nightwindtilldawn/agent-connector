@@ -10,7 +10,7 @@
 // (WorkClaims.refuses), asked each time: nothing here says a second time who may do what. A plain read: it records
 // nothing, sends nothing and starts no turn.
 import { TEAM_DEFAULTS } from "./api-types.ts";
-import { blockersOf } from "./team-blockers.ts";
+import { actedOn, waitsOnBlocker } from "./team-blockers.ts";
 import { needsPlan } from "./team-plans.ts";
 import { ownersStep, type Stall, teamTask, type TeamWorkHost } from "./team-work.ts";
 
@@ -89,7 +89,8 @@ export function owes(host: TeamWorkHost, run: string, task?: string | null): Owe
       | { id: string; session: string; acquired_at: number }
       | undefined;
     if (!claim) continue;
-    const { now: waits, answered } = blockersOf(db, run, { ...claim, revision: t.revision });
+    const waits = waitsOnBlocker(db, t);
+    const answered = actedOn(db, claim.id);
     /** What its holder has to do, for the event `from` (null: none tells it of its own claim), or for what was done about its blocker since. */
     const holds = (reason: "work-open" | "changes-requested", record: string, from: number | null, since: number | null) => {
       if (waits) return;
