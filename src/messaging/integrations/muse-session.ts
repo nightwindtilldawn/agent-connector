@@ -145,8 +145,8 @@ interface Turn {
   /** Approval requests that wait for the acknowledgement or for the card before them. */
   approvals: MspObject[];
   /** Each file the turn's calls name: its last explained state, and the approved calls that may be changing it now. */
-  files: Map<string, Tracked>;
-  /** The one name of a file, however the host writes it. */
+  files: Tracked[];
+  /** The name of a file, however the host writes it. Two spellings can turn out to be one file later. */
   key: (path: string) => string;
   cancelling?: true;
   /** The host refused the one cancellation this turn gets. */
@@ -162,6 +162,8 @@ interface Tracked {
   /** As first written. Every check looks here, so another spelling is never taken for a change. */
   path: string;
   stamp: string;
+  /** When the state was last explained, in order. */
+  at: number;
   writers: Set<Call>;
 }
 /** One tool call as the host announced it. */
@@ -288,16 +290,39 @@ export async function scriptedMuseSession(options: MuseSessionOptions): Promise<
     carded = undefined;
   }
   /** Whether a file changed that no approved call can explain. */
-  const unexplained = (turn: Turn) => [...turn.files.values()].some(({ path, stamp, writers }) => !writers.size && fileStamp([path]) !== stamp);
+  const unexplained = (turn: Turn) => reconciled(turn).some(({ path, stamp, writers }) => !writers.size && fileStamp([path]) !== stamp);
+  let explained = 0;
+  /**
+   * The turn's files, with the spellings joined that by now are known to be one file. Until then its folder held no
+   * name to tell by, so neither was there. The state explained last is the file's.
+   */
+  function reconciled(turn: Turn) {
+    const files = new Map<string, Tracked>();
+    for (const file of turn.files) {
+      const key = turn.key(file.path);
+      const other = files.get(key);
+      const [kept, joined] = other && other.at > file.at ? [other, file] : [file, other];
+      for (const writer of joined?.writers ?? []) kept.writers.add(writer);
+      files.set(key, kept);
+    }
+    turn.files = [...files.values()];
+    return turn.files;
+  }
   function track(turn: Turn, path: string): Tracked {
     const key = turn.key(path);
-    const seen = turn.files.get(key) ?? { path, stamp: fileStamp([path]), writers: new Set() };
-    turn.files.set(key, seen);
-    return seen;
+    const known = reconciled(turn).find((file) => turn.key(file.path) === key);
+    if (known) return known;
+    const file = { path, stamp: fileStamp([path]), at: ++explained, writers: new Set<Call>() };
+    turn.files.push(file);
+    return file;
   }
   /** The host ended a call. It asks for nothing more, and later changes are not its own. */
   function ended(turn: Turn, id: string, call: Call) {
-    for (const seen of turn.files.values()) if (seen.writers.delete(call)) seen.stamp = fileStamp([seen.path]);
+    for (const file of turn.files)
+      if (file.writers.delete(call)) {
+        file.stamp = fileStamp([file.path]);
+        file.at = ++explained;
+      }
     if (call.state !== "requested") return;
     call.state = "denied";
     turn.approvals = turn.approvals.filter((params) => params.itemId !== id);
@@ -551,7 +576,7 @@ export async function scriptedMuseSession(options: MuseSessionOptions): Promise<
     const seen = track(turn, file);
     const stamp = fileStamp([seen.path]);
     if (!seen.writers.size && seen.stamp !== stamp) return unapprovedTool();
-    card(request, file, seen, stamp);
+    card(request, file, seen.path, stamp);
   }
   function decide({ turn, call, allow, deny, approvalId }: Request, granted: boolean) {
     // Record the decision before the host can report progress on it.
@@ -570,7 +595,7 @@ export async function scriptedMuseSession(options: MuseSessionOptions): Promise<
       .catch(() => expire("The approval decision was not confirmed."));
     if (active === turn) changed();
   }
-  function card(request: Request, file: string, seen: Tracked, stamp: string) {
+  function card(request: Request, file: string, checked: string, stamp: string) {
     const { requests, turn, call } = request;
     const decisionUntil = Math.min(turn.until, Date.now() + (options.ownerDecisionMs ?? OWNER_DECISION_MS));
     const name = relative(workspace as string, file);
@@ -593,10 +618,10 @@ export async function scriptedMuseSession(options: MuseSessionOptions): Promise<
         carded = undefined;
         clearTimeout(decisionTimer);
         if (!live() || active !== turn || call.state !== "requested") return;
-        const granted = response === grant && Date.now() < decisionUntil && fileStamp([seen.path]) === stamp;
+        const granted = response === grant && Date.now() < decisionUntil && fileStamp([checked]) === stamp;
         if (granted) {
           call.name = "Edit";
-          seen.writers.add(call);
+          track(turn, file).writers.add(call);
         }
         decide(request, granted);
         present();
@@ -613,7 +638,7 @@ export async function scriptedMuseSession(options: MuseSessionOptions): Promise<
         )
           return;
         // The file must still be the one the owner was shown.
-        return fileStamp([seen.path]) === stamp ? grant : undefined;
+        return fileStamp([checked]) === stamp ? grant : undefined;
       },
     );
     permission = id;
@@ -659,7 +684,7 @@ export async function scriptedMuseSession(options: MuseSessionOptions): Promise<
       items: new Map(),
       completed: new Set(),
       approvals: [],
-      files: new Map(),
+      files: [],
       key: fileKeys(workspace as string),
     };
     active = turn;

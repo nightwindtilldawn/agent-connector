@@ -111,55 +111,74 @@ const shown = ({ path, before, after }: Diff) =>
 
 /**
  * One name for each file of a workspace however it is written. Whether case matters is a property of each folder, so a
- * name that is in it is looked up in its other case. An empty folder is taken as its system's default.
+ * name that is in it is looked up in its other case. Until a folder holds such a name, spellings stay apart: the same
+ * two paths can get one name later, once a file shows that they are one.
  */
 export function fileKeys(workspace: string) {
   const caseless = new Map<string, boolean>();
   function ignoresCase(folder: string) {
-    let known = caseless.get(folder);
-    if (known === undefined) {
-      known = process.platform === "win32" || process.platform === "darwin";
-      try {
-        const names = readdirSync(folder);
-        const name = names.find((n) => n.toLowerCase() !== n.toUpperCase());
-        if (name !== undefined) {
-          const other = name === name.toLowerCase() ? name.toUpperCase() : name.toLowerCase();
-          known = !names.includes(other) && existsSync(join(folder, other));
-        }
-      } catch {
-        // A folder that is not there yet is taken as the system's default too.
-      }
-      caseless.set(folder, known);
+    const known = caseless.get(folder);
+    if (known !== undefined) return known;
+    try {
+      const names = readdirSync(folder);
+      const name = names.find((n) => n.toLowerCase() !== n.toUpperCase());
+      if (name === undefined) return;
+      const other = name === name.toLowerCase() ? name.toUpperCase() : name.toLowerCase();
+      const same = !names.includes(other) && existsSync(join(folder, other));
+      // A name that went away in between shows nothing.
+      if (!same && !existsSync(join(folder, name))) return;
+      caseless.set(folder, same);
+      return same;
+    } catch {
+      return;
     }
-    return known;
   }
   return (path: string) => {
     const file = resolve(workspace, path);
     // A drive or workspace folder written in another case is still the same one.
     const inside = relative(workspace, file);
-    if (!inside || inside === ".." || inside.startsWith(".." + sep) || isAbsolute(inside)) return file;
+    if (!inside) return workspace;
+    if (inside === ".." || inside.startsWith(".." + sep) || isAbsolute(inside)) return file;
     let at = workspace;
     for (const part of inside.split(sep)) at = join(at, ignoresCase(at) ? part.toLowerCase() : part);
     return at;
   };
 }
+type Key = ReturnType<typeof fileKeys>;
+
+/** The kinds that act on the files they name. */
+const ON_FILES = ["read", "edit", "delete", "move"];
+/** Whether `path` is one of these files or a folder that holds one of them. */
+const covered = (files: readonly string[], path: string, key: Key) => files.some((file) => key(file) === key(path) || key(file).startsWith(key(path) + sep));
+
+/**
+ * The files a request acts on: what the owner is shown, what is checked and what later reports may name. Undefined when
+ * they can't be told. An edit acts on the files whose change it shows, so another file it names is a contradiction.
+ */
+function affected(tool: AcpTool, changes: readonly Diff[], key: Key): string[] | undefined {
+  const named = targets(tool);
+  const changed = changes.map((change) => change.path);
+  if (!named || (changes.length && valuesOf(object(tool.rawInput) ?? {}, COMMAND_FIELDS).length)) return;
+  if (!changes.length || tool.kind === "delete" || tool.kind === "move") return [...changed, ...named];
+  return named.every((path) => covered(changed, path, key)) ? changed : undefined;
+}
 
 /** Whether a report changes what the tool was approved or shown to do. Results may be added. */
 export function contradicts(tool: AcpTool, update: Record<string, unknown>, workspace: string) {
   const { rawInput, content } = update;
-  const approved = diffsIn(tool.content);
+  const approved = diffsIn(tool.content),
+    reported = diffsIn(content);
+  if (!approved || !reported) return true;
   // Without arguments on the card, a change stands for them.
-  if (rawInput !== undefined && rawInput !== null && canonical(rawInput) !== canonical(tool.rawInput) && (tool.rawInput !== undefined || !approved?.length))
+  if (rawInput !== undefined && rawInput !== null && canonical(rawInput) !== canonical(tool.rawInput) && (tool.rawInput !== undefined || !approved.length))
     return true;
-  const reported = diffsIn(content);
-  if (!reported) return true;
   const key = fileKeys(workspace);
-  if (reported.some((r) => !approved?.some((a) => key(a.path) === key(r.path) && a.after === r.after))) return true;
-  // A command or a search may name files it came across. These kinds name the files they act on.
-  if (!["read", "edit", "delete", "move"].includes(tool.kind)) return false;
-  const now = targets({ ...tool, rawInput: rawInput ?? undefined, locations: update.locations ?? undefined });
-  const before = new Set([...(targets(tool) ?? []), ...(approved ?? []).map((a) => a.path)].map(key));
-  return !now || now.some((path) => !before.has(key(path)));
+  if (reported.some((r) => !approved.some((a) => key(a.path) === key(r.path) && a.after === r.after))) return true;
+  // A command or a search may name files it came across.
+  if (!approved.length && !ON_FILES.includes(tool.kind)) return false;
+  const files = affected(tool, approved, key);
+  const now = affected({ ...tool, rawInput: rawInput ?? undefined, locations: update.locations ?? undefined }, [], key);
+  return !files || !now || (rawInput && valuesOf(object(rawInput) ?? {}, COMMAND_FIELDS).length > 0) || now.some((path) => !covered(files, path, key));
 }
 
 /** Paths the client gives for this call, from the protocol's own field and from arguments named like a path. */
@@ -206,6 +225,20 @@ export function fileStamp(files: readonly string[]) {
   );
 }
 
+/** What a request with a change says besides it. The texts and the path that the change already shows are left out. */
+function unshown(rawInput: unknown, changes: readonly Diff[], key: Key) {
+  const input = object(rawInput);
+  if (!input) return rawInput;
+  const rest = Object.entries(input).filter(([name, value]) => {
+    if (typeof value !== "string") return true;
+    if (/path|file/i.test(name)) return !changes.some((change) => key(change.path) === key(value));
+    return !(
+      /old|new|text|content|string|before|after|replace|search|code/i.test(name) && changes.some((c) => c.after.includes(value) || c.before?.includes(value))
+    );
+  });
+  return rest.length ? Object.fromEntries(rest) : undefined;
+}
+
 const NAMES: Record<string, string> = { edit: "Edit", delete: "Delete", move: "Move", execute: "Command", search: "Search", fetch: "Web request" };
 const declined = (reason: string): Verdict => ({ action: "decline", reason });
 
@@ -213,7 +246,10 @@ const declined = (reason: string): Verdict => ({ action: "decline", reason });
 export function judge(tool: AcpTool, conversation: NativeConversation, workspace: string, server: string): Verdict {
   const changes = diffsIn(tool.content);
   if (!changes) return declined("The request did not show the whole change.");
-  const kind = changes.length ? "edit" : tool.kind;
+  // A client that names no known action may still show a change. Any other action can't carry one: the card would hide it.
+  const kind = changes.length && !Object.hasOwn(NAMES, tool.kind) && !["read", "think", "switch_mode"].includes(tool.kind) ? "edit" : tool.kind;
+  if (changes.length && !["edit", "delete", "move"].includes(kind)) return declined("The request mixed a text change with another action.");
+  const key = fileKeys(workspace);
   if (kind === "read") {
     const files = ordinaryRead(tool, workspace);
     return files
@@ -226,21 +262,23 @@ export function judge(tool: AcpTool, conversation: NativeConversation, workspace
   if (!coding && !call) return declined("This session type cannot edit files, run commands or use this tool.");
   let files: string[] = [];
   if (kind === "edit" || kind === "delete" || kind === "move") {
-    // A deletion or a move can come with a text change and still name other files.
-    const named = tool.kind === "delete" || tool.kind === "move" ? targets(tool) : [];
-    const paths = named && [...changes.map((change) => change.path), ...named];
-    if (!paths?.length) return declined("The request did not show what it would change.");
+    const paths = affected(tool, changes, key);
+    if (!paths?.length || (kind === "edit" && !changes.length)) return declined("The request did not show all it would change.");
     if (!paths.every((path) => workspaceRead(workspace, path)))
       return declined(
         "Only ordinary files up to 1 MB inside this workspace can be changed. Links, hidden files and files that look like secrets are excluded.",
       );
-    files = [...new Map(paths.map((path) => [fileKeys(workspace)(path), resolve(workspace, path)])).values()];
-    if (tool.kind === "move" && files.length < 2) return declined("The request did not show both where a file is and where it would go.");
+    files = [...new Map(paths.map((path) => [key(path), resolve(workspace, path)])).values()];
+    if (kind === "move" && files.length < 2) return declined("The request did not show both where a file is and where it would go.");
   }
-  const request = visible(described(tool.rawInput ?? tool.content)).trim();
-  // A deletion or a move has no text of its own to show, so the card starts with every file it names.
-  const list = tool.kind === "delete" || tool.kind === "move" ? files.map(visible).join("\n") + "\n\n" : "";
-  const detail = (list + (changes.length ? changes.map(shown).join("\n\n") : request)).trim();
+  // Every file a deletion or a move names, every change, and whatever else the request says.
+  const detail = [
+    kind === "delete" || kind === "move" ? files.map(visible).join("\n") : "",
+    ...changes.map(shown),
+    visible(described(changes.length ? unshown(tool.rawInput, changes, key) : (tool.rawInput ?? tool.content))).trim(),
+  ]
+    .filter(Boolean)
+    .join("\n\n");
   if (!detail || !tool.title.trim()) return declined("The request did not say what it would do.");
   if (detail.length > LONGEST_DETAIL) return declined("The request is too long to review on a card.");
   const title = visible(tool.title);

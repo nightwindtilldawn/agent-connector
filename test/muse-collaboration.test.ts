@@ -884,6 +884,43 @@ test("two files that differ only in case stay apart where the folder tells case 
   await f.closedFor(/without approval/);
 });
 
+for (const exact of [true, false])
+  test("two new files in an empty folder that " + (exact ? "tells case apart stay apart" : "ignores case are one"), {
+    skip: process.platform !== "win32",
+  }, async (t) => {
+    const outcome = async (between: (folder: string) => void) => {
+      const f = await coding(t);
+      const folder = join(f.workspace, "fresh");
+      mkdirSync(folder);
+      if (exact && spawnSync("fsutil.exe", ["file", "setCaseSensitiveInfo", folder, "enable"], { windowsHide: true }).status !== 0) return "unsupported";
+      // Both are announced while the folder is empty and says nothing about case.
+      const [first, second] = ["fresh/a.txt", "fresh/A.txt"].map((path, i) => {
+        const edit = { path, content: "new" };
+        const item = f.peer.startItem("toolCall", editCall(edit));
+        f.peer.approval({ itemId: item, ...editApproval(edit, path, "approval-" + i) });
+        return item;
+      });
+      await setImmediate();
+      f.requests.decide(f.requests.list()[0].id, { kind: "allow" });
+      await setImmediate();
+      writeFileSync(join(folder, "a.txt"), "new");
+      f.peer.completeItem(first, "toolCall", { status: "completed" });
+      await setImmediate();
+      f.requests.decide(f.requests.list()[0].id, { kind: "deny" });
+      await setImmediate();
+      between(folder);
+      f.peer.completeItem(second, "toolCall", { status: "rejected" });
+      f.peer.finish();
+      await setImmediate();
+      return f.state();
+    };
+    // The denied file, or the denied change, appears anyway. Then the control: it does not.
+    const changed = await outcome((folder) => writeFileSync(join(folder, "A.txt"), "changed anyway"));
+    if (changed === "unsupported") return t.skip("this system does not offer it");
+    assert.equal(changed, "closed");
+    assert.equal(await outcome(() => {}), "idle");
+  });
+
 test("a session names an approval mode in which unknown tool use is never allowed by itself", async (t) => {
   for (const [mode, expected] of [
     ["owner", "denyUnmatched"],
