@@ -265,9 +265,16 @@ function setup(
   const listTasks = wakes.watching(workingStateTools(claims).find((t) => t.name === "list_tasks")!);
   let n = 0;
   const keys = `w${++setups}-`;
-  /** The session's own list_tasks call, through the watched tool. */
-  const read = (principal: AgentSessionPrincipal) =>
-    listTasks.run({ principal, idempotencyKey: `${keys}r${++n}`, args: {} } as ToolCall) as Promise<{ project: string | null }>;
+  /**
+   * The session's own list_tasks call, through the watched tool. It is in the turn that the wake-up handed to it
+   * started, so its client has taken that message by then.
+   */
+  const read = (principal: AgentSessionPrincipal) => {
+    db.prepare(
+      "UPDATE agent_messages SET state = 'observed', updated_at = ? WHERE to_agent = ? AND to_session = ? AND state = 'queued' AND id IN (SELECT message FROM team_wakes)",
+    ).run(time.now, principal.agent, principal.sessionId);
+    return listTasks.run({ principal, idempotencyKey: `${keys}r${++n}`, args: {} } as ToolCall) as Promise<{ project: string | null }>;
+  };
   /**
    * Team on in project one, a1 its leader, and a run with this turn limit and the tasks t0, t1 and t2. Its start asks
    * the leader for a plan.
@@ -385,7 +392,9 @@ test("storage: one waiting and one outstanding wake-up per recipient, a settled 
   const insert = (id: string, recipient: string) =>
     s.db.prepare("INSERT INTO team_wakes(id, run, recipient, state, created_at) VALUES (?, ?, ?, 'waiting', 1)").run(id, run.id, recipient);
   const out = (id: string, state: string) =>
-    s.db.prepare("UPDATE team_wakes SET state = ?, message = ?, causes = '[]', sending_at = 2 WHERE id = ?").run(state, `m-${id}`, id);
+    s.db
+      .prepare("UPDATE team_wakes SET state = ?, message = ?, causes = '[]', sending_at = 2, handed_at = 2, after_turn = 0 WHERE id = ?")
+      .run(state, `m-${id}`, id);
   insert("w-1", "beta:b2");
   assert.throws(() => insert("w-2", "beta:b2"), /UNIQUE/);
   insert("w-other", "alpha:a2");
@@ -1750,7 +1759,11 @@ const HOLDS: Record<WakeHold, Record<string, (r: Ready) => void>> = {
   outstanding: {
     "an earlier one went": ({ s, run }) => {
       s.db.prepare("INSERT INTO team_wakes(id, run, recipient, state, created_at) VALUES ('w-early', ?, 'alpha:a2', 'waiting', 1)").run(run);
-      s.db.prepare("UPDATE team_wakes SET state = 'sending', message = 'm-early', causes = '[]', sending_at = 1 WHERE id = 'w-early'").run();
+      s.db
+        .prepare(
+          "UPDATE team_wakes SET state = 'sending', message = 'm-early', causes = '[]', sending_at = 1, handed_at = 1, after_turn = 0 WHERE id = 'w-early'",
+        )
+        .run();
       s.db.prepare("UPDATE team_wakes SET state = 'uncertain' WHERE id = 'w-early'").run();
     },
   },

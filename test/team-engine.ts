@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { mock } from "node:test";
 import type { Agent, Sink } from "../src/agents/types.ts";
-import { type PlanTask, PLAN_SCHEMA, type WakeReason } from "../src/api-types.ts";
+import { type PlanTask, PLAN_SCHEMA, type TEAM_DEFAULTS, type WakeReason } from "../src/api-types.ts";
 import { Billing } from "../src/billing.ts";
 import { composeEngine, watchTurns } from "../src/compose.ts";
 import { Integrations } from "../src/messaging/integration.ts";
@@ -44,6 +44,8 @@ export interface EngineOptions {
   scope?: string;
   /** The tools of another agent's client, which has one session in the project (PEER). */
   peer?: readonly string[];
+  /** The owner's limits for wake-ups (src/config.ts). Default: TEAM_DEFAULTS. */
+  limits?: Record<keyof typeof TEAM_DEFAULTS, number>;
 }
 export const PEER = "peer:one";
 
@@ -58,7 +60,8 @@ export async function engine(opts: EngineOptions = {}) {
   mock.timers.enable({ apis: ["Date"], now: 1_800_000_000_000 });
   // The clock nobody sets moves with the test's: beside a real one, a slow computer would look like a clock set back
   // (src/team-baselines.ts), and the looks before it would count for nothing.
-  const steady = mock.method(performance, "now", () => Date.now());
+  let setBack = 0;
+  const steady = mock.method(performance, "now", () => Date.now() + setBack);
   const agent: Agent = {
     id: "test",
     name: "Test",
@@ -84,12 +87,16 @@ export async function engine(opts: EngineOptions = {}) {
   const folders = new Map<string, string>();
   /** What a test does while a delivery is proved, before the last look, and what it sees at the handoff itself. */
   const during: { proof?: () => unknown; handoff?: (session: string) => void } = {};
+  /** What a session's client answers a delivery with, where it doesn't queue it, and what it shows of a message later. */
+  const answers = new Map<string, "uncertain">();
+  const shows = new Map<string, "unknown" | { failed: string }>();
   const compose = () => {
     const parts = composeEngine({
       ledger: join(dataDir, "ledger.db"),
       dataDir,
       agents: [agent],
       freeMemoryMb: opts.freeMemoryMb ?? (() => 100_000),
+      ...(opts.limits && { teamLimits: opts.limits }),
       integrations: (db) => {
         const all = new Integrations({ billing: new Billing(db), ownerOf: ledgerOwners(db, [agent]) });
         const at = (id: string) => folders.get(`test:${id}`) ?? folder;
@@ -115,11 +122,12 @@ export async function engine(opts: EngineOptions = {}) {
           delivery: {
             availability: (id: string) => (closed.has(`test:${id}`) ? { ok: false, reason: "Closed." } : { ok: true, needsWake: false }),
             turnActive: async (id: string) => inTurn.has(`test:${id}`),
-            observe: (_id: string, message: { id: string }) => (taken.has(message.id) ? "observed" : "pending"),
+            observe: (id: string, message: { id: string }) => (taken.has(message.id) ? "observed" : (shows.get(`test:${id}`) ?? "pending")),
             dispatch: async (session: string, message: { id: string; text: string }) => {
               during.handoff?.(`test:${session}`);
               dispatched.push({ to: `test:${session}`, text: message.text });
               waiting.push({ to: `test:${session}`, id: message.id });
+              if (answers.get(`test:${session}`) === "uncertain") return { state: "uncertain" as const, reason: "Nobody can tell." };
               return { state: "queued" as const, receipt: message.id };
             },
           },
@@ -184,6 +192,11 @@ export async function engine(opts: EngineOptions = {}) {
     /** The designation each reviewer reviews under. */
     reviews,
     pass: (ms: number) => mock.timers.tick(ms),
+    /** The computer's clock is set back. The one nobody sets goes on. */
+    setsBack(ms: number) {
+      setBack += ms;
+      mock.timers.setTime(Date.now() - ms);
+    },
     principal: (session: string): AgentSessionPrincipal => ({
       kind: "agent-session",
       agent: "test",
@@ -252,6 +265,8 @@ export async function engine(opts: EngineOptions = {}) {
         for (const session of SESSIONS) await s.read(session);
         for (const { id } of waiting.splice(0)) taken.add(id);
       }
+      // Each read its tasks outside any turn: the engine has seen since that none of them is in one.
+      await s.tick();
       assert.deepEqual(
         s.causes().filter((c) => c.state === "waiting"),
         [],
@@ -312,11 +327,19 @@ export async function engine(opts: EngineOptions = {}) {
       await s.teamBaselines.settled();
       await s.workClaims.teamSettled();
     },
-    /** A session's turn begins, with every delivery that waited for it. */
-    async begin(session: string) {
+    answers,
+    shows,
+    /** Its client begins a turn with every delivery that waited for it. Its log doesn't say so yet. */
+    takes(session: string) {
       mock.timers.tick(1000);
       inTurn.add(session);
       for (let i = waiting.length - 1; i >= 0; i--) if (waiting[i]!.to === session) taken.add(waiting.splice(i, 1)[0]!.id);
+    },
+    /** Its log says that a turn of it began or ended, now or at `at`. The engine hasn't read that yet. */
+    marks: (session: string, phase: "start" | "end", at = Date.now()) => line(session, { phase, at }),
+    /** A session's turn begins, with every delivery that waited for it. */
+    async begin(session: string) {
+      s.takes(session);
       line(session, { phase: "start" });
       if (running) await s.readLogs();
     },

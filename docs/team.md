@@ -271,7 +271,27 @@ The same rule says whether a recipient is `busy` by its turn record, and whether
 
 Codex can't say that a thread is idle, only that it is open. So a thread that was reopened after Codex died in the middle of a turn counts as at work until its next turn or until it is closed. A wake-up that waits for that shows why.
 
-A session that was sent a wake-up counts too, until it begins a turn or the wake-up settles, for at most 30 minutes. So several wake-ups decided in one pass stay within the limit together.
+**A turn that no record tells of.** A record is made when the engine reads in the log that a turn began. That can be long after it did, or never. So a session also counts as at work without one (`TeamWakes.unrecorded`), and there is no gap between the two:
+
+| What shows it | Until |
+|---|---|
+| A wake-up went to it, or may have. Whether the wake-up is `sent`, `uncertain`, `answered` or `unanswered` by then makes no difference. | A turn of its session that began since is recorded: from there on its record says whether it is at work |
+| It called `list_tasks`, whoever started its turn: a wake-up, the owner or another agent | A turn that was open then, or began later, is recorded |
+
+Reading its tasks shows that a session is at work. It doesn't end the first row: the turn that read them can be an earlier one, with the wake-up still in the client's queue.
+
+Without a record, the session stops counting when one of these is so:
+
+- Its client is found idle, after the session took the wake-up's message or read its tasks. Where the client was given the message and hasn't taken it, as far as anybody can see, it must also have been idle for 10 seconds, so that nothing is left in its queue. The client was asked after the last sign of life, not before.
+- Its client's process is gone.
+- The wake-up turns out never to have arrived (`refused`), or it was uncertain and the owner dismissed it. If its message arrived after all, it counts again.
+- 30 minutes passed since the last sign of life: the wake-up itself, its message taken, a read or a report of the session's, its client's word that it is in a turn, or something new in its log. So an agent whose log marks no turns and whose client says nothing holds nothing for good.
+
+So several wake-ups decided in one pass stay within the limit together. The same sessions make a recipient `busy` and hold a folder. A message of the owner's or of an agent's that is only on its way isn't counted. The session it wakes is, from its first `list_tasks` or its turn's record.
+
+**The clock set back.** Times can't be compared then: a turn looks older than the wake-up that started it, and an old turn newer. So a turn record ends the hold only if it was made after the wake-up left (`team_wakes.after_turn`, the last record there was at the handoff), and only if its time can't be from before the clock was set back. The engine notices that by a clock nobody sets, and by a record whose time lies ahead, so also after a restart. What can't be told holds on, until the client is idle or gone, or the 30 minutes are over. They run from the moment the clock was found set back for a time that lies ahead, so by the computer's clock it can be longer by as much as it was set back, and never by more than another 30 minutes. A held folder is let go after 30 minutes by the clock nobody sets.
+
+`test/team-one-turn.ts` goes through the orders in which a wake-up, its session, its log and its client can move. After every step it asks whether a second session in the folder is held, whether the limit counts the first, and whether the first one's own next wake-up waits. It does so with a restart between the steps, and with the clock set back by 5 seconds and by 10 minutes.
 
 ## Wake-ups
 
@@ -452,23 +472,23 @@ The holds are checked in this order, and the first that applies is recorded. The
 | `outstanding` | An earlier wake-up to the session hasn't settled |
 | `paused` | The run is paused, or Pause all is on |
 | `turn-limit` | The run has used its turns |
-| `busy` | The session is in a turn. Its client says so, or its last turn record is open and it counts as at work (see "Before a wake-up"). |
+| `busy` | The session is in a turn. Its client says so, or it counts as at work, by its last turn record or without one (see "Before a wake-up"). |
 | `closed` | The session isn't there or isn't open. Agent Connector never opens or starts one. |
 | `not-ready` | The session's client is known not to have `list_tasks` (see below) |
 | `sessions-working`, `low-memory` | See "Before a wake-up" |
 | `billing` | Billing would refuse the provider's deliveries now |
 | `not-permitted` | The session's access is revoked, the folder it is in now isn't the run's project, or can't be told to be that one and no other (`Projects.onlyProject`), its integration can't call `list_tasks`, agent messaging is off, the last try was refused and its delay isn't over, or nothing in it can be done or told at this moment (`stop.how` is `later` or `unknown`) |
-| `folder-busy` | Nothing else holds it, and another session has its turn in the recipient's folder (see below) or was just sent a wake-up there. `heldBy` names that session. |
+| `folder-busy` | Nothing else holds it, and another session is at work in the recipient's folder, by a turn record or without one (see "Before a wake-up"). `heldBy` names that session. |
 
-`folder-busy` keeps two sessions from writing in one folder at once: nobody could say which of them changed what, and the task would end up `unassessed`. A session's folders are the one its log names, the one its client has it in, and the one a run was charged for its turn in, until that turn is over. A session that was sent a wake-up and has no known folder is taken to be in the same one. Two folders are the same when the measurement of a turn's changes says so (`sameFolder`, `src/turn-changes.ts`), and also when their paths lead to one place (`Projects.leadsTo`): a folder's short 8.3 name, its long one and a link to it are one folder.
+`folder-busy` keeps two sessions from writing in one folder at once: nobody could say which of them changed what, and the task would end up `unassessed`. A session's folders are the one its log names, the one its client has it in, and the one a run was charged for its turn in, until that turn is over. A session that may be in a turn without a record, and has no known folder, is taken to be in the same one. Two folders are the same when the measurement of a turn's changes says so (`sameFolder`, `src/turn-changes.ts`), and also when their paths lead to one place (`Projects.leadsTo`): a folder's short 8.3 name, its long one and a link to it are one folder.
 
 A session can move to another folder within its turn, and its changes are still measured in the folder the turn began in. So an open turn has both: the folder it began in, kept in `turn_records.folder` (migration 44), and the one its session is in now.
 
-Where a session is now has two sources. Its log names a folder, and its client can have it in another one before the log says so (`folderNow`, `src/messaging/integration.ts`). Every look reads both, for the recipient, for sessions at work in a turn and for those that were just woken. While the two differ, either one being busy holds the wake-up.
+Where a session is now has two sources. Its log names a folder, and its client can have it in another one before the log says so (`folderNow`, `src/messaging/integration.ts`). Every look reads both, for the recipient, for sessions at work in a turn and for those that may be in one without a record. While the two differ, either one being busy holds the wake-up.
 
 Where it began isn't known for a turn that was open before that column was there, or that was read from an old log. Such a turn can't be told to be elsewhere, so it holds a wake-up in any folder. A session with no known folder at all holds none.
 
-The hold ends 30 minutes after it first was all that held the wake-up, and doesn't come back for it. It ends at once when the other session's client is found idle, also if its log never says that the turn ended.
+The hold ends 30 minutes after it first was all that held the wake-up, and doesn't come back for it. It ends when the other session's client is found idle, also if its log never says that the turn began or ended.
 
 #### Whether the session has the tools
 
