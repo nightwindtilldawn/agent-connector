@@ -244,7 +244,9 @@ function workFor(t: TeamTask, open: boolean): TeamTaskView {
     listed: null,
     offer: null,
     claim: t.holder ? { id: `claim-${t.key}`, session: t.holder, state: "active", progress: t.blocker ? "blocked" : "in_progress", basis: "plan-offer" } : null,
-    proposal: t.proposal ? { id: t.proposal.id, by: t.holder ?? AUTH, state: "pending", revision: t.revision, at: min(-18), confirmNeeds: null } : null,
+    proposal: t.proposal
+      ? { id: t.proposal.id, by: t.holder ?? AUTH, state: "pending", revision: t.revision, at: min(-18), confirmNeeds: null, shown: `shown:${t.proposal.id}` }
+      : null,
     rubric: t.criteria.map((c) => ({
       criterion: c.text,
       latest: c.worker && { status: c.worker, session: t.holder ?? AUTH, at: min(-18) },

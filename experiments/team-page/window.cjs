@@ -833,6 +833,33 @@ app
     }
 
     // ---- made-up data ----
+    if (ONLY.includes("files")) {
+      await open({ web: "this" });
+      await ask({ step: "rules-plan" });
+      await ask({ step: "rules-run" });
+      await ask({ step: "many-files" });
+      await load("", "light");
+      await openTeam();
+      // More files than a sentence names: it says how many, and one press shows each of them.
+      const task = "strong password";
+      const files = `${card(task)}?.querySelector(".team-reasons details")`;
+      await wait(`${files} && ${card(task)}.textContent.includes("changed 21 files (20 billing, 1 migrations) and deleted 1 file")`, "how many files need the owner");
+      const listed = `[...${files}.querySelectorAll("li")].filter((li) => li.checkVisibility()).length`;
+      if (await run(listed)) failures.push("The list of files is open before it is pressed");
+      await real("many-files");
+      const all = async () => {
+        await click(`${files}?.querySelector("summary")`, "All 22 files");
+        await wait(`${listed} === 22`, "every one of the files");
+      };
+      await real("many-files-open", all);
+      await load("", "light");
+      await openTeam();
+      await all();
+      await click(inCard(task, "Accept the changed files"), "Accept the changed files");
+      await wait(`!(${card(task)})`, "the card gone, once they are accepted");
+      console.log("Team page: a long list of files said how many there are, showed each of them, and was accepted as shown.");
+    }
+
     if (ONLY.includes("sample")) {
       await open({ web: "this" });
       await ask({ step: "team-on" });

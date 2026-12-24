@@ -27,6 +27,7 @@ import {
   criterionSaid,
   earlierVerdicts,
   foundLines,
+  foundOn,
   fromRun,
   inEarlier,
   leaderLabel,
@@ -260,11 +261,181 @@ test("a change that needs the owner is shown with the files, and either confirmi
       posted(RUNS, { action: "clear-mark", task: s.id("reset"), mark, reason: "sensitive-change" }),
     ]);
     // Confirming is the owner's own completion.
-    const proposal = data.taskStates![s.id("stay")].proposal!.id;
-    assert.deepEqual(await s.press(data, "stay", "confirm"), [posted("/api/v1/working-state/proposals", { action: "confirm", proposal })]);
+    const { id: proposal, shown } = data.taskStates![s.id("stay")].proposal!;
+    assert.deepEqual(await s.press(data, "stay", "confirm"), [posted("/api/v1/working-state/proposals", { action: "confirm", proposal, shown })]);
     data = await s.page();
     assert.deepEqual([s.label(data, "reset"), s.label(data, "stay")], ["Done, after its review", "Done"]);
     assert.equal(data.run?.state, "ended");
+  } finally {
+    await s.world.stop();
+  }
+});
+
+test("however many files need the owner, the page says how many and has every one of them; of ordinary ones it has the first, and says how many more there are", async () => {
+  const billing = Array.from({ length: 20 }, (_, i) => `src/billing/part-${i}.ts`);
+  const s = await started("many", one());
+  try {
+    const at = Date.now();
+    await s.propose("auth", "reset", await s.accept("auth", "reset"));
+    await s.world.turn("auth", at, "finished", [
+      ...billing.map((path) => ({ path, status: "M" })),
+      { path: "db/migrations.sql", status: "A" },
+      { path: "src/old.ts", status: "D" },
+    ]);
+    await s.review("reset", "approved");
+    const data = await s.page();
+    const task = s.task(data, "reset");
+    const [found, ...rest] = foundOn(data, task);
+    assert.equal(rest.length, 0);
+    assert.equal(found.line, "Codex · Auth changed 21 files (20 billing, 1 migrations) and deleted 1 file.");
+    assert.equal(found.files?.label, "All 22 files");
+    assert.deepEqual(
+      new Set(found.files?.names),
+      new Set([...billing.map((path) => `${path} (billing)`), "db/migrations.sql (migrations)", "Deleted: src/old.ts"]),
+    );
+    assert.equal(found.files?.rest, null);
+    // On its card and in its row alike.
+    const { NeedCard, Tasks } = await vite.ssrLoadModule("/src/TeamPage.tsx");
+    const given = {
+      data,
+      send: async () => true,
+      control: () => ({ busy: false, disabled: false }),
+      outcome: () => null,
+      openTask() {},
+      inPlan: () => false,
+      seeTask() {},
+      seePlan() {},
+      seeLeader() {},
+      openMessaging() {},
+    };
+    const need = needs(data, null).find((n) => n.kind === "confirm")!;
+    for (const [where, html] of [
+      ["card", renderToStaticMarkup(createElement(NeedCard, { ...given, need }))],
+      ["row", renderToStaticMarkup(createElement(Tasks, { ...given, filter: null, open: task.id }))],
+    ])
+      for (const path of [...billing, "db/migrations.sql", "src/old.ts"]) assert.ok(html.includes(path), `${where}: ${path}`);
+
+    const files = [
+      { path: "src/billing.ts", status: "M", concern: "billing" },
+      ...Array.from({ length: 20 }, (_, i) => ({ path: `src/${i}.ts`, status: "M", concern: null })),
+    ];
+    const shared = told(s, data, "reset", { found: [{ reason: "unassessed", why: "shared-folder", session: s.world.keyOf("auth"), files, more: 25 }] });
+    const [short] = foundOn(shared, task);
+    assert.equal(short.line, "In a folder Codex · Auth shared with another session, someone changed 46 files (1 billing).");
+    assert.deepEqual(
+      [short.files?.label, short.files?.names.length, /^The other 25 are ordinary files/.test(short.files?.rest ?? "")],
+      ["21 of the 46 files", 21, true],
+    );
+    // The same number of others is another finding: neither is dropped for the other.
+    const twice = [files.slice(0, 6), files.slice(6, 12)].map((some) => ({
+      reason: "unassessed" as const,
+      why: "shared-folder" as const,
+      session: null,
+      files: some,
+    }));
+    assert.equal(foundOn(told(s, data, "reset", { found: [twice[1], { ...twice[1], files: files.slice(12, 18) }] }), task).length, 2);
+  } finally {
+    await s.world.stop();
+  }
+});
+
+test("a confirmation is for what the page showed: with something else found meanwhile it isn't applied, the page says so, and shows it", async () => {
+  const s = await started("shown", one({ ownerOnly: true }));
+  try {
+    const at = Date.now();
+    await s.propose("auth", "reset", await s.accept("auth", "reset"));
+    const shown = await s.page();
+    const confirm = taskActs(shown, s.task(shown, "reset")).find((a) => a.act === "confirm")!;
+    await s.world.turn("auth", at, "finished", [{ path: "src/billing/price.ts", status: "M" }]);
+    await s.review("reset", "approved");
+    const answer = await act(confirm.action, "");
+    assert.ok(!answer.ok && /^Not confirmed\. .*changed since the page showed it\. Look again/.test(answer.message), JSON.stringify(answer));
+    assert.equal(s.world.state.task(s.id("reset"))!.status, "open");
+    // The project's plan doesn't show what was found, and says where to look.
+    const task = (await s.board()).tasks.find((t) => t.id === s.id("reset"))!;
+    const onBoard = task.proposal!;
+    assert.equal(onBoard.onTeamPage, true);
+    const { TaskCard } = await vite.ssrLoadModule("/src/TaskCard.tsx");
+    const card = renderToStaticMarkup(createElement(TaskCard, { task, byId: new Map(), act() {} }));
+    assert.match(card, /Confirm it on the project’s Team page, which shows it/);
+    assert.match(card, /<button[^>]* disabled="">Confirm done<\/button><button type="button" class="set-button">Decline<\/button>/);
+    const blind = await api.decideProposal(onBoard.id, "confirm");
+    assert.deepEqual([blind.result.state, blind.result.reason], ["pending", "team-findings"]);
+    const now = await s.page();
+    assert.deepEqual(foundLines(now, s.task(now, "reset")), ["Codex · Auth changed src/billing/price.ts (billing)."]);
+    assert.notEqual(taskActs(now, s.task(now, "reset")).find((a) => a.act === "confirm")!.subject, confirm.subject, "another button");
+    await s.press(now, "reset", "confirm");
+    assert.equal(s.label(await s.page(), "reset"), "Done");
+  } finally {
+    await s.world.stop();
+  }
+});
+
+test("what a late turn changed is measured after the page showed it: the press made before that accepts nothing, and the page shows the files", async () => {
+  const s = await started("late-measured", one());
+  try {
+    const at = Date.now();
+    await s.propose("auth", "reset", await s.accept("auth", "reset"));
+    await s.world.turn("auth", at, "finished", [{ path: "src/reset.ts", status: "M" }]);
+    await s.review("reset", "approved");
+    await s.world.turn("auth", at + 1, "finished");
+    await s.world.housekeeping();
+    const shown = await s.page();
+    assert.deepEqual(s.needsOf(shown, "reset"), ["late"]);
+    assert.match(foundLines(shown, s.task(shown, "reset")).join(" "), /changed files that weren't measured\.$/);
+    const accept = taskActs(shown, s.task(shown, "reset")).find((a) => a.act === "clear-mark:late-change")!;
+    const { id, started_at, ended_at } = s.world.db.prepare("SELECT id, started_at, ended_at FROM turn_records WHERE changes_id IS NULL").get() as Record<
+      string,
+      number
+    >;
+    const row = s.world.db
+      .prepare("INSERT INTO turn_changes(session, turn_at, end_at, status, files) VALUES (?, ?, ?, 'complete', ?)")
+      .run(s.world.keyOf("auth"), started_at, ended_at, JSON.stringify([{ path: "src/billing.ts", status: "M", attributed: true }])).lastInsertRowid;
+    s.world.db.prepare("UPDATE turn_records SET changes = 'pending' WHERE id = ?").run(id);
+    s.world.db.prepare("UPDATE turn_records SET changes = 'recorded', changes_id = ? WHERE id = ?").run(row, id);
+    const answer = await act(accept.action, "");
+    assert.ok(!answer.ok && /changed since the page showed it\. Look again/.test(answer.message), JSON.stringify(answer));
+    const now = await s.page();
+    assert.deepEqual(s.needsOf(now, "reset"), ["late"]);
+    assert.match(foundLines(now, s.task(now, "reset")).join(" "), /changed src\/billing\.ts \(billing\)\.$/);
+    assert.notEqual(taskActs(now, s.task(now, "reset")).find((a) => a.act === "clear-mark:late-change")!.subject, accept.subject);
+    await s.press(now, "reset", "clear-mark:late-change");
+    await s.world.housekeeping();
+    assert.deepEqual(s.needsOf(await s.page(), "reset"), []);
+  } finally {
+    await s.world.stop();
+  }
+});
+
+test("a late turn says what may have been somebody else's, and that there may be more, where that isn't known", async () => {
+  const s = await started("late-words", one());
+  try {
+    const data = await s.page();
+    const [b, o] = [
+      { path: "src/billing.ts", status: "M", concern: "billing" },
+      { path: "src/a.ts", status: "M" },
+    ];
+    const said = (late: Partial<NonNullable<TeamTaskView["late"]>[number]>) => {
+      const of = told(s, data, "reset", {
+        needsOwner: ["late-change"],
+        found: [],
+        late: [{ session: s.world.keyOf("auth"), turn: 1, startedAt: Date.now(), files: null, ...late }],
+      });
+      return foundLines(of, s.task(of, "reset"))[0]
+        .replace(/^Codex · Auth's turn from [^c]*(?=changed)/, "It ")
+        .replace(/turn from .*?, someone/, "turn, someone");
+    };
+    assert.equal(said({ files: [b, o] }), "It changed src/billing.ts (billing) and src/a.ts.");
+    assert.equal(said({ files: [b], partly: true }), "It changed src/billing.ts (billing). It wasn't measured in full, so there may be more.");
+    assert.equal(
+      said({ files: [{ ...b, around: true }, o] }),
+      "It changed src/a.ts. Around it, someone changed src/billing.ts (billing). Whether that turn did it isn't known.",
+    );
+    assert.equal(
+      said({ files: [{ ...b, around: true }] }),
+      "Around Codex · Auth's turn, someone changed src/billing.ts (billing). Whether that turn did it isn't known.",
+    );
+    assert.equal(said({ files: [] }), "It changed no file.");
   } finally {
     await s.world.stop();
   }
@@ -345,11 +516,11 @@ test("work that no review will complete is the owner's, whatever the reason, and
     assert.deepEqual([partly.label(data, "reset"), partly.needsOf(data, "reset")], ["Yours to confirm", ["confirm"]]);
     assert.match(whyYours(data, partly.task(data, "reset"))[0], /didn't report every criterion as met/);
     // What a confirmation can't do is said in words, and nothing is claimed to have happened.
-    const proposal = data.taskStates![partly.id("reset")].proposal!.id;
+    const { id: proposal, shown } = data.taskStates![partly.id("reset")].proposal!;
     partly.world.claims.setSettings(partly.world.project, { acceptance: "owner-after-review" });
     partly.world.claims.removeDesignation((await partly.world.call("docs", "list_tasks")).designations[0].id);
     await act({ to: "proposal", proposal, decision: "decline" }, "");
-    const late = await act({ to: "proposal", proposal, decision: "confirm" }, "");
+    const late = await act({ to: "proposal", proposal, decision: "confirm", shown }, "");
     assert.ok(!late.ok && /^Not confirmed\./.test(late.message), JSON.stringify(late));
   } finally {
     await partly.world.stop();

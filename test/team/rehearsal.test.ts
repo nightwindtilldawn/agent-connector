@@ -149,7 +149,7 @@ for (const [name, back] of [
       const records = h.parts.db.prepare("SELECT ended, changes FROM turn_records WHERE session = ? ORDER BY id").all(team.worker);
       assert.deepEqual({ ...records[1] }, { ended: "finished", changes: "none" });
 
-      await h.owner.confirm(b.proposal!.id);
+      await h.owner.confirm(b.proposal!.id, b.proposal!.shown);
       await h.settle();
       const end = await finish(h, team.project);
       assert.deepEqual(deciders(end), ["a:engine", "b:owner", "c:engine"]);

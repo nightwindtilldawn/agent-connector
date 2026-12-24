@@ -425,8 +425,9 @@ export class Owner {
     return this.ws("approve-claim", "requests", { request, action: "approve" });
   }
 
-  confirm(proposal: string) {
-    return this.ws("confirm-completion", "proposals", { proposal, action: "confirm" });
+  /** Confirms a proposal, for what the page showed with it where it is a run's task. */
+  confirm(proposal: string, shown?: string) {
+    return this.ws("confirm-completion", "proposals", { proposal, action: "confirm", shown });
   }
 
   offer(task: string, revision: number, session: string) {

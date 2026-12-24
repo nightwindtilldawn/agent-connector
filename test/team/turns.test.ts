@@ -54,7 +54,7 @@ for (const [name, long] of [
             files: [{ path: workFile(card.taskIds.b), status: "A", concern: null }],
           },
         ]);
-        await h.owner.confirm(b.proposal!.id);
+        await h.owner.confirm(b.proposal!.id, b.proposal!.shown);
         await h.settle();
       }
       const end = await finish(h, team.project);

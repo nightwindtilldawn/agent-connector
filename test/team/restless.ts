@@ -112,7 +112,7 @@ async function restless(h: Harness, seed: number, insideTurns: boolean, story: s
     const [{ key, found, proposal }] = waiting;
     assert.ok(cut.has(key), `task ${key} needs the owner (${found.map((f) => f.why).join(", ")}) and no turn of its worker was cut off`);
     assert.ok(!confirmed.includes(key));
-    await h.owner.confirm(proposal!.id);
+    await h.owner.confirm(proposal!.id, proposal!.shown);
     confirmed.push(key);
     await goOn();
   }

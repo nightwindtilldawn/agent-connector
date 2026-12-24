@@ -33,7 +33,8 @@ import {
   DID,
   earlierVerdicts,
   type Filter,
-  foundLines,
+  type FoundLine,
+  foundOn,
   fromRun,
   heldAdrift,
   heldFirst,
@@ -813,6 +814,24 @@ export function Tasks({
   );
 }
 
+/** What was found about a task, in a list of why it is the owner's. A long list of files is folded away, with how many there are. */
+const Found = ({ lines }: { lines: FoundLine[] }) =>
+  lines.map(({ line, files }) => (
+    <li key={JSON.stringify([line, files?.names])}>
+      {line}
+      {files && (
+        <Disclosure summary={files.label}>
+          <ul className="team-files">
+            {files.names.map((name) => (
+              <li key={name}>{name}</li>
+            ))}
+          </ul>
+          {files.rest && <p className="team-meta">{files.rest}</p>}
+        </Disclosure>
+      )}
+    </li>
+  ));
+
 function TaskRow({
   task,
   open,
@@ -827,7 +846,7 @@ function TaskRow({
   const turn = lastTurn(data, task);
   const stopped = stoppedAs(data, task);
   const aside = runOpen(data) ? asideAs(data, task) : null;
-  const found = foundLines(data, task);
+  const found = foundOn(data, task);
   const earlier = earlierVerdicts(data, task);
   const waits = waitsAs(data, task);
   const adrift = adriftAs(data, task);
@@ -921,9 +940,7 @@ function TaskRow({
             {reasons.map((r) => (
               <li key={r}>{r}</li>
             ))}
-            {found.map((f) => (
-              <li key={f}>{f}</li>
-            ))}
+            <Found lines={found} />
           </ul>
         </div>
       )}
@@ -1289,31 +1306,33 @@ export function NeedCard({
     disagreement: {
       badge: "Disagreement",
       text: needsOwner("disagreement"),
-      reasons: foundLines(data, task),
+      reasons: [],
       settles: ["clear-mark:disagreement"],
       more: talk(task.holder),
     },
     unassignable: { badge: "Not offered", text: needsOwner("unassignable"), reasons: [], settles: ["offer-again"], more: null },
     stopped: { badge: "Stopped", text: stopped?.says ?? "", reasons: [], settles: stopped?.settles ?? [], more: null },
-    late: { badge: "Changed late", text: needsOwner("late-change"), reasons: foundLines(data, task), settles: ["clear-mark:late-change"], more: null },
+    late: { badge: "Changed late", text: needsOwner("late-change"), reasons: [], settles: ["clear-mark:late-change"], more: null },
     confirm: {
       badge: "Yours to confirm",
       text: task.proposal?.verdict === "approved" ? "A reviewer approved it." : "Its work is proposed as done.",
-      reasons: [...whyYours(data, task), ...foundLines(data, task)],
+      reasons: whyYours(data, task),
       settles: ["give-role", "confirm", ...["plan", "owner", "sensitive-change", "unassessed"].map((r) => `clear-mark:${r}`), "decline"],
       more: null,
     },
   }[need.kind];
+  const found = need.kind === "disagreement" || need.kind === "late" || need.kind === "confirm" ? foundOn(data, task) : [];
   return (
     <Card title={task.title} status={<Badge tone="warning">{said.badge}</Badge>}>
       <CardHelp>
         {where} · {said.text}
       </CardHelp>
-      {said.reasons.length > 0 && (
+      {said.reasons.length + found.length > 0 && (
         <ul className="team-reasons">
           {said.reasons.map((r) => (
             <li key={r}>{r}</li>
           ))}
+          <Found lines={found} />
         </ul>
       )}
       {held && <FieldMessage tone="info">{held}</FieldMessage>}

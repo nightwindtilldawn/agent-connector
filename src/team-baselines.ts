@@ -156,8 +156,6 @@ const FOLDERS_KEPT = 100;
 const LOGS_KEPT = 50;
 /** A turn that began this soon after a look, with no other in the folder, is the one the changes in between are said to be around. */
 const SOON_MS = 10_000;
-/** Files named for one turn. One is enough to need the owner. */
-const FILES_KEPT = 50;
 /** The clock is kept right in small steps all the time. One back by more than this is a clock that was set back. */
 const SET_BACK_MS = 50;
 
@@ -738,9 +736,9 @@ export class TeamBaselines implements TurnMeasurer, TeamFolders {
     return saw;
   }
 
-  /** What a turn's check came to, once. Null: it couldn't be made. */
+  /** What a turn's check came to, once: every file, since each of them is the owner's to see. Null: it couldn't be made. */
   private store(record: number, files: Checked[] | null) {
-    const once = files && [...new Map(files.map((f) => [`${f.path}\0${f.status}`, f])).values()].slice(0, FILES_KEPT);
+    const once = files && [...new Map(files.map((f) => [`${f.path}\0${f.status}`, f])).values()];
     this.db
       .prepare("UPDATE team_turn_checks SET state = ?, files = ? WHERE turn = ? AND state = 'under-way'")
       .run(once ? "complete" : "failed", once && JSON.stringify(once), record);
@@ -949,7 +947,7 @@ export class TeamBaselines implements TurnMeasurer, TeamFolders {
         if (strayed?.length === 0) continue;
         this.db
           .prepare("INSERT INTO team_task_strays(task, kind, session, files, at) VALUES (?, 'folder', ?, ?, ?)")
-          .run(task, whose, strayed && JSON.stringify(strayed.slice(0, FILES_KEPT)), look.finished);
+          .run(task, whose, strayed && JSON.stringify(strayed), look.finished);
       }
       for (const h of ended) this.db.prepare("UPDATE team_hold_folders SET closed = 1 WHERE hold = ? AND folder = ?").run(h.hold, h.folder);
       this.db

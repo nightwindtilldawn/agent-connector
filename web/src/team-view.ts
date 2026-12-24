@@ -850,15 +850,14 @@ export function taskActs(data: TeamPageData, task: TeamTask): TaskAct[] {
       }.`,
     });
   const proposal = work?.proposal?.state === "pending" ? work.proposal.id : null;
-  // The work, and the last verdict on it that the owner is shown: another of either is another button.
-  const seen = [proposal, work?.reviews.at(-1)?.id].filter(Boolean).join(":");
   // With no room for its evidence, the owner's own confirmation is refused as well.
-  if (proposal && can.includes("confirm") && !(work?.listed?.reason === "rule-cannot-complete" && work.listed.last === "evidence-full"))
+  if (work?.proposal && proposal && can.includes("confirm") && !(work?.listed?.reason === "rule-cannot-complete" && work.listed.last === "evidence-full"))
     out.push({
       act: "confirm",
       label: "Confirm it's done",
-      action: { to: "proposal", proposal, decision: "confirm" },
-      subject: seen,
+      action: { to: "proposal", proposal, decision: "confirm", shown: work.proposal.shown },
+      // The work, what was found about its task and the verdicts on it: another of any is another button, and another answer.
+      subject: work.proposal.shown,
     });
   // An unassignable mark goes when the task is offered again or another session is named: clearing it alone leaves the task where it was.
   // It names what ended, as the page shows it: another offer or claim that has ended since is another thing to answer.
@@ -911,11 +910,42 @@ export function taskActs(data: TeamPageData, task: TeamTask): TaskAct[] {
   return out;
 }
 
-const changed = (files: ReadonlyArray<{ path: string; status: string; concern?: string | null }>): string => {
+/** How many files a sentence names. With more it says how many there are, and a list of its own has them all. */
+const FILES_NAMED = 5;
+type ChangedFile = { path: string; status: string; concern?: string | null };
+/** Each file once: two looks at one can have seen it in two ways, as added and as changed. */
+const distinct = <F extends ChangedFile>(files: readonly F[]): F[] => [...new Map(files.map((f) => [`${f.status === "D"} ${f.path}`, f])).values()];
+/** Why the owner decides about a file, unless it is that it's gone, which is said. */
+const concernOf = (f: ChangedFile) => (f.concern && f.concern !== "deleted" ? f.concern : null);
+
+/** What was changed and deleted: each file by its name, or how many there are and of which kinds. `more`: ordinary ones that aren't among them. */
+const changed = (files: readonly ChangedFile[], more = 0, many = files.length + more > FILES_NAMED): string => {
   const [gone, kept] = [files.filter((f) => f.status === "D"), files.filter((f) => f.status !== "D")];
-  const names = (some: typeof files) => list(some.map((f) => (f.concern && f.concern !== "deleted" ? `${f.path} (${f.concern})` : f.path)));
-  return [kept.length ? `changed ${names(kept)}` : "", gone.length ? `deleted ${names(gone)}` : ""].filter(Boolean).join(" and ");
+  const said = (some: typeof files, others = 0) => {
+    if (!many) return list(some.map((f) => (concernOf(f) ? `${f.path} (${concernOf(f)})` : f.path)));
+    const kinds = new Map<string, number>();
+    for (const concern of some.flatMap((f) => concernOf(f) ?? [])) kinds.set(concern, (kinds.get(concern) ?? 0) + 1);
+    const n = some.length + others;
+    return `${n} ${n === 1 ? "file" : "files"}${kinds.size ? ` (${[...kinds].map(([concern, of]) => `${of} ${concern}`).join(", ")})` : ""}`;
+  };
+  return [kept.length + more ? `changed ${said(kept, more)}` : "", gone.length ? `deleted ${said(gone)}` : ""].filter(Boolean).join(" and ");
 };
+
+/** One thing found about a task: a sentence, and every file it is about where it gives only their number. */
+export interface FoundLine {
+  line: string;
+  files: { label: string; names: string[]; rest: string | null } | null;
+}
+const allOf = (files: readonly ChangedFile[], more = 0): FoundLine["files"] =>
+  files.length + more <= FILES_NAMED
+    ? null
+    : {
+        label: more ? `${files.length} of the ${files.length + more} files` : `All ${files.length} files`,
+        names: files.map((f) => `${f.status === "D" ? "Deleted: " : ""}${f.path}${concernOf(f) ? ` (${concernOf(f)})` : ""}`),
+        rest: more
+          ? `The other ${more} ${more === 1 ? "is an ordinary file" : "are ordinary files"}: none deleted, and none of a kind you always decide about.`
+          : null,
+      };
 
 /** Each thing the engine can find, in a sentence. A session offered the task is watched as one that holds it is, so none says that it held it unless it did. */
 const FOUND_WHY: Record<TeamFinding["why"], (who: string, files: string) => string> = {
@@ -935,28 +965,51 @@ const FOUND_WHY: Record<TeamFinding["why"], (who: string, files: string) => stri
   "changes-twice": (who) => `${who} asked for changes the second time.`,
 };
 
-/** What the engine found about a task that needs the owner, or recorded after its completion: one line for each. */
-export function foundLines(data: TeamPageData, task: TeamTask): string[] {
+/**
+ * What the engine found about a task that needs the owner, or recorded after its completion: one line for each. No file
+ * it names is left out without a word: a long list is folded away, with how many there are (docs/team.md).
+ */
+export function foundOn(data: TeamPageData, task: TeamTask): FoundLine[] {
   const work = workOf(data, task);
-  const out = (work?.found ?? []).map((f): string => {
+  const out = (work?.found ?? []).map((f): FoundLine => {
+    const files = distinct(f.files);
     // With no session, no one turn covers the change: it is somebody's who works in the same folder.
     const who = f.session !== null ? sessionName(data, f.session) : f.why === "files" ? "Someone working in this task's folder" : "A session";
     // Right before a turn isn't in it: nobody can say that the turn did it.
     const said =
       f.around && f.why === "files"
-        ? `Around a turn of ${who}, someone ${changed(f.files)}. Whether that turn did it isn't known.`
-        : ((FOUND_WHY as Partial<typeof FOUND_WHY>)[f.why]?.(who, changed(f.files)) ?? `Something about ${who}'s work needs you.`);
+        ? `Around a turn of ${who}, someone ${changed(files)}. Whether that turn did it isn't known.`
+        : ((FOUND_WHY as Partial<typeof FOUND_WHY>)[f.why]?.(who, changed(files, f.more)) ?? `Something about ${who}'s work needs you.`);
     // The work is somebody else's: this session had the task before, or was offered it and never took it.
     const others = f.why !== "changes-twice" && f.session !== null && f.session !== work?.proposal?.by && f.session !== work?.claim?.session;
-    return others ? `${said} It had this task before, or was offered it.` : said;
+    return { line: others ? `${said} It had this task before, or was offered it.` : said, files: allOf(files, f.more) };
   });
   if (work?.needsOwner.includes("late-change"))
-    for (const l of work.late ?? [])
-      out.push(
-        `${sessionName(data, l.session)}'s turn from ${moment(l.startedAt)} ${l.files === null ? "changed files that weren't measured" : changed(l.files) || "changed no file"}.`,
-      );
+    for (const l of work.late ?? []) {
+      const files = l.files && distinct(l.files);
+      out.push({ line: lateSaid(data, { ...l, files }), files: allOf(files ?? []) });
+    }
   // The offer of a task and the claim that followed can each hold the same thing.
-  return [...new Set(out)];
+  return [...new Map(out.map((f) => [JSON.stringify(f), f])).values()];
+}
+/** The sentences alone. */
+export const foundLines = (data: TeamPageData, task: TeamTask): string[] => foundOn(data, task).map((f) => f.line);
+
+/** What a turn recorded after its task's completion changed, as far as that is known by now. */
+function lateSaid(data: TeamPageData, l: NonNullable<TeamTaskView["late"]>[number]): string {
+  const turn = `${sessionName(data, l.session)}'s turn from ${moment(l.startedAt)}`;
+  if (l.files === null) return `${turn} changed files that weren't measured.`;
+  // Both by number, or neither.
+  const many = l.files.length > FILES_NAMED;
+  const [its, around] = [l.files.filter((f) => !f.around), l.files.filter((f) => f.around)];
+  const said = (files: typeof its) => changed(files, 0, many);
+  return [
+    its.length || !around.length ? `${turn} ${said(its) || "changed no file"}.` : "",
+    around.length ? `Around ${its.length ? "it" : turn}, someone ${said(around)}. Whether that turn did it isn't known.` : "",
+    l.partly ? "It wasn't measured in full, so there may be more." : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
 }
 
 // ---- wake-ups ----

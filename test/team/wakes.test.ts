@@ -53,7 +53,7 @@ test("Team rehearsal: a worker whose process ends before the engine saw it at wo
     assert.deepEqual([run.state, b.status, b.reviews.at(-1)?.verdict, b.needsOwner], ["running", "open", "approved", ["unassessed"]]);
     assert.deepEqual(b.found, [{ reason: "unassessed", why: "not-measured", session: team.worker, files: [] }]);
     assert.deepEqual([work("a").completed?.by, work("c").phase], ["rule", "waiting"]);
-    await h.owner.confirm(b.proposal!.id);
+    await h.owner.confirm(b.proposal!.id, b.proposal!.shown);
     await h.settle();
     assert.deepEqual(deciders(await finish(h, team.project)), ["a:engine", "b:owner", "c:engine"]);
   }));

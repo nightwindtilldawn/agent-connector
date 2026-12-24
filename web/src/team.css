@@ -106,6 +106,7 @@
 :is(.team-side, .team-main) .ui-card { display: flex; flex-direction: column; gap: var(--space-2); min-width: 0; }
 .team .ui-card-title { white-space: normal; overflow-wrap: anywhere; }
 /* The plan: what it names, and the owner's edit of it. */
+.team .team-files { padding-left: var(--space-5); list-style: disc; overflow-wrap: anywhere; }
 .team-plan-tasks > li > .team-reasons { margin-top: var(--space-1); }
 .team-plan-tasks b { font-weight: var(--font-weight-semibold); }
 .team .team-named { display: flex; flex-direction: column; gap: var(--space-2); font-size: var(--font-size-md); }

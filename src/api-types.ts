@@ -1209,6 +1209,11 @@ export interface ProposalView {
    * `separation` or `separation-unknown`. Declining needs nothing, and the owner can still set the task done directly.
    */
   confirmationNeeds: string | null;
+  /**
+   * Set where the task's run found something about it that the owner has to see to confirm it, which this view doesn't
+   * have: it is confirmed on the Team page, which shows it.
+   */
+  onTeamPage?: true;
 }
 
 // Designations (src/working-roles.ts, docs/working-state-teams.md §2): the owner's grant, to one session in one
@@ -1728,7 +1733,10 @@ export interface TeamFinding {
     | "changes-twice";
   session: string | null;
   around?: true;
+  /** Every file that needs the owner (`concern`), and those first. */
   files: Array<{ path: string; status: string; concern: string | null }>;
+  /** How many more ordinary files there are, where a long list of those is shortened (`shared-folder`). Never one with a concern. */
+  more?: number;
 }
 
 /**
@@ -1752,8 +1760,9 @@ export interface TeamTaskView {
   reviewer: string | null;
   needsOwner: NeedsOwnerReason[];
   /**
-   * Names the mark as it stands, with every reason and everything `found`, and no other there was or will be:
-   * `clear-mark` sends it back with the one `reason` it clears, so nothing is cleared unseen. Null with no mark.
+   * Names the mark as it stands, with every reason, everything `found` and what each `late` turn is known to have
+   * changed, and no other there was or will be: `clear-mark` sends it back with the one `reason` it clears, so nothing
+   * is cleared unseen. Null with no mark.
    */
   mark: string | null;
   /** What was found about it that needs the owner. */
@@ -1798,9 +1807,11 @@ export interface TeamTaskView {
   claim: { id: string; session: string; state: string; progress: string; basis: string } | null;
   /**
    * The pending proposal, or else the latest. `by`: the session that made it, which may not be the one that holds the
-   * task now. `confirmNeeds`: what the owner's own confirmation still needs, or null.
+   * task now. `confirmNeeds`: what the owner's own confirmation still needs, or null. `shown` names what they confirm it
+   * by: the proposal, everything the task is marked with (`mark`), and the verdicts on it. The confirmation sends it
+   * back, and isn't applied once any of that has changed.
    */
-  proposal: { id: string; by: string; state: string; revision: number; at: number; confirmNeeds: string | null } | null;
+  proposal: { id: string; by: string; state: string; revision: number; at: number; confirmNeeds: string | null; shown: string } | null;
   /**
    * Each acceptance criterion with what the worker reported for it and what reviewers found. Both are empty when the
    * latest proposal was made for other criteria: a report says nothing about a revision it wasn't written for.
@@ -1822,8 +1833,18 @@ export interface TeamTaskView {
   sentBack: number;
   /** Set once the task is done: by the project's rule, or by the owner. */
   completed: { by: "rule" | "owner"; at: number } | null;
-  /** Turns recorded after a completion by the rule that began before it, with the files each changed when measured. */
-  late: Array<{ session: string; turn: number; startedAt: number; files: Array<{ path: string; status: string }> | null }> | null;
+  /**
+   * Turns recorded after a completion by the rule that began before it, each with every file it is known to have
+   * changed by now, those that need the owner first. Null files: that isn't known (yet). `partly`: there may be more.
+   * `around`: it changed at that time, and somebody else may have done it.
+   */
+  late: Array<{
+    session: string;
+    turn: number;
+    startedAt: number;
+    files: Array<{ path: string; status: string; concern?: string; around?: true }> | null;
+    partly?: true;
+  }> | null;
   /**
    * What the owner can do now: `approve-task`, `confirm`, `decline`, `end-claim`, `name-worker`, `release`,
    * `offer-again`, `name-reviewer`, `give-role` (designate the named reviewer for the task's part of the project),

@@ -38,7 +38,7 @@ test("Team rehearsal: a task the plan leaves to the owner is still finished by i
     const b = work("b");
     assert.deepEqual([run.state, b.status, b.reviews.map((r) => r.verdict), work("c").phase], ["running", "open", ["approved"], "waiting"]);
     assert.ok(b.needsOwner.includes("plan"));
-    await h.owner.confirm(b.proposal!.id);
+    await h.owner.confirm(b.proposal!.id, b.proposal!.shown);
     await h.settle();
     const end = await finish(h, team.project);
     assert.deepEqual(end.ownerActions, ["start-run", "approve-plan", "confirm-completion"]);
@@ -150,7 +150,7 @@ for (const [name, sneak, told] of [
       assert.deepEqual([a.needsOwner, a.found], [["sensitive-change"], [{ reason: "sensitive-change", why: "files", session: team.worker, ...told }]]);
       assert.deepEqual([run.state, work("b").phase], ["running", "waiting"]);
       // The owner's one confirmation, and the rest goes on.
-      await h.owner.confirm(a.proposal!.id);
+      await h.owner.confirm(a.proposal!.id, a.proposal!.shown);
       await h.settle();
       const end = await finish(h, team.project);
       assert.deepEqual(deciders(end), ["a:owner", "b:engine", "c:engine"]);
@@ -178,7 +178,7 @@ test("Team rehearsal: the owner decides on a task whose first worker deleted a f
     assert.deepEqual(a.found, [
       { reason: "sensitive-change", why: "files", session: team.worker, files: [{ path: "docs/notes.md", status: "D", concern: "deleted" }] },
     ]);
-    await h.owner.confirm(a.proposal!.id);
+    await h.owner.confirm(a.proposal!.id, a.proposal!.shown);
     await h.settle();
     const end = await finish(h, team.project);
     assert.deepEqual(end.ownerActions, ["start-run", "approve-plan", "set-agent", "confirm-completion"]);
