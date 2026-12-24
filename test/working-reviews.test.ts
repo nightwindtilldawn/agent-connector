@@ -10,20 +10,16 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { Review, ReviewView } from "../src/api-types.ts";
 import { openDb } from "../src/db.ts";
-import { Engine } from "../src/engine.ts";
 import { AgentAccess } from "../src/messaging/access.ts";
 import { Projects } from "../src/messaging/projects.ts";
-import { Integrations } from "../src/messaging/integration.ts";
 import type { AgentSessionPrincipal, TrustLevel } from "../src/messaging/principal.ts";
 import { MIGRATIONS, migrate } from "../src/migrations.ts";
-import { Requests } from "../src/requests.ts";
-import { startServer } from "../src/server.ts";
 import { type AgentCaller, type AgentOutcome, DEFAULT_CLAIM_LIMITS, WorkClaims } from "../src/working-claims.ts";
 import { workingStateTools } from "../src/working-claims-tools.ts";
 import { hierarchyRelation, REVIEW_LIMITS, reviewOf, storedReview } from "../src/working-reviews.ts";
 import { WorkingState } from "../src/working-state.ts";
 import { tempDir } from "./temp-dir.ts";
-import { freePort, WORKBENCH_INSTANCE, WORKBENCH_KEY, wb } from "./workbench-client.ts";
+import { serveWorkbench, wb } from "./workbench-client.ts";
 
 const P = "C:\\work\\p";
 const Q = "C:\\work\\q";
@@ -1360,22 +1356,7 @@ test("storage holds a review to its rules for any writer", async () => {
 
 test("the workbench route: the owner sets the review settings with the project's others, the board carries reviews, and a confirmation that needs a review says so", async (t) => {
   const s = setup();
-  const port = await freePort();
-  const server = startServer({
-    db: s.db,
-    engine: new Engine(s.db, []),
-    requests: new Requests(),
-    webDir: join(tmpdir(), "ac-reviews-no-web"),
-    dataDir: tempDir(t, "ac-reviews-http-"),
-    port,
-    integrations: new Integrations(),
-    workingState: s.ws,
-    workClaims: s.claims,
-    workbenchKey: WORKBENCH_KEY,
-    instance: WORKBENCH_INSTANCE,
-  });
-  await new Promise((done) => server.once("listening", done));
-  const base = `http://127.0.0.1:${port}`;
+  const { server, base } = await serveWorkbench({ db: s.db, dataDir: tempDir(t, "ac-reviews-http-"), workingState: s.ws, workClaims: s.claims });
   const post = async (path: string, body: unknown) => {
     const init = wb();
     const res = await fetch(`${base}/api/v1/working-state/${path}`, {
@@ -2336,22 +2317,7 @@ test("scoped revocation ends current offers immediately and restoring access can
 
 test("the owner route accepts only explicit scoped actions, with a fresh single-use confirmation", async (t) => {
   const s = scoped();
-  const port = await freePort();
-  const server = startServer({
-    db: s.db,
-    engine: new Engine(s.db, []),
-    requests: new Requests(),
-    webDir: join(tmpdir(), "ac-reviews-no-web"),
-    dataDir: tempDir(t, "ac-reviews-http-"),
-    port,
-    integrations: new Integrations(),
-    workingState: s.ws,
-    workClaims: s.claims,
-    workbenchKey: WORKBENCH_KEY,
-    instance: WORKBENCH_INSTANCE,
-  });
-  await new Promise((done) => server.once("listening", done));
-  const base = `http://127.0.0.1:${port}`;
+  const { server, base } = await serveWorkbench({ db: s.db, dataDir: tempDir(t, "ac-reviews-http-"), workingState: s.ws, workClaims: s.claims });
   const post = async (path: string, body: unknown) => {
     const init = wb();
     const res = await fetch(`${base}/api/v1/working-state/${path}`, {

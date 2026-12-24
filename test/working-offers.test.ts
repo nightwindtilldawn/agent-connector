@@ -11,7 +11,6 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { OfferView } from "../src/api-types.ts";
 import { openDb } from "../src/db.ts";
-import { Engine } from "../src/engine.ts";
 import { AgentAccess } from "../src/messaging/access.ts";
 import { AgentTools } from "../src/messaging/agent-tools.ts";
 import { Contact } from "../src/messaging/contact.ts";
@@ -24,15 +23,13 @@ import { DEFAULT_POLICY } from "../src/messaging/policy.ts";
 import type { AgentSessionPrincipal, TrustLevel } from "../src/messaging/principal.ts";
 import { Projects } from "../src/messaging/projects.ts";
 import { MIGRATIONS, migrate } from "../src/migrations.ts";
-import { Requests } from "../src/requests.ts";
-import { startServer } from "../src/server.ts";
 import { type AgentCaller, type AgentOutcome, ClaimError, DEFAULT_CLAIM_LIMITS, type SessionNow, WorkClaims } from "../src/working-claims.ts";
 import { workingStateTools } from "../src/working-claims-tools.ts";
 import { type TaskInput, WorkingState } from "../src/working-state.ts";
 import { freshLedger } from "./ledger.ts";
 import { tempDir } from "./temp-dir.ts";
 import { askAboutTempDrive } from "./temp-drive.ts";
-import { freePort, WORKBENCH_INSTANCE, WORKBENCH_KEY, wb } from "./workbench-client.ts";
+import { serveWorkbench, wb } from "./workbench-client.ts";
 
 before(askAboutTempDrive);
 
@@ -1624,22 +1621,7 @@ test("a ledger with designations, guidelines, reports, claims and requests upgra
 
 test("the workbench route: the owner offers, withdraws and decides a held offer through it; a refusal is a 409 with its message, and an unknown action a 400", async (t) => {
   const s = setup();
-  const port = await freePort();
-  const server = startServer({
-    db: s.db,
-    engine: new Engine(s.db, []),
-    requests: new Requests(),
-    webDir: join(tmpdir(), "ac-offers-no-web"),
-    dataDir: tempDir(t, "ac-offers-http-"),
-    port,
-    integrations: new Integrations(),
-    workingState: s.ws,
-    workClaims: s.claims,
-    workbenchKey: WORKBENCH_KEY,
-    instance: WORKBENCH_INSTANCE,
-  });
-  await new Promise((ok) => server.once("listening", ok));
-  const base = `http://127.0.0.1:${port}`;
+  const { server, base } = await serveWorkbench({ db: s.db, dataDir: tempDir(t, "ac-offers-http-"), workingState: s.ws, workClaims: s.claims });
   const post = async (path: string, body: unknown, init: RequestInit = wb()) => {
     const res = await fetch(`${base}/api/v1/working-state/${path}`, {
       ...init,

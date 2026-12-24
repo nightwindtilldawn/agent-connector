@@ -23,7 +23,7 @@ import { type Db, openDb } from "../src/db.ts";
 import { Engine } from "../src/engine.ts";
 import { type AccessSubject, AgentAccess } from "../src/messaging/access.ts";
 import { AgentTools, type AgentTool, type ToolCall } from "../src/messaging/agent-tools.ts";
-import { Integrations, toolAllowed } from "../src/messaging/integration.ts";
+import { toolAllowed } from "../src/messaging/integration.ts";
 import { claudeIntegration } from "../src/messaging/integrations/claude.ts";
 import { codexIntegration } from "../src/messaging/integrations/codex.ts";
 import { grokIntegration } from "../src/messaging/integrations/grok.ts";
@@ -31,8 +31,6 @@ import { GROK_MANAGED_TOOLS } from "../src/messaging/integrations/grok-acp-relay
 import { workbenchIntegrations } from "../src/messaging/integrations/index.ts";
 import type { AgentSessionPrincipal, TrustLevel } from "../src/messaging/principal.ts";
 import { MIGRATIONS, migrate } from "../src/migrations.ts";
-import { Requests } from "../src/requests.ts";
-import { startServer } from "../src/server.ts";
 import { ClaimError, UNLINKED_RETENTION_MS, WorkClaims } from "../src/working-claims.ts";
 import { workingStateTools } from "../src/working-claims-tools.ts";
 import { GuidelinesError, SERVED_RESOLUTION_MS, WorkGuidelines } from "../src/working-guidelines.ts";
@@ -54,7 +52,7 @@ import {
 } from "../web/src/guidelines-view.ts";
 import { ApiReadError } from "../web/src/api.ts";
 import { freshLedger } from "./ledger.ts";
-import { freePort, WORKBENCH_INSTANCE, WORKBENCH_KEY, wb } from "./workbench-client.ts";
+import { WORKBENCH_KEY, serveWorkbench, wb } from "./workbench-client.ts";
 
 const P = "C:\\work\\project";
 const OTHER = "C:\\work\\other";
@@ -2050,23 +2048,9 @@ test("every integration that lets its agents list tasks lets them read the guide
 test("the workbench reads and saves a project's guidelines; a stale, oversized or unnamed save is refused; no one else may", async () => {
   const dir = mkdtempSync(join(tmpdir(), "ac-guidelines-http-"));
   const db = freshLedger(join(dir, "ledger.db"));
-  const port = await freePort();
   const access = new AgentAccess(db);
   const workGuidelines = new WorkGuidelines(db, { access, projectOf: (workspace) => (workspace ? P : null) });
-  const server = startServer({
-    db,
-    engine: new Engine(db, []),
-    requests: new Requests(),
-    webDir: join(dir, "web"),
-    dataDir: dir,
-    port,
-    integrations: new Integrations(),
-    workbenchKey: WORKBENCH_KEY,
-    instance: WORKBENCH_INSTANCE,
-    workGuidelines,
-  });
-  await new Promise((ok) => server.once("listening", ok));
-  const base = `http://127.0.0.1:${port}`;
+  const { server, base } = await serveWorkbench({ db, dataDir: dir, workGuidelines });
   const route = `${base}/api/v1/working-state/guidelines`;
   const read = (project: string) => fetch(`${route}?${new URLSearchParams({ project })}`, wb());
   const save = (body: unknown, init: RequestInit = wb()) =>
@@ -2170,7 +2154,6 @@ test("a save tells open pages once, as the engine wires it; a refused save and a
   t.mock.timers.enable({ apis: ["setInterval"] });
   const dir = mkdtempSync(join(tmpdir(), "ac-guidelines-notify-"));
   const db = freshLedger(join(dir, "ledger.db"));
-  const port = await freePort();
   const engine = new Engine(db, []);
   let engineChanges = 0;
   engine.on("change", () => {
@@ -2182,20 +2165,7 @@ test("a save tells open pages once, as the engine wires it; a refused save and a
     projectOf: (workspace) => (workspace ? P : null),
     onChange: () => engine.emit("change"),
   });
-  const server = startServer({
-    db,
-    engine,
-    requests: new Requests(),
-    webDir: join(dir, "web"),
-    dataDir: dir,
-    port,
-    integrations: new Integrations(),
-    workbenchKey: WORKBENCH_KEY,
-    instance: WORKBENCH_INSTANCE,
-    workGuidelines,
-  });
-  await new Promise((ok) => server.once("listening", ok));
-  const base = `http://127.0.0.1:${port}`;
+  const { server, base } = await serveWorkbench({ db, engine, dataDir: dir, workGuidelines });
   const route = `${base}/api/v1/working-state/guidelines`;
   const post = (path: string, body: unknown) =>
     fetch(`${base}${path}`, wb({ method: "POST", headers: { "content-type": "application/json", origin: base }, body: JSON.stringify(body) }));
@@ -2504,20 +2474,7 @@ test("an engine without guidelines answers the list's route as not found, and sa
   // The older engine, as far as this route goes: a server that was given no guidelines store.
   const dir = mkdtempSync(join(tmpdir(), "ac-guidelines-older-"));
   const db = freshLedger(join(dir, "ledger.db"));
-  const port = await freePort();
-  const server = startServer({
-    db,
-    engine: new Engine(db, []),
-    requests: new Requests(),
-    webDir: join(dir, "web"),
-    dataDir: dir,
-    port,
-    integrations: new Integrations(),
-    workbenchKey: WORKBENCH_KEY,
-    instance: WORKBENCH_INSTANCE,
-  });
-  await new Promise((ok) => server.once("listening", ok));
-  const base = `http://127.0.0.1:${port}`;
+  const { server, base } = await serveWorkbench({ db, dataDir: dir });
   const route = `${base}/api/v1/working-state/guidelines`;
   try {
     const list = await fetch(route, wb());

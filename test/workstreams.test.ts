@@ -8,7 +8,7 @@ import { join, relative, resolve } from "node:path";
 import { after, test } from "node:test";
 import type { Db } from "../src/db.ts";
 import { freshLedger } from "./ledger.ts";
-import { APP_BEARER, freePort, WORKBENCH_INSTANCE, WORKBENCH_KEY } from "./workbench-client.ts";
+import { APP_BEARER, serveWorkbench } from "./workbench-client.ts";
 
 // The integrations look for agents' own folders: give them empty ones, never this machine's.
 const home = mkdtempSync(join(tmpdir(), "ac-workstreams-"));
@@ -19,8 +19,6 @@ const { openDb } = await import("../src/db.ts");
 const { Engine } = await import("../src/engine.ts");
 const { MIGRATIONS, migrate } = await import("../src/migrations.ts");
 const { workbenchIntegrations } = await import("../src/messaging/integrations/index.ts");
-const { Requests } = await import("../src/requests.ts");
-const { startServer } = await import("../src/server.ts");
 const { readServerFile } = await import("../src/server-file.ts");
 const { ledgerOwners } = await import("../src/session-hierarchy.ts");
 const { WorkingState } = await import("../src/working-state.ts");
@@ -970,7 +968,6 @@ test("over HTTP the owner's app and a paired browser read and change the organiz
   const ROUTE = "/api/v1/workbench/workstreams";
   const dir = mkdtempSync(join(home, "http-"));
   const db = openDb(":memory:");
-  const port = await freePort();
   const engine = new Engine(db, []);
   let changes = 0;
   engine.on("change", () => {
@@ -981,12 +978,7 @@ test("over HTTP the owner's app and a paired browser read and change the organiz
     sessions: sessionStanding(db, ledgerOwners(db)),
     onChange: () => engine.emit("change"),
   });
-  const server = startServer({
-    ...{ db, port, dataDir: dir, integrations: workbenchIntegrations(db), engine, requests: new Requests() },
-    ...{ webDir: dir, workbenchKey: WORKBENCH_KEY, instance: WORKBENCH_INSTANCE, workstreams },
-  });
-  await new Promise((ok) => server.once("listening", ok));
-  const base = `http://127.0.0.1:${port}`;
+  const { server, base } = await serveWorkbench({ db, dataDir: dir, webDir: dir, engine, integrations: workbenchIntegrations(db), workstreams });
   const send = async (method: string, path: string, headers: Record<string, string>, body?: unknown) => {
     const res = await fetch(base + path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
     return { status: res.status, body: (await res.json()) as any };
