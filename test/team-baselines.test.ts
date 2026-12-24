@@ -3,9 +3,22 @@
 // changed, or any file deleted, while a task was offered or held, in a folder of its sessions, that task is never
 // completed without the owner, whoever did it.
 import assert from "node:assert/strict";
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import { type TestContext, test } from "node:test";
 import type { Agent, Sink } from "../src/agents/types.ts";
 import { PLAN_SCHEMA, type TeamTaskView } from "../src/api-types.ts";
@@ -220,6 +233,52 @@ async function setup(root: string, { team = true, second = false, files = {} }: 
   s.parts.teamPlans.approve(plan.id, plan.revision);
   await s.settled();
   return s;
+}
+
+/**
+ * The snapshot store without git, for a test that goes through many moments: the same answers about small folders.
+ * `moment` is called before and after everything a look waits for. The states are kept right before the folder is
+ * looked through for the files its snapshot leaves out, so that wait has one too.
+ */
+function quickStore(t: TestContext, moment: () => void) {
+  const trees = new Map<string, Record<string, string>>();
+  const store = WorkspaceSnapshots.prototype;
+  const waits =
+    <A extends unknown[], R>(answer: (...args: A) => R) =>
+    async (...args: A): Promise<R> => {
+      moment();
+      await wait(1);
+      const said = answer(...args);
+      await wait(1);
+      moment();
+      return said;
+    };
+  const snapshot = (cwd: string) => {
+    const names = readdirSync(cwd, { recursive: true, withFileTypes: true }).filter((f) => f.isFile());
+    const paths = names.map((f) => join(f.parentPath, f.name)).filter((path) => !/[\\/](ignored|\.git)[\\/]|\.env/.test(path));
+    const files = Object.fromEntries(paths.sort().map((path) => [relative(cwd, path).replaceAll("\\", "/"), readFileSync(path, "utf8")]));
+    const tree = createHash("sha1").update(JSON.stringify(files)).digest("hex");
+    trees.set(tree, files);
+    return tree;
+  };
+  const changed = (_cwd: string, from: string, to: string) => {
+    const [a, b] = [trees.get(from)!, trees.get(to)!];
+    const differ = [...new Set([...Object.keys(a), ...Object.keys(b)])].filter((path) => a[path] !== b[path]);
+    return differ.map((path) => ({ path, status: !(path in a) ? "A" : !(path in b) ? "D" : "M" }));
+  };
+  t.mock.method(store, "snapshot", waits(snapshot));
+  t.mock.method(store, "changed", waits(changed) as never);
+  t.mock.method(
+    store,
+    "paths",
+    waits((_cwd: string, tree: string) => Object.keys(trees.get(tree)!)),
+  );
+  t.mock.method(
+    store,
+    "diff",
+    async (cwd: string, from: string, to: string) => changed(cwd, from, to).map((f) => ({ ...f, added: 1, removed: 0, binary: false })) as never,
+  );
+  t.mock.method(store, "keep", () => moment());
 }
 
 /** Why the task waits for the owner, and the files named. */
@@ -527,6 +586,52 @@ test("with Team off nothing is looked at and nothing is stored", async (t) => {
   await s.stop();
 });
 
+test("Team turned off at any moment of a look, a turn's check or a completion: nothing of Team's is written from then on", async (t) => {
+  let [turnOffAt, reached] = [-1, 0];
+  let off = () => {};
+  quickStore(t, () => {
+    if (reached++ === turnOffAt) off();
+  });
+  const through = async (at: number) => {
+    const s = await setup(folder(t, "ac-team-off-meanwhile-"), { files: { "ignored/credentials.json": "one" } });
+    const rows = () =>
+      (s.parts.db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'team%' ORDER BY name").all() as Array<{ name: string }>).map(
+        ({ name }) => [
+          name,
+          ...s.parts.db
+            .prepare(`SELECT * FROM ${name}`)
+            .all()
+            .map((r) => ({ ...r })),
+        ],
+      );
+    let before: ReturnType<typeof rows> | undefined;
+    off = () => {
+      s.parts.workClaims.setSettings(s.parts.projects.contactPlacement(s.project)!.project!.id, { team: "off" });
+      before = rows();
+    };
+    const { offer, task } = s.view();
+    [turnOffAt, reached] = [at, 0];
+    await s.baseline();
+    s.log(WORKER, "start");
+    await s.poll();
+    const { claim } = await s.call(WORKER, "claim_task", { task, offer: offer!.id });
+    s.delete("old-1.txt");
+    s.write("ignored/credentials.json", " two");
+    s.log(WORKER, "end");
+    await s.poll();
+    if (!before) await s.finish(claim);
+    await s.settled();
+    const moments = reached;
+    [turnOffAt, reached] = [-1, 0];
+    if (before) assert.deepEqual(rows(), before, `turned off at moment ${at}`);
+    await s.stop();
+    return moments;
+  };
+  const moments = await through(-1);
+  assert.ok(moments > 30, String(moments));
+  for (let at = 0; at < moments; at++) await through(at);
+});
+
 test("the look through a folder is bounded, passes by dependencies, build output and .git, and follows no link", async (t) => {
   const root = folder(t, "ac-team-watched-");
   const outside = folder(t, "ac-team-outside-");
@@ -773,6 +878,7 @@ test("a message waits for the look only so long, and one finished later never pa
   t.after(() => db.close());
   const looks = new TeamBaselines(db, {
     snapshots: { snapshot: async () => (await slow, "tree"), keep: (_: string, trees: string[]) => void kept.push(trees), settled: async () => {} } as never,
+    projectNow: () => "project",
     teamOn: () => true,
     waitMs: 20,
   });

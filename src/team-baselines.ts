@@ -85,8 +85,10 @@ interface HoldIn {
 
 export interface TeamBaselinesOptions {
   snapshots: WorkspaceSnapshots;
-  /** Whether Team is on in the project this folder belongs to. Undefined when which one that is couldn't be read now. */
-  teamOn: (folder: string) => boolean | undefined;
+  /** The project a folder is in now: null for none, undefined when that couldn't be read (Projects.projectNow). */
+  projectNow: (folder: string) => string | null | undefined;
+  /** Whether Team is on in a project now, or in any at all with none named: the settings as the ledger has them. */
+  teamOn: (project?: string) => boolean;
   /** The folder a session works in now, where it is known. */
   folderOf?: (session: string) => string | null | undefined;
   /** A turn's check ended: what waited for it can go on. */
@@ -188,6 +190,8 @@ export class TeamBaselines implements TurnMeasurer, TeamFolders {
   private unclear = Number.NEGATIVE_INFINITY;
   /** Per folder, oldest first: the last one by the engine before this one, and this one's. */
   private readonly looks = new Map<string, Look[]>();
+  /** Per folder: the project it was in when that could last be read. Null: in none. */
+  private readonly places = new Map<string, string | null>();
   /** Looks begun so far. */
   private begun = 0;
   /** Per folder: how many had been begun when a turn there last ended. */
@@ -267,9 +271,39 @@ export class TeamBaselines implements TurnMeasurer, TeamFolders {
     }
   }
 
-  /** Whether Team is on in a folder's project. Where that can't be read now, a folder looked at before is one where it was. */
+  /**
+   * Whether Team is on in a folder's project now. Where the folder can't be placed at this moment, it is in the project
+   * it was in before: the setting is still the one that project has now. Undefined for a folder never placed.
+   */
+  private teamIn(folder: string): boolean | undefined {
+    // With Team off everywhere, no folder is even placed.
+    if (!this.deps.teamOn()) return false;
+    const now = this.deps.projectNow(folder);
+    const key = folderKey(folder);
+    if (now !== undefined) this.places.set(key, now);
+    const project = this.places.get(key);
+    return project === undefined ? undefined : project !== null && this.deps.teamOn(project);
+  }
+
   private teamOn(folder: string): boolean {
-    return this.deps.teamOn(folder) ?? this.looks.has(folderKey(folder));
+    return this.teamIn(folder) === true;
+  }
+
+  /**
+   * Everything written here about a folder, in one transaction that reads first whether Team is on there: it can be
+   * turned off while the folder is looked at. False, and nothing is written, where it isn't on.
+   */
+  private write(folder: string, what: () => void): boolean {
+    this.db.exec("SAVEPOINT team_look");
+    try {
+      const on = this.teamOn(folder);
+      if (on) what();
+      this.db.exec("RELEASE team_look");
+      return on;
+    } catch (error) {
+      this.db.exec("ROLLBACK TO team_look; RELEASE team_look");
+      throw error;
+    }
   }
 
   /**
@@ -294,9 +328,8 @@ export class TeamBaselines implements TurnMeasurer, TeamFolders {
     await Promise.all(
       [...new Map(holds.map((h) => [h.key, h.seenAt]))].map(async ([key, folder]) => {
         try {
-          const on = this.deps.teamOn(folder);
-          if (on === undefined) throw new Error("which project it is in couldn't be read");
-          const never = !on || untrackable(folder) !== undefined;
+          if (this.deps.projectNow(folder) === undefined) throw new Error("which project it is in couldn't be read");
+          const never = !this.teamOn(folder) || untrackable(folder) !== undefined;
           if (!never) await this.look(folder);
           came.set(key, never ? "never" : "seen");
         } catch (error) {
@@ -408,12 +441,16 @@ export class TeamBaselines implements TurnMeasurer, TeamFolders {
       // With nothing to compare it with, no row says so. Its end is still looked at: that is the next turn's baseline.
       const key = folderKey(folder);
       const alone = ![...this.open.values(), ...this.closing].some((t) => inside(t.key, key) || inside(key, t.key));
+      const on = this.write(folder, () => {
+        this.worksIn(record, folder);
+        if (!before) return;
+        this.db.prepare("DELETE FROM team_turn_checks WHERE turn NOT IN (SELECT id FROM turn_records)").run();
+        this.db.prepare("INSERT INTO team_turn_checks(turn, state) VALUES (?, 'under-way') ON CONFLICT DO NOTHING").run(record);
+      });
+      if (!on) return;
       const turn: Open = { session, folder, key, record, noticed: this.begun, over: false, from: before ? [before] : [], start: null };
       this.open.set(record, turn);
-      this.worksIn(record, folder);
       if (!before) return;
-      this.db.prepare("DELETE FROM team_turn_checks WHERE turn NOT IN (SELECT id FROM turn_records)").run();
-      this.db.prepare("INSERT INTO team_turn_checks(turn, state) VALUES (?, 'under-way') ON CONFLICT DO NOTHING").run(record);
       turn.start = this.look(folder)
         .then(async (look) => {
           turn.from.push(look);
@@ -440,15 +477,13 @@ export class TeamBaselines implements TurnMeasurer, TeamFolders {
       const start = await turn.start;
       let files: Checked[] | null = null;
       try {
-        if (!this.teamOn(turn.folder)) return;
-        this.worksIn(record, turn.folder);
+        if (!this.write(turn.folder, () => this.worksIn(record, turn.folder))) return;
         const end = await this.look(turn.folder);
         if (start) files = [...start.files, ...(await this.between(turn.folder, start.look, end))];
       } catch (error) {
         this.say(turn.session, "couldn't look at the folder at a turn's end", error);
       }
-      if (turn.start === null || !this.teamOn(turn.folder)) return;
-      this.store(record, files);
+      if (turn.start !== null) this.write(turn.folder, () => this.store(record, files));
     };
     this.checking.set(
       record,
@@ -621,8 +656,7 @@ export class TeamBaselines implements TurnMeasurer, TeamFolders {
     // Whose it was can be said only of a turn that went on all the while, with no other beside it.
     const beside = [...this.lastEnded].some(([k, n]) => k !== key && n >= (last?.n ?? 0) && (inside(k, key) || inside(key, k)));
     const whose = files && around.length === 1 && throughout.length === 1 && !beside ? around[0].session : null;
-    this.db.exec("SAVEPOINT team_look");
-    try {
+    const on = this.write(folder, () => {
       for (const { task, covered } of left) {
         const strayed = files?.filter((f) => !covered.some((k) => inside(folderKey(join(key, f.path)), k))) ?? null;
         if (strayed?.length === 0) continue;
@@ -640,11 +674,8 @@ export class TeamBaselines implements TurnMeasurer, TeamFolders {
       this.db
         .prepare("DELETE FROM team_folder_looks WHERE folder NOT IN (SELECT folder FROM team_folder_looks ORDER BY at DESC, folder = ? DESC LIMIT ?)")
         .run(key, FOLDERS_KEPT);
-      this.db.exec("RELEASE team_look");
-    } catch (error) {
-      this.db.exec("ROLLBACK TO team_look; RELEASE team_look");
-      throw error;
-    }
+    });
+    if (!on) throw new Error("Team isn't on there any more");
   }
 
   /** Has the store hold every state of a folder that something may still be compared with. */

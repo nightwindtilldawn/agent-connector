@@ -83,7 +83,6 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
   });
   // One store of folder snapshots for the turns' own measurements and for Team's looks before and after them.
   const snapshots = new WorkspaceSnapshots(dataDir);
-  const anyTeam = db.prepare("SELECT 1 FROM work_project_settings WHERE team <> 'off' LIMIT 1");
   const folderOf = db.prepare("SELECT cwd FROM sessions WHERE key = ?");
   const teamBaselines = new TeamBaselines(db, {
     snapshots,
@@ -93,12 +92,9 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
       const now = integrations.get(session.slice(0, split))?.sessions?.folderNow?.(session.slice(split + 1));
       return now ?? (folderOf.get(session) as { cwd: string | null } | undefined)?.cwd;
     },
-    teamOn: (folder) => {
-      // With Team off everywhere, no folder is even placed.
-      if (!anyTeam.get()) return false;
-      const project = projects.projectNow(folder);
-      return project === undefined ? undefined : project !== null && workClaims.settings(project).team !== "off";
-    },
+    projectNow: (folder) => projects.projectNow(folder),
+    teamOn: (project) =>
+      project === undefined ? workClaims.teamAnywhere() : workClaims.settings(project).mode !== "off" && workClaims.settings(project).team !== "off",
     onChange: () => engine.emit("change"),
   });
   // Everything handed over to a session in a project with Team on waits for a look at its folder.
