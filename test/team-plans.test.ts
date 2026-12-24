@@ -18,7 +18,7 @@ import { BindLimiter, Grants } from "../src/messaging/grants.ts";
 import { type AgentIntegration, Integrations } from "../src/messaging/integration.ts";
 import { peerTools } from "../src/messaging/integrations/grok-peer-frames.ts";
 import type { AgentSessionPrincipal, TrustLevel } from "../src/messaging/principal.ts";
-import { Projects } from "../src/messaging/projects.ts";
+import { Projects, type Whereabouts } from "../src/messaging/projects.ts";
 import { MIGRATIONS } from "../src/migrations.ts";
 import { Requests } from "../src/requests.ts";
 import { startServer } from "../src/server.ts";
@@ -1632,7 +1632,7 @@ for (const { how, untold, known } of UNTOLD)
     known(s, w.repo);
     untold(w);
     assert.equal(s.projectOf(w.nested), s.ids.P1, "ordinary placement takes it for the project around it");
-    let before = [...records(), sighted()];
+    const before = [...records(), sighted()];
     assert.deepEqual(await ofTeam(there), { project: s.ids.P1, ...none });
     assert.deepEqual(await s.propose(there, plan(), asked), REFUSED);
     s.claims.dispatchRefused({ principal: there, integration: "alpha", request: "late" }, "propose", { ...asked, plan: plan() });
@@ -2433,8 +2433,11 @@ test("onlyProject is projectNow unless a project on record may be the folder's t
   const [one, two] = [repository("one"), repository("two")];
   for (const { repo } of [one, two]) projects.register(repo);
   const asked: string[] = [];
-  const mayBeIn = projects.mayBeIn.bind(projects);
-  projects.mayBeIn = (f, p) => (asked.push(p), mayBeIn(f, p));
+  const whereabouts = Reflect.get(projects, "whereabouts").bind(projects) as (folder: string, found: unknown) => Whereabouts;
+  Reflect.set(projects, "whereabouts", (f: string, found: unknown) => {
+    const at = whereabouts(f, found);
+    return { ...at, claimedBy: (p: string, counted?: boolean) => (asked.push(p), at.claimedBy(p, counted)) };
+  });
   const both = (f: string | null) => [projects.projectNow(f), projects.onlyProject(f)];
   assert.deepEqual(both(null), [null, null]);
   for (const f of [one.repo, one.tree]) assert.deepEqual(both(f), [one.repo, one.repo]);

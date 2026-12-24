@@ -1207,11 +1207,25 @@ export class TeamWakes {
   }
 }
 
+/**
+ * What each refusal of the turn limit is to a wake-up: whose recipient is in another project now, or can't be placed,
+ * is decided again from where the session is then, and no turn is used. The rest are for messages of agents' own.
+ */
+const REFUSED: Record<keyof typeof TEAM_REFUSALS, WakeHold> = {
+  pausedAll: "paused",
+  runPaused: "paused",
+  turnLimit: "turn-limit",
+  unplaced: "not-permitted",
+  recipientMoved: "not-permitted",
+  senderMoved: "not-permitted",
+  senderUnplaced: "not-permitted",
+  textExpired: "not-permitted",
+};
+
 /** Why the messenger held a wake-up back, as the hold the owner reads. */
 function holdOf(result: { heldBack: string; reason: string }): WakeHold {
   if (result.heldBack === "unavailable" || result.heldBack === "recipient-available") return "closed";
   if (result.heldBack === "native-billing") return "billing";
-  if (result.reason === TEAM_REFUSALS.pausedAll || result.reason === TEAM_REFUSALS.runPaused) return "paused";
-  if (result.reason === TEAM_REFUSALS.turnLimit) return "turn-limit";
-  return "not-permitted";
+  const refusal = (Object.keys(REFUSED) as Array<keyof typeof TEAM_REFUSALS>).find((why) => TEAM_REFUSALS[why] === result.reason);
+  return refusal ? REFUSED[refusal] : "not-permitted";
 }

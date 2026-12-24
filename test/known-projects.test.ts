@@ -34,6 +34,8 @@ function lists(repo: string, name: string, checkout: string, ago = 3600) {
 
 /** Columns of a folder that isn't a project's id, or of an id nothing can be asked by. Each says why. */
 const NOT_A_PROJECT: Record<string, string> = {
+  "agent_projects_unregistered.root":
+    "a folder the owner took out of the projects while a run was open there: it claims nothing (Projects.stands), and that run names it",
   "knowledge_candidate_requests.project": "a keyed digest of the project, from which no folder can be read",
   "knowledge_read_debits.project": "a keyed digest of the project, from which no folder can be read",
   "knowledge_enrollments.directory_identity": "the identity of the folder in root, not a path",

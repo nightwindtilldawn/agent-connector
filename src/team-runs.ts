@@ -13,7 +13,6 @@
 // only for a running run while nothing is paused and never past the limit.
 import { randomUUID } from "node:crypto";
 import { freemem } from "node:os";
-import { resolve } from "node:path";
 import {
   type AgentWriteMode,
   NEEDS_OWNER_REASONS,
@@ -27,9 +26,10 @@ import {
   type TeamRunTask,
 } from "./api-types.ts";
 import type { Db } from "./db.ts";
-import type { DeliveryRequest, Limiter, LimitRefusal } from "./messaging/limiters.ts";
+import type { DeliveryRequest, LastLookRequest, Limiter, LimitRefusal } from "./messaging/limiters.ts";
 import { AuditLog } from "./messaging/audit.ts";
-import { within } from "./messaging/projects.ts";
+import { under } from "./messaging/git-project.ts";
+import type { Whereabouts } from "./messaging/projects.ts";
 import { type DesignationRow, grantedActions } from "./working-claims.ts";
 import { ClaimError } from "./working-errors.ts";
 
@@ -58,6 +58,9 @@ export const TEAM_REFUSALS = {
   runPaused: "The owner paused the team run in the recipient's project. Nothing was sent. Try again after the owner resumes.",
   turnLimit: "The team run in the recipient's project has used its turn limit. Nothing was sent. The owner can raise the limit.",
   unplaced: "The recipient's project couldn't be read just now, so the message couldn't be counted. Nothing was sent. Try again shortly.",
+  recipientMoved: "The recipient is in another project now than when this message was allowed. Nothing was sent.",
+  senderMoved: "The sending session is in another project now than when this message was allowed. Nothing was sent.",
+  senderUnplaced: "The sending session's project couldn't be read just now. Nothing was sent. Try again shortly.",
   textExpired: "The reply waited past the time its text is kept. Nothing was sent.",
 } as const;
 
@@ -244,10 +247,10 @@ export class TeamRuns {
       id: "team",
       // A direct reply that waits for get_replies starts no turn: its requester's own running turn reads it. If it
       // goes natively later, `claim` reserves then.
-      reserve: (request) => (request.delivers ? this.admit(request, request.toProject) : { ok: true }),
-      claim: (request) => this.admit(request, request.toProject),
+      reserve: (request) => (request.delivers ? this.admit(request) : { ok: true }),
+      claim: (request) => this.admit(request),
       // The last look runs outside the messenger's transaction: its read and its reservation are one of its own.
-      recheck: (request) => this.tx(() => this.admit(request, request.projectNow)),
+      recheck: (request) => this.tx(() => this.admit(request)),
       settled: (message, outcome, now) => this.settleTurn(message, outcome, now),
     };
   }
@@ -678,47 +681,58 @@ export class TeamRuns {
    * one, or is refused. The owner's own messages are never counted or held. With nothing paused and no run that
    * hasn't ended, nothing is read past two rows, nothing is placed and nothing is written, wherever the recipient is.
    *
-   * `projectOf` reads the recipient's project for this decision or this look. Undefined means it couldn't be read,
-   * which is never "no project" by itself, and a worktree whose .git file is gone reads as no project, or as part of
-   * the one around it. A run holds only its own project's sessions, so every other open run's project is asked whether
-   * the recipient may be in it: by its own folders and worktrees, and, when no project was found, by the folder of the
-   * last turn counted for it. If it may, the delivery can't be counted and is refused for now. If nothing ties it to
-   * another run's project, the one that was read decides.
+   * One rule says which runs have a say (Projects.whereNow). The projects the recipient may belong to are the ordinary
+   * placement's and the strict lookup's: a run in either holds the delivery and counts it, and so do both when both
+   * have one. Any other run's project may still claim it, by its list of worktrees or, when the strict lookup found no
+   * project, by the last turn counted for its folder. Lying inside a project is evidence only for the nearest one. Then
+   * the delivery can't be counted, and is refused for now. A
+   * project the owner unregistered, or whose folder is gone, claims nothing; one whose .git is missing still does.
+   * Otherwise no run has a say.
+   *
+   * At the last look the message may have waited. When a run has a say and either session isn't in the project the
+   * message was allowed for any more, nothing is sent. With no run having a say, a move changes nothing here.
    */
-  private admit(request: Omit<DeliveryRequest, "to" | "toProject">, projectOf: () => string | null | undefined): { ok: true } | LimitRefusal {
+  private admit(request: Omit<DeliveryRequest, "to"> & Partial<Pick<LastLookRequest, "moved">>): { ok: true } | LimitRefusal {
+    const refused = (reason: string): LimitRefusal => ({ ok: false, forNow: true, reason });
     if (request.from.kind === "user") return { ok: true };
-    if (this.pausedAll().paused) return { ok: false, forNow: true, reason: TEAM_REFUSALS.pausedAll };
+    if (this.pausedAll().paused) return refused(TEAM_REFUSALS.pausedAll);
     const open = this.db.prepare("SELECT * FROM team_runs WHERE state <> 'ended'").all() as unknown as RunRow[];
     if (!open.length) return { ok: true };
-    const project = projectOf();
-    const counted = typeof project === "string" ? undefined : this.lastCountedIn(request.toFolder?.());
-    if (open.some((r) => r.project !== project && (r.project === counted || (request.mayBeIn?.(r.project) ?? project === undefined))))
-      return { ok: false, forNow: true, reason: TEAM_REFUSALS.unplaced };
-    const run = open.find((r) => r.project === project);
-    if (!run) return { ok: true };
-    if (run.state === "paused") return { ok: false, forNow: true, reason: TEAM_REFUSALS.runPaused };
-    if (request.textUntil !== undefined && request.textUntil <= request.now) return { ok: false, forNow: true, reason: TEAM_REFUSALS.textExpired };
-    // It already holds a turn of this run (reserved by its decision, or by an earlier look): counted once.
-    if (this.db.prepare("SELECT 1 FROM team_turns WHERE message = ? AND run = ?").get(request.messageId, run.id)) return { ok: true };
-    if (Number(run.turns_used) >= Number(run.turn_limit)) return { ok: false, forNow: true, reason: TEAM_REFUSALS.turnLimit };
+    const where = request.where();
+    const counted = typeof where.project === "string" ? undefined : this.lastCountedIn(where);
+    const its = open.filter((r) => where.projects.includes(r.project));
+    if (open.some((r) => !its.includes(r) && where.claimedBy(r.project, r.project === counted))) return refused(TEAM_REFUSALS.unplaced);
+    // The guards allowed the message between two projects, and aren't asked again: it goes nowhere else.
+    const moved = its.length ? request.moved?.() : undefined;
+    if (moved?.who === "recipient") return refused(moved.how === "moved" ? TEAM_REFUSALS.recipientMoved : TEAM_REFUSALS.unplaced);
+    if (moved) return refused(moved.how === "moved" ? TEAM_REFUSALS.senderMoved : TEAM_REFUSALS.senderUnplaced);
+    if (its.some((r) => r.state === "paused")) return refused(TEAM_REFUSALS.runPaused);
+    if (its.length && request.textUntil !== undefined && request.textUntil <= request.now) return refused(TEAM_REFUSALS.textExpired);
+    // One that already holds a turn of a run (reserved by its decision, or by an earlier look) is counted there once.
+    const owed = its.filter((r) => !this.db.prepare("SELECT 1 FROM team_turns WHERE message = ? AND run = ?").get(request.messageId, r.id));
+    if (owed.some((r) => Number(r.turns_used) >= Number(r.turn_limit))) return refused(TEAM_REFUSALS.turnLimit);
     // Storage counts it on the run in this statement, and refuses it past the limit.
-    this.db
-      .prepare("INSERT INTO team_turns(message, run, folder, state, reserved_at) VALUES (?, ?, ?, 'reserved', ?)")
-      .run(request.messageId, run.id, request.toFolder?.() ?? null, request.now);
+    for (const r of owed)
+      this.db
+        .prepare("INSERT INTO team_turns(message, run, folder, state, reserved_at) VALUES (?, ?, ?, 'reserved', ?)")
+        .run(request.messageId, r.id, where.folder, request.now);
     return { ok: true };
   }
 
-  /** The project of the run that last counted a turn for a session in this folder, or in one around it. Its project was read then. */
-  private lastCountedIn(folder: string | null | undefined): string | undefined {
+  /**
+   * The project of the run that last counted a turn for a session in this folder, or in one around it with no other
+   * project between. Its project was read then, and the folder kept by where its path led.
+   */
+  private lastCountedIn(where: Whereabouts): string | undefined {
+    const { folder } = where;
     if (!folder) return undefined;
-    const path = (p: string) => resolve(p).toLowerCase();
     const rows = this.db
       .prepare(
         `SELECT t.folder, r.project FROM team_turns t JOIN team_runs r ON r.id = t.run
           WHERE t.folder IS NOT NULL GROUP BY t.folder, r.project ORDER BY max(t.reserved_at) DESC`,
       )
       .all() as Array<{ folder: string; project: string }>;
-    return rows.find((row) => within(path(folder), path(row.folder)))?.project;
+    return rows.find((row) => under(folder, row.folder) && !where.apart(row.folder))?.project;
   }
 
   /**

@@ -26,11 +26,11 @@
 // A folder belongs to exactly one project, and directions name projects
 // exactly, so a nested project never inherits its parent's directions, and a
 // parent never reaches into a nested project through its own.
-import { readFileSync, realpathSync, statSync } from "node:fs";
-import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
+import { lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { basename, dirname, isAbsolute, join, parse, resolve, sep } from "node:path";
 import { randomUUID } from "node:crypto";
 import { AuditLog } from "./audit.ts";
-import { type Found, type Inside, compared, gitProject, mayBeCheckoutOf, passedOver } from "./git-project.ts";
+import { checkoutAround, claims, type Found, gitProject, type GitReads, isRepository, leads, under } from "./git-project.ts";
 import { ProjectConsents, contactWrite } from "./project-consent.ts";
 import type { Db } from "../db.ts";
 import { PROJECT_COLUMNS } from "../migrations.ts";
@@ -56,6 +56,27 @@ export interface FolderPlace {
   root: string | null;
   /** The root of the repository's checkout the folder is in, also when that is above a registered folder. Null in none. */
   repository: string | null;
+}
+
+/** Where a folder is now, for the Team rules (docs/adr/0007-team-coordination-loop.md): Projects.whereNow. */
+export interface Whereabouts {
+  /** The folder itself, by where its path leads (git-project.ts, `leads`). Null when there is none, or it isn't known. */
+  folder: string | null;
+  /** The strict lookup's answer, as Projects.projectNow gives it: null for no project, undefined when it can't be told. */
+  project: string | null | undefined;
+  /** The projects the folder may belong to: the ordinary placement's answer and the strict one's, which are nearly always the same. */
+  projects: readonly string[];
+  /**
+   * Whether another project claims the folder all the same, from its own side: by its list of worktrees, or by
+   * `counted`, that the last turn counted for the folder was counted there. A project the owner unregistered, or whose
+   * folder is gone, claims nothing.
+   */
+  claimedBy(project: string, counted?: boolean): boolean;
+  /**
+   * Whether another project lies between the folder and `around`, a folder it is inside, also by where its path leads.
+   * What is known of `around` says nothing of the folder then.
+   */
+  apart(around: string): boolean;
 }
 
 export interface FsDeps {
@@ -151,6 +172,16 @@ export function gitBoundary(folder: string, deps: FsDeps = {}, strict = false): 
 
 const NAMED = PROJECT_COLUMNS.map(([table, column, key]) => `SELECT ${key ? `json_extract(${column}, '${key}')` : column} AS id FROM ${table}`).join(" UNION ");
 
+/** Whether nothing is at a path any more, on a drive that is there. A drive or share that isn't says nothing about it. */
+function isGone(path: string): boolean {
+  try {
+    const at = (p: string) => lstatSync(p, { throwIfNoEntry: false });
+    return !at(path) && !!at(parse(path).root);
+  } catch {
+    return false;
+  }
+}
+
 const RESOLVE_CACHE_MS = 10_000;
 const RESOLVE_CACHE_MAX = 500;
 
@@ -191,7 +222,10 @@ export class Projects {
       for (const root of roots) {
         if (this.db.prepare("SELECT 1 FROM agent_project_folders WHERE root=?").get(root)) this.onUnregister?.(root);
         this.consents.unregister(root);
-        removed = Number(this.db.prepare("DELETE FROM agent_project_folders WHERE root = ?").run(root).changes) > 0 || removed;
+        if (!Number(this.db.prepare("DELETE FROM agent_project_folders WHERE root = ?").run(root).changes)) continue;
+        removed = true;
+        // With a run open there, storage has now recorded that the owner did this. A repository is that project still.
+        if (this.ownProject(root)) this.db.prepare("DELETE FROM agent_projects_unregistered WHERE root = ?").run(root);
       }
     });
     this.cache.clear();
@@ -240,64 +274,87 @@ export class Projects {
    * The id of the project a folder is in now, for the Team rules (docs/adr/0007-team-coordination-loop.md): null when
    * there is no folder or it is in no project, undefined when that can't be told. That is never "no project", nor the
    * project around it, nor one of its own: a folder that doesn't answer, or git files that can't be read or make no
-   * sense (src/messaging/git-project.ts), where `place` may name another. For every checkout git works in, the answer is
-   * `place`'s. Read now: `place`'s short memory isn't used or changed. A caller must decide what undefined means for
-   * it, and not by treating it as null; and before it takes null or a project to mean that some other project has no
-   * say, it asks `mayBeIn` of that one.
+   * sense (src/messaging/git-project.ts), where `place` may name another. Read now: `place`'s short memory isn't used
+   * or changed. A caller must decide what undefined means for it, and not by treating it as null. What holds a
+   * project's sessions asks `whereNow`, since a folder can belong to a project this doesn't name.
    */
   projectNow(folder: string | null): string | null | undefined {
-    if (!folder) return null;
+    return folder ? this.findNow(folder).project : null;
+  }
+
+  /**
+   * Every project a folder may belong to now, and which others claim it. Read now, like `projectNow`, and once. A
+   * folder that isn't known at all (undefined) may be in any project that exists.
+   */
+  whereNow(folder: string | null | undefined): Whereabouts {
+    if (folder === undefined) return { folder: null, project: undefined, projects: [], claimedBy: (project) => this.stands(project), apart: () => false };
+    if (!folder) return { folder: null, project: null, projects: [], claimedBy: () => false, apart: () => false };
+    return this.whereabouts(folder, this.findNow(folder));
+  }
+
+  /** The same, from what the strict lookup found. */
+  private whereabouts(folder: string, found: Found): Whereabouts {
+    const canonical = (p: string) => this.canonical(p);
+    const at = leads(resolve(folder), canonical);
+    const around = checkoutAround(at, canonical);
+    let nearest: string | null | undefined;
+    const apart = (around: string) => {
+      if (nearest === undefined) nearest = this.nearest(at);
+      return nearest !== null && !under(around, nearest);
+    };
+    return {
+      folder: at,
+      project: found.project,
+      projects: [...new Set([found.project, this.ordinary(folder)].filter((p) => typeof p === "string"))],
+      claimedBy: (project, counted = false) => (counted || claims(project, at, found, { apart, around, canonical })) && this.stands(project),
+      apart,
+    };
+  }
+
+  /**
+   * The root of the nearest project around a folder: the deepest registered folder, whether or not it can be read now,
+   * or the checkout the rest of the app finds, whether or not its repository is whole. Null when there is none.
+   */
+  private nearest(folder: string): string | null {
+    let nearest: string | null = null;
+    for (const { root } of this.registered()) if (under(folder, root) && (!nearest || depth(root) > depth(nearest))) nearest = root;
     try {
-      return this.findNow(folder).project;
+      const git = gitBoundary(folder, this.deps);
+      if (git && (!nearest || depth(git.worktree) > depth(nearest))) nearest = git.worktree;
+    } catch {
+      // Nothing can be said of what is there: the registered folder is what is known.
+    }
+    return nearest;
+  }
+
+  private ordinary(folder: string): string | undefined {
+    try {
+      return this.placeUncached(folder)?.project?.id;
     } catch {
       return undefined;
     }
   }
 
-  /** `projectNow`'s reading, with where it found the answer. Throws when that can't be told. */
-  private findNow(folder: string): Found & { project: string | null } {
+  /** The strict lookup. */
+  private findNow(folder: string): Found {
+    const untold = { project: undefined, root: undefined };
     const workspace = this.canonical(folder);
-    if (!workspace) throw new Error("The folder can't be resolved.");
+    if (!workspace) return untold;
     let registered: string | null = null;
     for (const { root } of this.registered()) {
       if (!within(workspace, root)) continue;
-      if (this.canonical(root) !== root) throw new Error("A registered folder around it can't be resolved.");
+      if (this.canonical(root) !== root) return untold;
       if (!registered || depth(root) > depth(registered)) registered = root;
     }
     // Nothing above the deepest registered folder can change the answer, so nothing there is read.
-    const git = gitProject(workspace, registered, { canonical: (p) => this.canonical(p), isDir: this.deps.isDir, read: this.deps.read });
+    const git = gitProject(workspace, registered, this.reads());
     if (git && (!registered || depth(git.worktree) > depth(registered))) return { ...git, root: git.worktree };
     return { project: registered, root: registered };
   }
 
   /**
-   * Whether a folder may be in this project now. When `projectNow` tells its project, only that one, unless what would
-   * have named this one is gone or wrong (passedOver, git-project.ts). When it can't: yes when the ordinary placement
-   * says so, or anything on this project's side does (mayBeCheckoutOf, git-project.ts). Otherwise nothing ties the
-   * folder to the project. `side` is the folder's own side, read once by a caller that asks about many projects.
-   */
-  mayBeIn(folder: string, project: string, side = this.sideOf(folder)): boolean {
-    const { found, inside } = side;
-    if (found) return found.project === project || passedOver(folder, project, found, inside);
-    try {
-      if (this.placeUncached(folder)?.project?.id === project) return true;
-    } catch {}
-    return mayBeCheckoutOf(folder, project, inside);
-  }
-
-  /** What is read of a folder itself for `mayBeIn`: what `projectNow` found, if it can be told, and what the folder is inside. */
-  private sideOf(folder: string): { found?: Found & { project: string | null }; inside: Inside } {
-    const inside = compared((p) => this.canonical(p));
-    try {
-      return { found: this.findNow(folder), inside };
-    } catch {
-      return { inside };
-    }
-  }
-
-  /**
    * `projectNow`, for what a session is given or shown on account of its project (a team leader's view, a plan it
-   * proposes), or told of it: undefined also when another project may be the folder's (`mayBeIn`). A worktree whose
+   * proposes), or told of it: undefined also when another project may be the folder's (`whereNow`). A worktree whose
    * .git file is gone reads as part of the project around it, or as in none, and only its own project's list of
    * worktrees says otherwise. Asked of every project the ledger names (PROJECT_COLUMNS, src/migrations.ts); of one
    * it has never heard of, nothing can be asked.
@@ -316,14 +373,41 @@ export class Projects {
   }
 
   private onlyFound(folder: string): { project: string | null; root: string | null } | undefined {
-    const side = this.sideOf(folder);
-    const { found } = side;
-    if (!found) return undefined;
+    const found = this.findNow(folder);
+    const { project, root = null } = found;
+    if (project === undefined) return undefined;
     // Found at the folder itself, by a registration or by a .git that is whole and tied to it: nothing was passed over
-    // (passedOver, git-project.ts). That is most sessions, and a project's list of worktrees can be long.
-    if (found.root !== null && found.root === this.canonical(folder) && !found.names && !found.untied) return found;
+    // (claims, git-project.ts). That is most sessions, and a project's list of worktrees can be long.
+    if (root !== null && root === this.canonical(folder) && !found.names && !found.untied) return { project, root };
+    const where = this.whereabouts(folder, found);
+    if (where.projects.some((id) => id !== project)) return undefined;
+    // A .git that names another project's own repository makes its folder a project apart, as git has it. It may also be
+    // that project's worktree with its path cut off, and here that is enough not to tell.
+    const itsOwn = (id: string) => found.names !== undefined && this.canonical(join(id, ".git")) === found.names;
     const known = this.db.prepare(`SELECT id FROM (${NAMED}) WHERE id <> ''`).all() as Array<{ id: string }>;
-    return known.some(({ id }) => id !== found.project && isFullPath(id) && this.mayBeIn(folder, id, side)) ? undefined : found;
+    return known.some(({ id }) => id !== project && isFullPath(id) && (itsOwn(id) || where.claimedBy(id))) ? undefined : { project, root };
+  }
+
+  /**
+   * Whether a project the ledger names still exists. It is gone only by what someone did on purpose: the owner
+   * unregistered it, or its folder isn't there any more, also when a link to another is there instead. A folder that
+   * is there without the .git that made it a project, or with one that is damaged, only can't be read.
+   */
+  private stands(project: string): boolean {
+    const at = this.canonical(project);
+    if (at && at.toLowerCase() !== project.toLowerCase()) return false;
+    if (this.ownProject(project)) return true;
+    return !this.db.prepare("SELECT 1 FROM agent_projects_unregistered WHERE root = ?").get(project) && !isGone(project);
+  }
+
+  /** Whether a folder is a project of its own now: registered, or by its repository. Undefined when that can't be told. */
+  private ownProject(root: string): boolean | undefined {
+    const now = this.findNow(root).project;
+    return now === undefined ? undefined : now === root || isRepository(root, this.reads());
+  }
+
+  private reads(): GitReads {
+    return { canonical: (p) => this.canonical(p), isDir: this.deps.isDir, read: this.deps.read };
   }
 
   /** Common metadata for an ordinary repository or a submodule with a gitdir file. */
