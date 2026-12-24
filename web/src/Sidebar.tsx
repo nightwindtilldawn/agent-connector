@@ -1,6 +1,5 @@
-// The left column, and the app's only chrome: the name, the waiting button,
-// one bar per project (projectName(cwd)) holding its sessions, and a footer
-// the page fills (today's usage, settings). Bars and sessions can be renamed,
+// The left column: one bar per project (projectName(cwd)) holding its
+// sessions, and whether only open ones are listed. Bars and sessions can be renamed,
 // hidden and reordered; bars fold; the column can be resized or collapsed to a
 // rail with flyouts. All of it is this browser's own arrangement, kept in
 // localStorage: nothing on disk or in the engine changes. A bar's id stays the
@@ -426,9 +425,6 @@ export function Sidebar({
   setOnlyOpen,
   selected,
   onSelect,
-  waiting,
-  onJumpToWaiting,
-  footer,
 }: {
   arrangement: ReturnType<typeof useSidebarPreferences>;
   sessions: Session[];
@@ -436,11 +432,6 @@ export function Sidebar({
   setOnlyOpen: (v: boolean) => void;
   selected: string | null;
   onSelect: (key: string | null, replace?: boolean) => void;
-  /** Sessions waiting for the user, and the jump to the first one (shown in the rail; the top bar has its own). */
-  waiting?: number;
-  onJumpToWaiting?: () => void;
-  /** An optional foot for the column. */
-  footer?: ReactNode;
 }) {
   const { prefs, setPrefs, setBar, setSession } = arrangement;
   // A row's words: the user's name for it, else a sub-agent's task, else its title; a sub-agent's nickname follows.
@@ -780,11 +771,6 @@ export function Sidebar({
     return (
       <nav className="sidebar rail" aria-label="Sessions">
         <div className="side-head">{toggle}</div>
-        {!!waiting && onJumpToWaiting && (
-          <button className="waiting-dot" onClick={onJumpToWaiting} aria-label={`${waiting} waiting for you`} title={`${waiting} waiting for you`}>
-            {waiting}
-          </button>
-        )}
         <Rail bars={bars} rowsOf={railRows} labelOf={(s) => labels.get(s.key) ?? labelOf(s)} selected={selected} onSelect={choose} />
         {live}
         {undoToast}
@@ -900,7 +886,6 @@ export function Sidebar({
           </details>
         )}
       </div>
-      {footer && <div className="side-foot">{footer}</div>}
       <ResizeHandle width={prefs.width} bounds={WIDTH} onWidth={(w) => setPrefs((p) => ({ ...p, width: clampWidth(w) }))} />
       {live}
       {undoToast}
