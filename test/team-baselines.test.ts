@@ -13,6 +13,7 @@ import {
   readdirSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -29,7 +30,7 @@ import { openDb } from "../src/db.ts";
 import { Integrations } from "../src/messaging/integration.ts";
 import type { AgentSessionPrincipal } from "../src/messaging/principal.ts";
 import { ledgerOwners } from "../src/session-hierarchy.ts";
-import { TeamBaselines, watchedFiles } from "../src/team-baselines.ts";
+import { TeamBaselines, trackedFiles, watchedFiles } from "../src/team-baselines.ts";
 import { sensitiveConcern } from "../src/team-sensitive.ts";
 import { roleTemplates } from "../src/working-roles.ts";
 import { WorkspaceSnapshots } from "../src/workspace-snapshots.ts";
@@ -402,6 +403,200 @@ test("a file the snapshots leave out needs the owner when it changed, was added 
   for (const secret of ["SECRET", "TOKEN"]) assert.ok(!stored.includes(secret));
   assert.deepEqual(Object.keys(JSON.parse(s.checks()[0].files!)[0]).sort(), ["concern", "path", "status"], "no size, no time, no hash");
   await s.stop();
+});
+
+test("a file git tracks is the owner's once it is gone, also one the snapshots leave out, however it went; a changed or a new one of those asks nothing", async (t) => {
+  type Engine = Awaited<ReturnType<typeof setup>>;
+  const file = "data/catalog.sqlite";
+  /** One of them by its path in a checkout, and that checkout. */
+  type Act = (s: Engine, path: string, at: string) => unknown;
+  const looked = (s: Engine, at: string) => s.parts.teamBaselines.baselineFor(OTHER, at);
+  const gone: Record<string, Act> = {
+    deleted: (_s, path) => rmSync(path),
+    "deleted and committed": (_s, _path, at) => (git(at, "rm", "-q", file), git(at, "commit", "-qm", "two")),
+    "renamed away": (s, path) => renameSync(path, join(s.project, "..", "elsewhere.sqlite")),
+    "put back after a look": async (s, path, at) => {
+      const said = readFileSync(path);
+      rmSync(path);
+      assert.equal(await looked(s, at), true);
+      writeFileSync(path, said);
+    },
+    "renamed in place": (_s, _path, at) => git(at, "mv", file, "data/other.sqlite"),
+    "its folder a link to where it went": (s, path) => {
+      const away = join(s.project, "..", "away");
+      renameSync(join(path, ".."), away);
+      symlinkSync(away, join(path, ".."), "junction");
+    },
+    "taken out of git": (_s, _path, at) => git(at, "rm", "-q", "--cached", file),
+  };
+  const asks: Array<[string, Act, string[]]> = Object.entries(gone).map(([how, act]) => [how, act, [`D ${file} deleted`]]);
+  const others: typeof asks = [
+    ["changed", (_s, path) => appendFileSync(path, "more"), []],
+    ["a new one", (_s, _path, at) => (writeFileSync(join(at, "data/new.sqlite"), "new"), git(at, "add", "-A")), []],
+    ["one git doesn't track", (_s, _path, at) => rmSync(join(at, ".git-knows-nothing.log")), []],
+    ["in build output", (_s, _path, at) => rmSync(join(at, "dist/app.js")), ["D dist/app.js deleted"]],
+    [
+      "with its repository, for a time",
+      async (s, _path, at) => {
+        renameSync(join(at, ".git"), join(at, "../kept.git"));
+        assert.equal(await looked(s, at), true, "a plain folder, as far as anybody can tell");
+        renameSync(join(at, "../kept.git"), join(at, ".git"));
+      },
+      [`D ${file} deleted`, "D dist/app.js deleted"],
+    ],
+    [
+      "in a submodule",
+      async (s, _path, at) => {
+        const library = join(s.project, "..", "library");
+        mkdirSync(library);
+        writeFileSync(join(library, "page.ts"), "one\n");
+        for (const args of ["init -q", "add -A", "commit -qm one"]) git(library, ...args.split(" "));
+        git(at, "-c", "protocol.file.allow=always", "submodule", "--quiet", "add", library.replaceAll("\\", "/"), "web/library");
+        assert.equal(await looked(s, at), true);
+        rmSync(join(at, "web/library/page.ts"));
+      },
+      ["D web/library/page.ts deleted"],
+    ],
+    ["ignored, and tracked all the same", (_s, _path, at) => rmSync(join(at, "ignored/kept.txt")), ["D ignored/kept.txt deleted"]],
+  ];
+  const files = { [file]: "one", "dist/app.js": "one\n", "web/page.ts": "one\n", "ignored/kept.txt": "one\n" };
+  const places: Array<[string, Parameters<typeof setup>[1], string, typeof asks]> = [
+    ["the project", {}, "", [...asks, ...others]],
+    ["a folder in it", { where: { [WORKER]: "web" } }, "", asks.slice(0, 1)],
+    ["a linked worktree", { where: { [WORKER]: "../tree" } }, "../tree", [...asks.slice(0, 4), others[4]]],
+    ["a project in a folder of the repository", { at: "repo/web", repository: "repo" }, "", asks.slice(0, 4)],
+  ];
+  for (const [where, options, at, cases] of places)
+    for (const [how, act, needs] of cases) {
+      const s = await setup(folder(t, "ac-team-tracked-"), { files, repository: "project", tree: !options!.at, ...options });
+      if (options!.at) for (const args of ["add -A", "commit -qm one"]) git(s.project, ...args.split(" "));
+      const checkout = join(s.project, at);
+      if (how.startsWith("ignored")) git(checkout, "add", "-f", "ignored/kept.txt");
+      writeFileSync(join(checkout, ".git-knows-nothing.log"), "x");
+      const claim = await s.claim();
+      await s.baseline();
+      s.log(WORKER, "start");
+      await s.poll();
+      await act(s, join(checkout, file), checkout);
+      s.write(join(at, "work.txt"), "done\n");
+      await wait(2);
+      s.log(WORKER, "end");
+      await s.poll();
+      const said = `${where}, ${how}: ${JSON.stringify(found(s))}`;
+      assert.equal(await s.finish(claim), needs.length ? "open" : "done", said);
+      const named = needs.map((f) => (options!.at ? f.replace("D ", "D web/") : f));
+      const asked = found(s).map(([reason, why, ...of]) => [reason, why, ...of.sort()]);
+      assert.deepEqual(asked, needs.length ? [["sensitive-change", "files", ...named]] : [], said);
+      await s.stop();
+    }
+});
+
+test("a tracked file the snapshots leave out that goes outside every turn, or while the engine is down, is the owner's", async (t) => {
+  const file = "data/catalog.sqlite";
+  for (const down of [false, true]) {
+    const s = await setup(folder(t, "ac-team-tracked-"), { files: { [file]: "one" }, repository: "project", tree: true });
+    const claim = await s.claim();
+    await s.baseline();
+    if (down) await s.stop();
+    git(s.project, "rm", "-q", file);
+    git(s.project, "commit", "-qm", "two");
+    if (down) s.start();
+    await s.baseline();
+    s.log(WORKER, "start");
+    await s.poll();
+    s.write("work.txt", "done\n");
+    await wait(2);
+    s.log(WORKER, "end");
+    await s.poll();
+    assert.equal(await s.finish(claim), "open");
+    assert.deepEqual(
+      s.view().found.map((f) => [f.reason, f.session, f.files.map((x) => `${x.status} ${x.path}`)]),
+      [["sensitive-change", null, [`D ${file}`]]],
+    );
+    const { left_out } = s.parts.db.prepare("SELECT left_out FROM team_folder_looks").get() as { left_out: string };
+    assert.deepEqual(Object.keys(JSON.parse(left_out)), [".env.local"], "it is watched for no longer");
+    await s.stop();
+  }
+});
+
+test("a file with a sensitive path that git tracks is watched in build output too; one it doesn't track there is not", async (t) => {
+  const files = { "build/release.yml": "one\n", "vendor/bundle/auth.js": "one\n" };
+  const s = await setup(folder(t, "ac-team-tracked-"), { files, repository: "project", tree: true });
+  s.write("build/secrets.json", "made by a build");
+  const claim = await s.claim();
+  await s.baseline();
+  s.log(WORKER, "start");
+  await s.poll();
+  s.write("build/release.yml", "two\n");
+  s.write("build/secrets.json", " again");
+  s.write("dist/token.js", "made by a build");
+  s.write("out/billing.js", "kept\n");
+  git(s.project, "add", "-f", "out/billing.js");
+  s.delete("vendor/bundle/auth.js");
+  await wait(2);
+  s.log(WORKER, "end");
+  await s.poll();
+  assert.equal(await s.finish(claim), "open");
+  const [[reason, why, ...named], ...more] = found(s);
+  assert.deepEqual(
+    [reason, why, named.sort(), more],
+    ["sensitive-change", "files", ["A out/billing.js billing", "D vendor/bundle/auth.js deleted", "M build/release.yml release"], []],
+  );
+  await s.stop();
+});
+
+test("where git can't say what it tracks no look is made: the task waits, and is completed once it can", async (t) => {
+  const s = await setup(folder(t, "ac-team-tracked-"), { files: { "data/catalog.sqlite": "one" }, repository: "project", tree: true });
+  const claim = await s.claim();
+  await s.baseline();
+  s.log(WORKER, "start");
+  await s.poll();
+  s.write("work.txt", "done\n");
+  await wait(2);
+  s.log(WORKER, "end");
+  await s.poll();
+  const index = join(s.project, ".git", "index");
+  const kept = readFileSync(index);
+  writeFileSync(index, "no index");
+  assert.equal(await s.baseline(), false);
+  assert.equal(await s.finish(claim), "open");
+  assert.deepEqual(found(s), [], "nothing is known, so nothing is said");
+  writeFileSync(index, kept);
+  assert.equal(await s.baseline(), true);
+  s.parts.workClaims.sweep();
+  await s.settled();
+  assert.equal(s.parts.workingState.task(s.view().task)!.status, "done");
+  await s.stop();
+});
+
+test("what git tracks in a folder is read by name: from its own index, in a folder of a repository, a linked worktree and a submodule, and never from a repository around it", async (t) => {
+  const root = folder(t, "ac-team-names-");
+  const [outer, inner, tree] = ["outer", "outer/inner", "tree"].map((name) => join(root, name));
+  const put = (at: string, path: string) => {
+    mkdirSync(join(at, path, ".."), { recursive: true });
+    writeFileSync(join(at, path), "x");
+  };
+  const commit = (at: string) => (git(at, "add", "-A"), git(at, "commit", "-qm", "one"));
+  const names = async (at: string, repository = at) => (await trackedFiles(at, repository)).sort();
+  for (const path of ["a.db", "web/\u00e9 b.sqlite", "inner/c.db"]) put(outer, path);
+  git(outer, "init", "-q");
+  assert.deepEqual(await names(outer), [], "nothing is tracked yet");
+  commit(outer);
+  assert.deepEqual(await names(outer), ["a.db", "inner/c.db", "web/\u00e9 b.sqlite"]);
+  assert.deepEqual(await names(join(outer, "web"), outer), ["\u00e9 b.sqlite"]);
+  git(outer, "worktree", "add", "-q", tree);
+  git(tree, "rm", "-q", "a.db");
+  assert.deepEqual([await names(tree), (await names(outer)).length], [["inner/c.db", "web/\u00e9 b.sqlite"], 3], "each checkout has its own");
+  const library = join(root, "library");
+  put(library, "d.db");
+  git(library, "init", "-q");
+  commit(library);
+  git(outer, "-c", "protocol.file.allow=always", "submodule", "--quiet", "add", library.replaceAll("\\", "/"), "web/sub");
+  assert.deepEqual(await names(outer), [".gitmodules", "a.db", "inner/c.db", "web/sub/d.db", "web/\u00e9 b.sqlite"]);
+  assert.deepEqual(await names(join(outer, "web"), outer), ["sub/d.db", "\u00e9 b.sqlite"]);
+  // Its .git is gone: what the repository around it tracks there is something else.
+  await assert.rejects(names(inner));
+  await assert.rejects(trackedFiles(outer, outer, 1), "too slow");
 });
 
 test("a turn with no look at its folder from before it needs the owner; the look at its end serves the next one", async (t) => {
@@ -916,6 +1111,16 @@ test("the look through a folder is bounded, passes by dependencies, build output
   const seen = (await watchedFiles(root))!;
   assert.deepEqual([...seen.keys()].sort(), [".env", "a/b/.env.local", "a/server.key", "nested/.env", "vendor/kept/.env"]);
   assert.equal(seen.get(".env"), `1:${statSync(join(root, ".env")).mtimeMs}`, "its size and its time, nothing more");
+  // What git tracks and the snapshots leave out is there or not, also in build output. Nothing else there is looked at.
+  for (const path of ["a/dist/x.js", "a/dist/deep/data.db", "a/dist/other/y.js", "a/data.DB"]) put(path);
+  const tracked = ["a/dist/deep/data.db", "a/dist/.env", "a/data.db", "gone.db", "linked/.env", "nested"];
+  const with_ = (await watchedFiles(root, undefined, "", tracked))!;
+  assert.deepEqual([...with_].filter(([path]) => !seen.has(path)).sort(), [
+    ["a/data.DB", "there"],
+    ["a/dist/.env", `1:${statSync(join(root, "a/dist/.env")).mtimeMs}`],
+    ["a/dist/deep/data.db", "there"],
+  ]);
+  assert.equal([...seen].filter(([path, state]) => with_.get(path) !== state).length, 0);
   assert.equal(await watchedFiles(root, { entries: 5, ms: 10_000 }), null, "too much of it");
   assert.equal(await watchedFiles(root, { entries: 1000, ms: -1 }), null, "too slow");
   assert.equal(await watchedFiles(join(root, "nowhere")), null, "a folder that isn't there");
@@ -1632,12 +1837,16 @@ function seeded(seed: number) {
 const SEEDS = 16;
 /** Sequences beyond those in which whoever has to do with the task visits two other checkouts in a turn, and returns. */
 const VISITS = 4;
+/** And those in which all that goes is a file git tracks and the snapshots leave out. */
+const DATABASES = 2;
 /** Where each of the two sessions works: the project's own folder, folders in it, a linked worktree beside it and a folder in that. */
 const PLACES = ["project", "project/web", "project/billing", "tree", "tree/web"];
 const ANY = [
   ...["baseline", "baseline", "start", "start", "claim", "claim", "poll", "poll", "change", "delete", "left out", "end", "untimed", "clock", "stop"],
-  ...["put back", "put back", "goes", "look fails"],
+  ...["put back", "put back", "goes", "look fails", "database"],
 ];
+/** The snapshots leave it out, and git tracks it: it can change, and not go. */
+const DATABASE = "data/catalog.sqlite";
 const HANDS = ["refuse", "give back", "hand over", "hand over"];
 
 test("whatever the order of offers, refusals, hand-overs, moves, looks made and failed, marks, reads, changes also put back, clock steps and engine stops: a sensitive change or a deletion while the task is offered or held, in anyone's turn or in none, never completes it without the owner", async (t) => {
@@ -1660,16 +1869,18 @@ test("whatever the order of offers, refusals, hand-overs, moves, looks made and 
     failed: 0,
     unread: 0,
     visited: 0,
+    database: 0,
   };
   const looks = failingLooks(t);
-  for (let seed = 1; seed <= SEEDS + VISITS; seed++) {
-    const visits = seed > SEEDS;
+  for (let seed = 1; seed <= SEEDS + VISITS + DATABASES; seed++) {
+    const database = seed > SEEDS + VISITS;
+    const visits = seed > SEEDS && !database;
     const { next, pick } = seeded(seed);
     shift = looks.fails = 0;
     const root = folder(t, "ac-team-orders-");
     const at = new Map([WORKER, OTHER].map((session) => [session, pick(PLACES)]));
     const s = await setup(root, {
-      files: { "web/page.ts": "one\n", "web/old.txt": "old\n", "billing/ledger.ts": "one\n" },
+      files: { "web/page.ts": "one\n", "web/old.txt": "old\n", "billing/ledger.ts": "one\n", [DATABASE]: "one\n" },
       repository: "project",
       tree: true,
       where: Object.fromEntries([...at].map(([session, place]) => [session, join("..", place)])),
@@ -1678,7 +1889,7 @@ test("whatever the order of offers, refusals, hand-overs, moves, looks made and 
     if (visits) git(s.project, "worktree", "add", "-q", "--detach", "../other");
     // A quarter of them have no clock step, no stop, no turn over at once and nothing sensitive: they show that the rule does complete. In
     // another quarter one act alone needs the owner, so nothing else can hide that it was missed.
-    const [calm, lone] = [seed % 4 === 0 && !visits, seed % 4 === 1 || visits];
+    const [calm, lone] = [seed % 4 === 0 && !visits && !database, seed % 4 === 1 || visits || database];
     const needs: string[] = [];
     const did: string[] = [];
     const inTurn = new Set<string>();
@@ -1749,8 +1960,12 @@ test("whatever the order of offers, refusals, hand-overs, moves, looks made and 
         if (claim?.state === "active") s.parts.workClaims.revokeClaim(claim.id);
         await name(to);
         seen.handed++;
-      } else if (act === "change") changes(pick(["work.txt", "web/page.ts"]), "write");
-      else if (act === "delete" || act === "left out") {
+      } else if (act === "change") {
+        const where = checkout();
+        const path = pick(["work.txt", "web/page.ts", DATABASE]);
+        // Written again after it went, before any look, it was never seen to be gone.
+        changes(path !== DATABASE || existsSync(join(s.project, "..", where, path)) ? path : "work.txt", "write", where);
+      } else if (act === "delete" || act === "left out") {
         const inWeb = next() < 0.2 && changes("web/old.txt", "delete");
         const other = act === "delete" ? `old-${old}.txt` : pick([".env.local", "ignored/credentials.json", "keys/server.key", "billing/ledger.ts"]);
         const path = act === "delete" && inWeb ? "web/old.txt" : other;
@@ -1760,6 +1975,13 @@ test("whatever the order of offers, refusals, hand-overs, moves, looks made and 
           sensitive = true;
           needs.push(path);
           seen[inTurn.has(whose.by) ? (whose.held ? "held" : "offered") : inTurn.size ? "others" : "nobodys"]++;
+        }
+      } else if (act === "database") {
+        if (!changes(DATABASE, "delete")) return;
+        if (whose.by) {
+          sensitive = true;
+          needs.push(DATABASE);
+          seen.database++;
         }
       } else if (act === "put back") {
         // Gone, seen by a look on the way to somebody there, and back again. That is no look at a session's folder
@@ -1844,7 +2066,7 @@ test("whatever the order of offers, refusals, hand-overs, moves, looks made and 
       if (seed % 8 === 1) for (const act of ["baseline", "refuse", "baseline", "goes", "hand over"]) await step(act, act === "goes" ? OTHER : WORKER);
       const by = whose.by;
       const acts = ["baseline", "start", "poll", pick(["poll", "change"]), "claim", "change", "poll", "change", "end"];
-      const one = pick(["put back", "put back", "delete", "left out"]);
+      const one = database ? "database" : pick(["put back", "put back", "delete", "left out"]);
       acts.splice((visits ? 2 : 3) + Math.floor(next() * (visits ? 7 : 5)), 0, visits ? "visits" : one);
       for (const act of acts) await step(act, by);
       if (visits) await s.poll();

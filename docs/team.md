@@ -880,14 +880,19 @@ Each time it looks at every folder the session was seen in since it was offered 
 
 A turn's check begins at the latest look finished before its own start mark and ends with the one at its end. It is what differs from each look to the next on the way, so what a look in the middle saw counts though it was put back before the turn ended: a deleted file, or a changed secret. What needs the owner in that is stored for the turn in `team_turn_checks`, whoever changed it. If two of those looks can't be compared, the turn is `not-measured`. With no look from before the turn the finding is `no-baseline`. A turn the owner starts in the agent's own window has no message before it, so it is compared from the last look at that folder, or not at all.
 
-**After a restart.** The last look at each folder is in the ledger (`team_folder_looks`), for the 100 folders looked at last. It names a state in the snapshot store, and holds the size and time of each file in the next paragraph and the length of each log of the folder's sessions. The next engine compares clocks with nothing: a turn began after that look if its log had been read past that length when the engine started, because all it reads there was then written later. A log it hadn't read that far shows no order, and the turn is `no-baseline`. A turn the engine stopped in can't be measured, and is `not-measured`, once.
+**After a restart.** The last look at each folder is in the ledger (`team_folder_looks`), for the 100 folders looked at last. It names a state in the snapshot store, and holds what the next paragraph lists and the length of each log of the folder's sessions. The next engine compares clocks with nothing: a turn began after that look if its log had been read past that length when the engine started, because all it reads there was then written later. A log it hadn't read that far shows no order, and the turn is `no-baseline`. A turn the engine stopped in can't be measured, and is `not-measured`, once.
 
-**Files the snapshots leave out.** They take in nothing the project's `.gitignore` names, no secrets (`.env*`, key files) and no logs, archives, databases or other large files. Each look therefore also lists every such file whose path is on the owner's list, by its size and modified time alone. It looks through at most 100,000 entries, for at most 10 seconds, and follows no link. A checkout that is larger, slower or unreadable gives no look, also for a session in a small folder of it.
+**Files the snapshots leave out.** They take in nothing the project's `.gitignore` names, no dependencies or build output, no secrets (`.env*`, key files) and no logs, archives, databases or other large files. Each look therefore also lists two kinds of file:
+- **A file whose path is on the owner's list**, by its size and modified time alone.
+- **Every other file git tracks and the snapshot doesn't hold**, only as being there. The deletion of a file under version control goes to the owner whatever kind of file it is: a database, a committed `dist/app.js`, a file in a submodule. So does one that was committed, and a file git no longer tracks counts as deleted. A rename or a move of such a file counts as a deletion, because only its name is known. A changed database is not reported.
+
+The names come from the checkout's own git index (`git ls-files`), without reading any file. The look goes through at most 100,000 entries, for at most 10 seconds, and follows no link. A checkout that is larger, slower or unreadable gives no look, also for a session in a small folder of it. Neither does one whose list of tracked files git can't read. Where the checkout's `.git` is gone nothing is tracked, so each file listed as being there counts as deleted.
 
 Still not watched:
-- anything in dependency folders, build output and caches (`node_modules`, `vendor/bundle`, `.venv`, `dist`, `build`, `out`, `target`, `coverage` and the others in `SKIPPED_FOLDERS`), and in `.git`;
-- a change to, or the deletion of, an ignored or left-out file whose path isn't on the list, such as a log or a database;
-- ordinary files in a repository nested in the folder;
+- what git doesn't track in dependency folders, build output and caches (`node_modules`, `vendor/bundle`, `.venv`, `dist`, `build`, `out`, `target`, `coverage` and the others in `SKIPPED_FOLDERS`), and anything in `.git`;
+- a change to a left-out file whose path isn't on the list, such as a log or a database, and its deletion where git doesn't track it;
+- ordinary files in a repository nested in the folder that isn't its submodule;
+- a file the snapshots hold that was only taken out of git (`git rm --cached`) and is still in its place;
 - a file changed and changed back before any look saw it, or changed with its size and modified time kept;
 - files outside the checkout the session works in: in another worktree of the repository, in a project registered around it, or anywhere else on the computer.
 
