@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync, readFileSync, renameSync, copyFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { test, type TestContext } from "node:test";
+import { before, test, type TestContext } from "node:test";
 import { config } from "../src/config.ts";
 import { Billing } from "../src/billing.ts";
 import { openDb } from "../src/db.ts";
@@ -18,6 +18,9 @@ import { catalogPath, enabledConversations, nativeReleases, selectionId } from "
 import { Requests } from "../src/requests.ts";
 import { Registry } from "../src/registry/registry.ts";
 import { LaunchSlot } from "../src/session-launcher.ts";
+import { askAboutTempDrive } from "./temp-drive.ts";
+
+before(askAboutTempDrive);
 
 const windows = { skip: process.platform !== "win32" || process.arch !== "x64" };
 async function setup(t: TestContext, signIn = "synthetic noncredential marker") {

@@ -4,7 +4,7 @@
 // needs. While it is pending, a claim on its task is created only for its session. A leader's offer passes
 // messaging's own contact rules, read from records, and sends nothing.
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { before, test } from "node:test";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -31,7 +31,10 @@ import { workingStateTools } from "../src/working-claims-tools.ts";
 import { type TaskInput, WorkingState } from "../src/working-state.ts";
 import { freshLedger } from "./ledger.ts";
 import { tempDir } from "./temp-dir.ts";
+import { askAboutTempDrive } from "./temp-drive.ts";
 import { freePort, WORKBENCH_INSTANCE, WORKBENCH_KEY, wb } from "./workbench-client.ts";
+
+before(askAboutTempDrive);
 
 const HOUR = 60 * 60_000;
 /** This milestone's migration, found by what it says it adds, whatever its number. */

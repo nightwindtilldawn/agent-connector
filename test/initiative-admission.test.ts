@@ -1,4 +1,4 @@
-import { after, test } from "node:test";
+import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, renameSync } from "node:fs";
 import { join } from "node:path";
@@ -8,6 +8,9 @@ import { Integrations, type AgentIntegration } from "../src/messaging/integratio
 import { directoryId } from "../src/messaging/project-consent.ts";
 import type { AgentSessionPrincipal } from "../src/messaging/principal.ts";
 import { tempDir } from "./temp-dir.ts";
+import { askAboutTempDrive } from "./temp-drive.ts";
+
+before(askAboutTempDrive);
 
 /** Every checkout is made in here. */
 const checkouts = tempDir({ after }, "ac-a1-");
