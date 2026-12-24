@@ -4,7 +4,8 @@
 // another session's wake-up for the same folder is asked about: held while the first may be at work, and let go in
 // the step after which it can't be. The same paths are run for the two other things that go by the same evidence: the
 // limit on working sessions, and the session's own next wake-up. Between any two steps the engine can restart
-// (team-one-turn-engine.test.ts), or the computer's clock can be set back (team-one-turn-clock.test.ts).
+// (team-one-turn-engine.test.ts), the computer's clock can be set back (team-one-turn-clock.test.ts), or the first
+// session can move to another folder (team-one-turn-moves.test.ts).
 import assert from "node:assert/strict";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
@@ -34,6 +35,8 @@ interface Path {
   waits?: true;
   /** No wake-up goes to the first session: something else starts its turn. */
   unwoken?: true;
+  /** No run is charged for its turn, so where that began is known only from its record on: after this step. */
+  placedAfter?: number;
 }
 
 const sent: Step = ["its wake-up is sent", "sent", () => {}];
@@ -90,6 +93,9 @@ const uncertain: Does = (s) => {
   s.shows.set(WORKER, "unknown");
 };
 const dismiss = (s: Setup) => s.teamWakes.dismiss(s.teamWakes.list().find((w) => w.recipient === WORKER)!.id);
+
+/** When a turn of its own began and ended that its log tells of later. */
+const own = { began: 0, ended: 0 };
 
 export const PATHS: Path[] = [
   { what: "it reads its tasks before the engine has read that its turn began", held: [sent, takes, reads, starts()], over: ends() },
@@ -238,11 +244,46 @@ export const PATHS: Path[] = [
       over: ends(),
     }),
   ),
+  {
+    what: "a turn of its own had just begun, and its log tells of that only after its client began the wake-up's",
+    given: (s) => {
+      s.during.handoff = (to) => {
+        if (to !== WORKER) return;
+        s.busy(WORKER);
+        s.during.handoff = undefined;
+        own.began = Date.now() - 5;
+      };
+    },
+    held: [
+      sent,
+      [
+        "that turn ends",
+        "sent",
+        (s) => {
+          s.leaves(WORKER);
+          own.ended = Date.now();
+        },
+      ],
+      ["its client begins the wake-up's turn", "sent", takes[2]],
+      [
+        "its log tells of the turn before",
+        "sent",
+        (s) => {
+          s.marks(WORKER, "start", own.began);
+          s.marks(WORKER, "end", own.ended);
+        },
+      ],
+      reads,
+      starts(),
+    ],
+    over: ends(),
+  },
   // What starts its turn isn't a wake-up: the owner's message, or another session's.
   ...(["owner", LEAD] as const).map(
     (from): Path => ({
       what: `it was ${from === "owner" ? "the owner" : "another session"} who wrote to it`,
       unwoken: true,
+      ...(from === "owner" && { placedAfter: 1 }),
       given: async (s) => {
         await s.say(from, WORKER);
         s.takes(WORKER);
@@ -271,6 +312,8 @@ export interface Between {
   does(s: Setup): unknown;
   /** The clock was set back. What can't be told by the times then holds on, and says so, for half an hour at most. */
   clock?: true;
+  /** It is a sign of life itself, after which a session of which nothing else is known counts for another half hour. */
+  sign?: true;
 }
 
 /** Goes along the path, and asks after every step, and after what comes between, whether the first session still holds. */
@@ -291,11 +334,13 @@ export async function follow(path: Path, rule: keyof typeof RULES, between?: Bet
     await path.given?.(s);
     const done: string[] = [];
     let back = false;
+    let sign = false;
     const comes = async (after: number) => {
       if (!between?.comes(after)) return false;
       await between.does(s);
       done.push(between.what);
       back ||= between.clock === true;
+      sign ||= between.sign === true;
       return true;
     };
     await comes(-1);
@@ -304,6 +349,11 @@ export async function follow(path: Path, rule: keyof typeof RULES, between?: Bet
     await s.workClaims.teamSettled();
     await s.read(LEAD);
     const went = (to: string) => s.dispatched.slice(from).filter((d) => d.to === to).length;
+    // Its own last read is from before the clock was set back. Where its client says nothing, it may still be in that turn.
+    if (back && !path.unwoken) {
+      for (let n = 0; n < 10 && !went(WORKER); n++) await again(s, 1, n ? 5 * MINUTE : 1);
+      assert.deepEqual([went(WORKER), rule === "the session itself" ? 0 : went(WORKER2)], [1, 0], `${path.what}: its wake-up goes first`);
+    }
     let asked = 0;
     /** After the engine's next pass: whether what waits for the first session still does. */
     const holds = async () => {
@@ -328,7 +378,7 @@ export async function follow(path: Path, rule: keyof typeof RULES, between?: Bet
       const last = i === path.held.length;
       const at = () => `${path.what}: ${done.join(", then ")}`;
       if (!last) assert.equal(await holds(), true, at());
-      else if (rule === "the session itself" || back) {
+      else if (rule === "the session itself" || back || sign) {
         const itself = rule === "the session itself";
         // Its own next wake-up also has a minute to wait after a turn. With the clock set back, what can't be told holds
         // for half an hour after the last sign of life. (Then what it left undone may wake it first, which is a new hold.)
@@ -337,7 +387,7 @@ export async function follow(path: Path, rule: keyof typeof RULES, between?: Bet
         let free = itself && path.waits === true;
         for (let n = 0; n < 9 && !free; n++) {
           free = await released();
-          if (!free) s.pass(back ? 5 * MINUTE : MINUTE);
+          if (!free) s.pass(back || sign ? 5 * MINUTE : MINUTE);
         }
         assert.ok(free, `${at()}: ${JSON.stringify(s.teamWakes.list().map((w) => [w.recipient, w.state, w.hold]))}`);
       } else assert.equal(await holds(), false, at());
