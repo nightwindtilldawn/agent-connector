@@ -16,7 +16,8 @@ jobs:
   check:
     # Agent Connector is Windows-only, so it is checked on Windows.
     runs-on: windows-latest
-    timeout-minutes: 15
+    # The tests take about half an hour here: Team's run whole engines on real Git folders, on three workers.
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
