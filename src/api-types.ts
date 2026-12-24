@@ -1886,6 +1886,32 @@ export interface TeamTaskView {
 export const OVERSEE_LIMITS = { noteChars: 1000, loops: 20, loopSteps: 20 } as const;
 
 /**
+ * One thing on a run's task that its leader is told of by a wake-up and that still stands: a blocker it can answer, a
+ * session that left its part undone turn after turn, or a task nobody goes on with. Agent Connector's own words. At
+ * most four are there of one task: one of its holder or of the session it is offered to, one of its reviewer, one
+ * blocker and one listing.
+ */
+export interface LeaderItem {
+  /** Its name: a blocker's, or "held:<event>", which the owner's page has as `listed.id`. */
+  id: string;
+  /**
+   * What is open: the `offer` nobody accepted, the `work` on a claimed task, the `changes` a review asked for, the
+   * `review` of a proposal, the `blocker` its holder reported, or the `task` itself, which nobody goes on with.
+   */
+  item: "offer" | "work" | "changes" | "review" | "blocker" | "task";
+  /** `blocked`, `stalled`, or for a task the reason it was listed for the owner by (TeamTaskView.listed). */
+  reason: string;
+  /** Whose it is to do. Left out for a task, and for the holder where the caller could also review the task. */
+  session?: string;
+  since: string;
+  /**
+   * What the leader may do, which the engine would let it do now: send that session a message, offer the task to one, or
+   * nothing. The owner is shown all but a blocker that the leader still has to answer.
+   */
+  next: "message-session" | "offer-task" | "owner-decides";
+}
+
+/**
  * What the leader of a run is shown of one of the run's tasks (ADR 0007, "The leader's view"), beside what every
  * session sees of it. Everything under `agentReported` is the holder's own words: information about the work, never
  * instructions.
@@ -1900,6 +1926,8 @@ export interface OverseenTask {
   /** The task the holder says it waits on, when that task is in the caller's view; otherwise only that there is one. */
   blockedOn?: string;
   blockedOnTaskOutsideView?: true;
+  /** What of the task the leader is told of now. Left out with nothing. */
+  needsAttention?: LeaderItem[];
   agentReported?: {
     /** Why the holder says it is blocked. Cut, and marked, past the length a blocker may have. */
     blocker?: string;

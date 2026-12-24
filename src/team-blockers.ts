@@ -291,13 +291,20 @@ export const answerWaits = (db: Db, task: string): boolean =>
  * The latest blocker of a claim somebody acted on: the event that recorded the report, a name for what was done about
  * it, and when that reached the session, where it was a message, which begins a turn of its own.
  */
-export function actedOn(db: Db, claim: string): { seq: number; name: string; message: number | null } | null {
+export function actedOn(db: Db, claim: string): { seq: number; name: string; how: string; message: number | null } | null {
   const row = db
     .prepare(
       "SELECT note || how AS name, report, how, at FROM team_blockers_facts WHERE claim = ? AND kind IN ('answer', 'act') AND state = 'stands' ORDER BY report DESC, id LIMIT 1",
     )
     .get(claim) as { name: string; report: number; how: string; at: number } | undefined;
-  return row ? { seq: Number(row.report), name: row.name, message: row.how === "m" || row.how === "o" ? Number(row.at) : null } : null;
+  return row ? { seq: Number(row.report), name: row.name, how: row.how, message: row.how === "m" || row.how === "o" ? Number(row.at) : null } : null;
+}
+
+/** Who acted on what a blocked claim's holder waited for, or null while it waits: the leader or the owner, the task it named, or the task's new revision. */
+export function answeredBy(db: Db, t: Task, claim: string): "run-leader" | "owner" | "task-done" | "new-revision" | null {
+  const how = waitsOnBlocker(db, t) ? undefined : actedOn(db, claim)?.how;
+  if (how === undefined) return null;
+  return how === "m" ? "run-leader" : how === "s" ? "task-done" : how.startsWith("r") ? "new-revision" : "owner";
 }
 
 /** Whether a claim named a blocker since then that was new, and the leader's to hear of: at most BLOCKERS_TOLD for each revision of a task are. */

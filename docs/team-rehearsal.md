@@ -120,7 +120,7 @@ With Team on:
 | Four independent tasks for a worker that takes one a turn | All done, with two owner actions |
 | A worker is refused for writing too often in one minute, and ends its turn | It is woken again a minute later and finishes its task, with two owner actions |
 | The leader's or the reviewer's turn ends without the plan or the verdict, because the engine stopped or it only read | It is asked again, and the run finishes with two owner actions |
-| A leader, worker or reviewer that only ever reads | Woken twice, then stalled. The owner is shown who stopped, and the leader is told once of the other two |
+| A leader, worker or reviewer that only ever reads | Woken twice, then stalled. The owner is shown who stopped, and the leader is told once of the other two, with the task, the item and the session in its `list_tasks` |
 
 The random restarts are written in `test/team/restless.ts`, with fixed seeds. A failure prints its seed and where the engine was stopped. `AC_RESTART_SEEDS=21,22,23 node --test "test/team/restarts*.test.ts"` runs other seeds in their place.
 
