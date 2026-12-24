@@ -134,6 +134,16 @@ static class AntigravityAcp {
                         File.Move(self, self + ".old");
                         File.Copy(self + ".old", self);
                         Say("updated");
+                    } else if (text.StartsWith("Return only AC_AGY_OK_01")) {
+                        // A profile can hold a wrong answer to rehearse a failed exchange.
+                        string other = Path.Combine(home, "answer.txt");
+                        Say(File.Exists(other) ? File.ReadAllText(other) : "AC_AGY_OK_01");
+                    } else if (text.StartsWith("This is a permission check.")) {
+                        string wanted = Path.Combine(Environment.CurrentDirectory, "ac-check.txt");
+                        var create = new { toolCallId = "check1", kind = "edit", title = "Create ac-check.txt", content = new[] { new { type = "diff", path = wanted, oldText = "", newText = "ok" } } };
+                        if (Ask(create) == "proceed_once") File.WriteAllText(wanted, "ok");
+                        Ask(new { toolCallId = "check2", kind = "execute", title = "echo ok", rawInput = new { command = "echo ok" } });
+                        Say("Both steps were declined.");
                     } else if (text == "crash") return 7;
                     else { Say("you said "); Say(text); }
                     Reply(id, new { stopReason = "end_turn" });

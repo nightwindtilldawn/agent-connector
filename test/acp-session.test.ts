@@ -190,6 +190,7 @@ test("listing models opens no prompt", async () => {
   const agent = new AcpAgent({ model: "gemini-test-low" });
   const found = await listAcpModels(agent.input, agent.output, "Example", tmpdir());
   assert.deepEqual(found, {
+    version: null,
     current: "gemini-test-low",
     models: [
       { id: "gemini-test-high", name: "gemini-test-high" },

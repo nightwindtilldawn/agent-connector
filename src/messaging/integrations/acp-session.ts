@@ -114,17 +114,87 @@ async function openSession(pipe: AcpPipe, name: string, workspace: string, serve
   }
   const nativeId = opened?.sessionId;
   if (typeof nativeId !== "string" || !/^[\w.:-]{1,256}$/.test(nativeId)) throw Error("The ACP agent did not return a valid session ID.");
-  return { nativeId, options: opened!.configOptions, modes: object(opened!.modes) };
+  const version = object(hello.agentInfo)?.version;
+  return { nativeId, options: opened!.configOptions, modes: object(opened!.modes), version: typeof version === "string" ? version : null };
+}
+
+/** Whether the client says it uses this model and asks before it acts. */
+function settingsHold(list: unknown, model: string, askingMode: string) {
+  const mode = setting(list, "mode");
+  return setting(list, "model")?.current === model && (!mode || mode.current === askingMode);
+}
+
+/** Selects the model and the asking mode. Neither is assumed: the client has to confirm both. */
+async function configure(
+  pipe: AcpPipe,
+  { nativeId, options, modes }: Awaited<ReturnType<typeof openSession>>,
+  model: string,
+  askingMode: string,
+  ready: () => boolean,
+) {
+  let list = options;
+  const select = async (id: string, value: string) => {
+    const now = setting(list, id);
+    if (now?.current === value) return;
+    if (!now?.choices.some((choice) => choice.id === value)) throw Error("The reviewed " + id + " is not offered to this account.");
+    if (!ready()) throw Error("Native startup cancelled.");
+    list = object(await pipe.call("session/set_config_option", { sessionId: nativeId, configId: id, value }, STARTUP_MS))?.configOptions;
+  };
+  // Without a mode setting, the client must say which mode it is in.
+  if (setting(list, "mode")) await select("mode", askingMode);
+  else if (modes?.currentModeId !== askingMode) throw Error("The client did not confirm that it asks before acting.");
+  await select("model", model);
+  if (!settingsHold(list, model, askingMode)) throw Error("The client did not confirm the reviewed model and permission mode.");
 }
 
 /** The models the signed-in account offers. Opens one empty session and sends no prompt. */
 export async function listAcpModels(input: Writable, output: Readable, name: string, workspace: string) {
   const pipe = new AcpPipe(input, output, FRAME_LIMIT);
   try {
-    const { options } = await openSession(pipe, name, workspace, [], () => pipe.open);
+    const { options, version } = await openSession(pipe, name, workspace, [], () => pipe.open);
     const model = setting(options, "model");
     if (!model?.choices.length) throw Error("The client did not list its models.");
-    return { current: typeof model.current === "string" ? model.current : null, models: model.choices };
+    return { version, current: typeof model.current === "string" ? model.current : null, models: model.choices };
+  } finally {
+    pipe.close();
+  }
+}
+
+/** One prompt in a session of its own, for the owner's first check of a client. Every permission request is declined. */
+export async function singleAcpExchange(
+  dialect: AcpDialect,
+  options: Pick<AcpSessionOptions, "input" | "output" | "workspace" | "model"> & {
+    prompt: string;
+    timeoutMs: number;
+    /** Just before the prompt goes out. A session that failed earlier sent nothing. */
+    sending(): void;
+    observe(method: string, params: unknown): void;
+  },
+) {
+  const pipe = new AcpPipe(options.input, options.output, FRAME_LIMIT);
+  try {
+    const opened = await openSession(pipe, dialect.name, options.workspace, [], () => pipe.open);
+    let text = "";
+    let asked = 0;
+    pipe.onNotice = (method, params) => {
+      options.observe(method, params);
+      const update = object(object(params)?.update);
+      const content = object(update?.content);
+      if (update?.sessionUpdate === "agent_message_chunk" && typeof content?.text === "string") text = (text + content.text).slice(0, LONGEST_TEXT);
+    };
+    pipe.onPermission = (params, answer) => {
+      asked++;
+      options.observe("session/request_permission", params);
+      const offered = object(params)?.options;
+      const no = Array.isArray(offered) ? offered.map(object).find((o) => o?.kind === "reject_once" && typeof o.optionId === "string") : undefined;
+      answer({ outcome: no ? { outcome: "selected", optionId: no.optionId } : { outcome: "cancelled" } });
+      return true;
+    };
+    await configure(pipe, opened, options.model, dialect.askingMode, () => pipe.open);
+    options.sending();
+    const reply = await pipe.call("session/prompt", { sessionId: opened.nativeId, prompt: [{ type: "text", text: options.prompt }] }, options.timeoutMs);
+    options.observe("session/prompt result", reply);
+    return { text, asked, stopReason: object(reply)?.stopReason };
   } finally {
     pipe.close();
   }
@@ -241,12 +311,6 @@ export async function acpSession(dialect: AcpDialect, options: AcpSessionOptions
   }
 
   /** Whether the client still uses the reviewed model and asks before it acts. */
-  function settingsHold(list: unknown) {
-    const model = setting(list, "model"),
-      mode = setting(list, "mode");
-    return model?.current === options.model && (!mode || mode.current === dialect.askingMode);
-  }
-
   function toolReport(update: Record<string, unknown>) {
     const id = update.toolCallId;
     if (!active || !pipe.waiting) return reject(NAME + " used a tool outside a turn.");
@@ -294,7 +358,8 @@ export async function acpSession(dialect: AcpDialect, options: AcpSessionOptions
     if (type === "tool_call" || type === "tool_call_update")
       return params!.sessionId === remoteId ? toolReport(update) : reject(NAME + " used a tool in another session.");
     if (params!.sessionId !== remoteId) return;
-    if (type === "config_option_update" && !settingsHold(update.configOptions)) return expire("The model or permission mode changed.");
+    if (type === "config_option_update" && !settingsHold(update.configOptions, options.model, dialect.askingMode))
+      return expire("The model or permission mode changed.");
     if (type === "current_mode_update" && update.currentModeId !== dialect.askingMode) return expire("The permission mode changed.");
     if (!active || !pipe.waiting) return;
     if (type === "agent_message_chunk" || type === "agent_thought_chunk" || type === "plan") {
@@ -614,20 +679,9 @@ export async function acpSession(dialect: AcpDialect, options: AcpSessionOptions
   };
 
   try {
-    const { nativeId, options: offered, modes } = await openSession(pipe, NAME, workspace, relay ? [relay.server] : [], authorized);
-    let list = offered;
-    const select = async (id: string, value: string) => {
-      const now = setting(list, id);
-      if (now?.current === value) return;
-      if (!now?.choices.some((choice) => choice.id === value)) throw Error("The reviewed " + id + " is not offered to this account.");
-      if (!authorized()) throw Error(CLOSED);
-      list = object(await pipe.call("session/set_config_option", { sessionId: nativeId, configId: id, value }, STARTUP_MS))?.configOptions;
-    };
-    // Without a mode setting, the client must say which mode it is in.
-    if (setting(list, "mode")) await select("mode", dialect.askingMode);
-    else if (modes?.currentModeId !== dialect.askingMode) throw Error("The client did not confirm that it asks before acting.");
-    await select("model", options.model);
-    if (!settingsHold(list)) throw Error("The client did not confirm the reviewed model and permission mode.");
+    const opened = await openSession(pipe, NAME, workspace, relay ? [relay.server] : [], authorized);
+    const { nativeId } = opened;
+    await configure(pipe, opened, options.model, dialect.askingMode, authorized);
     if (!options.current(nativeId) || !authorized()) throw Error(CLOSED);
     remoteId = nativeId;
   } catch (error) {

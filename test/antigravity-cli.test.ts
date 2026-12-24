@@ -1,12 +1,9 @@
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
 import { once } from "node:events";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, before, test, type TestContext } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
-import { fileURLToPath } from "node:url";
-import { promisify } from "node:util";
 import { antigravityEnvironment, antigravityPolicy, antigravityReleases, separateAntigravityFolders } from "../src/antigravity-cli.ts";
 import { antigravityProfile, antigravitySettings, plainAntigravityProfile } from "../src/antigravity-cli-policy.ts";
 import { Billing } from "../src/billing.ts";
@@ -31,6 +28,7 @@ import { Registry } from "../src/registry/registry.ts";
 import { Requests } from "../src/requests.ts";
 import { startServer } from "../src/server.ts";
 import { temporaryDirectory } from "../src/windows-installation.ts";
+import { buildAntigravityClient } from "./fixtures/antigravity-client.ts";
 import { freePort, wb, WORKBENCH_INSTANCE, WORKBENCH_KEY } from "./workbench-client.ts";
 
 const windows = { skip: process.platform !== "win32" || process.arch !== "x64" };
@@ -38,24 +36,11 @@ const launch = "/api/v1/workbench/launchers",
   billing = "/api/v1/billing";
 const providerRule = { mode: "provider", monthlyCents: 0, taskCents: 0, stopPercent: 80, sources: [] };
 
-let built: { path: string; exe: string } | undefined;
+let built: Awaited<ReturnType<typeof buildAntigravityClient>> | undefined;
 before(async () => {
-  if (windows.skip) return;
-  const { path } = await temporaryDirectory("ac-agy-build-");
-  const exe = join(path, "agy.exe");
-  const compiler = join(process.env.SystemRoot!, "Microsoft.NET", "Framework64", "v4.0.30319", "csc.exe");
-  const source = fileURLToPath(new URL("./fixtures/antigravity-acp.cs", import.meta.url));
-  await promisify(execFile)(compiler, ["/nologo", "/platform:x64", "/reference:System.Web.Extensions.dll", "/out:" + exe, source], {
-    cwd: path,
-    windowsHide: true,
-    timeout: 20_000,
-    env: { SystemRoot: process.env.SystemRoot, TEMP: path, TMP: path },
-  });
-  built = { path, exe };
+  if (!windows.skip) built = await buildAntigravityClient();
 });
-after(() => {
-  if (built) rmSync(built.path, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
-});
+after(() => built?.remove());
 
 async function eventually(ready: () => boolean | Promise<boolean>, what = "the stand-in client") {
   const until = Date.now() + 15_000;
