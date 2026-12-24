@@ -111,8 +111,32 @@ export interface FoldersLooked {
 export interface TeamFolders {
   /** Looks now at every folder the sessions of a task worked in, and notes what changed since the last look that no turn accounts for. */
   lookAt(task: string): Promise<FoldersLooked>;
-  /** Looks at the folders these sessions work in, right before a task may be offered to them. It never fails. */
-  beforeOffer(sessions: readonly string[]): Promise<void>;
+  /** The folders a session may be at work in now: the one its log named last, and the one its client has it in, which can be ahead of the log. */
+  foldersOf(session: string): string[];
+  /**
+   * Looks at these folders of sessions right before a task may be offered to them, and answers which were: one whose
+   * look failed, or took longer than a call can wait, isn't among them. `patient`: it waits for each to its end. One
+   * where nothing can ever be looked at is: nothing there is compared with anything, for this task or for another.
+   */
+  beforeOffer(folders: readonly string[], patient?: boolean): Promise<ReadonlySet<string>>;
+}
+
+/** The folder a session's log named last, or none. */
+export function loggedFolder(db: Db, session: string): string[] {
+  const { cwd } = (db.prepare("SELECT cwd FROM sessions WHERE key = ?").get(session) as { cwd: string | null } | undefined) ?? { cwd: null };
+  return cwd ? [cwd] : [];
+}
+
+/**
+ * Notes, for every claim and offer there is of a run's task, or of this one, the folders its session may be at work in
+ * now: what changes in one of them is the task's to answer for.
+ */
+export function noteFolders(db: Db, foldersOf: (session: string) => string[], task: string | null = null): void {
+  const live = db
+    .prepare("SELECT h.hold, h.session FROM team_holds h JOIN team_ruled_tasks rt ON rt.task = h.task WHERE h.ended IS NULL AND (?1 IS NULL OR h.task = ?1)")
+    .all(task) as Array<{ hold: string; session: string }>;
+  const note = db.prepare("INSERT OR IGNORE INTO team_hold_folders(hold, folder) VALUES (?, ?)");
+  for (const { hold, session } of live) for (const folder of foldersOf(session)) note.run(hold, folder);
 }
 
 /** What this module uses of WorkClaims, inside that module's transactions. */
@@ -162,8 +186,8 @@ export interface TeamWorkHost {
   offered?: (agent: string, tool: string) => unknown;
   /** A session as its integration lists it now. Asked before a transaction, never inside one. */
   sessionNow?: (principal: AgentSessionPrincipal, integration: string) => Promise<SessionNow>;
-  /** Whether the folders of sessions are looked at here (TeamFolders). Where they aren't, no offer waits for that. */
-  looks: boolean;
+  /** The folders a session may be at work in now (TeamFolders), where they are looked at. Where they aren't, no offer waits for that. */
+  foldersOf?: (session: string) => string[];
   causes?: TeamCauses;
 }
 
@@ -506,8 +530,11 @@ export const TEAM_RULE = { kind: "engine", component: "team-rule" } as const sat
 const OWNER: Actor = { kind: "owner" };
 /** How long a session's listing, read just before a transaction, is believed in it. */
 const LISTING_FRESH_MS = 15_000;
-/** How long the engine tries to ask whether a session is there, before the owner is shown the task that waits for it. */
+/** How long the engine tries to ask whether a session is there, or to look at its folders, before the owner is shown the task that waits for it. */
 const UNREAD_LISTED_MS = 10 * 60_000;
+/** What an offer can lack when nothing else keeps it back: a word on whether its session is there, or a look at that session's folders. */
+type OfferLacks = "session-unread" | "folder-unread";
+const isLack = (listed: string | null): listed is OfferLacks => listed === "session-unread" || listed === "folder-unread";
 /**
  * How far from a recorded turn's start or end something in the session's log is still that turn's: a client writes its
  * last lines and its mark in no fixed order. What changed in the folder doesn't depend on it.
@@ -536,8 +563,10 @@ export class TeamWork {
   private readonly seen = new Map<string, { now: SessionNow; at: number }>();
   /** Sessions a task waits to be offered to whose listing hasn't been read lately, or whose folder wasn't looked at: the caller does that next. */
   private readonly unread = new Set<string>();
-  /** Sessions whose folders were looked at right before the coming transaction (`looked`). */
+  /** The folders of sessions that were looked at right before the coming transaction (`looked`). */
   private readonly lookedAt = new Set<string>();
+  /** What the offer of each task waits for that nothing else keeps back, as the last transaction found it. */
+  private readonly lacks = new Map<string, OfferLacks>();
   /** Tasks with nothing missing for their offer but a word on whether their session is there, and since when. */
   private readonly asked = new Map<string, number>();
   /** What each approved proposal's completion waited for at the last attempt, and whether it has waited too long. */
@@ -700,9 +729,26 @@ export class TeamWork {
     return [...new Set(next.map((t) => t.agent as string))];
   }
 
-  /** The folders of these sessions were just looked at, for the offers of the next transaction and of no later one. */
-  looked(sessions: readonly string[]): void {
-    for (const session of sessions) this.lookedAt.add(session);
+  /** These folders of sessions were just looked at, for the offers of the next transaction and of no later one. */
+  looked(folders: Iterable<string>): void {
+    for (const folder of folders) this.lookedAt.add(folder);
+  }
+
+  /** The folders a session that a task waits for may be at work in: what is known of it now, and where it was just listed. */
+  whereabouts(session: string): string[] {
+    const listed = this.seen.get(session)?.now;
+    const workspace = listed && "workspace" in listed ? listed.workspace : null;
+    return [...new Set([...(this.host.foldersOf?.(session) ?? []), ...(workspace ? [workspace] : [])])];
+  }
+
+  /** A claim or an offer was just made, and its session is at work in these folders: what changes there is the task's to answer for. */
+  worksIn(hold: string, folders: readonly (string | null)[]): void {
+    if (!this.host.foldersOf || !this.active()) return;
+    const note = this.db.prepare(
+      `INSERT OR IGNORE INTO team_hold_folders(hold, folder)
+         SELECT h.hold, ?2 FROM team_holds h JOIN team_ruled_tasks rt ON rt.task = h.task WHERE h.hold = ?1`,
+    );
+    for (const folder of folders) if (folder) note.run(hold, folder);
   }
 
   /**
@@ -760,12 +806,13 @@ export class TeamWork {
    * 3. A task whose one offer, or whose claim, ended without completing it goes to the owner: the engine offers a
    *    task once.
    * 4. A task that is Ready, at its approved revision, never offered, and whose named session has room is offered,
-   *    in the plan's order, if the session's folder was looked at right before; if not, it is held back for the
-   *    transaction right after that look (`wantsReading`). One that can't be offered (the session isn't listed, is placed elsewhere, or its
+   *    in the plan's order, if every folder the session may be at work in was looked at right before; if not, it is
+   *    held back for the transaction right after that look (`wantsReading`), also when one was tried and failed. One that can't be offered (the session isn't listed, is placed elsewhere, or its
    *    access is revoked) is marked `unassignable` for the owner instead. One whose session couldn't be checked now
    *    waits: that isn't a verdict on the session.
    * 5. A pending offer its session tried to accept and couldn't for room is a cause again once room is back.
-   * 6. The folder of each session that is offered or holds a task is noted: changes there are the task's to answer for.
+   * 6. The folders each session that is offered or holds a task may be at work in are noted: changes there are the
+   *    task's to answer for.
    *
    * Nothing here happens for a task that isn't at the revision the owner approved.
    */
@@ -825,19 +872,12 @@ export class TeamWork {
       // Back in its place in the queue: approved as it stands, or its part of the project is there again. What was
       // listed because nothing can be done with it stays listed while that is so: pass() has the same word on it.
       const waits = place === "room" || task.dependencies.some((d) => this.host.task(d)?.status !== "done");
-      if (waits ? w.listed === "stalled" || w.listed === "session-unread" : w.listed === "stalled" && place === "offer")
+      if (waits ? w.listed === "stalled" || isLack(w.listed) : w.listed === "stalled" && place === "offer")
         this.keep({ ...w, listed: null, listed_at: null }, at);
       if (place !== "offer") this.asked.delete(t.task);
       else if (!this.host.offers.pending(t.task)) this.offer(t, task, this.work(t), this.host.settings(t.project), at);
     }
-    // The folder each session that now has to do with a run's task works in, for every claim and offer there is.
-    this.db
-      .prepare(
-        `INSERT OR IGNORE INTO team_hold_folders(hold, folder)
-           SELECT h.hold, s.cwd FROM team_holds h JOIN team_ruled_tasks rt ON rt.task = h.task
-             JOIN sessions s ON s.key = h.session AND s.cwd IS NOT NULL WHERE h.ended IS NULL`,
-      )
-      .run();
+    noteFolders(this.db, this.host.foldersOf ?? ((session) => loggedFolder(this.db, session)));
   }
 
   /** A run whose last plan was declined or went stale needs another: its leader is asked once for each such plan. */
@@ -881,10 +921,11 @@ export class TeamWork {
     // Nobody could accept: its access is revoked, or its agent isn't given the tool that accepts an offer.
     const revoked = !to || !this.host.access(to.principal, to.integration) || (this.host.offered && !this.host.offered(to.integration, "claim_task"));
     if (!revoked && now === undefined) {
-      // Not read lately. The caller reads it at once and tries again (`wantsReading`).
+      // Not read lately, which says nothing new of it. The caller reads it at once and tries again (`wantsReading`).
       if (this.host.sessionNow) this.unread.add(t.agent as string);
       return;
     }
+    this.lacks.set(t.task, "session-unread");
     if (!revoked && now !== null && now !== undefined && "unavailable" in now) return;
     const project = revoked || !now || "unavailable" in now ? null : this.host.projectNow(now.workspace);
     // Neither is a folder whose project can't be read a verdict on the session. It is read again at the next pass.
@@ -894,13 +935,16 @@ export class TeamWork {
       this.toOwner(t, w, "unassignable", at);
       return;
     }
-    // Whatever made the task Ready: what changed in its session's folder before the offer isn't about the task, so the
-    // folder is looked at right before. Held back until it was, as for a reading (`wantsReading`).
-    if (this.host.looks && !this.lookedAt.has(to.key)) {
+    // Whatever made the task Ready: what changed in its session's folders before the offer isn't about the task, so each
+    // is looked at right before. Held back until it was, as for a reading (`wantsReading`): a look that failed is none.
+    const folders = this.whereabouts(to.key);
+    if (this.host.foldersOf && !folders.every((folder) => this.lookedAt.has(folder))) {
+      this.lacks.set(t.task, "folder-unread");
       this.unread.add(to.key);
       return;
     }
     this.asked.delete(t.task);
+    this.lacks.delete(t.task);
     const id = randomUUID();
     this.db
       .prepare(
@@ -908,6 +952,7 @@ export class TeamWork {
          VALUES (?, ?, ?, ?, ?, ?, 'plan', 'pending', ?, ?, ?)`,
       )
       .run(id, t.task, t.project, task.revision, to.key, to.integration, at, at, at + settings.limits.offerExpiresAfterMs);
+    this.worksIn(id, folders);
     this.host.event(ENGINE, { action: "offer", outcome: "pending", reason: "plan", task: t.task, revision: task.revision, offer: id }, at);
     this.keep({ ...w, phase: "offered", offer: id, listed: null, listed_at: null, last: "offered" }, at);
     this.ask(t.run, t.task, at);
@@ -1605,7 +1650,8 @@ export class TeamWork {
    * One housekeeping pass, inside a transaction, after `advance`. Nothing waits unseen: a run's Ready task with no
    * live claim, no pending offer, no place in a named session's queue for room and no entry already listed for the
    * owner is listed as stalled, with the last thing that happened to it, and is a cause for the leader. One that waits
-   * only to hear whether its session is there is listed too (`session-unread`), once that takes ten minutes. And a task
+   * only to hear whether its session is there is listed too (`session-unread`), or for a look at that session's folders
+   * (`folder-unread`), once that takes ten minutes. And a task
    * the rule completed, for which a turn that began before the completion was recorded afterwards unassessed, is
    * listed as completed with an unreviewed change: it stays done, and nothing is undone.
    */
@@ -1619,7 +1665,8 @@ export class TeamWork {
       const w = this.work(t);
       // Whoever leads the run by now, and whatever kept it from the leader when it was reported.
       if (this.activeClaim(t.task)) this.tellBlocker(t, at);
-      if (w.listed !== null || this.activeClaim(t.task) || this.host.offers.pending(t.task)) continue;
+      const lacking = isLack(w.listed);
+      if ((w.listed !== null && !lacking) || this.activeClaim(t.task) || this.host.offers.pending(t.task)) continue;
       if (task.dependencies.some((d) => this.host.task(d)?.status !== "done")) continue;
       // Waiting for its named session to have room, or for its first offer, is a place in a queue, not a stall. A
       // task whose scope can't be read can't be offered, so it is one. advance() has the same word on it (place).
@@ -1628,11 +1675,15 @@ export class TeamWork {
       if (place === "offer") {
         const since = Math.min(this.asked.get(t.task) ?? at, at);
         this.asked.set(t.task, since);
-        if (at - since < UNREAD_LISTED_MS) continue;
-        this.keep({ ...w, listed: "session-unread", listed_at: at }, at);
-        this.tell(t, "task-stalled", this.held(t.task, "session-unread", at), at);
+        const lack = this.lacks.get(t.task) ?? "session-unread";
+        // Listed already, and by now for the other of the two: the owner is shown which, and nobody is told again.
+        if (lacking && w.listed !== lack) this.keep({ ...w, listed: lack }, at);
+        if (lacking || at - since < UNREAD_LISTED_MS) continue;
+        this.keep({ ...w, listed: lack, listed_at: at }, at);
+        this.tell(t, "task-stalled", this.held(t.task, lack, at), at);
         continue;
       }
+      if (lacking) continue;
       const last = this.db.prepare("SELECT action, outcome, reason FROM work_events WHERE task = ? ORDER BY seq DESC LIMIT 1").get(t.task) as
         | { action: string; outcome: string; reason: string | null }
         | undefined;
@@ -1880,7 +1931,7 @@ export class TeamWork {
         if (unmet) return "dependency-not-done";
         if (this.host.offers.pending(row.task)) return null;
         const place = w.phase === "waiting" && row.agent ? this.place(t, task) : null;
-        return place === "room" ? "room" : place === "offer" ? "session-unread" : null;
+        return place === "room" ? "room" : place === "offer" ? (this.lacks.get(row.task) ?? "session-unread") : null;
       };
       const can: string[] = [];
       // Set aside by the owner's own edit: nothing here goes on until it is open in the project again, or the run ends.
@@ -1894,7 +1945,7 @@ export class TeamWork {
         if (adrift && this.host.idle(row.task)) can.push("delegate-task");
         if (live) can.push("end-claim");
         else can.push("name-worker", ...(row.agent ? ["release"] : []));
-        if (row.agent && !live && w.phase === "owner" && t.approved) can.push("offer-again");
+        if (row.agent && !live && !adrift && w.phase === "owner" && t.approved) can.push("offer-again");
         can.push("name-reviewer", ...(stop === "needs-role" ? ["give-role"] : []));
       }
       if (!teamOff && task.project === project && needsOwner.some((r) => CLEARABLE_REASONS.includes(r))) can.push("clear-mark");

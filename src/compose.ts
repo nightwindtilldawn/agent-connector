@@ -87,14 +87,12 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
   });
   // One store of folder snapshots for the turns' own measurements and for Team's looks before and after them.
   const snapshots = new WorkspaceSnapshots(dataDir);
-  const folderOf = db.prepare("SELECT cwd FROM sessions WHERE key = ?");
   const teamBaselines = new TeamBaselines(db, {
     snapshots,
-    // The folder its source gives now, or the one its records carry.
-    folderOf(session) {
+    // The folder its client has it in now. The one its log named last is in the ledger.
+    folderNow(session) {
       const split = session.indexOf(":");
-      const now = integrations.get(session.slice(0, split))?.sessions?.folderNow?.(session.slice(split + 1));
-      return now ?? (folderOf.get(session) as { cwd: string | null } | undefined)?.cwd;
+      return integrations.get(session.slice(0, split))?.sessions?.folderNow?.(session.slice(split + 1));
     },
     placeNow: (folder) => projects.onlyPlace(folder),
     teamOn: (project) =>

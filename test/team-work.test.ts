@@ -2992,6 +2992,8 @@ test("a task whose part of the project is suspended stays in the owner's list ov
     s.claims.suspendProject(s.P);
   });
   s.runs.approveTask(ids.a, s.ws.task(ids.a)!.revision);
+  const { can } = s.view(run, ids.a);
+  assert.deepEqual([can.includes("delegate-task"), can.includes("offer-again")], [true, false], "it can't be offered again before its part is there");
   s.runs.setAgent(ids.a, W2);
   for (let i = 0; i < 3; i++) {
     s.claims.sweep();
