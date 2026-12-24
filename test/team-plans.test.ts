@@ -1552,7 +1552,8 @@ function nestedWorktree(name: string) {
 /**
  * The two ways a nested working tree stops saying whose it is. With its .git file cut off, nothing can be told from the
  * folder. With the file gone, the folder reads as part of the project around it, and only the other project's own list
- * of working trees says otherwise: Agent Connector asks each project the owner registered or decided anything about.
+ * of working trees says otherwise: Agent Connector asks each project its ledger names, whatever names it
+ * (test/known-projects.test.ts has every table).
  */
 const UNTOLD = [
   { how: "its .git file is cut off", untold: (w: ReturnType<typeof nestedWorktree>) => w.breaks(), known: () => {} },
@@ -1565,6 +1566,21 @@ const UNTOLD = [
     how: "its .git file is gone, and the owner registered its project",
     untold: (w: ReturnType<typeof nestedWorktree>) => w.loses(),
     known: (s: ReturnType<typeof setup>, repo: string) => s.projects.register(repo),
+  },
+  {
+    how: "its .git file is gone, and only a task names its project",
+    untold: (w: ReturnType<typeof nestedWorktree>) => w.loses(),
+    known: (s: ReturnType<typeof setup>, repo: string) => s.ws.create([{ id: "theirs", title: "Theirs", objective: "o", acceptance: ["a"], project: repo }]),
+  },
+  {
+    how: "its .git file is gone, and only a workstream names its project",
+    untold: (w: ReturnType<typeof nestedWorktree>) => w.loses(),
+    known: (s: ReturnType<typeof setup>, repo: string) => s.stream(repo, "Theirs"),
+  },
+  {
+    how: "its .git file is gone, and only a messaging direction names its project",
+    untold: (w: ReturnType<typeof nestedWorktree>) => w.loses(),
+    known: (s: ReturnType<typeof setup>, repo: string) => s.projects.allow(s.ids.P2, repo),
   },
 ];
 

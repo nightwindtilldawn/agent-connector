@@ -2495,6 +2495,40 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
   },
 ];
 
+/**
+ * The columns of the ledger that hold a project's id, which is its canonical root folder; for a task's record, the key
+ * in its text. They answer one question, which projects the ledger names at all (Projects.onlyProject), and only the
+ * ids are read. A table that gains such a column is added here: test/known-projects.test.ts reads the schema and fails
+ * until it is, or is excused there with a reason (a digest, a checkout, a folder that was only registered once).
+ */
+export const PROJECT_COLUMNS: ReadonlyArray<readonly [table: string, column: string, key?: string]> = [
+  ["agent_contact_consents", "root"],
+  ["agent_project_directions", "from_project"],
+  ["agent_project_directions", "to_project"],
+  ["agent_project_folders", "root"],
+  ["initiative_incarnations", "root"],
+  ["knowledge_enrollments", "root"],
+  ["team_runs", "project"],
+  ["work_claim_requests", "project"],
+  ["work_claims", "project"],
+  ["work_delegations", "project"],
+  ["work_designations", "project"],
+  ["work_guidelines", "project"],
+  ["work_offers", "project"],
+  ["work_policy_decisions", "project"],
+  ["work_project_settings", "project"],
+  ["work_reviews", "project"],
+  ["work_task_history", "body", "$.project"],
+  ["work_tasks", "body", "$.project"],
+  ["workstream_batches", "project"],
+  ["workstream_bindings", "project"],
+  ["workstream_import_groups", "project"],
+  ["workstream_session_choices", "project"],
+  ["workstream_session_matches", "project"],
+  ["workstream_task_placements", "project"],
+  ["workstreams", "project"],
+];
+
 /** The version this Agent Connector writes. */
 export const SCHEMA_VERSION = Math.max(1, ...MIGRATIONS.map((m) => m.version));
 

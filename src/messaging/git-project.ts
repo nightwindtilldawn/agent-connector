@@ -62,13 +62,15 @@ export function gitProject(folder: string, stop: string | null, reads: GitReads)
   return null;
 }
 
+/** Whether a path is a folder or inside it (`compared`). */
+export type Inside = (path: string, dir: string) => boolean;
+
 /**
  * Whether a folder whose project can't be told may be in this one, as far as that project's own side says: the folder
  * is inside it, or in a checkout its list of worktrees names, or in one whose .git file names an entry of that list.
  * What can't be read says nothing here. A path that doesn't resolve now is compared as it is written.
  */
-export function mayBeCheckoutOf(folder: string, project: string, canonical: GitReads["canonical"]): boolean {
-  const inside = compared(canonical);
+export function mayBeCheckoutOf(folder: string, project: string, inside: Inside): boolean {
   if (inside(folder, project)) return true;
   const own = repositoriesOf(project);
   if (own.some((repository) => listed(repository).some(({ checkout }) => inside(folder, checkout)))) return true;
@@ -95,13 +97,12 @@ export type Found = { root: string | null } & Pick<GitProject, "names" | "untied
  *     administrative folder that belongs to another checkout.
  *   - A .git that names this project's own repository directly.
  */
-export function passedOver(folder: string, project: string, found: Found, canonical: GitReads["canonical"]): boolean {
-  const inside = compared(canonical);
+export function passedOver(folder: string, project: string, found: Found, inside: Inside): boolean {
   const { root, names, untied } = found;
   const above = (dir: string) => root === null || !inside(root, dir);
   if (names && inside(names, join(project, ".git")) && inside(join(project, ".git"), names)) return true;
   // A Git folder with no checkout there is its project's id, and a session inside it is in none of its checkouts.
-  if (inside(folder, project) && above(project) && !attempt(() => new Reading({ canonical }).repository(project))) return true;
+  if (inside(folder, project) && above(project) && !attempt(() => isRepository(project, entry))) return true;
   return repositoriesOf(project)
     .flatMap(listed)
     .some(
@@ -110,18 +111,46 @@ export function passedOver(folder: string, project: string, found: Found, canoni
     );
 }
 
-/** Whether a path is a folder or inside it: by their canonical forms, or as they are written when one doesn't resolve. */
-function compared(canonical: GitReads["canonical"]) {
-  const known = new Map<string, string[]>();
-  const forms = (path: string) => {
-    let found = known.get(path);
-    if (!found) known.set(path, (found = [canonical(path), resolve(path)].flatMap((p) => (p === null ? [] : [p.toLowerCase()]))));
+/**
+ * Whether a path is a folder or inside it: by their canonical forms, or as they are written when one doesn't resolve.
+ * One of these is made for one question about a folder, and asked of every project and every worktree it concerns: the
+ * folder itself is read once.
+ *
+ * Resolving a path takes many times as long as looking at it, and a project can have hundreds of worktrees. So a
+ * folder's canonical form is asked for only where it could matter: when that folder is one of those around the path.
+ */
+export function compared(canonical: GitReads["canonical"]): Inside {
+  const known = new Map<string, { forms: string[]; around: Set<bigint | null | undefined> }>();
+  const read = (path: string) => {
+    const before = known.get(path);
+    if (before) return before;
+    const forms = [canonical(path), resolve(path)].flatMap((p) => (p === null ? [] : [p]));
+    const found = { forms: forms.map((p) => p.toLowerCase()), around: new Set(forms.flatMap(upwards).map(numbered)) };
+    known.set(path, found);
     return found;
   };
-  return (path: string, dir: string) => {
-    const dirs = forms(dir);
-    return forms(path).some((p) => dirs.some((d) => p === d || p.startsWith(d.endsWith(sep) ? d : d + sep)));
+  return (path, dir) => {
+    const { forms, around } = read(path);
+    const holds = (d: string) => forms.some((p) => p === d || p.startsWith(d.endsWith(sep) ? d : d + sep));
+    if (holds(resolve(dir).toLowerCase())) return true;
+    const number = numbered(dir);
+    if (number === undefined || (number !== null && !around.has(number) && !around.has(null))) return false;
+    const real = canonical(dir);
+    return real !== null && holds(real.toLowerCase());
   };
+}
+
+/** A path and every folder above it. */
+const upwards = (path: string): string[] => (dirname(path) === path ? [path] : [path, ...upwards(dirname(path))]);
+
+/** The number the disk knows a file or folder by, whatever path leads to it: undefined when nothing is there, null when that can't be told. */
+function numbered(path: string): bigint | null | undefined {
+  try {
+    const found = statSync(path, { bigint: true, throwIfNoEntry: false });
+    return found && (found.ino || null);
+  } catch {
+    return null;
+  }
 }
 
 /** Where a project's repository can be: its .git, and, when that is no folder, the project itself (a bare repository, a submodule's). */
@@ -130,16 +159,39 @@ function repositoriesOf(project: string): string[] {
   return attempt(() => statSync(own).isDirectory()) ? [own] : [own, project];
 }
 
-/** The checkouts a repository's list of worktrees names, each with its entry there. */
+/** What each entry of a list of worktrees said when it was read, and the stamp of its file then, by the list's folder. */
+const lists = new Map<string, Map<string, { stamp: string; back: string }>>();
+/** A file written this lately can be written again and keep its stamp, since a disk's clock moves in steps: it is read again. */
+const SETTLED_MS = 2_000;
+
+/**
+ * The checkouts a repository's list of worktrees names, each with its entry there. Reading a file takes a hundred times
+ * as long as looking at it, so an entry that was read is read again only once its file changed. Which entries there are,
+ * and whether one changed, is looked at each time: git rewrites an entry in place when a worktree is moved, and no
+ * folder shows that.
+ */
 function listed(repository: string): Array<{ entry: string; checkout: string }> {
   const list = join(repository, "worktrees");
-  return (attempt(() => readdirSync(list)) ?? []).flatMap((name) => {
-    const back = attempt(() => readFileSync(join(list, name, "gitdir"), "utf8").trim());
+  const [before, now] = [lists.get(list), new Map<string, { stamp: string; back: string }>()];
+  const found = (attempt(() => readdirSync(list)) ?? []).flatMap((name) => {
+    const file = join(list, name, "gitdir");
+    const at = attempt(() => statSync(file, { bigint: true }));
+    const stamp = at && [at.ino, at.size, at.mtimeNs, at.ctimeNs].join(" ");
+    const kept = before?.get(name);
+    const back = kept && kept.stamp === stamp ? kept.back : attempt(() => readFileSync(file, "utf8").trim());
+    if (stamp && back !== undefined && Date.now() - Number(at.mtimeMs) > SETTLED_MS) now.set(name, { stamp, back });
     // The .git file of a checkout, and nothing shorter: a path cut off could name a folder around everything.
     const dot = back && resolve(join(list, name), back);
     return dot && basename(dot).toLowerCase() === ".git" ? [{ entry: join(list, name), checkout: dirname(dot) }] : [];
   });
+  if (now.size) lists.set(list, now);
+  else lists.delete(list);
+  return found;
 }
+
+/** Whether a folder holds what git needs of a repository. */
+const isRepository = (dir: string, isDir: (path: string) => boolean | null) =>
+  isDir(join(dir, "HEAD")) === false && isDir(join(dir, "objects")) === true && isDir(join(dir, "refs")) === true;
 
 /** What a read gives, or undefined when it fails. */
 function attempt<T>(read: () => T): T | undefined {
@@ -183,13 +235,8 @@ class Reading {
     return { worktree: dir, project: idOf(common), ...(tied ? {} : { untied: true }) };
   }
 
-  /** Whether a folder holds what git needs of a repository. */
-  repository(dir: string): boolean {
-    return this.isDir(join(dir, "HEAD")) === false && this.isDir(join(dir, "objects")) === true && this.isDir(join(dir, "refs")) === true;
-  }
-
   private whole(dir: string): true {
-    if (!this.repository(dir)) throw unsure(dir);
+    if (!isRepository(dir, this.isDir)) throw unsure(dir);
     return true;
   }
 
