@@ -2303,6 +2303,7 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
         -- from reserved.
         CREATE TABLE team_turns (
           message TEXT NOT NULL, run TEXT NOT NULL,
+          folder TEXT, -- where the recipient worked when it was counted: its project was read then, and may not be readable later
           state TEXT NOT NULL CHECK (state IN ('reserved', 'used', 'uncertain', 'returned')),
           reserved_at INTEGER NOT NULL, settled_at INTEGER,
           PRIMARY KEY (message, run),
@@ -2322,7 +2323,7 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
           BEGIN SELECT RAISE(ABORT, 'A turn given back stays so, and one that was used is only ever given back.'); END;
         CREATE TRIGGER team_turns_returned AFTER UPDATE OF state ON team_turns WHEN OLD.state IN ('reserved', 'used') AND NEW.state = 'returned'
           BEGIN UPDATE team_runs SET turns_used = turns_used - 1 WHERE id = NEW.run; END;
-        CREATE TRIGGER team_turns_fixed BEFORE UPDATE OF message, run, reserved_at ON team_turns
+        CREATE TRIGGER team_turns_fixed BEFORE UPDATE OF message, run, folder, reserved_at ON team_turns
           BEGIN SELECT RAISE(ABORT, 'A turn stays with its message and its run.'); END;
         CREATE TRIGGER team_turns_kept BEFORE DELETE ON team_turns
           BEGIN SELECT RAISE(ABORT, 'A turn''s record is kept.'); END;
