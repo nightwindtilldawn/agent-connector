@@ -1,0 +1,501 @@
+import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { once } from "node:events";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { after, before, test, type TestContext } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+import { antigravityEnvironment, antigravityPolicy, antigravityReleases, separateAntigravityFolders } from "../src/antigravity-cli.ts";
+import { antigravityProfile, antigravitySettings, plainAntigravityProfile } from "../src/antigravity-cli-policy.ts";
+import { Billing } from "../src/billing.ts";
+import { config } from "../src/config.ts";
+import { openDb } from "../src/db.ts";
+import { Engine } from "../src/engine.ts";
+import { grokPolicy } from "../src/grok-policy.ts";
+import { fileSha256 } from "../src/knowledge/qualified-builds.ts";
+import { AgentAccess } from "../src/messaging/access.ts";
+import { AgentTools } from "../src/messaging/agent-tools.ts";
+import { BindLimiter, Grants } from "../src/messaging/grants.ts";
+import { Integrations } from "../src/messaging/integration.ts";
+import { sendMessageTool } from "../src/messaging/messaging-tools.ts";
+import { Messenger } from "../src/messaging/messenger.ts";
+import { DEFAULT_POLICY } from "../src/messaging/policy.ts";
+import { Projects } from "../src/messaging/projects.ts";
+import { SessionView } from "../src/messaging/session-view.ts";
+import { qualified, type NativeRelease } from "../src/native-policy.ts";
+import { prepareRelease, recordRelease } from "../src/native-qualification.ts";
+import type { NativeConversation } from "../src/native-session.ts";
+import { Registry } from "../src/registry/registry.ts";
+import { Requests } from "../src/requests.ts";
+import { startServer } from "../src/server.ts";
+import { temporaryDirectory } from "../src/windows-installation.ts";
+import { freePort, wb, WORKBENCH_INSTANCE, WORKBENCH_KEY } from "./workbench-client.ts";
+
+const windows = { skip: process.platform !== "win32" || process.arch !== "x64" };
+const launch = "/api/v1/workbench/launchers",
+  billing = "/api/v1/billing";
+const providerRule = { mode: "provider", monthlyCents: 0, taskCents: 0, stopPercent: 80, sources: [] };
+
+let built: { path: string; exe: string } | undefined;
+before(async () => {
+  if (windows.skip) return;
+  const { path } = await temporaryDirectory("ac-agy-build-");
+  const exe = join(path, "agy.exe");
+  const compiler = join(process.env.SystemRoot!, "Microsoft.NET", "Framework64", "v4.0.30319", "csc.exe");
+  const source = fileURLToPath(new URL("./fixtures/antigravity-acp.cs", import.meta.url));
+  await promisify(execFile)(compiler, ["/nologo", "/platform:x64", "/reference:System.Web.Extensions.dll", "/out:" + exe, source], {
+    cwd: path,
+    windowsHide: true,
+    timeout: 20_000,
+    env: { SystemRoot: process.env.SystemRoot, TEMP: path, TMP: path },
+  });
+  built = { path, exe };
+});
+after(() => {
+  if (built) rmSync(built.path, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+});
+
+async function eventually(ready: () => boolean | Promise<boolean>, what = "the stand-in client") {
+  const until = Date.now() + 15_000;
+  while (!(await ready())) {
+    assert.ok(Date.now() < until, "Timed out waiting for " + what);
+    await delay(30);
+  }
+}
+
+const ops = ["create", "message", "cancel", "cleanup", "billing"] as const;
+
+async function setup(t: TestContext) {
+  const { path: root } = await temporaryDirectory("ac-agy-");
+  const home = join(root, "home"),
+    workspace = join(root, "workspace"),
+    dataDir = join(root, "data"),
+    installation = join(root, "agy.exe");
+  mkdirSync(join(home, ".gemini", "antigravity-cli"), { recursive: true });
+  mkdirSync(workspace);
+  mkdirSync(dataDir);
+  writeFileSync(installation, readFileSync(built!.exe));
+  writeFileSync(join(home, ".gemini", "antigravity-cli", "settings.json"), antigravitySettings);
+  const previous = config.dataDir;
+  config.dataDir = dataDir;
+  const db = openDb(join(dataDir, "ledger.db"));
+  const closing: (() => Promise<void> | void)[] = [];
+  t.after(async () => {
+    for (const close of closing.reverse()) await close();
+    config.dataDir = previous;
+    db.close();
+    rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  });
+  const registry = new Registry(db);
+  const input = {
+    installation,
+    home,
+    workspace,
+    version: "1.2.3",
+    build: await fileSha256(installation),
+    model: "gemini-fixture-high",
+    account: "owner-label",
+    tenant: "personal",
+    expires: Date.now() + 600_000,
+  };
+  const review = async (mode: NativeConversation, failed?: string) => {
+    const draft = await prepareRelease(input, mode, antigravityPolicy);
+    const operations = mode === "collaboration" ? [...ops, "collaboration"] : ops;
+    await recordRelease(
+      db,
+      dataDir,
+      {
+        ...draft,
+        reviewedAt: Date.now(),
+        reviewer: "fixture",
+        firstExchange: "synthetic",
+        results: Object.fromEntries(operations.map((op) => [op, { passed: op !== failed, evidence: "fixture-" + op }])),
+      },
+      undefined,
+      antigravityPolicy,
+    );
+    return draft as { id: string; release: NativeRelease };
+  };
+
+  /** Everything the engine does, with the release list and the server the product ships. */
+  async function engine() {
+    const requests = new Requests(),
+      events = new Engine(db, []),
+      projects = new Projects(db),
+      access = new AgentAccess(db),
+      integrations = new Integrations({ billing: new Billing(db), ownerOf: () => undefined });
+    const policy = () => ({ ...DEFAULT_POLICY, enabled: true, firstContactApproval: false });
+    const messenger = new Messenger(db, integrations, { projects, access, policy });
+    const tools = new AgentTools().register(sendMessageTool({ messenger, integrations, view: new SessionView(integrations, projects, access), policy }));
+    const releases = antigravityReleases({ access, db, registry, integrations, requests, dataDir, changed: () => events.emit("change") }, registry);
+    const port = await freePort();
+    writeFileSync(join(dataDir, "server.json"), JSON.stringify({ pid: process.pid, port }));
+    writeFileSync(join(dataDir, "agent-key"), "a".repeat(48));
+    const server = startServer({
+      db,
+      engine: events,
+      requests,
+      integrations,
+      port,
+      dataDir,
+      webDir: join(root, "empty-web"),
+      nativeReleases: [releases],
+      launchers: [],
+      instance: WORKBENCH_INSTANCE,
+      workbenchKey: WORKBENCH_KEY,
+      messaging: { agentKey: () => "a".repeat(48), tools, projects, access, grants: new Grants(), bindLimiter: new BindLimiter(), messenger },
+    });
+    closing.push(async () => {
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      await releases.active()?.shutdown();
+    });
+    await once(server, "listening");
+    const origin = "http://127.0.0.1:" + port;
+    const request = async (path: string, body?: object, status = 200) => {
+      const res = await fetch(
+        origin + path,
+        wb({ headers: { origin, "content-type": "application/json" }, ...(body && { method: "POST", body: JSON.stringify(body) }) }),
+      );
+      const value = await res.json();
+      assert.equal(res.status, status, path + " " + (value.error ?? ""));
+      return value;
+    };
+    const list = async () => (await request(launch)).releases[0];
+    const active = async () => (await request(launch)).launchers[0];
+    async function payProvider(provider: string) {
+      await request(billing, { provider, rule: providerRule, acceptProviderBilling: true, revision: (await request(billing)).revision });
+    }
+    const select = async (id: string | null, status = 200) => request(launch + "/release", { id, revision: (await list()).revision }, status);
+    async function trust(collaboration = false) {
+      const { id, profile } = await active();
+      await request(launch + "/profile", {
+        id,
+        decision: { revision: profile.revision, accept: true, options: { collaboration, gracefulRecovery: false, crashRecovery: false } },
+      });
+    }
+    const start = async (status = 200) => {
+      const { id, profile } = await active();
+      return request(launch, { id, action: "open", workspace, confirmHostedStart: true, revision: profile.revision }, status);
+    };
+    async function open(id: string, collaboration = false) {
+      await select(id);
+      await payProvider("antigravity");
+      await trust(collaboration);
+      const { key } = await start();
+      const path = "/api/sessions/" + encodeURIComponent(key);
+      const items = async () => (await request(path + "/conversation")) as { role: string; text?: string; tool?: { name: string } }[];
+      return {
+        key: key as string,
+        id: (key as string).split(":")[1],
+        path,
+        items,
+        send: (text: string, status = 200) => request(path + "/reply", { text }, status),
+        state: async () => (await request(path)).state as string,
+        last: async () => (await items()).at(-1)?.text,
+        card: async () => {
+          await eventually(async () => (await request("/api/requests")).length === 1, "a card");
+          return (await request("/api/requests"))[0];
+        },
+        decide: (card: { id: string }, kind: string, status = 200) => request("/api/requests/" + card.id + "/decision", { kind }, status),
+      };
+    }
+    return { request, list, active, select, trust, start, open, payProvider, integrations, messenger, projects, access, releases };
+  }
+  const log = () => (existsSync(join(home, "events.txt")) ? readFileSync(join(home, "events.txt"), "utf8").trim().split("\n") : []);
+  return { root, home, workspace, dataDir, installation, input, db, registry, review, engine, log };
+}
+
+test("an owner conversation needs a review, billing, trust and a start, then runs several turns in one process", windows, async (t) => {
+  // A key in the engine's own environment must not reach the client. The stand-in exits if it does.
+  process.env.GEMINI_API_KEY = "synthetic";
+  t.after(() => void delete process.env.GEMINI_API_KEY);
+  const f = await setup(t);
+  const { id } = await f.review("owner");
+  const e = await f.engine();
+  const shown = await e.list();
+  assert.equal(shown.provider, "Antigravity");
+  assert.equal(shown.catalog, "antigravity-releases.json");
+  assert.deepEqual(
+    shown.choices.map((c: { mode: string; qualified: boolean }) => [c.mode, c.qualified]),
+    [
+      ["owner", true],
+      ["coding", false],
+      ["collaboration", false],
+    ],
+  );
+  await e.select(id);
+  assert.match((await e.active()).profile.disclosure, /cannot see which account/);
+  await e.start(409);
+  await e.payProvider("antigravity");
+  await e.start(409);
+  assert.deepEqual(f.log(), [], "nothing starts before every approval");
+  await e.select(null);
+
+  const s = await e.open(id);
+  assert.deepEqual(f.log(), ["initialize", "session/new", "session/set_config_option:mode=default", "session/set_config_option:model=gemini-fixture-high"]);
+  await s.send("hello");
+  await eventually(async () => (await s.last()) === "you said hello");
+  await s.send("pause");
+  await eventually(async () => (await s.last()) === "working");
+  // The next message waits in Connector. The stand-in would record a steered turn.
+  const { id: waiting } = await s.send("next");
+  assert.equal((await e.request(s.path + "/reply/" + waiting)).state, "waiting");
+  const stop = await e.request(s.path.replace("/api/", "/api/v1/") + "/stop", {});
+  assert.ok(stop.id);
+  await eventually(async () => (await s.state()) === "idle");
+  assert.equal((await e.request(s.path + "/reply/" + waiting)).state, "refused");
+  await s.send("again");
+  await eventually(async () => (await s.last()) === "you said again");
+  await e.request(launch, { id: "antigravity-acp-owner", action: "close" });
+  assert.equal(e.integrations.get("antigravity-acp"), undefined);
+  assert.deepEqual(f.log().slice(4), ["session/prompt", "session/prompt", "session/cancel", "session/prompt"]);
+  assert.equal((await e.active()).profile.consented, false, "trust ends with the session");
+});
+
+test("coding shows each edit and command on a card and does nothing that was declined", windows, async (t) => {
+  const f = await setup(t);
+  const file = join(f.workspace, "sum.js"),
+    before = "export const sum = (a, b) => a-b;\n";
+  writeFileSync(file, before);
+  const { id } = await f.review("coding");
+  const e = await f.engine();
+  const s = await e.open(id);
+  for (const [text, name, declined, done] of [
+    ["edit", "Edit", "edit declined", "edited"],
+    ["run", "Command", "command declined", "command finished"],
+  ]) {
+    await s.send(text);
+    let card = await s.card();
+    assert.equal(card.toolName, name);
+    assert.match(card.detail, text === "edit" ? /\+ export const sum = \(a, b\) => a\+b;/ : /command: echo ran> ran\.txt/);
+    await s.decide(card, "deny");
+    await eventually(async () => (await s.last()) === declined);
+    assert.equal(readFileSync(file, "utf8"), text === "edit" ? before : before.replace("a-b", "a+b"));
+    assert.equal(existsSync(join(f.workspace, "ran.txt")), false);
+    await s.send(text);
+    card = await s.card();
+    await s.decide(card, "always", 409);
+    await s.decide(card, "allow");
+    await eventually(async () => (await s.last()) === done);
+  }
+  assert.equal(readFileSync(file, "utf8"), before.replace("a-b", "a+b"));
+  assert.equal(existsSync(join(f.workspace, "ran.txt")), true);
+  // Withdrawing the billing choice while a card waits also ends the session.
+  await s.send("run");
+  const card = await s.card();
+  await e.request(billing, { provider: "antigravity", rule: null, revision: (await e.request(billing)).revision });
+  await s.decide(card, "allow", 409);
+  await eventually(async () => (await e.request("/api/requests")).length === 0);
+});
+
+test("collaboration works in both directions, and a second message waits for the first turn", windows, async (t) => {
+  const f = await setup(t);
+  const { id } = await f.review("collaboration");
+  const e = await f.engine();
+  assert.ok(e.projects.register(f.workspace).ok);
+  const peer = { agent: "fixture", sessionId: "sender", workspace: f.workspace, title: "Fixture" };
+  const received: string[] = [];
+  e.integrations.register({
+    id: peer.agent,
+    tools: ["send_message"],
+    billing: { providerManaged: true },
+    sessions: { eligibility: () => ({ ok: true, session: peer }), list: () => [peer] },
+    delivery: {
+      availability: () => ({ ok: true, needsWake: false }),
+      async dispatch(_, message) {
+        received.push(message.text);
+        return { state: "queued", receipt: message.id };
+      },
+      observe: () => "observed",
+    },
+  });
+  const s = await e.open(id, true);
+  await e.payProvider(peer.agent);
+  const ask = (text: string) =>
+    e.messenger.send({
+      from: { ...peer, kind: "agent-session", trust: "corroborated", evidence: [] },
+      to: { agent: "antigravity-acp", sessionId: s.id },
+      text,
+      requireReply: true,
+      presenter: "fixture:sender",
+      idempotencyKey: text,
+    });
+  const first = await ask("first question");
+  assert.equal(first.state, "queued", first.reason);
+  const card = await s.card();
+  assert.equal(card.toolName, "Agent Connector");
+  assert.match(card.detail, /fixture answer/);
+  const second = await ask("second question");
+  assert.equal(second.state, "queued", second.reason);
+  const state = (message: { id: string | null }) => {
+    e.messenger.follow();
+    return e.messenger.journal.get(message.id!)?.state;
+  };
+  assert.equal(state(second), "queued");
+  await s.decide(card, "allow");
+  await eventually(() => received.length === 1, "the first answer");
+  assert.match(received[0], /fixture answer/);
+  const next = await s.card();
+  assert.notEqual(next.id, card.id);
+  await s.decide(next, "allow");
+  await eventually(() => received.length === 2, "the second answer");
+  await eventually(async () => (await s.state()) === "idle");
+  assert.equal(state(first), "observed");
+  assert.equal(state(second), "observed");
+  assert.deepEqual(
+    f.log().filter((line) => /prompt|during|STEERED/.test(line)),
+    ["session/prompt", "session/prompt"],
+  );
+  // A sender whose access was revoked while its message waited does not start a turn.
+  await s.send("pause");
+  const late = await ask("third question");
+  assert.equal(late.state, "queued", late.reason);
+  e.access.revoke({ kind: "session", agent: peer.agent, sessionId: peer.sessionId }, "test");
+  await e.request(s.path.replace("/api/", "/api/v1/") + "/stop", {});
+  await eventually(() => state(late) === "failed");
+  assert.equal(f.log().filter((line) => line === "session/prompt").length, 3);
+});
+
+test("a signed-out client starts no turn and says why", windows, async (t) => {
+  const f = await setup(t);
+  const { id } = await f.review("owner");
+  writeFileSync(join(f.home, "signed-out"), "");
+  const e = await f.engine();
+  await e.select(id);
+  await e.payProvider("antigravity");
+  await e.trust();
+  await e.start(409);
+  assert.deepEqual(f.log(), ["initialize", "session/new"]);
+  assert.equal(e.integrations.get("antigravity-acp"), undefined);
+});
+
+for (const [name, text] of [
+  ["replaces its own program", "replace-client"],
+  ["stops unexpectedly", "crash"],
+])
+  test("a client that " + name + " loses its session", windows, async (t) => {
+    const f = await setup(t);
+    const { id } = await f.review("owner");
+    const e = await f.engine();
+    const s = await e.open(id);
+    await s.send(text);
+    await eventually(async () => (await e.active()).session === null || (await e.active()).profile.consented === false);
+    await s.send("hello", 409);
+  });
+
+for (const [name, change] of [
+  ["another build", (f) => appendFileSync(f.installation, "x")],
+  ["a permission rule", (f) => writeFileSync(settingsFile(f), JSON.stringify({ toolPermission: "strict", permissions: { allow: ["command(*)"] } }))],
+  ["settings that do not ask", (f) => writeFileSync(settingsFile(f), JSON.stringify({ toolPermission: "request-review" }))],
+  ["another model provider", (f) => writeFileSync(settingsFile(f), JSON.stringify({ toolPermission: "strict", modelProvider: "gemini" }))],
+  ["a workspace hook", (f) => writeIn(join(f.workspace, ".agents"), "hooks.json", { audit: { PreToolUse: [] } })],
+  ["a workspace MCP server", (f) => writeIn(join(f.workspace, ".agents"), "mcp_config.json", { mcpServers: { other: { command: "x" } } })],
+  ["a profile plugin", (f) => mkdirSync(join(f.home, ".gemini", "config", "plugins", "other"), { recursive: true })],
+] as [string, (f: Awaited<ReturnType<typeof setup>>) => void][])
+  test("a review stops applying after " + name, windows, async (t) => {
+    const f = await setup(t);
+    const { id } = await f.review("owner");
+    const e = await f.engine();
+    await e.select(id);
+    assert.equal((await e.active()).native.current, true);
+    change(f);
+    assert.equal((await e.active()).native.current, false);
+    await e.select(null);
+    await e.select(id, 409);
+    await assert.rejects(prepareRelease(f.input, "owner", antigravityPolicy));
+    assert.deepEqual(f.log(), []);
+  });
+const settingsFile = (f: { home: string }) => join(f.home, ".gemini", "antigravity-cli", "settings.json");
+function writeIn(folder: string, name: string, content: object) {
+  mkdirSync(folder, { recursive: true });
+  writeFileSync(join(folder, name), JSON.stringify(content));
+}
+
+test("one session type's review never opens another, and a failed operation opens nothing", windows, async (t) => {
+  const f = await setup(t);
+  const { release } = await f.review("owner");
+  const ready = (mode: NativeConversation) => qualified(antigravityPolicy, f.registry, release, mode);
+  assert.deepEqual([ready("owner"), ready("coding"), ready("collaboration")], [true, false, false]);
+  await f.review("coding", "cancel");
+  assert.equal(ready("coding"), false);
+  // Another model, account or workspace is another subject.
+  assert.equal(qualified(antigravityPolicy, f.registry, { ...release, model: "gemini-default" }, "owner"), false);
+  assert.equal(qualified(antigravityPolicy, f.registry, { ...release, account: "other" }, "owner"), false);
+  // Neither provider's report is accepted by the other.
+  const draft = await prepareRelease(f.input, "owner", antigravityPolicy);
+  const report = {
+    ...draft,
+    reviewedAt: Date.now(),
+    reviewer: "fixture",
+    firstExchange: "x",
+    results: Object.fromEntries(ops.map((op) => [op, { passed: true, evidence: "x" }])),
+  };
+  await assert.rejects(recordRelease(f.db, f.dataDir, report, undefined, grokPolicy));
+  await assert.rejects(prepareRelease(f.input, undefined, antigravityPolicy), /Choose a session type/);
+});
+
+test("the client gets a fixed environment, and the owner's tools only for coding", windows, () => {
+  const names = Object.keys(antigravityEnvironment("C:\\h", "C:\\t")).sort();
+  assert.deepEqual(names, [
+    "APPDATA",
+    "ComSpec",
+    "HOME",
+    "HOMEDRIVE",
+    "HOMEPATH",
+    "LOCALAPPDATA",
+    "PATH",
+    "PATHEXT",
+    "SystemDrive",
+    "SystemRoot",
+    "TEMP",
+    "TMP",
+    "USERPROFILE",
+    "WINDIR",
+  ]);
+  const node = process.execPath.slice(0, process.execPath.lastIndexOf("\\"));
+  const path = (mode: NativeConversation) => antigravityEnvironment("C:\\h", "C:\\t", mode).PATH!.toLowerCase();
+  assert(!path("owner").includes(node.toLowerCase()) && !path("collaboration").includes(node.toLowerCase()));
+  assert.equal(path("coding").startsWith(path("owner")), true);
+});
+
+test("the private profile and workspace stay apart from the owner's own Antigravity folders", windows, async (t) => {
+  assert(separateAntigravityFolders("C:\\data\\home", "C:\\work", "C:\\Users\\me"));
+  assert(separateAntigravityFolders("C:\\Users\\me\\AppData\\Local\\x\\home", "C:\\Users\\me\\code", "C:\\Users\\me"));
+  for (const [home, workspace] of [
+    ["C:\\Users\\me", "C:\\work"],
+    ["C:\\data\\home", "C:\\data\\home\\work"],
+    ["C:\\data\\home", "C:\\Users\\me\\.gemini\\antigravity"],
+    ["C:\\Users\\me\\.gemini", "C:\\work"],
+    ["C:\\data\\home", "C:\\Users\\me"],
+  ])
+    assert(!separateAntigravityFolders(home, workspace, "C:\\Users\\me"), home + " " + workspace);
+  const f = await setup(t);
+  // The client rewrites its settings with display choices and drops its own defaults.
+  writeFileSync(settingsFile(f), "\uFEFF" + JSON.stringify({ toolPermission: "strict", colorScheme: "tokyo night" }));
+  writeIn(join(f.home, ".gemini", "config"), "mcp_config.json", { mcpServers: {} });
+  assert(plainAntigravityProfile(f.home, f.workspace));
+  writeFileSync(settingsFile(f), JSON.stringify({ toolPermission: "strict", agentMode: "auto" }));
+  assert(!plainAntigravityProfile(f.home, f.workspace));
+});
+
+test("the disclosure says what each session type can do and what Connector cannot see", () => {
+  const release = { ...sample, file: "a".repeat(64), signIn: "b".repeat(64), directories: "c".repeat(64) };
+  const text = (mode: NativeConversation) => antigravityProfile(release, mode).descriptor.disclosure;
+  assert.match(text("coding"), /A command you approve runs as you/);
+  assert.match(text("owner"), /Only desktop owner text/);
+  for (const mode of ["owner", "coding", "collaboration"] as const) assert.match(text(mode), /cannot see which account that is[\s\S]*Provider Managed/);
+});
+const sample = {
+  installation: "C:\\a\\agy.exe",
+  home: "C:\\b",
+  workspace: "C:\\c",
+  version: "1.2.3",
+  build: "d".repeat(64),
+  model: "gemini-fixture-high",
+  account: "owner",
+  tenant: "personal",
+  expires: Date.now() + 1000,
+};

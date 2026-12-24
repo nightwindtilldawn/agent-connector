@@ -229,11 +229,13 @@ const edit = (path: string, oldText: string | null, newText: string) => ({
 const command = (line: string) => ({ toolCallId: "run-1", kind: "execute", title: line, rawInput: { command: line, cwd: "." } });
 
 test("coding: an edit shows the whole change on a card and is allowed once", async (t) => {
-  const { agent, workspace, requests, send, card, row } = await setup(t, "coding");
-  await send("change the notes");
+  const { agent, workspace, requests, send, card, row, status } = await setup(t, "coding");
+  const message = await send("change the notes");
   await agent.prompt(1);
   const file = join(workspace, "notes.txt");
   agent.update({ sessionUpdate: "tool_call", status: "pending", ...edit(file, "one\n", "two\n") });
+  await settle();
+  assert.equal(status(message)?.state, "started", "a tool call shows that the message arrived");
   const answer = agent.ask(edit(file, "one\n", "two\n"));
   const shown = await card();
   assert.equal(shown.toolName, "Edit");

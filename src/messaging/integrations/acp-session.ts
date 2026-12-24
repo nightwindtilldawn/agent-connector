@@ -194,6 +194,11 @@ export async function acpSession(dialect: AcpDialect, options: AcpSessionOptions
     unsent.set(id, reason);
     trim(unsent);
   }
+  /** Anything the client does in a turn shows that it has the message. An agent may answer it only from then on. */
+  function heard(turn: Turn) {
+    received.add(turn.messageId);
+    trim(received);
+  }
   function dropWaiting(reason: string) {
     for (const message of waiting.splice(0)) drop(message.id, reason);
   }
@@ -246,6 +251,7 @@ export async function acpSession(dialect: AcpDialect, options: AcpSessionOptions
     const id = update.toolCallId;
     if (!active || !pipe.waiting) return reject(NAME + " used a tool outside a turn.");
     if (typeof id !== "string" || !id || id.length > 512) return reject(NAME + " reported an unidentified tool.");
+    heard(active);
     let tool = tools.get(id);
     if (!tool) {
       if (tools.size >= MAX_TOOLS) return expire(NAME + " used too many tools in one turn.");
@@ -292,8 +298,7 @@ export async function acpSession(dialect: AcpDialect, options: AcpSessionOptions
     if (type === "current_mode_update" && update.currentModeId !== dialect.askingMode) return expire("The permission mode changed.");
     if (!active || !pipe.waiting) return;
     if (type === "agent_message_chunk" || type === "agent_thought_chunk" || type === "plan") {
-      received.add(active.messageId);
-      trim(received);
+      heard(active);
     }
     if (type === "agent_message_chunk") {
       const content = object(update.content);
@@ -341,6 +346,7 @@ export async function acpSession(dialect: AcpDialect, options: AcpSessionOptions
     const choose = (optionId: string | undefined) => (optionId === undefined ? cancelled : { outcome: { outcome: "selected", optionId } });
     const allowed = choose(only("allow_once")),
       declined = choose(only("reject_once"));
+    heard(turn);
     let tool = tools.get(id);
     if (!tool) {
       if (tools.size >= MAX_TOOLS) return false;
@@ -452,8 +458,7 @@ export async function acpSession(dialect: AcpDialect, options: AcpSessionOptions
           };
           if (reason !== "end_turn" && reason !== "cancelled" && !(typeof reason === "string" && Object.hasOwn(ends, reason)))
             return expire(NAME + " ended the turn in an unknown way.");
-          received.add(message.id);
-          trim(received);
+          heard(turn);
           if (reason === "cancelled" && stop?.status.state === "waiting") stop.status = { state: "stopped" };
           else if (Object.hasOwn(ends, reason as string)) note(ends[reason as string]);
         },
