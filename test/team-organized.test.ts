@@ -525,15 +525,16 @@ test("the left column leaves closed sessions of no workstream to the Workbench, 
     },
     org,
     (s) => s,
+    [{ id: "t", title: "Paper", workstream: "old", sessions: ["a:in"] }],
   );
   assert.deepEqual(
     [archived.all, archived.workstreams.map((x) => [x.id, x.note, x.needs])],
     [
-      { note: "2 of 5 done", total: 5, done: 2, needs: 1 },
+      { note: "2 of 5 done", total: 5, done: 2, needs: 2 },
       [
         ["w", "1 of 3 done · 5 sessions", 0],
         ["v", "0 sessions", 0],
-        ["old", "1 of 2 done · archived", 1],
+        ["old", "1 of 2 done · archived", 2],
       ],
     ],
   );

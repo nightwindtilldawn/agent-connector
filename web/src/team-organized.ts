@@ -22,6 +22,7 @@ const count = (n: number, one: string) => `${n} ${n === 1 ? one : `${one}s`}`;
 export function organizedInput(base: RosterInput, org: Organization, nameOf: (session: string) => string, outside: readonly OutsideTask[] = []): RosterInput {
   const run = new Map(base.workstreams.map((w) => [w.id, w]));
   const parts = new Map(base.sessions.map((s) => [s.session, s]));
+  const asked = (id: string) => outside.filter((t) => t.workstream === id).length;
   const inside = (id: string) => org.sessions.filter((s) => s.place.workstream === id).length;
   const active = org.workstreams.map((w): RosterWorkstream => {
     const own = run.get(w.id);
@@ -42,10 +43,11 @@ export function organizedInput(base: RosterInput, org: Organization, nameOf: (se
       hiddenFromAgents: w.hiddenFromAgents,
       tasks: w.tasks,
       note,
-      needs: (own?.needs ?? 0) + Number(org.waiting.some((p) => p.workstream === w.id)) + outside.filter((t) => t.workstream === w.id).length,
+      needs: (own?.needs ?? 0) + Number(org.waiting.some((p) => p.workstream === w.id)) + asked(w.id),
     };
   });
-  const workstreams = [...active, ...base.workstreams.filter((w) => !active.some((a) => a.id === w.id))];
+  const archived = base.workstreams.filter((w) => !active.some((a) => a.id === w.id)).map((w) => ({ ...w, needs: w.needs + asked(w.id) }));
+  const workstreams = [...active, ...archived];
   const listed = new Set(org.sessions.map((s) => s.session));
   // Where else it takes part: what the engine has of it, and what the page's run names it for, taken up or not.
   const alsoIn = (primary: string | null, engines: RosterSession["also"], own?: RosterSession): RosterSession["also"] => {
