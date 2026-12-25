@@ -38,6 +38,15 @@ export const PLACED_LISTED = 1000;
 /** How many sessions of an integration that keeps its own list are looked at, the newest first. */
 export const EXTERNAL_LISTED = 500;
 
+/** An integration's own list of its sessions: the newest, and those of `placed` that are older than these. */
+export function listedBy<T extends { key: string }>(id: string, list: (limit: number, one?: string) => T[], limit: number, placed: readonly string[]): T[] {
+  const newest = list(limit);
+  const own = placed.filter((key) => key.startsWith(`${id}:`));
+  if (!own.length) return newest;
+  const there = new Set(newest.map((s) => s.key));
+  return [...newest, ...own.filter((key) => !there.has(key)).flatMap((key) => list(1, key.slice(id.length + 1)))];
+}
+
 export function placeOf(f: PlaceFacts): PlaceShown {
   if (f.choice)
     return f.choice.kind === "general"

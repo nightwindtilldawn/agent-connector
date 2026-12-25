@@ -299,7 +299,10 @@ export function composeEngine({ ledger, dataDir, agents, integrations: register,
   };
   // The caller's own list_tasks read answers its wake-ups: only that tool is watched, and its answer is untouched.
   // Its advice depends on what the projects have on, so that is read anew each time.
-  for (const tool of workingStateTools(workClaims, workGuidelines, { asks: (caller) => organizer.asks(caller) }))
+  for (const tool of workingStateTools(workClaims, workGuidelines, {
+    takes: (caller) => organizer.takes(caller),
+    asks: (caller) => organizer.asks(caller),
+  }))
     tools.register(
       tool.name === "list_tasks" ? Object.defineProperty(teamWakes.watching(tool), "guidance", { get: () => tool.guidance, enumerable: true }) : tool,
     );

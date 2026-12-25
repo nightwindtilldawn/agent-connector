@@ -1,5 +1,5 @@
 // What the workbench asks of the ledger.
-import { EXTERNAL_LISTED, PLACED_LISTED } from "./session-place.ts";
+import { listedBy } from "./session-place.ts";
 import { readText } from "./files.ts";
 import { PlanReader, type PlanAdapter, type PlanView } from "./run-plan.ts";
 import { planReports } from "./plan-reports.ts";
@@ -53,10 +53,10 @@ export function presence(
   };
 }
 
-/** Sessions that organization put in a workstream are listed beyond the limit too, however old they are. */
-const ORGANIZED = "SELECT session FROM session_places WHERE state = 'placed' ORDER BY placed_at DESC, seq DESC LIMIT ?";
-
-/** `reachable` holds the keys (agent:id) of sessions whose plugin takes replies. */
+/**
+ * `reachable` holds the keys (agent:id) of sessions whose plugin takes replies. `beyond`: those that are listed past the
+ * limit too, however old they are (Organizer.listed).
+ */
 export function listSessions(
   db: Db,
   integrations: Integrations,
@@ -65,19 +65,13 @@ export function listSessions(
   limit = 300,
   reachable: Set<string> = new Set(),
   key?: string,
+  beyond: readonly string[] = [],
 ): SessionView[] {
   // A link can point outside the sidebar's most recent page. Restrict the SQL
   // before limiting rows, then apply the same visibility and live-state rules.
   // The page's sessions are chosen first, so only their calls are added up, not the whole ledger's.
   const keys = key === undefined ? [] : [key];
-  const organized = new Set(
-    key === undefined
-      ? db
-          .prepare(ORGANIZED)
-          .all(PLACED_LISTED)
-          .map((p) => p.session as string)
-      : [],
-  );
+  const organized = new Set(key === undefined ? beyond : []);
   const rows = db
     .prepare(
       `SELECT s.*, ${TOTALS} FROM sessions s LEFT JOIN events e ON e.session = s.key
@@ -126,7 +120,8 @@ export function listSessions(
     });
   const usage = db.prepare(`SELECT ${TOTALS} FROM events e WHERE e.session = ?`);
   const external: SessionView[] = [];
-  const reach = new Set([...organized].map((k) => k.slice(0, k.indexOf(":"))));
+  const inLedger = new Set(rows.map((r) => r.key));
+  const outside = [...organized].filter((k) => !inLedger.has(k));
   let indexed: ReturnType<Db["prepare"]> | undefined;
   for (const { id, workbench } of integrations.all()) {
     if (key !== undefined && !key.startsWith(id + ":")) continue;
@@ -158,7 +153,8 @@ export function listSessions(
       });
     }
     if (!workbench?.list) continue;
-    for (const s of workbench.list(reach.has(id) ? Math.max(limit, EXTERNAL_LISTED) : limit, key?.slice(id.length + 1))) {
+    const list = (most: number, one?: string) => workbench.list?.(most, one) ?? [];
+    for (const s of key === undefined ? listedBy(id, list, limit, outside) : list(limit, key.slice(id.length + 1))) {
       if (s.agent !== id || (key !== undefined && s.key !== key)) continue;
       external.push({
         ...s,

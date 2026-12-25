@@ -992,7 +992,8 @@ export function startServer({
           return;
         if (path === "/api/sessions") {
           for (const i of integrations.all()) await i.workbench?.nativeStart?.reconnect?.();
-          const rows = listSessions(db, integrations, live, requests.waitingSessions(), Number(url.searchParams.get("limit") ?? 300), reachable);
+          const limit = Number(url.searchParams.get("limit") ?? 300);
+          const rows = listSessions(db, integrations, live, requests.waitingSessions(), limit, reachable, undefined, organizer?.listed());
           return json(res, 200, withProjects(withStops(desktopOwner ? rows : rows.filter((s) => !desktopSession(s.key)))));
         }
         const session = /^\/api\/sessions\/([^/]+)$/.exec(path);
