@@ -3238,12 +3238,12 @@ CREATE TRIGGER initiative_displaced_${table} AFTER INSERT ON workstream_session_
           workstream TEXT, create_name TEXT, create_purpose TEXT, -- a workstream that exists, or one that waits to be made
           ground TEXT NOT NULL CHECK (ground IN ('records', 'session', 'lead', 'reference', 'worktree')),
           author TEXT NOT NULL CHECK (json_valid(author)), -- the session whose word it is, or the engine
-          why TEXT NOT NULL, evidence TEXT NOT NULL, -- a digest: the same evidence never moves a session twice
+          why TEXT NOT NULL, evidence TEXT NOT NULL, -- what was known then: the same evidence never moves a session twice
           waits TEXT CHECK (waits IS NULL OR waits IN ('suggest', 'same-evidence', 'returned', 'name', 'limit', 'trust')),
           prior TEXT, -- the place it replaced
           approved INTEGER NOT NULL DEFAULT 0 CHECK (approved IN (0, 1)),
           state TEXT NOT NULL CHECK (state IN ('waiting', 'placed', 'ended')),
-          reason TEXT CHECK (reason IS NULL OR reason IN ('moved', 'replaced', 'undone', 'declined', 'owner', 'checkout', 'archived', 'off', 'folder')),
+          reason TEXT CHECK (reason IS NULL OR reason IN ('moved', 'replaced', 'undone', 'declined', 'reassigned', 'owner', 'checkout', 'archived', 'off', 'folder')),
           at INTEGER NOT NULL, placed_at INTEGER, ended_at INTEGER,
           CHECK ((workstream IS NULL) <> (create_name IS NULL)),
           CHECK (state <> 'placed' OR (workstream IS NOT NULL AND placed_at IS NOT NULL)),

@@ -42,13 +42,13 @@ The first of these that says something decides, in the Workbench and in Team ali
 
 The last two are weak: they place a session that has nothing better, and never move one that has. Tasks, pull requests and worktrees need no tool, so they work for every provider.
 
-A session is moved again when something new is known of it: another purpose, name, task or reference. There is no waiting time. The same facts never move it twice, and it returns to a workstream it left only by working there.
+A session is moved again when something new is known of it: another purpose, name, task or reference. There is no waiting time. The same facts never move it twice, and it returns to a workstream it left only by working there again. An assignment that goes to another session before this one began it takes its place along in Auto.
 
 ## New workstreams
 
 An agent that asks for a new workstream is first shown the ones that look related, with what they share. It then picks one, or says that its work is different. The same name but for case and spaces is never made twice. A workstream that still waits for you is offered to the next session too, by its name, so that both wait for one.
 
-A request waits for you when the name belongs to a workstream agents can't see or to a plan that waits, when the day's limit is reached (`workstreamsPerDay`, 20 unless changed), or when the agent's identity isn't certain enough.
+A request waits for you when the name belongs to a workstream agents can't see or to a plan that waits, when the day's limit is reached (`workstreamsPerDay`, 20 unless changed), or when the agent's identity isn't certain enough. When you change Suggest to Auto, what agents asked for is done, unless the one who asked has lost its access or no longer leads the project. That stays for you to decide.
 
 A workstream that organization made is archived when a move leaves it empty and you have put nothing in it. When the leader finds that two are the same work, it can merge one that organization made into the other.
 
@@ -59,6 +59,8 @@ Project details, **Organization**:
 - **What waits**, one question for each workstream, however many sessions it is about. *Place* or *Create and place* takes them all. *Decline* lasts: that session isn't suggested there again.
 - **Placed automatically**, the latest changes, each with *Undo*. After a move, the session goes back to where it was.
 - **Undo all** ends every automatic place in the project. Nothing you placed changes.
+
+The Workbench lists the newest 300 sessions, and those that organization placed however old they are (the last thousand).
 
 Placing a session yourself ends its automatic place, and nothing automatic goes over it until you choose Automatic again.
 

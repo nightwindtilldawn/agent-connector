@@ -52,6 +52,9 @@ export function presence(
   };
 }
 
+/** Sessions that organization put in a workstream are listed beyond the limit too, however old they are: the last thousand it placed. */
+const ORGANIZED = "SELECT session FROM session_places WHERE state = 'placed' ORDER BY placed_at DESC, seq DESC LIMIT 1000";
+
 /** `reachable` holds the keys (agent:id) of sessions whose plugin takes replies. */
 export function listSessions(
   db: Db,
@@ -66,15 +69,23 @@ export function listSessions(
   // before limiting rows, then apply the same visibility and live-state rules.
   // The page's sessions are chosen first, so only their calls are added up, not the whole ledger's.
   const keys = key === undefined ? [] : [key];
+  const organized = new Set(
+    key === undefined
+      ? db
+          .prepare(ORGANIZED)
+          .all()
+          .map((p) => p.session as string)
+      : [],
+  );
   const rows = db
     .prepare(
       `SELECT s.*, ${TOTALS} FROM sessions s LEFT JOIN events e ON e.session = s.key
        WHERE s.key IN (
          SELECT key FROM sessions WHERE updated_at IS NOT NULL ${key === undefined ? "" : "AND key = ?"} ORDER BY updated_at DESC, key LIMIT ?
-       )
+       ) OR (s.updated_at IS NOT NULL AND s.key IN (SELECT value FROM json_each(?)))
        GROUP BY s.key ORDER BY s.updated_at DESC, s.key`,
     )
-    .all(...keys, limit) as any[];
+    .all(...keys, limit, JSON.stringify([...organized])) as any[];
   // A session's model is the one that wrote most of its output; the first by name when two wrote the same.
   const topModel = db.prepare(
     "SELECT model, SUM(output) AS written FROM events WHERE session = ? AND model <> 'Unknown' GROUP BY model ORDER BY written DESC, model LIMIT 1",
@@ -156,7 +167,7 @@ export function listSessions(
   }
   return [...fromLedger, ...external]
     .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0))
-    .slice(0, limit)
+    .filter((s, i) => i < limit || organized.has(s.key))
     .map((s) => ({ ...s, reply: integrations.get(s.agent)?.workbench?.footer?.(s), openIn: openIn(s.agent, s.sessionId) }));
 }
 

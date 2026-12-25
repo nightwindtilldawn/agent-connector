@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { evidenceDigest, recordsPlace, referencePlace, references, related, type Evidence } from "../src/organize-evidence.ts";
+import { evidenceDigest, evidenceText, readEvidence, recordsPlace, referencePlace, references, related, type Evidence } from "../src/organize-evidence.ts";
 import { placeOf } from "../src/session-place.ts";
 
 const work = (...rows: Array<[string, string | null, number]>) => rows.map(([task, stream, at]) => ({ task, stream, at }));
@@ -42,6 +42,8 @@ test("the digest changes with what a session is for, not with the order or the t
   const base: Evidence = { name: "n", worked: work(["a", "A", 1], ["b", "B", 2]), reviewed: [], refs: ["#12", "#13"], purpose: null, beside: null };
   const same = { ...base, worked: work(["b", "B", 9], ["a", "A", 8], ["a", "A", 7]), refs: ["#13", "#12", "#12"] };
   assert.equal(evidenceDigest(base), evidenceDigest(same));
+  // What a place keeps can be read again: the same evidence, but for when each task began.
+  assert.equal(evidenceText(readEvidence(evidenceText(base))), evidenceText(base));
   for (const change of [
     { name: "m" },
     { worked: work(["a", "A", 1]) },

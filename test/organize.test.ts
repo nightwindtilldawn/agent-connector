@@ -5,6 +5,7 @@ import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { type OrganizedSession, type OrganizeMode, PLAN_SCHEMA } from "../src/api-types.ts";
+import { listSessions } from "../src/queries.ts";
 import { engine, idOf, LEAD, OTHER, REVIEWS, task, WORKER, WORKER2 } from "./team-engine.ts";
 
 async function world(organize: OrganizeMode = "auto") {
@@ -219,7 +220,9 @@ run("a run's assignment places a session before it can start, and ends when anot
   w.teamRuns.setAgent(ids.two, OTHER);
   await w.workClaims.teamSettled();
   w.pass_();
-  assert.deepEqual([w.at(OTHER), w.of(WORKER2).tasks.length], ["Work 1", 0]);
+  // The one it was taken from never began it: nothing places it any more, and the leader is asked about it again.
+  assert.deepEqual([w.at(OTHER), w.of(WORKER2).tasks.length, w.at(WORKER2)], ["Work 1", 0, null]);
+  assert.equal(w.view().recent.find((c) => c.session === WORKER2)?.ended, "reassigned");
   // The leader of the run takes part in its workstream.
   assert.deepEqual(
     w.of(LEAD).also.map((x) => x.as),
@@ -746,6 +749,129 @@ run("what a session is asked in its new project isn't undone by the leader of th
   assert.deepEqual(waits(), [session]);
 });
 
+run("an assignment taken back before it was begun puts a session where it was before", async (w) => {
+  await w.says(WORKER2, { purpose: "Printing", workstream: { existing: w.owner("Alpha") } });
+  w.pass(1000);
+  const { ids } = await w.planned([task("one"), task("two", { dependencies: ["one"], agent: WORKER2 })]);
+  w.pass_();
+  assert.equal(w.at(WORKER2), "Work 1");
+  await w.workClaims.readForTask(ids.two, OTHER);
+  w.teamRuns.setAgent(ids.two, OTHER);
+  await w.workClaims.teamSettled();
+  w.pass_();
+  assert.deepEqual([w.at(WORKER2), w.of(WORKER2).place.by, w.at(OTHER)], ["Alpha", "session", "Work 1"]);
+});
+
+run("after an undo of everything, old work puts nobody back where they were moved on from", async (w) => {
+  const [a, b] = [w.owner("Alpha"), w.owner("Beta")];
+  await w.leaves(OTHER, await w.works(OTHER, a));
+  w.pass_();
+  assert.equal(w.at(OTHER), "Alpha");
+  w.pass(1000);
+  await w.says(OTHER, { purpose: "Something else now", workstream: { existing: b } });
+  assert.equal(w.at(OTHER), "Beta");
+  w.organizer.decide({ project: w.project, action: "undo", ids: "all", revision: w.view().revision });
+  w.pass(1000);
+  w.pass_();
+  assert.deepEqual([w.at(OTHER), w.view().waiting], [null, []]);
+  // New work there does.
+  await w.leaves(OTHER, await w.works(OTHER, a, "More"));
+  w.pass_();
+  assert.equal(w.at(OTHER), "Alpha");
+});
+
+run("a leader that reviews too isn't told by what becomes of its word that a session took up a task", async (w) => {
+  const [a, b] = [w.owner("Alpha"), w.owner("Beta")];
+  await w.workClaims.designate(w.project, LEAD, REVIEWS);
+  const puts = (to: string) => w.says(LEAD, { session: OTHER, purpose: "Printing", workstream: { existing: to } });
+  assert.equal((await puts(a)).outcome, "placed");
+  const [made] = w.workingState.create([{ id: "quiet", title: "Quiet", objective: "Quiet", project: w.project, acceptance: ["It works"], evidence: [] }]);
+  const asked = await w.call(OTHER, "claim_task", { task: made.id });
+  if (asked.request) await w.workClaims.decideRequest(asked.request, true);
+  assert.equal((await puts(b)).outcome, "waiting");
+  assert.deepEqual([w.at(OTHER), w.view().waiting[0].waits], ["Alpha", "same-evidence"]);
+  // What it can see changed is new.
+  w.db.prepare("UPDATE sessions SET title = 'Paper', title_rank = 0 WHERE key = ?").run(OTHER);
+  assert.equal((await puts(b)).outcome, "placed");
+});
+
+run("what a session did on a task while it was another project's is no work of this one", async (w) => {
+  const cwd = join(w.folder, "part");
+  const session = await w.appears("part", { cwd });
+  const id = await w.works(session, w.owner("Alpha"));
+  await w.leaves(session, id);
+  const own = w.projects.register(cwd);
+  assert.ok(own.ok);
+  w.workClaims.setSettings(own.root, { mode: "ask", team: "ask", organize: "auto" });
+  const { title, objective, acceptance, dependencies, status, blocker, evidence, revision } = w.workingState.tasks().find((t) => t.id === id)!;
+  const moved = w.workingState.update({ id, title, objective, acceptance, dependencies, status, blocker, evidence, project: own.root }, revision);
+  const stream = w.act({ action: "create", project: own.root, name: "Bravo" }).workstream as string;
+  w.act({
+    action: "place-tasks",
+    workstream: stream,
+    tasks: [{ project: own.root, id, createdAt: moved.createdAt, expectedTaskRevision: moved.revision }],
+  });
+  w.pass_();
+  const row = w.organizer.view(own.root).sessions.find((x) => x.session === session)!;
+  assert.deepEqual([row.place.workstream, row.also, w.organizer.places().places], [null, [], []]);
+});
+
+run(
+  "what a leader asked for isn't done once it leads no more: the owner decides",
+  async (w) => {
+    await w.says(LEAD, { session: OTHER, ...w.make("Printing", "Paper") });
+    await w.says(WORKER, w.make("Inkjet", "Ink"));
+    w.workClaims.removeDesignation(w.leader);
+    w.workClaims.setSettings(w.project, { organize: "auto" });
+    w.pass_();
+    assert.deepEqual([w.names(), w.at(OTHER), w.at(WORKER)], [["Inkjet"], null, "Inkjet"]);
+    const [left] = w.view().waiting;
+    assert.equal(left.session, OTHER);
+    assert.equal(w.organizer.decide({ project: w.project, action: "approve", ids: [left.id] }).done, 1);
+    assert.equal(w.at(OTHER), "Printing");
+  },
+  "suggest",
+);
+
+run(
+  "nothing asked for the folder before is done in another one at the same path, not by the owner's approval either",
+  async (w) => {
+    await w.says(OTHER, w.make("Printing", "Paper"));
+    const ids = w.view().waiting.map((x) => x.id);
+    w.db.prepare("UPDATE work_project_settings SET organize_identity = 'another folder' WHERE project = ?").run(w.project);
+    const { done, skipped } = w.organizer.decide({ project: w.project, action: "approve", ids });
+    assert.deepEqual([done, skipped.length, w.names(), w.workClaims.settings(w.project).organize], [0, 1, [], "off"]);
+  },
+  "suggest",
+);
+
+run("a workstream that an undo opens again is the one that others waited for by its name", async (w) => {
+  await w.says(OTHER, w.make("Printing", "Paper"));
+  const printing = w.id("Printing");
+  await w.says(OTHER, { purpose: "Something else", workstream: { existing: w.owner("Beta") } });
+  assert.deepEqual(w.names(), ["Beta"]);
+  w.workClaims.setSettings(w.project, { organize: "suggest" });
+  await w.says(WORKER, w.make("PRINTING", "Paper"));
+  assert.equal(w.view().waiting[0].workstream, null);
+  w.organizer.decide({ project: w.project, action: "undo", ids: [w.of(OTHER).place.id] });
+  const [waits] = w.view().waiting;
+  assert.deepEqual([w.at(OTHER), waits.workstream], ["Printing", printing]);
+  assert.equal(w.organizer.decide({ project: w.project, action: "approve", ids: [waits.id] }).done, 1);
+  assert.equal(w.at(WORKER), "Printing");
+});
+
+run("the newest changes are those the reader may see, however many others there were since", async (w) => {
+  await w.says(OTHER, w.make("Printing", "Paper"));
+  const row = w.db.prepare("SELECT * FROM session_places").get()!;
+  const own: Record<string, unknown> = { ...row, session: WORKER, state: "ended", reason: "moved", ended_at: Date.now() };
+  const columns = Object.keys(own).filter((c) => c !== "seq");
+  const put = w.db.prepare(`INSERT INTO session_places(${columns.join(", ")}) VALUES (${columns.map(() => "?").join(", ")})`);
+  for (let i = 0; i < 60; i++) put.run(...columns.map((c) => (c === "id" ? `later-${i}` : own[c]) as string));
+  const { recent, standing } = w.organizer.view(w.project, (key) => key !== WORKER);
+  assert.deepEqual([recent.map((c) => c.session), standing], [[OTHER], 1]);
+  assert.equal(w.view().recent.length, 50);
+});
+
 run("an undo in a project that a session left leaves what its new project asks", async (w) => {
   const cwd = join(w.folder, "part");
   const session = await w.appears("part", { cwd, title: "See PR #9" });
@@ -799,6 +925,11 @@ run("in a very large project the listed sessions are first those in a workstream
   const { sessions, moreSessions } = w.view();
   assert.deepEqual([sessions.length, moreSessions], [500, 26]);
   assert.deepEqual([w.at(OTHER), w.at(WORKER)], ["Printing", "Printing"]);
+  // The Workbench's own list has it too, beyond the newest it lists otherwise.
+  const listed = () => listSessions(w.db, w.integrations, new Map(), new Set()).map((s) => s.key);
+  assert.deepEqual([listed().length, listed().includes(OTHER)], [301, true]);
+  w.organizer.decide({ project: w.project, action: "undo", ids: "all", revision: w.view().revision });
+  assert.deepEqual([listed().length, listed().includes(OTHER)], [300, false]);
 });
 
 run(
